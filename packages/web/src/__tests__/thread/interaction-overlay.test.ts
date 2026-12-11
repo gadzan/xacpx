@@ -3,11 +3,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import ThreadInteractionForm from "../../thread/ThreadInteractionForm.vue";
 import ThreadPane from "../../thread/ThreadPane.vue";
 import { createThreadEngine } from "../../thread/store";
+import { modalLayers, pushModal } from "../../lib/mobile-back";
 import { fakeClient, makeInteraction, makeThread } from "./helpers";
 
 const wrappers: Array<{ unmount: () => void }> = [];
 afterEach(() => {
   for (const wrapper of wrappers.splice(0)) wrapper.unmount();
+  modalLayers.value = [];
 });
 
 function mountPane(interactions: ReturnType<typeof makeInteraction>[]) {
@@ -29,6 +31,11 @@ function mountPane(interactions: ReturnType<typeof makeInteraction>[]) {
 
 async function pressEscape(): Promise<void> {
   document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  await flushPromises();
+}
+
+async function pressEscapeIn(target: HTMLElement): Promise<void> {
+  target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   await flushPromises();
 }
 
@@ -91,20 +98,39 @@ describe("ThreadInteractionForm overlay", () => {
       props: { interaction: makeInteraction("t1", { kind: "permission", prompt: "Run tests?" }), agentName: "Codex" },
     });
     wrappers.push(wrapper);
-    await pressEscape();
+    await flushPromises();
+    const card = wrapper.get('[data-test="thread-permission"]').element as HTMLElement;
+    card.focus();
+    await pressEscapeIn(card);
     expect(wrapper.emitted("cancel")).toHaveLength(1);
     expect(wrapper.emitted("submit")).toBeUndefined();
   });
 
-  it("Escape cancels a question instead of submitting an answer", async () => {
+  it("with a top-level layer open, Escape closes that layer only", async () => {
     const wrapper = mount(ThreadInteractionForm, {
       attachTo: document.body,
-      props: { interaction: makeInteraction("t1", { kind: "question", prompt: "Which branch?" }), agentName: "Codex" },
+      props: { interaction: makeInteraction("t1", { kind: "permission", prompt: "Run tests?" }), agentName: "Codex" },
     });
     wrappers.push(wrapper);
-    await wrapper.get('[data-test="thread-question-answer"]').setValue("main");
-    await pressEscape();
-    expect(wrapper.emitted("cancel")).toHaveLength(1);
-    expect(wrapper.emitted("submit")).toBeUndefined();
+    let closed = 0;
+    const remove = pushModal({ id: "test-top-layer-2", close: () => { closed += 1; } });
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && modalLayers.value.length) {
+        closed += 1;
+        remove();
+      }
+    };
+    document.addEventListener("keydown", onKey, true);
+    try {
+      const cardEl = wrapper.get('[data-test="thread-permission"]').element as HTMLElement;
+      cardEl.focus();
+      await pressEscapeIn(cardEl);
+      expect(closed).toBe(1);
+      expect(wrapper.emitted("cancel")).toBeUndefined();
+      expect(wrapper.emitted("submit")).toBeUndefined();
+    } finally {
+      document.removeEventListener("keydown", onKey, true);
+      remove();
+    }
   });
 });

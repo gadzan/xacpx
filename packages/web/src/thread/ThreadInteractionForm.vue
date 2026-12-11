@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { Interaction, JsonValue } from "@ganglion/xacpx-relay-protocol";
 import { CircleHelp, ShieldAlert } from "lucide-vue-next";
+import { modalLayers } from "../lib/mobile-back";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 
 const props = defineProps<{
@@ -53,6 +54,13 @@ function requestCancel(): void {
 
 function onOverlayKeydown(event: KeyboardEvent): void {
   if (event.key !== "Escape" || event.defaultPrevented) return;
+  // Only the pane whose overlay currently holds focus may cancel its own
+  // item. And when a real top-level layer (modal stack) is open, Escape
+  // belongs to it — never cancel a permission underneath it.
+  const active = document.activeElement;
+  const card = cardEl.value;
+  if (!card || !(active instanceof Node) || !card.contains(active)) return;
+  if (modalLayers.value.length > 0) return;
   event.preventDefault();
   event.stopPropagation();
   requestCancel();
@@ -145,7 +153,6 @@ defineExpose({ finish, fail });
       class="thread-interaction-card is-permission"
       data-test="thread-permission"
       role="dialog"
-      aria-modal="true"
       tabindex="-1"
       :aria-label="heading"
     >
@@ -181,7 +188,6 @@ defineExpose({ finish, fail });
       class="thread-interaction-card is-question"
       data-test="thread-question"
       role="dialog"
-      aria-modal="true"
       tabindex="-1"
       :aria-label="heading"
       @submit.prevent="submit"
@@ -237,7 +243,6 @@ defineExpose({ finish, fail });
   min-width: 0;
   padding: 0.75rem;
   background: color-mix(in srgb, var(--fg) 12%, transparent);
-  pointer-events: none;
 }
 .thread-interaction-card {
   display: grid;
@@ -307,7 +312,6 @@ defineExpose({ finish, fail });
   height: 0.375rem;
   border-radius: 999px;
   background: var(--accent);
-  animation: interaction-pulse 1.1s ease-in-out infinite;
 }
 .thread-interaction-prompt {
   margin: 0;
@@ -419,9 +423,6 @@ defineExpose({ finish, fail });
 }
 @media (prefers-reduced-motion: reduce) {
   .thread-interaction-card {
-    animation: none;
-  }
-  .thread-interaction-dot {
     animation: none;
   }
 }
