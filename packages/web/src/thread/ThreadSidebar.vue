@@ -18,7 +18,6 @@ import type { AvatarMember } from "../components/GroupAvatarStack.vue";
 import BotRemovalDialog from "../components/BotRemovalDialog.vue";
 import GroupRemovalDialog from "../components/GroupRemovalDialog.vue";
 
-type NavMode = "sessions" | "bots";
 type SessionGroup = {
   key: string;
   workspace: string;
@@ -54,8 +53,6 @@ const directCreateEntry = computed(() => createKinds.value.find((entry) => entry
 const groupCreateEntry = computed(() => createKinds.value.find((entry) => entry.kind === "group"));
 const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
 const search = ref("");
-const navMode = ref<NavMode>("sessions");
-let modePinned = false;
 const expanded = ref<Record<string, boolean>>({});
 const groupExpanded = ref<Record<string, boolean>>({});
 const archiveExpanded = ref<Record<string, boolean>>({});
@@ -114,8 +111,26 @@ const sidebarSignals = computed(() => {
   }
   return { unread, needsYou, running };
 });
+function isSessionKind(kind: ThreadKind): boolean {
+  return kind !== "direct" && kind !== "group" && kind !== "topic";
+}
+
+function isBotKind(kind: ThreadKind): boolean {
+  return kind === "direct" || kind === "group" || kind === "topic";
+}
+
+const activeThread = computed(() => {
+  if (!props.activeScope) return undefined;
+  return store.pane(props.activeScope)?.thread
+    ?? store.threadsForKinds(props.activeScope.instanceId, SIDEBAR_KINDS).find((thread) => thread.id === props.activeScope?.threadId);
+});
+const activeKind = computed(() => activeThread.value?.kind);
+const compatibilityMode = computed<"sessions" | "bots" | undefined>(() => {
+  if (!activeKind.value) return undefined;
+  return isBotKind(activeKind.value) ? "bots" : "sessions";
+});
 const sidebarActions = {
-  setMode: chooseNav,
+  setMode: (_mode: "sessions" | "bots") => { /* The unified list has no mode switch; mode follows the open thread. */ },
   openThread: (scope: ThreadScope, split = false) => emit("open", { scope, split }),
   createThread: (instanceId: string, kind: ThreadKind) => chooseCreate(instanceId, kind),
   toggleGroup: (instanceId: string, groupKey: string) => toggleGroup(`${instanceId}:${groupKey}`),
@@ -127,14 +142,17 @@ const sidebarActions = {
 };
 const sidebarContext = computed(() => ({
   scope: props.activeScope ?? undefined,
-  mode: navMode.value,
+  // Compatibility for plugins built for the former tab split. There is no
+  // mode switch anymore: this reports the open thread's region, and is
+  // absent when nothing is open rather than pretending a region is active.
+  mode: compatibilityMode.value,
   sessionCount: sessionThreads.value.length,
   botCount: botThreads.value.length,
   ...sidebarSignals.value,
   actions: sidebarActions,
 }));
 const sidebarContextKey = computed(() => [
-  navMode.value,
+  compatibilityMode.value ?? "",
   sessionThreads.value.length,
   botThreads.value.length,
   sidebarSignals.value.unread,
@@ -144,24 +162,10 @@ const sidebarContextKey = computed(() => [
   loading.value,
   error.value ?? "",
 ].join(":"));
-const activeThread = computed(() => {
-  if (!props.activeScope) return undefined;
-  return store.pane(props.activeScope)?.thread
-    ?? store.threadsForKinds(props.activeScope.instanceId, SIDEBAR_KINDS).find((thread) => thread.id === props.activeScope?.threadId);
-});
-const activeKind = computed(() => activeThread.value?.kind);
 const activePaneSequence = computed(() => {
   if (!props.activeScope) return 0;
   return Math.max(activeThread.value?.nextSeq ?? 0, store.threadSequence(props.activeScope));
 });
-
-function isSessionKind(kind: ThreadKind): boolean {
-  return kind !== "direct" && kind !== "group" && kind !== "topic";
-}
-
-function isBotKind(kind: ThreadKind): boolean {
-  return kind === "direct" || kind === "group" || kind === "topic";
-}
 
 function matchesSearch(instanceId: string, thread: Thread): boolean {
   const query = search.value.trim().toLowerCase();
@@ -178,12 +182,12 @@ function visibleThreads(instanceId: string): Thread[] {
   return store.threadsForKinds(instanceId, SIDEBAR_KINDS).filter((thread) => matchesSearch(instanceId, thread));
 }
 
-function isExpanded(instanceId: string): boolean {
-  return expanded.value[instanceId] !== false;
+function isExpanded(key: string): boolean {
+  return expanded.value[key] !== false;
 }
 
-function toggleInstance(instanceId: string): void {
-  expanded.value = { ...expanded.value, [instanceId]: !isExpanded(instanceId) };
+function toggleInstance(key: string): void {
+  expanded.value = { ...expanded.value, [key]: !isExpanded(key) };
 }
 
 function isGroupExpanded(key: string): boolean {
@@ -224,7 +228,7 @@ function groupSlotContext(instanceId: string, group: SessionGroup) {
     archivedCount: group.archived.length,
     expanded: isGroupExpanded(key),
     actions: {
-      setMode: chooseNav,
+      setMode: (_mode: "sessions" | "bots") => { /* See sidebarActions.setMode. */ },
       toggleGroup: () => toggleGroup(key),
       openThread: (scope: ThreadScope, split = false) => emit("open", { scope, split }),
       createThread: (targetInstanceId: string, kind: ThreadKind) => chooseCreate(targetInstanceId, kind),
@@ -332,8 +336,8 @@ function chooseBotView(mode: SidebarBotViewMode): void {
 }
 
 function botViewLabel(mode: SidebarBotViewMode): string {
-  if (resolveThreadLocale(props.locale) === "zh") return mode === "grid" ? "网格视图" : "列表视图";
-  return mode === "grid" ? "Grid view" : "List view";
+  if (resolveThreadLocale(props.locale) === "zh") return mode === "grid" ? "切换为网格排列" : "切换为列表排列";
+  return mode === "grid" ? "Switch to grid layout" : "Switch to list layout";
 }
 
 function botSubtitle(instanceId: string, thread: Thread): string | undefined {
@@ -484,9 +488,25 @@ function open(instanceId: string, thread: Thread, split: boolean): void {
   emit("open", { scope: { instanceId, threadId: thread.id }, split });
 }
 
-function chooseNav(mode: NavMode): void {
-  navMode.value = mode;
-  modePinned = true;
+const visibleSessionThreads = computed(() => allThreads.value.filter((entry) => isSessionKind(entry.thread.kind) && matchesSearch(entry.instanceId, entry.thread)));
+const visibleBotThreads = computed(() => allThreads.value.filter((entry) => isBotKind(entry.thread.kind) && matchesSearch(entry.instanceId, entry.thread)));
+const botInstanceIds = computed(() => instanceIds.value.filter((instanceId) => botCountFor(instanceId) > 0));
+const sessionInstanceIds = computed(() => instanceIds.value.filter((instanceId) => sessionCountFor(instanceId) > 0));
+const hasSearchQuery = computed(() => search.value.trim().length > 0);
+const noSearchResults = computed(() => hasSearchQuery.value && visibleBotThreads.value.length === 0 && visibleSessionThreads.value.length === 0);
+// Actual (unfiltered) bot presence per instance: bare create entries are for
+// machines that truly have no bots, never for machines whose bots a search
+// merely filtered out.
+const emptyBotInstanceIds = computed(() => instanceIds.value.filter(
+  (instanceId) => store.threadsForKinds(instanceId, SIDEBAR_KINDS).every((thread) => !isBotKind(thread.kind)),
+));
+
+function botCountFor(instanceId: string): number {
+  return visibleThreads(instanceId).filter((thread) => isBotKind(thread.kind)).length;
+}
+
+function sessionCountFor(instanceId: string): number {
+  return visibleThreads(instanceId).filter((thread) => isSessionKind(thread.kind)).length;
 }
 
 function beginRename(instanceId: string, thread: Thread): void {
@@ -544,7 +564,8 @@ function removalFinished(): void {
   if (target) emit("removed", { instanceId: target.instanceId, threadId: target.thread.id });
 }
 
-function chooseCreate(instanceId: string, kind: ThreadKind): void {
+function chooseCreate(instanceId: string | undefined, kind: ThreadKind): void {
+  if (!instanceId) return;
   emit("create", { instanceId, kind });
 }
 
@@ -644,15 +665,8 @@ function createActionLabel(entry: { label: string; pluginId: string } | undefine
 }
 
 watch(activeKey, () => {
-  modePinned = false;
-  if (activeKind.value) navMode.value = isSessionKind(activeKind.value) ? "sessions" : "bots";
   if (props.activeScope) markRead(props.activeScope);
 }, { immediate: true, flush: "post" });
-
-watch(activeKind, (kind) => {
-  if (!kind || modePinned) return;
-  navMode.value = isSessionKind(kind) ? "sessions" : "bots";
-});
 
 watch(activePaneSequence, () => {
   if (props.activeScope) markRead(props.activeScope);
@@ -709,32 +723,10 @@ defineExpose({ refresh });
         />
       </label>
 
-      <PluginSlot name="sidebar.tabs" :context="sidebarContext" :context-key="sidebarContextKey">
-      <nav class="thread-sidebar-tabs" :aria-label="t('threads')" data-test="thread-sidebar-tabs">
-        <button
-          type="button"
-          data-test="sidebar-tab-sessions"
-          :class="{ active: navMode === 'sessions' }"
-          :aria-pressed="navMode === 'sessions'"
-          @click="chooseNav('sessions')"
-        >
-          <span>{{ t('sidebarSessions') }}</span>
-          <span class="thread-sidebar-tab-count" data-test="sessions-tab-count">{{ sessionThreads.length }}</span>
-        </button>
-        <button
-          type="button"
-          data-test="sidebar-tab-bots"
-          :class="{ active: navMode === 'bots' }"
-          :aria-pressed="navMode === 'bots'"
-          @click="chooseNav('bots')"
-        >
-          <span>{{ t('sidebarBotsGroups') }}</span>
-          <span class="thread-sidebar-tab-count" data-test="bots-tab-count">{{ botThreads.length }}</span>
-        </button>
-      </nav>
-      </PluginSlot>
+      <PluginSlot name="sidebar.tabs" :context="sidebarContext" :context-key="sidebarContextKey" />
 
-      <div v-if="navMode === 'bots'" class="thread-sidebar-view-controls" data-test="sidebar-bots-view-toggle">
+      <p v-if="error" class="thread-sidebar-error" role="alert">{{ error }}</p>
+      <div v-if="visibleBotThreads.length" class="thread-sidebar-view-controls" data-test="sidebar-bots-view-toggle" :aria-label="t('sidebarBotsGroups')">
         <button
           type="button"
           data-test="sidebar-bots-view-list"
@@ -755,20 +747,134 @@ defineExpose({ refresh });
         ><LayoutGrid :size="13" /></button>
       </div>
 
-      <p v-if="error" class="thread-sidebar-error" role="alert">{{ error }}</p>
       <div v-if="instanceIds.length === 0 && !loading" class="thread-sidebar-empty" data-test="thread-sidebar-empty">
         {{ t('noInstances') }}
       </div>
 
       <div class="thread-sidebar-scroll">
-        <template v-if="navMode === 'sessions'">
-          <section v-for="instanceId in instanceIds" :key="instanceId" class="thread-instance" :data-instance-id="instanceId">
+        <p v-if="noSearchResults" class="thread-sidebar-empty" data-test="thread-sidebar-no-results">{{ t('noSearchResults') }}</p>
+        <div v-if="!noSearchResults && emptyBotInstanceIds.length && (directCreateEntry || groupCreateEntry)" class="thread-sidebar-quick-create" data-sidebar-quick-create>
+          <template v-for="instanceId in emptyBotInstanceIds" :key="instanceId">
+            <button v-if="directCreateEntry" type="button" data-test="thread-create-direct" :data-instance-id="instanceId" :title="`${createActionLabel(directCreateEntry, 'newBot')} · ${displayInstanceName(store, instanceId)}`" @click="chooseCreate(instanceId, 'direct')">{{ createActionLabel(directCreateEntry, 'newBot') }} · {{ displayInstanceName(store, instanceId) }}</button>
+            <button v-if="groupCreateEntry" type="button" data-test="thread-create-group" :data-instance-id="instanceId" :title="`${createActionLabel(groupCreateEntry, 'newGroup')} · ${displayInstanceName(store, instanceId)}`" @click="chooseCreate(instanceId, 'group')">{{ createActionLabel(groupCreateEntry, 'newGroup') }} · {{ displayInstanceName(store, instanceId) }}</button>
+          </template>
+        </div>
+        <template v-if="visibleBotThreads.length">
+          <h3 class="thread-sidebar-section-title" data-test="sidebar-bots-title">{{ t('sidebarListBots') }}<span class="thread-instance-count" data-test="bots-tab-count">{{ visibleBotThreads.length }}</span></h3>
+          <section v-for="instanceId in botInstanceIds" :key="`bots:${instanceId}`" class="thread-instance" :data-instance-id="instanceId" data-sidebar-section="bots">
             <div class="thread-instance-header">
-              <button type="button" class="thread-instance-toggle" @click="toggleInstance(instanceId)">
-                <ChevronRight :size="13" class="thread-instance-chevron" :class="{ open: isExpanded(instanceId) }" />
+              <button type="button" class="thread-instance-toggle" @click="toggleInstance(`bots:${instanceId}`)">
+                <ChevronRight :size="13" class="thread-instance-chevron" :class="{ open: isExpanded(`bots:${instanceId}`) }" />
                 <span class="thread-instance-dot" :class="{ online: onlineIds.has(instanceId) }" aria-hidden="true" />
                 <span class="thread-instance-name" :title="instanceId">{{ displayInstanceName(store, instanceId) }}</span>
-                <span class="thread-instance-count">{{ visibleThreads(instanceId).filter((thread) => isSessionKind(thread.kind)).length }}</span>
+                <span class="thread-instance-count">{{ botCountFor(instanceId) }}</span>
+              </button>
+              <div v-if="directCreateEntry || groupCreateEntry" class="thread-sidebar-quick-create">
+                <button v-if="directCreateEntry" type="button" data-test="thread-create-direct" :data-instance-id="instanceId" @click="chooseCreate(instanceId, 'direct')">{{ createActionLabel(directCreateEntry, 'newBot') }}</button>
+                <button v-if="groupCreateEntry" type="button" data-test="thread-create-group" :data-instance-id="instanceId" @click="chooseCreate(instanceId, 'group')">{{ createActionLabel(groupCreateEntry, 'newGroup') }}</button>
+              </div>
+            </div>
+
+            <template v-if="isExpanded(`bots:${instanceId}`)">
+              <p v-if="!botEntries(instanceId).length" class="thread-instance-empty">{{ t('noBotsMatch') }}</p>
+              <p v-else-if="!enabledBotEntries(instanceId).length && !disabledRootCount(instanceId)" class="thread-instance-empty">{{ t('noBotsMatch') }}</p>
+              <p v-else-if="!enabledBotEntries(instanceId).length" class="thread-instance-empty" data-test="all-bots-disabled">{{ t('allBotsDisabled') }}</p>
+              <p v-else-if="botViewMode === 'grid' && !visibleBotEntries(instanceId).length" class="thread-instance-empty">{{ t('noBotsMatch') }}</p>
+              <ul class="thread-list" :class="{ 'thread-bot-grid': botViewMode === 'grid' }" :data-test="botViewMode === 'grid' ? 'bots-grid' : undefined">
+                <ThreadSidebarRow
+                  v-for="entry in visibleBotEntries(instanceId)"
+                  :key="entry.thread.id"
+                  :instance-id="instanceId"
+                  :thread="entry.thread"
+                  :store="store"
+                  :layout="botViewMode"
+                  :subtitle="botSubtitle(instanceId, entry.thread)"
+                  :active="isActive(instanceId, entry.thread)"
+                  :pinned="isPinned(instanceId, entry.thread)"
+                  :depth="entry.depth"
+                  :kind-label="kindLabel(entry.thread.kind)"
+                  :avatar="avatarForThread(entry.thread, threadEvents(instanceId, entry.thread))"
+                  :members="groupMembers(instanceId, entry.thread)"
+                  :unread="unreadCount(instanceId, entry.thread)"
+                  :needs-you="needsYouCount(instanceId, entry.thread)"
+                  :running="isRunning(instanceId, entry.thread)"
+                  :queued="hasQueuedTurn(instanceId, entry.thread)"
+                  :started-at="activityStartedAt(instanceId, entry.thread)"
+                  :renaming="renamingKey === threadKey(instanceId, entry.thread)"
+                  :rename-draft="renameDraft"
+                  :delete-confirm="deleteKey === threadKey(instanceId, entry.thread)"
+                  :disabled="entry.disabled"
+                  :locale="locale"
+                  @open="open(instanceId, entry.thread, $event)"
+                  @restore="restoreBot(instanceId, entry.thread)"
+                  @rename="beginRename(instanceId, entry.thread)"
+                  @rename-update="renameDraft = $event"
+                  @rename-commit="commitRename(instanceId, entry.thread)"
+                  @rename-cancel="renamingKey = null"
+                  @archive="toggleArchive(instanceId, entry.thread)"
+                  @delete="confirmDelete(instanceId, entry.thread)"
+                  @delete-cancel="deleteKey = null"
+                  @pin="togglePin(instanceId, entry.thread)"
+                />
+              </ul>
+              <div v-if="disabledRootCount(instanceId)" class="thread-disabled-bots" data-test="disabled-bots">
+                <button
+                  type="button"
+                  class="thread-disabled-toggle"
+                  data-test="disabled-bots-toggle"
+                  :aria-expanded="isDisabledExpanded(`disabled:${instanceId}`)"
+                  @click="toggleDisabledBots(`disabled:${instanceId}`)"
+                >
+                  <ChevronRight :size="13" :class="{ rotated: isDisabledExpanded(`disabled:${instanceId}`) }" />
+                  {{ t('disabledBots') }} ({{ disabledRootCount(instanceId) }})
+                </button>
+                <ul v-if="isDisabledExpanded(`disabled:${instanceId}`)" class="thread-list thread-disabled-list" data-test="disabled-bots-list">
+                  <ThreadSidebarRow
+                    v-for="entry in disabledBotEntries(instanceId)"
+                    :key="entry.thread.id"
+                    :instance-id="instanceId"
+                    :thread="entry.thread"
+                    :store="store"
+                    :active="isActive(instanceId, entry.thread)"
+                    :pinned="isPinned(instanceId, entry.thread)"
+                    :depth="entry.depth"
+                    :kind-label="kindLabel(entry.thread.kind)"
+                    :avatar="avatarForThread(entry.thread, threadEvents(instanceId, entry.thread))"
+                    :members="groupMembers(instanceId, entry.thread)"
+                    :unread="0"
+                    :needs-you="0"
+                    :running="false"
+                    :renaming="false"
+                    :rename-draft="''"
+                    :delete-confirm="false"
+                    :disabled="true"
+                    :locale="locale"
+                    @open="open(instanceId, entry.thread, $event)"
+                    @restore="restoreBot(instanceId, entry.thread)"
+                  />
+                </ul>
+              </div>
+              <button
+                v-if="botsHaveMore(instanceId)"
+                type="button"
+                class="thread-load-more"
+                data-test="bots-load-more"
+                :disabled="loadingMore[`bots:${instanceId}`]"
+                @click="loadMoreBots(instanceId)"
+              >{{ t('loadMore') }}</button>
+            </template>
+          </section>
+        </template>
+
+        <template v-if="visibleSessionThreads.length">
+          <h3 class="thread-sidebar-section-title" data-test="sidebar-sessions-title">{{ t('sidebarListSessions') }}<span class="thread-instance-count" data-test="sessions-tab-count">{{ visibleSessionThreads.length }}</span></h3>
+          <section v-for="instanceId in sessionInstanceIds" :key="`sessions:${instanceId}`" class="thread-instance" :data-instance-id="instanceId" data-sidebar-section="sessions">
+            <div class="thread-instance-header">
+              <button type="button" class="thread-instance-toggle" @click="toggleInstance(`sessions:${instanceId}`)">
+                <ChevronRight :size="13" class="thread-instance-chevron" :class="{ open: isExpanded(`sessions:${instanceId}`) }" />
+                <span class="thread-instance-dot" :class="{ online: onlineIds.has(instanceId) }" aria-hidden="true" />
+                <span class="thread-instance-name" :title="instanceId">{{ displayInstanceName(store, instanceId) }}</span>
+                <span class="thread-instance-count">{{ sessionCountFor(instanceId) }}</span>
               </button>
               <button
                 v-if="sessionCreateEntry"
@@ -781,7 +887,7 @@ defineExpose({ refresh });
               ><Plus :size="15" /></button>
             </div>
 
-            <template v-if="isExpanded(instanceId)">
+            <template v-if="isExpanded(`sessions:${instanceId}`)">
               <p v-if="!sessionGroups(instanceId).length" class="thread-instance-empty">{{ t('noThreadsMatch') }}</p>
               <section
                 v-for="group in sessionGroups(instanceId)"
@@ -912,112 +1018,6 @@ defineExpose({ refresh });
             </template>
           </section>
         </template>
-
-        <template v-else>
-          <section v-for="instanceId in instanceIds" :key="instanceId" class="thread-instance" :data-instance-id="instanceId">
-            <div class="thread-instance-header">
-              <button type="button" class="thread-instance-toggle" @click="toggleInstance(instanceId)">
-                <ChevronRight :size="13" class="thread-instance-chevron" :class="{ open: isExpanded(instanceId) }" />
-                <span class="thread-instance-dot" :class="{ online: onlineIds.has(instanceId) }" aria-hidden="true" />
-                <span class="thread-instance-name" :title="instanceId">{{ displayInstanceName(store, instanceId) }}</span>
-                <span class="thread-instance-count">{{ visibleThreads(instanceId).filter((thread) => isBotKind(thread.kind)).length }}</span>
-              </button>
-              <div class="thread-sidebar-quick-create">
-                <button v-if="directCreateEntry" type="button" data-test="thread-create-direct" @click="chooseCreate(instanceId, 'direct')">{{ createActionLabel(directCreateEntry, 'newBot') }}</button>
-                <button v-if="groupCreateEntry" type="button" data-test="thread-create-group" @click="chooseCreate(instanceId, 'group')">{{ createActionLabel(groupCreateEntry, 'newGroup') }}</button>
-              </div>
-            </div>
-
-            <template v-if="isExpanded(instanceId)">
-              <p v-if="!botEntries(instanceId).length" class="thread-instance-empty">{{ t('noBotsMatch') }}</p>
-              <p v-else-if="!enabledBotEntries(instanceId).length && !disabledRootCount(instanceId)" class="thread-instance-empty">{{ t('noBotsMatch') }}</p>
-              <p v-else-if="!enabledBotEntries(instanceId).length" class="thread-instance-empty" data-test="all-bots-disabled">{{ t('allBotsDisabled') }}</p>
-              <p v-else-if="botViewMode === 'grid' && !visibleBotEntries(instanceId).length" class="thread-instance-empty">{{ t('noBotsMatch') }}</p>
-              <ul class="thread-list" :class="{ 'thread-bot-grid': botViewMode === 'grid' }" :data-test="botViewMode === 'grid' ? 'bots-grid' : undefined">
-                <ThreadSidebarRow
-                  v-for="entry in visibleBotEntries(instanceId)"
-                  :key="entry.thread.id"
-                  :instance-id="instanceId"
-                  :thread="entry.thread"
-                  :store="store"
-                  :layout="botViewMode"
-                  :subtitle="botSubtitle(instanceId, entry.thread)"
-                  :active="isActive(instanceId, entry.thread)"
-                  :pinned="isPinned(instanceId, entry.thread)"
-                  :depth="entry.depth"
-                  :kind-label="kindLabel(entry.thread.kind)"
-                  :avatar="avatarForThread(entry.thread, threadEvents(instanceId, entry.thread))"
-                  :members="groupMembers(instanceId, entry.thread)"
-                  :unread="unreadCount(instanceId, entry.thread)"
-                  :needs-you="needsYouCount(instanceId, entry.thread)"
-                  :running="isRunning(instanceId, entry.thread)"
-                  :queued="hasQueuedTurn(instanceId, entry.thread)"
-                  :started-at="activityStartedAt(instanceId, entry.thread)"
-                  :renaming="renamingKey === threadKey(instanceId, entry.thread)"
-                  :rename-draft="renameDraft"
-                  :delete-confirm="deleteKey === threadKey(instanceId, entry.thread)"
-                  :disabled="entry.disabled"
-                  :locale="locale"
-                  @open="open(instanceId, entry.thread, $event)"
-                  @restore="restoreBot(instanceId, entry.thread)"
-                  @rename="beginRename(instanceId, entry.thread)"
-                  @rename-update="renameDraft = $event"
-                  @rename-commit="commitRename(instanceId, entry.thread)"
-                  @rename-cancel="renamingKey = null"
-                  @archive="toggleArchive(instanceId, entry.thread)"
-                  @delete="confirmDelete(instanceId, entry.thread)"
-                  @delete-cancel="deleteKey = null"
-                  @pin="togglePin(instanceId, entry.thread)"
-                />
-              </ul>
-              <div v-if="disabledRootCount(instanceId)" class="thread-disabled-bots" data-test="disabled-bots">
-                <button
-                  type="button"
-                  class="thread-disabled-toggle"
-                  data-test="disabled-bots-toggle"
-                  :aria-expanded="isDisabledExpanded(`disabled:${instanceId}`)"
-                  @click="toggleDisabledBots(`disabled:${instanceId}`)"
-                >
-                  <ChevronRight :size="13" :class="{ rotated: isDisabledExpanded(`disabled:${instanceId}`) }" />
-                  {{ t('disabledBots') }} ({{ disabledRootCount(instanceId) }})
-                </button>
-                <ul v-if="isDisabledExpanded(`disabled:${instanceId}`)" class="thread-list thread-disabled-list" data-test="disabled-bots-list">
-                  <ThreadSidebarRow
-                    v-for="entry in disabledBotEntries(instanceId)"
-                    :key="entry.thread.id"
-                    :instance-id="instanceId"
-                    :thread="entry.thread"
-                    :store="store"
-                    :active="isActive(instanceId, entry.thread)"
-                    :pinned="isPinned(instanceId, entry.thread)"
-                    :depth="entry.depth"
-                    :kind-label="kindLabel(entry.thread.kind)"
-                    :avatar="avatarForThread(entry.thread, threadEvents(instanceId, entry.thread))"
-                    :members="groupMembers(instanceId, entry.thread)"
-                    :unread="0"
-                    :needs-you="0"
-                    :running="false"
-                    :renaming="false"
-                    :rename-draft="''"
-                    :delete-confirm="false"
-                    :disabled="true"
-                    :locale="locale"
-                    @open="open(instanceId, entry.thread, $event)"
-                    @restore="restoreBot(instanceId, entry.thread)"
-                  />
-                </ul>
-              </div>
-              <button
-                v-if="botsHaveMore(instanceId)"
-                type="button"
-                class="thread-load-more"
-                data-test="bots-load-more"
-                :disabled="loadingMore[`bots:${instanceId}`]"
-                @click="loadMoreBots(instanceId)"
-              >{{ t('loadMore') }}</button>
-            </template>
-          </section>
-        </template>
       </div>
     </PluginSlot>
     <PluginSlot name="sidebar.bottom" :context="{ scope: activeScope ?? undefined }" />
@@ -1122,41 +1122,17 @@ defineExpose({ refresh });
   font: inherit;
   font-size: 0.8125rem;
 }
-.thread-sidebar-tabs {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
-  gap: 0.125rem;
-  margin: 0 0.5rem 0.5rem;
-  padding: 0.1875rem;
-  border: 0;
-  border-radius: 999px;
-  background: var(--surface-2);
-}
-.thread-sidebar-tabs button {
+.thread-sidebar-section-title {
   display: flex;
   align-items: center;
-  justify-content: center;
   gap: 0.375rem;
-  min-width: 0;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
+  margin: 0.625rem 0.375rem 0.25rem;
   color: var(--fg-muted);
-  padding: 0.375rem 0.375rem;
-  font: inherit;
-  font-size: 0.75rem;
-  cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
-}
-.thread-sidebar-tabs button > span:first-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
   white-space: nowrap;
-}
-.thread-sidebar-tabs button.active {
-  background: var(--raised);
-  color: var(--fg);
-  box-shadow: var(--shadow-select);
 }
 .thread-sidebar-view-controls {
   display: flex;
@@ -1187,7 +1163,6 @@ defineExpose({ refresh });
   color: var(--fg);
   box-shadow: var(--shadow-select);
 }
-.thread-sidebar-tab-count,
 .thread-instance-count {
   flex: none;
   min-width: 1.1rem;
@@ -1198,10 +1173,6 @@ defineExpose({ refresh });
   font-size: 0.625rem;
   line-height: 1.25;
   text-align: center;
-}
-.thread-sidebar-tabs button.active .thread-sidebar-tab-count {
-  background: var(--accent-soft);
-  color: var(--accent);
 }
 .thread-sidebar-error {
   margin: 0.25rem 0.625rem;
@@ -1394,7 +1365,7 @@ defineExpose({ refresh });
   .thread-sidebar-scroll {
     padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
   }
-  /* The home list is its own scrollport from the very top: search, tabs and
+  /* The home list is its own scrollport from the very top: search and
      rows all slide under the fixed glass row instead of starting below it. */
   .workbench-sidebar.is-home .thread-sidebar {
     overflow-y: auto;
@@ -1411,14 +1382,6 @@ defineExpose({ refresh });
   .thread-sidebar-search {
     min-height: 2.5rem;
     padding: 0.5rem 0.75rem;
-  }
-  .thread-sidebar-tabs {
-    margin-bottom: 0.5rem;
-  }
-  .thread-sidebar-tabs button {
-    min-height: 2.5rem;
-    padding: 0.5rem 0.5rem;
-    font-size: 0.8125rem;
   }
   .thread-sidebar-view-controls { margin-top: -0.25rem; }
   .thread-sidebar-view-controls button {
@@ -1439,9 +1402,15 @@ defineExpose({ refresh });
     min-height: 2.5rem;
   }
 }
+@media (pointer: coarse) {
+  .thread-instance-toggle, .thread-session-group-toggle, .thread-archive-toggle, .thread-disabled-toggle {
+    min-height: 44px;
+  }
+  .thread-sidebar-quick-create button { min-height: 44px; padding: 0.375rem 0.625rem; }
+  .thread-row-main { min-height: 44px; }
+}
 @media (prefers-reduced-motion: reduce) {
-  .thread-instance-chevron, .thread-sidebar-tabs button { transition: none; }
-  .thread-sidebar-view-controls button { transition: none; }
+  .thread-instance-chevron, .thread-sidebar-view-controls button, .thread-session-group-toggle, .thread-archive-toggle, .thread-disabled-toggle, .thread-load-more, .thread-sidebar-quick-create button { transition: none; }
   .spinning { animation: none; }
 }
 </style>

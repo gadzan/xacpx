@@ -30,9 +30,6 @@ async function showSidebar(page: Page): Promise<void> {
 async function revealThread(page: Page, id: string): Promise<void> {
   await showSidebar(page);
   const row = page.getByTestId(`thread-row-${id}`);
-  if (!(await row.isVisible().catch(() => false))) {
-    await page.getByTestId("sidebar-tab-bots").click();
-  }
   await expect(row).toBeVisible();
 }
 
@@ -115,8 +112,7 @@ test("creates a session from the unified dialog", async ({ page, hub }) => {
 test("creates a Bot with its own dedicated workspace instead of picking one", async ({ page, hub }) => {
   await boot(page);
   await showSidebar(page);
-  await page.getByTestId("sidebar-tab-bots").click();
-  await page.getByTestId("thread-create-direct").first().click();
+  await page.getByTestId("thread-create-direct").filter({ hasText: "New Bot", hasNotText: "·" }).first().click();
   await expect(page.getByTestId("thread-dialog")).toBeVisible();
 
   // A new Bot brings its own workspace; there is nothing to choose.
@@ -146,8 +142,7 @@ test("creates a Group from the visual Bot picker with the recommended defaults",
   await expect(page.getByTestId("thread-row-t1")).toBeAttached();
 
   await showSidebar(page);
-  await page.getByTestId("sidebar-tab-bots").click();
-  await page.getByTestId("thread-create-group").first().click();
+  await page.getByTestId("thread-create-group").filter({ hasText: "New Group", hasNotText: "·" }).first().click();
   await expect(page.getByTestId("thread-dialog")).toBeVisible();
 
   await page.getByTestId("thread-dialog-title").fill("Release crew");
