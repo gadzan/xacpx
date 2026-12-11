@@ -377,9 +377,9 @@ export class PluginUIHost {
         const confirmed = this.confirmedInstanceGetter?.() ?? null;
         const routing = confirmed ? { instanceId: confirmed } : undefined;
         const [pluginsResult, catalogResult] = await Promise.allSettled([
-          this.store.listPlugins(confirmed ?? undefined),
+          this.store.listPlugins(routing),
           confirmed
-            ? this.store.rpc<{ plugins?: WebPluginManifest[]; catalog?: WebPluginManifest[] }>("plugin.market.catalog", { instanceId: confirmed }, routing)
+            ? this.store.rpc<{ plugins?: WebPluginManifest[]; catalog?: WebPluginManifest[] }>("plugin.market.catalog", {}, routing)
             : Promise.resolve<{ plugins: WebPluginManifest[] }>({ plugins: [] }),
         ]);
         // The user switched instances while this round was in flight: a late

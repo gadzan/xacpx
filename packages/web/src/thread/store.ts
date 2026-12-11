@@ -1906,11 +1906,14 @@ export function createThreadEngine(client: ThreadClient) {
     return result.revision;
   }
 
-  async function listPlugins(instanceId?: string): Promise<PluginManifest[]> {
-    const result = instanceId
-      ? await pluginRpc<{ plugins: PluginManifest[] }>(
-        client, "plugins.list", { instanceId }, { instanceId },
-      )
+  /**
+   * `plugins.list` is an empty-input RPC, so the instance goes in the routing
+   * envelope only — the input itself must stay `{}` or the kernel's strict
+   * schema rejects it.
+   */
+  async function listPlugins(routing?: RpcRouting): Promise<PluginManifest[]> {
+    const result = routing
+      ? await pluginRpc<{ plugins: PluginManifest[] }>(client, "plugins.list", {}, routing)
       : await client.rpc["plugins.list"]({});
     const plugins = result.plugins as PluginManifest[];
     data.plugins = plugins;

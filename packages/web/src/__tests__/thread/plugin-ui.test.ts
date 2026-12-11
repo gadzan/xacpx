@@ -501,13 +501,15 @@ describe("PluginUIHost", () => {
     const scope = { current: null as { instanceId: string; threadId: string } | null };
     const loaded: string[] = [];
     const fake = fakeClient({
-      "plugins.list": (_input, routing) => {
+      "plugins.list": (input, routing) => {
         const id = routing?.instanceId;
+        if (Object.keys(input as object).length > 0) throw new Error("plugins.list schema rejects extra input");
         if (!id || !byInstance[id]) throw new Error("plugins.list without confirmed instance");
         return { plugins: byInstance[id].plugins };
       },
       "plugin.market.catalog": (input, routing) => {
-        const id = routing?.instanceId ?? (input as { instanceId?: string } | undefined)?.instanceId;
+        const id = routing?.instanceId;
+        if (Object.keys(input as object).length > 0) throw new Error("catalog schema rejects extra input");
         if (!id || !byInstance[id]) throw new Error("catalog 400: no instance");
         return { plugins: byInstance[id].catalog };
       },
@@ -528,7 +530,8 @@ describe("PluginUIHost", () => {
     await flushPromises();
     expect(loaded).toEqual(["/api/instances/i-a/plugins/plug-a/web/asset.js?v=1"]);
     const catalogCall = fake.calls.find((c) => c.name === "plugin.market.catalog");
-    expect(catalogCall?.routing?.instanceId ?? (catalogCall?.input as { instanceId?: string })?.instanceId).toBe("i-a");
+    expect(catalogCall?.routing?.instanceId).toBe("i-a");
+    expect(catalogCall?.input).toEqual({});
 
     scope.current = { instanceId: "i-b", threadId: "t1" };
     await host.refresh();
