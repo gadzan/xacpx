@@ -30,7 +30,7 @@ import { resolveConfigPathForCurrentEnv } from "./config/config-path.js";
 import {
   parseAutoUpdateWindow,
   type AutoUpdateWindow,
-} from "./updater/auto-update-policy.js";
+} from "@ganglion/xacpx-relay-protocol/auto-update";
 
 export type AutoUpdateCliCommand = "status" | "enable" | "disable";
 
