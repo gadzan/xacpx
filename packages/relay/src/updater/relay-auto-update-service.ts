@@ -21,9 +21,13 @@
 // relaunches it. The hub itself never relaunches —
 // and must never exit without a supervisor.
 //
-// Hosting gate: only an explicitly supervised process (systemd INVOCATION_ID
-// or pm2 markers) may auto-update. Docker containers, source/dev runs and
-// plain foreground processes classify as unsupported/dev and never apply.
+// Hosting gate: only a process that explicitly declares a relauncher
+// that restarts it on a clean exit 0 (the production `start` entry under
+// systemd Restart=always) may auto-update. systemd/pm2 environment
+// markers alone do not prove that contract (pm2's default form only
+// autorestarts on abnormal exits), so they never qualify on their own.
+// Docker containers, source/dev runs and plain foreground processes
+// classify as unsupported/dev and never apply.
 //
 // Failure ledger lives in relay_settings next to the config; after
 // AUTO_UPDATE_BACKOFF_FAILURE_THRESHOLD failures for the same target the
@@ -92,6 +96,15 @@ export interface RelayAutoUpdateClassifyInput {
   entryPath?: string | null;
   supervised?: boolean;
   inContainer?: boolean;
+  /**
+   * Explicit declaration, made by the production entry point
+   * (`xacpx-relay start` under a supervisor configured with
+   * Restart=always), that a clean exit 0 will be relaunched. Systemd/pm2
+   * environment markers alone do NOT prove this: pm2's default form
+   * autorestarts only on abnormal exits, so a hand-off exit strands the
+   * hub. Only `start` may pass true; management CLI processes never do.
+   */
+  relaunchDeclared?: boolean;
 }
 
 export interface RelayAutoUpdateServiceDeps {
@@ -198,6 +211,9 @@ export class RelayAutoUpdateService {
   private failures: RelayAutoUpdateFailureRecord | null = null;
   private failuresLoaded = false;
   private lastBusyAtMs: number | null = null;
+  /** Latest version from the last background refresh; null until one runs. Snapshots read this and never probe. */
+  private latestVersionCache: string | null = null;
+  private refreshInFlight: Promise<void> | null = null;
   private applying = false;
   /**
    * Target already installed on disk whose relaunch handoff was deferred
@@ -219,10 +235,13 @@ export class RelayAutoUpdateService {
     this.now = deps.now ?? (() => Date.now());
     this.packageName = deps.packageName ?? RELAY_PACKAGE_NAME;
     // Classify once at the process boundary: entry path, container marker
-    // and supervisor presence never change for this process's lifetime.
+    // and the relaunch declaration never change for this process's lifetime.
+    // Presence of systemd/pm2 markers alone is NOT support: only an
+    // explicit declaration (made by the production `start` entry) that a
+    // clean exit 0 will be relaunched (systemd Restart=always) qualifies.
     this.runtime = classifyRelayRuntime({
       entryPath: deps.classifyInput?.entryPath ?? process.argv[1],
-      supervised: deps.classifyInput?.supervised ?? isRelaySupervisedEnv(process.env),
+      supervised: deps.classifyInput?.supervised === true && deps.classifyInput?.relaunchDeclared === true,
       inContainer: deps.classifyInput?.inContainer ?? isInContainer(),
     });
   }
@@ -248,18 +267,66 @@ export class RelayAutoUpdateService {
   }
 
   /**
-   * Evaluate the current inputs. Never installs or hands off; drives
-   * both the poll loop gate and the admin GET snapshot. Reports the
-   * RUNNING process's version (sampled at construction), so a just-
-   * installed target still shows as an available update until relaunch.
+   * Refresh the cached latest version from the network. Only the
+   * background poll (started by `start()`) may call this; read paths
+   * never do. Disabled/unsupported/dev/service-not-started states
+   * skip the probe entirely (zero spawn), so a default-off hub makes
+   * no npm call every 30s.
    */
-  async evaluate(): Promise<RelayAutoUpdateSnapshot> {
-    const nowMs = this.now();
-    await this.ensureFailuresLoaded();
+  async refreshLatestVersion(): Promise<void> {
+    if (this.refreshInFlight) return this.refreshInFlight;
+    this.refreshInFlight = (async () => {
+      const config = this.getConfig();
+      if (!config.enabled || this.runtime !== "supported") return;
+      const latest = await this.safeFetchLatest();
+      if (latest != null) this.latestVersionCache = latest;
+    })();
+    try {
+      await this.refreshInFlight;
+    } finally {
+      this.refreshInFlight = null;
+    }
+  }
+
+  /**
+   * Read-only snapshot for the authenticated GET and other read
+   * paths. Never probes the network, never samples activity, never
+   * moves the busy clock: it returns the saved config plus the last
+   * background-refreshed latest version (null until a poll refresh
+   * has run). Synchronous on purpose — a GET cannot spawn work.
+   */
+  getSnapshot(): RelayAutoUpdateSnapshot {
     const config = this.getConfig();
-    const latestVersion = await this.safeFetchLatest();
-    const { busy, busyProbeFailed } = this.sampleBusy(nowMs);
-    const blockReason = getAutoUpdateBlockReason({
+    const latestVersion = this.latestVersionCache;
+    return {
+      ...config,
+      runtime: this.runtime,
+      blockReason: this.computeBlockReason(config, latestVersion, this.now(), this.sampleBusyPeek()),
+      currentVersion: this.runningVersion,
+      latestVersion,
+      failureCount: this.failures?.version === latestVersion ? (this.failures?.count ?? 0) : 0,
+    };
+  }
+
+  private sampleBusyPeek(): { busy: AutoUpdateBusyState; busyProbeFailed: boolean } {
+    try {
+      const counts = this.activityCounts();
+      return {
+        busy: counts.pending > 0 || counts.remoteLeases > 0 || counts.desktopStreams > 0,
+        busyProbeFailed: false,
+      };
+    } catch {
+      return { busy: "unknown", busyProbeFailed: true };
+    }
+  }
+
+  private computeBlockReason(
+    config: RelayAutoUpdateConfig,
+    latestVersion: string | null,
+    nowMs: number,
+    sampled: { busy: AutoUpdateBusyState; busyProbeFailed: boolean },
+  ): AutoUpdateBlockReason | null {
+    return getAutoUpdateBlockReason({
       enabled: config.enabled,
       runtime: this.runtime,
       currentVersion: this.runningVersion,
@@ -267,8 +334,8 @@ export class RelayAutoUpdateService {
       applying: this.applying,
       autoUpdateWindow: config.window,
       nowMs,
-      busy,
-      busyProbeFailed,
+      busy: sampled.busy,
+      busyProbeFailed: sampled.busyProbeFailed,
       lastBusyAtMs: this.lastBusyAtMs,
       quietPeriodSeconds: config.quietPeriodSeconds,
       targetVersion: latestVersion,
@@ -276,6 +343,24 @@ export class RelayAutoUpdateService {
       failureCount: this.failures?.count ?? 0,
       nextRetryAtMs: this.failures?.nextRetryAtMs ?? null,
     });
+  }
+
+  /**
+   * Evaluate the current inputs with fresh activity sampling (which
+   * stamps the busy clock). Poll-path only — `runRound` calls this;
+   * the read-only GET uses {@link getSnapshot} instead. Reports the
+   * RUNNING process's version (sampled at construction), so a just-
+   * installed target still shows as an available update until relaunch.
+   */
+  async evaluate(): Promise<RelayAutoUpdateSnapshot> {
+    const nowMs = this.now();
+    await this.ensureFailuresLoaded();
+    const config = this.getConfig();
+    const { busy, busyProbeFailed } = this.sampleBusy(nowMs);
+    const latestVersion = config.enabled && this.runtime === "supported"
+      ? (await this.safeFetchLatest())
+      : this.latestVersionCache;
+    const blockReason = this.computeBlockReason(config, latestVersion, nowMs, { busy, busyProbeFailed });
     return {
       ...config,
       runtime: this.runtime,
@@ -365,10 +450,14 @@ export class RelayAutoUpdateService {
 
   start(intervalMs: number = AUTO_UPDATE_POLL_INTERVAL_MS): () => void {
     if (this.timer) return () => this.dispose();
+    // Kick off a refresh immediately so an enabled hub learns the
+    // latest version without waiting a full interval; refreshLatest-
+    // Version itself gates on enabled/supported (zero spawn otherwise).
+    void this.refreshLatestVersion().catch(() => {});
     this.timer = setInterval(() => {
       if (this.roundInFlight) return;
       this.roundInFlight = true;
-      void this.runRound().catch(() => {}).finally(() => { this.roundInFlight = false; });
+      void (async () => { await this.refreshLatestVersion(); await this.runRound(); })().catch(() => {}).finally(() => { this.roundInFlight = false; });
     }, intervalMs);
     this.timer.unref?.();
     return () => this.dispose();

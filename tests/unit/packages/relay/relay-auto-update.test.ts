@@ -40,7 +40,8 @@ function makeService(settings: RelaySettingsStore, overrides: {
   latest?: string | null;
   applyImpl?: (input: RelayAutoUpdateApplyInput) => Promise<void>;
   nowValue?: number;
-  classifyInput?: { entryPath?: string | null; supervised?: boolean; inContainer?: boolean };
+  classifyInput?: { entryPath?: string | null; supervised?: boolean; inContainer?: boolean; relaunchDeclared?: boolean };
+  fetchCounter?: { calls: number };
 } = {}) {
   const applied: RelayAutoUpdateApplyInput[] = [];
   const handedOff: RelayAutoUpdateApplyInput[] = [];
@@ -51,7 +52,7 @@ function makeService(settings: RelaySettingsStore, overrides: {
       if (overrides.countsError) throw new Error("counts exploded");
       return overrides.counts ?? { pending: 0, remoteLeases: 0, desktopStreams: 0 };
     },
-    fetchLatestVersion: async () => overrides.latest === undefined ? "0.15.0" : overrides.latest,
+    fetchLatestVersion: async () => { if (overrides.fetchCounter) overrides.fetchCounter.calls += 1; return overrides.latest === undefined ? "0.15.0" : overrides.latest; },
     readCurrentVersion: () => "0.14.0",
     installUpdate: async (input: RelayAutoUpdateApplyInput) => {
       applied.push(input);
@@ -59,7 +60,7 @@ function makeService(settings: RelaySettingsStore, overrides: {
     },
     handOffForRelaunch: async (input) => { handedOff.push(input); },
     now: () => now,
-    classifyInput: overrides.classifyInput ?? { entryPath: ENTRY, supervised: true, inContainer: false },
+    classifyInput: overrides.classifyInput ?? { entryPath: ENTRY, supervised: true, inContainer: false, relaunchDeclared: true },
   });
   return { service, applied, handedOff, setNow: (value: number) => { now = value; }, advance: (ms: number) => { now += ms; } };
 }
@@ -132,7 +133,7 @@ describe("RelayAutoUpdateService gating", () => {
       installUpdate: async (input) => { applied.push(input); },
       handOffForRelaunch: async () => {},
       now: () => now,
-      classifyInput: { entryPath: ENTRY, supervised: true },
+      classifyInput: { entryPath: ENTRY, supervised: true, relaunchDeclared: true },
     });
     expect((await service.runRound()).blockReason).toBe("busy");
     counts = { pending: 0, remoteLeases: 0, desktopStreams: 0 };
@@ -216,7 +217,7 @@ describe("RelayAutoUpdateService gating", () => {
       installUpdate: async (input) => { installedSpecs.push(`${input.packageName}@${input.targetVersion}`); markInstalling(); await installGate; },
       handOffForRelaunch: async (input) => { handedOff.push(input); },
       now: () => NOW,
-      classifyInput: { entryPath: ENTRY, supervised: true },
+      classifyInput: { entryPath: ENTRY, supervised: true, relaunchDeclared: true },
     });
     const roundPromise = service.runRound();
     await installing;
@@ -266,7 +267,7 @@ describe("RelayAutoUpdateService gating", () => {
         void input;
       },
       now: () => NOW,
-      classifyInput: { entryPath: ENTRY, supervised: true },
+      classifyInput: { entryPath: ENTRY, supervised: true, relaunchDeclared: true },
     });
     const roundPromise = service.runRound();
     await installing;
@@ -320,7 +321,7 @@ describe("RelayAutoUpdateService gating", () => {
       },
       handOffForRelaunch: async (input) => { handedOff.push(input); },
       now: () => NOW,
-      classifyInput: { entryPath: ENTRY, supervised: true },
+      classifyInput: { entryPath: ENTRY, supervised: true, relaunchDeclared: true },
     });
     const round = await service.runRound();
     expect(installedSpecs).toEqual(["@ganglion/xacpx-relay@0.15.0"]);
@@ -340,7 +341,7 @@ describe("RelayAutoUpdateService gating", () => {
       installUpdate: async () => { throw new Error("must not reinstall"); },
       handOffForRelaunch: async () => { throw new Error("must not hand off"); },
       now: () => NOW,
-      classifyInput: { entryPath: ENTRY, supervised: true },
+      classifyInput: { entryPath: ENTRY, supervised: true, relaunchDeclared: true },
     });
     const after = await relaunched.evaluate();
     expect(after.currentVersion).toBe("0.15.0");
@@ -359,7 +360,7 @@ describe("RelayAutoUpdateService gating", () => {
       installUpdate: async () => {},
       handOffForRelaunch: async () => {},
       now: () => NOW,
-      classifyInput: { entryPath: ENTRY, supervised: true },
+      classifyInput: { entryPath: ENTRY, supervised: true, relaunchDeclared: true },
     });
     expect(reads).toBe(1);
     diskVersion = "0.15.0";
@@ -376,6 +377,85 @@ describe("RelayAutoUpdateService gating", () => {
       .toEqual({ enabled: true, window: { startHour: 23, durationHours: 2 }, quietPeriodSeconds: 60 });
   });
 });
+
+describe("snapshot/refresh separation and explicit relaunch declaration", () => {
+  it("disabled rounds never probe the latest version", async () => {
+    const { settings } = await makeSettings();
+    const counter = { calls: 0 };
+    const { service, applied, handedOff } = makeService(settings, { fetchCounter: counter });
+    for (let i = 0; i < 4; i += 1) {
+      const round = await service.runRound();
+      expect(round.blockReason).toBe("disabled");
+      expect(round.applied).toBe(false);
+    }
+    expect(counter.calls).toBe(0);
+    expect(applied).toHaveLength(0);
+    expect(handedOff).toHaveLength(0);
+  });
+
+  it("snapshot() never probes the network and never moves the busy clock", async () => {
+    const { settings } = await makeSettings();
+    const counter = { calls: 0 };
+    let counts: Counts = { pending: 1, remoteLeases: 0, desktopStreams: 0 };
+    const { service, setNow } = makeService(settings, { fetchCounter: counter, counts });
+    // Busy now (t=NOW): a real round would stamp lastBusyAt=NOW.
+    await service.runRound();
+    expect(counter.calls).toBe(0); // disabled: still no probe
+    // Move time forward and go idle; repeated snapshots must not stamp.
+    setNow(NOW + 60_000);
+    counts = { pending: 0, remoteLeases: 0, desktopStreams: 0 };
+    const a = service.getSnapshot();
+    const b = service.getSnapshot();
+    expect(counter.calls).toBe(0);
+    expect(a).toEqual(b);
+    expect(a.latestVersion).toBeNull();
+    expect(a.blockReason).toBe("disabled");
+  });
+
+  it("GET snapshot does not delay a later quiet-period evaluation", async () => {
+    const { settings } = await makeSettings();
+    enable(settings, 60);
+    const counter = { calls: 0 };
+    const box: { counts: Counts } = { counts: { pending: 1, remoteLeases: 0, desktopStreams: 0 } };
+    const { service, applied, setNow } = makeService(settings, {
+      fetchCounter: counter,
+      counts: box.counts,
+      classifyInput: { entryPath: ENTRY, supervised: true, inContainer: false, relaunchDeclared: true },
+    });
+    // makeService captured the initial counts object; mutate its fields
+    // (the closure reads overrides.counts by reference).
+    const liveCounts = box.counts;
+    await service.runRound(); // busy at NOW -> lastBusyAt = NOW
+    // Read snapshots while still busy: must not push lastBusyAt forward.
+    setNow(NOW + 30_000);
+    service.getSnapshot();
+    // Idle from t=NOW+40s; quiet=60s from last REAL busy (NOW) elapses at NOW+60s.
+    setNow(NOW + 40_000);
+    liveCounts.pending = 0;
+    service.getSnapshot();
+    setNow(NOW + 61_000);
+    const round = await service.runRound();
+    expect(applied).toHaveLength(1);
+    expect(round.applied).toBe(true);
+  });
+
+  it("without an explicit relaunch declaration the hub never installs, even under systemd/pm2 markers", async () => {
+    const { settings } = await makeSettings();
+    enable(settings);
+    const counter = { calls: 0 };
+    const { service, applied, handedOff } = makeService(settings, {
+      fetchCounter: counter,
+      classifyInput: { entryPath: ENTRY, supervised: true, inContainer: false, relaunchDeclared: false },
+    });
+    const round = await service.runRound();
+    expect(round.applied).toBe(false);
+    expect(applied).toHaveLength(0);
+    expect(handedOff).toHaveLength(0);
+    expect(service.getRuntimeKind()).not.toBe("supported");
+    expect(counter.calls).toBe(0);
+  });
+}
+);
 
 describe("public activity counts", () => {
   it("gateway counts pending RPCs and leases without exposing maps", async () => {
@@ -424,7 +504,7 @@ describe("auto-update HTTP surface (read-only) + local CLI writer", () => {
       readCurrentVersion: () => "0.14.0",
       installUpdate: async () => {},
       handOffForRelaunch: async () => {},
-      classifyInput: { entryPath: ENTRY, supervised: true },
+      classifyInput: { entryPath: ENTRY, supervised: true, relaunchDeclared: true },
     });
     const app = createApp({ accounts, instances, gateway, relayAutoUpdate: service });
     const account = accounts.createAccount("u-admin");

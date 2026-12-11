@@ -59,6 +59,13 @@ export interface CreateRuntimeOptions {
   now?: () => Date;
   /** Wave 29 phase 3 seams; split fake install+handoff keeps tests off the real installer. */
   relayAutoUpdate?: Pick<RelayAutoUpdateServiceDeps, "installUpdate" | "handOffForRelaunch" | "fetchLatestVersion" | "classifyInput"> | false;
+  /**
+   * True only for the production serving entry (`startRelayServer`):
+   * declares this process runs under a supervisor that relaunches on a
+   * clean exit 0 (systemd Restart=always). Management CLI processes
+   * must never set it — they are not the hub runtime.
+   */
+  relaunchDeclared?: boolean;
 }
 
 export async function createRelayRuntime(
@@ -132,9 +139,17 @@ export async function createRelayRuntime(
     ...(relayAutoUpdateOptions?.installUpdate ? { installUpdate: relayAutoUpdateOptions.installUpdate } : {}),
     ...(relayAutoUpdateOptions?.handOffForRelaunch ? { handOffForRelaunch: relayAutoUpdateOptions.handOffForRelaunch } : {}),
     ...(relayAutoUpdateOptions?.fetchLatestVersion ? { fetchLatestVersion: relayAutoUpdateOptions.fetchLatestVersion } : {}),
-    ...(relayAutoUpdateOptions?.classifyInput ? { classifyInput: relayAutoUpdateOptions.classifyInput } : {}),
+    classifyInput: {
+      ...(relayAutoUpdateOptions?.classifyInput ?? {}),
+      ...(options.relaunchDeclared === true
+        ? { relaunchDeclared: true }
+        : { supervised: relayAutoUpdateOptions?.classifyInput?.supervised ?? false }),
+    },
   });
-  if (relayAutoUpdateOptions) relayAutoUpdate.start();
+  // Only the production serving process starts the updater poll. A
+  // management CLI builds the runtime to read/write config and must
+  // not start polling, probing, or impersonate the hub runtime.
+  if (relayAutoUpdateOptions && options.serving === true) relayAutoUpdate.start();
   const app = createApp({
     accounts,
     instances,
@@ -195,6 +210,7 @@ export async function startRelayServer(options: StartRelayOptions): Promise<Runn
     ...(options.webRoot ? { webRoot: options.webRoot } : {}),
     ...(options.webShellBundleRoot ? { webShellBundleRoot: options.webShellBundleRoot } : {}),
     serving: true,
+    relaunchDeclared: true,
     ...(options.requestTimeoutMs !== undefined ? { requestTimeoutMs: options.requestTimeoutMs } : {}),
     ...(options.vapid !== undefined ? { vapid: options.vapid } : {}),
     ...(options.trustProxy !== undefined ? { trustProxy: options.trustProxy } : {}),

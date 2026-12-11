@@ -649,7 +649,8 @@ export function createApp(deps: AppDeps): Hono<Vars> {
   // `add token`). There is deliberately no PATCH endpoint.
   app.get("/api/relay/auto-update", async (c) => {
     if (!deps.relayAutoUpdate) return c.json({ error: "auto-update-unavailable" }, 503);
-    const snapshot = await deps.relayAutoUpdate.evaluate();
+    // Read-only snapshot: never probes the network or stamps activity.
+    const snapshot = deps.relayAutoUpdate.getSnapshot();
     return c.json({
       autoUpdate: snapshot,
       writable: false,
