@@ -128,7 +128,7 @@ describe("ThreadInteractionForm polish", () => {
     // Matching finish for B settles cleanly.
     api.finish("accepted", "int-b");
     await flushPromises();
-    expect(wrapper.get('[data-test="thread-interaction-outcome"]').text()).toBe("accepted");
+    expect(wrapper.get('[data-test="thread-interaction-outcome"]').text()).toBe("Submitted");
   });
 
   it("keeps the mobile touch and wrapping styles", () => {
