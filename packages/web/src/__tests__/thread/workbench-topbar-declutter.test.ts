@@ -341,7 +341,9 @@ describe("motion language foundation", () => {
 
   it("keeps the topbar usable at narrow desktop widths with both side panels open", () => {
     expect(SHELL).toContain("@media (max-width: 1439px) and (min-width: 1024px)");
-    expect(SHELL).toContain("top: 3.25rem");
+    // Docked below the topbar, plus the measured remote-control notice height
+    // when a lease is held (0px otherwise, so the plain 3.25rem dock remains).
+    expect(SHELL).toContain("top: calc(3.25rem + var(--remote-control-notice-height, 0px))");
     expect(SHELL).toContain(".workbench-shell.sidebar-collapsed .workbench-files { left: 0; }");
   });
 

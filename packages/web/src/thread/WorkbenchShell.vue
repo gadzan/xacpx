@@ -49,6 +49,7 @@ import { loadDesktopEntry, desktopEntryVisible } from "../lib/desktop-stream-cap
 import type { DesktopEntryDecision } from "../lib/desktop-entry";
 import ConnectionBadge from "../components/ConnectionBadge.vue";
 import MobileConnStrip from "../components/MobileConnStrip.vue";
+import RemoteControlNotice from "../components/RemoteControlNotice.vue";
 import EmptySessionState from "../components/EmptySessionState.vue";
 import ToastHost from "../components/ToastHost.vue";
 import MobileSessionBar from "../components/MobileSessionBar.vue";
@@ -1312,6 +1313,12 @@ onBeforeUnmount(() => {
 
     <main class="workbench-main">
       <MobileConnStrip v-if="!isMobile" :status="connection.status.value" :locale="activeLocale" />
+      <RemoteControlNotice
+        v-if="activeScope?.instanceId"
+        :store="store"
+        :instance-id="activeScope.instanceId"
+        :locale="activeLocale"
+      />
       <header v-if="!isMobile" class="workbench-toolbar">
         <div class="workbench-toolbar-group workbench-toolbar-lead">
           <button
@@ -1857,6 +1864,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .workbench-shell {
+  --remote-control-notice-height: 0px;
   position: relative;
   display: flex;
   min-width: 0;
@@ -2051,8 +2059,8 @@ onBeforeUnmount(() => {
   /* Narrow desktop docks the files panel below the topbar (see below); the
      leave rule must keep that docked top, or the panel jumps 52px mid-exit. */
   @media (max-width: 1439px) {
-    .workbench-files.ui-drawer-left-leave-active { top: 3.25rem; }
-    .workbench-shell.sidebar-collapsed .workbench-files.ui-drawer-left-leave-active { top: 3.25rem; }
+    .workbench-files.ui-drawer-left-leave-active { top: calc(3.25rem + var(--remote-control-notice-height, 0px)); }
+    .workbench-shell.sidebar-collapsed .workbench-files.ui-drawer-left-leave-active { top: calc(3.25rem + var(--remote-control-notice-height, 0px)); }
   }
 }
 /* Narrow desktop: both side panels would leave the conversation no room at
@@ -2063,7 +2071,7 @@ onBeforeUnmount(() => {
    stays visible and clickable. The plugins panel has the same treatment with
    its own rule below. Wider windows keep the three-column workbench. */
 @media (max-width: 1439px) and (min-width: 1024px) {
-  .workbench-files { position: fixed; top: 3.25rem; bottom: 0; left: 14.5rem; z-index: 34; height: auto; border-left: 1px solid var(--hairline); }
+  .workbench-files { position: fixed; top: calc(3.25rem + var(--remote-control-notice-height, 0px)); bottom: 0; left: 14.5rem; z-index: 34; height: auto; border-left: 1px solid var(--hairline); }
   .workbench-shell.sidebar-collapsed .workbench-files { left: 0; }
 }
 .workbench-main {
@@ -2482,13 +2490,13 @@ onBeforeUnmount(() => {
     z-index: 35;
   }
   @media (max-width: 1439px) {
-    .workbench-plugins.ui-drawer-right-leave-active { top: 3.25rem; }
+    .workbench-plugins.ui-drawer-right-leave-active { top: calc(3.25rem + var(--remote-control-notice-height, 0px)); }
   }
 }
 /* See the files drawer above: at narrow desktop widths the plugins panel
    docks below the topbar instead of squeezing the conversation column. */
 @media (max-width: 1439px) and (min-width: 1024px) {
-  .workbench-plugins { position: fixed; top: 3.25rem; right: 0; bottom: 0; z-index: 35; height: auto; border-right: 1px solid var(--hairline); }
+  .workbench-plugins { position: fixed; top: calc(3.25rem + var(--remote-control-notice-height, 0px)); right: 0; bottom: 0; z-index: 35; height: auto; border-right: 1px solid var(--hairline); }
 }
 .workbench-plugins-close {
   position: absolute;
