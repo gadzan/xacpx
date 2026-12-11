@@ -27,6 +27,12 @@ const outcome = ref<"accepted" | "declined" | "cancelled" | "withdrawn" | "gone"
 const settled = computed(() => props.settledOutcome ?? outcome.value);
 const receiptDismissed = ref(false);
 const answerExpanded = ref(false);
+/** Per-instance id for the expanded answer region. `useId()` is not unique
+ *  for components mounted without a shared app instance (both split panes
+ *  would get `v-0`), so combine Vue's id with the interaction id, which is
+ *  unique per receipt: each pane's toggle controls its OWN region carrying
+ *  the actual answer text. */
+const answerRegionId = `thread-interaction-region-${props.interaction.id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
 const answerEchoEl = ref<HTMLElement | null>(null);
 /** Whether the two-line clamp actually hides part of the echo right now.
  *  Measured from the rendered element (scrollHeight vs clientHeight), not
@@ -303,6 +309,7 @@ defineExpose({ finish, fail });
         >{{ submittedAnswer }}</span>
         <span
           v-if="submittedAnswer && answerExpanded"
+          :id="answerRegionId"
           class="thread-interaction-submitted-full"
           data-test="thread-interaction-submitted-full"
           tabindex="0"
@@ -313,11 +320,10 @@ defineExpose({ finish, fail });
           class="thread-interaction-submitted-toggle"
           data-test="thread-interaction-submitted-toggle"
           :aria-expanded="answerExpanded"
-          aria-controls="thread-interaction-submitted-region"
+          :aria-controls="answerRegionId"
           @click="answerExpanded = !answerExpanded"
         >{{ expandLabel }}<ChevronDown :size="14" class="thread-interaction-toggle-chevron" :class="{ 'is-open': answerExpanded }" aria-hidden="true" /></button>
       </div>
-      <span id="thread-interaction-submitted-region" class="thread-interaction-receipt-region" aria-hidden="true" />
       <button
         type="button"
         class="thread-interaction-receipt-close"
@@ -496,7 +502,6 @@ defineExpose({ finish, fail });
 .thread-interaction-submitted-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .thread-interaction-toggle-chevron { transition: transform var(--dur-fast, 120ms) var(--ease, cubic-bezier(.23, 1, .32, 1)); }
 .thread-interaction-toggle-chevron.is-open { transform: rotate(180deg); }
-.thread-interaction-receipt-region { display: none; }
 .thread-interaction-receipt-close {
   display: inline-grid;
   flex: none;
@@ -679,8 +684,8 @@ defineExpose({ finish, fail });
   color: var(--fg);
   font-size: 0.8125rem;
   line-height: 1.45;
-  /* Short selectable echo: a 4000-character answer shows two lines here;
-     the full text stays in the title and remains selectable in the DOM. */
+  /* Two-line selectable echo; when the clamp actually hides text
+     (measured, see answerTruncated) the toggle below expands it inline. */
   max-height: calc(1.45em * 2);
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -715,7 +720,9 @@ defineExpose({ finish, fail });
   .thread-interaction-input,
   .thread-permission-action,
   .thread-interaction-primary,
-  .thread-interaction-secondary {
+  .thread-interaction-secondary,
+  .thread-interaction-submitted-toggle,
+  .thread-interaction-receipt-close {
     min-height: 2.75rem;
   }
 }

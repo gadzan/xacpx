@@ -270,6 +270,58 @@ describe("ThreadInteractionForm overlay", () => {
     restore();
   });
 
+  it("gives each pane's expanded answer a unique aria-controls target carrying the content", async () => {
+    const restore = stubClampHeights();
+    function mountReceipt(threadId: string, id: string) {
+      const pane = document.createElement("article");
+      pane.className = "thread-pane";
+      pane.setAttribute("data-thread-key", `i1:${threadId}`);
+      document.body.append(pane);
+      const wrapper = mount(ThreadInteractionForm, {
+        attachTo: pane,
+        props: {
+          interaction: makeInteraction(threadId, { id, kind: "question", prompt: "Long?", status: "answered", answer: "x".repeat(4000) }),
+          agentName: "Codex",
+          locale: "en",
+          settledOutcome: "accepted",
+        },
+      });
+      wrappers.push(wrapper);
+      return wrapper;
+    }
+    const first = mountReceipt("t-first", "int-a11y-1");
+    const second = mountReceipt("t-second", "int-a11y-2");
+    await flushPromises();
+    await flushPromises();
+
+    for (const wrapper of [first, second]) {
+      const toggle = wrapper.get('[data-test="thread-interaction-submitted-toggle"]');
+      expect(toggle.attributes("aria-expanded")).toBe("false");
+      await toggle.trigger("click");
+      await flushPromises();
+    }
+    const controls = [first, second].map((wrapper) => wrapper.get('[data-test="thread-interaction-submitted-toggle"]').attributes("aria-controls"));
+    expect(controls[0]).toBeTruthy();
+    expect(controls[1]).toBeTruthy();
+    expect(controls[0]).not.toBe(controls[1]);
+    // Each controls id resolves (in that pane) to the element actually
+    // carrying the expanded answer text — never a shared empty placeholder.
+    const targets = [first, second].map((wrapper, index) => {
+      const pane = wrapper.element.closest(".thread-pane") as HTMLElement | null;
+      expect(pane).not.toBeNull();
+      const target = pane!.querySelector(`[id="${controls[index]}"]`) as HTMLElement | null;
+      expect(target).not.toBeNull();
+      expect(target!.getAttribute("data-test")).toBe("thread-interaction-submitted-full");
+      expect(target!.textContent?.length).toBe(4000);
+      return target;
+    });
+    expect(targets[0]).not.toBe(targets[1]);
+    // No duplicate ids anywhere for the controlled regions.
+    const allIds = [...document.querySelectorAll("[id]")].map((el) => el.id).filter((id) => id.includes("submitted"));
+    expect(new Set(allIds).size).toBe(allIds.length);
+    restore();
+  });
+
   it("renders a settled receipt without a dialog and collapses it in place", async () => {
     const longAnswer = "x".repeat(4000);
     const wrapper = mount(ThreadInteractionForm, {
