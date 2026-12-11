@@ -246,6 +246,38 @@ describe("runHelper ordering", () => {
     ]);
   });
 
+  it("stop failure writes the failed ledger entry and never installs or launches", async () => {
+    // If the old daemon cannot be stopped, the helper must still record
+    // the failure (prior+1, backoff at threshold) so the next round does
+    // not blindly respawn it forever. No install, no rollback install,
+    // no launch: the old daemon is still running on the old version.
+    const payload = buildHelperPayload({ ...APPLY_INPUT, priorFailureCount: 0 });
+    const order: string[] = [];
+    const results: unknown[] = [];
+    await expect(runHelper(payload, {
+      stopProcess: async () => { order.push("stop"); throw new Error("daemon pid 4242 did not stop"); },
+      installPackage: async (spec) => { order.push(`install:${spec}`); },
+      launchDaemon: async () => { order.push("launch"); return 9999; },
+      writeResult: async (result) => { results.push(result); },
+      log: () => {},
+    })).rejects.toThrow("did not stop");
+    expect(order).toEqual(["stop"]);
+    expect(results).toEqual([
+      expect.objectContaining({ targetVersion: "1.2.4", currentVersion: "1.2.3", status: "failed", failureCount: 1, nextRetryAtMs: null }),
+    ]);
+    const error = await runHelper(buildHelperPayload({ ...APPLY_INPUT, priorFailureCount: 2 }), {
+      stopProcess: async () => { throw new Error("daemon pid 4242 did not stop"); },
+      installPackage: async () => { order.push("install"); },
+      launchDaemon: async () => { order.push("launch"); return 9999; },
+      writeResult: async () => {},
+      log: () => {},
+    }).catch((cause: unknown) => cause);
+    const withResult = error as { autoUpdateResult?: { failureCount: number; nextRetryAtMs: number | null } };
+    expect(withResult.autoUpdateResult?.failureCount).toBe(3);
+    expect(withResult.autoUpdateResult?.nextRetryAtMs).toBeGreaterThan(Date.now());
+    expect(order).toEqual(["stop"]);
+  });
+
   it("real payload rolls back to currentVersion on install failure and writes failed result", async () => {
     const payload = buildHelperPayload({ ...APPLY_INPUT, priorFailureCount: 2 });
     const order: string[] = [];
