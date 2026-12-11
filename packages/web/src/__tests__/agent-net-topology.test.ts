@@ -1,0 +1,132 @@
+import { createPinia, setActivePinia } from "pinia";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { flushPromises, mount } from "@vue/test-utils";
+import AgentNetTopology from "../settings/AgentNetTopology.vue";
+import { signalBars } from "../settings/signal-meter";
+import AgentNetSection from "../settings/AgentNetSection.vue";
+import RemoteControlSection from "../settings/RemoteControlSection.vue";
+import { createThreadEngine } from "../thread/store";
+import { fakeClient } from "./thread/helpers";
+
+beforeEach(() => { setActivePinia(createPinia()); vi.clearAllMocks(); });
+afterEach(() => { document.body.innerHTML = ""; });
+
+function makeStore(handlers: Record<string, (input: unknown) => unknown>) {
+  const fake = fakeClient(handlers);
+  return { fake, store: createThreadEngine(fake.client) };
+}
+
+const scope = { instanceId: "i1", threadId: "t1" };
+const state = { safeMode: false, activeScope: scope, activeView: null, locale: "en", theme: "light" as const };
+
+describe("SignalMeter thresholds", () => {
+  it("maps RTT to the Cindy 4-bar scale", () => {
+    expect(signalBars({ instanceId: "a", latencyMs: 12 })).toBe(4);
+    expect(signalBars({ instanceId: "a", latencyMs: 40 })).toBe(4);
+    expect(signalBars({ instanceId: "a", latencyMs: 41 })).toBe(3);
+    expect(signalBars({ instanceId: "a", latencyMs: 180 })).toBe(3);
+    expect(signalBars({ instanceId: "a", latencyMs: 181 })).toBe(2);
+    expect(signalBars({ instanceId: "a", latencyMs: 400 })).toBe(2);
+    expect(signalBars({ instanceId: "a", latencyMs: 401 })).toBe(1);
+    expect(signalBars({ instanceId: "a" })).toBe(0);
+  });
+});
+
+describe("AgentNetTopology", () => {
+  it("renders hub, nodes and inspector actions, and emits select/probe/message/savePath", async () => {
+    const peers = [
+      { instanceId: "peer-mac", name: "MacBook Pro", online: true, platform: "macOS", preferredPath: "webrtc-p2p", activePath: "webrtc-p2p", latencyMs: 18, capabilities: ["desktop", "files"] },
+      { instanceId: "peer-win", name: "Windows PC", online: false, platform: "Windows", preferredPath: "relay", activePath: "relay", latencyMs: null },
+    ];
+    const wrapper = mount(AgentNetTopology, { props: { peers, selectedId: "peer-mac", localName: "This Mac" } });
+    await flushPromises();
+    expect(wrapper.find('[data-test="agent-net-topology"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="agent-net-topo-node-peer-mac"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="agent-net-topo-node-peer-win"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="agent-net-peer-inspector"]').text()).toContain("MacBook Pro");
+    expect(wrapper.find('[data-test="agent-net-signal-peer-mac"]').exists()).toBe(true);
+
+    await wrapper.get('[data-test="agent-net-inspector-probe-peer-mac"]').trigger("click");
+    expect(wrapper.emitted("probe")?.[0]?.[0]).toMatchObject({ instanceId: "peer-mac" });
+    await wrapper.get('[data-test="agent-net-inspector-message-peer-mac"]').trigger("click");
+    expect(wrapper.emitted("message")?.[0]?.[0]).toMatchObject({ instanceId: "peer-mac" });
+    await wrapper.get('[data-test="agent-net-inspector-path-peer-mac"]').setValue("relay");
+    expect(wrapper.emitted("savePath")?.[0]?.slice(0, 2)).toEqual([expect.objectContaining({ instanceId: "peer-mac" }), "relay"]);
+    await wrapper.get('[data-test="agent-net-topo-node-peer-win"]').trigger("click");
+    expect(wrapper.emitted("select")?.at(-1)?.[0]).toMatchObject({ instanceId: "peer-win" });
+    wrapper.unmount();
+  });
+});
+
+describe("AgentNetSection device cards", () => {
+  it("shows online device cards, folds offline peers, and keeps legacy selectors", async () => {
+    const { fake, store } = makeStore({
+      "plugin.agent_net.status": () => ({ status: { instanceId: "i1", onlinePeers: 1, totalPeers: 3, defaultPathPreference: "auto" } }),
+      "plugin.agent_net.peers.list": () => ({
+        peers: [
+          { instanceId: "peer-mac", name: "MacBook Pro", online: true, platform: "macOS", preferredPath: "webrtc-p2p", activePath: "webrtc-p2p", latencyMs: 18, capabilities: ["desktop"] },
+          { instanceId: "peer-off1", name: "Old Laptop", online: false, platform: "Windows", latencyMs: null },
+          { instanceId: "peer-off2", name: "Server", online: false, platform: "Linux", latencyMs: null },
+        ],
+      }),
+      "plugin.agent_net.invitations.list": () => ({ invitations: [] }),
+      "plugin.agent_net.peers.probe": () => ({ ok: true }),
+    });
+    const wrapper = mount(AgentNetSection, { props: { rpc: store.rpc, store, workbenchState: state } });
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.find('[data-test="agent-net-topology"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="agent-net-peer-peer-mac"]').text()).toContain("18 ms");
+    expect(wrapper.find('[data-test="agent-net-card-signal-peer-mac"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="agent-net-peer-peer-off1"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="agent-net-offline-toggle"]').text()).toContain("Offline");
+
+    await wrapper.get('[data-test="agent-net-offline-toggle"]').trigger("click");
+    expect(wrapper.find('[data-test="agent-net-peer-peer-off1"]').exists()).toBe(false);
+
+    await wrapper.get('[data-test="agent-net-topo-node-peer-mac"]').trigger("click");
+    await wrapper.get('[data-test="agent-net-inspector-message-peer-mac"]').trigger("click");
+    await flushPromises();
+    expect((wrapper.get('[data-test="agent-net-message-peer"]').element as HTMLSelectElement).value).toBe("peer-mac");
+    expect(fake.calls.some((c) => c.name === "plugin.agent_net.peers.list")).toBe(true);
+    wrapper.unmount();
+  });
+});
+
+describe("RemoteControlSection readiness", () => {
+  it("renders transport readiness, display thumbnails and policy summary", async () => {
+    const { store } = makeStore({
+      "plugin.remote_ctrl.capabilities": () => ({
+        capabilities: {
+          instanceId: "i1",
+          transports: ["webrtc", "rfb"],
+          preferredTransport: "auto",
+          rfbAvailable: true,
+          webrtcSignalingReady: true,
+          displays: [
+            { id: "d1", name: "Built-in Display", width: 1920, height: 1080 },
+            { id: "d2", name: "External", width: 2560, height: 1440 },
+          ],
+          policy: { clipboardSyncEnabled: true, allowTakeover: false, preferredTransport: "auto" },
+        },
+      }),
+      "plugin.remote_ctrl.policy.get": () => ({ policy: { clipboardSyncEnabled: true, allowTakeover: false, preferredTransport: "auto", idleTimeoutMinutes: 5 } }),
+    });
+    const wrapper = mount(RemoteControlSection, { props: { rpc: store.rpc, store, workbenchState: state } });
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.find('[data-test="remote-readiness"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="remote-transport-webrtc"]').text()).toContain("WebRTC ready");
+    expect(wrapper.get('[data-test="remote-transport-rfb"]').text()).toContain("RFB ready");
+    expect(wrapper.get('[data-test="remote-display-d1"]').text()).toContain("1920×1080");
+    expect(wrapper.get('[data-test="remote-display-d2"]').text()).toContain("2560×1440");
+    expect(wrapper.get('[data-test="remote-policy-summary"]').text()).toContain("Clipboard on");
+    // Legacy controls untouched.
+    expect(wrapper.find('[data-test="remote-control-capabilities"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="remote-control-transport"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="remote-control-wol"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+});

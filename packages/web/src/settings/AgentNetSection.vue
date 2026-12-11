@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Copy, LoaderCircle, RadioTower, RefreshCw, SendHorizontal, TicketCheck, X } from "lucide-vue-next";
 import { isPluginUnavailable } from "../lib/bot-group-api";
+import AgentNetTopology, { type TopologyPeer } from "./AgentNetTopology.vue";
+import { signalBars } from "./signal-meter";
 import type { MachineSettingsRpc } from "./machine-settings-render";
 import type { WorkbenchState } from "../thread/plugin-ui";
 
@@ -69,12 +71,58 @@ const messageText = ref("");
 const messagePeerId = ref("");
 const messageSending = ref(false);
 const messageNotice = ref("");
+const selectedPeerId = ref("");
+const showOffline = ref(true);
 
 let disposed = false;
 let epoch = 0;
 
 const onlinePeers = computed(() => peers.value.filter((peer) => peer.online).length);
 const sortedPeers = computed(() => [...peers.value].sort((a, b) => Number(b.online === true) - Number(a.online === true) || (a.name || a.instanceId).localeCompare(b.name || b.instanceId)));
+const onlinePeerList = computed(() => sortedPeers.value.filter((peer) => peer.online));
+const offlinePeerList = computed(() => sortedPeers.value.filter((peer) => !peer.online));
+const topologyPeers = computed<TopologyPeer[]>(() => sortedPeers.value as TopologyPeer[]);
+
+function selectPeer(peer: TopologyPeer): void {
+  selectedPeerId.value = peer.instanceId;
+}
+
+function selectPeerForMessage(peer: TopologyPeer): void {
+  selectedPeerId.value = peer.instanceId;
+  messagePeerId.value = peer.instanceId;
+}
+
+function probeTopologyPeer(peer: TopologyPeer): void {
+  const found = peers.value.find((entry) => entry.instanceId === peer.instanceId);
+  if (found) void probe(found);
+}
+
+async function savePathForPeer(peer: TopologyPeer, path: string): Promise<void> {
+  if (pathSaving.value) return;
+  const current = epoch;
+  pathPeerId.value = peer.instanceId;
+  pathPreference.value = path as PathPreference;
+  pathSaving.value = true;
+  error.value = "";
+  notice.value = "";
+  try {
+    await props.rpc("plugin.agent_net.peers.upsert", {
+      instanceId: instanceId.value,
+      peerInstanceId: peer.instanceId,
+      preferredPath: path,
+    });
+    if (disposed || current !== epoch) return;
+    notice.value = t("agentNet.pathSaved");
+    pathSaving.value = false;
+    await load();
+  } catch (cause) {
+    if (disposed || current !== epoch) return;
+    if (isPluginUnavailable(cause)) unavailable.value = true;
+    else error.value = errorMessage(cause);
+  } finally {
+    if (!disposed && current === epoch) pathSaving.value = false;
+  }
+}
 
 function pathBadge(path?: string): string {
   if (path === "direct-lan" || path === "lan") return t("agentNet.pathLan");
@@ -109,6 +157,9 @@ async function load(): Promise<void> {
     invitations.value = Array.isArray(nextInvitations?.invitations) ? nextInvitations.invitations : [];
     unavailable.value = false;
     if (!messagePeerId.value) messagePeerId.value = peers.value.find((peer) => peer.online)?.instanceId ?? peers.value[0]?.instanceId ?? "";
+    if (!selectedPeerId.value || !peers.value.some((peer) => peer.instanceId === selectedPeerId.value)) {
+      selectedPeerId.value = peers.value.find((peer) => peer.online)?.instanceId ?? peers.value[0]?.instanceId ?? "";
+    }
     if (!pathPeerId.value || !peers.value.some((peer) => peer.instanceId === pathPeerId.value)) {
       pathPeerId.value = peers.value.find((peer) => peer.online)?.instanceId ?? peers.value[0]?.instanceId ?? "";
     }
@@ -307,15 +358,32 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
         <span>{{ t("agentNet.globalDefaultPath") }}: {{ pathBadge(status?.defaultPathPreference) }}</span>
       </div>
 
-      <ul v-if="sortedPeers.length" class="agent-net-peers" data-test="agent-net-peers">
-        <li v-for="peer in sortedPeers" :key="peer.instanceId" class="agent-net-peer" :data-test="`agent-net-peer-${peer.instanceId}`">
-          <span class="agent-net-dot" :class="{ online: peer.online }" aria-hidden="true" />
+      <AgentNetTopology
+        :peers="topologyPeers"
+        :selected-id="selectedPeerId"
+        :probing-id="probingId"
+        :local-name="status?.instanceId"
+        @select="selectPeer"
+        @probe="probeTopologyPeer"
+        @save-path="savePathForPeer"
+        @message="selectPeerForMessage"
+      />
+
+      <ul v-if="onlinePeerList.length" class="agent-net-peers" data-test="agent-net-peers">
+        <li v-for="peer in onlinePeerList" :key="peer.instanceId" class="agent-net-peer is-device-card" :data-test="`agent-net-peer-${peer.instanceId}`">
+          <span class="agent-net-dot online" aria-hidden="true" />
           <span class="agent-net-peer-main">
             <strong :title="peer.name || peer.instanceId">{{ peer.name || peer.instanceId }}</strong>
             <small>{{ peer.platform || peer.instanceId }}</small>
           </span>
+          <span class="agent-net-signal" :data-test="`agent-net-card-signal-${peer.instanceId}`" title="" aria-hidden="true">
+            <i v-for="bar in 4" :key="bar" :class="[`bar-${bar}`, { on: signalBars(peer) >= bar }]" />
+          </span>
           <span class="agent-net-path">{{ pathBadge(peer.activePath || peer.preferredPath) }}</span>
           <span class="agent-net-latency">{{ latencyText(peer) }}</span>
+          <span v-if="peer.capabilities?.length" class="agent-net-capabilities">
+            <span v-for="cap in peer.capabilities.slice(0, 3)" :key="cap" class="agent-net-cap">{{ cap }}</span>
+          </span>
           <button
             type="button"
             class="agent-net-probe"
@@ -328,7 +396,32 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
           </button>
         </li>
       </ul>
-      <p v-else class="agent-net-empty">{{ t("agentNet.noPeers") }}</p>
+      <div v-if="offlinePeerList.length" class="agent-net-offline">
+        <button type="button" class="agent-net-offline-toggle" data-test="agent-net-offline-toggle" :aria-expanded="showOffline" @click="showOffline = !showOffline">
+          {{ t("agentNet.offlineGroup") }} ({{ offlinePeerList.length }}) · {{ showOffline ? t("agentNet.hideOffline") : t("agentNet.showOffline") }}
+        </button>
+        <ul v-if="showOffline" class="agent-net-peers" data-test="agent-net-offline-peers">
+          <li v-for="peer in offlinePeerList" :key="peer.instanceId" class="agent-net-peer" :data-test="`agent-net-peer-${peer.instanceId}`">
+            <span class="agent-net-dot" aria-hidden="true" />
+            <span class="agent-net-peer-main">
+              <strong :title="peer.name || peer.instanceId">{{ peer.name || peer.instanceId }}</strong>
+              <small>{{ peer.platform || peer.instanceId }}</small>
+            </span>
+            <span class="agent-net-path">{{ pathBadge(peer.activePath || peer.preferredPath) }}</span>
+            <span class="agent-net-latency">{{ latencyText(peer) }}</span>
+            <button
+              type="button"
+              class="agent-net-probe"
+              :data-test="`agent-net-probe-${peer.instanceId}`"
+              :disabled="probingId === peer.instanceId"
+              @click="probe(peer)"
+            >
+              {{ t("agentNet.probe") }}
+            </button>
+          </li>
+        </ul>
+      </div>
+      <p v-else-if="!sortedPeers.length" class="agent-net-empty">{{ t("agentNet.noPeers") }}</p>
 
       <div class="agent-net-row">
         <label class="agent-net-field">
@@ -460,4 +553,17 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
   .agent-net-icon-button, .agent-net-probe, .agent-net-action { transition: none; }
   .agent-net-icon-button:active:not(:disabled), .agent-net-probe:active:not(:disabled), .agent-net-action:active:not(:disabled) { transform: none; }
 }
+.agent-net-peer.is-device-card { flex-wrap: wrap; }
+.agent-net-signal { display: inline-flex; align-items: flex-end; gap: 2px; flex: none; }
+.agent-net-signal i { width: 5px; border-radius: 1px; background: var(--fill-track); display: block; }
+.agent-net-signal i.bar-1 { height: 5px; }
+.agent-net-signal i.bar-2 { height: 8px; }
+.agent-net-signal i.bar-3 { height: 11px; }
+.agent-net-signal i.bar-4 { height: 14px; }
+.agent-net-signal i.on { background: var(--accent); }
+.agent-net-capabilities { display: flex; flex-wrap: wrap; gap: 0.25rem; flex: 1 1 auto; min-width: 0; }
+.agent-net-cap { border-radius: 999px; background: var(--fill-track); color: var(--fg-muted); padding: 0.125rem 0.4375rem; font-size: 0.6875rem; white-space: nowrap; }
+.agent-net-offline { display: grid; min-width: 0; gap: 0.5rem; }
+.agent-net-offline-toggle { justify-self: start; display: inline-flex; align-items: center; min-height: 2rem; border: 1px solid var(--hairline-strong); border-radius: 999px; background: transparent; color: var(--fg-muted); padding: 0 0.75rem; font: inherit; font-size: 0.75rem; font-weight: 650; cursor: pointer; }
+.agent-net-offline-toggle:hover { background: var(--fill-hover); color: var(--fg); }
 </style>

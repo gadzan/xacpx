@@ -90,6 +90,16 @@ let epoch = 0;
 
 const displayCount = computed(() => Array.isArray(capabilities.value?.displays) ? capabilities.value!.displays!.length : 0);
 const preferredTransport = computed(() => policy.value.preferredTransport ?? capabilities.value?.preferredTransport ?? "auto");
+const policySummary = computed(() => {
+  const transport = preferredTransport.value === "webrtc" ? t("remoteControl.policyTransportWebrtc") : preferredTransport.value === "rfb" ? t("remoteControl.policyTransportRfb") : t("remoteControl.policyTransportAuto");
+  const clipboard = policy.value.clipboardSyncEnabled ? t("remoteControl.policyClipboardOn") : t("remoteControl.policyClipboardOff");
+  const takeover = policy.value.allowTakeover ? t("remoteControl.policyTakeoverOn") : t("remoteControl.policyTakeoverOff");
+  return `${transport} · ${clipboard} · ${takeover}`;
+});
+function displayAspect(display: RemoteDisplay): Record<string, string> {
+  if (!display.width || !display.height) return { width: "100%", aspectRatio: "16 / 9" };
+  return { width: "100%", aspectRatio: `${display.width} / ${display.height}` };
+}
 
 function errorMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
@@ -243,6 +253,36 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
         <span>{{ displayCount }} {{ t("remoteControl.displays") }}</span>
         <span v-if="capabilities?.rfbAvailable">{{ t("remoteControl.rfbAvailable") }}</span>
         <span v-if="capabilities?.webrtcSignalingReady">WebRTC</span>
+      </div>
+
+      <div class="remote-readiness" data-test="remote-readiness">
+        <div class="remote-readiness-head">
+          <h4>{{ t("remoteControl.readinessTitle") }}</h4>
+          <span class="remote-policy-summary" data-test="remote-policy-summary">{{ t("remoteControl.policySummary") }}: {{ policySummary }}</span>
+        </div>
+        <div class="remote-transport-row">
+          <span class="remote-transport-badge" :class="{ ready: capabilities?.webrtcSignalingReady }" data-test="remote-transport-webrtc">
+            WebRTC · {{ capabilities?.webrtcSignalingReady ? t("remoteControl.transportWebrtcReady") : t("remoteControl.transportOff") }}
+          </span>
+          <span class="remote-transport-badge" :class="{ ready: capabilities?.rfbAvailable }" data-test="remote-transport-rfb">
+            RFB · {{ capabilities?.rfbAvailable ? t("remoteControl.transportRfbReady") : t("remoteControl.transportOff") }}
+          </span>
+        </div>
+        <div v-if="capabilities?.displays?.length" class="remote-displays" data-test="remote-displays">
+          <div
+            v-for="(display, index) in capabilities.displays"
+            :key="display.id"
+            class="remote-display-card"
+            :data-test="`remote-display-${display.id}`"
+          >
+            <span class="remote-display-screen" aria-hidden="true">
+              <i :style="displayAspect(display)" />
+            </span>
+            <strong :title="display.name || display.id">{{ display.name || display.id }}</strong>
+            <small v-if="display.width && display.height">{{ display.width }}×{{ display.height }}</small>
+            <small v-if="index === 0" class="remote-display-primary">{{ t("remoteControl.displayPrimary") }}</small>
+          </div>
+        </div>
       </div>
 
       <div class="remote-control-grid">
@@ -440,4 +480,18 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
   .remote-control-icon-button, .remote-control-wake, .remote-control-audit-toggle svg { transition: none; }
   .remote-control-icon-button:active:not(:disabled), .remote-control-wake:active:not(:disabled) { transform: none; }
 }
+.remote-readiness { display: grid; min-width: 0; gap: 0.5rem; border: 1px solid var(--hairline); border-radius: 0.75rem; background: var(--surface); padding: 0.625rem; }
+.remote-readiness-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.375rem 0.75rem; min-width: 0; }
+.remote-readiness-head h4 { margin: 0; font-size: 0.8125rem; font-weight: 650; }
+.remote-policy-summary { color: var(--fg-muted); font-size: 0.6875rem; overflow-wrap: anywhere; }
+.remote-transport-row { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+.remote-transport-badge { border-radius: 999px; background: var(--fill-track); color: var(--fg-muted); padding: 0.1875rem 0.5625rem; font-size: 0.6875rem; font-weight: 650; white-space: nowrap; }
+.remote-transport-badge.ready { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+.remote-displays { display: flex; flex-wrap: wrap; gap: 0.5rem; min-width: 0; }
+.remote-display-card { display: grid; min-width: 0; flex: 1 1 7.5rem; max-width: 11rem; gap: 0.125rem; border: 1px solid var(--hairline); border-radius: 0.625rem; background: var(--bg); padding: 0.5rem; }
+.remote-display-screen { display: block; overflow: hidden; border-radius: 0.375rem; background: var(--fill-track); margin-bottom: 0.25rem; }
+.remote-display-screen i { display: block; background: color-mix(in srgb, var(--accent) 35%, var(--fill-track)); }
+.remote-display-card strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.75rem; }
+.remote-display-card small { color: var(--fg-muted); font-size: 0.6875rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.remote-display-primary { color: var(--accent); font-weight: 650; }
 </style>
