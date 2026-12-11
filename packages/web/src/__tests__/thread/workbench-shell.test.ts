@@ -40,6 +40,14 @@ function setup() {
     "remote.instances.list": () => ({
       instances: [makeRuntimeStatus("i1"), makeRuntimeStatus("i2")],
     }),
+    "plugin.terminal.sessions": () => ({ sessions: [] }),
+    "terminal.open": (input) => {
+      const { instanceId, threadId } = input as { instanceId: string; threadId: string };
+      return { terminalId: `term-${instanceId}-${threadId}`, generation: "g1", cols: 80, rows: 24 };
+    },
+    "terminal.input": () => ({ ok: true }),
+    "terminal.resize": () => ({ ok: true }),
+    "terminal.close": () => ({ ok: true }),
     "threads.list": (input) => {
       const instanceId = (input as { instanceId?: string }).instanceId;
       return {
@@ -295,6 +303,59 @@ describe("WorkbenchShell", () => {
     await flushPromises();
     expect(wrapper.find('[data-test="thread-terminal"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="workbench-pane-0"]').exists()).toBe(true);
+  });
+
+  it("keeps each conversation's terminal mounted when switching, and releases only when the drawer closes", async () => {
+    const { fake, wrapper } = await mountShell();
+    const attachesFor = (threadId: string) => fake.calls.filter((call) => call.name === "terminal.open" && (call.input as { threadId?: string }).threadId === threadId).length;
+    const closesFor = (threadId: string) => fake.calls.filter((call) => call.name === "terminal.close" && (call.input as { terminalId?: string }).terminalId === `term-i1-${threadId}`).length;
+    const visibleTerminals = () => wrapper.findAll('[data-test="thread-terminal"]').filter((el) => {
+      let node: HTMLElement | null = el.element as HTMLElement;
+      while (node && node !== (wrapper.element as HTMLElement)) {
+        if (node.style?.display === "none") return false;
+        node = node.parentElement;
+      }
+      return true;
+    });
+
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(attachesFor("t1")).toBe(1);
+    expect(visibleTerminals()).toHaveLength(1);
+    const firstTerminal = wrapper.get('[data-test="thread-terminal"]').element;
+
+    // Switch to a second conversation with the drawer still open: only the
+    // visible terminal changes; the first one stays mounted (v-show) and its
+    // backend is untouched.
+    await wrapper.get('[data-test="thread-row-t2"] .thread-row-main').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(attachesFor("t1")).toBe(1);
+    expect(attachesFor("t2")).toBe(1);
+    expect(wrapper.findAll('[data-test="thread-terminal"]')).toHaveLength(2);
+    expect(visibleTerminals()).toHaveLength(1);
+    expect(closesFor("t1")).toBe(0);
+    expect(closesFor("t2")).toBe(0);
+
+    // Back to the first conversation: still the same mounted instance, no
+    // new open/attach for it.
+    await wrapper.get('[data-test="thread-row-t1"] .thread-row-main').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(attachesFor("t1")).toBe(1);
+    expect(wrapper.findAll('[data-test="thread-terminal"]')[0]?.element).toBe(firstTerminal);
+    expect(visibleTerminals()).toHaveLength(1);
+
+    // Closing the drawer unmounts the whole group: only now are the backends
+    // released.
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-terminal"]').exists()).toBe(false);
+    expect(closesFor("t1")).toBe(1);
+    expect(closesFor("t2")).toBe(1);
+    wrapper.unmount();
   });
 
   it("mounts the built-in terminal and desktop panels when no host slot overrides them", async () => {
