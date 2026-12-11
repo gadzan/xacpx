@@ -64,6 +64,8 @@ import {
 
 export const AUTO_UPDATE_POLL_INTERVAL_MS = 30_000;
 export const AUTO_UPDATE_BACKOFF_DELAY_MS = 60 * 60 * 1000;
+/** Latest-version probe cadence: same ~1h rhythm as version.ts's update checker. The 30s poll only re-evaluates idle/policy against the cache. */
+export const AUTO_UPDATE_VERSION_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 
 export interface RelayAutoUpdateConfig {
   enabled: boolean;
@@ -218,6 +220,8 @@ export class RelayAutoUpdateService {
   private lastBusyAtMs: number | null = null;
   /** Latest version from the last background refresh; null until one runs. Snapshots read this and never probe. */
   private latestVersionCache: string | null = null;
+  /** When the cached latest version was fetched (deps.now clock); drives the ~1h probe cadence. */
+  private latestVersionFetchedAtMs: number | null = null;
   private refreshInFlight: Promise<void> | null = null;
   private applying = false;
   /**
@@ -283,8 +287,16 @@ export class RelayAutoUpdateService {
     this.refreshInFlight = (async () => {
       const config = this.getConfig();
       if (!config.enabled || this.runtime !== "supported") return;
+      const nowMs = this.now();
+      if (this.latestVersionFetchedAtMs !== null
+        && nowMs - this.latestVersionFetchedAtMs < AUTO_UPDATE_VERSION_CHECK_INTERVAL_MS) {
+        return;
+      }
       const latest = await this.safeFetchLatest();
-      if (latest != null) this.latestVersionCache = latest;
+      if (latest != null) {
+        this.latestVersionCache = latest;
+        this.latestVersionFetchedAtMs = this.now();
+      }
     })();
     try {
       await this.refreshInFlight;
@@ -479,7 +491,10 @@ export class RelayAutoUpdateService {
     this.timer = setInterval(() => {
       if (this.roundInFlight) return;
       this.roundInFlight = true;
-      void (async () => { await this.refreshLatestVersion(); await this.runRound(); })().catch(() => {}).finally(() => { this.roundInFlight = false; });
+      // runRound refreshes (at most once per version-check window)
+      // before deciding; the interval callback must not refresh
+      // again or every tick would spawn npm twice.
+      void this.runRound().catch(() => {}).finally(() => { this.roundInFlight = false; });
     }, intervalMs);
     this.timer.unref?.();
     return () => this.dispose();

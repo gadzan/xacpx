@@ -379,6 +379,57 @@ describe("RelayAutoUpdateService gating", () => {
   });
 });
 
+describe("start() poll entry probes once per tick at version-cache cadence", () => {
+  it("each production tick fetches at most once and respects the ~1h version cache", async () => {
+    const { settings } = await makeSettings();
+    enable(settings);
+    const counter = { calls: 0 };
+    let now = NOW;
+    const service = new RelayAutoUpdateService({
+      settings,
+      activityCounts: () => ({ pending: 0, remoteLeases: 0, desktopStreams: 0 }),
+      fetchLatestVersion: async () => { counter.calls += 1; return "0.15.0"; },
+      readCurrentVersion: () => "0.14.0",
+      installUpdate: async () => {},
+      handOffForRelaunch: async () => {},
+      now: () => now,
+      classifyInput: { entryPath: ENTRY, supervised: true, relaunchDeclared: true },
+    });
+    // Fake timers: capture the interval callback instead of waiting.
+    const realSetInterval = globalThis.setInterval;
+    const realClearInterval = globalThis.clearInterval;
+    let tick: (() => void) | null = null;
+    let tickMs = 0;
+    globalThis.setInterval = ((cb: () => void, ms?: number) => { tick = cb; tickMs = ms ?? 0; return { unref: () => {} } as never; }) as never;
+    globalThis.clearInterval = (() => {}) as never;
+    try {
+      const dispose = service.start(30_000);
+      expect(tick).not.toBeNull();
+      expect(tickMs).toBe(30_000);
+      // Drain the immediate kick-off refresh.
+      await new Promise((r) => setTimeout(r, 0));
+      const afterStart = counter.calls;
+      // Three ticks inside the 1h version-cache window: zero new probes.
+      for (let i = 0; i < 3; i += 1) {
+        tick!();
+        await new Promise((r) => setTimeout(r, 0));
+      }
+      expect(counter.calls).toBe(afterStart);
+      // Past the cache window the next tick probes exactly once (not twice).
+      now = NOW + 61 * 60 * 1000;
+      const before = counter.calls;
+      tick!();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(counter.calls - before).toBe(1);
+      dispose();
+    } finally {
+      globalThis.setInterval = realSetInterval;
+      globalThis.clearInterval = realClearInterval;
+      service.dispose();
+    }
+  });
+});
+
 describe("no network I/O on the decision path (recheck race)", () => {
   it("activity arriving during the deferred latest-version fetch defers the handoff; recheck does not re-probe npm", async () => {
     const { settings } = await makeSettings();
