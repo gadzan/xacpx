@@ -41,15 +41,20 @@ afterEach(() => {
 describe("wave18 shell polish — CSS contracts", () => {
   it("keeps the narrow-docked drawers flush with their leave position", () => {
     const css = compiledStyle("src/thread/WorkbenchShell.vue");
-    // Docked top (3.25rem) is declared before the narrow leave override, and
-    // the override keeps that same top so the exit does not jump.
+    // Docked top is declared before the narrow leave override, and the override
+    // keeps that same top so the exit does not jump. The dock is the topbar plus
+    // the measured being-controlled notice height (0px when no lease is held).
+    const dockTop = "top: calc(3.25rem + var(--remote-control-notice-height, 0px))";
     const dockIndex = css.indexOf(".workbench-files[data-v-wave18]");
     expect(css).toContain(".workbench-files.ui-drawer-left-leave-active");
     const narrowLeave = css.slice(css.indexOf(".workbench-files.ui-drawer-left-leave-active"));
-    expect(narrowLeave).toContain("top: 3.25rem");
+    expect(narrowLeave).toContain(dockTop);
     expect(css).toContain(".workbench-plugins.ui-drawer-right-leave-active");
     const pluginsLeave = css.slice(css.indexOf(".workbench-plugins.ui-drawer-right-leave-active"));
-    expect(pluginsLeave).toContain("top: 3.25rem");
+    expect(pluginsLeave).toContain(dockTop);
+    // Every docked top — both leave overrides and both docked panels, plus the
+    // collapsed-sidebar files leave — uses that one offset.
+    expect(css.split(dockTop).length - 1).toBe(5);
     expect(dockIndex).toBeGreaterThan(-1);
   });
 
