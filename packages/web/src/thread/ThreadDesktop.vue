@@ -3,6 +3,16 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { AlertTriangle, ClipboardCopy, Expand, Gauge, LoaderCircle, Maximize, Minimize, Monitor, RotateCw, Unplug } from "lucide-vue-next";
 import { connectDesktopRfb, type DesktopRfbConnection, type DesktopSecurity } from "../lib/desktop-client";
+import {
+  DESKTOP_TRANSPORT_MISSING,
+  cachedDesktopCapabilities,
+  classifyDesktopFailure,
+  hasDesktopTransport,
+  rememberDesktopCapabilities,
+  resetDesktopProbeCache,
+  type DesktopCapabilities,
+  type DesktopFailure,
+} from "../lib/desktop-probe";
 import PluginSlot from "./PluginSlot.vue";
 import type { ThreadEngine, ThreadScope } from "./store";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
@@ -89,18 +99,7 @@ function tr(en: string, zh: string): string {
 
 const displayStatus = computed(() => reconnecting.value ? "connecting" : status.value);
 
-interface RemoteCapabilities {
-  transports?: string[];
-  preferredTransport?: "auto" | "webrtc" | "rfb";
-  rfbAvailable?: boolean;
-  webrtcSignalingReady?: boolean;
-  displays?: Array<{ id: string; label?: string; name?: string }>;
-  policy?: {
-    clipboardSyncEnabled?: boolean;
-    allowTakeover?: boolean;
-    preferredTransport?: "auto" | "webrtc" | "rfb";
-  };
-}
+type RemoteCapabilities = DesktopCapabilities;
 
 interface RemoteLease {
   leaseId?: string;
@@ -108,6 +107,10 @@ interface RemoteLease {
 }
 
 const remoteCapabilities = ref<RemoteCapabilities | null>(null);
+/** Why the last probe failed, and whether the next attempt could differ. */
+const remoteFailure = ref<DesktopFailure | null>(null);
+/** Set by an explicit retry so that attempt bypasses the capability cache. */
+const forceProbe = ref(false);
 const remoteLease = ref<RemoteLease | null>(null);
 const remoteConflict = ref(false);
 const remoteBusy = ref(false);
@@ -219,18 +222,32 @@ async function acquireRemoteLease(epoch: number, takeover = false): Promise<bool
   return true;
 }
 
-async function probeRemoteControl(epoch: number): Promise<boolean> {
+/**
+ * Read what this instance can do once, then reuse it: the desktop tab reopens on
+ * every pane focus, and a machine's capabilities do not change between two opens
+ * unless the transport reconnected or the reader asked again.
+ */
+async function probeRemoteControl(epoch: number, refresh = false): Promise<boolean> {
   try {
-    const result = await props.store.rpc<{ capabilities?: RemoteCapabilities } & RemoteCapabilities>(
-      "plugin.remote_ctrl.capabilities",
-      { instanceId: props.scope.instanceId },
-    );
+    let capabilities = refresh ? null : cachedDesktopCapabilities(props.scope.instanceId);
+    if (!capabilities) {
+      const result = await props.store.rpc<{ capabilities?: RemoteCapabilities } & RemoteCapabilities>(
+        "plugin.remote_ctrl.capabilities",
+        { instanceId: props.scope.instanceId },
+      );
+      if (epoch !== remoteEpoch) return false;
+      const probed = result?.capabilities ?? result;
+      if (!probed || typeof probed !== "object" || !hasDesktopTransport(probed)) {
+        remoteFailure.value = { code: DESKTOP_TRANSPORT_MISSING, retryable: false };
+        return false;
+      }
+      rememberDesktopCapabilities(props.scope.instanceId, probed);
+      capabilities = probed;
+    }
     if (epoch !== remoteEpoch) return false;
-    const capabilities = result?.capabilities ?? result;
-    if (!capabilities || typeof capabilities !== "object") return false;
-    const hasTransport = Boolean(capabilities.rfbAvailable || capabilities.webrtcSignalingReady || (Array.isArray(capabilities.transports) && capabilities.transports.length > 0));
-    if (!hasTransport) return false;
     remoteCapabilities.value = capabilities;
+    // The open attempt that follows is authoritative: it records its own failure
+    // code and a successful connect clears whatever a probe could not explain.
     if (!selectedDisplayId.value && Array.isArray(capabilities.displays) && capabilities.displays[0]) selectedDisplayId.value = capabilities.displays[0].id;
     return await acquireRemoteLease(epoch);
   } catch (cause) {
@@ -242,6 +259,7 @@ async function probeRemoteControl(epoch: number): Promise<boolean> {
       } else {
         remoteCapabilities.value = null;
         remoteLease.value = null;
+        remoteFailure.value = classifyDesktopFailure(cause);
       }
     }
     return false;
@@ -334,7 +352,49 @@ const stateTitle = computed(() => {
   return tr("Remote desktop not connected", "远程桌面未连接");
 });
 const stateDetail = computed(() => status.value === "error" ? error.value.trim() : "");
+/** Whether another attempt could produce a different answer. */
+const canRetryFailure = computed(() => remoteFailure.value?.retryable !== false);
+
+/** What the user can change for a failure that retrying will not fix. */
+function failureCopy(code: string): { en: string; zh: string } | null {
+  switch (code) {
+    case DESKTOP_TRANSPORT_MISSING:
+      return {
+        en: "Desktop sharing is off on this machine. Turn it on for the instance, then reopen the desktop.",
+        zh: "这台机器没有开启桌面共享。请在实例上开启后重新打开。",
+      };
+    case "desktop-rfb-unavailable":
+      return {
+        en: "Nothing is answering on this machine's desktop port. Start the VNC server on the instance, then reopen.",
+        zh: "这台机器的桌面端口上没有服务在响应。请在实例上启动 VNC 服务后重新打开。",
+      };
+    case "desktop-not-rfb":
+      return {
+        en: "The desktop port is used by something that is not a VNC server.",
+        zh: "桌面端口被占用，但占用的不是 VNC 服务。",
+      };
+    case "desktop-auth-unsupported":
+      return {
+        en: "This VNC server uses an authentication type the tunnel refuses (Tight, VeNCrypt, or none). Switch it to standard VNC password auth.",
+        zh: "该 VNC 服务用的认证方式（Tight、VeNCrypt 或无认证）不被隧道接受。请改为标准 VNC 密码认证。",
+      };
+    case "desktop-unavailable":
+      return { en: "This instance has no desktop support configured.", zh: "该实例没有配置桌面支持。" };
+    case "unknown-rpc":
+    case "method-not-found":
+    case "invalid-rpc-name":
+      return { en: "Remote control is not enabled on this instance.", zh: "该实例未启用远程控制。" };
+    default:
+      return null;
+  }
+}
+
 const stateHint = computed(() => {
+  const copy = remoteFailure.value ? failureCopy(remoteFailure.value.code) : null;
+  if (copy) return tr(copy.en, copy.zh);
+  if (remoteFailure.value && !remoteFailure.value.retryable) {
+    return tr("Retrying repeats this failure. Check the instance's desktop setup first.", "重试会重复同样的失败。请先检查实例的桌面配置。");
+  }
   if (status.value === "error") {
     return tr(
       "Check that the instance is online and desktop sharing is enabled, then retry.",
@@ -368,13 +428,16 @@ async function open(): Promise<void> {
   if (!props.active || !host.value) return;
   const myAttempt = ++attempt;
   const remote = ++remoteEpoch;
+  const refreshProbe = forceProbe.value;
+  forceProbe.value = false;
   remoteCapabilities.value = null;
   remoteLease.value = null;
   remoteConflict.value = false;
+  remoteFailure.value = null;
   remoteNotice.value = "";
   disarmTakeover();
   stopRemoteHeartbeat();
-  void probeRemoteControl(remote);
+  void probeRemoteControl(remote, refreshProbe);
   const instanceId = props.scope.instanceId;
   const ended = stopConnection();
   if (ended) await closeStream(ended);
@@ -403,6 +466,7 @@ async function open(): Promise<void> {
         onConnect: () => {
           if (myAttempt !== attempt) return;
           status.value = "open";
+          remoteFailure.value = null;
         },
         onDisconnect: (detail) => {
           if (myAttempt !== attempt) return;
@@ -438,6 +502,10 @@ async function open(): Promise<void> {
   } catch (cause) {
     if (myAttempt !== attempt) return;
     status.value = "error";
+    // `desktop.open` is authoritative: its code decides whether a retry is worth
+    // offering, and a failure without a code keeps whatever the probe learned.
+    const failure = classifyDesktopFailure(cause);
+    if (failure.code) remoteFailure.value = failure;
     error.value = cause instanceof Error ? cause.message : String(cause);
   }
 }
@@ -473,6 +541,8 @@ async function close(): Promise<void> {
 async function reconnect(): Promise<void> {
   if (!canReconnect.value || Date.now() < reconnectCooldownUntil) return;
   reconnectCooldownUntil = Date.now() + 250;
+  // An explicit retry is the one ask that must never replay a cached "no".
+  forceProbe.value = true;
   reconnecting.value = true;
   try {
     await open();
@@ -544,7 +614,10 @@ onMounted(() => {
   lastHost = host.value;
   document.addEventListener("fullscreenchange", syncFullscreenState);
   syncFullscreenState();
-  unsubscribeReconnect = props.store.client.onReconnect(() => { void open(); });
+  unsubscribeReconnect = props.store.client.onReconnect(() => {
+    resetDesktopProbeCache();
+    void open();
+  });
   if (props.active) void open();
 });
 
@@ -626,7 +699,7 @@ onBeforeUnmount(() => {
           data-test="thread-desktop-reconnect"
           :title="tr('Reconnect', '重新连接')"
           :aria-label="tr('Reconnect', '重新连接')"
-          :disabled="!canReconnect"
+          :disabled="!canReconnect || !canRetryFailure"
           @click="void reconnect()"
         >
           <RotateCw :size="14" :class="{ spin: reconnecting }" />
@@ -695,12 +768,13 @@ onBeforeUnmount(() => {
     <div class="thread-desktop-surface">
       <div v-show="status !== 'auth'" ref="host" class="thread-desktop-host" data-test="thread-desktop-host" />
       <div v-if="showUnavailable" class="thread-desktop-state" data-test="thread-desktop-unavailable" role="alert">
-        <Unplug v-if="status !== 'error'" :size="24" aria-hidden="true" />
+        <Unplug v-if="canRetryFailure" :size="24" aria-hidden="true" />
         <AlertTriangle v-else :size="24" aria-hidden="true" />
         <h3>{{ stateTitle }}</h3>
         <p v-if="stateDetail" class="thread-desktop-state-detail">{{ stateDetail }}</p>
         <p class="thread-desktop-state-hint">{{ stateHint }}</p>
         <button
+          v-if="canRetryFailure"
           type="button"
           class="thread-desktop-state-action"
           data-test="thread-desktop-retry"

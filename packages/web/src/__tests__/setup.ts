@@ -5,6 +5,7 @@ import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, vi } from "vitest";
 import { config, enableAutoUnmount } from "@vue/test-utils";
 import { resetTailCacheForTests } from "../lib/session-tail-cache";
+import { resetDesktopProbeCache } from "../lib/desktop-probe";
 import { resetSharedPluginUIHostForTests } from "../thread/plugin-ui";
 import { i18n } from "../i18n";
 
@@ -24,6 +25,9 @@ enableAutoUnmount(afterEach);
 // fake timers, which never deliver the queued traversal.
 beforeEach(async () => {
   resetSharedPluginUIHostForTests();
+  // Desktop capability probes are cached per instance across component remounts;
+  // one test's probe must never answer the next test's question.
+  resetDesktopProbeCache();
   if (vi.isFakeTimers()) return;
   // The tail cache is a module singleton over IndexedDB. Give every test a
   // fresh database so one test's cached tail never seeds the next one.
