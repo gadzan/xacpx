@@ -8,8 +8,13 @@
 // install is split from the relaunch handoff so activity arriving
 // DURING the install can still cancel the exit:
 //
-//   evaluate == null -> installUpdate(target) -> re-evaluate with the
-//   LATEST config/activity -> handOffForRelaunch (SIGTERM, exit 0)
+//   evaluate == null -> installUpdate(target) -> synchronous final
+//   check with the LATEST config/activity -> handOffForRelaunch (SIGTERM, exit 0)
+//
+// The background refresh is the only network probe and it completes
+// BEFORE any decision: evaluate/install/final-check never await npm,
+// so no round spans a seconds-long network wait during which new
+// work or an operator disable could arrive unseen.
 //
 // A busy/disabled/out-of-window re-check defers the handoff to a later
 // round without counting an install failure; the installed target is
@@ -296,16 +301,7 @@ export class RelayAutoUpdateService {
    * has run). Synchronous on purpose — a GET cannot spawn work.
    */
   getSnapshot(): RelayAutoUpdateSnapshot {
-    const config = this.getConfig();
-    const latestVersion = this.latestVersionCache;
-    return {
-      ...config,
-      runtime: this.runtime,
-      blockReason: this.computeBlockReason(config, latestVersion, this.now(), this.sampleBusyPeek()),
-      currentVersion: this.runningVersion,
-      latestVersion,
-      failureCount: this.failures?.version === latestVersion ? (this.failures?.count ?? 0) : 0,
-    };
+    return this.evaluateSync(/* stampBusy */ false);
   }
 
   private sampleBusyPeek(): { busy: AutoUpdateBusyState; busyProbeFailed: boolean } {
@@ -346,21 +342,44 @@ export class RelayAutoUpdateService {
   }
 
   /**
-   * Evaluate the current inputs with fresh activity sampling (which
-   * stamps the busy clock). Poll-path only — `runRound` calls this;
-   * the read-only GET uses {@link getSnapshot} instead. Reports the
-   * RUNNING process's version (sampled at construction), so a just-
-   * installed target still shows as an available update until relaunch.
+   * Evaluate the current inputs from the cached latest version.
+   * The background refresh ({@link refreshLatestVersion}, kicked by
+   * the poll loop) is the ONLY network probe; evaluate never awaits
+   * npm, so a round cannot span seconds of network latency during
+   * which new work (or an operator disable) arrives unseen. Fresh
+   * activity sampling stamps the busy clock. When disabled, activity
+   * is not sampled at all. The read-only GET uses
+   * {@link getSnapshot} instead (no sampling, no clock stamp).
    */
   async evaluate(): Promise<RelayAutoUpdateSnapshot> {
-    const nowMs = this.now();
     await this.ensureFailuresLoaded();
+    return this.evaluateSync(/* stampBusy */ true);
+  }
+
+  /**
+   * Synchronous final check used immediately before handoff, AFTER
+   * all network I/O (refresh + install) is done: re-reads the latest
+   * config and activity at this instant and stamps the busy clock
+   * like a poll evaluation. No await may intervene between this
+   * check and the handOffForRelaunch call that follows it.
+   */
+  private evaluateFinalSync(): RelayAutoUpdateSnapshot {
+    return this.evaluateSync(/* stampBusy */ true);
+  }
+
+  private evaluateSync(stampBusy: boolean): RelayAutoUpdateSnapshot {
+    const nowMs = this.now();
     const config = this.getConfig();
-    const { busy, busyProbeFailed } = this.sampleBusy(nowMs);
-    const latestVersion = config.enabled && this.runtime === "supported"
-      ? (await this.safeFetchLatest())
-      : this.latestVersionCache;
-    const blockReason = this.computeBlockReason(config, latestVersion, nowMs, { busy, busyProbeFailed });
+    const latestVersion = this.latestVersionCache;
+    let sampled: { busy: AutoUpdateBusyState; busyProbeFailed: boolean };
+    if (!config.enabled) {
+      sampled = { busy: false, busyProbeFailed: false };
+    } else if (stampBusy) {
+      sampled = this.sampleBusy(nowMs);
+    } else {
+      sampled = this.sampleBusyPeek();
+    }
+    const blockReason = this.computeBlockReason(config, latestVersion, nowMs, sampled);
     return {
       ...config,
       runtime: this.runtime,
@@ -385,6 +404,10 @@ export class RelayAutoUpdateService {
    *    to a later round and do NOT count as install failures.
    */
   async runRound(): Promise<RelayAutoUpdateRoundResult> {
+    // The single network probe happens here, before any decision:
+    // after this await, evaluate/install/recheck run on cached data
+    // plus synchronous final checks only.
+    await this.refreshLatestVersion();
     const snapshot = await this.evaluate();
     const pending = this.pendingInstalled;
     if (pending) {
@@ -430,13 +453,12 @@ export class RelayAutoUpdateService {
         return { blockReason: null, latestVersion: targetVersion, runtime: snapshot.runtime, applied: false, installed: false };
       }
       this.pendingInstalled = { fromVersion: snapshot.currentVersion, targetVersion };
-      // Re-check with latest config/activity before handing off. evaluate()
-      // cannot be reused verbatim while `applying` is set (it would report
-      // `applying` for this very round), so clear the flag for the probe
-      // and restore it — the guard only exists to stop overlapping rounds,
-      // which the poll loop already serializes.
+      // Final synchronous check with the latest config/activity, taken
+      // after every network await is finished. The `applying` guard
+      // must not report itself here, so clear it for the check and
+      // restore it — no await intervenes, so no round can interleave.
       this.applying = false;
-      const recheck = await this.evaluate();
+      const recheck = this.evaluateFinalSync();
       this.applying = true;
       if (recheck.blockReason !== null) {
         return { blockReason: recheck.blockReason, latestVersion: targetVersion, runtime: snapshot.runtime, applied: false, installed: true };

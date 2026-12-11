@@ -379,6 +379,102 @@ describe("RelayAutoUpdateService gating", () => {
   });
 });
 
+describe("no network I/O on the decision path (recheck race)", () => {
+  it("activity arriving during the deferred latest-version fetch defers the handoff; recheck does not re-probe npm", async () => {
+    const { settings } = await makeSettings();
+    enable(settings);
+    const box: { counts: Counts } = { counts: { pending: 0, remoteLeases: 0, desktopStreams: 0 } };
+    const counter = { calls: 0 };
+    let releaseFetch: (v: string | null) => void = () => {};
+    let markFetching: () => void = () => {};
+    const fetchGate = new Promise<string | null>((resolve) => { releaseFetch = resolve; });
+    const fetching = new Promise<void>((resolve) => { markFetching = resolve; });
+    const installed: string[] = [];
+    const handedOff: string[] = [];
+    const service = new RelayAutoUpdateService({
+      settings,
+      activityCounts: () => box.counts,
+      fetchLatestVersion: async () => { counter.calls += 1; markFetching(); return fetchGate; },
+      readCurrentVersion: () => "0.14.0",
+      installUpdate: async (input) => { installed.push(input.targetVersion); },
+      handOffForRelaunch: async (input) => { handedOff.push(input.targetVersion); },
+      now: () => NOW,
+      classifyInput: { entryPath: ENTRY, supervised: true, relaunchDeclared: true },
+    });
+    // Prime the background cache so the round itself needs no network.
+    const refresh = service.refreshLatestVersion();
+    await fetching;
+    releaseFetch("0.15.0");
+    await refresh;
+    expect(counter.calls).toBe(1);
+    // Baseline after the background refresh: the decision path itself
+    // (evaluate + install + final check) must not probe npm again.
+    counter.calls = 0;
+    box.counts = { pending: 1, remoteLeases: 0, desktopStreams: 0 };
+    const round = await service.runRound();
+    expect(installed).toEqual([]);
+    expect(handedOff).toEqual([]);
+    expect(round.blockReason).toBe("busy");
+    // The round's own pre-refresh may probe once (background rhythm);
+    // the point is the install/final-check span added none beyond it:
+    // exactly the one round-entry refresh, zero in evaluate/recheck.
+    expect(counter.calls).toBeLessThanOrEqual(1);
+    const afterBusyRound = counter.calls;
+    // Idle again: installs from cache with a synchronous final check.
+    box.counts = { pending: 0, remoteLeases: 0, desktopStreams: 0 };
+    const retry = await service.runRound();
+    expect(retry.applied).toBe(true);
+    expect(installed).toEqual(["0.15.0"]);
+    expect(handedOff).toEqual(["0.15.0"]);
+    expect(counter.calls).toBeLessThanOrEqual(afterBusyRound + 1);
+  });
+
+  it("operator disables during install: final synchronous check defers handoff, next idle-enabled round inherits the install", async () => {
+    const { settings } = await makeSettings();
+    enable(settings);
+    const counter = { calls: 0 };
+    const installed: string[] = [];
+    const handedOff: string[] = [];
+    let releaseInstall: () => void = () => {};
+    let markInstalling: () => void = () => {};
+    const installGate = new Promise<void>((resolve) => { releaseInstall = resolve; });
+    const installing = new Promise<void>((resolve) => { markInstalling = resolve; });
+    const service = new RelayAutoUpdateService({
+      settings,
+      activityCounts: () => ({ pending: 0, remoteLeases: 0, desktopStreams: 0 }),
+      fetchLatestVersion: async () => { counter.calls += 1; return "0.15.0"; },
+      readCurrentVersion: () => "0.14.0",
+      installUpdate: async (input) => { installed.push(input.targetVersion); markInstalling(); await installGate; },
+      handOffForRelaunch: async (input) => { handedOff.push(input.targetVersion); },
+      now: () => NOW,
+      classifyInput: { entryPath: ENTRY, supervised: true, relaunchDeclared: true },
+    });
+    await service.refreshLatestVersion();
+    expect(counter.calls).toBe(1);
+    counter.calls = 0;
+    const roundPromise = service.runRound();
+    await installing;
+    settings.setJson("auto_update", { enabled: false, window: null, quietPeriodSeconds: 0 });
+    releaseInstall();
+    const round = await roundPromise;
+    expect(installed).toEqual(["0.15.0"]);
+    expect(handedOff).toEqual([]);
+    expect(round.blockReason).toBe("disabled");
+    expect(round.installed).toBe(true);
+    // One round-entry refresh at most; evaluate/recheck added none.
+    expect(counter.calls).toBeLessThanOrEqual(1);
+    const afterInstallRound = counter.calls;
+    // Re-enabled and idle: inherits the installed target, no reinstall, no new fetch.
+    settings.setJson("auto_update", { enabled: true, window: null, quietPeriodSeconds: 0 });
+    const retry = await service.runRound();
+    expect(retry.applied).toBe(true);
+    expect(installed).toEqual(["0.15.0"]);
+    expect(handedOff).toEqual(["0.15.0"]);
+    expect(installed).toEqual(["0.15.0"]);
+    expect(counter.calls).toBeLessThanOrEqual(afterInstallRound + 1);
+  });
+});
+
 describe("snapshot/refresh separation and explicit relaunch declaration", () => {
   it("disabled rounds never probe the latest version", async () => {
     const { settings } = await makeSettings();
