@@ -129,7 +129,13 @@ interface TraceRow {
   created_at: string;
 }
 
+/** Token counts feed integer output schemas: non-integer values count as absent. */
 function finite(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && Number.isInteger(value) && value >= 0 ? value : undefined;
+}
+
+/** Cost amounts are fractional by nature and hit a plain number schema. */
+function finiteAmount(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
@@ -154,7 +160,7 @@ function readLatestUsage(db: DbService, input: UsageExtensionInput): UsageSnapsh
     if (contextTokens === undefined || contextWindow === undefined || contextWindow <= 0) continue;
     const breakdown = recordValue(stream.breakdown);
     const rawCost = recordValue(stream.cost);
-    const amount = finite(rawCost.amount);
+    const amount = finiteAmount(rawCost.amount);
     const currency = typeof rawCost.currency === "string" && rawCost.currency.length <= 20 ? rawCost.currency : undefined;
     return {
       contextTokens,
@@ -243,17 +249,36 @@ function parseSwitchTarget(raw: string | null): { driver?: string; model?: strin
   }
 }
 
+const MAX_DRIVER_CHARS = 200;
+const MAX_MODEL_CHARS = 300;
+
+/** Fits an attribution label into the output schema; overlong becomes unknown
+ *  rather than being truncated into a different agent's name. */
+function boundedDriver(value: string | undefined): string {
+  return value !== undefined && value.length >= 1 && value.length <= MAX_DRIVER_CHARS ? value : "unknown";
+}
+
+function boundedModel(value: string | undefined): string | undefined {
+  return value !== undefined && value.length >= 1 && value.length <= MAX_MODEL_CHARS ? value : undefined;
+}
+
 function resolveAttribution(row: HistoryEventRow, stream: Record<string, unknown>): { driver: string; model?: string } {
-  const streamDriver = typeof stream.driver === "string" && stream.driver ? stream.driver : undefined;
-  const streamModel = typeof stream.model === "string" && stream.model ? stream.model : undefined;
-  if (row.profile_driver) {
-    return { driver: row.profile_driver, ...(row.profile_model ? { model: row.profile_model } : streamModel ? { model: streamModel } : {}) };
-  }
+  const streamDriver = nonEmptyString(stream.driver);
+  const streamModel = boundedModel(nonEmptyString(stream.model));
+  const withModel = (driver: string, preferred?: string): { driver: string; model?: string } => {
+    const model = boundedModel(preferred) ?? streamModel;
+    return { driver, ...(model ? { model } : {}) };
+  };
+  if (row.profile_driver) return withModel(boundedDriver(row.profile_driver), row.profile_model ?? undefined);
   const target = parseSwitchTarget(row.thread_switch_target_json);
-  if (target.driver) return { driver: target.driver, ...(target.model ? { model: target.model } : streamModel ? { model: streamModel } : {}) };
-  if (row.thread_execution_driver) return { driver: row.thread_execution_driver, ...(streamModel ? { model: streamModel } : {}) };
-  if (streamDriver) return { driver: streamDriver, ...(streamModel ? { model: streamModel } : {}) };
+  if (target.driver) return withModel(boundedDriver(target.driver), target.model);
+  if (row.thread_execution_driver) return withModel(boundedDriver(row.thread_execution_driver));
+  if (streamDriver) return withModel(boundedDriver(streamDriver));
   return { driver: "unknown", ...(streamModel ? { model: streamModel } : {}) };
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
 function readHistoryFacts(db: DbService): UsageFacts[] {
@@ -298,7 +323,7 @@ function readHistoryFacts(db: DbService): UsageFacts[] {
     const summed = inputTokens + outputTokens + cachedReadTokens + cachedWriteTokens + thoughtTokens;
     const totalTokens = declaredTotal !== undefined && declaredTotal > 0 ? declaredTotal : summed > 0 ? summed : (finite(stream.used) ?? 0);
     const rawCost = recordValue(stream.cost);
-    const amount = finite(rawCost.amount);
+    const amount = finiteAmount(rawCost.amount);
     const currency = typeof rawCost.currency === "string" && rawCost.currency.length > 0 && rawCost.currency.length <= 20 ? rawCost.currency : undefined;
     const attribution = resolveAttribution(row, stream);
     facts.push({

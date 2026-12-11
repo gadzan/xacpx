@@ -356,6 +356,46 @@ describe("wave22 usage history", () => {
     expect(result.summary.turnCount).toBe(2);
   });
 
+  test("fractional token counts are treated as absent instead of breaking the RPC", async () => {
+    const threadId = await createThreadWithAgent("Fractional thread", "codex");
+    const today = todayKey();
+    instance.threads.db.transaction((session) => {
+      insertUsageEvent(session, {
+        threadId, turnId: "fractional", createdAt: at(today),
+        payload: usagePayload({ breakdown: { inputTokens: 1.5, outputTokens: 0, totalTokens: 3.5 } }),
+      });
+      insertUsageEvent(session, {
+        threadId, turnId: "integral", createdAt: at(today),
+        payload: usagePayload({ breakdown: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } }),
+      });
+    });
+    // A single fractional row must not turn the whole response into a SchemaError.
+    const result = await rpc("plugin.usage.history", { instanceId: INSTANCE, range: "all" });
+    expect(result.summary.totalTokens).toBe(120);
+    expect(result.summary.inputTokens).toBe(100);
+    expect(result.summary.outputTokens).toBe(20);
+    expect(Number.isInteger(result.summary.totalTokens)).toBe(true);
+    expect(result.daily.every((day: any) => Number.isInteger(day.totalTokens))).toBe(true);
+  });
+
+  test("overlong driver labels become unknown instead of overflowing the schema", async () => {
+    const threadId = await createThreadWithAgent("Long driver thread", "codex");
+    const today = todayKey();
+    const longDriver = "d".repeat(250);
+    instance.threads.db.transaction((session) => {
+      insertUsageEvent(session, {
+        threadId, turnId: "long-driver", createdAt: at(today),
+        payload: usagePayload({ driver: longDriver, model: "m".repeat(350), breakdown: { inputTokens: 50, totalTokens: 50 } }),
+      });
+    });
+    const result = await rpc("plugin.usage.history", { instanceId: INSTANCE, range: "all" });
+    expect(result.summary.totalTokens).toBe(50);
+    expect(result.byAgent).toHaveLength(1);
+    expect(result.byAgent[0].driver).toBe("unknown");
+    expect(result.byAgent[0].driver.length).toBeGreaterThanOrEqual(1);
+    expect(result.byAgent[0].driver.length).toBeLessThanOrEqual(200);
+  });
+
   test("existing plugin.usage.get still returns the latest snapshot", async () => {
     const threadId = await createThreadWithAgent("Legacy thread", "codex");
     const turnId = await sendTurn(threadId, "legacy ping");
