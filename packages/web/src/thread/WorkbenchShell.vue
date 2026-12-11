@@ -502,6 +502,7 @@ const pluginHost: PluginUIHost = ensureSharedPluginUIHost({
   store,
   safeMode,
   getState: () => workbenchState.value,
+  confirmedInstanceId: () => activeScope.value?.instanceId ?? null,
   onDisable: disablePlugin,
   onRepair: repairPlugin,
 });

@@ -185,6 +185,11 @@ export interface PluginUIHostOptions {
   store: ThreadEngine;
   safeMode: boolean;
   getState: () => WorkbenchState;
+  /**
+   * The instance the user is currently confirmed on. The market catalog must be
+   * fetched from this same instance as `plugins.list`; null keeps built-ins only.
+   */
+  confirmedInstanceId?: () => string | null;
   loadModule?: (url: string) => Promise<{ activate?: (ui: WorkbenchUI) => void | Promise<void> }>;
   onDisable?: (pluginId: string) => void | Promise<void>;
   onRepair?: (pluginId: string, error: unknown) => void | Promise<void>;
@@ -194,6 +199,7 @@ export interface PluginUIHostBindOptions {
   store?: ThreadEngine;
   safeMode?: boolean;
   getState?: () => WorkbenchState;
+  confirmedInstanceId?: () => string | null;
   onDisable?: (pluginId: string) => void | Promise<void>;
   onRepair?: (pluginId: string, error: unknown) => void | Promise<void>;
 }
@@ -212,6 +218,7 @@ export function ensureSharedPluginUIHost(options?: {
   store?: ThreadEngine;
   safeMode?: boolean;
   getState?: () => WorkbenchState;
+  confirmedInstanceId?: () => string | null;
   onDisable?: (pluginId: string) => void | Promise<void>;
   onRepair?: (pluginId: string, error: unknown) => void | Promise<void>;
   local?: boolean;
@@ -221,6 +228,7 @@ export function ensureSharedPluginUIHost(options?: {
       store: options.store ?? useThreadStore(),
       safeMode: options.safeMode ?? false,
       getState: options.getState ?? (() => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "light" })),
+      confirmedInstanceId: options.confirmedInstanceId,
       onDisable: options.onDisable,
       onRepair: options.onRepair,
     });
@@ -233,6 +241,7 @@ export function ensureSharedPluginUIHost(options?: {
     store: options?.store ?? useThreadStore(),
     safeMode: options?.safeMode ?? false,
     getState: options?.getState ?? (() => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "light" })),
+    confirmedInstanceId: options?.confirmedInstanceId,
     onDisable: options?.onDisable,
     onRepair: options?.onRepair,
   });
@@ -295,6 +304,7 @@ export class PluginUIHost {
 
   private store: ThreadEngine;
   private stateGetter: () => WorkbenchState;
+  private confirmedInstanceGetter?: () => string | null;
   private readonly loadModule: NonNullable<PluginUIHostOptions["loadModule"]>;
   private onDisable?: PluginUIHostOptions["onDisable"];
   private onRepair?: PluginUIHostOptions["onRepair"];
@@ -317,6 +327,7 @@ export class PluginUIHost {
     this.store = options.store;
     this.safeMode = options.safeMode;
     this.stateGetter = options.getState;
+    this.confirmedInstanceGetter = options.confirmedInstanceId;
     this.loadModule = options.loadModule ?? ((url) => import(/* @vite-ignore */ url));
     this.onDisable = options.onDisable;
     this.onRepair = options.onRepair;
@@ -333,6 +344,7 @@ export class PluginUIHost {
     // Explicit-value only: omitting safeMode must never clear rescue mode.
     if (options.safeMode !== undefined) this.safeMode = options.safeMode;
     if (options.getState) this.stateGetter = options.getState;
+    if (options.confirmedInstanceId) this.confirmedInstanceGetter = options.confirmedInstanceId;
     if (options.onDisable) this.onDisable = options.onDisable;
     if (options.onRepair) this.onRepair = options.onRepair;
   }
@@ -358,16 +370,32 @@ export class PluginUIHost {
     this.refreshing = (async () => {
       do {
         this.refreshAgain = false;
+        // The catalog advertises web assets, so it must come from the same
+        // confirmed instance as plugins.list. In relay mode a hub-local call
+        // without an instance is rejected (400); with no confirmed instance
+        // there is nothing to merge and built-in UI stays as it is.
+        const confirmed = this.confirmedInstanceGetter?.() ?? null;
+        const routing = confirmed ? { instanceId: confirmed } : undefined;
         const [pluginsResult, catalogResult] = await Promise.allSettled([
-          this.store.listPlugins(),
-          this.store.rpc<{ plugins?: WebPluginManifest[]; catalog?: WebPluginManifest[] }>("plugin.market.catalog", {}),
+          this.store.listPlugins(confirmed ?? undefined),
+          confirmed
+            ? this.store.rpc<{ plugins?: WebPluginManifest[]; catalog?: WebPluginManifest[] }>("plugin.market.catalog", { instanceId: confirmed }, routing)
+            : Promise.resolve<{ plugins: WebPluginManifest[] }>({ plugins: [] }),
         ]);
+        // The user switched instances while this round was in flight: a late
+        // reply for the previous instance must not leave its plugins behind.
+        if ((this.confirmedInstanceGetter?.() ?? null) !== confirmed) {
+          this.refreshAgain = true;
+          continue;
+        }
         const plugins = pluginsResult.status === "fulfilled"
           ? [...pluginsResult.value] as WebPluginManifest[]
           : [];
         if (pluginsResult.status === "rejected") return;
         if (catalogResult.status === "fulfilled") {
-          const catalog = new Map((catalogResult.value?.plugins ?? catalogResult.value?.catalog ?? []).map((entry) => [entry.id, entry]));
+          const catalogValue = catalogResult.value as { plugins?: WebPluginManifest[]; catalog?: WebPluginManifest[] } | undefined;
+          const catalogEntries: WebPluginManifest[] = catalogValue?.plugins ?? catalogValue?.catalog ?? [];
+          const catalog = new Map<string, WebPluginManifest>(catalogEntries.map((entry) => [entry.id, entry] as const));
           for (const plugin of plugins) {
             const market = catalog.get(plugin.id);
             if (!market) continue;

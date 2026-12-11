@@ -486,4 +486,62 @@ describe("PluginUIHost", () => {
     wrapper.unmount();
     host.dispose();
   });
+
+  it("routes the market catalog to the same confirmed instance as plugins.list", async () => {
+    const byInstance: Record<string, { plugins: WebPluginManifest[]; catalog: unknown[] }> = {
+      "i-a": {
+        plugins: [manifest({ id: "plug-a", name: "Plug A" })],
+        catalog: [{ id: "plug-a", name: "Plug A", webAssetUrl: "/api/instances/i-a/plugins/plug-a/web/asset.js", webRevision: 1 }],
+      },
+      "i-b": {
+        plugins: [manifest({ id: "plug-b", name: "Plug B" })],
+        catalog: [{ id: "plug-b", name: "Plug B", webAssetUrl: "/api/instances/i-b/plugins/plug-b/web/asset.js", webRevision: 1 }],
+      },
+    };
+    const scope = { current: null as { instanceId: string; threadId: string } | null };
+    const loaded: string[] = [];
+    const fake = fakeClient({
+      "plugins.list": (_input, routing) => {
+        const id = routing?.instanceId;
+        if (!id || !byInstance[id]) throw new Error("plugins.list without confirmed instance");
+        return { plugins: byInstance[id].plugins };
+      },
+      "plugin.market.catalog": (input, routing) => {
+        const id = routing?.instanceId ?? (input as { instanceId?: string } | undefined)?.instanceId;
+        if (!id || !byInstance[id]) throw new Error("catalog 400: no instance");
+        return { plugins: byInstance[id].catalog };
+      },
+    });
+    const host = new PluginUIHost({
+      store: createThreadEngine(fake.client),
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: scope.current, activeView: null, locale: "en", theme: "dark" }),
+      loadModule: async (url) => {
+        loaded.push(url);
+        return { activate() {} };
+      },
+      confirmedInstanceId: () => scope.current?.instanceId ?? null,
+    } as ConstructorParameters<typeof PluginUIHost>[0]);
+
+    scope.current = { instanceId: "i-a", threadId: "t1" };
+    await host.refresh();
+    await flushPromises();
+    expect(loaded).toEqual(["/api/instances/i-a/plugins/plug-a/web/asset.js?v=1"]);
+    const catalogCall = fake.calls.find((c) => c.name === "plugin.market.catalog");
+    expect(catalogCall?.routing?.instanceId ?? (catalogCall?.input as { instanceId?: string })?.instanceId).toBe("i-a");
+
+    scope.current = { instanceId: "i-b", threadId: "t1" };
+    await host.refresh();
+    await flushPromises();
+    expect(loaded).toContain("/api/instances/i-b/plugins/plug-b/web/asset.js?v=1");
+    await host.sync([]);
+    expect(host.views.value).toEqual([]);
+
+    scope.current = null;
+    loaded.length = 0;
+    await host.refresh();
+    await flushPromises();
+    expect(loaded).toEqual([]);
+    host.dispose();
+  });
 });

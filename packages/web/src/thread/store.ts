@@ -1906,8 +1906,12 @@ export function createThreadEngine(client: ThreadClient) {
     return result.revision;
   }
 
-  async function listPlugins(): Promise<PluginManifest[]> {
-    const result = await client.rpc["plugins.list"]({});
+  async function listPlugins(instanceId?: string): Promise<PluginManifest[]> {
+    const result = instanceId
+      ? await pluginRpc<{ plugins: PluginManifest[] }>(
+        client, "plugins.list", { instanceId }, { instanceId },
+      )
+      : await client.rpc["plugins.list"]({});
     const plugins = result.plugins as PluginManifest[];
     data.plugins = plugins;
     return plugins;
