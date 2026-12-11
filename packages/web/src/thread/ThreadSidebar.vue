@@ -494,6 +494,11 @@ const botInstanceIds = computed(() => instanceIds.value.filter((instanceId) => b
 const sessionInstanceIds = computed(() => instanceIds.value.filter((instanceId) => sessionCountFor(instanceId) > 0));
 const hasSearchQuery = computed(() => search.value.trim().length > 0);
 const noSearchResults = computed(() => hasSearchQuery.value && visibleBotThreads.value.length === 0 && visibleSessionThreads.value.length === 0);
+// While searching, create entries stay hidden for every machine: the search
+// is looking for existing bots/sessions. Empty-machine entries are also
+// gated on this; per-instance section headers only render for instances
+// with a visible bot match, so their create buttons follow automatically.
+const quietEmptyBotInstanceIds = computed(() => hasSearchQuery.value ? [] : emptyBotInstanceIds.value);
 // Actual (unfiltered) bot presence per instance: bare create entries are for
 // machines that truly have no bots, never for machines whose bots a search
 // merely filtered out.
@@ -753,8 +758,8 @@ defineExpose({ refresh });
 
       <div class="thread-sidebar-scroll">
         <p v-if="noSearchResults" class="thread-sidebar-empty" data-test="thread-sidebar-no-results">{{ t('noSearchResults') }}</p>
-        <div v-if="!noSearchResults && emptyBotInstanceIds.length && (directCreateEntry || groupCreateEntry)" class="thread-sidebar-quick-create" data-sidebar-quick-create>
-          <template v-for="instanceId in emptyBotInstanceIds" :key="instanceId">
+        <div v-if="!noSearchResults && quietEmptyBotInstanceIds.length && (directCreateEntry || groupCreateEntry)" class="thread-sidebar-quick-create" data-sidebar-quick-create>
+          <template v-for="instanceId in quietEmptyBotInstanceIds" :key="instanceId">
             <button v-if="directCreateEntry" type="button" data-test="thread-create-direct" :data-instance-id="instanceId" :title="`${createActionLabel(directCreateEntry, 'newBot')} · ${displayInstanceName(store, instanceId)}`" @click="chooseCreate(instanceId, 'direct')">{{ createActionLabel(directCreateEntry, 'newBot') }} · {{ displayInstanceName(store, instanceId) }}</button>
             <button v-if="groupCreateEntry" type="button" data-test="thread-create-group" :data-instance-id="instanceId" :title="`${createActionLabel(groupCreateEntry, 'newGroup')} · ${displayInstanceName(store, instanceId)}`" @click="chooseCreate(instanceId, 'group')">{{ createActionLabel(groupCreateEntry, 'newGroup') }} · {{ displayInstanceName(store, instanceId) }}</button>
           </template>

@@ -247,6 +247,28 @@ describe("ThreadSidebar navigation", () => {
     expect(wrapper.emitted("create")?.at(-1)?.[0]).toEqual({ instanceId: "i2", kind: "group" });
   });
 
+  it("hides create entries while searching and restores the bot-less machine's after clearing", async () => {
+    const { wrapper } = await mountSidebar();
+    // Search hits only a session on i1; i2 (no bots) must not offer create.
+    await wrapper.get('[data-test="thread-sidebar-search"]').setValue("Older");
+    await nextTick();
+    expect(wrapper.find('[data-test="thread-row-session-old"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-create-direct"][data-instance-id="i2"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-create-group"][data-instance-id="i2"]').exists()).toBe(false);
+    // i1's bots are all filtered out by this search, so its header create
+    // buttons are gone too (the whole bots section is absent).
+    expect(wrapper.find('[data-sidebar-section="bots"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-create-direct"]').exists()).toBe(false);
+
+    await wrapper.get('[data-test="thread-sidebar-search"]').setValue("");
+    await nextTick();
+    const restored = wrapper.find('[data-test="thread-create-direct"][data-instance-id="i2"]');
+    expect(restored.exists()).toBe(true);
+    expect(restored.text()).toContain("i2");
+    await restored.trigger("click");
+    expect(wrapper.emitted("create")?.at(-1)?.[0]).toEqual({ instanceId: "i2", kind: "direct" });
+  });
+
   it("keeps Bots and Sessions expansion independent per instance", async () => {
     const { wrapper } = await mountSidebar();
     const botsSection = wrapper.get('[data-sidebar-section="bots"][data-instance-id="i1"]');
