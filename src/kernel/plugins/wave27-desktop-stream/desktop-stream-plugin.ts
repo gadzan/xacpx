@@ -8,6 +8,7 @@ import {
   DESKTOP_STREAM_CODEC,
   DESKTOP_STREAM_SCREENSHOT_MIN_INTERVAL_MS,
   DESKTOP_STREAM_TRANSPORTS,
+  DESKTOP_VIDEO_CODEC,
   type DesktopStreamMode,
   type DesktopStreamProfile,
   type DesktopStreamQuality,
@@ -18,6 +19,7 @@ import {
   desktopCaptureSupport,
   startFfmpegCapture,
   buildMjpegCaptureArgs,
+  type CaptureSupport,
   type EncoderProbe,
   type FrameSource,
   refitFrameWithFfmpeg,
@@ -25,6 +27,13 @@ import {
   type StartCapture,
   type StillCapture,
 } from "./capture.js";
+import {
+  createDesktopVideoHost,
+  type CreateDesktopPeer,
+  type DesktopSignalCandidate,
+  type DesktopSignalDescription,
+  type DesktopVideoHost,
+} from "./webrtc-host.js";
 import {
   DEFAULT_DESKTOP_STREAM_QUALITY,
   desktopStreamFrameBudgetBytes,
@@ -37,10 +46,12 @@ import {
  * Host-side encoded desktop stream.
  *
  * The machine that is being watched captures its own screen and encodes it, so
- * what the relay carries is a bounded MJPEG stream (default 1500 kbps / 15 fps /
+ * what leaves the machine is bounded encoded video (default 1500 kbps / 15 fps /
  * 1280 px long edge) instead of a raw RFB framebuffer whose bitrate nobody on the
- * viewing side can influence. Capture, the transport ladder and the degraded
- * still-frame path all live behind this block; the viewer only picks a transport.
+ * viewing side can influence. The default picture is a peer-to-peer H.264 video
+ * track; the bounded JPEG frame path stays as the fallback when that cannot
+ * connect. Capture, the transport ladder and the degraded still-frame path all
+ * live behind this block; the viewer only picks a transport.
  *
  * The block never opens the legacy RFB tunnel and never takes the lease: it is
  * gated by the existing remote-control lease, so single-viewer, takeover,
@@ -57,6 +68,12 @@ export interface DesktopStreamPluginOptions {
   startCapture?: StartCapture;
   captureStill?: StillCapture;
   refitFrame?: RefitFrame;
+  /** Test seam for the peer-to-peer video connection (defaults to werift). */
+  createPeer?: CreateDesktopPeer;
+  /** Test seam for the H.264 capture feeding that connection. */
+  startVideoCapture?: StartCapture;
+  /** How long an answer waits for host ICE candidates before it is sent. */
+  gatherTimeoutMs?: number;
   /** Default true: a stream only opens while the remote-control lease is active. */
   requireLease?: boolean;
   now?: () => number;
@@ -78,11 +95,44 @@ interface StreamSession {
   dropped: number;
   droppedStills: number;
   lastStillAt: number;
+  /** The peer-to-peer video session, created on the first viewer offer. */
+  video: DesktopVideoHost | null;
+  /** Why this stream's video negotiation failed; the next open starts clean. */
+  videoFailure: string | null;
   closed: boolean;
 }
 
 const instanceIdField = s.string().min(1).max(200).optional();
 const qualitySchema = s.enum("relay", "balanced", "hd");
+const transportsSchema = s.array(s.enum("webrtc", "direct", "relay", "screenshots")).max(4);
+
+/** Signaling is small JSON by construction: an SDP or one ICE candidate. */
+const SIGNAL_MAX_SDP_CHARS = 64_000;
+const SIGNAL_MAX_CANDIDATE_CHARS = 4_000;
+
+const sdpSchema = s.string().min(1).max(SIGNAL_MAX_SDP_CHARS);
+const signalCandidateSchema = s.object({
+  candidate: s.string().min(1).max(SIGNAL_MAX_CANDIDATE_CHARS),
+  sdpMid: s.string().max(120).nullable().optional(),
+  sdpMLineIndex: s.number().int().min(0).max(16).nullable().optional(),
+  usernameFragment: s.string().max(256).nullable().optional(),
+});
+/** Viewer → host: the offer it created and the candidates it gathered. */
+const inboundSignalSchema = s.union(
+  s.object({ kind: s.literal("offer"), payload: s.object({ type: s.literal("offer"), sdp: sdpSchema }) }),
+  s.object({ kind: s.literal("candidate"), payload: signalCandidateSchema }),
+);
+/** Host → viewer: the answer to that offer and the host's own candidates. */
+const outboundSignalSchema = s.union(
+  s.object({ kind: s.literal("answer"), payload: s.object({ type: s.literal("answer"), sdp: sdpSchema }) }),
+  s.object({ kind: s.literal("candidate"), payload: signalCandidateSchema }),
+);
+
+const videoSchema = s.object({
+  available: s.boolean(),
+  codec: s.string(),
+  reason: s.string().optional(),
+});
 
 const profileSchema = s.object({
   quality: qualitySchema,
@@ -116,7 +166,8 @@ const statusRpc = defineRpc(
     frameBudgetBytes: s.number().int().min(0),
     wireBudgetBytes: s.number().int().min(0),
     wireBytesPerSecond: s.number().int().min(0),
-    transports: s.array(s.enum("direct", "relay", "screenshots")).max(3),
+    transports: transportsSchema,
+    video: videoSchema,
     leaseRequired: s.boolean(),
     screenshotIntervalMs: s.number().int().min(0),
   }),
@@ -134,7 +185,8 @@ const openRpc = defineRpc(
     frameBudgetBytes: s.number().int().min(0),
     wireBudgetBytes: s.number().int().min(0),
     wireBytesPerSecond: s.number().int().min(0),
-    transports: s.array(s.enum("direct", "relay", "screenshots")).max(3),
+    transports: transportsSchema,
+    video: videoSchema,
     degraded: s.boolean(),
     degradedReason: s.string().optional(),
   }),
@@ -180,6 +232,22 @@ const closeRpc = defineRpc(
   s.object({ ok: s.literal(true) }),
 );
 
+/**
+ * WebRTC signaling and nothing else: an offer, an answer or one ICE candidate
+ * in, the host's own answer/candidates out. Media bytes never travel here —
+ * they go peer to peer on the negotiated track.
+ */
+const signalRpc = defineRpc(
+  "plugin.desktop_stream.signal",
+  "desktop-stream",
+  s.object({
+    instanceId: instanceIdField,
+    streamId: s.string().min(1).max(200),
+    signal: inboundSignalSchema.optional(),
+  }),
+  s.object({ ok: s.literal(true), signals: s.array(outboundSignalSchema).max(64) }),
+);
+
 export function pluginDesktopStream(ctx: Context, options: DesktopStreamPluginOptions = {}): void {
   const now = options.now ?? Date.now;
   const localInstanceId = () => options.getInstanceId?.() ?? "local";
@@ -190,6 +258,17 @@ export function pluginDesktopStream(ctx: Context, options: DesktopStreamPluginOp
   const baseProfile = desktopStreamProfile(options.quality ?? DEFAULT_DESKTOP_STREAM_QUALITY);
   const refitFrame = options.refitFrame ?? refitFrameWithFfmpeg(baseProfile);
   const sessions = new Map<string, StreamSession>();
+
+  /**
+   * What the video path can do right now. A failed negotiation is reported on
+   * that stream only — it never disables the plugin, so the next open tries
+   * the peer-to-peer picture again instead of staying on JPEG until a restart.
+   */
+  const videoCapability = (available: boolean, reason?: string) => ({
+    available,
+    codec: DESKTOP_VIDEO_CODEC,
+    ...(reason ? { reason } : {}),
+  });
 
   const leaseActive = async (): Promise<boolean> => {
     if (options.requireLease === false) return true;
@@ -238,12 +317,30 @@ export function pluginDesktopStream(ctx: Context, options: DesktopStreamPluginOp
     })();
   };
 
+  /**
+   * Start the JPEG encoder for a stream. It is the fallback picture, so it is
+   * only started when the peer-to-peer video path is not carrying the screen:
+   * running it alongside a connected video track would encode frames nobody
+   * reads.
+   */
+  const startJpegFallback = (session: StreamSession, capture: CaptureSupport): void => {
+    if (session.source || session.closed) return;
+    try {
+      session.source = startCapture(buildMjpegCaptureArgs(capture, session.profile, options.env ?? process.env));
+    } catch {
+      return;
+    }
+    pump(session);
+  };
+
   const stopSession = (session: StreamSession): void => {
     session.closed = true;
     session.source?.stop();
     session.source = null;
     session.latest = null;
     session.latestStill = null;
+    void session.video?.close().catch(() => {});
+    session.video = null;
   };
 
   const sessionFor = (streamId: string): StreamSession => {
@@ -276,6 +373,7 @@ export function pluginDesktopStream(ctx: Context, options: DesktopStreamPluginOp
       wireBudgetBytes: desktopStreamWireBudgetBytes(baseProfile),
       wireBytesPerSecond: desktopStreamWireBytesPerSecond(baseProfile),
       transports: [...DESKTOP_STREAM_TRANSPORTS],
+      video: videoCapability(available),
       leaseRequired: options.requireLease !== false,
       screenshotIntervalMs: DESKTOP_STREAM_SCREENSHOT_MIN_INTERVAL_MS,
     };
@@ -309,11 +407,11 @@ export function pluginDesktopStream(ctx: Context, options: DesktopStreamPluginOp
       dropped: 0,
       droppedStills: 0,
       lastStillAt: 0,
+      video: null,
+      videoFailure: null,
       closed: false,
     };
-    session.source = startCapture(buildMjpegCaptureArgs(capture, profile, options.env ?? process.env));
     sessions.set(session.streamId, session);
-    pump(session);
     return {
       streamId: session.streamId,
       mode: session.mode,
@@ -323,13 +421,74 @@ export function pluginDesktopStream(ctx: Context, options: DesktopStreamPluginOp
       wireBudgetBytes: session.wireBudgetBytes,
       wireBytesPerSecond: desktopStreamWireBytesPerSecond(profile),
       transports: [...DESKTOP_STREAM_TRANSPORTS],
+      video: videoCapability(true),
       degraded: false,
     };
+  });
+
+  ctx.rpc.register(signalRpc, async (input) => {
+    assertLocalInstance(input.instanceId, localInstanceId());
+    const session = sessionFor(input.streamId);
+    const signal = input.signal;
+
+    if (signal?.kind === "offer") {
+      if (!(await leaseActive())) {
+        throw new RpcError("stream-lease-required", "open a remote-control lease before negotiating the desktop video");
+      }
+      // One viewer per stream: a fresh offer replaces whatever peer was there,
+      // and the JPEG fallback starts again if that negotiation fails.
+      await session.video?.close().catch(() => {});
+      session.video = null;
+      session.videoFailure = null;
+      try {
+        session.video = createDesktopVideoHost({
+          support,
+          profile: session.profile,
+          env: options.env ?? process.env,
+          ...(options.createPeer ? { createPeer: options.createPeer } : {}),
+          ...(options.startVideoCapture ? { startCapture: options.startVideoCapture } : {}),
+          ...(options.gatherTimeoutMs !== undefined ? { gatherTimeoutMs: options.gatherTimeoutMs } : {}),
+        });
+        const answered = await session.video.acceptOffer(signal.payload as DesktopSignalDescription);
+        // Video is carrying the picture now: stop the fallback encoder rather
+        // than leaving it encoding frames nobody reads.
+        session.source?.stop();
+        session.source = null;
+        session.latest = null;
+        return {
+          ok: true as const,
+          signals: [
+            { kind: "answer" as const, payload: answered.answer },
+            ...answered.candidates.map((candidate: DesktopSignalCandidate) => ({ kind: "candidate" as const, payload: candidate })),
+          ],
+        };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        session.videoFailure = message;
+        await session.video?.close().catch(() => {});
+        session.video = null;
+        // The viewer falls back to the JPEG picture, so start its encoder now.
+        // The failure is this stream's alone: the next open tries video again.
+        startJpegFallback(session, support);
+        throw new RpcError("stream-peer-unavailable", `peer-to-peer video is unavailable on this host: ${message}`);
+      }
+    }
+
+    if (signal?.kind === "candidate") {
+      await session.video?.addCandidate(signal.payload as DesktopSignalCandidate);
+      return { ok: true as const, signals: [] };
+    }
+
+    // No inbound signal: hand back any host candidates gathered after the answer.
+    return { ok: true as const, signals: session.video?.drainCandidates().map((candidate) => ({ kind: "candidate" as const, payload: candidate })) ?? [] };
   });
 
   ctx.rpc.register(frameRpc, async (input) => {
     assertLocalInstance(input.instanceId, localInstanceId());
     const session = sessionFor(input.streamId);
+    // A viewer that never negotiated video (or whose negotiation failed) is
+    // polling the fallback picture: start its encoder on first use.
+    if (!session.video) startJpegFallback(session, support);
     const latest = session.latest;
     if (!latest) throw new RpcError("stream-frame-unavailable", "the encoder has not produced a frame yet");
     const reused = latest.seq === session.lastServedSeq;

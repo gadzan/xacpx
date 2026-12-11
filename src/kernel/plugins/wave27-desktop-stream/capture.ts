@@ -154,6 +154,97 @@ export type StartCapture = (command: CaptureCommand) => FrameSource;
 
 export type RefitFrame = (frame: Buffer, budgetBytes: number) => Promise<Buffer | null>;
 
+/**
+ * Live H.264 on stdout for the peer-to-peer video track: Annex-B access units,
+ * capped by the same profile numbers (bitrate, frame rate, long edge) the
+ * JPEG path uses, so the default picture cannot outgrow the relay tier.
+ */
+export function buildH264CaptureArgs(
+  support: CaptureSupport,
+  profile: DesktopStreamProfile,
+  env: NodeJS.ProcessEnv = process.env,
+): CaptureCommand {
+  if (!support.supported) throw new Error(support.reason ?? "capture is not supported on this platform");
+  const bitrate = `${Math.round(profile.maxBitrateKbps)}k`;
+  return {
+    file: "ffmpeg",
+    args: [
+      "-hide_banner",
+      "-loglevel", "error",
+      "-nostdin",
+      ...captureInput(support, env),
+      "-r", String(profile.maxFps),
+      // x264 needs even dimensions; a raw width from `min()` can be odd.
+      "-vf", `scale=w='trunc(min(iw,${profile.maxEdge})/2)*2':h=-2:flags=fast_bilinear`,
+      "-c:v", "libx264",
+      "-preset", "ultrafast",
+      "-tune", "zerolatency",
+      "-profile:v", "baseline",
+      "-pix_fmt", "yuv420p",
+      // A receiver that joins mid-stream needs the parameter sets in band.
+      "-x264-params", "repeat-headers=1",
+      "-b:v", bitrate,
+      "-maxrate", bitrate,
+      "-bufsize", `${Math.round(profile.maxBitrateKbps * 2)}k`,
+      "-g", String(Math.max(1, profile.maxFps * 2)),
+      "-f", "h264",
+      "pipe:1",
+    ],
+  };
+}
+
+/**
+ * Split an Annex-B byte stream into whole access units (one picture each),
+ * keeping the incomplete tail.
+ *
+ * A new access unit starts at a VCL NAL whose `first_mb_in_slice` is 0 — the
+ * first ue(v) of a slice header, which encodes as a leading 1 bit — or at any
+ * non-VCL NAL (AUD / SPS / PPS / SEI) that follows a picture.
+ */
+export function splitH264AccessUnits(buffer: Buffer): { units: Buffer[]; rest: Buffer } {
+  const starts: number[] = [];
+  for (let index = 0; index + 2 < buffer.length; index += 1) {
+    if (buffer[index] !== 0 || buffer[index + 1] !== 0) continue;
+    if (buffer[index + 2] === 1) {
+      starts.push(index);
+      index += 2;
+    } else if (buffer[index + 2] === 0 && index + 3 < buffer.length && buffer[index + 3] === 1) {
+      starts.push(index);
+      index += 3;
+    }
+  }
+  if (starts.length === 0) return { units: [], rest: buffer };
+
+  const units: Buffer[] = [];
+  // Byte offset where the access unit still being assembled begins.
+  let unitStart = starts[0]!;
+  let hasPicture = false;
+  // The final NAL may still be truncated, but its header is enough to mark the
+  // boundary that completes the previous access unit.
+  for (let n = 0; n < starts.length; n += 1) {
+    const nal = buffer.subarray(starts[n]!, starts[n + 1] ?? buffer.length);
+    const offset = startCodeLength(nal);
+    const header = nal[offset];
+    if (header === undefined) break;
+    const type = header & 0x1f;
+    const isPicture = type === 1 || type === 5;
+    // first_mb_in_slice is ue(v): 0 is the single bit `1`, so a set MSB starts
+    // a new picture; anything else continues the current one.
+    const firstSlice = isPicture && (nal[offset + 1] ?? 0) >= 0x80;
+    if (hasPicture && (!isPicture || firstSlice)) {
+      units.push(buffer.subarray(unitStart, starts[n]!));
+      unitStart = starts[n]!;
+      hasPicture = false;
+    }
+    if (isPicture) hasPicture = true;
+  }
+  return { units, rest: buffer.subarray(unitStart) };
+}
+
+function startCodeLength(nal: Buffer): number {
+  return nal.length > 3 && nal[2] === 0 ? 4 : 3;
+}
+
 /** ffmpeg argv for one re-encode of a single JPEG frame: shrink to 3/4 per edge, quality +4. */
 export function buildRefitArgs(frame: Buffer, budgetBytes: number, profile: DesktopStreamProfile): CaptureCommand {
   void frame;
@@ -219,7 +310,15 @@ export function refitFrameWithFfmpeg(profile: DesktopStreamProfile): RefitFrame 
 /** Longest a viewer waits for the next encoded frame before it is told to retry. */
 export const FRAME_WAIT_MS = 4_000;
 
-export const startFfmpegCapture: StartCapture = (command) => {
+export const startFfmpegCapture: StartCapture = (command) => startStreamCapture(command, splitMjpegFrames);
+
+/** Same stdout pump, framing Annex-B access units instead of JPEGs. */
+export const startFfmpegH264Capture: StartCapture = (command) => startStreamCapture(command, splitH264AccessUnits);
+
+function startStreamCapture(
+  command: CaptureCommand,
+  split: (buffer: Buffer) => { frames: Buffer[]; rest: Buffer } | { units: Buffer[]; rest: Buffer },
+): FrameSource {
   const child = spawn(command.file, command.args, { stdio: ["ignore", "pipe", "ignore"], windowsHide: true, shell: false });
   const queue: Buffer[] = [];
   const waiters: Array<{ resolve: (frame: Buffer) => void; reject: (error: Error) => void }> = [];
@@ -238,9 +337,9 @@ export const startFfmpegCapture: StartCapture = (command) => {
 
   child.stdout?.on("data", (chunk: Buffer) => {
     buffer = buffer.length ? Buffer.concat([buffer, chunk]) : chunk;
-    const split = splitMjpegFrames(buffer);
-    buffer = Buffer.from(split.rest);
-    for (const frame of split.frames) deliver(frame);
+    const splitResult = split(buffer);
+    buffer = Buffer.from(splitResult.rest);
+    for (const frame of "frames" in splitResult ? splitResult.frames : splitResult.units) deliver(frame);
   });
   child.on("error", (error) => {
     failure = error instanceof Error ? error : new Error(String(error));

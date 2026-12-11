@@ -4,15 +4,19 @@ export const OFFICIAL_WAVE27_DESKTOP_STREAM_PLUGIN_IDS: ReadonlySet<string> = ne
   DESKTOP_STREAM_PLUGIN_ID,
 ]);
 
-/** Wire format the host produces and the viewer paints. */
+/** Wire format the JPEG fallback path produces and the viewer paints. */
 export const DESKTOP_STREAM_CODEC = "image/jpeg";
+
+/** Codec of the default picture: a real H.264 video track, not a polled frame. */
+export const DESKTOP_VIDEO_CODEC = "video/H264";
 
 /**
  * Viewer transport ladder, in the order the viewer tries them:
- * a direct (non-hub) path, the relay path, and finally low-rate still frames
- * that are explicitly marked as a downgrade.
+ * a peer-to-peer video track, a path that does not traverse the hub, the relay
+ * path, and finally low-rate still frames that are explicitly marked as a
+ * downgrade. `webrtc` is the default picture; nothing here reaches RFB.
  */
-export const DESKTOP_STREAM_TRANSPORTS = ["direct", "relay", "screenshots"] as const;
+export const DESKTOP_STREAM_TRANSPORTS = ["webrtc", "direct", "relay", "screenshots"] as const;
 export type DesktopStreamTransport = (typeof DESKTOP_STREAM_TRANSPORTS)[number];
 
 export type DesktopStreamMode = "encoded" | "screenshots";
@@ -53,5 +57,6 @@ export const DESKTOP_STREAM_ERROR_CODES = [
   "stream-lease-required",
   "stream-not-found",
   "stream-frame-unavailable",
+  "stream-peer-unavailable",
 ] as const;
 export type DesktopStreamErrorCode = (typeof DESKTOP_STREAM_ERROR_CODES)[number];
