@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import type { AppConfig } from "../../../src/config/types.js";
-import { AutoUpdateService, type AutoUpdateApplyInput } from "../../../src/updater/auto-update-service.js";
+import { AutoUpdateService, buildHelperPayload, type AutoUpdateApplyInput } from "../../../src/updater/auto-update-service.js";
 import { runHelper } from "../../../src/updater/auto-update-helper.js";
 
 const NOW = 1_700_000_000_000;
@@ -21,9 +21,12 @@ function makeService(overrides: {
   applyImpl?: (input: AutoUpdateApplyInput) => Promise<void>;
   now?: number;
   classifyInput?: { entryPath?: string | null; daemonRun?: boolean; supervised?: boolean };
+  /** Simulated helper outcome file contents (what the relaunched daemon reads). */
+  helperResult?: { targetVersion: string; status: "succeeded" | "failed"; failureCount: number; nextRetryAtMs: number | null; updatedAtMs: number } | null;
 } = {}) {
   const applied: AutoUpdateApplyInput[] = [];
   let now = overrides.now ?? NOW;
+  let helperResult = overrides.helperResult ?? null;
   const service = new AutoUpdateService({
     loadConfig: async () => config(overrides.enabled ?? true),
     activitySnapshot: () => {
@@ -42,11 +45,14 @@ function makeService(overrides: {
     execPath: "/usr/bin/node",
     cwd: "/tmp",
     daemonPid: 4242,
+    resultFile: "/fake/runtime/auto-update-result.json",
+    readResultFile: () => helperResult ? { ...helperResult, currentVersion: "1.2.3" } : null,
   });
   return {
     service,
     applied,
     advance: (ms: number) => { now += ms; },
+    setHelperResult: (value: typeof helperResult) => { helperResult = value; },
   };
 }
 
@@ -117,6 +123,49 @@ describe("AutoUpdateService", () => {
     expect(applied).toHaveLength(4);
   });
 
+  it("reads a failed helper result file back and stops calling apply on round 4", async () => {
+    // The fake applier simulates the real helper exiting 1: it leaves a
+    // failed outcome in the result file (failureCount growing per attempt),
+    // and the relaunched daemon's next evaluate() folds it into the ledger.
+    let helperAttempt = 0;
+    const { service, applied, setHelperResult } = makeService({
+      applyImpl: async () => {
+        helperAttempt += 1;
+        setHelperResult({
+          targetVersion: "1.2.4",
+          status: "failed",
+          failureCount: helperAttempt,
+          nextRetryAtMs: helperAttempt >= 3 ? NOW + 60 * 60 * 1000 : null,
+          updatedAtMs: NOW + helperAttempt * 1000,
+        });
+      },
+    });
+    await service.runRound(); // attempt 1 -> result file: failed x1
+    await service.runRound(); // attempt 2 (reads back x1, still allowed)
+    await service.runRound(); // attempt 3 (reads back x2, still allowed)
+    expect(applied).toHaveLength(3);
+    const fourth = await service.runRound(); // reads back x3 -> backoff
+    expect(fourth.blockReason).toBe("backoff");
+    expect(fourth.applied).toBe(false);
+    expect(applied).toHaveLength(3);
+  });
+
+  it("does not treat a spawned helper as success (no ledger clear on handoff)", async () => {
+    const { service, applied, setHelperResult } = makeService({
+      applyImpl: async () => {
+        // Handoff spawned fine, but the helper later failed: result file says so.
+        setHelperResult({ targetVersion: "1.2.4", status: "failed", failureCount: 1, nextRetryAtMs: null, updatedAtMs: NOW + 5000 });
+      },
+    });
+    const first = await service.runRound();
+    expect(first.applied).toBe(true);
+    // Next round must still be allowed (1 failure < 3) but the ledger kept
+    // the failure instead of clearing it as a spawn-success would.
+    const second = await service.runRound();
+    expect(second.blockReason).toBeNull();
+    expect(applied).toHaveLength(2);
+  });
+
   it("classifies runtime once from the process boundary inputs", async () => {
     const dev = makeService({
       classifyInput: { entryPath: "D:/project/xacpx/src/cli.ts", daemonRun: true },
@@ -127,53 +176,60 @@ describe("AutoUpdateService", () => {
   });
 });
 
+const APPLY_INPUT: AutoUpdateApplyInput = {
+  packageName: "@ganglion/xacpx",
+  currentVersion: "1.2.3",
+  targetVersion: "1.2.4",
+  daemonPid: 4242,
+  cliEntryPath: ENTRY,
+  execPath: "/usr/bin/node",
+  cwd: "/tmp",
+  env: {},
+  resultFile: "/fake/runtime/auto-update-result.json",
+  priorFailureCount: 0,
+};
+
 describe("runHelper ordering", () => {
-  it("stops the old daemon first, then installs, then launches", async () => {
+  it("real payload carries currentVersion; stops first, installs, launches, writes succeeded", async () => {
+    const payload = buildHelperPayload(APPLY_INPUT);
+    expect(payload.currentVersion).toBe("1.2.3");
+    expect(payload.targetVersion).toBe("1.2.4");
     const order: string[] = [];
-    await runHelper(
-      {
-        packageName: "@ganglion/xacpx",
-        targetVersion: "1.2.4",
-        currentVersion: "1.2.3",
-        daemonPid: 4242,
-        cliEntryPath: ENTRY,
-        execPath: "/usr/bin/node",
-        cwd: "/tmp",
-      },
-      {
-        stopProcess: async (pid) => { order.push(`stop:${pid}`); },
-        installPackage: async (spec) => { order.push(`install:${spec}`); },
-        launchDaemon: async () => { order.push("launch"); return 9999; },
-        log: () => {},
-      },
-    );
+    const results: unknown[] = [];
+    await runHelper(payload, {
+      stopProcess: async (pid) => { order.push(`stop:${pid}`); },
+      installPackage: async (spec) => { order.push(`install:${spec}`); },
+      launchDaemon: async () => { order.push("launch"); return 9999; },
+      writeResult: async (result) => { results.push(result); },
+      log: () => {},
+    });
     expect(order).toEqual(["stop:4242", "install:@ganglion/xacpx@1.2.4", "launch"]);
+    expect(results).toEqual([
+      expect.objectContaining({ targetVersion: "1.2.4", currentVersion: "1.2.3", status: "succeeded", failureCount: 0 }),
+    ]);
   });
 
-  it("rolls back to the previous version when install fails", async () => {
+  it("real payload rolls back to currentVersion on install failure and writes failed result", async () => {
+    const payload = buildHelperPayload(APPLY_INPUT);
     const order: string[] = [];
+    const results: unknown[] = [];
     let installs = 0;
-    await expect(runHelper(
-      {
-        packageName: "@ganglion/xacpx",
-        targetVersion: "1.2.4",
-        currentVersion: "1.2.3",
-        daemonPid: 4242,
-        cliEntryPath: ENTRY,
-        execPath: "/usr/bin/node",
-        cwd: "/tmp",
+    await expect(runHelper(payload, {
+      stopProcess: async () => { order.push("stop"); },
+      installPackage: async (spec) => {
+        installs += 1;
+        order.push(`install:${spec}`);
+        if (installs === 1) throw new Error("boom");
       },
-      {
-        stopProcess: async () => { order.push("stop"); },
-        installPackage: async (spec) => {
-          installs += 1;
-          order.push(`install:${spec}`);
-          if (installs === 1) throw new Error("boom");
-        },
-        launchDaemon: async () => { order.push("launch"); return 9999; },
-        log: () => {},
-      },
-    )).rejects.toThrow("boom");
+      launchDaemon: async () => { order.push("launch"); return 9999; },
+      writeResult: async (result) => { results.push(result); },
+      priorFailureCount: 2,
+      log: () => {},
+    })).rejects.toThrow("boom");
     expect(order).toEqual(["stop", "install:@ganglion/xacpx@1.2.4", "install:@ganglion/xacpx@1.2.3", "launch"]);
+    expect(results).toEqual([
+      expect.objectContaining({ targetVersion: "1.2.4", status: "failed", failureCount: 3 }),
+    ]);
+    expect((results[0] as { nextRetryAtMs: number | null }).nextRetryAtMs).toBeGreaterThan(Date.now());
   });
 });

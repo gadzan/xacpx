@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 
 /**
  * Idle auto-update service (Wave 29 phase 2).
@@ -15,7 +17,11 @@ import { spawn } from "node:child_process";
  * Failure ledger: per target version, `{ count, nextRetryAtMs }`. After
  * `AUTO_UPDATE_BACKOFF_FAILURE_THRESHOLD` failures for the same version the
  * policy returns `backoff` and `applyUpdate` is not called again until the
- * retry time passes (or a different version appears).
+ * retry time passes (or a different version appears). Spawning the helper
+ * is only a handoff, never success: the helper writes its real outcome
+ * (success/failure + failure count) to the runtime-dir result file, and
+ * this service folds that file into the ledger — on startup and on every
+ * evaluate() — so a helper that exits 1 backs off instead of looping.
  */
 
 import type { AppConfig } from "../config/types.js";
@@ -56,6 +62,51 @@ export interface AutoUpdateApplyInput {
   /** Working directory for the relaunched daemon. */
   cwd: string;
   env: NodeJS.ProcessEnv;
+  /** State file (runtime dir) the helper writes its outcome to. */
+  resultFile: string;
+  /** Consecutive failures already recorded for this target (ledger bump). */
+  priorFailureCount: number;
+}
+
+/** Outcome state file written by the detached helper (runtime dir). */
+export interface AutoUpdateResultFile {
+  targetVersion: string;
+  currentVersion: string;
+  status: "succeeded" | "failed";
+  failureCount: number;
+  nextRetryAtMs: number | null;
+  updatedAtMs: number;
+}
+
+/** Default runtime-dir result file name. */
+export const AUTO_UPDATE_RESULT_FILE = "auto-update-result.json";
+
+/**
+ * Read and validate the helper outcome file. Returns null when missing or
+ * malformed — a missing result is never treated as success.
+ */
+export function readAutoUpdateResultFile(path: string): AutoUpdateResultFile | null {
+  try {
+    if (!existsSync(path)) return null;
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<AutoUpdateResultFile>;
+    if (typeof parsed.targetVersion !== "string" || !parsed.targetVersion) return null;
+    if (parsed.status !== "succeeded" && parsed.status !== "failed") return null;
+    return {
+      targetVersion: parsed.targetVersion,
+      currentVersion: typeof parsed.currentVersion === "string" ? parsed.currentVersion : "",
+      status: parsed.status,
+      failureCount: typeof parsed.failureCount === "number" && Number.isFinite(parsed.failureCount) ? parsed.failureCount : 0,
+      nextRetryAtMs: typeof parsed.nextRetryAtMs === "number" && Number.isFinite(parsed.nextRetryAtMs) ? parsed.nextRetryAtMs : null,
+      updatedAtMs: typeof parsed.updatedAtMs === "number" && Number.isFinite(parsed.updatedAtMs) ? parsed.updatedAtMs : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Resolve the default result file under `<stateDir>/runtime/`. */
+export function autoUpdateResultFilePath(stateDir: string): string {
+  return join(stateDir, "runtime", AUTO_UPDATE_RESULT_FILE);
 }
 
 export interface AutoUpdateServiceDeps {
@@ -87,6 +138,14 @@ export interface AutoUpdateServiceDeps {
   /** Ledger persistence; defaults to in-memory for this process lifetime. */
   loadFailures?: () => Promise<AutoUpdateFailureRecord | null>;
   saveFailures?: (record: AutoUpdateFailureRecord | null) => Promise<void>;
+  /**
+   * Helper outcome file (runtime dir). When set, the service reconciles it
+   * into the failure ledger at startup and whenever loadFailures runs, and
+   * passes it to the default applier. Inject `readResultFile` in tests to
+   * simulate a helper that exited 1 without touching the filesystem.
+   */
+  resultFile?: string;
+  readResultFile?: (path: string) => AutoUpdateResultFile | null;
 }
 
 export interface AutoUpdateRoundResult {
@@ -108,6 +167,10 @@ export class AutoUpdateService {
   private readonly daemonPid: number;
   private failures: AutoUpdateFailureRecord | null = null;
   private failuresLoaded = false;
+  /** Stamp of the last helper result file already folded into the ledger. */
+  private reconciledResultAtMs: number | null = null;
+  private readonly resultFilePath: string | undefined;
+  private readonly readResultFile: (path: string) => AutoUpdateResultFile | null;
   /** Last moment the runtime was observed busy (quiet-period anchor). */
   private lastBusyAtMs: number | null = null;
   private applying = false;
@@ -138,6 +201,9 @@ export class AutoUpdateService {
     this.daemonPid = deps.daemonPid ?? process.pid;
     this.loadFailures = deps.loadFailures;
     this.saveFailures = deps.saveFailures;
+    this.resultFilePath = deps.resultFile;
+    this.readResultFile = deps.readResultFile
+      ?? ((path: string) => readAutoUpdateResultFile(path));
   }
 
   private readonly loadFailures?: AutoUpdateServiceDeps["loadFailures"];
@@ -154,6 +220,7 @@ export class AutoUpdateService {
   async evaluate(): Promise<AutoUpdateRoundResult> {
     const nowMs = this.deps.now();
     await this.ensureFailuresLoaded();
+    await this.reconcileResultFile();
     const config = await this.deps.loadConfig();
     const autoUpdate = config.autoUpdate;
     const latestVersion = await this.safeFetchLatest();
@@ -206,10 +273,13 @@ export class AutoUpdateService {
         execPath: this.execPath,
         cwd: this.cwd,
         env: this.env,
+        resultFile: this.resultFilePath ?? autoUpdateResultFilePath(this.cwd),
+        priorFailureCount: this.failures?.version === targetVersion ? this.failures.count : 0,
       });
-      // Success: the helper relaunches a new daemon; clear the ledger so the
-      // new process starts clean (it will load whatever was persisted).
-      await this.recordSuccess();
+      // Spawn/handoff only — NOT success. The helper writes its real outcome
+      // to the result file; the next evaluate() (usually in the relaunched
+      // daemon) folds it into the ledger via reconcileResultFile(). A
+      // throwing injected applier is a local failure and is ledgered here.
       return { ...evaluation, applied: true };
     } catch {
       await this.recordFailure(targetVersion);
@@ -259,6 +329,41 @@ export class AutoUpdateService {
     }
   }
 
+  /**
+   * Fold the helper outcome file into the failure ledger. Runs on startup
+   * (first evaluate) and whenever a newer result appears. A `failed`
+   * result bumps the per-version count (honouring the helper's own count
+   * when it already includes this attempt) and arms backoff at the
+   * threshold; a `succeeded` result clears the ledger for that version.
+   * Each distinct result file write is applied exactly once.
+   */
+  private async reconcileResultFile(): Promise<void> {
+    if (!this.resultFilePath) return;
+    let result: AutoUpdateResultFile | null;
+    try {
+      result = this.readResultFile(this.resultFilePath);
+    } catch {
+      return;
+    }
+    if (!result) return;
+    if (this.reconciledResultAtMs !== null && result.updatedAtMs <= this.reconciledResultAtMs) return;
+    this.reconciledResultAtMs = result.updatedAtMs;
+    if (result.status === "succeeded") {
+      if (this.failures?.version === result.targetVersion) {
+        this.failures = null;
+        await this.persistFailures();
+      }
+      return;
+    }
+    const existing = this.failures?.version === result.targetVersion ? this.failures.count : 0;
+    const count = Math.max(existing, result.failureCount);
+    const nextRetryAtMs = count >= AUTO_UPDATE_BACKOFF_FAILURE_THRESHOLD
+      ? (result.nextRetryAtMs ?? this.deps.now() + AUTO_UPDATE_BACKOFF_DELAY_MS)
+      : (result.nextRetryAtMs ?? null);
+    this.failures = { version: result.targetVersion, count, nextRetryAtMs };
+    await this.persistFailures();
+  }
+
   private async recordFailure(version: string): Promise<void> {
     const nowMs = this.deps.now();
     const count = this.failures?.version === version ? this.failures.count + 1 : 1;
@@ -269,6 +374,8 @@ export class AutoUpdateService {
     await this.persistFailures();
   }
 
+  // recordSuccess is retained for the local-throw path symmetry; the
+  // helper-outcome path clears the ledger via reconcileResultFile().
   private async recordSuccess(): Promise<void> {
     this.failures = null;
     await this.persistFailures();
@@ -296,20 +403,43 @@ export function isSupervisedEnv(env: NodeJS.ProcessEnv): boolean {
 
 /**
  * Default applier: spawn the detached helper and let it own stop → install →
- * relaunch. Resolves once the helper is spawned; the helper's outcome is
- * observed through the failure ledger on the next daemon (or not at all when
- * relaunch succeeds). Throws only when the helper itself cannot be started.
+ * relaunch. Spawn success is only a handoff — it is NOT install success.
+ * The helper writes its real outcome to `input.resultFile`; the (possibly
+ * relaunched) daemon folds that file into its failure ledger. Throws only
+ * when the helper itself cannot be started.
  */
-export async function defaultApplyUpdate(input: AutoUpdateApplyInput): Promise<void> {
-  const helperEntry = cliEntrySiblingHelperPath(input.cliEntryPath);
-  const child = spawn(input.execPath, [helperEntry, JSON.stringify({
+/**
+ * The exact JSON payload handed to the detached helper. Exported so tests
+ * run the helper against the real production payload (including
+ * `currentVersion` for rollback) instead of a hand-built imitation.
+ */
+export function buildHelperPayload(input: AutoUpdateApplyInput): {
+  packageName: string;
+  targetVersion: string;
+  currentVersion: string;
+  daemonPid: number;
+  cliEntryPath: string;
+  execPath: string;
+  cwd: string;
+  resultFile: string;
+  priorFailureCount: number;
+} {
+  return {
     packageName: input.packageName,
     targetVersion: input.targetVersion,
+    currentVersion: input.currentVersion,
     daemonPid: input.daemonPid,
     cliEntryPath: input.cliEntryPath,
     execPath: input.execPath,
     cwd: input.cwd,
-  })], {
+    resultFile: input.resultFile,
+    priorFailureCount: input.priorFailureCount,
+  };
+}
+
+export async function defaultApplyUpdate(input: AutoUpdateApplyInput): Promise<void> {
+  const helperEntry = cliEntrySiblingHelperPath(input.cliEntryPath);
+  const child = spawn(input.execPath, [helperEntry, JSON.stringify(buildHelperPayload(input))], {
     detached: true,
     stdio: "ignore",
     cwd: input.cwd,

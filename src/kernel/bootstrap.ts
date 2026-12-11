@@ -16,7 +16,7 @@ import type { EngineSessionInput } from "../bridge/engine/runtime-engine-contrac
 import type { DesktopHost } from "./plugins/desktop-plugin";
 import type { SettingsStore } from "./plugins/settings-plugin";
 import type { RuntimeServiceOptions } from "./runtime-service";
-import { AutoUpdateService, type AutoUpdateServiceDeps } from "../updater/auto-update-service.js";
+import { AutoUpdateService, autoUpdateResultFilePath, type AutoUpdateServiceDeps } from "../updater/auto-update-service.js";
 import { Context, type XacpxKernel } from "./context";
 import { createXacpxKernel } from "./index";
 import { installBuiltinBlocks } from "./plugins/index";
@@ -875,6 +875,9 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           },
           cliEntryPath: process.argv[1],
           cwd: process.cwd(),
+          // Helper outcome state file in the runtime dir; the relaunched
+          // daemon folds it into the failure ledger on startup.
+          resultFile: autoUpdateResultFilePath(stateDir),
           ...(autoUpdateOptions.applyUpdate ? { applyUpdate: autoUpdateOptions.applyUpdate } : {}),
           ...(autoUpdateOptions.fetchLatestVersion ? { fetchLatestVersion: autoUpdateOptions.fetchLatestVersion } : {}),
           ...(autoUpdateOptions.classifyInput ? { classifyInput: autoUpdateOptions.classifyInput } : {}),
