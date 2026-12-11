@@ -1920,12 +1920,15 @@ export function createThreadEngine(client: ThreadClient) {
     return plugins;
   }
 
-  async function setPlugin(pluginId: string, enabled: boolean, config?: JsonValue): Promise<PluginManifest> {
-    const result = await client.rpc["plugins.set"]({
+  async function setPlugin(pluginId: string, enabled: boolean, config?: JsonValue, routing?: RpcRouting): Promise<PluginManifest> {
+    const input = {
       pluginId,
       enabled,
       ...(config === undefined ? {} : { config }),
-    });
+    };
+    const result = routing
+      ? await pluginRpc<{ plugin: PluginManifest }>(client, "plugins.set", input, routing)
+      : await client.rpc["plugins.set"](input);
     data.plugins = data.plugins.map((plugin) => plugin.id === pluginId ? result.plugin : plugin);
     return result.plugin;
   }

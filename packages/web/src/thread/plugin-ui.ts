@@ -353,6 +353,16 @@ export class PluginUIHost {
     return this.stateGetter();
   }
 
+  /**
+   * A relay host multiplexes instances, so every plugin RPC needs an explicit
+   * instance in its routing envelope. A local host serves exactly one daemon and
+   * keeps its existing unscoped calls.
+   */
+  private async requiresInstanceScope(): Promise<boolean> {
+    const config = await this.store.client.config?.().catch(() => undefined);
+    return config?.hostMode === "relay";
+  }
+
   get hasRootApp(): boolean {
     return !this.safeMode && this.rootApp.value !== null;
   }
@@ -370,17 +380,24 @@ export class PluginUIHost {
     this.refreshing = (async () => {
       do {
         this.refreshAgain = false;
-        // The catalog advertises web assets, so it must come from the same
-        // confirmed instance as plugins.list. In relay mode a hub-local call
-        // without an instance is rejected (400); with no confirmed instance
-        // there is nothing to merge and built-in UI stays as it is.
+        // Plugin state and the web-asset catalog must come from the one instance
+        // the user is actually looking at. In relay mode a hub-local call with no
+        // instance is rejected (400), so without a confirmed instance nothing is
+        // requested and the first instance is never guessed. In local mode there
+        // is exactly one daemon, so the unscoped call is the correct one.
+        const relay = await this.requiresInstanceScope();
         const confirmed = this.confirmedInstanceGetter?.() ?? null;
-        const routing = confirmed ? { instanceId: confirmed } : undefined;
+        const routing = relay && confirmed ? { instanceId: confirmed } : undefined;
+        if (relay && !routing) {
+          // Nothing to show for a remote host, and stale entries from a
+          // previous instance must not survive the switch.
+          await this.sync([]);
+          this.ready = true;
+          continue;
+        }
         const [pluginsResult, catalogResult] = await Promise.allSettled([
           this.store.listPlugins(routing),
-          confirmed
-            ? this.store.rpc<{ plugins?: WebPluginManifest[]; catalog?: WebPluginManifest[] }>("plugin.market.catalog", {}, routing)
-            : Promise.resolve<{ plugins: WebPluginManifest[] }>({ plugins: [] }),
+          this.store.rpc<{ plugins?: WebPluginManifest[]; catalog?: WebPluginManifest[] }>("plugin.market.catalog", {}, routing),
         ]);
         // The user switched instances while this round was in flight: a late
         // reply for the previous instance must not leave its plugins behind.

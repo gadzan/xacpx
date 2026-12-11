@@ -504,7 +504,7 @@ describe("PluginUIHost", () => {
       "plugins.list": (input, routing) => {
         const id = routing?.instanceId;
         if (Object.keys(input as object).length > 0) throw new Error("plugins.list schema rejects extra input");
-        if (!id || !byInstance[id]) throw new Error("plugins.list without confirmed instance");
+        if (!id || !byInstance[id]) throw new Error("plugins.list 400: no instance");
         return { plugins: byInstance[id].plugins };
       },
       "plugin.market.catalog": (input, routing) => {
@@ -513,7 +513,7 @@ describe("PluginUIHost", () => {
         if (!id || !byInstance[id]) throw new Error("catalog 400: no instance");
         return { plugins: byInstance[id].catalog };
       },
-    });
+    }, { config: async () => ({ hostMode: "relay" as const }) });
     const host = new PluginUIHost({
       store: createThreadEngine(fake.client),
       safeMode: false,
@@ -542,9 +542,31 @@ describe("PluginUIHost", () => {
 
     scope.current = null;
     loaded.length = 0;
+    const callsBefore = fake.calls.length;
     await host.refresh();
     await flushPromises();
     expect(loaded).toEqual([]);
+    expect(fake.calls.length).toBe(callsBefore);
+    expect(host.views.value).toEqual([]);
+    host.dispose();
+  });
+
+  it("keeps the unscoped plugin calls on a local host", async () => {
+    const fake = fakeClient({
+      "plugins.list": () => ({ plugins: [manifest()] }),
+      "plugin.market.catalog": () => ({ plugins: [{ id: "web", webAssetUrl: "/api/plugins/web/web/asset.js" }] }),
+    });
+    const host = new PluginUIHost({
+      store: createThreadEngine(fake.client),
+      safeMode: false,
+      getState: () => ({ ...state, activeScope: { instanceId: "local", threadId: "t1" } }),
+      loadModule: async () => ({ activate() {} }),
+      confirmedInstanceId: () => "local",
+    });
+    await host.refresh();
+    await flushPromises();
+    expect(fake.calls.map((call) => call.name)).toEqual(["plugins.list", "plugin.market.catalog"]);
+    expect(fake.calls.every((call) => call.routing === undefined)).toBe(true);
     host.dispose();
   });
 });

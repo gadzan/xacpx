@@ -335,6 +335,11 @@ watch(
   },
   { immediate: true },
 );
+// Plugin UI is per instance: switching conversations on another machine must
+// reload its plugins and never keep the previous instance's registrations.
+watch(() => activeScope.value?.instanceId, () => {
+  if (!safeMode && !authGate.value) void pluginHost.refresh();
+});
 const activeTitle = computed(() => {
   const scope = activeScope.value;
   return scope ? store.pane(scope)?.thread?.title ?? scope.threadId : "Workbench";
@@ -1129,7 +1134,8 @@ async function startAgentTask(title: string, prompt: string): Promise<void> {
 
 async function disablePlugin(pluginId: string): Promise<void> {
   try {
-    await store.setPlugin(pluginId, false);
+    const instanceId = activeScope.value?.instanceId;
+    await store.setPlugin(pluginId, false, undefined, instanceId ? { instanceId } : undefined);
     await pluginHost.refresh();
     pluginHost.toast(`Disabled ${pluginId}`);
   } catch (error) {
