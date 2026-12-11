@@ -362,6 +362,7 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
         :peers="topologyPeers"
         :selected-id="selectedPeerId"
         :probing-id="probingId"
+        :saving-path-id="pathSaving ? pathPeerId : ''"
         :local-name="status?.instanceId"
         @select="selectPeer"
         @probe="probeTopologyPeer"

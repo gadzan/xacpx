@@ -170,10 +170,18 @@ function dayKey(time: number): string {
 }
 
 const heatMax = computed(() => Math.max(1, ...daily.value.map((row) => row.totalTokens ?? 0)));
+/**
+ * The grid always ends on “today” from the response (todayKey), padded to a
+ * full future-dated trailing column when that day is mid-week, so today’s
+ * cell exists — and stays drillable — even with zero usage today.
+ */
 const heatWeeks = computed(() => {
   const byDay = new Map(daily.value.map((row) => [row.day, row]));
-  const endKey = daily.value.at(-1)?.day ?? history.value?.todayKey ?? dayKey(Date.now());
-  const end = dayNumber(endKey);
+  const todayKey = history.value?.todayKey && /^\d{4}-\d{2}-\d{2}$/.test(history.value.todayKey)
+    ? history.value.todayKey
+    : dayKey(Date.now());
+  const today = dayNumber(todayKey);
+  const end = today + ((6 - new Date(today).getUTCDay()) * 86_400_000);
   const startWeekDay = end - ((new Date(end).getUTCDay()) * 86_400_000) - 25 * 7 * 86_400_000;
   const weeks: Array<Array<{ day: string; row?: UsageDay }>> = [];
   for (let w = 0; w < 26; w += 1) {
@@ -523,6 +531,21 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
 }
 @media (pointer: coarse) {
   .usage-refresh, .usage-segments button, .usage-field input, .usage-field select, .usage-selected-day button, .usage-open-thread { min-width: 44px; min-height: 44px; }
+  /* Heat cells stay visually compact but gain a 44px hit area on coarse
+     pointers; the grid scrolls horizontally inside its own wrap so the
+     page never overflows at narrow widths. */
+  .usage-heat { padding-bottom: 0.5rem; }
+  .usage-heat-week { grid-template-rows: repeat(7, 44px); }
+  .usage-heat-week button { width: 44px; height: 44px; border-radius: 0.625rem; background: transparent; position: relative; }
+  .usage-heat-week button::after { content: ""; position: absolute; inset: 50% auto auto 50%; width: 0.875rem; height: 0.875rem; border-radius: 0.1875rem; transform: translate(-50%, -50%); }
+  .usage-heat-week button.level-0::after { background: var(--fill-track); }
+  .usage-heat-week button.level-1::after { background: color-mix(in srgb, var(--accent) 28%, var(--fill-track)); }
+  .usage-heat-week button.level-2::after { background: color-mix(in srgb, var(--accent) 48%, var(--fill-track)); }
+  .usage-heat-week button.level-3::after { background: color-mix(in srgb, var(--accent) 68%, var(--fill-track)); }
+  .usage-heat-week button.level-4::after { background: var(--accent); }
+  .usage-heat-week button:hover::after { outline: 1px solid var(--fg-muted); }
+  .usage-heat-week button.selected::after { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .usage-thread-link { min-height: 44px; padding: 0.625rem 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .spinning { animation: none; }

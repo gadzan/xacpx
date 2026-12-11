@@ -56,6 +56,42 @@ describe("AgentNetTopology", () => {
     expect(wrapper.emitted("select")?.at(-1)?.[0]).toMatchObject({ instanceId: "peer-win" });
     wrapper.unmount();
   });
+
+  it("draws every peer instead of silently capping at twelve", async () => {
+    const peers = Array.from({ length: 15 }, (_, index) => ({
+      instanceId: `peer-${index}`,
+      name: `Device ${index}`,
+      online: true,
+      platform: "macOS",
+      latencyMs: 20 + index,
+    }));
+    const wrapper = mount(AgentNetTopology, { props: { peers } });
+    await flushPromises();
+    for (const peer of peers) {
+      expect(wrapper.find(`[data-test="agent-net-topo-node-${peer.instanceId}"]`).exists()).toBe(true);
+    }
+    // The canvas grows and scrolls rather than dropping anyone, and says how many sit off-screen.
+    const note = wrapper.find('[data-test="agent-net-topo-overflow-note"]');
+    expect(note.exists()).toBe(true);
+    expect(note.text()).toMatch(/\d+/);
+    wrapper.unmount();
+  });
+
+  it("locks the path selector while that peer is saving", async () => {
+    const peers = [
+      { instanceId: "peer-mac", name: "MacBook Pro", online: true, platform: "macOS", preferredPath: "webrtc-p2p", latencyMs: 18 },
+      { instanceId: "peer-win", name: "Windows PC", online: true, platform: "Windows", preferredPath: "relay", latencyMs: 22 },
+    ];
+    const saving = mount(AgentNetTopology, { props: { peers, selectedId: "peer-mac", savingPathId: "peer-mac" } });
+    await flushPromises();
+    expect((saving.get('[data-test="agent-net-inspector-path-peer-mac"]').element as HTMLSelectElement).disabled).toBe(true);
+    saving.unmount();
+    // A different peer saving does not lock this peer's selector.
+    const other = mount(AgentNetTopology, { props: { peers, selectedId: "peer-mac", savingPathId: "peer-win" } });
+    await flushPromises();
+    expect((other.get('[data-test="agent-net-inspector-path-peer-mac"]').element as HTMLSelectElement).disabled).toBe(false);
+    other.unmount();
+  });
 });
 
 describe("AgentNetSection device cards", () => {

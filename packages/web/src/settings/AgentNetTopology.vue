@@ -21,7 +21,8 @@ const props = defineProps<{
   localName?: string;
   selectedId?: string;
   probingId?: string;
-  pathSaving?: boolean;
+  /** Instance id of the peer whose path is mid-save, or empty when idle. */
+  savingPathId?: string;
 }>();
 
 const emit = defineEmits<{
@@ -33,22 +34,53 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 
-const WIDTH = 520;
-const HEIGHT = 300;
-const CX = WIDTH / 2;
-const CY = HEIGHT / 2;
-const RX = 178;
-const RY = 104;
+const BASE_WIDTH = 520;
+const BASE_HEIGHT = 300;
+const BASE_RX = 178;
+const BASE_RY = 104;
+/** Nodes beyond this density push the canvas wider instead of silently dropping peers. */
+const DENSE_THRESHOLD = 6;
 
 const onlinePeers = computed(() => props.peers.filter((peer) => peer.online));
-const visiblePeers = computed(() => props.peers.slice(0, 12));
+/**
+ * Every peer in the current list is drawn. When there are more than six,
+ * the canvas grows horizontally (and the wrap scrolls) so nodes keep a
+ * readable spacing instead of being silently capped.
+ */
+const placed = computed<PlacedList>(() => {
+  const peers = props.peers;
+  const extra = Math.max(0, peers.length - DENSE_THRESHOLD);
+  const width = BASE_WIDTH + extra * 64;
+  const height = BASE_HEIGHT + Math.ceil(extra / 4) * 8;
+  const cx = width / 2;
+  const cy = height / 2;
+  const rx = BASE_RX + extra * 28;
+  const ry = BASE_RY + Math.ceil(extra / 4) * 6;
+  const items = peers.map((peer, index) => {
+    const angle = peers.length <= 0 ? 0 : (index / peers.length) * Math.PI * 2 - Math.PI / 2;
+    const x = peers.length <= 0 ? cx : cx + Math.cos(angle) * rx;
+    const y = peers.length <= 0 ? cy : cy + Math.sin(angle) * ry;
+    return {
+      peer,
+      x,
+      y,
+      mx: (cx + x) / 2,
+      my: (cy + y) / 2,
+      pathKind: pathKindOf(peer),
+    };
+  });
+  return Object.assign(items, { width, height, cx, cy }) as PlacedList;
+});
+const canvasWidth = computed(() => placed.value.width);
+const canvasHeight = computed(() => placed.value.height);
+const canvasCx = computed(() => placed.value.cx);
+const canvasCy = computed(() => placed.value.cy);
+/** Peers that do not fit inside the visible portion of the scrolling canvas. */
+const overflowCount = computed(() => {
+  const visibleWidth = BASE_WIDTH;
+  return placed.value.filter((item) => item.x > visibleWidth - 24 || item.x < 24 || item.y > BASE_HEIGHT - 24 || item.y < 24).length;
+});
 const selected = computed(() => props.peers.find((peer) => peer.instanceId === props.selectedId));
-
-function nodePosition(index: number, total: number): { x: number; y: number } {
-  if (total <= 0) return { x: CX, y: CY };
-  const angle = (index / total) * Math.PI * 2 - Math.PI / 2;
-  return { x: CX + Math.cos(angle) * RX, y: CY + Math.sin(angle) * RY };
-}
 
 interface PlacedPeer {
   peer: TopologyPeer;
@@ -59,6 +91,9 @@ interface PlacedPeer {
   pathKind: "lan" | "p2p" | "relay" | "offline";
 }
 
+/** Geometry the computed `placed` list carries alongside the items. */
+type PlacedList = PlacedPeer[] & { width: number; height: number; cx: number; cy: number };
+
 function pathKindOf(peer: TopologyPeer): PlacedPeer["pathKind"] {
   if (!peer.online) return "offline";
   const path = peer.activePath || peer.preferredPath || "";
@@ -67,18 +102,6 @@ function pathKindOf(peer: TopologyPeer): PlacedPeer["pathKind"] {
   if (path === "relay") return "relay";
   return "lan";
 }
-
-const placed = computed<PlacedPeer[]>(() => visiblePeers.value.map((peer, index) => {
-  const pos = nodePosition(index, visiblePeers.value.length);
-  return {
-    peer,
-    x: pos.x,
-    y: pos.y,
-    mx: (CX + pos.x) / 2,
-    my: (CY + pos.y) / 2,
-    pathKind: pathKindOf(peer),
-  };
-}));
 
 function pathClass(kind: PlacedPeer["pathKind"]): string {
   return `topo-link is-${kind}`;
@@ -117,47 +140,50 @@ function shortName(peer: TopologyPeer): string {
 
 <template>
   <div v-if="peers.length" class="topology" data-test="agent-net-topology">
-    <svg class="topo-canvas" :viewBox="`0 0 ${WIDTH} ${HEIGHT}`" role="img" :aria-label="t('agentNet.topologyTitle')">
-      <line
-        v-for="item in placed"
-        :key="`link-${item.peer.instanceId}`"
-        :x1="CX" :y1="CY" :x2="item.x" :y2="item.y"
-        :class="[pathClass(item.pathKind), { selected: selectedId === item.peer.instanceId }]"
-      />
-      <g v-for="item in placed" :key="`lat-${item.peer.instanceId}`" class="topo-latency">
-        <rect :x="item.mx - 24" :y="item.my - 9" width="48" height="18" rx="9" />
-        <text :x="item.mx" :y="item.my + 4" text-anchor="middle">{{ latencyText(item.peer) }}</text>
-      </g>
-      <g
-        v-for="item in placed"
-        :key="item.peer.instanceId"
-        class="topo-node"
-        :class="{ online: item.peer.online, selected: selectedId === item.peer.instanceId }"
-        role="button"
-        tabindex="0"
-        :data-test="`agent-net-topo-node-${item.peer.instanceId}`"
-        :aria-label="`${shortName(item.peer)} · ${latencyText(item.peer)}`"
-        @click="emit('select', item.peer)"
-        @keydown.enter.prevent="emit('select', item.peer)"
-        @keydown.space.prevent="emit('select', item.peer)"
-      >
-        <circle :cx="item.x" :cy="item.y" r="17" class="topo-node-ring" />
-        <circle :cx="item.x" :cy="item.y" r="13" class="topo-node-body" />
-        <foreignObject :x="item.x - 8" :y="item.y - 8" width="16" height="16">
-          <span class="topo-node-icon"><component :is="peerIcon(item.peer)" :size="13" /></span>
-        </foreignObject>
-        <text :x="item.x" :y="item.y + 30" text-anchor="middle" class="topo-node-name">{{ shortName(item.peer) }}</text>
-      </g>
-      <g class="topo-hub">
-        <circle :cx="CX" :cy="CY" r="30" class="topo-hub-ring" />
-        <circle :cx="CX" :cy="CY" r="25" class="topo-hub-body" />
-        <foreignObject :x="CX - 10" :y="CY - 10" width="20" height="20">
-          <span class="topo-hub-icon"><RadioTower :size="17" /></span>
-        </foreignObject>
-        <text :x="CX" :y="CY + 44" text-anchor="middle" class="topo-hub-name">{{ localName || t("agentNet.topologyHub") }}</text>
-        <text :x="CX" :y="CY + 58" text-anchor="middle" class="topo-hub-sub">{{ t("agentNet.topologyOnlinePeers", { count: onlinePeers.length }) }}</text>
-      </g>
-    </svg>
+    <div class="topo-scroll">
+      <svg class="topo-canvas" :viewBox="`0 0 ${canvasWidth} ${canvasHeight}`" :style="{ minWidth: `${canvasWidth}px` }" role="img" :aria-label="t('agentNet.topologyTitle')">
+        <line
+          v-for="item in placed"
+          :key="`link-${item.peer.instanceId}`"
+          :x1="canvasCx" :y1="canvasCy" :x2="item.x" :y2="item.y"
+          :class="[pathClass(item.pathKind), { selected: selectedId === item.peer.instanceId }]"
+        />
+        <g v-for="item in placed" :key="`lat-${item.peer.instanceId}`" class="topo-latency">
+          <rect :x="item.mx - 24" :y="item.my - 9" width="48" height="18" rx="9" />
+          <text :x="item.mx" :y="item.my + 4" text-anchor="middle">{{ latencyText(item.peer) }}</text>
+        </g>
+        <g
+          v-for="item in placed"
+          :key="item.peer.instanceId"
+          class="topo-node"
+          :class="{ online: item.peer.online, selected: selectedId === item.peer.instanceId }"
+          role="button"
+          tabindex="0"
+          :data-test="`agent-net-topo-node-${item.peer.instanceId}`"
+          :aria-label="`${shortName(item.peer)} · ${latencyText(item.peer)}`"
+          @click="emit('select', item.peer)"
+          @keydown.enter.prevent="emit('select', item.peer)"
+          @keydown.space.prevent="emit('select', item.peer)"
+        >
+          <circle :cx="item.x" :cy="item.y" r="17" class="topo-node-ring" />
+          <circle :cx="item.x" :cy="item.y" r="13" class="topo-node-body" />
+          <foreignObject :x="item.x - 8" :y="item.y - 8" width="16" height="16">
+            <span class="topo-node-icon"><component :is="peerIcon(item.peer)" :size="13" /></span>
+          </foreignObject>
+          <text :x="item.x" :y="item.y + 30" text-anchor="middle" class="topo-node-name">{{ shortName(item.peer) }}</text>
+        </g>
+        <g class="topo-hub">
+          <circle :cx="canvasCx" :cy="canvasCy" r="30" class="topo-hub-ring" />
+          <circle :cx="canvasCx" :cy="canvasCy" r="25" class="topo-hub-body" />
+          <foreignObject :x="canvasCx - 10" :y="canvasCy - 10" width="20" height="20">
+            <span class="topo-hub-icon"><RadioTower :size="17" /></span>
+          </foreignObject>
+          <text :x="canvasCx" :y="canvasCy + 44" text-anchor="middle" class="topo-hub-name">{{ localName || t("agentNet.topologyHub") }}</text>
+          <text :x="canvasCx" :y="canvasCy + 58" text-anchor="middle" class="topo-hub-sub">{{ t("agentNet.topologyOnlinePeers", { count: onlinePeers.length }) }}</text>
+        </g>
+      </svg>
+    </div>
+    <p v-if="overflowCount > 0" class="topo-overflow-note" data-test="agent-net-topo-overflow-note" role="status">{{ t("agentNet.topologyOverflow", { count: overflowCount }) }}</p>
 
     <div v-if="selected" class="topo-inspector" data-test="agent-net-peer-inspector">
       <div class="topo-inspector-head">
@@ -181,7 +207,8 @@ function shortName(peer: TopologyPeer): string {
           <select
             :value="selected.preferredPath || 'auto'"
             :data-test="`agent-net-inspector-path-${selected.instanceId}`"
-            :disabled="pathSaving"
+            :disabled="savingPathId === selected.instanceId"
+            :aria-busy="savingPathId === selected.instanceId"
             @change="emit('savePath', selected, ($event.target as HTMLSelectElement).value)"
           >
             <option value="auto">{{ t("agentNet.pathAuto") }}</option>
@@ -197,7 +224,9 @@ function shortName(peer: TopologyPeer): string {
 
 <style scoped>
 .topology { display: grid; min-width: 0; gap: 0.625rem; }
-.topo-canvas { display: block; width: 100%; height: auto; min-width: 0; }
+.topo-scroll { min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; padding-bottom: 0.25rem; }
+.topo-canvas { display: block; width: 100%; height: auto; }
+.topo-overflow-note { margin: 0; color: var(--fg-muted); font-size: 0.75rem; line-height: 1.45; }
 .topo-link { stroke-width: 2; }
 .topo-link.is-lan { stroke: #38a169; }
 .topo-link.is-p2p { stroke: #319795; }
