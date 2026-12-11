@@ -35,7 +35,7 @@ import {
   AUTO_UPDATE_BACKOFF_FAILURE_THRESHOLD,
   type AutoUpdateBlockReason,
   type UpdateRuntimeKind,
-} from "./auto-update-policy.js";
+} from "@ganglion/xacpx-relay-protocol/auto-update";
 
 /** Poll cadence of the daemon loop. */
 export const AUTO_UPDATE_POLL_INTERVAL_MS = 30_000;

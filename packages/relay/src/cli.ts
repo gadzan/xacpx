@@ -8,6 +8,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { createRelayRuntime, startRelayServer } from "./server.js";
 import { handleRelayUpdate } from "./cli-update.js";
+import { parseAutoUpdateWindow } from "@ganglion/xacpx-relay-protocol/auto-update";
+import { normalizeRelayAutoUpdateConfig } from "./updater/relay-auto-update-service.js";
 import { createRelayLogger } from "./logging.js";
 import { generateVapidKeys, vapidFromEnv, type VapidConfig } from "./push.js";
 
@@ -70,6 +72,8 @@ const USAGE = [
   "  rm invite <code-or-id> [--db <path>]",
   "  push-keys generate   (print a VAPID keypair for web push)",
   "  update     [--check]   (self-update @ganglion/xacpx-relay; --check only reports)",
+  "  auto-update show     [--db <path>]   (idle auto-update policy; read-only web, written here)",
+  "  auto-update set      (--enable | --disable) [--window-start <0-23> --window-hours <1-24> --quiet <seconds>] [--db <path>]",
   "",
   "  Defaults: --db ~/.xacpx-relay/relay.db   --web-root auto-detects @ganglion/xacpx-web",
 ].join("\n");
@@ -140,6 +144,32 @@ export function parseStartOptions(args: string[]): StartOptions {
     vapidPrivateKey: flag(args, "--vapid-private-key"),
   };
 }
+/** Pure arg-parser for `auto-update set` — testable without a DB. */
+export function parseAutoUpdateCliOptions(
+  args: string[],
+  current: { enabled: boolean; window: { startHour: number; durationHours: number } | null; quietPeriodSeconds: number },
+): { enabled: boolean; window: { startHour: number; durationHours: number } | null; quietPeriodSeconds: number } | null {
+  const enable = hasFlag(args, "--enable");
+  const disable = hasFlag(args, "--disable");
+  if (enable === disable) return null;
+  let window = current.window;
+  const windowStartRaw = flag(args, "--window-start");
+  const windowHoursRaw = flag(args, "--window-hours");
+  if (windowStartRaw !== undefined || windowHoursRaw !== undefined) {
+    const parsed = parseAutoUpdateWindow({
+      startHour: windowStartRaw === undefined ? window?.startHour ?? 2 : Number(windowStartRaw),
+      durationHours: windowHoursRaw === undefined ? window?.durationHours ?? 4 : Number(windowHoursRaw),
+    });
+    if (!parsed) return null;
+    window = parsed;
+  }
+  if (hasFlag(args, "--window-all-day")) window = null;
+  const quietRaw = flag(args, "--quiet");
+  const quiet = quietRaw === undefined ? current.quietPeriodSeconds : Number(quietRaw);
+  if (!Number.isFinite(quiet) || quiet < 0) return null;
+  return normalizeRelayAutoUpdateConfig({ enabled: enable, window, quietPeriodSeconds: quiet });
+}
+
 export async function runRelayCli(args: string[], io: RelayCliIo): Promise<number> {
   const dbPath = flag(args, "--db") ?? defaultDbPath();
 
@@ -321,6 +351,30 @@ export async function runRelayCli(args: string[], io: RelayCliIo): Promise<numbe
       }
       runtime.accounts.removeInviteCode(inviteId);
       io.print("removed");
+      return 0;
+    } finally {
+      runtime.close();
+    }
+  }
+
+  // auto-update show|set — trusted local write path for the hub idle
+  // auto-update policy. The web API is read-only (the hub has no admin
+  // role); this operator CLI is the only writer, same trust as `add token`.
+  if (args[0] === "auto-update" && (args[1] === "show" || args[1] === "set")) {
+    const runtime = await createRelayRuntime(dbPath);
+    try {
+      const current = runtime.relayAutoUpdate.getConfig();
+      if (args[1] === "show") {
+        io.print(JSON.stringify({ autoUpdate: current, runtime: runtime.relayAutoUpdate.getRuntimeKind() }, null, 2));
+        return 0;
+      }
+      const parsed = parseAutoUpdateCliOptions(args, current);
+      if (!parsed) {
+        io.print("error: auto-update set needs exactly one of --enable/--disable and valid --window-*/--quiet values");
+        return 1;
+      }
+      const saved = runtime.relayAutoUpdate.setConfig(parsed);
+      io.print(JSON.stringify({ autoUpdate: saved }, null, 2));
       return 0;
     } finally {
       runtime.close();

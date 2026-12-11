@@ -18,6 +18,7 @@ import { isAllowedPushEndpoint } from "../push.js";
 import type { RelayLogger } from "../logging.js";
 import { clientIp } from "./client-ip.js";
 import { readRelayVersion, type UpdateCheck } from "../version.js";
+import type { RelayAutoUpdateService } from "../updater/relay-auto-update-service.js";
 
 export interface GatewayForApp {
   isOnline(instanceId: string): boolean;
@@ -39,6 +40,12 @@ export interface AppDeps {
   sessionTtlMs?: number;
   pairingTtlMs?: number;
   checkUpdate?: () => Promise<UpdateCheck>;
+  /**
+   * Hub auto-update service (Wave 29 phase 3). Read-only from the web:
+   * there is no admin role, so writes happen only via the trusted local
+   * CLI (`xacpx-relay auto-update set ...`).
+   */
+  relayAutoUpdate?: RelayAutoUpdateService;
   trustProxy?: boolean;
   now?: () => Date;
   logger?: RelayLogger;
@@ -632,6 +639,22 @@ export function createApp(deps: AppDeps): Hono<Vars> {
         updateAvailable: false,
       }));
     return c.json(await check());
+  });
+
+  // Wave 29 phase 3: hub idle auto-update status. The hub has NO admin
+  // role (every session account is equal), so there is no trusted web
+  // write boundary: GET is session-gated read-only, and the config is
+  // changed only from the trusted local machine via
+  // `xacpx-relay auto-update ...` (same DB, same operator trust as
+  // `add token`). There is deliberately no PATCH endpoint.
+  app.get("/api/relay/auto-update", async (c) => {
+    if (!deps.relayAutoUpdate) return c.json({ error: "auto-update-unavailable" }, 503);
+    const snapshot = await deps.relayAutoUpdate.evaluate();
+    return c.json({
+      autoUpdate: snapshot,
+      writable: false,
+      writeHint: "xacpx-relay auto-update set --enable/--disable [--window-start <0-23> --window-hours <1-24> --quiet <seconds>]",
+    });
   });
 
   app.get("/api/web-push/vapid-public-key", (c) => {

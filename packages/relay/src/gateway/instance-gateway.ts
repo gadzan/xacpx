@@ -96,6 +96,17 @@ export class InstanceGateway {
     return this.connections.has(instanceId);
   }
 
+  /**
+   * Public read-only activity counts for the idle auto-update gate
+   * (Wave 29 phase 3). Counts only — never the maps themselves.
+   * `pending` = in-flight forwarded RPCs awaiting a response;
+   * `remoteLeases` = live cross-instance session leases (expired pruned).
+   */
+  activityCounts(): { pending: number; remoteLeases: number } {
+    this.pruneRemoteLeases();
+    return { pending: this.pending.size, remoteLeases: this.remoteLeases.size };
+  }
+
   handleConnection(socket: GatewaySocket): void {
     let authed: { instanceId: string; accountId: string } | null = null;
     startHeartbeat(socket, this.deps.heartbeatIntervalMs, undefined, this.logger);

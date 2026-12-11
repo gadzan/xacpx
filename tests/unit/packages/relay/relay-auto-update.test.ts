@@ -1,0 +1,342 @@
+// tests/unit/packages/relay/relay-auto-update.test.ts
+import { describe, expect, it } from "bun:test";
+
+import { createSqlDriver, initSchema } from "../../../../packages/relay/src/db";
+import { RelaySettingsStore } from "../../../../packages/relay/src/stores/relay-settings";
+import {
+  RelayAutoUpdateService,
+  classifyRelayRuntime,
+  isInContainer,
+  isRelaySupervisedEnv,
+  normalizeRelayAutoUpdateConfig,
+  type RelayActivityCounts,
+  type RelayAutoUpdateApplyInput,
+} from "../../../../packages/relay/src/updater/relay-auto-update-service";
+import { createApp } from "../../../../packages/relay/src/http/app";
+import { AccountStore } from "../../../../packages/relay/src/stores/accounts";
+import { InstanceStore } from "../../../../packages/relay/src/stores/instances";
+import { InstanceGateway } from "../../../../packages/relay/src/gateway/instance-gateway";
+import { DesktopStreamGateway } from "../../../../packages/relay/src/gateway/desktop-stream-gateway";
+import { parseAutoUpdateCliOptions } from "../../../../packages/relay/src/cli";
+import { gracefulRelayExit } from "../../../../packages/relay/src/updater/relay-auto-update-service";
+
+const NOW = 1_700_000_000_000;
+const ENTRY = "/usr/lib/node_modules/@ganglion/xacpx-relay/dist/cli.js";
+
+async function makeSettings(): Promise<{ settings: RelaySettingsStore; db: Awaited<ReturnType<typeof createSqlDriver>> }> {
+  const db = await createSqlDriver(":memory:");
+  initSchema(db);
+  return { settings: new RelaySettingsStore(db, { now: () => new Date(NOW) }), db };
+}
+
+type Counts = RelayActivityCounts;
+
+function makeService(settings: RelaySettingsStore, overrides: {
+  counts?: Counts;
+  countsError?: boolean;
+  latest?: string | null;
+  applyImpl?: (input: RelayAutoUpdateApplyInput) => Promise<void>;
+  nowValue?: number;
+  classifyInput?: { entryPath?: string | null; supervised?: boolean; inContainer?: boolean };
+} = {}) {
+  const applied: RelayAutoUpdateApplyInput[] = [];
+  let now = overrides.nowValue ?? NOW;
+  const service = new RelayAutoUpdateService({
+    settings,
+    activityCounts: () => {
+      if (overrides.countsError) throw new Error("counts exploded");
+      return overrides.counts ?? { pending: 0, remoteLeases: 0, desktopStreams: 0 };
+    },
+    fetchLatestVersion: async () => overrides.latest === undefined ? "0.15.0" : overrides.latest,
+    readCurrentVersion: () => "0.14.0",
+    applyUpdate: async (input: RelayAutoUpdateApplyInput) => {
+      applied.push(input);
+      if (overrides.applyImpl) await overrides.applyImpl(input);
+    },
+    now: () => now,
+    classifyInput: overrides.classifyInput ?? { entryPath: ENTRY, supervised: true, inContainer: false },
+  });
+  return { service, applied, setNow: (value: number) => { now = value; }, advance: (ms: number) => { now += ms; } };
+}
+
+function enable(settings: RelaySettingsStore, quietPeriodSeconds = 0): void {
+  settings.setJson("auto_update", { enabled: true, window: null, quietPeriodSeconds });
+}
+
+describe("relay runtime classification (托管门控)", () => {
+  it("supervised packaged hub is supported; container and dev win", () => {
+    expect(classifyRelayRuntime({ entryPath: ENTRY, supervised: true, inContainer: false })).toBe("supported");
+    expect(classifyRelayRuntime({ entryPath: ENTRY, supervised: true, inContainer: true })).toBe("unsupported");
+    expect(classifyRelayRuntime({ entryPath: "D:/project/xacpx/packages/relay/src/cli.ts", supervised: true })).toBe("dev");
+    expect(classifyRelayRuntime({ entryPath: ENTRY, supervised: false })).toBe("unsupported");
+  });
+
+  it("supervisor markers are systemd/pm2 only; container markers detected", () => {
+    expect(isRelaySupervisedEnv({ INVOCATION_ID: "abc" })).toBe(true);
+    expect(isRelaySupervisedEnv({ PM2_HOME: "/home/u/.pm2" })).toBe(true);
+    expect(isRelaySupervisedEnv({})).toBe(false);
+    expect(isInContainer({ CONTAINER: "docker" })).toBe(true);
+    expect(isInContainer({})).toBe(false);
+  });
+});
+
+describe("RelayAutoUpdateService gating", () => {
+  it("does not install when disabled (default off)", async () => {
+    const { settings } = await makeSettings();
+    const { service, applied } = makeService(settings);
+    const round = await service.runRound();
+    expect(round.blockReason).toBe("disabled");
+    expect(applied).toHaveLength(0);
+  });
+
+  it("in-flight RPC / lease / desktop stream each block as busy", async () => {
+    for (const counts of [
+      { pending: 1, remoteLeases: 0, desktopStreams: 0 },
+      { pending: 0, remoteLeases: 1, desktopStreams: 0 },
+      { pending: 0, remoteLeases: 0, desktopStreams: 1 },
+    ]) {
+      const { settings } = await makeSettings();
+      enable(settings);
+      const { service, applied } = makeService(settings, { counts });
+      const round = await service.runRound();
+      expect(round.blockReason).toBe("busy");
+      expect(applied).toHaveLength(0);
+    }
+  });
+
+  it("unknown counts probe blocks fail-closed as busy", async () => {
+    const { settings } = await makeSettings();
+    enable(settings);
+    const { service, applied } = makeService(settings, { countsError: true });
+    const round = await service.runRound();
+    expect(round.blockReason).toBe("busy");
+    expect(applied).toHaveLength(0);
+  });
+
+  it("recent activity blocks during the quiet period", async () => {
+    const { settings } = await makeSettings();
+    enable(settings, 300);
+    let counts: Counts = { pending: 1, remoteLeases: 0, desktopStreams: 0 };
+    const applied: RelayAutoUpdateApplyInput[] = [];
+    let now = NOW;
+    const service = new RelayAutoUpdateService({
+      settings,
+      activityCounts: () => counts,
+      fetchLatestVersion: async () => "0.15.0",
+      readCurrentVersion: () => "0.14.0",
+      applyUpdate: async (input) => { applied.push(input); },
+      now: () => now,
+      classifyInput: { entryPath: ENTRY, supervised: true },
+    });
+    expect((await service.runRound()).blockReason).toBe("busy");
+    counts = { pending: 0, remoteLeases: 0, desktopStreams: 0 };
+    now = NOW + 60_000;
+    expect((await service.runRound()).blockReason).toBe("recent-busy");
+    expect(applied).toHaveLength(0);
+    now = NOW + 301_000;
+    const ok = await service.runRound();
+    expect(ok.blockReason).toBeNull();
+    expect(applied).toHaveLength(1);
+  });
+
+  it("container / dev / unsupervised never call apply even when enabled", async () => {
+    for (const classifyInput of [
+      { entryPath: ENTRY, supervised: true, inContainer: true },
+      { entryPath: "D:/x/packages/relay/src/cli.ts", supervised: true },
+      { entryPath: ENTRY, supervised: false },
+    ]) {
+      const { settings } = await makeSettings();
+      enable(settings);
+      const { service, applied } = makeService(settings, { classifyInput });
+      const round = await service.runRound();
+      expect(round.blockReason).not.toBeNull();
+      expect(applied).toHaveLength(0);
+    }
+  });
+
+  it("calls apply exactly once when idle and supervised", async () => {
+    const { settings } = await makeSettings();
+    enable(settings);
+    const { service, applied } = makeService(settings);
+    const round = await service.runRound();
+    expect(round.blockReason).toBeNull();
+    expect(round.applied).toBe(true);
+    expect(applied).toEqual([
+      expect.objectContaining({ packageName: "@ganglion/xacpx-relay", currentVersion: "0.14.0", targetVersion: "0.15.0", priorFailureCount: 0 }),
+    ]);
+  });
+
+  it("backs off after 3 failures for the same version (persisted ledger)", async () => {
+    const { settings } = await makeSettings();
+    enable(settings);
+    const failing = makeService(settings, { applyImpl: async () => { throw new Error("install exploded"); } });
+    await failing.service.runRound();
+    await failing.service.runRound();
+    await failing.service.runRound();
+    expect(failing.applied).toHaveLength(3);
+    expect(failing.applied.map((entry) => entry.priorFailureCount)).toEqual([0, 1, 2]);
+    const blocked = await failing.service.runRound();
+    expect(blocked.blockReason).toBe("backoff");
+    expect(failing.applied).toHaveLength(3);
+    // A fresh service (relaunched hub) reads the persisted ledger back.
+    const relaunched = makeService(settings);
+    const stillBlocked = await relaunched.service.runRound();
+    expect(stillBlocked.blockReason).toBe("backoff");
+    expect(relaunched.applied).toHaveLength(0);
+  });
+
+  it("activity arriving during a paused install cancels the exit (no interrupt)", async () => {
+    // Race: install starts while idle, then an RPC arrives mid-install.
+    // Finishing the install and exiting would cut the new work off; the
+    // applier must re-check activity after install and refuse to exit.
+    const { settings } = await makeSettings();
+    enable(settings);
+    let counts: Counts = { pending: 0, remoteLeases: 0, desktopStreams: 0 };
+    const applied: RelayAutoUpdateApplyInput[] = [];
+    let releaseInstall: () => void = () => {};
+    let markInstalling: () => void = () => {};
+    const installGate = new Promise<void>((resolve) => { releaseInstall = resolve; });
+    const installing = new Promise<void>((resolve) => { markInstalling = resolve; });
+    const service = new RelayAutoUpdateService({
+      settings,
+      activityCounts: () => counts,
+      fetchLatestVersion: async () => "0.15.0",
+      readCurrentVersion: () => "0.14.0",
+      applyUpdate: async (input) => { applied.push(input); markInstalling(); await installGate; },
+      now: () => NOW,
+      classifyInput: { entryPath: ENTRY, supervised: true },
+    });
+    const roundPromise = service.runRound();
+    // Install is in flight; a new RPC lands.
+    await installing;
+    counts = { pending: 1, remoteLeases: 0, desktopStreams: 0 };
+    releaseInstall();
+    const round = await roundPromise;
+    expect(applied).toHaveLength(1);
+    expect(round.applied).toBe(false);
+    expect(round.blockReason).toBe("busy");
+    // The hub stays up serving the new work; a later quiet round may apply.
+    counts = { pending: 0, remoteLeases: 0, desktopStreams: 0 };
+    const retry = await service.runRound();
+    expect(retry.applied).toBe(true);
+  });
+
+  it("config normalization: invalid window drops to all-day, defaults off/300", () => {
+    expect(normalizeRelayAutoUpdateConfig(undefined)).toEqual({ enabled: false, window: null, quietPeriodSeconds: 300 });
+    expect(normalizeRelayAutoUpdateConfig({ enabled: true, window: { startHour: 99, durationHours: 2 }, quietPeriodSeconds: -5 }))
+      .toEqual({ enabled: true, window: null, quietPeriodSeconds: 300 });
+    expect(normalizeRelayAutoUpdateConfig({ enabled: true, window: { startHour: 23, durationHours: 2 }, quietPeriodSeconds: 60 }))
+      .toEqual({ enabled: true, window: { startHour: 23, durationHours: 2 }, quietPeriodSeconds: 60 });
+  });
+});
+
+describe("public activity counts", () => {
+  it("gateway counts pending RPCs and leases without exposing maps", async () => {
+    const { settings, db } = await makeSettings();
+    void settings;
+    const accounts = new AccountStore(db);
+    const instances = new InstanceStore(db);
+    const gateway = new InstanceGateway({ accounts, instances });
+    expect(gateway.activityCounts()).toEqual({ pending: 0, remoteLeases: 0 });
+    const socket = {
+      send: () => {},
+      close: () => {},
+      on: () => {},
+    };
+    // No live connection: sendRequest throws offline and never enters pending.
+    await expect(gateway.sendRequest("missing", "t", {})).rejects.toThrow("instance-offline");
+    expect(gateway.activityCounts()).toEqual({ pending: 0, remoteLeases: 0 });
+    void socket;
+  });
+
+  it("desktop registry counts non-closed streams", () => {
+    const gatewayDesktop = new DesktopStreamGateway({});
+    expect(gatewayDesktop.streamRegistry.activeCount()).toBe(0);
+    const reserved = gatewayDesktop.streamRegistry.reserve({ accountId: "a1", instanceId: "i1", ttlMs: 60_000 });
+    expect(reserved.ok).toBe(true);
+    expect(gatewayDesktop.streamRegistry.activeCount()).toBe(1);
+    if (reserved.ok) {
+      gatewayDesktop.streamRegistry.close(reserved.record.streamId);
+      expect(gatewayDesktop.streamRegistry.activeCount()).toBe(0);
+    }
+  });
+});
+
+describe("auto-update HTTP surface (read-only) + local CLI writer", () => {
+  async function makeApp() {
+    const db = await createSqlDriver(":memory:");
+    initSchema(db);
+    const accounts = new AccountStore(db);
+    const instances = new InstanceStore(db);
+    const gateway = new InstanceGateway({ accounts, instances });
+    const settings = new RelaySettingsStore(db);
+    const service = new RelayAutoUpdateService({
+      settings,
+      activityCounts: () => ({ pending: 0, remoteLeases: 0, desktopStreams: 0 }),
+      fetchLatestVersion: async () => "0.15.0",
+      readCurrentVersion: () => "0.14.0",
+      applyUpdate: async () => {},
+      classifyInput: { entryPath: ENTRY, supervised: true },
+    });
+    const app = createApp({ accounts, instances, gateway, relayAutoUpdate: service });
+    const account = accounts.createAccount("u-admin");
+    const { token } = accounts.createLoginToken(account.id);
+    const login = await app.request("/api/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token }),
+    });
+    const cookie = login.headers.get("set-cookie")?.split(";")[0] ?? "";
+    return { app, settings, service, cookie };
+  }
+
+  it("GET returns default-off snapshot, writable:false, with the local CLI hint", async () => {
+    const { app, cookie } = await makeApp();
+    const res = await app.request("/api/relay/auto-update", { headers: { cookie } });
+    expect(res.status).toBe(200);
+    const body = await res.json() as { autoUpdate: Record<string, unknown>; writable: boolean; writeHint: string };
+    expect(body.autoUpdate.enabled).toBe(false);
+    expect(body.autoUpdate.runtime).toBe("supported");
+    expect(body.autoUpdate.blockReason).toBe("disabled");
+    expect(body.writable).toBe(false);
+    expect(body.writeHint).toContain("xacpx-relay auto-update set");
+  });
+
+  it("there is no web write endpoint (PATCH is 404 and config is unchanged)", async () => {
+    const { app, cookie, settings } = await makeApp();
+    const before = settings.getJson("auto_update");
+    const res = await app.request("/api/relay/auto-update", {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ enabled: true }),
+    });
+    expect(res.status).toBe(404);
+    expect(settings.getJson("auto_update")).toEqual(before);
+  });
+
+  it("local CLI parser is the only writer: enable/window/quiet, rejects bad input", () => {
+    const current = { enabled: false, window: null, quietPeriodSeconds: 300 };
+    expect(parseAutoUpdateCliOptions(["--enable"], current)).toEqual({ enabled: true, window: null, quietPeriodSeconds: 300 });
+    expect(parseAutoUpdateCliOptions(["--enable", "--window-start", "23", "--window-hours", "2", "--quiet", "60"], current))
+      .toEqual({ enabled: true, window: { startHour: 23, durationHours: 2 }, quietPeriodSeconds: 60 });
+    expect(parseAutoUpdateCliOptions(["--disable", "--window-all-day"], { enabled: true, window: { startHour: 2, durationHours: 4 }, quietPeriodSeconds: 300 }))
+      .toEqual({ enabled: false, window: null, quietPeriodSeconds: 300 });
+    expect(parseAutoUpdateCliOptions([], current)).toBeNull();
+    expect(parseAutoUpdateCliOptions(["--enable", "--disable"], current)).toBeNull();
+    expect(parseAutoUpdateCliOptions(["--enable", "--window-start", "99"], current)).toBeNull();
+    expect(parseAutoUpdateCliOptions(["--enable", "--quiet", "-1"], current)).toBeNull();
+  });
+
+  it("graceful exit raises SIGTERM first, then forces only after the grace period", async () => {
+    const signals: NodeJS.Signals[] = [];
+    let exitCode: number | null = null;
+    const done = gracefulRelayExit({
+      killSelf: (signal) => { signals.push(signal); },
+      exit: (code) => { exitCode = code; throw new Error(`exit:${code}`); },
+      graceMs: 5,
+    });
+    await expect(done).rejects.toThrow("exit:0");
+    expect(signals).toEqual(["SIGTERM"]);
+    expect(exitCode).toBe(0);
+  });
+});

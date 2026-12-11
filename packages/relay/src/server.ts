@@ -18,6 +18,7 @@ import { createSqlDriver, initSchema, retireMessageTables, type SqlDriver } from
 import { AccountStore } from "./stores/accounts.js";
 import { InstanceStore } from "./stores/instances.js";
 import { PushSubscriptionStore } from "./stores/push-subscriptions.js";
+import { RelaySettingsStore } from "./stores/relay-settings.js";
 import { WebShellStore } from "./stores/web-shells.js";
 import { DEFAULT_REQUEST_TIMEOUT_MS, InstanceGateway } from "./gateway/instance-gateway.js";
 import { TUNNEL } from "./gateway/protocol.js";
@@ -26,6 +27,7 @@ import { DesktopStreamGateway } from "./gateway/desktop-stream-gateway.js";
 import { vapidFromEnv, validateVapidConfig, type VapidConfig } from "./push.js";
 import { createApp } from "./http/app.js";
 import { createRelayUpdateChecker, readRelayVersion } from "./version.js";
+import { RelayAutoUpdateService, type RelayAutoUpdateServiceDeps } from "./updater/relay-auto-update-service.js";
 import { startMaintenanceLoop } from "./maintenance.js";
 import { createNoopRelayLogger, type RelayLogger } from "./logging.js";
 
@@ -36,6 +38,8 @@ export interface RelayRuntime {
   accounts: AccountStore;
   instances: InstanceStore;
   pushSubscriptions: PushSubscriptionStore;
+  relaySettings: RelaySettingsStore;
+  relayAutoUpdate: RelayAutoUpdateService;
   webShells: WebShellStore;
   gateway: InstanceGateway;
   rpcWeb: RpcWebGateway;
@@ -53,6 +57,8 @@ export interface CreateRuntimeOptions {
   vapid?: VapidConfig | null;
   logger?: RelayLogger;
   now?: () => Date;
+  /** Wave 29 phase 3 seams; a fake applyUpdate keeps tests off the real installer. */
+  relayAutoUpdate?: Pick<RelayAutoUpdateServiceDeps, "applyUpdate" | "fetchLatestVersion" | "classifyInput"> | false;
 }
 
 export async function createRelayRuntime(
@@ -77,6 +83,7 @@ export async function createRelayRuntime(
   const accounts = new AccountStore(db);
   const instances = new InstanceStore(db);
   const pushSubscriptions = new PushSubscriptionStore(db);
+  const relaySettings = new RelaySettingsStore(db);
   const temporaryWebShellBundleRoot = !options.webShellBundleRoot && dbPath === ":memory:"
     ? join(tmpdir(), "xacpx-relay-web-shells", randomUUID())
     : undefined;
@@ -110,6 +117,23 @@ export async function createRelayRuntime(
   const vapid = options.vapid !== undefined ? options.vapid : vapidFromEnv(process.env);
   const validatedVapid = validateVapidConfig(vapid);
   const checkUpdate = createRelayUpdateChecker({ current: readRelayVersion() });
+  const relayAutoUpdateOptions = options.relayAutoUpdate === false ? undefined : (options.relayAutoUpdate ?? {});
+  const relayAutoUpdate = new RelayAutoUpdateService({
+    settings: relaySettings,
+    activityCounts: () => {
+      const gatewayCounts = gateway.activityCounts();
+      return {
+        pending: gatewayCounts.pending,
+        remoteLeases: gatewayCounts.remoteLeases,
+        desktopStreams: desktop.streamRegistry.activeCount(),
+      };
+    },
+    readCurrentVersion: () => readRelayVersion(),
+    ...(relayAutoUpdateOptions?.applyUpdate ? { applyUpdate: relayAutoUpdateOptions.applyUpdate } : {}),
+    ...(relayAutoUpdateOptions?.fetchLatestVersion ? { fetchLatestVersion: relayAutoUpdateOptions.fetchLatestVersion } : {}),
+    ...(relayAutoUpdateOptions?.classifyInput ? { classifyInput: relayAutoUpdateOptions.classifyInput } : {}),
+  });
+  if (relayAutoUpdateOptions) relayAutoUpdate.start();
   const app = createApp({
     accounts,
     instances,
@@ -120,6 +144,7 @@ export async function createRelayRuntime(
     ...(validatedVapid ? { vapidPublicKey: () => validatedVapid.publicKey } : {}),
     pushSubscriptions,
     webShells,
+    relayAutoUpdate,
     logger,
   });
 
@@ -128,12 +153,15 @@ export async function createRelayRuntime(
     accounts,
     instances,
     pushSubscriptions,
+    relaySettings,
+    relayAutoUpdate,
     webShells,
     gateway,
     rpcWeb,
     desktop,
     app,
     close: () => {
+      relayAutoUpdate.dispose();
       rpcWeb.close();
       if (temporaryWebShellBundleRoot) rmSync(temporaryWebShellBundleRoot, { recursive: true, force: true });
       db.close();

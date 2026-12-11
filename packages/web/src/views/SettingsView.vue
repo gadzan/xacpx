@@ -51,6 +51,18 @@ const { t } = useI18n();
 const localeLabels: Record<string, string> = { en: "English", "zh-CN": "中文" };
 const zh = computed(() => locale.locale.startsWith("zh"));
 const relay = ref<{ current: string; latest: string | null; updateAvailable: boolean } | null>(null);
+type RelayAutoUpdateSnapshot = {
+  enabled: boolean;
+  window: { startHour: number; durationHours: number } | null;
+  quietPeriodSeconds: number;
+  runtime: "dev" | "unsupported" | "supported";
+  blockReason: string | null;
+  currentVersion: string;
+  latestVersion: string | null;
+  failureCount: number;
+};
+const relayAutoUpdate = ref<RelayAutoUpdateSnapshot | null>(null);
+const relayAutoWriteHint = ref("");
 const tailConfig = ref(readTailCacheConfig());
 const tailMaxEvents = ref(tailConfig.value.maxEvents);
 const tailCleared = ref(false);
@@ -67,6 +79,14 @@ const copy = computed(() => ({
   notifHintText: zh.value ? "会话需要你时，在这一台设备上提醒。" : "Get a nudge on this device when a session needs you.",
   theme: zh.value ? "主题" : "Theme",
   relayHint: zh.value ? "中继服务版本与可用更新。" : "Relay version and available updates.",
+  relayAutoUpdateHint: zh.value ? "空闲时更新 Hub 并由托管进程重启。默认关闭。" : "Update the hub while idle; your supervisor relaunches it. Off by default.",
+  relayAutoOn: zh.value ? "已开启" : "On",
+  relayAutoOff: zh.value ? "已关闭" : "Off",
+  relayAutoWindow: zh.value ? "更新窗口" : "Window",
+  relayAutoQuiet: zh.value ? "静默期" : "Quiet period",
+  relayAutoCliHint: zh.value ? "此页只读。在 Hub 本机用 xacpx-relay auto-update set 更改。" : "Read-only here. Change it on the hub machine with xacpx-relay auto-update set.",
+  relayAutoDev: zh.value ? "开发构建不可用——此进程直接运行源码。" : "Unavailable in dev builds — this process runs from source.",
+  relayAutoUnsupported: zh.value ? "此处不可用——需要以 Restart=on-success 托管的 systemd（容器、pm2 默认形态与前台运行不支持）。" : "Unavailable here — needs systemd with Restart=on-success (containers, default pm2, and foreground runs are not supported).",
   instancesHint: zh.value ? "配对机器、修改名称或解除绑定。" : "Pair machines, rename them, or unpair.",
   cacheHint: zh.value ? "按账号隔离地保留最近会话事件，重开或换页时立即显示。" : "Keeps recent session events per account so a reopen paints instantly.",
   cleared: zh.value ? "已清理" : "Cleared",
@@ -108,6 +128,7 @@ let notifEpoch = 0;
 
 const relayLoading = ref(false);
 const relayError = ref(false);
+let relayAutoEpoch = 0;
 const instancesBusy = ref(false);
 const instancesError = ref(false);
 const signOutBusy = ref(false);
@@ -300,6 +321,44 @@ async function loadVersion(): Promise<void> {
     relayError.value = true;
   } finally {
     if (current === relayEpoch) relayLoading.value = false;
+  }
+}
+
+const relayAutoSupported = computed(() => relayAutoUpdate.value?.runtime === "supported");
+const relayAutoUnsupportedReason = computed(() => {
+  if (!relayAutoUpdate.value || relayAutoSupported.value) return "";
+  return relayAutoUpdate.value.runtime === "dev" ? copy.value.relayAutoDev : copy.value.relayAutoUnsupported;
+});
+const relayAutoReasonLabel = computed(() => {
+  switch (relayAutoUpdate.value?.blockReason) {
+    case "disabled": return zh.value ? "自动更新已关闭。" : "Auto-update is off.";
+    case "dev": return copy.value.relayAutoDev;
+    case "unsupported": return copy.value.relayAutoUnsupported;
+    case "not-available": return zh.value ? "暂时没有更新的稳定版。" : "No newer stable release yet.";
+    case "applying": return zh.value ? "已有一次更新在执行。" : "An update is already running.";
+    case "outside-update-window": return zh.value ? "当前不在更新窗口内。" : "Outside the update window.";
+    case "busy": return zh.value ? "Hub 当前正忙。" : "The hub is busy right now.";
+    case "recent-busy": return zh.value ? "Hub 刚忙过，正在等静默期结束。" : "The hub was busy recently; waiting for the quiet period.";
+    case "backoff": return zh.value ? "多次失败，正在退避。" : "Repeated failures — backing off.";
+    default: return copy.value.relayAutoUpdateHint;
+  }
+});
+
+function applyRelayAutoUpdate(snapshot: RelayAutoUpdateSnapshot, writeHint: string): void {
+  relayAutoUpdate.value = snapshot;
+  relayAutoWriteHint.value = writeHint;
+}
+
+async function loadRelayAutoUpdate(): Promise<void> {
+  const current = ++relayAutoEpoch;
+  try {
+    const response = await api.get<{ autoUpdate: RelayAutoUpdateSnapshot; writable: boolean; writeHint?: string }>("/api/relay/auto-update");
+    if (disposed || current !== relayAutoEpoch) return;
+    applyRelayAutoUpdate(response.autoUpdate, response.writeHint ?? "");
+  } catch {
+    if (disposed || current !== relayAutoEpoch) return;
+    relayAutoUpdate.value = null;
+    relayAutoWriteHint.value = "";
   }
 }
 
@@ -515,6 +574,7 @@ onMounted(async () => {
   await runtime.ensure().catch(() => undefined);
   void loadInstances();
   void loadVersion();
+  void loadRelayAutoUpdate();
   void loadPlugins();
   void probeNotifications();
   try {
@@ -526,6 +586,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   disposed = true;
   relayEpoch += 1;
+  relayAutoEpoch += 1;
   instancesEpoch += 1;
   notifEpoch += 1;
   tailSaved.value = false;
@@ -866,6 +927,37 @@ function navItemClass(group: SettingsGroup): string {
             <RefreshCw :size="14" :class="{ 'animate-spin': relayLoading, 'motion-reduce:animate-none': true }" />
             {{ relayError ? $t("common.retry") : copy.refresh }}
           </UiButton>
+        </div>
+        <div v-if="relayAutoUpdate" data-test="relay-auto-update">
+          <div :class="rowClass" class="border-t border-hairline">
+            <div class="min-w-0">
+              <h3 class="text-sm font-medium text-fg">{{ zh ? "闲时自动更新" : "Idle auto-update" }}</h3>
+              <p class="mt-0.5 text-xs text-fg-muted">{{ copy.relayAutoUpdateHint }}</p>
+            </div>
+            <p data-test="relay-auto-update-state" class="shrink-0 text-xs font-medium text-fg-muted">{{ relayAutoUpdate.enabled ? copy.relayAutoOn : copy.relayAutoOff }}</p>
+          </div>
+          <p v-if="relayAutoUnsupportedReason" role="alert" data-test="relay-auto-update-unsupported" class="border-t border-hairline px-4 py-2 text-xs text-danger-text">{{ relayAutoUnsupportedReason }}</p>
+          <p v-else-if="relayAutoUpdate.blockReason" data-test="relay-auto-update-reason" class="border-t border-hairline px-4 py-2 text-xs text-fg-muted">{{ relayAutoReasonLabel }}</p>
+          <dl class="grid grid-cols-2 gap-3 border-t border-hairline px-4 py-2.5 text-xs">
+            <div class="min-w-0">
+              <dt class="text-fg-muted">{{ copy.relayAutoWindow }}</dt>
+              <dd class="mt-0.5 truncate text-fg" data-test="relay-auto-window">
+                {{ relayAutoUpdate.window ? `${relayAutoUpdate.window.startHour}:00 +${relayAutoUpdate.window.durationHours}h` : (zh ? "全天" : "All day") }}
+              </dd>
+            </div>
+            <div class="min-w-0">
+              <dt class="text-fg-muted">{{ copy.relayAutoQuiet }}</dt>
+              <dd class="mt-0.5 truncate text-fg" data-test="relay-auto-quiet">{{ relayAutoUpdate.quietPeriodSeconds }}s</dd>
+            </div>
+          </dl>
+          <div class="flex flex-wrap items-center justify-between gap-2 border-t border-hairline px-4 py-2">
+            <p class="min-w-0 text-xs text-fg-muted" data-test="relay-auto-versions">
+              {{ zh ? "当前" : "Current" }}: {{ relayAutoUpdate.currentVersion || "—" }}<span v-if="relayAutoUpdate.latestVersion"> · {{ zh ? "最新" : "Latest" }}: {{ relayAutoUpdate.latestVersion }}</span>
+            </p>
+          </div>
+          <p data-test="relay-auto-update-readonly" class="border-t border-hairline px-4 py-2 text-xs text-fg-muted">
+            {{ copy.relayAutoCliHint }}<code v-if="relayAutoWriteHint" class="mt-1 block truncate font-mono text-[11px] text-fg">{{ relayAutoWriteHint }}</code>
+          </p>
         </div>
       </section>
       </div>
