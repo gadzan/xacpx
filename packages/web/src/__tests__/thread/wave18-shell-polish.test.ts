@@ -43,19 +43,43 @@ describe("wave18 shell polish — CSS contracts", () => {
     const css = compiledStyle("src/thread/WorkbenchShell.vue");
     // Docked top is declared before the narrow leave override, and the override
     // keeps that same top so the exit does not jump. The dock is the topbar plus
-    // the measured being-controlled notice height (0px when no lease is held).
-    const dockTop = "top: calc(3.25rem + var(--remote-control-notice-height, 0px))";
-    const dockIndex = css.indexOf(".workbench-files[data-v-wave18]");
-    expect(css).toContain(".workbench-files.ui-drawer-left-leave-active");
-    const narrowLeave = css.slice(css.indexOf(".workbench-files.ui-drawer-left-leave-active"));
-    expect(narrowLeave).toContain(dockTop);
-    expect(css).toContain(".workbench-plugins.ui-drawer-right-leave-active");
-    const pluginsLeave = css.slice(css.indexOf(".workbench-plugins.ui-drawer-right-leave-active"));
-    expect(pluginsLeave).toContain(dockTop);
-    // Every docked top — both leave overrides and both docked panels, plus the
-    // collapsed-sidebar files leave — uses that one offset.
-    expect(css.split(dockTop).length - 1).toBe(5);
-    expect(dockIndex).toBeGreaterThan(-1);
+    // the measured being-controlled notice height.
+    const dockTop = "calc(3.25rem + var(--remote-control-notice-height, 0px))";
+
+    // Innermost rule bodies, so a `top` can be read per selector.
+    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => ({
+      selector: match[1].trim().split("\n").pop()!.trim(),
+      body: match[2],
+    }));
+    const topOf = (selector: string, mustInclude: string): string => {
+      const rule = rules.find((entry) => entry.selector.includes(selector) && entry.body.includes(mustInclude));
+      expect(rule, `${selector} ${mustInclude}`).toBeTruthy();
+      const top = /top:\s*([^;]+);/.exec(rule!.body)?.[1]?.trim();
+      expect(top, `${selector} top`).toBeTruthy();
+      return top!;
+    };
+
+    // No lease held: the shell declares the variable at 0px, and the var()
+    // fallback is 0px too, so the dock is the plain 3.25rem topbar offset.
+    const shell = rules.find((entry) => entry.selector.startsWith(".workbench-shell[data-v-wave18]"));
+    expect(shell?.body).toContain("--remote-control-notice-height: 0px");
+    expect(dockTop).toContain("var(--remote-control-notice-height, 0px)");
+
+    const filesOpen = topOf(".workbench-files[data-v-wave18]", "left: 14.5rem");
+    const filesLeave = topOf(".workbench-files.ui-drawer-left-leave-active[data-v-wave18]", "top:");
+    const filesLeaveCollapsed = topOf(
+      ".workbench-shell.sidebar-collapsed .workbench-files.ui-drawer-left-leave-active[data-v-wave18]",
+      "top:",
+    );
+    const pluginsOpen = topOf(".workbench-plugins[data-v-wave18]", "right: 0");
+    const pluginsLeave = topOf(".workbench-plugins.ui-drawer-right-leave-active[data-v-wave18]", "top:");
+
+    expect(filesOpen).toBe(dockTop);
+    expect(pluginsOpen).toBe(dockTop);
+    // Collapsing must not jump: the leave position is the open position.
+    expect(filesLeave).toBe(filesOpen);
+    expect(filesLeaveCollapsed).toBe(filesOpen);
+    expect(pluginsLeave).toBe(pluginsOpen);
   });
 
   it("clears the toolbar press transform under reduced motion", () => {
