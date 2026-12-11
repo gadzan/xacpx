@@ -3,6 +3,7 @@ import type { PluginManifest, RealtimeEvent, ThreadEvent } from "@ganglion/xacpx
 import { useThreadStore, type ThreadEngine, type ThreadScope } from "./store";
 import { KindRegistry, type ThreadKindAdapter, type ThreadKindRegistration } from "./kind-adapters";
 import { CompletionRegistry, type CompletionProviderRegistration } from "../lib/completion-registry";
+import { QuickActionRegistry, type QuickActionEntry, type QuickActionRegistration } from "../lib/quick-actions";
 
 export interface WebPluginManifest extends PluginManifest {
   webAssetUrl?: string;
@@ -136,6 +137,8 @@ export interface WorkbenchUI {
   registerTimelineCard(card: TimelineCardRegistration): () => void;
   registerCompletionProvider(registration: CompletionProviderRegistration): () => void;
   registerCommand(command: WorkbenchCommandRegistration): () => void;
+  /** One clickable recommended action beside the composer; replaces same-id built-ins when it outranks them. */
+  registerQuickAction(action: QuickActionRegistration): () => void;
   registerSettingsSection(section: SettingsSectionRegistration): () => void;
 }
 
@@ -290,6 +293,7 @@ export class PluginUIHost {
   readonly settingsSections = shallowRef<SettingsSectionEntry[]>([]);
   readonly kindRegistry = new KindRegistry();
   readonly completionRegistry = new CompletionRegistry();
+  readonly quickActionRegistry = new QuickActionRegistry();
   readonly creatableKinds = computed(() => this.kindRegistry.creatableKinds());
   safeMode: boolean;
 
@@ -630,6 +634,7 @@ export class PluginUIHost {
         return unregister;
       },
       registerCommand: (command) => this.registerCommand(record, command),
+      registerQuickAction: (action) => this.registerQuickAction(record, action),
       registerSettingsSection: (section) => this.registerSettingsSection(record, section),
     };
   }
@@ -776,6 +781,22 @@ export class PluginUIHost {
       this.toast(`Plugin command “${command.label}” failed`, { pluginId: command.pluginId, tone: "error" });
       return false;
     }
+  }
+
+  private registerQuickAction(record: ActivePlugin, action: QuickActionRegistration): () => void {
+    if (this.safeMode || record.disposed) return () => {};
+    if (!action?.id || !action.label || typeof action.text !== "string") return () => {};
+    // Official activations start below plugin contributions so a third-party
+    // registration can take over the same id; an explicit priority wins either way.
+    const unregister = this.quickActionRegistry.register(record.manifest.id, action, record.manifest.builtinUi ? 0 : 10);
+    record.cleanups.push(unregister);
+    this.revision.value += 1;
+    return unregister;
+  }
+
+  /** Chips for the current workbench state; ownership lives in the registry. */
+  visibleQuickActions(state: WorkbenchState = this.getState()): QuickActionEntry[] {
+    return this.quickActionRegistry.list(state);
   }
 
   private removeTimelineCard(card: TimelineCardRecord): void {

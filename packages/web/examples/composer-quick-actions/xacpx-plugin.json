@@ -1,0 +1,7 @@
+{
+  "id": "composer-quick-actions-example",
+  "name": "Team shortcuts",
+  "version": "0.1.0",
+  "server": "server.mjs",
+  "web": "web.mjs"
+}
