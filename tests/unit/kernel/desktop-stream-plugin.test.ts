@@ -105,6 +105,7 @@ function harness(options: {
   env?: NodeJS.ProcessEnv;
   encoderPresent?: boolean;
   stills?: Buffer;
+  refitFrame?: (frame: Buffer, budgetBytes: number) => Promise<Buffer | null>;
 } = {}): Harness {
   const manager = new PluginStorageManager({ rootDir: rootDir() });
   const registry = new RpcRegistry();
@@ -146,6 +147,7 @@ function harness(options: {
       stills.count += 1;
       return options.stills ?? jpeg(1_024, 0x30 + stills.count);
     },
+    refitFrame: options.refitFrame ?? (async () => null),
     now: () => now.value,
   });
   return {
@@ -404,6 +406,59 @@ describe("desktop stream plugin", () => {
 
     const again = await h.dispatch("plugin.desktop_stream.frame", { instanceId: "i1", streamId: opened.streamId }) as { reused: boolean };
     expect(again.reused).toBe(true);
+  });
+
+  it("refits an over-budget frame once and serves it when it fits", async () => {
+    let refitCalls = 0;
+    const small = jpeg(2_048, 0x51);
+    const h = harness({
+      refitFrame: async (frame, budgetBytes) => {
+        refitCalls += 1;
+        expect(frame.length).toBeGreaterThan(budgetBytes);
+        return small;
+      },
+    });
+    await acquireLease(h);
+    const opened = await h.dispatch("plugin.desktop_stream.open", { instanceId: "i1" }) as {
+      streamId: string;
+      frameBudgetBytes: number;
+    };
+    h.source.push(jpeg(opened.frameBudgetBytes + 4_096, 0x50));
+    await tick();
+    const frame = await h.dispatch("plugin.desktop_stream.frame", { instanceId: "i1", streamId: opened.streamId }) as {
+      dataBase64: string;
+      bytes: number;
+      dropped: number;
+    };
+    expect(refitCalls).toBe(1);
+    expect(frame.bytes).toBe(small.length);
+    expect(Buffer.from(frame.dataBase64, "base64").equals(small)).toBe(true);
+    expect(frame.dropped).toBe(0);
+  });
+
+  it("drops the frame when the refit is still over budget", async () => {
+    let refitCalls = 0;
+    const h = harness({
+      refitFrame: async (frame) => {
+        refitCalls += 1;
+        return frame;
+      },
+    });
+    await acquireLease(h);
+    const opened = await h.dispatch("plugin.desktop_stream.open", { instanceId: "i1" }) as {
+      streamId: string;
+      frameBudgetBytes: number;
+    };
+    h.source.push(jpeg(opened.frameBudgetBytes + 4_096, 0x50));
+    await tick();
+    await expect(h.dispatch("plugin.desktop_stream.frame", { instanceId: "i1", streamId: opened.streamId }))
+      .rejects.toMatchObject({ code: "stream-frame-unavailable" });
+
+    h.source.push(jpeg(4_096, 0x60));
+    await tick();
+    const frame = await h.dispatch("plugin.desktop_stream.frame", { instanceId: "i1", streamId: opened.streamId }) as { dropped: number };
+    expect(refitCalls).toBe(1);
+    expect(frame.dropped).toBe(1);
   });
 
   it("throttles the degraded still path to one frame a second", async () => {

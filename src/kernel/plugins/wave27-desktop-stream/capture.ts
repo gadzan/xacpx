@@ -152,6 +152,70 @@ export interface FrameSource {
 
 export type StartCapture = (command: CaptureCommand) => FrameSource;
 
+export type RefitFrame = (frame: Buffer, budgetBytes: number) => Promise<Buffer | null>;
+
+/** ffmpeg argv for one re-encode of a single JPEG frame: shrink to 3/4 per edge, quality +4. */
+export function buildRefitArgs(frame: Buffer, budgetBytes: number, profile: DesktopStreamProfile): CaptureCommand {
+  void frame;
+  void budgetBytes;
+  const quality = Math.min(31, profile.jpegQuality + 4);
+  return {
+    file: "ffmpeg",
+    args: [
+      "-hide_banner",
+      "-loglevel", "error",
+      "-nostdin",
+      "-f", "image2pipe",
+      "-i", "pipe:0",
+      "-vf", "scale=w='trunc(iw*3/4/2)*2':h='trunc(ih*3/4/2)*2':flags=fast_bilinear",
+      "-frames:v", "1",
+      "-c:v", "mjpeg",
+      "-q:v", String(quality),
+      "-f", "image2pipe",
+      "pipe:1",
+    ],
+  };
+}
+
+/** Re-encode one oversize JPEG via ffmpeg (image2pipe in, one frame out). No shell. */
+export function refitFrameWithFfmpeg(profile: DesktopStreamProfile): RefitFrame {
+  return async (frame, budgetBytes) => {
+  const command = buildRefitArgs(frame, budgetBytes, profile);
+  return new Promise<Buffer | null>((resolve) => {
+    let settled = false;
+    const done = (value: Buffer | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    let child;
+    try {
+      child = spawn(command.file, command.args, { stdio: ["pipe", "pipe", "ignore"], windowsHide: true, shell: false });
+    } catch {
+      return done(null);
+    }
+    const chunks: Buffer[] = [];
+    let size = 0;
+    child.stdout?.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > budgetBytes) {
+        child.kill("SIGKILL");
+        done(null);
+        return;
+      }
+      chunks.push(chunk);
+    });
+    child.on("error", () => done(null));
+    child.on("close", (code) => {
+      if (code !== 0 || chunks.length === 0) return done(null);
+      done(Buffer.concat(chunks));
+    });
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(frame);
+  });
+  };
+}
+
 /** Longest a viewer waits for the next encoded frame before it is told to retry. */
 export const FRAME_WAIT_MS = 4_000;
 
