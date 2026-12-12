@@ -134,6 +134,17 @@ function executorFlag(name: string, entry: Entry | undefined, officialAlive: boo
   return officialAlive ? "instance" : undefined;
 }
 
+/**
+ * The canonical lookup key for a listed row. `register` normalizes every
+ * name, so `/STATUS` and ` /status ` are the same command and live under
+ * the canonical key; the list deliberately keeps the provider's own
+ * spelling for display. Table lookups and flag decisions therefore go
+ * through this one normalization, never through the displayed string.
+ */
+function canonicalName(spec: CommandSpec): string {
+  return normalizeName(spec.name);
+}
+
 function parseCommand(text: string): ParsedCommand | undefined {
   const raw = text.trim();
   if (!raw.startsWith("/")) return undefined;
@@ -190,9 +201,10 @@ export class CommandsPlugin extends Service {
       }),
     ), () => ({
       commands: this.list().map((command) => {
-        const entry = this.entries.get(command.name);
+        const canonical = canonicalName(command);
+        const entry = this.entries.get(canonical);
         const officialAlive = entry?.shadows ? this.commandSet.has(entry.shadows) : false;
-        const executor = executorFlag(command.name, entry, officialAlive);
+        const executor = executorFlag(canonical, entry, officialAlive);
         return {
           name: command.name,
           aliases: [...(command.aliases ?? [])],

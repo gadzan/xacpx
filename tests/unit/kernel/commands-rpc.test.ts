@@ -821,3 +821,86 @@ test("a /status preference never reroutes another replaceable command", async ()
     await removeTemp(root);
   }
 });
+
+// Registration normalizes the name (`/STATUS`, ` /status ` are the same
+// command), but the list keeps the provider's own spelling for display.
+// The executor flag must therefore be decided by the normalized name —
+// otherwise a legitimately registered uppercase or padded replacer
+// takes over /status while the row loses its flag and the Web never
+// learns the per-thread choice exists.
+test("a non-canonical /status spelling still marks the row's executor", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-commands-executor-normalize-"));
+  const boot = await bootXacpxKernel({
+    dbPath: join(root, "xacpx.sqlite"),
+    stateDir: root,
+    instanceId: "i1",
+    workspaces: [{ name: "ws", cwd: root }],
+    runtime: { createEngine: () => engine() },
+  });
+
+  try {
+    const list = async () => (await boot.rpc.dispatch("plugin.commands.list", { instanceId: "i1" }) as {
+      commands: Array<Record<string, unknown>>;
+    }).commands;
+
+    // Baseline: canonical official row carries the flag.
+    expect((await list()).find((command) => command.name === "/status")?.executor).toBe("official");
+
+    let calls = 0;
+    const upper = (ctx: import("cordis").Context) => {
+      ctx.commands.register(
+        { name: "/STATUS", description: "Upper status", replaces: "/status" },
+        () => { calls += 1; return "upper-status"; },
+      );
+    };
+    upper.inject = ["commands"];
+    boot.plugins.register({ id: "status-upper", version: "1.0.0", component: upper });
+    await boot.rpc.dispatch("plugins.set", { pluginId: "status-upper", enabled: true });
+
+    // It really became the effective handler for /status.
+    const created = await boot.rpc.dispatch("threads.create", {
+      instanceId: "i1", kind: "direct", agent: "codex", workspace: "ws", title: "Upper",
+    }) as { thread: { id: string } };
+    const exec = async (threadId: string, text: string) => await boot.rpc.dispatch("plugin.commands.exec", {
+      instanceId: "i1", threadId, text,
+    }) as { handled: boolean; reply?: string };
+    expect(await exec(created.thread.id, "/status")).toEqual({ handled: true, reply: "upper-status" });
+    expect(calls).toBe(1);
+
+    // The row keeps the provider's spelling for display, but must still
+    // report the instance executor.
+    const rows = (await list()).filter((command) => String(command.name).toLowerCase().trim() === "/status");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ name: "/STATUS", description: "Upper status", executor: "instance" });
+
+    // A padded, lower-case replacer behaves the same way.
+    await boot.rpc.dispatch("plugins.set", { pluginId: "status-upper", enabled: false });
+    const padded = (ctx: import("cordis").Context) => {
+      ctx.commands.register(
+        { name: "  /status  ", description: "Padded status", replaces: "/status" },
+        () => "padded-status",
+      );
+    };
+    padded.inject = ["commands"];
+    boot.plugins.register({ id: "status-padded", version: "1.0.0", component: padded });
+    await boot.rpc.dispatch("plugins.set", { pluginId: "status-padded", enabled: true });
+    const paddedRow = (await list()).filter((command) => String(command.name).toLowerCase().trim() === "/status");
+    expect(paddedRow).toHaveLength(1);
+    expect(paddedRow[0]).toMatchObject({ executor: "instance" });
+    expect(await exec(created.thread.id, "/status")).toEqual({ handled: true, reply: "padded-status" });
+
+    // The per-thread preference still resolves by canonical name.
+    const thread = (await boot.rpc.dispatch("threads.get", { instanceId: "i1", threadId: created.thread.id }) as {
+      thread: { revision: number };
+    }).thread;
+    await boot.rpc.dispatch("threads.update", {
+      instanceId: "i1", threadId: created.thread.id, expectedRevision: thread.revision,
+      settings: { composer: { commandDefaults: { "/status": "default" } } },
+    });
+    expect((await exec(created.thread.id, "/status")).reply).toContain("Instance: i1");
+    expect((await list()).filter((command) => String(command.name).toLowerCase().trim() === "/status")[0]).toMatchObject({ executor: "instance" });
+  } finally {
+    await boot.stop();
+    await removeTemp(root);
+  }
+});
