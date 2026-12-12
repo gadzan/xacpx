@@ -40,7 +40,11 @@ const props = withDefaults(defineProps<{
   locale?: ThreadLocale | string;
   /** Friendly machine name for cross-machine switch boundaries. */
   instanceName?: (instanceId: string) => string;
-}>(), { shortcutActive: undefined });
+  /** The interaction this pane already confirms with its own receipt. The row
+   *  stands down for that one id, so a closure is never shown twice. A pane
+   *  holds one receipt at a time, so this is a single id, not a set. */
+  settledInteractionId?: string | null;
+}>(), { shortcutActive: undefined, settledInteractionId: undefined });
 
 const emit = defineEmits<{
   loadOlder: [];
@@ -76,7 +80,7 @@ interface TimelineRow {
   card?: TimelineCardMatch;
   context: TimelineCardContext;
   /** What the native fallback draws when no plugin card claims this event. */
-  display?: "message" | "parts" | "merged" | "switch" | "summary" | "failure";
+  display?: "message" | "parts" | "merged" | "switch" | "summary" | "failure" | "question-closed";
   own?: boolean;
 }
 
@@ -113,6 +117,47 @@ function explicitTitle(event: ThreadEvent): string | undefined {
   return typeof label === "string" && label ? label : undefined;
 }
 function eventSummary(event: ThreadEvent): string { return explicitTitle(event) ?? event.kind; }
+/**
+ * The one reader-visible trace of a question interaction closing: the kernel
+ * persists a `kind: "interaction"` event per status change, so a client that
+ * watched another end answer (or that reloads afterwards) can still tell
+ * "the question was answered" apart from the card simply vanishing. Only
+ * question closures count — permission/approval decisions never become a
+ * timeline row, and a still-open question is not feedback. The row reports
+ * the status only: the question body and the answer stay out of the timeline,
+ * and no answerer or device is invented because a reloaded timeline cannot
+ * know which client answered. Expired questions are deliberately not
+ * reported: expiry is a timer, not an answer, and the row must not present
+ * it as a closure someone made.
+ *
+ * Two recorded facts close a question, and each keeps the wording this end's
+ * own receipt already uses:
+ * - `status: "cancelled"` — the runtime withdrew the pending question.
+ * - `status: "answered"` with the structured dismissal answer
+ *   `{action: "cancel"}` — the reader dismissed the card. A question accepts
+ *   any answer, so the kernel stores that gesture as answered; reading the
+ *   status alone would tell the other end "answered" while this end says
+ *   cancelled. Only that exact record counts: a typed answer that happens to
+ *   read "cancel" is a real answer, and every answer shape the row does not
+ *   recognise stays answered. The answer's content is never rendered.
+ */
+function closedQuestion(event: ThreadEvent): "answered" | "cancelled" | null {
+  if (event.kind !== "interaction") return null;
+  const value = payload(event);
+  if (value.kind !== "question") return null;
+  if (value.status === "cancelled") return "cancelled";
+  if (value.status !== "answered") return null;
+  const answer = value.answer;
+  const dismissed = typeof answer === "object" && answer !== null && !Array.isArray(answer)
+    && (answer as { action?: unknown }).action === "cancel";
+  return dismissed ? "cancelled" : "answered";
+}
+/** Without its own id a settled record cannot be matched to a receipt, so it is
+ *  not evidence of a closure and the row stays silent. */
+function closedInteractionId(event: ThreadEvent): string | undefined {
+  const value = payload(event).id;
+  return typeof value === "string" && value ? value : undefined;
+}
 function isFailureEvent(event: ThreadEvent): boolean {
   const value = payload(event);
   return value.action === "turn.failed"
@@ -262,6 +307,26 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
       if (group.length > 0 && groupKey !== key) flush();
       if (group.length === 0) groupKey = key;
       group.push(event);
+      continue;
+    }
+    // Settled questions keep their place in the timeline after the card is
+    // gone. This runs before the failure/title fallbacks below so the row is
+    // driven by the interaction status alone — a payload without a title
+    // must not collapse into silence, and a failure-shaped payload (an error
+    // field rides along on some interaction payloads) must not turn a closure
+    // into an alert. Plugin cards still win above: a card that matches this
+    // event replaces the row, because `row.card` is checked first in the
+    // template and this branch is never reached for a claimed event.
+    if (closedQuestion(event)) {
+      const interactionId = closedInteractionId(event);
+      const receiptId = props.settledInteractionId;
+      // An incomplete record, or the closure this pane already receipts in its
+      // composer area: nothing is drawn, and the surrounding message group is
+      // left unbroken because no timeline row appears at this position.
+      if (!interactionId || (receiptId && interactionId === receiptId)) continue;
+      flush();
+      rows.push({ key: `event:${event.id}`, kind: "interaction", event, context, display: "question-closed", own: false });
+      hasConversation = true;
       continue;
     }
     if (event.kind === "switch") {
@@ -832,6 +897,16 @@ onBeforeUnmount(() => {
               :instance-name="instanceName"
               compact
             />
+            <div
+              v-else-if="row.display === 'question-closed'"
+              class="thread-event thread-event-question-closed"
+              :data-test="closedQuestion(row.event) === 'cancelled' ? 'thread-interaction-cancelled' : 'thread-interaction-answered'"
+              :data-interaction-id="closedInteractionId(row.event)"
+              role="status"
+            >
+              <Check :size="15" class="shrink-0" aria-hidden="true" />
+              <span>{{ closedQuestion(row.event) === 'cancelled' ? t('questionCancelled') : t('questionAnswered') }}</span>
+            </div>
             <div v-else-if="row.display === 'failure'" class="thread-event-failure" data-test="thread-event-failed" role="alert">
               <TriangleAlert :size="15" class="shrink-0" aria-hidden="true" />
               <span>{{ failureText(row.event) }}</span>
@@ -990,6 +1065,14 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.thread-event-question-closed {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--fg-muted);
+  font-size: 0.8125rem;
+  line-height: 1.5;
 }
 .thread-event-failure {
   display: flex;
