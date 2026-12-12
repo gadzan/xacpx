@@ -64,7 +64,7 @@ const failed = ref(false);
 const busy = reactive<Record<string, boolean>>({});
 const errors = reactive<Record<string, string>>({});
 
-const plugins = computed(() => [...(Array.isArray(props.store.data.plugins) ? props.store.data.plugins : [])].sort((a, b) =>
+const plugins = computed(() => [...localPlugins.value].sort((a, b) =>
   a.enabled === b.enabled ? a.name.localeCompare(b.name) : a.enabled ? -1 : 1));
 
 function sourceLabel(plugin: PluginManifest): string {
@@ -105,6 +105,13 @@ const machineGroups = computed<SelectGroup[]>(() => [{
  * under the new machine's name until the reload lands.
  */
 let shownFor = "";
+// The store keeps one global plugin list and writes every reply into it
+// unconditionally (listPlugins/setPlugin await, then assign), so a late
+// reply for machine A would overwrite machine B's rows even though the
+// routing was correct. Settings therefore owns its displayed rows from
+// the RPC return values and only commits a result whose target is still
+// the picked machine and whose load is still the latest.
+const localPlugins = ref<PluginManifest[]>([]);
 // The picker lives inside this section so the choice and the list/toggles can
 // never disagree: changing it clears the old machine's rows immediately and
 // reloads for the new one.
@@ -116,7 +123,7 @@ async function load(): Promise<void> {
   const current = ++epoch;
   const routing = pluginRouting();
   if (props.relay && !routing) {
-    props.store.data.plugins = [];
+    localPlugins.value = [];
     shownFor = "";
     loading.value = false;
     failed.value = false;
@@ -124,13 +131,19 @@ async function load(): Promise<void> {
   }
   const target = routing?.instanceId ?? "";
   if (target !== shownFor) {
-    props.store.data.plugins = [];
+    localPlugins.value = [];
     shownFor = target;
   }
   loading.value = true;
   failed.value = false;
   try {
-    await props.store.listPlugins(routing);
+    const result = await props.store.listPlugins(routing);
+    // Commit only this load's own machine and only while it is still the
+    // latest load. A late A reply after the user picked B is dropped here
+    // even though the store already wrote it into its global list.
+    if (!disposed && current === epoch && target === (pluginRouting()?.instanceId ?? "")) {
+      localPlugins.value = [...result];
+    }
   } catch {
     if (!disposed && current === epoch) failed.value = true;
   } finally {
@@ -164,6 +177,10 @@ async function toggle(plugin: PluginManifest): Promise<void> {
     // shown for the new one. The write itself already landed on the machine
     // it was aimed at; only the local row update is dropped.
     if (target !== (pluginRouting()?.instanceId ?? "")) return;
+    // Commit the returned manifest into this section's own rows only.
+    // The store has already mapped it into its global list by id, which
+    // for a same-id row on the other machine would be the wrong owner.
+    localPlugins.value = localPlugins.value.map((row) => row.id === next.id ? next : row);
     if (next.enabled !== !previous) plugin.enabled = previous;
     try {
       await host?.refresh();

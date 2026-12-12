@@ -483,6 +483,110 @@ describe("settings subcomponents", () => {
     expect(wrapper.find('[data-test="plugins-setting"]').exists()).toBe(true);
   });
 
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: unknown) => void;
+    const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  }
+
+  it("does not let a late A list overwrite the B machine the user switched to", async () => {
+    const listA = deferred<{ plugins: WebPluginManifest[] }>();
+    const fake = fakeClient({
+      "plugins.list": (_input, routing) => routing?.instanceId === "i-a"
+        ? listA.promise
+        : { plugins: [manifest({ id: "plug-b", name: "Plug B", enabled: false })] },
+      "plugins.set": (input, routing) => {
+        const target = input as { pluginId?: string; enabled?: boolean };
+        const plugin = manifest({ id: String(target.pluginId ?? ""), name: "Plug B", enabled: Boolean(target.enabled) });
+        return { plugin };
+      },
+      "plugin.market.catalog": () => ({ plugins: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    store.data.remoteInstances = [
+      { instanceId: "i-a", name: "Machine A", online: true, capabilities: [] },
+      { instanceId: "i-b", name: "Machine B", online: true, capabilities: [] },
+    ] as never;
+    const host = new PluginUIHost({
+      store,
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "dark" }),
+      loadModule: async () => ({}),
+    });
+    const wrapper = mount(PluginSettingsSection, {
+      props: { store, relay: true, instanceId: "i-a" },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    await flushPromises();
+    // A's list is still in flight; the user switches to B, whose list lands first.
+    await wrapper.setProps({ instanceId: "i-b" });
+    await flushPromises();
+    expect(wrapper.find('[data-test="plugin-row-plug-b"]').exists()).toBe(true);
+    // Now A's late reply lands. It must not replace B's rows.
+    listA.resolve({ plugins: [manifest({ id: "plug-a", name: "Plug A" })] });
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    // Displayed rows are Settings-owned now; the store's global list may
+    // still hold A's late write, but it must not drive this section.
+    expect(wrapper.find('[data-test="plugin-row-plug-b"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="plugin-row-plug-a"]').exists()).toBe(false);
+    const routed = fake.calls.filter((call) => call.name === "plugins.list").map((call) => call.routing?.instanceId);
+    expect(routed).toEqual(["i-a", "i-b"]);
+  });
+
+  it("does not let a late A toggle overwrite B's same-id row value", async () => {
+    const setA = deferred<{ plugin: WebPluginManifest }>();
+    const fake = fakeClient({
+      "plugins.list": (_input, routing) => routing?.instanceId === "i-a"
+        ? { plugins: [manifest({ id: "shared", name: "Shared", enabled: true })] }
+        : { plugins: [manifest({ id: "shared", name: "Shared", enabled: false })] },
+      "plugins.set": (input, routing) => routing?.instanceId === "i-a"
+        ? setA.promise
+        : { plugin: manifest({ id: "shared", name: "Shared", enabled: false }) },
+      "plugin.market.catalog": () => ({ plugins: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    store.data.remoteInstances = [
+      { instanceId: "i-a", name: "Machine A", online: true, capabilities: [] },
+      { instanceId: "i-b", name: "Machine B", online: true, capabilities: [] },
+    ] as never;
+    const host = new PluginUIHost({
+      store,
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "dark" }),
+      loadModule: async () => ({}),
+    });
+    const wrapper = mount(PluginSettingsSection, {
+      props: { store, relay: true, instanceId: "i-a" },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    await flushPromises();
+    expect(wrapper.find('[data-test="plugin-row-shared"]').exists()).toBe(true);
+    // Toggle shared on A (true -> false). The write is sent to A and held.
+    await wrapper.find('[data-test="plugin-toggle-shared"]').trigger("click");
+    await flushPromises();
+    const firstSet = fake.calls.find((call) => call.name === "plugins.set");
+    expect(firstSet?.routing?.instanceId).toBe("i-a");
+    expect((firstSet?.input as { enabled?: boolean })?.enabled).toBe(false);
+    // Switch to B before A's write returns; B's same-id row shows false from its own list.
+    await wrapper.setProps({ instanceId: "i-b" });
+    await flushPromises();
+    expect(wrapper.get('[data-test="plugin-row-shared"]').text()).toContain("Disabled");
+    // A's late set reply is for a different machine. Resolve it with an
+    // enabled=true manifest so any leak into B's row is observable: B's own
+    // row must stay false/Disabled.
+    setA.resolve({ plugin: manifest({ id: "shared", name: "Shared", enabled: true }) });
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    // B's current displayed value comes from B's list (false). A's late true
+    // must not flip the row Settings is showing. (The store's global list is
+    // still polluted by A's reply — that is the other panels' pre-existing
+    // behaviour, out of this Settings-only fix.)
+    expect(wrapper.get('[data-test="plugin-row-shared"]').text()).toContain("Disabled");
+    expect(wrapper.get('[data-test="plugin-toggle-shared"]').attributes("aria-checked")).toBe("false");
+  });
+
   async function mountSettingsSection(options: {
     relay: boolean;
     instanceId?: string;
