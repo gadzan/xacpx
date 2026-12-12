@@ -133,6 +133,7 @@ function isProvenUndelivered(reason: unknown): boolean {
 function mergeFanOutFailure(
   peerThreadIds: string[],
   results: PromiseSettledResult<unknown>[],
+  sentDraft: string,
 ): void {
   const provenIds: string[] = [];
   const unconfirmedIds: string[] = [];
@@ -143,7 +144,10 @@ function mergeFanOutFailure(
   });
   if (provenIds.length === 0 && unconfirmedIds.length === 0) {
     partialFailure.value = null;
-    text.value = "";
+    // Same ownership rule as the message path: a fully sent round clears
+    // only the raw text it started from, never a newer draft — even a
+    // whitespace-only edit — typed meanwhile.
+    if (text.value === sentDraft) text.value = "";
     notice.value = t("collab.sent");
     return;
   }
@@ -395,7 +399,10 @@ async function submit(): Promise<void> {
   error.value = "";
   notice.value = "";
   const peerThreadIds = [...selectedIds.value];
-  const content = text.value.trim();
+  // Ownership is judged on the raw textarea value at click time; only
+  // the RPC payload is trimmed, exactly as before.
+  const sentDraft = text.value;
+  const content = sentDraft.trim();
   try {
     if (mode.value === "message") {
       await props.store.rpc("plugin.collab.send", {
@@ -407,7 +414,9 @@ async function submit(): Promise<void> {
       }, { instanceId });
       if (disposed || epoch !== scopeEpoch) return;
       partialFailure.value = null;
-      text.value = "";
+      // Clear only the raw text this send started from: the reader may
+      // already be typing the next message while this one was in flight.
+      if (text.value === sentDraft) text.value = "";
       notice.value = t("collab.sent");
     } else {
       // One envelope per peer: settle every send so successful peers appear
@@ -441,7 +450,7 @@ async function submit(): Promise<void> {
       };
       const results = await Promise.allSettled(peerThreadIds.map(sendToPeer));
       if (disposed || epoch !== scopeEpoch) return;
-      mergeFanOutFailure(peerThreadIds, results);
+      mergeFanOutFailure(peerThreadIds, results, sentDraft);
     }
   } catch (cause) {
     if (disposed || epoch !== scopeEpoch) return;
