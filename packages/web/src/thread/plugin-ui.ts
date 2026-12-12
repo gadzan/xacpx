@@ -1,7 +1,6 @@
 import { computed, effectScope, ref, shallowRef, type EffectScope } from "vue";
 import type { PluginManifest, RealtimeEvent, ThreadEvent } from "@ganglion/xacpx-relay-protocol";
 import { useThreadStore, type ThreadEngine, type ThreadScope } from "./store";
-import type { RpcRouting } from "./transport";
 import { KindRegistry, type ThreadKindAdapter, type ThreadKindRegistration } from "./kind-adapters";
 import { CompletionRegistry, type CompletionProviderRegistration } from "../lib/completion-registry";
 
@@ -128,7 +127,7 @@ export interface WorkbenchUI {
   registerView(id: string, view: WorkbenchView): void;
   openDrawer(title: string, render: PluginRender): void;
   toast(message: string, options?: { duration?: number; tone?: PluginToast["tone"]; action?: { label: string; run: () => void } }): void;
-  rpc<T = unknown>(name: string, input?: unknown, routing?: RpcRouting): Promise<T>;
+  rpc<T = unknown>(name: string, input?: unknown): Promise<T>;
   on(event: string, fn: (payload?: unknown) => void): () => void;
   getState(): WorkbenchState;
   effect(cleanup: () => void): void;
@@ -717,9 +716,9 @@ export class PluginUIHost {
         if (record.disposed) return;
         this.toast(message, { ...options, pluginId: record.manifest.id });
       },
-      rpc: (name, input, routing) => {
+      rpc: (name, input) => {
         if (record.disposed) return Promise.reject(new Error(`plugin ${record.manifest.id} is disposed`));
-        return this.store.rpc(name, input, routing);
+        return this.store.rpc(name, input);
       },
       on: (event, fn) => {
         if (record.disposed) return () => {};

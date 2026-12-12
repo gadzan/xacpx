@@ -767,7 +767,7 @@ describe("PluginUIHost", () => {
       }),
       "plugin.market.catalog": () => ({ plugins: [] }),
       "plugin.late.ping": () => ({ ok: true }),
-      "plugin.b.ping": () => ({ ok: true }),
+      "plugin.live.ping": () => ({ pong: 1 }),
     }, { config: async () => ({ hostMode: "relay" as const }) });
     const host = new PluginUIHost({
       store: createThreadEngine(fake.client),
@@ -777,6 +777,7 @@ describe("PluginUIHost", () => {
         ? {
             activate(ui: WorkbenchUI) {
               ui.registerView("b-view", { title: "B view", render: () => {} });
+              void ui.rpc("plugin.live.ping", {});
             },
           }
         : {
@@ -789,8 +790,7 @@ describe("PluginUIHost", () => {
               ui.toast("late-a-toast");
               ui.on("late:ping", () => { latePings += 1; });
               ui.effect(() => { cleanupRuns += 1; });
-              void ui.rpc("plugin.late.ping", {}, { instanceId: "i-a" }).catch(() => {});
-              void ui.rpc("plugin.b.ping", {}, { instanceId: "i-b" }).catch(() => {});
+              void ui.rpc("plugin.late.ping", {}).catch(() => {});
             },
           },
       confirmedInstanceId: () => scope.current?.instanceId ?? null,
@@ -817,7 +817,7 @@ describe("PluginUIHost", () => {
     expect(latePings).toBe(0);
     expect(cleanupRuns).toBe(1);
     expect(fake.calls.map((call) => call.name)).not.toContain("plugin.late.ping");
-    expect(fake.calls.map((call) => call.name)).not.toContain("plugin.b.ping");
+    expect(fake.calls.filter((call) => call.name === "plugin.live.ping")).toHaveLength(1);
     host.dispose();
   });
 
