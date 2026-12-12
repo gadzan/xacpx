@@ -16,6 +16,9 @@ export interface ThreadCommandSummary {
   name: string;
   aliases: string[];
   description: string;
+  /** Positive evidence from a newer kernel that this row can report which
+   *  implementation is currently effective. Absent on older daemons. */
+  executor?: "official" | "instance";
   usage?: string;
   /** Agent-advertised commands may require a parameter after the name. */
   hasInput?: boolean;
