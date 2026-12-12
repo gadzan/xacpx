@@ -1,6 +1,7 @@
 import { computed, effectScope, ref, shallowRef, type EffectScope } from "vue";
 import type { PluginManifest, RealtimeEvent, ThreadEvent } from "@ganglion/xacpx-relay-protocol";
 import { useThreadStore, type ThreadEngine, type ThreadScope } from "./store";
+import type { RpcRouting } from "./transport";
 import { KindRegistry, type ThreadKindAdapter, type ThreadKindRegistration } from "./kind-adapters";
 import { CompletionRegistry, type CompletionProviderRegistration } from "../lib/completion-registry";
 
@@ -127,7 +128,7 @@ export interface WorkbenchUI {
   registerView(id: string, view: WorkbenchView): void;
   openDrawer(title: string, render: PluginRender): void;
   toast(message: string, options?: { duration?: number; tone?: PluginToast["tone"]; action?: { label: string; run: () => void } }): void;
-  rpc<T = unknown>(name: string, input?: unknown): Promise<T>;
+  rpc<T = unknown>(name: string, input?: unknown, routing?: RpcRouting): Promise<T>;
   on(event: string, fn: (payload?: unknown) => void): () => void;
   getState(): WorkbenchState;
   effect(cleanup: () => void): void;
@@ -676,6 +677,7 @@ export class PluginUIHost {
   private readonly viewOwners = new Map<string, ActivePlugin>();
 
   private register(record: ActivePlugin, key: string, render: PluginRender): void {
+    if (record.disposed) return;
     const registration: Registration = { pluginId: record.manifest.id, key, render, runs: new Map() };
     const list = this.channels.get(key) ?? [];
     list.push(registration);
@@ -690,6 +692,7 @@ export class PluginUIHost {
       override: (name, render) => this.register(record, `override:${name}`, render),
       messageRenderer: (kind, render) => this.register(record, `message:${kind}`, render),
       style: (css) => {
+        if (record.disposed) return;
         const style = document.createElement("style");
         style.dataset.xacpxPlugin = record.manifest.id;
         style.textContent = css;
@@ -697,22 +700,39 @@ export class PluginUIHost {
         record.cleanups.push(() => style.remove());
       },
       registerView: (id, view) => {
+        if (record.disposed) return;
         const registered = { ...view, id };
         this.viewOwners.set(id, record);
         this.views.value = [...this.views.value.filter((entry) => entry.id !== id), registered];
         this.revision.value += 1;
       },
       openDrawer: (title, render) => {
+        if (record.disposed) return;
         const id = ++this.nextDrawer;
         this.register(record, `drawer:${id}`, render);
         this.drawer.value = { id, title, pluginId: record.manifest.id };
         this.revision.value += 1;
       },
-      toast: (message, options) => this.toast(message, { ...options, pluginId: record.manifest.id }),
-      rpc: (name, input) => this.store.rpc(name, input),
-      on: (event, fn) => this.on(event, fn, record),
+      toast: (message, options) => {
+        if (record.disposed) return;
+        this.toast(message, { ...options, pluginId: record.manifest.id });
+      },
+      rpc: (name, input, routing) => {
+        if (record.disposed) return Promise.reject(new Error(`plugin ${record.manifest.id} is disposed`));
+        return this.store.rpc(name, input, routing);
+      },
+      on: (event, fn) => {
+        if (record.disposed) return () => {};
+        return this.on(event, fn, record);
+      },
       getState: () => this.getState(),
-      effect: (cleanup) => { record.cleanups.push(cleanup); },
+      effect: (cleanup) => {
+        if (record.disposed) {
+          try { cleanup(); } catch (error) { console.error("plugin cleanup failed", error); }
+          return;
+        }
+        record.cleanups.push(cleanup);
+      },
       replaceApp: (render) => {
         if (record.disposed) return;
         const previous = this.rootApp.value;

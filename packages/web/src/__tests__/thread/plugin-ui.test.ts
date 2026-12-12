@@ -751,6 +751,76 @@ describe("PluginUIHost", () => {
     host.dispose();
   });
 
+  it("drops resume-time registrations from a disposed activation", async () => {
+    const gate = deferred<void>();
+    let cleanupRuns = 0;
+    let latePings = 0;
+    const scope = { current: { instanceId: "i-a", threadId: "t1" } as { instanceId: string; threadId: string } };
+    const fake = fakeClient({
+      "plugins.list": (_input, routing) => ({
+        plugins: [manifest({
+          id: routing?.instanceId === "i-b" ? "ext" : "ext-a",
+          webAssetUrl: routing?.instanceId === "i-b"
+            ? "/api/instances/i-b/plugins/ext/web/asset.js"
+            : "/api/instances/i-a/plugins/ext-a/web/asset.js",
+        })],
+      }),
+      "plugin.market.catalog": () => ({ plugins: [] }),
+      "plugin.late.ping": () => ({ ok: true }),
+      "plugin.b.ping": () => ({ ok: true }),
+    }, { config: async () => ({ hostMode: "relay" as const }) });
+    const host = new PluginUIHost({
+      store: createThreadEngine(fake.client),
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: scope.current, activeView: null, locale: "en", theme: "dark" }),
+      loadModule: async (url: string) => url.includes("i-b")
+        ? {
+            activate(ui: WorkbenchUI) {
+              ui.registerView("b-view", { title: "B view", render: () => {} });
+            },
+          }
+        : {
+            activate: async (ui: WorkbenchUI) => {
+              await gate.promise;
+              ui.slot("topbar.right", (el) => { el.textContent = "late-a"; });
+              ui.style(".late-a {}");
+              ui.registerView("a-view", { title: "A view", render: () => {} });
+              ui.openDrawer("Late A", () => {});
+              ui.toast("late-a-toast");
+              ui.on("late:ping", () => { latePings += 1; });
+              ui.effect(() => { cleanupRuns += 1; });
+              void ui.rpc("plugin.late.ping", {}, { instanceId: "i-a" }).catch(() => {});
+              void ui.rpc("plugin.b.ping", {}, { instanceId: "i-b" }).catch(() => {});
+            },
+          },
+      confirmedInstanceId: () => scope.current?.instanceId ?? null,
+    } as unknown as ConstructorParameters<typeof PluginUIHost>[0]);
+
+    const roundA = host.refresh();
+    await flushPromises();
+    scope.current = { instanceId: "i-b", threadId: "t1" };
+    const roundB = host.refresh();
+    gate.resolve();
+    await roundA;
+    await roundB;
+    await flushPromises();
+
+    expect(host.views.value.map((view) => view.id)).toEqual(["b-view"]);
+    expect(document.querySelector('style[data-xacpx-plugin="ext-a"]')).toBeNull();
+    const probe = document.createElement("div");
+    const stop = host.render("slot", "topbar.right", probe, { state: host.getState() });
+    expect(probe.textContent).toBe("");
+    stop();
+    expect(host.drawer.value).toBeNull();
+    expect(host.toasts.value.map((toast) => toast.text)).not.toContain("late-a-toast");
+    host.emit("late:ping");
+    expect(latePings).toBe(0);
+    expect(cleanupRuns).toBe(1);
+    expect(fake.calls.map((call) => call.name)).not.toContain("plugin.late.ping");
+    expect(fake.calls.map((call) => call.name)).not.toContain("plugin.b.ping");
+    host.dispose();
+  });
+
   it("keeps a confirmed relay scope when config() fails transiently", async () => {
     let configCalls = 0;
     const fake = fakeClient({
