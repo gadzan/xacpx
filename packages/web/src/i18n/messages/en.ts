@@ -1925,6 +1925,7 @@ export default {
     partialRetryHint: "Your text is kept and only the conversations above stay selected — press Send again to retry just those.",
     partialUnconfirmed: "Couldn't confirm:",
     partialUnconfirmedHint: "These may already have arrived — check the Activity list below before resending them.",
+    partialSentHint: "That result is for the previous message. Your next message is kept as you left it — review the recipients above before sending.",
     review: {
       approve: "Approve",
       requestChanges: "Request changes",
