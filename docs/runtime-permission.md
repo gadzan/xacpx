@@ -37,11 +37,12 @@ An option with no usable `optionId` or `kind` is dropped before it can appear in
 
 `TurnScheduler` installs the runtime permission callback for each execution:
 
-1. The request becomes a Thread interaction event (`kind: "permission"`) with a deterministic id `${threadId}:${turnId}:${workItemId}`.
+1. The request becomes a Thread interaction event (`kind: "permission"`) with a deterministic id `${threadId}:${turnId}:${workItemId}`. The event carries the runtime's `availableOutcomes` — the decisions the agent actually offered — so both entry points (the thread card and the needs-you inbox) show only those. The field is optional: an interaction opened before it existed has no offer recorded, which is not the same as a request that offered nothing.
 2. The Web or channel UI calls `interactions.respond({ interactionId, answer })`.
-3. The answer must be one of `allow_once`, `allow_always`, `reject_once`, `reject_always`, `cancel`; an unknown answer becomes `reject_once`.
-4. The scheduler settles the pending promise and forwards the mapped outcome to the ACP session.
-5. First terminal answer wins. A timeout expires the interaction and rejects.
+3. When the interaction carries an offered set, the answer must be one of the decisions in it, or `cancel`. A decision the agent did not offer is refused with `outcome-not-offered`: nothing is recorded, the interaction stays open, and the reader can pick again. xacpx never records a success for an unoffered decision and never substitutes a narrower or wider grant for the one the reader asked for. Interactions without the set keep the previous permissive mapping.
+4. `cancel` is the reader's own dismissal — a real ACP `cancel`, never one of the offered decisions and never recorded as a rejection.
+5. The scheduler settles the pending promise with that canonical decision and forwards it to the ACP session.
+6. First terminal answer wins. A timeout expires the interaction and rejects.
 
 The permission request never routes by “latest chat” state; it is bound to the originating Turn and WorkItem.
 

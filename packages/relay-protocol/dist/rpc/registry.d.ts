@@ -52,6 +52,7 @@ export declare const realtimeEventSchema: Schema<({
         instanceId: string;
     } & {
         expiresAt?: string | undefined;
+        availableOutcomes?: ("allow_once" | "allow_always" | "reject_once" | "reject_always")[] | undefined;
         turnId?: string | undefined;
         workItemId?: string | undefined;
         answer?: import("./schema.js").JsonValue | undefined;
@@ -604,6 +605,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         instanceId: string;
     } & {
         expiresAt?: string | undefined;
+        availableOutcomes?: ("allow_once" | "allow_always" | "reject_once" | "reject_always")[] | undefined;
         turnId?: string | undefined;
         workItemId?: string | undefined;
         answer?: import("./schema.js").JsonValue | undefined;
@@ -625,6 +627,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         instanceId: string;
     } & {
         expiresAt?: string | undefined;
+        availableOutcomes?: ("allow_once" | "allow_always" | "reject_once" | "reject_always")[] | undefined;
         turnId?: string | undefined;
         workItemId?: string | undefined;
         answer?: import("./schema.js").JsonValue | undefined;
