@@ -66,9 +66,20 @@ function writeFlag(key: string, value: boolean): void {
   try { localStorage.setItem(key, value ? "1" : "0"); } catch { /* storage disabled */ }
 }
 
-const pluginManifest = computed(() => props.store.data.plugins.find((plugin) => plugin.id === "plugin-files-explorer"));
+// Single routing rule: a confirmed relay host reads only its own
+// instance cell (even when cold or legitimately empty); direct-local
+// always reads the legacy global table. Never borrow the global
+// table/events for a relay pane, and never let a relay cell gate a
+// direct-local pane.
+const scopedPlugins = computed(() => {
+  if (props.scope && props.store.isConfirmedRelay()) {
+    return props.store.pluginsForInstance(props.scope.instanceId);
+  }
+  return props.store.data.plugins;
+});
+const pluginManifest = computed(() => scopedPlugins.value.find((plugin) => plugin.id === "plugin-files-explorer"));
 const filesEnabled = computed(() => pluginManifest.value?.enabled !== false);
-const gitManifest = computed(() => props.store.data.plugins.find((plugin) => plugin.id === "plugin-git"));
+const gitManifest = computed(() => scopedPlugins.value.find((plugin) => plugin.id === "plugin-git"));
 const gitEnabled = computed(() => gitManifest.value?.enabled !== false);
 
 const workspaces = computed(() => props.scope ? props.store.workspacesFor(props.scope) : []);
@@ -284,11 +295,17 @@ function dismissError(): void {
 }
 
 async function loadPlugins(): Promise<void> {
-  if (props.store.data.plugins.length > 0) {
+  await props.store.ensureHostMode();
+  // Relay panels load their own cell (cold included); the check is
+  // about already-loaded state, never about borrowing global rows.
+  const loaded = props.scope && props.store.isConfirmedRelay()
+    ? props.store.pluginsForInstance(props.scope.instanceId).length > 0
+    : props.store.data.plugins.length > 0;
+  if (loaded) {
     pluginLoading.value = false;
     return;
   }
-  try { await props.store.listPlugins(); } catch { /* degrade to direct RPC */ }
+  try { await props.store.listPlugins(props.scope && props.store.isConfirmedRelay() ? { instanceId: props.scope.instanceId } : undefined); } catch { /* degrade to direct RPC */ }
   finally { if (!disposed) pluginLoading.value = false; }
 }
 
@@ -431,7 +448,16 @@ async function refresh(): Promise<void> {
 
 async function enableFiles(): Promise<void> {
   try {
-    await props.store.setPlugin("plugin-files-explorer", true);
+    // Write through this panel's confirmed instance routing; an
+    // unscoped write would enable the plugin on the wrong machine.
+    await props.store.setPlugin(
+      "plugin-files-explorer",
+      true,
+      undefined,
+      props.scope && props.store.isConfirmedRelay()
+        ? { instanceId: props.scope.instanceId }
+        : undefined,
+    );
     await nextTick();
     if (!disposed && hasTarget.value) {
       void loadGitStatuses();
