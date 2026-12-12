@@ -1069,9 +1069,10 @@ export function createThreadEngine(client: ThreadClient) {
       // that instance's confirmed cell. Never write the global table or
       // pluginStates from an attributed relay event, and never compare
       // revision across machines.
-      const eventSource = (event as unknown as { instanceId?: unknown }).instanceId;
-      const attributed = sourceInstanceId
-        ?? (typeof eventSource === "string" && eventSource.length > 0 ? eventSource : undefined);
+      // Attribution arrives only as the transport's second argument from
+      // the Hub-wrapped envelope; the event body itself is never read for a
+      // source (its strict schema carries no instanceId).
+      const attributed = sourceInstanceId;
       if (attributed && confirmedHostMode.value !== "local") {
         const cell = data.pluginsByInstance[attributed];
         if (cell) {

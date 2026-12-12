@@ -319,4 +319,89 @@ describe("workbench transport", () => {
     expect(relay).toContain("pluginAttribution=1");
     expect(local).not.toContain("pluginAttribution");
   });
+
+  // Production entry: createBrowserThreadClient() with NO mode. The socket
+  // opens undeclared, config confirms relay, and the transport reopens it
+  // once with the attribution declaration. Invariants: at most one live
+  // socket at any moment, the needed resync after the first real
+  // connection fires exactly once, and an attributed envelope reaches the
+  // store's own instance cell only.
+  it("production auto mode declares attribution after relay confirms, one live socket, one resync", async () => {
+    const manifest = (id: string, enabled = true) => ({ id, name: id, version: "1", enabled, revision: 1, rpcs: [] });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => String(input) === "/api/config"
+      ? response({ hostMode: "relay" })
+      : response({ ok: true, data: { instances: [] } }));
+    const client = createBrowserThreadClient({
+      fetch: fetchMock as unknown as typeof fetch,
+      WebSocket: FakeSocket as unknown as typeof WebSocket,
+      location: { protocol: "http:", host: "hub.test" },
+      reconnect: { baseDelayMs: 1, maxDelayMs: 1 },
+    });
+    const store = createThreadEngine(client);
+    store.data.pluginsByInstance.A = [manifest("p1", true)];
+    store.data.pluginsByInstance.B = [manifest("p1", true)];
+    await store.ensureHostMode();
+    let reconnects = 0;
+    const offReconnect = client.onReconnect(() => { reconnects += 1; });
+    store.subscribe(() => {});
+
+    expect(FakeSocket.instances).toHaveLength(1);
+    const first = FakeSocket.instances[0]!;
+    expect(first.url).not.toContain("pluginAttribution");
+    first.open();
+    await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(2));
+    const second = FakeSocket.instances[1]!;
+    expect(second.url).toContain("pluginAttribution=1");
+    // The upgrade closed the first socket before replacing it: one live
+    // connection at a time, never a second concurrent socket.
+    expect(first.readyState).toBe(3);
+    expect(FakeSocket.instances.filter((socket) => socket.readyState !== 3)).toHaveLength(1);
+
+    second.open();
+    // The first connection the app actually keeps triggers resync once.
+    expect(reconnects).toBe(1);
+
+    second.receive({
+      data: { type: "plugin.changed", pluginId: "p1", enabled: false, revision: 11 },
+      instanceId: "B",
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store.pluginsForInstance("B")[0]?.enabled).toBe(false);
+    expect(store.pluginsForInstance("B")[0]?.revision).toBe(11);
+    expect(store.pluginsForInstance("A")[0]?.enabled).toBe(true);
+    offReconnect();
+    store.dispose();
+    client.dispose();
+  });
+
+  it("explicit local mode never declares attribution and never reopens", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => String(input) === "/api/config"
+      ? response({ hostMode: "relay" })
+      : response({ ok: true, data: { instances: [] } }));
+    const client = createBrowserThreadClient({
+      mode: "local",
+      fetch: fetchMock as unknown as typeof fetch,
+      WebSocket: FakeSocket as unknown as typeof WebSocket,
+      location: { protocol: "http:", host: "hub.test" },
+      reconnect: { baseDelayMs: 1, maxDelayMs: 1 },
+    });
+    let reconnects = 0;
+    client.onReconnect(() => { reconnects += 1; });
+    const received: unknown[] = [];
+    client.subscribe((event) => { received.push(event); });
+    expect(FakeSocket.instances).toHaveLength(1);
+    const first = FakeSocket.instances[0]!;
+    expect(first.url).not.toContain("pluginAttribution");
+    first.open();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(reconnects).toBe(0);
+    // Raw local frames keep flowing exactly as before.
+    first.receive({ type: "plugin.changed", pluginId: "p1", enabled: false, revision: 3 });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(received).toEqual([{ type: "plugin.changed", pluginId: "p1", enabled: false, revision: 3 }]);
+    client.dispose();
+  });
 });
