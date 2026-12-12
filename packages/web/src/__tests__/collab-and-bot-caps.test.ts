@@ -825,6 +825,114 @@ describe("CollabHubDrawer send while the record list refreshes", () => {
     await click(byTest("collab-record-cancel"));
     expect(fake.calls.filter((entry) => entry.name === "plugin.collab.cancel").length).toBe(callsBefore + 1);
   });
+  it("keeps the send error, the rows, and the button when the follow-up list also fails", async () => {
+    let listCalls = 0;
+    const { store, fake } = makeCollabStore({
+      "plugin.collab.list": () => {
+        listCalls += 1;
+        if (listCalls > 1) throw new Error("list failed: boom");
+        return { envelopes: [runningDelegation()] };
+      },
+      "plugin.collab.send": () => {
+        throw new Error("send failed: boom");
+      },
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    await setChecked(byTest("collab-target-t-bot") as HTMLInputElement, true);
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "Hello Ada");
+    await click(byTest("collab-hub-send"));
+    await flushPromises();
+    await flushPromises();
+
+    // The failure the reader acted on stays the one on screen, the activity
+    // rows are untouched, and no list read is attempted behind their back.
+    expect(byTest("collab-hub-error").textContent).toContain("send failed: boom");
+    expect(byTest("collab-hub-error").textContent).not.toContain("list failed");
+    expect(document.querySelector('[data-test="collab-record-dg-1"]')).not.toBeNull();
+    expect(fake.calls.filter((entry) => entry.name === "plugin.collab.list")).toHaveLength(1);
+    expect(byTest("collab-hub-send").textContent).not.toContain("Saving");
+    expect((byTest("collab-hub-text") as HTMLTextAreaElement).value).toBe("Hello Ada");
+    void wrapper;
+  });
+
+  it("does not probe the list once the send proves the plugin unavailable", async () => {
+    const { store, fake } = makeCollabStore({
+      "plugin.collab.list": () => ({ envelopes: [runningDelegation()] }),
+      "plugin.collab.send": () => {
+        throw new Error("RPC plugin.collab.send is not registered (unknown-rpc)");
+      },
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    await setChecked(byTest("collab-target-t-bot") as HTMLInputElement, true);
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "Hello Ada");
+    await click(byTest("collab-hub-send"));
+    await flushPromises();
+    await flushPromises();
+
+    expect(byTest("collab-hub-unavailable")).toBeTruthy();
+    expect(fake.calls.filter((entry) => entry.name === "plugin.collab.list")).toHaveLength(1);
+    void wrapper;
+  });
+
+  it("keeps the verdict error and frees the approve button without a list read", async () => {
+    let listCalls = 0;
+    const { store, fake } = makeCollabStore({
+      "plugin.collab.list": () => {
+        listCalls += 1;
+        if (listCalls > 1) throw new Error("list failed: boom");
+        return { envelopes: [reviewRequest()] };
+      },
+      "plugin.collab.reviewLoop": () => {
+        throw new Error("verdict failed: boom");
+      },
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    await click(byTest("collab-record-approve-rv-1"));
+    await flushPromises();
+    await flushPromises();
+
+    expect(byTest("collab-hub-error").textContent).toContain("verdict failed: boom");
+    expect(document.querySelector('[data-test="collab-record-rv-1"]')).not.toBeNull();
+    expect((byTest("collab-record-approve-rv-1") as HTMLButtonElement).disabled).toBe(false);
+    expect(fake.calls.filter((entry) => entry.name === "plugin.collab.list")).toHaveLength(1);
+    void wrapper;
+  });
+
+  it("keeps the cancel error and frees the cancel button without a list read", async () => {
+    let listCalls = 0;
+    const { store, fake } = makeCollabStore({
+      "plugin.collab.list": () => {
+        listCalls += 1;
+        if (listCalls > 1) throw new Error("list failed: boom");
+        return { envelopes: [runningDelegation()] };
+      },
+      "plugin.collab.cancel": () => {
+        throw new Error("cancel failed: boom");
+      },
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    await click(byTest("collab-record-cancel"));
+    await flushPromises();
+    await flushPromises();
+
+    expect(byTest("collab-hub-error").textContent).toContain("cancel failed: boom");
+    expect(document.querySelector('[data-test="collab-record-dg-1"]')).not.toBeNull();
+    expect((byTest("collab-record-cancel") as HTMLButtonElement).disabled).toBe(false);
+    expect(fake.calls.filter((entry) => entry.name === "plugin.collab.list")).toHaveLength(1);
+    void wrapper;
+  });
 });
 
 function reviewRequest() {

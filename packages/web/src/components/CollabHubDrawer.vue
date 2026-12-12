@@ -371,8 +371,13 @@ async function submitVerdict(record: CollabRecord, verdict: "approve" | "request
     notice.value = t("collab.review.sent");
   } catch (cause) {
     if (disposed || epoch !== scopeEpoch) return;
+    // This verdict is over: free its button first, then keep this outcome on
+    // screen. No list read here — a failing list would replace the verdict
+    // error with its own and drop the rows the reader was looking at.
+    verdictBusyId.value = "";
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else error.value = errorMessage(cause);
+    return;
   }
   // This verdict is over before the list read starts: a refresh that lands
   // first can no longer discard the receipt or keep the buttons locked, and a
@@ -440,8 +445,13 @@ async function submit(): Promise<void> {
     }
   } catch (cause) {
     if (disposed || epoch !== scopeEpoch) return;
+    // This send failed: free the button first, then keep the send's own error
+    // on screen. No list read here — a failing list would replace that error
+    // with its own and drop the rows the reader was looking at.
+    busy.value = false;
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else error.value = errorMessage(cause);
+    return;
   }
   // This send is over either way, BEFORE its list read: the button reflects
   // the next send from here on, so a slow refresh can never clear a later
@@ -463,8 +473,12 @@ async function cancel(record: CollabRecord): Promise<void> {
     }, { instanceId: props.scope.instanceId });
   } catch (cause) {
     if (disposed || epoch !== scopeEpoch) return;
+    // The cancel failed: free its button first, then keep the cancel's own
+    // error on screen without a list read that could replace it.
+    cancellingId.value = "";
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else error.value = errorMessage(cause);
+    return;
   }
   // The cancel is over before its list read, so a refresh that lands first
   // cannot keep the button disabled.
