@@ -245,7 +245,7 @@ onBeforeUnmount(() => {
         <h2>{{ copy.title }}</h2>
         <p>{{ copy.hint }}</p>
       </div>
-      <UiButton variant="secondary" size="sm" data-test="plugins-refresh" :disabled="loading || needsMachine" @click="load">{{ copy.retry }}</UiButton>
+      <UiButton variant="secondary" size="sm" data-test="plugins-refresh" :disabled="loading || needsMachine" :busy="loading" @click="load">{{ copy.retry }}</UiButton>
     </div>
     <div
       v-if="relay"
@@ -267,7 +267,18 @@ onBeforeUnmount(() => {
       <span v-if="!machineGroups[0]?.options.length" class="text-xs text-fg-muted" data-test="plugins-no-machines">{{ copy.noMachines }}</span>
     </div>
     <p v-if="loading && !plugins.length" class="settings-note" data-test="plugins-loading">{{ copy.loading }}</p>
-    <ul v-else-if="plugins.length" class="settings-list">
+    <!-- One failure block for both shapes: a failed manual refresh keeps
+         the rows already on screen and says so in place, so `failed`
+         renders alongside the list rather than only in the empty branch
+         below (a quiet list would read as a successful refresh). The
+         list below is an independent v-if; the loading / pick-machine /
+         empty notes after it are guarded by !plugins.length so exactly
+         one of them shows at a time. -->
+    <div v-if="failed" class="settings-inline-error" role="alert" data-test="plugins-error">
+      <span>{{ copy.failed }}</span>
+      <UiButton variant="secondary" size="sm" data-test="plugins-retry" :disabled="loading" :busy="loading" @click="load">{{ copy.retry }}</UiButton>
+    </div>
+    <ul v-if="plugins.length" class="settings-list">
       <li v-for="plugin in plugins" :key="plugin.id" class="settings-row" :data-test="`plugin-row-${plugin.id}`">
         <span class="min-w-0">
           <span class="block truncate text-sm text-fg" :title="plugin.name">{{ plugin.name }}</span>
@@ -286,13 +297,9 @@ onBeforeUnmount(() => {
         />
       </li>
     </ul>
-    <div v-else-if="needsMachine" class="settings-note" data-test="plugins-pick-machine" role="status">
+    <div v-else-if="!plugins.length && needsMachine" class="settings-note" data-test="plugins-pick-machine" role="status">
       <span>{{ copy.pickMachine }}</span>
     </div>
-    <div v-else-if="failed" class="settings-inline-error" role="alert" data-test="plugins-error">
-      <span>{{ copy.failed }}</span>
-      <UiButton variant="secondary" size="sm" data-test="plugins-retry" :disabled="loading" @click="load">{{ copy.retry }}</UiButton>
-    </div>
-    <p v-else class="settings-note" data-test="plugins-empty">{{ copy.empty }}</p>
+    <p v-else-if="!plugins.length && !failed && !loading" class="settings-note" data-test="plugins-empty">{{ copy.empty }}</p>
   </section>
 </template>

@@ -390,6 +390,133 @@ describe("SettingsView refactor", () => {
     const listRequest = requests.find((entry) => entry.body?.name === "plugins.list");
     expect(listRequest?.url).toContain("/api/instances/i-b/rpc");
   });
+
+  // P3-1 (rbwxjt6hf1l9h5akmb6nmj82): with rows already on screen, a manual
+  // refresh that fails must say so in place — the list branch must not
+  // swallow `failed` (the reader would take the quiet rows as a
+  // successful refresh). The old rows stay, the refresh button shows an
+  // in-flight state immediately, and the next successful refresh clears
+  // the failure and updates the rows.
+  it("shows a refresh failure in place without dropping the rows already shown", async () => {
+    const gate = deferred<{ plugins: WebPluginManifest[] }>();
+    let listCalls = 0;
+    const fake = fakeClient({
+      "plugins.list": () => {
+        listCalls += 1;
+        if (listCalls === 1) return { plugins: [manifest({ id: "plug", name: "Plug", enabled: true })] };
+        if (listCalls === 2) return gate.promise;
+        return { plugins: [manifest({ id: "plug", name: "Plug", enabled: false })] };
+      },
+      "plugins.set": (input) => ({ plugin: manifest({ id: "plug", name: "Plug", enabled: Boolean((input as { enabled?: boolean }).enabled) }) }),
+    });
+    const store = createThreadEngine(fake.client);
+    const host = new PluginUIHost({
+      store,
+      safeMode: false,
+      getState: () => hostState,
+      loadModule: async () => ({}),
+    });
+    const wrapper = mount(PluginSettingsSection, {
+      props: { store, relay: true, instanceId: "i-a" },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    // The section self-loads for the picked machine; wait for its rows.
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get('[data-test="plugin-row-plug"]').text()).toContain("Plug");
+    expect(wrapper.get('[data-test="plugin-row-plug"]').text()).toContain("Enabled");
+    expect(wrapper.find('[data-test="plugins-error"]').exists()).toBe(false);
+
+    // Manual refresh: the button must answer immediately (busy state),
+    // not only by silently disabling.
+    await wrapper.get('[data-test="plugins-refresh"]').trigger("click");
+    expect(wrapper.get('[data-test="plugins-refresh"]').attributes("aria-busy")).toBe("true");
+    expect(wrapper.get('[data-test="plugins-refresh"]').attributes("disabled")).toBeDefined();
+
+    // The refresh fails: rows stay, failure is shown in place with a
+    // retry affordance, and the button leaves its busy state.
+    gate.reject(new Error("boom"));
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get('[data-test="plugin-row-plug"]').text()).toContain("Plug");
+    expect(wrapper.find('[data-test="plugins-error"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="plugins-error"]').text()).toContain("Could not load plugins");
+    expect(wrapper.find('[data-test="plugins-retry"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="plugins-refresh"]').attributes("aria-busy")).toBeUndefined();
+
+    // The next successful refresh clears the failure and updates rows.
+    await wrapper.get('[data-test="plugins-retry"]').trigger("click");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-test="plugins-error"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="plugin-row-plug"]').text()).toContain("Disabled");
+    expect(listCalls).toBe(3);
+  });
+
+  // Cold load with an empty machine: exactly one status note at a time
+  // (loading, then empty) — never two stacked messages. The list is an
+  // independent v-if, so the empty/pick notes must stay guarded by
+  // !plugins.length or the first paint shows loading + empty together.
+  it("shows exactly one status note on cold load with an empty list", async () => {
+    const gate = deferred<{ plugins: WebPluginManifest[] }>();
+    const fake = fakeClient({
+      "plugins.list": () => gate.promise,
+    });
+    const store = createThreadEngine(fake.client);
+    const host = new PluginUIHost({ store, safeMode: false, getState: () => hostState, loadModule: async () => ({}) });
+    const wrapper = mount(PluginSettingsSection, {
+      props: { store, relay: true, instanceId: "i-a" },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-test="plugins-loading"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="plugins-empty"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="plugins-pick-machine"]').exists()).toBe(false);
+    gate.resolve({ plugins: [] });
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-test="plugins-loading"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="plugins-empty"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="plugins-pick-machine"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  // Machine switching must never inherit the previous machine's rows or
+  // its refresh failure: A's slow failure landing after the reader picked
+  // B (whose load succeeded) must not paint A's error over B's rows.
+  it("does not leak the previous machine's rows or failure after a switch", async () => {
+    const gate = deferred<{ plugins: WebPluginManifest[] }>();
+    const fake = fakeClient({
+      "plugins.list": (_input, routing) => routing?.instanceId === "i-b"
+        ? { plugins: [manifest({ id: "plug-b", name: "Plug B", enabled: true })] }
+        : gate.promise,
+    });
+    const store = createThreadEngine(fake.client);
+    store.data.remoteInstances = [
+      { instanceId: "i-a", name: "Machine A", online: true, capabilities: [] },
+      { instanceId: "i-b", name: "Machine B", online: true, capabilities: [] },
+    ] as never;
+    const host = new PluginUIHost({ store, safeMode: false, getState: () => hostState, loadModule: async () => ({}) });
+    const wrapper = mount(PluginSettingsSection, {
+      props: { store, relay: true, instanceId: "i-a" },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    await flushPromises();
+    // A's load is slow; the reader switches to B before it lands.
+    await wrapper.setProps({ instanceId: "i-b" });
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get('[data-test="plugin-row-plug-b"]').text()).toContain("Plug B");
+    expect(wrapper.find('[data-test="plugins-error"]').exists()).toBe(false);
+    // A's late failure lands now: B's rows stay and no A error appears.
+    gate.reject(new Error("boom"));
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-test="plugins-error"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="plugin-row-plug-b"]').text()).toContain("Plug B");
+    expect(wrapper.find('[data-test="plugin-row-plug"]').exists()).toBe(false);
+  });
 });
 
 describe("machine settings folding", () => {
