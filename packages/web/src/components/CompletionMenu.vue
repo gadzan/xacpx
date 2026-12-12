@@ -292,7 +292,6 @@ function fullTitle(item: CompletionItem): string {
   letter-spacing: 0.02em;
 }
 .completion-role {
-  flex: 0 0 auto;
   max-width: 6rem;
   overflow: hidden;
   text-overflow: ellipsis;
