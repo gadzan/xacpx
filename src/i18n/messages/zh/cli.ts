@@ -10,6 +10,7 @@ export const cli = {
     "xacpx stop   - 停止服务",
     "xacpx restart - 重启后台服务",
     "xacpx update [--all|<name>] - 更新 xacpx 和已安装插件",
+    "xacpx auto-update status|enable|disable [--window HH:00+Hh] - 管理守护进程闲时自动更新",
     "xacpx channel|ch list|show|add|rm|enable|disable|login|logout [--account <id>] - 管理消息频道（多 bot 用 --account）",
     "xacpx plugin list|add|install|update|remove|uninstall|enable|disable|doctor|known - 管理插件",
     "xacpx web status|use|preview|reset|scaffold - 管理可替换 Web Shell（离线可用）",

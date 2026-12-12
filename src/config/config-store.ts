@@ -96,6 +96,11 @@ export class ConfigStore {
       }
     });
   }
+  async updateAutoUpdate(patch: Partial<NonNullable<AppConfig["autoUpdate"]>>): Promise<AppConfig> {
+    return await this.patchRaw((raw) => {
+      applyRecordPatch(ensureRecordAt(raw, "autoUpdate"), patch);
+    });
+  }
   async updateChannel(patch: Partial<AppConfig["channel"]>): Promise<AppConfig> {
     return await this.patchRaw((raw) => {
       applyRecordPatch(ensureRecordAt(raw, "channel"), patch);
