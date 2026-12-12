@@ -52,7 +52,7 @@ const attachRpc = defineRpc(
     terminalId: s.string().min(1).max(200),
     buffer: s.string(),
     replay: s.string(),
-    lastSeq: s.number().int().min(0),
+    lastSeq: s.number().int().min(-1),
     truncated: s.boolean(),
     viewerId: s.string().max(200),
     viewers: s.array(s.string().max(200)).max(MAX_VIEWERS),
@@ -76,7 +76,7 @@ const replayRpc = defineRpc(
     buffer: s.string(),
     truncated: s.boolean(),
     bufferBytes: s.number().int().min(0),
-    lastSeq: s.number().int().min(0),
+    lastSeq: s.number().int().min(-1),
   }),
 );
 
