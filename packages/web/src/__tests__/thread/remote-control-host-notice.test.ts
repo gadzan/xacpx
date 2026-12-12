@@ -272,6 +272,41 @@ describe("host being-controlled notice", () => {
     wrapper.unmount();
   });
 
+  // pollMs is only a test seam here (no production caller passes it),
+  // but its input behaviour predates the scope work: changing it on
+  // the SAME instance merely retimes the poll. It must not flash the
+  // banner, drop an in-flight Disconnect result, or re-enable the
+  // button while that release is still running.
+  it("keeps the same instance's notice and in-flight release when only pollMs changes", async () => {
+    let resolveRelease!: (value: unknown) => void;
+    const release = new Promise<unknown>((resolve) => { resolveRelease = resolve; });
+    const fake = fakeClient({
+      "plugin.remote_ctrl.lease.status": () => ({ active: true, lease: { leaseId: "lease-A", holderName: "Ada", transport: "webrtc" } }),
+      "plugin.remote_ctrl.lease.release": () => release,
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(RemoteControlNotice, { props: { store, instanceId: "i1", pollMs: 60_000 } });
+    await flushPromises();
+    expect(wrapper.get('[data-test="remote-control-notice-holder"]').text()).toContain("Ada");
+    await wrapper.get('[data-test="remote-control-notice-disconnect"]').trigger("click").catch(() => undefined);
+    await flushPromises();
+    expect((wrapper.get('[data-test="remote-control-notice-disconnect"]').element as HTMLButtonElement).disabled).toBe(true);
+
+    await wrapper.setProps({ pollMs: 120_000 });
+    await flushPromises();
+    // No flash: same banner visible, still busy on the same release.
+    expect(wrapper.find('[data-test="remote-control-notice"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="remote-control-notice-holder"]').text()).toContain("Ada");
+    expect((wrapper.get('[data-test="remote-control-notice-disconnect"]').element as HTMLButtonElement).disabled).toBe(true);
+
+    // The in-flight release's own result still lands on this instance.
+    resolveRelease({ ok: true, stopReason: "user-stop" });
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.find('[data-test="remote-control-notice"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it("renders nothing when the remote-control plugin is missing", async () => {
     const fake = fakeClient({
       "plugin.remote_ctrl.lease.status": () => {

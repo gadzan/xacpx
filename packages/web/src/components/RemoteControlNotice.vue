@@ -126,27 +126,40 @@ function stopPolling(): void {
   timer = null;
 }
 
-function startPolling(): void {
+let pollingInstanceId: string | undefined;
+
+function restartPollingTimer(): void {
   stopPolling();
-  // Every (re)start is a new scope — instance change, or a pollMs-only
-  // change which merely retimes the same instance's reads. Bumping the
-  // token makes any earlier visit's in-flight result inert, while
-  // statusInFlightToken resets so this scope reads immediately instead
-  // of waiting out the previous scope's pending read.
-  scopeToken += 1;
-  statusInFlightToken = 0;
-  // A new instance owns this row now: drop the previous instance's
-  // lease, error and busy state before its status arrives, so the old
-  // banner (and its Disconnect) never shows as the new instance's.
-  lease.value = null;
-  releaseError.value = "";
-  busy.value = false;
   if (!props.instanceId) return;
-  void refresh();
   timer = setInterval(() => { void refresh(); }, props.pollMs);
 }
 
-watch(() => [props.instanceId, props.pollMs] as const, () => startPolling());
+function startPolling(): void {
+  // Scope ownership is initialized only when the instance itself is
+  // (re)entered: bumping the token makes any earlier visit's in-flight
+  // result inert, resetting the status mark lets this scope read
+  // immediately instead of waiting out the previous visit's pending
+  // read, and the previous instance's lease/error/busy state drops so
+  // its banner (and Disconnect) never shows as this instance's.
+  scopeToken += 1;
+  statusInFlightToken = 0;
+  lease.value = null;
+  releaseError.value = "";
+  busy.value = false;
+  pollingInstanceId = props.instanceId;
+  if (!props.instanceId) return;
+  void refresh();
+  restartPollingTimer();
+}
+
+watch(() => props.instanceId, () => startPolling());
+
+// pollMs alone only retimes the interval for the SAME scope: no token
+// bump, no state clearing, no extra read — an in-flight status or
+// Disconnect result still lands on this instance exactly as before.
+watch(() => props.pollMs, () => {
+  if (props.instanceId && props.instanceId === pollingInstanceId) restartPollingTimer();
+});
 
 watch(noticeEl, (el) => {
   resizeObserver?.disconnect();
