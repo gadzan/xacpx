@@ -231,7 +231,13 @@ export class RelayChannel implements MessageChannelRuntime {
     // nobody awaits would escape as an unhandled rejection.
     void Promise.resolve(
       input.remoteAgentTransportReady?.({ transport: this.remoteAgentBridge }),
-    ).catch(() => {});
+    ).catch((error: unknown) => {
+      void input.logger?.warn(
+        "relay.transport_announce_failed",
+        "pre-start remote-agent transport announcement failed; identity alignment still runs on the authenticated socket",
+        { error: error instanceof Error ? error.message : String(error) },
+      );
+    });
 
     if (this.terminal) {
       this.viewerPublish = createTerminalViewerPublisher(

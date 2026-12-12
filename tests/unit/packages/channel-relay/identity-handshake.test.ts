@@ -51,6 +51,8 @@ interface Harness {
   request: (payload: unknown) => Promise<unknown>;
   gatewayCalls: unknown[];
   alignmentCalls: Array<string | undefined>;
+  readyCalls: Array<{ instanceId?: string; keys: string[] }>;
+  warnings: Array<{ event: string; message: string; context?: unknown }>;
 }
 
 async function makeHarness(input: {
@@ -60,6 +62,8 @@ async function makeHarness(input: {
   const store = new MemoryCredentialStore(input.initialCredential);
   const gatewayCalls: unknown[] = [];
   const alignmentCalls: Array<string | undefined> = [];
+  const readyCalls: Array<{ instanceId?: string; keys: string[] }> = [];
+  const warnings: Array<{ event: string; message: string; context?: unknown }> = [];
   let clientOptions: {
     onRequest: (envelope: { type: string; payload: unknown }, respond: (payload: unknown) => void) => void;
     onReady?: () => void;
@@ -89,15 +93,21 @@ async function makeHarness(input: {
     agent: { chat: async () => ({ text: "" }) },
     abortSignal: controller.signal,
     quota: {} as never,
-    logger: { info: async () => {}, warn: async () => {}, error: async () => {}, debug: async () => {} },
+    logger: {
+      info: async () => {},
+      warn: async (event: string, message: string, context?: unknown) => { warnings.push({ event, message, context }); },
+      error: async () => {},
+      debug: async () => {},
+    },
     control: {
       events: { subscribe: () => () => undefined },
       listSessions: () => [],
     } as never,
     coreVersion: "0.11.0",
-    remoteAgentTransportReady: async ({ instanceId }: { instanceId?: string }) => {
-      alignmentCalls.push(instanceId);
-      await input.align(instanceId);
+    remoteAgentTransportReady: async (arg: { instanceId?: string }) => {
+      readyCalls.push({ instanceId: arg.instanceId, keys: Object.keys(arg) });
+      alignmentCalls.push(arg.instanceId);
+      await input.align(arg.instanceId);
     },
   } as never);
   await waitUntil(() => clientOptions !== undefined, "client options");
@@ -108,6 +118,8 @@ async function makeHarness(input: {
     started,
     gatewayCalls,
     alignmentCalls,
+    readyCalls,
+    warnings,
     fireReady: (instanceId) => {
       captured.credentialStore.save({ instanceId, credential: "c", relayUrl: "ws://h:1" });
       captured.onReady?.();
@@ -122,29 +134,37 @@ async function flush(turns = 6): Promise<void> {
   for (let i = 0; i < turns; i += 1) await Bun.sleep(0);
 }
 
-test("pre-start announce with an existing credential: its rejected alignment is handled, real onReady still gates", async () => {
+test("pre-start announce is transport-only: its rejection is warned once and handled, real onReady still gates", async () => {
   const unhandled: unknown[] = [];
   const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
   process.on("unhandledRejection", onUnhandled);
-  let phase: "prestart" | "ready" = "prestart";
   try {
     const harness = await makeHarness({
       initialCredential: { instanceId: UUID, credential: "c", relayUrl: "ws://h:1" },
+      // Only the transport-only pre-start announce rejects; the
+      // authenticated onReady alignment (same callback, real id) succeeds.
       align: async (instanceId) => {
-        if (instanceId && phase === "prestart") throw new Error("kernel identity store unavailable");
+        if (!instanceId) throw new Error("transport registry unavailable");
       },
     });
     try {
       await flush();
-      // The discarded pre-start promise must not become an unhandled rejection.
+      // The pre-start notification passes the transport and nothing else.
+      expect(harness.readyCalls).toHaveLength(1);
+      expect(harness.readyCalls[0]?.keys).toEqual(["transport"]);
+      expect(harness.readyCalls[0]?.instanceId).toBeUndefined();
+      // Its rejection is owned by the channel path: one structured
+      // warning, no unhandled rejection.
+      expect(harness.warnings).toHaveLength(1);
+      expect(harness.warnings[0]?.event).toBe("relay.transport_announce_failed");
       expect(unhandled).toEqual([]);
       // The real handshake still gates: after the authenticated
       // socket reports ready, alignment runs and the request proceeds.
-      phase = "ready";
       harness.fireReady(UUID);
       const response = await harness.request({ name: "plugin.desktop_stream.status", input: { instanceId: UUID } }) as { ok?: boolean };
       expect(response.ok).toBe(true);
       expect(harness.gatewayCalls).toHaveLength(1);
+      expect(harness.warnings).toHaveLength(1);
       expect(unhandled).toEqual([]);
     } finally {
       harness.controller.abort();
