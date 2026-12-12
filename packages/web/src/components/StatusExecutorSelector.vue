@@ -74,6 +74,14 @@ watch(() => props.disabled, (disabled) => {
   if (disabled && dd.open) dd.closeMenu();
 });
 
+function onTriggerClick(): void {
+  // Busy is not disabled: the trigger stays focusable so a selection in
+  // flight never drops this pane's focus to <body>, but it must not
+  // reopen the menu (the parent's busy guard also bars a second write).
+  if (props.busy) return;
+  dd.toggle();
+}
+
 function selectValue(value: StatusExecutorPreference): void {
   if (props.disabled || props.busy) return;
   dd.closeMenu();
@@ -91,12 +99,14 @@ function selectValue(value: StatusExecutorPreference): void {
       :class="{ 'is-open': dd.open, 'is-busy': busy, 'is-official': current.id === 'official' }"
       data-test="status-executor-trigger"
       :data-status-executor="current.id"
-      :disabled="disabled || busy"
-      :aria-expanded="dd.open && !disabled && !busy"
+      :disabled="disabled"
+      :aria-busy="busy ? true : undefined"
+      :aria-disabled="busy ? true : undefined"
+      :aria-expanded="dd.open && !disabled"
       aria-haspopup="listbox"
       :aria-label="`${listAriaLabel}: ${triggerLabel}`"
       :title="triggerTitle"
-      @click="dd.toggle()"
+      @click="onTriggerClick"
     >
       <SquareTerminal :size="16" aria-hidden="true" />
       <span class="status-trigger-label">/status</span>
@@ -159,12 +169,13 @@ function selectValue(value: StatusExecutorPreference): void {
 <style scoped>
 .status-selector { position: relative; display: inline-flex; align-items: center; flex: none; }
 .status-trigger { display: inline-flex; align-items: center; justify-content: center; gap: .25rem; padding: 0 .375rem; width: auto; min-width: 1.875rem; height: 1.875rem; flex: none; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--fg-muted); cursor: pointer; transition: background-color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
-.status-trigger:hover:not(:disabled), .status-trigger.is-open { border-color: var(--hairline); background: var(--fill-hover); color: var(--fg); }
+.status-trigger:hover:not(:disabled):not([aria-disabled="true"]), .status-trigger.is-open { border-color: var(--hairline); background: var(--fill-hover); color: var(--fg); }
+.status-trigger[aria-disabled="true"] { cursor: wait; }
 .status-trigger:focus-visible { outline: 1px solid var(--hairline-strong); outline-offset: 2px; }
 .status-trigger:disabled { opacity: .45; cursor: not-allowed; }
 .status-trigger.is-busy { opacity: .7; }
 .status-trigger.is-official { border-style: dashed; border-color: var(--hairline-strong); color: var(--fg); }
-.status-trigger:active:not(:disabled) { transform: scale(.97); }
+.status-trigger:active:not(:disabled):not([aria-disabled="true"]) { transform: scale(.97); }
 .status-popover { position: absolute; bottom: calc(100% + .5rem); left: 0; z-index: 60; width: 18.75rem; max-width: calc(100vw - 1rem); max-height: min(26rem, calc(100dvh - 6rem)); overflow-y: auto; border: 1px solid var(--hairline); border-radius: .75rem; background: rgb(var(--c-raised)); box-shadow: var(--shadow-pop); padding: .5rem; transform-origin: bottom left; animation: status-popover-pop var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
 .status-list { display: flex; flex-direction: column; gap: .125rem; }
 .status-option { display: flex; width: 100%; align-items: center; gap: .75rem; border: 0; border-radius: .5rem; background: transparent; padding: .5rem .75rem; color: var(--fg); font: inherit; text-align: left; cursor: pointer; transition: background-color var(--dur-micro, 100ms) linear, transform var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }

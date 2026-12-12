@@ -449,6 +449,83 @@ describe("session /status executor selector", () => {
     wrapper.unmount();
   });
 
+  it("keeps the busy trigger focusable with aria-busy/aria-disabled and bars re-activation until the write settles", async () => {
+    const thread = makeThread({ id: "t1", revision: 3, settings: {} });
+    const gate = deferred<{ thread: Thread }>();
+    let updates = 0;
+    const harness = seededStore(thread, {
+      "threads.update": () => {
+        updates += 1;
+        return gate.promise;
+      },
+    });
+    harness.store.ensurePane({ instanceId: "i1", threadId: "t1" });
+    harness.store.pane({ instanceId: "i1", threadId: "t1" })!.thread = thread;
+    harness.store.data.commands["i1"] = [statusCommand("instance")];
+    const wrapper = mountPane(harness.store);
+    await settled();
+    await wrapper.get('[data-test="status-executor-trigger"]').trigger("click");
+    await settled();
+    const write = wrapper.get('[data-test="status-executor-option-official"]').trigger("click");
+    await flushPromises();
+    const busyTrigger = wrapper.get('[data-test="status-executor-trigger"]');
+    expect(busyTrigger.attributes("disabled")).toBeUndefined();
+    expect(busyTrigger.attributes("aria-busy")).toBe("true");
+    expect(busyTrigger.attributes("aria-disabled")).toBe("true");
+    await busyTrigger.trigger("click");
+    await settled();
+    expect(wrapper.find('[data-test="status-executor-menu"]').exists()).toBe(false);
+    expect(updates).toBe(1);
+    gate.resolve({ thread: { ...thread, revision: 4, settings: { composer: { commandDefaults: { "/status": "default" } } } } });
+    await write;
+    await settled();
+    const settledTrigger = wrapper.get('[data-test="status-executor-trigger"]');
+    expect(settledTrigger.attributes("aria-busy")).toBeUndefined();
+    expect(settledTrigger.attributes("aria-disabled")).toBeUndefined();
+    expect(settledTrigger.attributes("data-status-executor")).toBe("official");
+    wrapper.unmount();
+  });
+
+  it("does not leak one pane's busy trigger into the other pane", async () => {
+    const threadA = makeThread({ id: "t1", revision: 3, settings: {} });
+    const threadB = makeThread({ id: "t2", revision: 2, settings: {} });
+    const gate = deferred<{ thread: Thread }>();
+    const harness = seededStore(threadA, {
+      "threads.get": (input) => {
+        const threadId = (input as { threadId?: string }).threadId;
+        return { thread: threadId === "t2" ? threadB : threadA };
+      },
+      "threads.update": () => gate.promise,
+    });
+    for (const [scope, thread] of [
+      [{ instanceId: "i1", threadId: "t1" }, threadA],
+      [{ instanceId: "i1", threadId: "t2" }, threadB],
+    ] as const) {
+      harness.store.ensurePane(scope);
+      harness.store.pane(scope)!.thread = thread;
+    }
+    harness.store.data.commands["i1"] = [statusCommand("instance")];
+    const a = mountPane(harness.store, "t1");
+    const b = mountPane(harness.store, "t2");
+    await settled();
+    await a.get('[data-test="status-executor-trigger"]').trigger("click");
+    await settled();
+    const write = a.get('[data-test="status-executor-option-official"]').trigger("click");
+    await flushPromises();
+    expect(a.get('[data-test="status-executor-trigger"]').attributes("aria-busy")).toBe("true");
+    const otherTrigger = b.get('[data-test="status-executor-trigger"]');
+    expect(otherTrigger.attributes("aria-busy")).toBeUndefined();
+    expect(otherTrigger.attributes("aria-disabled")).toBeUndefined();
+    await otherTrigger.trigger("click");
+    await settled();
+    expect(b.find('[data-test="status-executor-menu"]').exists()).toBe(true);
+    gate.resolve({ thread: { ...threadA, revision: 4 } });
+    await write;
+    await settled();
+    a.unmount();
+    b.unmount();
+  });
+
   it("never sends threads.update when the pane unmounts while the first authority read is pending", async () => {
     const thread = makeThread({ id: "t1", revision: 3, settings: {} });
     const gate = deferred<{ thread: Thread }>();
