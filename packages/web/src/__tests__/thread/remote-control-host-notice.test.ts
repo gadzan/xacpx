@@ -307,6 +307,46 @@ describe("host being-controlled notice", () => {
     wrapper.unmount();
   });
 
+  // Clearing the instance (no active scope) must stop the poll timer
+  // right away — the previous interval must not keep firing refresh
+  // (against no instance / a stale scope) until unmount or reselection.
+  it("stops polling immediately when the instance is cleared", async () => {
+    vi.useFakeTimers();
+    try {
+      const statusIds: Array<string | undefined> = [];
+      const fake = fakeClient({
+        "plugin.remote_ctrl.lease.status": (input) => {
+          statusIds.push((input as { instanceId?: string }).instanceId);
+          return { active: true, lease: { leaseId: "lease-A", holderName: "Ada", transport: "webrtc" } };
+        },
+        "plugin.remote_ctrl.lease.release": () => ({ ok: true, stopReason: "user-stop" }),
+      });
+      const store = createThreadEngine(fake.client);
+      const wrapper = mount(RemoteControlNotice, { props: { store, instanceId: "i1", pollMs: 1_000 } });
+      await flushPromises();
+      expect(wrapper.get('[data-test="remote-control-notice-holder"]').text()).toContain("Ada");
+      const afterMount = statusIds.length;
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+      await wrapper.setProps({ instanceId: undefined });
+      // The interval itself is gone — not merely neutered by refresh's guard.
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await flushPromises();
+      expect(statusIds.length).toBe(afterMount);
+      expect(wrapper.find('[data-test="remote-control-notice"]').exists()).toBe(false);
+
+      // Reselecting an instance resumes with an immediate read.
+      await wrapper.setProps({ instanceId: "i1" });
+      await flushPromises();
+      expect(statusIds.length).toBeGreaterThan(afterMount);
+      expect(wrapper.get('[data-test="remote-control-notice-holder"]').text()).toContain("Ada");
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("renders nothing when the remote-control plugin is missing", async () => {
     const fake = fakeClient({
       "plugin.remote_ctrl.lease.status": () => {

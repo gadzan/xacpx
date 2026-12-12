@@ -147,8 +147,10 @@ function startPolling(): void {
   releaseError.value = "";
   busy.value = false;
   pollingInstanceId = props.instanceId;
-  if (!props.instanceId) return;
-  void refresh();
+  // Timer (re)scheduling — including stopping when no instance is
+  // selected — goes through the one restart entry; a present instance
+  // additionally reads immediately.
+  if (props.instanceId) void refresh();
   restartPollingTimer();
 }
 
