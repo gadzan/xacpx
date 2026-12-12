@@ -259,7 +259,6 @@ function fullTitle(item: CompletionItem): string {
 }
 .completion-main {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   min-width: 0;
   gap: 0.375rem;
@@ -272,8 +271,8 @@ function fullTitle(item: CompletionItem): string {
   white-space: nowrap;
   font-weight: 600;
 }
-.completion-option:not(.has-source-badge) .completion-main {
-  flex-wrap: nowrap;
+.completion-option.has-source-badge .completion-main {
+  flex-wrap: wrap;
 }
 .completion-badge {
   /* A long source id wraps in place instead of truncating: the distinguishing
@@ -293,8 +292,7 @@ function fullTitle(item: CompletionItem): string {
   letter-spacing: 0.02em;
 }
 .completion-role {
-  flex: 0 1 auto;
-  min-width: 0;
+  flex: 0 0 auto;
   max-width: 6rem;
   overflow: hidden;
   text-overflow: ellipsis;
