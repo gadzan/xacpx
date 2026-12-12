@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import type { Interaction, JsonValue } from "@ganglion/xacpx-relay-protocol";
 import { ChevronDown, CircleHelp, ShieldAlert, X } from "lucide-vue-next";
 import { modalLayers } from "../lib/mobile-back";
@@ -27,12 +27,12 @@ const outcome = ref<"accepted" | "declined" | "cancelled" | "withdrawn" | "gone"
 const settled = computed(() => props.settledOutcome ?? outcome.value);
 const receiptDismissed = ref(false);
 const answerExpanded = ref(false);
-/** Per-instance id for the expanded answer region. `useId()` is not unique
- *  for components mounted without a shared app instance (both split panes
- *  would get `v-0`), so combine Vue's id with the interaction id, which is
- *  unique per receipt: each pane's toggle controls its OWN region carrying
- *  the actual answer text. */
-const answerRegionId = `thread-interaction-region-${props.interaction.id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+/** Per-instance id for the expanded answer region, from Vue's useId():
+ *  unique per component instance even when two panes show receipts whose
+ *  interaction ids differ only by characters a sanitizer would erase
+ *  (`int/c:3` vs `int_c_3`). The toggle only advertises it via
+ *  aria-controls while the region is actually in the DOM (expanded). */
+const answerRegionId = `thread-interaction-region-${useId().replace(/[^a-zA-Z0-9_-]/g, "_")}`;
 const answerEchoEl = ref<HTMLElement | null>(null);
 /** Whether the two-line clamp actually hides part of the echo right now.
  *  Measured from the rendered element (scrollHeight vs clientHeight), not
@@ -307,6 +307,15 @@ defineExpose({ finish, fail });
           data-test="thread-interaction-submitted-answer"
           :title="submittedAnswer"
         >{{ submittedAnswer }}</span>
+        <button
+          v-if="submittedAnswer && answerTruncated"
+          type="button"
+          class="thread-interaction-submitted-toggle"
+          data-test="thread-interaction-submitted-toggle"
+          :aria-expanded="answerExpanded"
+          :aria-controls="answerExpanded ? answerRegionId : undefined"
+          @click="answerExpanded = !answerExpanded"
+        >{{ expandLabel }}<ChevronDown :size="14" class="thread-interaction-toggle-chevron" :class="{ 'is-open': answerExpanded }" aria-hidden="true" /></button>
         <span
           v-if="submittedAnswer && answerExpanded"
           :id="answerRegionId"
@@ -314,15 +323,6 @@ defineExpose({ finish, fail });
           data-test="thread-interaction-submitted-full"
           tabindex="0"
         >{{ submittedAnswer }}</span>
-        <button
-          v-if="submittedAnswer && answerTruncated"
-          type="button"
-          class="thread-interaction-submitted-toggle"
-          data-test="thread-interaction-submitted-toggle"
-          :aria-expanded="answerExpanded"
-          :aria-controls="answerRegionId"
-          @click="answerExpanded = !answerExpanded"
-        >{{ expandLabel }}<ChevronDown :size="14" class="thread-interaction-toggle-chevron" :class="{ 'is-open': answerExpanded }" aria-hidden="true" /></button>
       </div>
       <button
         type="button"
@@ -452,6 +452,12 @@ defineExpose({ finish, fail });
   min-width: 0;
   gap: 0.125rem;
 }
+/* DOM order is head -> toggle -> expanded region so a natural Tab from
+ *  the (still focused) toggle enters the expanded text; CSS order keeps
+ *  the visual layout head -> text -> toggle unchanged. No focus trap:
+ *  Tab continues on to the receipt close button and the composer. */
+.thread-interaction-receipt-head { order: 0; }
+.thread-interaction-receipt-main > .thread-interaction-submitted { order: 1; }
 .thread-interaction-receipt-head {
   display: flex;
   align-items: baseline;
@@ -472,6 +478,7 @@ defineExpose({ finish, fail });
   white-space: nowrap;
 }
 .thread-interaction-submitted-full {
+  order: 1;
   display: block;
   max-height: min(38dvh, 18rem);
   overflow-y: auto;
@@ -484,6 +491,7 @@ defineExpose({ finish, fail });
 }
 .thread-interaction-submitted-full:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .thread-interaction-submitted-toggle {
+  order: 2;
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;

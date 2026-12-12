@@ -1,4 +1,5 @@
 import { flushPromises, mount } from "@vue/test-utils";
+import { createApp, defineComponent, h } from "vue";
 import { afterEach, describe, expect, it } from "vitest";
 import ThreadInteractionForm from "../../thread/ThreadInteractionForm.vue";
 import ThreadPane from "../../thread/ThreadPane.vue";
@@ -266,33 +267,67 @@ describe("ThreadInteractionForm overlay", () => {
     // Focus stays on the toggle (not stolen into the expanded region), so
     // pressing it again collapses right away; the region stays Tab-reachable.
     expect(document.activeElement).toBe(toggle);
-    expect((wrapper.get('[data-test="thread-interaction-submitted-full"]').element as HTMLElement).tabIndex).toBe(0);
+    const full = wrapper.get('[data-test="thread-interaction-submitted-full"]').element as HTMLElement;
+    expect(full.tabIndex).toBe(0);
+    // Natural Tab order: toggle precedes the expanded region in the DOM,
+    // so Tab from the toggle lands in the text (no focus trap, no stealing).
+    expect(toggle.compareDocumentPosition(full) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     restore();
   });
 
   it("gives each pane's expanded answer a unique aria-controls target carrying the content", async () => {
     const restore = stubClampHeights();
-    function mountReceipt(threadId: string, id: string) {
-      const pane = document.createElement("article");
-      pane.className = "thread-pane";
-      pane.setAttribute("data-thread-key", `i1:${threadId}`);
-      document.body.append(pane);
-      const wrapper = mount(ThreadInteractionForm, {
-        attachTo: pane,
-        props: {
-          interaction: makeInteraction(threadId, { id, kind: "question", prompt: "Long?", status: "answered", answer: "x".repeat(4000) }),
-          agentName: "Codex",
-          locale: "en",
-          settledOutcome: "accepted",
-        },
-      });
-      wrappers.push(wrapper);
-      return wrapper;
+    // Production mounts both panes under ONE app (main.ts), where useId is
+    // unique; two separate VTU mounts would be two apps and both read v-0.
+    // Mount both receipts inside one component tree to model the real
+    // split-pane layout.
+    function receiptProps(threadId: string, id: string) {
+      return {
+        interaction: makeInteraction(threadId, { id, kind: "question" as const, prompt: "Long?", status: "answered" as const, answer: "x".repeat(4000) }),
+        agentName: "Codex",
+        locale: "en",
+        settledOutcome: "accepted" as const,
+      };
     }
-    const first = mountReceipt("t-first", "int-a11y-1");
-    const second = mountReceipt("t-second", "int-a11y-2");
+    const DualPanes = defineComponent({
+      setup: () => () => h("div", [
+        h("article", { class: "thread-pane", "data-thread-key": "i1:t-first" }, [
+          h(ThreadInteractionForm, receiptProps("t-first", "int/c:3")),
+        ]),
+        h("article", { class: "thread-pane", "data-thread-key": "i1:t-second" }, [
+          h(ThreadInteractionForm, receiptProps("t-second", "int_c_3")),
+        ]),
+      ]),
+    });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const app = createApp(DualPanes);
+    app.mount(host);
+    wrappers.push({ unmount: () => { app.unmount(); host.remove(); } });
+    const paneEls = [...host.querySelectorAll<HTMLElement>(".thread-pane")];
+    expect(paneEls).toHaveLength(2);
+    const paneWrappers = paneEls.map((pane) => ({
+      element: pane.querySelector<HTMLElement>('[data-test="thread-interaction"]')!,
+      get: (selector: string, _index?: number) => {
+        const el = pane.querySelector(selector);
+        if (!el) throw new Error(`no ${selector}`);
+        return {
+          element: el as HTMLElement,
+          attributes: (name: string) => el.getAttribute(name) ?? undefined,
+          trigger: async (_event?: string) => { el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })); await flushPromises(); },
+        };
+      },
+    }));
+    const [first, second] = paneWrappers;
+    // The second id sanitizes onto the first (int/c:3 -> int_c_3): uniqueness
+    // must come from the component instance (useId), never from cleaning a
+    // request id — two panes collide otherwise.
     await flushPromises();
     await flushPromises();
+    // Collapsed: the region is not in the DOM, so no dangling aria-controls.
+    for (const wrapper of [first, second]) {
+      expect(wrapper.get('[data-test="thread-interaction-submitted-toggle"]').attributes("aria-controls")).toBeUndefined();
+    }
 
     for (const wrapper of [first, second]) {
       const toggle = wrapper.get('[data-test="thread-interaction-submitted-toggle"]');
@@ -317,7 +352,8 @@ describe("ThreadInteractionForm overlay", () => {
     });
     expect(targets[0]).not.toBe(targets[1]);
     // No duplicate ids anywhere for the controlled regions.
-    const allIds = [...document.querySelectorAll("[id]")].map((el) => el.id).filter((id) => id.includes("submitted"));
+    const allIds = [...document.querySelectorAll("[id]")].map((el) => el.id).filter((id) => id.includes("thread-interaction-region"));
+    expect(allIds.length).toBeGreaterThan(0);
     expect(new Set(allIds).size).toBe(allIds.length);
     restore();
   });
