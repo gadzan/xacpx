@@ -96,11 +96,18 @@ async function disconnect(): Promise<void> {
       leaseId,
       reason: "user-stop",
     });
-    lease.value = null;
+    // The reader may have switched instances while this release was in
+    // flight: a late outcome for the old instance must not clear or
+    // rewrite the new instance's own notice.
+    if (mounted && instanceId === props.instanceId) lease.value = null;
   } catch (cause) {
-    releaseError.value = cause instanceof Error ? cause.message : String(cause);
+    if (mounted && instanceId === props.instanceId) {
+      releaseError.value = cause instanceof Error ? cause.message : String(cause);
+    }
   } finally {
-    busy.value = false;
+    // Only the instance that started this disconnect may release its
+    // busy state; after a switch the new instance owns the button.
+    if (mounted && instanceId === props.instanceId) busy.value = false;
   }
 }
 
@@ -111,10 +118,13 @@ function stopPolling(): void {
 
 function startPolling(): void {
   stopPolling();
-  if (!props.instanceId) {
-    lease.value = null;
-    return;
-  }
+  // A new instance owns this row now: drop the previous instance's
+  // lease, error and busy state before its status arrives, so the old
+  // banner (and its Disconnect) never shows as the new instance's.
+  lease.value = null;
+  releaseError.value = "";
+  busy.value = false;
+  if (!props.instanceId) return;
   void refresh();
   timer = setInterval(() => { void refresh(); }, props.pollMs);
 }

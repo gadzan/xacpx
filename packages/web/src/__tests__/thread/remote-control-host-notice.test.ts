@@ -78,6 +78,80 @@ describe("host being-controlled notice", () => {
     expect(wrapper.find('[data-test="remote-control-notice"]').exists()).toBe(false);
   });
 
+  // Scope ownership across an instance switch: the component stays
+  // mounted while Shell passes the new active instance. The previous
+  // instance's lease must never render (or stay clickable) as the new
+  // instance's state — neither the stale row left by the switch nor a
+  // late Disconnect completion for the old instance may clear, rewrite
+  // or error over the new instance's own notice.
+  it("does not show the old instance's lease as the new instance's while its status is in flight", async () => {
+    let resolveB!: (value: unknown) => void;
+    const bStatus = new Promise<unknown>((resolve) => { resolveB = resolve; });
+    const fake = fakeClient({
+      "plugin.remote_ctrl.lease.status": (input) => {
+        const { instanceId } = input as { instanceId?: string };
+        if (instanceId === "i2") return bStatus;
+        return { active: true, lease: { leaseId: "lease-A", holderName: "Ada", transport: "webrtc" } };
+      },
+      "plugin.remote_ctrl.lease.release": () => ({ ok: true, stopReason: "user-stop" }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(RemoteControlNotice, { props: { store, instanceId: "i1" } });
+    await flushPromises();
+    expect(wrapper.get('[data-test="remote-control-notice-holder"]').text()).toContain("Ada");
+
+    await wrapper.setProps({ instanceId: "i2" });
+    await flushPromises();
+    // B's status is still in flight: A's banner (and its Disconnect) must
+    // already be gone — it belongs to the previous instance.
+    expect(wrapper.find('[data-test="remote-control-notice"]').exists()).toBe(false);
+
+    resolveB({ active: true, lease: { leaseId: "lease-B", holderName: "Ben", transport: "rfb" } });
+    await flushPromises();
+    expect(wrapper.get('[data-test="remote-control-notice-holder"]').text()).toContain("Ben");
+    wrapper.unmount();
+  });
+
+  it("ignores a late Disconnect outcome for the old instance after switching to a leased new one", async () => {
+    let rejectARelease!: (error: Error) => void;
+    const aRelease = new Promise<unknown>((_resolve, reject) => { rejectARelease = reject; });
+    const fake = fakeClient({
+      "plugin.remote_ctrl.lease.status": (input) => {
+        const { instanceId } = input as { instanceId?: string };
+        return instanceId === "i2"
+          ? { active: true, lease: { leaseId: "lease-B", holderName: "Ben", transport: "rfb" } }
+          : { active: true, lease: { leaseId: "lease-A", holderName: "Ada", transport: "webrtc" } };
+      },
+      "plugin.remote_ctrl.lease.release": (input) => {
+        const { instanceId } = input as { instanceId?: string };
+        return instanceId === "i1" ? aRelease : { ok: true, stopReason: "user-stop" };
+      },
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(RemoteControlNotice, { props: { store, instanceId: "i1" } });
+    await flushPromises();
+    expect(wrapper.get('[data-test="remote-control-notice-holder"]').text()).toContain("Ada");
+
+    // Disconnect A (still in flight), then switch to leased B; B's status
+    // resolves first and shows B's own notice.
+    const click = wrapper.get('[data-test="remote-control-notice-disconnect"]').trigger("click").catch(() => undefined);
+    await flushPromises();
+    await wrapper.setProps({ instanceId: "i2" });
+    await flushPromises();
+    expect(wrapper.get('[data-test="remote-control-notice-holder"]').text()).toContain("Ben");
+
+    // A's release now fails late: it must not error over or clear B's notice.
+    rejectARelease(new Error("lease release failed late"));
+    await flushPromises();
+    await click;
+    await flushPromises();
+    expect(wrapper.find('[data-test="remote-control-notice-error"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="remote-control-notice-holder"]').text()).toContain("Ben");
+    const button = wrapper.get('[data-test="remote-control-notice-disconnect"]');
+    expect((button.element as HTMLButtonElement).disabled).toBe(false);
+    wrapper.unmount();
+  });
+
   it("renders nothing when the remote-control plugin is missing", async () => {
     const fake = fakeClient({
       "plugin.remote_ctrl.lease.status": () => {
