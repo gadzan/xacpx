@@ -8,6 +8,7 @@ export const cli = {
     "xacpx stop   - Stop the daemon",
     "xacpx restart - Restart the background daemon",
     "xacpx update [--all|<name>] - Update xacpx and installed plugins",
+    "xacpx auto-update status|enable|disable [--window HH:00+Hh] - Manage daemon idle auto-update",
     "xacpx channel|ch list|show|add|rm|enable|disable|login|logout [--account <id>] - Manage message channels (use --account for multi-bot)",
     "xacpx plugin list|add|install|update|remove|uninstall|enable|disable|doctor|known - Manage plugins",
     "xacpx web status|use|preview|reset|scaffold - Manage the replaceable Web Shell (offline-safe)",

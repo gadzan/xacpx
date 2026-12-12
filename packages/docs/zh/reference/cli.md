@@ -18,6 +18,7 @@ xacpx start
 ```
 xacpx run | start | status | stop | restart
 xacpx update [--all | <name>]
+xacpx auto-update status|enable|disable [--window HH:00+Hh]
 xacpx channel | ch  list | show | add | login | logout | rm | enable | disable  [--account <id>]
 xacpx plugin  list | add | install | update | remove | uninstall | enable | disable | doctor | data | known
 xacpx web  status | use <dir|builtin> | preview <dir> | reset | scaffold <name> [--template minimal|blank] [--activate] [--overwrite]
@@ -59,6 +60,21 @@ xacpx update <name>     # 更新单个目标（本体，或某个具体插件包
 - 如果想直接管理单个插件的版本，用 `xacpx plugin update <name>`（见下方[频道](#频道-xacpx-channel) / [插件](#插件-xacpx-plugin)）。
 - 更新后运行 `xacpx restart`，让正在运行的 daemon 加载新版本。
 - 旧包 `weacpx-compat` 已移除。请直接安装 `@ganglion/xacpx` 和需要的频道插件。
+
+## 闲时自动更新 —— `xacpx auto-update`
+
+`xacpx auto-update` 管理 `config.json` 中 daemon 的闲时自动更新策略（`autoUpdate` 段）。默认关闭，写入后在 daemon 下一轮轮询时热生效、无需重启；同一文件中的其它字段保留不变。
+
+```bash
+xacpx auto-update status                          # 已保存策略 + daemon 存活/运行态说明
+xacpx auto-update enable                        # 允许闲时更新（仍受运行形态/繁忙/时间窗策略门控）
+xacpx auto-update enable --window 03:00+2h      # 仅本地时间 03:00-05:00 允许（可跨午夜）
+xacpx auto-update disable                       # 始终可用，包括不支持的运行形态
+```
+
+- `--window` 取 `HH:00+Hh`（开始小时 0-23，长度 1-24 小时）。不带该参数时，已保存的时间窗/静默期保持原样。
+- `status` 始终显示已保存配置与 daemon 存活/PID，且只读（不会创建缺失的配置）。daemon 的运行版本、运行形态与阻断原因标为不可用：本地没有 CLI 到 daemon 的通道，绝不从当前 CLI 自身的构建去猜。daemon 查询失败时报告为不确定（indeterminate），不会误报为已停止。
+- `enable` 只翻策略开关：dev/不支持的运行形态、繁忙、窗口外或退避中时 daemon 仍不会更新。`disable` 不依赖运行形态支持。
 
 ## 频道 —— `xacpx channel`
 

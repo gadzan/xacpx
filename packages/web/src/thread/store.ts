@@ -1906,19 +1906,29 @@ export function createThreadEngine(client: ThreadClient) {
     return result.revision;
   }
 
-  async function listPlugins(): Promise<PluginManifest[]> {
-    const result = await client.rpc["plugins.list"]({});
+  /**
+   * `plugins.list` is an empty-input RPC, so the instance goes in the routing
+   * envelope only — the input itself must stay `{}` or the kernel's strict
+   * schema rejects it.
+   */
+  async function listPlugins(routing?: RpcRouting): Promise<PluginManifest[]> {
+    const result = routing
+      ? await pluginRpc<{ plugins: PluginManifest[] }>(client, "plugins.list", {}, routing)
+      : await client.rpc["plugins.list"]({});
     const plugins = result.plugins as PluginManifest[];
     data.plugins = plugins;
     return plugins;
   }
 
-  async function setPlugin(pluginId: string, enabled: boolean, config?: JsonValue): Promise<PluginManifest> {
-    const result = await client.rpc["plugins.set"]({
+  async function setPlugin(pluginId: string, enabled: boolean, config?: JsonValue, routing?: RpcRouting): Promise<PluginManifest> {
+    const input = {
       pluginId,
       enabled,
       ...(config === undefined ? {} : { config }),
-    });
+    };
+    const result = routing
+      ? await pluginRpc<{ plugin: PluginManifest }>(client, "plugins.set", input, routing)
+      : await client.rpc["plugins.set"](input);
     data.plugins = data.plugins.map((plugin) => plugin.id === pluginId ? result.plugin : plugin);
     return result.plugin;
   }

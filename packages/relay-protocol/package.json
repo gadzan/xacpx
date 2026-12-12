@@ -20,6 +20,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./auto-update": {
+      "types": "./dist/auto-update.d.ts",
+      "default": "./dist/auto-update.js"
     }
   },
   "files": [

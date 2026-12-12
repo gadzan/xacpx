@@ -227,6 +227,53 @@ describe("Wave 4B terminal viewer", () => {
     });
   });
 
+  it("renders the seq-0 first output exactly once after an empty-buffer attach (deferred attach, normal drawer entry)", async () => {
+    const pendingAttach = deferred<Record<string, unknown>>();
+    const fake = fakeWith({
+      "plugin.terminal.sessions": () => ({ sessions: [{ id: "term-1", sessionId: "term-1", terminalId: "term-1", cwd: "/repo", alive: true, viewerCount: 1, bufferBytes: 0 }] }),
+      "plugin.terminal.attach": () => pendingAttach.promise,
+      "plugin.terminal.detach": () => ({ detached: true }),
+      "terminal.close": () => ({ ok: true }),
+    });
+    const store = createThreadEngine(fake.client);
+    terminalAdapter.write.mockClear();
+    const wrapper = mount(ThreadTerminal, { props: { store, scope } });
+    await flushPromises();
+    // The terminal is subscribed but unpublished until attach lands: the
+    // live first frame generated during the RPC is queued, not rendered
+    // against a stale id.
+    fake.emit({
+      type: "terminal.output",
+      instanceId: "i1",
+      terminalId: "term-1",
+      generation: "g1",
+      epoch: 0,
+      sequence: 0,
+      dataBase64: btoa("first"),
+    });
+    await flushPromises();
+    expect(terminalAdapter.write).not.toHaveBeenCalled();
+
+    pendingAttach.resolve({
+      sessionId: "term-1",
+      terminalId: "term-1",
+      buffer: "",
+      replay: "",
+      lastSeq: -1,
+      truncated: false,
+      viewerId: "me",
+      viewers: ["me"],
+      viewerCount: 1,
+      canWrite: true,
+    });
+    await flushPromises();
+    await flushPromises();
+    const writes = terminalAdapter.write.mock.calls.map((call) => new TextDecoder().decode((call as unknown[])[0] as Uint8Array));
+    expect(writes).toEqual(["first"]);
+    expect(wrapper.get('[data-test="terminal-role"]').text()).toBe("Controller");
+    wrapper.unmount();
+  });
+
   it("ignores an attach response after the account changes", async () => {
     const pending = deferred<Record<string, unknown>>();
     const fake = fakeWith({
@@ -473,6 +520,9 @@ describe("Wave 4B desktop", () => {
     const store = createThreadEngine(fake.client);
     const wrapper = mount(ThreadDesktop, { props: { store, scope } });
     await flushPromises();
+    await wrapper.get('[data-test="desktop-stream-legacy"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
 
     expect(wrapper.find('[data-plugin-slot="desktop.toolbar"]').exists()).toBe(true);
     const input = desktop.connect.mock.calls.at(-1)![0] as {
@@ -502,18 +552,32 @@ describe("Wave 4B desktop", () => {
       "desktop.close": () => ({ ok: true }),
     });
     const store = createThreadEngine(fake.client);
+    // Born with the override already enabled (overrideHost syncs at
+    // construction): the native surface starts hidden behind it.
     const host = await overrideHost(store, "desktop.view");
     const wrapper = mount(ThreadDesktop, { props: { store, scope }, global: { provide: hostProvide(host) } });
     await flushPromises();
     expect(wrapper.find('[data-test="thread-desktop-host"]').exists()).toBe(false);
     expect(fake.calls.some((entry) => entry.name === "desktop.open")).toBe(false);
 
+    // Unload the override: the native default (encoded stream) returns.
     await host.sync([]);
+    await flushPromises();
+    expect(wrapper.find('[data-test="desktop-stream"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-desktop-host"]').exists()).toBe(false);
+    expect(fake.calls.filter((entry) => entry.name === "desktop.open")).toHaveLength(0);
+    expect(desktop.connect).not.toHaveBeenCalled();
+
+    // Enter the explicit RFB surface and confirm the tunnel is open.
+    await wrapper.get('[data-test="desktop-stream-legacy"]').trigger("click");
+    await flushPromises();
     await flushPromises();
     expect(wrapper.find('[data-test="thread-desktop-host"]').exists()).toBe(true);
     expect(fake.calls.filter((entry) => entry.name === "desktop.open")).toHaveLength(1);
     expect(desktop.connect).toHaveBeenCalledTimes(1);
 
+    // Override takes over again: the open RFB connection must be
+    // closed against its owning instance and disposed.
     await host.sync([uiManifest(2)]);
     await flushPromises();
     expect(wrapper.find('[data-test="thread-desktop-host"]').exists()).toBe(false);
@@ -523,9 +587,13 @@ describe("Wave 4B desktop", () => {
     });
     expect(desktop.connection.dispose).toHaveBeenCalled();
 
+    // Override removed again: RFB reconnects exactly once more.
     await host.sync([]);
     await flushPromises();
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-desktop-host"]').exists()).toBe(true);
     expect(fake.calls.filter((entry) => entry.name === "desktop.open")).toHaveLength(2);
+    expect(desktop.connect).toHaveBeenCalledTimes(2);
     wrapper.unmount();
     host.dispose();
   });

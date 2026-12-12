@@ -151,6 +151,19 @@ export class DesktopStreamRegistry {
     );
   }
 
+  /**
+   * Public read-only count of streams that are not closed
+   * (preparing / waiting-browser / active) for the idle auto-update gate
+   * (Wave 29 phase 3). Counts only — records are never exposed here.
+   */
+  activeCount(): number {
+    let count = 0;
+    for (const record of this.records.values()) {
+      if (record.state !== "closed") count += 1;
+    }
+    return count;
+  }
+
   pruneClosed(): void {
     // Drop closed records once nothing can still reference them (single-use
     // tickets are already revoked at close time). Keeps the map bounded.

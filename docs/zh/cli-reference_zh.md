@@ -23,6 +23,7 @@ xacpx start
 | `xacpx stop` | 停止后台实例 |
 | `xacpx restart` | 重启后台实例，让频道配置变更生效 |
 | `xacpx update [--all\|<name>]` | 检查并更新 xacpx 与已安装插件；安装了插件时会交互式选择更新项 |
+| `xacpx auto-update status\|enable\|disable [--window HH:00+Hh]` | 查看或更改 daemon 的闲时自动更新策略（默认关闭；写入后 daemon 下一轮轮询热生效） |
 | `xacpx channel list\|show\|add\|rm\|enable\|disable\|login\|logout [--account <id>]` | 管理频道；多个 bot 共用一个频道时，用 `--account <id>` 指定其中一个（多 bot） |
 | `xacpx channel login weixin` | 通过二维码配对可选的微信频道 |
 | `xacpx channel logout weixin` | 清除已保存的微信登录 |
@@ -254,3 +255,20 @@ xacpx update <name>     # 更新单个目标（本体，或某个具体插件包
 - `update` 覆盖本体包和频道插件；如果想直接管理单个插件的版本，见 `xacpx plugin update <name>`（[plugin-development_zh.md](./plugin-development_zh.md)）。
 - 更新后运行 `xacpx restart`，让正在运行的 daemon 加载新版本。
 - 旧包 `weacpx-compat` 已移除。请直接安装 `@ganglion/xacpx` 和需要的频道插件。
+
+## `auto-update`
+
+`xacpx auto-update` 管理 `config.json` 中 daemon 的闲时自动更新策略（`autoUpdate` 段）。默认关闭，写入后在 daemon 下一轮轮询时热生效、无需重启；同一文件中的其它字段保留不变。
+
+```bash
+xacpx auto-update status                          # 已保存策略 + daemon 存活/运行态说明
+xacpx auto-update enable                        # 允许闲时更新（仍受运行形态/繁忙/时间窗策略门控）
+xacpx auto-update enable --window 03:00+2h      # 仅本地时间 03:00-05:00 允许（可跨午夜）
+xacpx auto-update disable                       # 始终可用，包括不支持的运行形态
+```
+
+说明：
+
+- `--window` 取 `HH:00+Hh`（开始小时 0-23，长度 1-24 小时）。不带该参数时，已保存的时间窗/静默期保持原样。
+- `status` 始终显示已保存配置与 daemon 存活/PID，且只读（不会创建缺失的配置）。daemon 的运行版本、运行形态与阻断原因标为不可用：本地没有 CLI 到 daemon 的通道，绝不从当前 CLI 自身的构建去猜。daemon 查询失败时报告为不确定（indeterminate），不会误报为已停止。
+- `enable` 只翻策略开关：dev/不支持的运行形态、繁忙、窗口外或退避中时 daemon 仍不会更新。`disable` 不依赖运行形态支持。

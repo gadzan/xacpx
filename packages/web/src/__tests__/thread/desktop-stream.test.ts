@@ -263,6 +263,229 @@ async function mountStreamOnly(
   return { fake, wrapper, opens: () => opens };
 }
 
+describe("single-lease store: stream/RFB mode switches reuse our own lease", () => {
+  // Faithful one-lease fake: a second acquire while a lease is held
+  // (even by the same holder) throws lease-occupied, mirroring the
+  // real RemoteControlStore. The default handlers above always
+  // return lease-1 and hide this.
+  function strictLeaseHandlers() {
+    let held: { leaseId: string; holderId?: string } | null = null;
+    let seq = 0;
+    const stats = { acquires: 0, heartbeats: 0, releases: 0, occupiedThrows: 0 };
+    const handlers = {
+      "plugin.remote_ctrl.lease.acquire": (input: unknown) => {
+        stats.acquires += 1;
+        if (held) {
+          stats.occupiedThrows += 1;
+          throw Object.assign(new Error("lease-occupied"), { code: "lease-occupied" });
+        }
+        seq += 1;
+        held = { leaseId: `lease-${seq}`, holderId: (input as { holderId?: string } | null)?.holderId };
+        return { lease: held };
+      },
+      "plugin.remote_ctrl.lease.heartbeat": () => { stats.heartbeats += 1; return { active: true }; },
+      "plugin.remote_ctrl.lease.release": (input: unknown) => {
+        stats.releases += 1;
+        if (held && (input as { leaseId?: string } | null)?.leaseId === held.leaseId) held = null;
+        return { ok: true };
+      },
+    };
+    return { handlers, stats, held: () => held };
+  }
+
+  it("stream -> RFB -> stream reuses the same lease, keeps heartbeat, releases once on close", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { handlers, stats } = strictLeaseHandlers();
+      const fake = fakeClient({
+        "desktop.open": () => ({ streamId: "rfb-1", security: "none", wsPath: "/desktop/ws" }),
+        "desktop.close": () => ({ ok: true }),
+        ...streamHandlers(),
+        ...handlers,
+      });
+      const store = createThreadEngine(fake.client);
+      const wrapper = mount(ThreadDesktop, { props: { store, scope, active: true } });
+      await flushPromises();
+      await flushPromises();
+      // Encoded stream holds our lease exactly once.
+      expect(wrapper.find('[data-test="desktop-stream"]').exists()).toBe(true);
+      expect(stats.acquires).toBe(1);
+      // Explicit switch to legacy RFB must NOT re-acquire or report occupied.
+      await wrapper.get('[data-test="desktop-stream-legacy"]').trigger("click");
+      await flushPromises();
+      await flushPromises();
+      expect(wrapper.find('[data-test="thread-desktop"]').exists()).toBe(true);
+      expect(stats.acquires).toBe(1);
+      expect(stats.occupiedThrows).toBe(0);
+      expect(wrapper.find('[data-test="thread-desktop-in-use"]').exists()).toBe(false);
+      // Switch back to the encoded stream: still the same lease.
+      await wrapper.get('[data-test="thread-desktop-use-stream"]').trigger("click");
+      await flushPromises();
+      await flushPromises();
+      expect(wrapper.find('[data-test="desktop-stream"]').exists()).toBe(true);
+      expect(stats.acquires).toBe(1);
+      expect(stats.occupiedThrows).toBe(0);
+      // Heartbeat continues on the same lease after the switches.
+      const beatsBefore = stats.heartbeats;
+      await vi.advanceTimersByTimeAsync(4_500);
+      await flushPromises();
+      expect(stats.heartbeats).toBeGreaterThan(beatsBefore);
+      // Close/unmount releases exactly once.
+      wrapper.unmount();
+      await flushPromises();
+      expect(stats.releases).toBe(1);
+      expect(stats.acquires).toBe(1);
+    } finally {
+      vi.useRealTimers();
+      // The hoisted connect spy is shared across this file; the RFB leg
+      // legitimately dials it, so don't leak the count into later cases
+      // (let any trailing timers settle first, then clear).
+      await new Promise((r) => setTimeout(r, 0));
+      desktop.connect.mockClear();
+    }
+  });
+
+  it("a genuinely different holder still surfaces the in-use/conflict affordance", async () => {
+    const { handlers, stats } = strictLeaseHandlers();
+    // Pre-hold the single lease as another holder.
+    (handlers["plugin.remote_ctrl.lease.acquire"] as (i: unknown) => unknown)({ holderId: "other-client" });
+    const fake = fakeClient({
+      "desktop.open": () => ({ streamId: "rfb-1", security: "none", wsPath: "/desktop/ws" }),
+      "desktop.close": () => ({ ok: true }),
+      ...streamHandlers(),
+      ...handlers,
+      "plugin.remote_ctrl.capabilities": () => ({
+        transports: ["rfb"],
+        preferredTransport: "rfb",
+        rfbAvailable: true,
+        webrtcSignalingReady: false,
+        displays: [{ id: "d1", label: "Main display" }],
+        policy: { preferredTransport: "rfb", allowTakeover: true },
+      }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadDesktop, { props: { store, scope, active: true } });
+    await flushPromises();
+    await flushPromises();
+    expect(stats.occupiedThrows).toBeGreaterThan(0);
+    // The in-use affordance lives on the RFB surface: switch there explicitly.
+    await wrapper.get('[data-test="desktop-stream-legacy"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-desktop"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-desktop-in-use"]').exists()).toBe(true);
+    wrapper.unmount();
+    await flushPromises();
+    desktop.connect.mockClear();
+  });
+
+  it("one Legacy click opens the RFB tunnel exactly once; after eviction a mode switch acquires exactly once", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let evicted = false;
+      let desktopOpens = 0;
+      const strict = strictLeaseHandlers();
+      const handlers = {
+        ...strict.handlers,
+        "plugin.remote_ctrl.lease.heartbeat": () => {
+          strict.stats.heartbeats += 1;
+          return evicted ? { active: false, stopReason: "takeover" } : { active: true };
+        },
+      };
+      const fake = fakeClient({
+        "desktop.open": () => { desktopOpens += 1; return { streamId: "rfb-1", security: "none", wsPath: "/desktop/ws" }; },
+        "desktop.close": () => ({ ok: true }),
+        ...streamHandlers(),
+        ...handlers,
+      });
+      const store = createThreadEngine(fake.client);
+      const wrapper = mount(ThreadDesktop, { props: { store, scope, active: true } });
+      await flushPromises();
+      await flushPromises();
+      expect(strict.stats.acquires).toBe(1);
+      // One explicit Legacy click: exactly one RFB tunnel open.
+      await wrapper.get('[data-test="desktop-stream-legacy"]').trigger("click");
+      await flushPromises();
+      await flushPromises();
+      expect(wrapper.find('[data-test="thread-desktop"]').exists()).toBe(true);
+      expect(desktopOpens).toBe(1);
+      expect(strict.stats.acquires).toBe(1);
+      // Eviction: next heartbeat reports takeover -> lease dropped, conflict raised.
+      evicted = true;
+      await vi.advanceTimersByTimeAsync(4_500);
+      await flushPromises();
+      expect(wrapper.find('[data-test="thread-desktop-in-use"]').exists()).toBe(true);
+      // Mode switch after eviction: exactly one fresh acquire (not two).
+      const acquiresBefore = strict.stats.acquires;
+      await wrapper.get('[data-test="thread-desktop-use-stream"]').trigger("click");
+      await flushPromises();
+      await flushPromises();
+      expect(strict.stats.acquires - acquiresBefore).toBe(1);
+      expect(wrapper.find('[data-test="desktop-stream"]').exists()).toBe(true);
+      wrapper.unmount();
+      await flushPromises();
+    } finally {
+      vi.useRealTimers();
+      await new Promise((r) => setTimeout(r, 0));
+      desktop.connect.mockClear();
+    }
+  });
+
+  it("A held -> scope switches to B in the same mount: releases on A, acquires+heartbeats on B, never cross-wired", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const seen = { acquires: [] as string[], heartbeats: [] as string[], releases: [] as string[] };
+      const handlers = {
+        "plugin.remote_ctrl.lease.acquire": (input: unknown) => {
+          const instanceId = (input as { instanceId?: string })?.instanceId ?? "?";
+          seen.acquires.push(instanceId);
+          return { lease: { leaseId: `lease-for-${instanceId}` } };
+        },
+        "plugin.remote_ctrl.lease.heartbeat": (input: unknown) => {
+          seen.heartbeats.push((input as { instanceId?: string })?.instanceId ?? "?");
+          return { active: true };
+        },
+        "plugin.remote_ctrl.lease.release": (input: unknown) => {
+          seen.releases.push((input as { instanceId?: string })?.instanceId ?? "?");
+          return { ok: true };
+        },
+      };
+      const fake = fakeClient({
+        "desktop.open": () => ({ streamId: "rfb-1", security: "none", wsPath: "/desktop/ws" }),
+        "desktop.close": () => ({ ok: true }),
+        ...streamHandlers(),
+        ...handlers,
+      });
+      const store = createThreadEngine(fake.client);
+      const scopeA = { instanceId: "i-a", threadId: "t1" };
+      const wrapper = mount(ThreadDesktop, { props: { store, scope: scopeA, active: true } });
+      await flushPromises();
+      await flushPromises();
+      expect(seen.acquires).toEqual(["i-a"]);
+      // Same mount, still active: the watch fires open() for the new scope.
+      await wrapper.setProps({ scope: { instanceId: "i-b", threadId: "t1" } });
+      await flushPromises();
+      await flushPromises();
+      expect(seen.acquires).toEqual(["i-a", "i-b"]);
+      expect(seen.releases).toEqual(["i-a"]);
+      // Heartbeat after the switch must target B, never A again.
+      const beatsBefore = seen.heartbeats.length;
+      await vi.advanceTimersByTimeAsync(4_500);
+      await flushPromises();
+      expect(seen.heartbeats.length).toBeGreaterThan(beatsBefore);
+      expect(seen.heartbeats.slice(beatsBefore).every((id) => id === "i-b")).toBe(true);
+      // Unmount releases the B lease on B, exactly once.
+      wrapper.unmount();
+      await flushPromises();
+      expect(seen.releases).toEqual(["i-a", "i-b"]);
+    } finally {
+      vi.useRealTimers();
+      await new Promise((r) => setTimeout(r, 0));
+      desktop.connect.mockClear();
+    }
+  });
+});
+
 describe("ThreadDesktop uses the encoded stream, not the RFB byte bridge", () => {
   async function mountDesktop(handlers = streamHandlers(), hostMode: "local" | "relay" = "local") {
     const fake = fakeClient({
@@ -315,7 +538,51 @@ describe("ThreadDesktop uses the encoded stream, not the RFB byte bridge", () =>
     wrapper.unmount();
   });
 
-  it("says which platform cannot capture and leaves the legacy door open", async () => {
+  it("missing encoder: preflight names the controlled-machine fix; legacy tunnel stays an explicit choice", async () => {
+    const { wrapper } = await mountDesktop(streamHandlers({
+      "plugin.desktop_stream.status": () => ({
+        ...status,
+        available: false,
+        encoder: { present: false, error: "spawn ffmpeg ENOENT" },
+      }),
+    }));
+    // Stay on the stream panel (no silent switch). The legacy RFB tunnel
+    // talks to a separate VNC service, so the header button still offers
+    // it as the reader's explicit choice; the error state itself carries
+    // no fallback button.
+    expect(wrapper.find('[data-test="desktop-stream"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-desktop"]').exists()).toBe(false);
+    const error = wrapper.get('[data-test="desktop-stream-error"]');
+    expect(error.text()).toContain("controlled machine");
+    expect(error.text()).toContain("ffmpeg");
+    expect(error.text()).toContain("separate VNC service");
+    expect(wrapper.find('[data-test="desktop-stream-legacy-fallback"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="desktop-stream-legacy"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="desktop-stream-retry"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("Linux without a display session: X11 guidance, not an empty stream", async () => {
+    const { wrapper } = await mountDesktop(streamHandlers({
+      "plugin.desktop_stream.status": () => ({
+        ...status,
+        available: false,
+        platform: "linux",
+        capture: { supported: false, reason: "no X display to capture (DISPLAY is unset)" },
+      }),
+    }));
+    expect(wrapper.find('[data-test="desktop-stream"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-desktop"]').exists()).toBe(false);
+    const error = wrapper.get('[data-test="desktop-stream-error"]');
+    expect(error.text()).toContain("controlled machine");
+    expect(error.text()).toContain("X11");
+    expect(error.text()).toContain("display session");
+    expect(wrapper.find('[data-test="desktop-stream-legacy-fallback"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="desktop-stream-retry"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("says which platform cannot capture and keeps the explicit legacy door in the header", async () => {
     const { wrapper } = await mountDesktop(streamHandlers({
       "plugin.desktop_stream.status": () => ({
         ...status,
@@ -324,9 +591,20 @@ describe("ThreadDesktop uses the encoded stream, not the RFB byte bridge", () =>
         capture: { supported: false, reason: "macOS capture needs ScreenCaptureKit; the legacy RFB path stays available there" },
       }),
     }));
-    // boot() falls back to the legacy tunnel instead of leaving a dead panel.
+    // Preflight stays on the stream panel with the controlled-machine fix;
+    // the legacy tunnel remains an explicit header choice. darwin capture
+    // is unsupported here — the copy must not send the reader to X11.
+    expect(wrapper.find('[data-test="desktop-stream"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-desktop"]').exists()).toBe(false);
+    const error = wrapper.get('[data-test="desktop-stream-error"]');
+    expect(error.text()).toContain("controlled machine");
+    expect(error.text()).toContain("separate VNC service");
+    expect(error.text()).not.toContain("X11");
+    expect(wrapper.find('[data-test="desktop-stream-legacy"]').exists()).toBe(true);
+    // Explicit choice still reaches the legacy RFB surface.
+    await wrapper.get('[data-test="desktop-stream-legacy"]').trigger("click");
+    await flushPromises();
     expect(wrapper.find('[data-test="thread-desktop"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="desktop-stream"]').exists()).toBe(false);
     wrapper.unmount();
   });
 });

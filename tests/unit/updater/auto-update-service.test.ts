@@ -246,6 +246,59 @@ describe("runHelper ordering", () => {
     ]);
   });
 
+  it("stop failures are ledgered through real read-back rounds until backoff, with zero install/launch", async () => {
+    // Same topology as the install-failure four-round test: the helper's
+    // written result is fed back into the service, and failureCount only
+    // advances via the payload's priorFailureCount. Here stopProcess is
+    // the failing step — install and launch must never be reached.
+    let stamp = NOW;
+    const written: Array<{ failureCount: number; priorFailureCount: number }> = [];
+    let installs = 0;
+    let launches = 0;
+    let serviceRef: { setHelperResult: (value: never) => void } | undefined;
+    const harness = makeService({
+      applyImpl: async (input) => {
+        const payload = buildHelperPayload(input);
+        stamp += 1000;
+        try {
+          await runHelper(payload, {
+            stopProcess: async () => { throw new Error("daemon pid 4242 did not stop"); },
+            installPackage: async () => { installs += 1; },
+            launchDaemon: async () => { launches += 1; return 9999; },
+            writeResult: async (result) => {
+              written.push({ failureCount: result.failureCount, priorFailureCount: payload.priorFailureCount });
+              (serviceRef as unknown as { setHelperResult: (value: unknown) => void } | undefined)?.setHelperResult(result);
+            },
+            now: () => stamp,
+            log: () => {},
+          });
+        } catch {
+          // helper exit(1) substitute: the failed result is already written.
+        }
+      },
+    });
+    serviceRef = harness as never;
+    const { service, applied } = harness;
+    for (let round = 1; round <= 4; round += 1) {
+      const outcome = await service.runRound();
+      if (round === 4) {
+        expect(outcome.blockReason).toBe("backoff");
+        expect(outcome.applied).toBe(false);
+      } else {
+        expect(outcome.applied).toBe(true);
+      }
+    }
+    expect(applied).toHaveLength(3);
+    expect(installs).toBe(0);
+    expect(launches).toBe(0);
+    expect(written).toEqual([
+      { failureCount: 1, priorFailureCount: 0 },
+      { failureCount: 2, priorFailureCount: 1 },
+      { failureCount: 3, priorFailureCount: 2 },
+    ]);
+    expect(applied.map((entry) => entry.priorFailureCount)).toEqual([0, 1, 2]);
+  });
+
   it("real payload rolls back to currentVersion on install failure and writes failed result", async () => {
     const payload = buildHelperPayload({ ...APPLY_INPUT, priorFailureCount: 2 });
     const order: string[] = [];

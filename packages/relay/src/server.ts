@@ -18,6 +18,7 @@ import { createSqlDriver, initSchema, retireMessageTables, type SqlDriver } from
 import { AccountStore } from "./stores/accounts.js";
 import { InstanceStore } from "./stores/instances.js";
 import { PushSubscriptionStore } from "./stores/push-subscriptions.js";
+import { RelaySettingsStore } from "./stores/relay-settings.js";
 import { WebShellStore } from "./stores/web-shells.js";
 import { DEFAULT_REQUEST_TIMEOUT_MS, InstanceGateway } from "./gateway/instance-gateway.js";
 import { TUNNEL } from "./gateway/protocol.js";
@@ -26,6 +27,7 @@ import { DesktopStreamGateway } from "./gateway/desktop-stream-gateway.js";
 import { vapidFromEnv, validateVapidConfig, type VapidConfig } from "./push.js";
 import { createApp } from "./http/app.js";
 import { createRelayUpdateChecker, readRelayVersion } from "./version.js";
+import { RelayAutoUpdateService, type RelayAutoUpdateServiceDeps } from "./updater/relay-auto-update-service.js";
 import { startMaintenanceLoop } from "./maintenance.js";
 import { createNoopRelayLogger, type RelayLogger } from "./logging.js";
 
@@ -36,6 +38,8 @@ export interface RelayRuntime {
   accounts: AccountStore;
   instances: InstanceStore;
   pushSubscriptions: PushSubscriptionStore;
+  relaySettings: RelaySettingsStore;
+  relayAutoUpdate: RelayAutoUpdateService;
   webShells: WebShellStore;
   gateway: InstanceGateway;
   rpcWeb: RpcWebGateway;
@@ -53,6 +57,19 @@ export interface CreateRuntimeOptions {
   vapid?: VapidConfig | null;
   logger?: RelayLogger;
   now?: () => Date;
+  /** Wave 29 phase 3 seams; split fake install+handoff keeps tests off the real installer. */
+  relayAutoUpdate?: Pick<RelayAutoUpdateServiceDeps, "installUpdate" | "handOffForRelaunch" | "fetchLatestVersion" | "classifyInput"> | false;
+  /**
+   * Operator declaration, forwarded only by the production serving
+   * entry from `XACPX_RELAY_AUTO_UPDATE_RESTART=systemd`: this process
+   * runs under systemd Restart=always, so a clean exit 0 relaunches.
+   * Must never be hardcoded true by server code — an undeclared
+   * process classifies unsupported and never installs. Management CLI
+   * processes never set it.
+   */
+  relaunchDeclared?: boolean;
+  /** Real systemd presence (INVOCATION_ID), forwarded by the start entry. */
+  systemdSupervised?: boolean;
 }
 
 export async function createRelayRuntime(
@@ -77,6 +94,7 @@ export async function createRelayRuntime(
   const accounts = new AccountStore(db);
   const instances = new InstanceStore(db);
   const pushSubscriptions = new PushSubscriptionStore(db);
+  const relaySettings = new RelaySettingsStore(db);
   const temporaryWebShellBundleRoot = !options.webShellBundleRoot && dbPath === ":memory:"
     ? join(tmpdir(), "xacpx-relay-web-shells", randomUUID())
     : undefined;
@@ -110,6 +128,35 @@ export async function createRelayRuntime(
   const vapid = options.vapid !== undefined ? options.vapid : vapidFromEnv(process.env);
   const validatedVapid = validateVapidConfig(vapid);
   const checkUpdate = createRelayUpdateChecker({ current: readRelayVersion() });
+  const relayAutoUpdateOptions = options.relayAutoUpdate === false ? undefined : (options.relayAutoUpdate ?? {});
+  const relayAutoUpdate = new RelayAutoUpdateService({
+    settings: relaySettings,
+    activityCounts: () => {
+      const gatewayCounts = gateway.activityCounts();
+      return {
+        pending: gatewayCounts.pending,
+        remoteLeases: gatewayCounts.remoteLeases,
+        desktopStreams: desktop.streamRegistry.activeCount(),
+      };
+    },
+    readCurrentVersion: () => readRelayVersion(),
+    ...(relayAutoUpdateOptions?.installUpdate ? { installUpdate: relayAutoUpdateOptions.installUpdate } : {}),
+    ...(relayAutoUpdateOptions?.handOffForRelaunch ? { handOffForRelaunch: relayAutoUpdateOptions.handOffForRelaunch } : {}),
+    ...(relayAutoUpdateOptions?.fetchLatestVersion ? { fetchLatestVersion: relayAutoUpdateOptions.fetchLatestVersion } : {}),
+    classifyInput: {
+      ...(relayAutoUpdateOptions?.classifyInput ?? {}),
+      // The real systemd marker (forwarded by the start entry) is the
+      // only supervised signal; pm2/other markers never qualify here.
+      ...(options.systemdSupervised === true ? { supervised: true } : {}),
+      ...(options.relaunchDeclared === true
+        ? { relaunchDeclared: true }
+        : { relaunchDeclared: false }),
+    },
+  });
+  // Only the production serving process starts the updater poll. A
+  // management CLI builds the runtime to read/write config and must
+  // not start polling, probing, or impersonate the hub runtime.
+  if (relayAutoUpdateOptions && options.serving === true) relayAutoUpdate.start();
   const app = createApp({
     accounts,
     instances,
@@ -120,6 +167,7 @@ export async function createRelayRuntime(
     ...(validatedVapid ? { vapidPublicKey: () => validatedVapid.publicKey } : {}),
     pushSubscriptions,
     webShells,
+    relayAutoUpdate,
     logger,
   });
 
@@ -128,12 +176,15 @@ export async function createRelayRuntime(
     accounts,
     instances,
     pushSubscriptions,
+    relaySettings,
+    relayAutoUpdate,
     webShells,
     gateway,
     rpcWeb,
     desktop,
     app,
     close: () => {
+      relayAutoUpdate.dispose();
       rpcWeb.close();
       if (temporaryWebShellBundleRoot) rmSync(temporaryWebShellBundleRoot, { recursive: true, force: true });
       db.close();
@@ -152,6 +203,10 @@ export interface StartRelayOptions {
   trustProxy?: boolean;
   vapid?: VapidConfig | null;
   logger?: RelayLogger;
+  /** Operator opt-in forwarded from the CLI start entry; never hardcoded. */
+  relaunchDeclared?: boolean;
+  /** Real systemd marker forwarded from the CLI start entry. */
+  systemdSupervised?: boolean;
 }
 
 export interface RunningRelay {
@@ -166,6 +221,8 @@ export async function startRelayServer(options: StartRelayOptions): Promise<Runn
     ...(options.webRoot ? { webRoot: options.webRoot } : {}),
     ...(options.webShellBundleRoot ? { webShellBundleRoot: options.webShellBundleRoot } : {}),
     serving: true,
+    ...(options.relaunchDeclared === true ? { relaunchDeclared: true } : {}),
+    ...(options.systemdSupervised === true ? { systemdSupervised: true } : {}),
     ...(options.requestTimeoutMs !== undefined ? { requestTimeoutMs: options.requestTimeoutMs } : {}),
     ...(options.vapid !== undefined ? { vapid: options.vapid } : {}),
     ...(options.trustProxy !== undefined ? { trustProxy: options.trustProxy } : {}),

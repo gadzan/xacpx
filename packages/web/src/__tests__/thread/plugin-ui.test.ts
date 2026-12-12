@@ -486,4 +486,370 @@ describe("PluginUIHost", () => {
     wrapper.unmount();
     host.dispose();
   });
+
+  it("routes the market catalog to the same confirmed instance as plugins.list", async () => {
+    const byInstance: Record<string, { plugins: WebPluginManifest[]; catalog: unknown[] }> = {
+      "i-a": {
+        plugins: [manifest({ id: "plug-a", name: "Plug A" })],
+        catalog: [{ id: "plug-a", name: "Plug A", webAssetUrl: "/api/instances/i-a/plugins/plug-a/web/asset.js", webRevision: 1 }],
+      },
+      "i-b": {
+        plugins: [manifest({ id: "plug-b", name: "Plug B" })],
+        catalog: [{ id: "plug-b", name: "Plug B", webAssetUrl: "/api/instances/i-b/plugins/plug-b/web/asset.js", webRevision: 1 }],
+      },
+    };
+    const scope = { current: null as { instanceId: string; threadId: string } | null };
+    const loaded: string[] = [];
+    const fake = fakeClient({
+      "plugins.list": (input, routing) => {
+        const id = routing?.instanceId;
+        if (Object.keys(input as object).length > 0) throw new Error("plugins.list schema rejects extra input");
+        if (!id || !byInstance[id]) throw new Error("plugins.list 400: no instance");
+        return { plugins: byInstance[id].plugins };
+      },
+      "plugin.market.catalog": (input, routing) => {
+        const id = routing?.instanceId;
+        if (Object.keys(input as object).length > 0) throw new Error("catalog schema rejects extra input");
+        if (!id || !byInstance[id]) throw new Error("catalog 400: no instance");
+        return { plugins: byInstance[id].catalog };
+      },
+    }, { config: async () => ({ hostMode: "relay" as const }) });
+    const host = new PluginUIHost({
+      store: createThreadEngine(fake.client),
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: scope.current, activeView: null, locale: "en", theme: "dark" }),
+      loadModule: async (url) => {
+        loaded.push(url);
+        return { activate() {} };
+      },
+      confirmedInstanceId: () => scope.current?.instanceId ?? null,
+    } as ConstructorParameters<typeof PluginUIHost>[0]);
+
+    scope.current = { instanceId: "i-a", threadId: "t1" };
+    await host.refresh();
+    await flushPromises();
+    expect(loaded).toEqual(["/api/instances/i-a/plugins/plug-a/web/asset.js?v=1"]);
+    const catalogCall = fake.calls.find((c) => c.name === "plugin.market.catalog");
+    expect(catalogCall?.routing?.instanceId).toBe("i-a");
+    expect(catalogCall?.input).toEqual({});
+
+    scope.current = { instanceId: "i-b", threadId: "t1" };
+    await host.refresh();
+    await flushPromises();
+    expect(loaded).toContain("/api/instances/i-b/plugins/plug-b/web/asset.js?v=1");
+    await host.sync([]);
+    expect(host.views.value).toEqual([]);
+
+    scope.current = null;
+    loaded.length = 0;
+    const callsBefore = fake.calls.length;
+    await host.refresh();
+    await flushPromises();
+    expect(loaded).toEqual([]);
+    expect(fake.calls.length).toBe(callsBefore);
+    expect(host.views.value).toEqual([]);
+    host.dispose();
+  });
+
+  it("ignores a late catalog reply from the instance the user already left", async () => {
+    const pendingA = deferred<{ plugins: WebPluginManifest[] }>();
+    const pendingB = deferred<{ plugins: WebPluginManifest[] }>();
+    const scope = { current: { instanceId: "i-a", threadId: "t1" } as { instanceId: string; threadId: string } | null };
+    const loaded: string[] = [];
+    const fake = fakeClient({
+      "plugins.list": (_input, routing) => ({ plugins: [manifest({ id: `plug-${routing?.instanceId}` })] }),
+      "plugin.market.catalog": (_input, routing) => (
+        routing?.instanceId === "i-b" ? pendingB.promise : pendingA.promise
+      ),
+    }, { config: async () => ({ hostMode: "relay" as const }) });
+    const host = new PluginUIHost({
+      store: createThreadEngine(fake.client),
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: scope.current, activeView: null, locale: "en", theme: "dark" }),
+      loadModule: async (url) => {
+        loaded.push(url);
+        return { activate() {} };
+      },
+      confirmedInstanceId: () => scope.current?.instanceId ?? null,
+    });
+
+    const round = host.refresh();
+    await Promise.resolve();
+    // The user switches to B while A's catalog is still on the wire.
+    scope.current = { instanceId: "i-b", threadId: "t1" };
+    pendingA.resolve({
+      plugins: [manifest({ id: "plug-i-a", webAssetUrl: "/api/instances/i-a/plugins/plug-i-a/web/asset.js", webRevision: 1 })],
+    });
+    pendingB.resolve({
+      plugins: [manifest({ id: "plug-i-b", webAssetUrl: "/api/instances/i-b/plugins/plug-i-b/web/asset.js", webRevision: 1 })],
+    });
+    await round;
+    await flushPromises();
+
+    expect(loaded.some((url) => url.includes("i-a"))).toBe(false);
+    expect(loaded).toEqual(["/api/instances/i-b/plugins/plug-i-b/web/asset.js?v=1"]);
+    host.dispose();
+  });
+
+  it("keeps the unscoped plugin calls on a local host", async () => {    const fake = fakeClient({
+      "plugins.list": () => ({ plugins: [manifest()] }),
+      "plugin.market.catalog": () => ({ plugins: [{ id: "web", webAssetUrl: "/api/plugins/web/web/asset.js" }] }),
+    });
+    const host = new PluginUIHost({
+      store: createThreadEngine(fake.client),
+      safeMode: false,
+      getState: () => ({ ...state, activeScope: { instanceId: "local", threadId: "t1" } }),
+      loadModule: async () => ({ activate() {} }),
+      confirmedInstanceId: () => "local",
+    });
+    await host.refresh();
+    await flushPromises();
+    expect(fake.calls.map((call) => call.name)).toEqual(["plugins.list", "plugin.market.catalog"]);
+    expect(fake.calls.every((call) => call.routing === undefined)).toBe(true);
+    host.dispose();
+  });
+
+  it("clears an activated A extension when B list rejects", async () => {
+    const scope = { current: { instanceId: "i-a", threadId: "t1" } as { instanceId: string; threadId: string } };
+    const fake = fakeClient({
+      "plugins.list": (_input, routing) => {
+        if (routing?.instanceId === "i-b") throw new Error("instance offline");
+        return { plugins: [manifest({ id: "ext-a" })] };
+      },
+      "plugin.market.catalog": () => ({ plugins: [{ id: "ext-a", webAssetUrl: "/api/instances/i-a/plugins/ext-a/web/asset.js", webRevision: 1 }] }),
+    }, { config: async () => ({ hostMode: "relay" as const }) });
+    const host = new PluginUIHost({
+      store: createThreadEngine(fake.client),
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: scope.current, activeView: null, locale: "en", theme: "dark" }),
+      loadModule: async () => ({
+        activate(ui: WorkbenchUI) {
+          ui.registerView("ext-a-view", { title: "A view", render: () => {} });
+          ui.registerCommand({ id: "ext-a-cmd", label: "A command", run: () => {} });
+        },
+      }),
+      confirmedInstanceId: () => scope.current?.instanceId ?? null,
+    });
+    await host.refresh();
+    expect(host.views.value.map((view) => view.id)).toEqual(["ext-a-view"]);
+    expect(host.commands.value.map((command) => command.id)).toEqual(["ext-a-cmd"]);
+
+    scope.current = { instanceId: "i-b", threadId: "t1" };
+    await host.refresh();
+    expect(host.views.value).toEqual([]);
+    expect(host.commands.value).toEqual([]);
+    host.dispose();
+  });
+
+  it("drops a deferred A module when the instance switches to B", async () => {
+    const moduleA = deferred<{ activate: (ui: WorkbenchUI) => void }>();
+    const loaded: string[] = [];
+    const scope = { current: { instanceId: "i-a", threadId: "t1" } as { instanceId: string; threadId: string } };
+    const fake = fakeClient({
+      "plugins.list": (_input, routing) => ({
+        plugins: [manifest({
+          id: routing?.instanceId === "i-b" ? "ext-b" : "ext-a",
+          webAssetUrl: `/api/instances/${routing?.instanceId}/plugins/ext/web/asset.js`,
+        })],
+      }),
+      "plugin.market.catalog": (_input, routing) => ({
+        plugins: [{
+          id: routing?.instanceId === "i-b" ? "ext-b" : "ext-a",
+          webAssetUrl: `/api/instances/${routing?.instanceId}/plugins/ext/web/asset.js`,
+          webRevision: 1,
+        }],
+      }),
+    }, { config: async () => ({ hostMode: "relay" as const }) });
+    const host = new PluginUIHost({
+      store: createThreadEngine(fake.client),
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: scope.current, activeView: null, locale: "en", theme: "dark" }),
+      loadModule: (url: string) => {
+        loaded.push(url);
+        if (url.includes("i-a")) return moduleA.promise;
+        return Promise.resolve({
+          activate(ui: WorkbenchUI) {
+            ui.registerView("b-view", { title: "B view", render: () => {} });
+          },
+        });
+      },
+      confirmedInstanceId: () => scope.current?.instanceId ?? null,
+    });
+
+    const roundA = host.refresh();
+    await flushPromises();
+    expect(loaded).toContain("/api/instances/i-a/plugins/ext/web/asset.js?v=1");
+
+    scope.current = { instanceId: "i-b", threadId: "t1" };
+    const roundB = host.refresh();
+    moduleA.resolve({
+      activate(ui: WorkbenchUI) {
+        ui.registerView("a-view", { title: "A view", render: () => {} });
+      },
+    });
+    await roundA;
+    await roundB;
+    await flushPromises();
+
+    expect(host.views.value.map((view) => view.id)).toEqual(["b-view"]);
+    host.dispose();
+  });
+
+  it("drops a deferred async A activation across an instance switch", async () => {
+    const activationB = deferred<void>();
+    const scope = { current: { instanceId: "i-a", threadId: "t1" } as { instanceId: string; threadId: string } };
+    const fake = fakeClient({
+      "plugins.list": (_input, routing) => ({
+        plugins: [manifest({
+          id: routing?.instanceId === "i-b" ? "ext-b" : "ext-a",
+          webAssetUrl: `/api/instances/${routing?.instanceId}/plugins/ext/web/asset.js`,
+        })],
+      }),
+      "plugin.market.catalog": (_input, routing) => ({
+        plugins: [{
+          id: routing?.instanceId === "i-b" ? "ext-b" : "ext-a",
+          webAssetUrl: `/api/instances/${routing?.instanceId}/plugins/ext/web/asset.js`,
+          webRevision: 1,
+        }],
+      }),
+    }, { config: async () => ({ hostMode: "relay" as const }) });
+    const host = new PluginUIHost({
+      store: createThreadEngine(fake.client),
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: scope.current, activeView: null, locale: "en", theme: "dark" }),
+      loadModule: async () => ({
+        activate: async (ui: WorkbenchUI) => {
+          if (scope.current?.instanceId === "i-b") await activationB.promise;
+          ui.slot("topbar.right", (el) => { el.textContent = scope.current?.instanceId ?? ""; });
+        },
+      }),
+      confirmedInstanceId: () => scope.current?.instanceId ?? null,
+    });
+
+    scope.current = { instanceId: "i-a", threadId: "t1" };
+    await host.refresh();
+    await flushPromises();
+    const probe = document.createElement("div");
+    let cleanup = host.render("slot", "topbar.right", probe, { state: host.getState() });
+    expect(probe.textContent).toBe("i-a");
+    cleanup();
+
+    scope.current = { instanceId: "i-b", threadId: "t1" };
+    const roundB = host.refresh();
+    await Promise.resolve();
+    scope.current = { instanceId: "i-a", threadId: "t1" };
+    const roundA = host.refresh();
+    activationB.resolve();
+    await roundB;
+    await roundA;
+    await flushPromises();
+
+    const after = document.createElement("div");
+    cleanup = host.render("slot", "topbar.right", after, { state: host.getState() });
+    expect(after.textContent).toBe("i-a");
+    cleanup();
+    host.dispose();
+  });
+
+  it("drops resume-time registrations from a disposed activation", async () => {
+    const gate = deferred<void>();
+    let cleanupRuns = 0;
+    let latePings = 0;
+    const scope = { current: { instanceId: "i-a", threadId: "t1" } as { instanceId: string; threadId: string } };
+    const fake = fakeClient({
+      "plugins.list": (_input, routing) => ({
+        plugins: [manifest({
+          id: routing?.instanceId === "i-b" ? "ext" : "ext-a",
+          webAssetUrl: routing?.instanceId === "i-b"
+            ? "/api/instances/i-b/plugins/ext/web/asset.js"
+            : "/api/instances/i-a/plugins/ext-a/web/asset.js",
+        })],
+      }),
+      "plugin.market.catalog": () => ({ plugins: [] }),
+      "plugin.late.ping": () => ({ ok: true }),
+      "plugin.live.ping": () => ({ pong: 1 }),
+    }, { config: async () => ({ hostMode: "relay" as const }) });
+    const host = new PluginUIHost({
+      store: createThreadEngine(fake.client),
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: scope.current, activeView: null, locale: "en", theme: "dark" }),
+      loadModule: async (url: string) => url.includes("i-b")
+        ? {
+            activate(ui: WorkbenchUI) {
+              ui.registerView("b-view", { title: "B view", render: () => {} });
+              void ui.rpc("plugin.live.ping", {});
+            },
+          }
+        : {
+            activate: async (ui: WorkbenchUI) => {
+              await gate.promise;
+              ui.slot("topbar.right", (el) => { el.textContent = "late-a"; });
+              ui.style(".late-a {}");
+              ui.registerView("a-view", { title: "A view", render: () => {} });
+              ui.openDrawer("Late A", () => {});
+              ui.toast("late-a-toast");
+              ui.on("late:ping", () => { latePings += 1; });
+              ui.effect(() => { cleanupRuns += 1; });
+              void ui.rpc("plugin.late.ping", {}).catch(() => {});
+            },
+          },
+      confirmedInstanceId: () => scope.current?.instanceId ?? null,
+    } as unknown as ConstructorParameters<typeof PluginUIHost>[0]);
+
+    const roundA = host.refresh();
+    await flushPromises();
+    scope.current = { instanceId: "i-b", threadId: "t1" };
+    const roundB = host.refresh();
+    gate.resolve();
+    await roundA;
+    await roundB;
+    await flushPromises();
+
+    expect(host.views.value.map((view) => view.id)).toEqual(["b-view"]);
+    expect(document.querySelector('style[data-xacpx-plugin="ext-a"]')).toBeNull();
+    const probe = document.createElement("div");
+    const stop = host.render("slot", "topbar.right", probe, { state: host.getState() });
+    expect(probe.textContent).toBe("");
+    stop();
+    expect(host.drawer.value).toBeNull();
+    expect(host.toasts.value.map((toast) => toast.text)).not.toContain("late-a-toast");
+    host.emit("late:ping");
+    expect(latePings).toBe(0);
+    expect(cleanupRuns).toBe(1);
+    expect(fake.calls.map((call) => call.name)).not.toContain("plugin.late.ping");
+    expect(fake.calls.filter((call) => call.name === "plugin.live.ping")).toHaveLength(1);
+    host.dispose();
+  });
+
+  it("keeps a confirmed relay scope when config() fails transiently", async () => {
+    let configCalls = 0;
+    const fake = fakeClient({
+      "plugins.list": (_input, routing) => {
+        if (!routing?.instanceId) throw new Error("plugins.list 400: unscoped");
+        return { plugins: [manifest()] };
+      },
+      "plugin.market.catalog": (_input, routing) => {
+        if (!routing?.instanceId) throw new Error("catalog 400: unscoped");
+        return { plugins: [] };
+      },
+    }, {
+      config: async () => {
+        configCalls += 1;
+        if (configCalls > 1) throw new Error("config blip");
+        return { hostMode: "relay" as const };
+      },
+    });
+    const host = new PluginUIHost({
+      store: createThreadEngine(fake.client),
+      safeMode: false,
+      getState: () => ({ ...state, activeScope: { instanceId: "i-a", threadId: "t1" } }),
+      loadModule: async () => ({ activate() {} }),
+      confirmedInstanceId: () => "i-a",
+    });
+    await host.refresh();
+    await host.refresh();
+    expect(fake.calls.filter((call) => call.name === "plugins.list").every((call) => call.routing?.instanceId === "i-a")).toBe(true);
+    expect(fake.calls.filter((call) => call.name === "plugin.market.catalog").every((call) => call.routing?.instanceId === "i-a")).toBe(true);
+    host.dispose();
+  });
 });

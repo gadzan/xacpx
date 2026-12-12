@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import type { Interaction, JsonValue } from "@ganglion/xacpx-relay-protocol";
-import { CircleHelp, ShieldAlert } from "lucide-vue-next";
+import { ChevronDown, CircleHelp, ShieldAlert, X } from "lucide-vue-next";
 import { modalLayers } from "../lib/mobile-back";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 
@@ -9,6 +9,9 @@ const props = defineProps<{
   interaction: Interaction;
   agentName: string;
   locale?: ThreadLocale | string;
+  /** Kernel-confirmed outcome when the pane keeps this card on screen after
+   *  the interaction leaves `open` (a receipt, not an actionable form). */
+  settledOutcome?: "accepted" | "declined" | "cancelled" | null;
 }>();
 
 const emit = defineEmits<{
@@ -21,6 +24,42 @@ const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.loca
 const answer = ref("");
 const submitting = ref(false);
 const outcome = ref<"accepted" | "declined" | "cancelled" | "withdrawn" | "gone" | null>(null);
+const settled = computed(() => props.settledOutcome ?? outcome.value);
+const receiptDismissed = ref(false);
+const answerExpanded = ref(false);
+/** Per-instance id for the expanded answer region, from Vue's useId():
+ *  unique per component instance even when two panes show receipts whose
+ *  interaction ids differ only by characters a sanitizer would erase
+ *  (`int/c:3` vs `int_c_3`). The toggle only advertises it via
+ *  aria-controls while the region is actually in the DOM (expanded). */
+const answerRegionId = `thread-interaction-region-${useId().replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+const answerEchoEl = ref<HTMLElement | null>(null);
+/** Whether the two-line clamp actually hides part of the echo right now.
+ *  Measured from the rendered element (scrollHeight vs clientHeight), not
+ *  from character counts: 60 CJK characters can wrap past two lines at
+ *  320px while a longer latin string fits on a wide pane. Re-measured on
+ *  mount, when the answer changes, and whenever the echo's box resizes
+ *  (viewport/pane changes) via a single ResizeObserver. */
+const answerTruncated = ref(false);
+let answerObserver: ResizeObserver | null = null;
+function measureAnswerTruncation(): void {
+  const el = answerEchoEl.value;
+  if (!el) {
+    answerTruncated.value = false;
+    return;
+  }
+  answerTruncated.value = el.scrollHeight > el.clientHeight + 1;
+}
+watch(settled, (value) => {
+  if (value) {
+    receiptDismissed.value = false;
+    answerExpanded.value = false;
+    answerTruncated.value = false;
+  }
+});
+const expandLabel = computed(() => zh.value
+  ? (answerExpanded.value ? "收起全文" : "看全文")
+  : (answerExpanded.value ? "Show less" : "Show full answer"));
 const errorCode = ref<string | null>(null);
 const rootEl = ref<HTMLElement | null>(null);
 const cardEl = ref<HTMLElement | null>(null);
@@ -44,9 +83,79 @@ const permissionOutcomes = computed<Array<{ value: string; label: string }>>(() 
   { value: "reject_always", label: t("permissionRejectAlways") },
   { value: "cancel", label: t("permissionCancel") },
 ]);
+/** Kernel-confirmed receipt in the reader's language — the raw outcome code
+ *  (`accepted`, `declined`, …) is internal state, never user copy. For a
+ *  permission the kernel-confirmed answer code is the reliable source, so a
+ *  rejection still reads as a rejection instead of a generic "Submitted". */
+const outcomeLabel = computed(() => {
+  if (!settled.value) return "";
+  if (isPermission.value && typeof props.interaction.answer === "string") {
+    const chosen = permissionOutcomes.value.find((option) => option.value === props.interaction.answer);
+    if (chosen) return chosen.label;
+  }
+  if (zh.value) {
+    switch (settled.value) {
+      case "accepted": return "已提交";
+      case "declined": return "已拒绝";
+      case "cancelled": return "已取消";
+      case "withdrawn": return "已撤回";
+      case "gone": return "已失效";
+    }
+  }
+  switch (settled.value) {
+    case "accepted": return "Submitted";
+    case "declined": return "Declined";
+    case "cancelled": return "Cancelled";
+    case "withdrawn": return "Withdrawn";
+    case "gone": return "No longer available";
+  }
+});
+/** The reader's own submitted answer, echoed on the receipt so they can see
+ *  exactly what landed. Permission answers are outcome codes, not copy — the
+ *  outcome label above already says what happened for those, and their codes
+ *  are never echoed as an expandable "full text". */
+const submittedAnswer = computed(() =>
+  settled.value && !isPermission.value && typeof props.interaction.answer === "string" ? props.interaction.answer : "",
+);
+const receiptLabel = computed(() => zh.value ? "收起回执" : "Dismiss receipt");
+watch(
+  () => [submittedAnswer.value, answerExpanded.value, receiptDismissed.value] as const,
+  () => {
+    if (answerExpanded.value) return;
+    void nextTick(measureAnswerTruncation);
+  },
+  { flush: "post" },
+);
+watch(answerEchoEl, (el, previous) => {
+  if (previous) answerObserver?.unobserve(previous);
+  if (el && typeof ResizeObserver !== "undefined") {
+    answerObserver ??= new ResizeObserver(() => measureAnswerTruncation());
+    answerObserver.observe(el);
+  }
+  // Expanding swaps the echo for the full region (el becomes null); that
+  // must not clear the truncated verdict the toggle still depends on.
+  if (el) measureAnswerTruncation();
+});
+
+/** Dismiss the receipt without dropping keyboard focus onto <body>: hand
+ *  focus to THIS pane's composer. The receipt root sits inside its pane
+ *  article (`.thread-pane`), so search from there — a document-wide query
+ *  would land in the first split pane's composer, and another pane's open
+ *  question textarea is never a valid target either. */
+function dismissReceipt(): void {
+  const pane = rootEl.value?.closest<HTMLElement>(".thread-pane");
+  receiptDismissed.value = true;
+  void nextTick(() => {
+    const composer = pane?.querySelector<HTMLTextAreaElement>('[data-test="thread-composer-text"]');
+    if (composer && !composer.disabled && composer.isConnected) composer.focus({ preventScroll: true });
+  });
+}
+// Expanding deliberately leaves focus on the toggle button, so pressing it
+// again collapses immediately; the full region itself stays Tab-reachable
+// and scrollable (tabindex=0 in the template).
 
 function requestCancel(): void {
-  if (submitting.value || outcome.value !== null) return;
+  if (submitting.value || settled.value !== null) return;
   submitting.value = true;
   errorCode.value = null;
   emit("cancel");
@@ -79,6 +188,9 @@ function isActiveInsideOtherInteraction(active: Element | null, ownRoot: HTMLEle
 
 onMounted(() => {
   document.addEventListener("keydown", onOverlayKeydown, true);
+  measureAnswerTruncation();
+  // A settled receipt is non-modal inline status: never move focus into it.
+  if (settled.value) return;
   // Initial focus: move into the card only when the user is not typing and
   // no other interaction overlay already owns focus. Stealing focus here
   // would also silently choose which pending item Escape cancels.
@@ -94,6 +206,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   document.removeEventListener("keydown", onOverlayKeydown, true);
+  answerObserver?.disconnect();
+  answerObserver = null;
 });
 
 watch(
@@ -162,9 +276,65 @@ defineExpose({ finish, fail });
 </script>
 
 <template>
-  <div ref="rootEl" class="thread-interaction-overlay" data-test="thread-interaction" :data-kind="interaction.kind">
+  <div
+    ref="rootEl"
+    class="thread-interaction-root"
+    :class="settled ? 'is-settled' : 'thread-interaction-overlay'"
+    :data-settled="settled ? 'true' : undefined"
+    data-test="thread-interaction"
+    :data-kind="interaction.kind"
+  >
+    <!-- Settled receipt: short inline status in the pane flow, never a
+         dialog. It must not cover the transcript or the composer, must not
+         take focus, and collapses in place. -->
     <div
-      v-if="isPermission"
+      v-if="settled && !receiptDismissed"
+      class="thread-interaction-receipt"
+      :class="{ 'is-permission': isPermission }"
+      data-test="thread-interaction-receipt"
+    >
+      <ShieldAlert v-if="isPermission" :size="14" class="thread-interaction-receipt-icon" aria-hidden="true" />
+      <CircleHelp v-else :size="14" class="thread-interaction-receipt-icon" aria-hidden="true" />
+      <div class="thread-interaction-receipt-main">
+        <span class="thread-interaction-receipt-head">
+          <strong class="thread-interaction-outcome" role="status" data-test="thread-interaction-outcome">{{ outcomeLabel }}</strong>
+          <span v-if="prompt" class="thread-interaction-receipt-prompt" :title="prompt">{{ prompt }}</span>
+        </span>
+        <span
+          v-if="submittedAnswer && !answerExpanded"
+          ref="answerEchoEl"
+          class="thread-interaction-submitted"
+          data-test="thread-interaction-submitted-answer"
+          :title="submittedAnswer"
+        >{{ submittedAnswer }}</span>
+        <button
+          v-if="submittedAnswer && answerTruncated"
+          type="button"
+          class="thread-interaction-submitted-toggle"
+          data-test="thread-interaction-submitted-toggle"
+          :aria-expanded="answerExpanded"
+          :aria-controls="answerExpanded ? answerRegionId : undefined"
+          @click="answerExpanded = !answerExpanded"
+        >{{ expandLabel }}<ChevronDown :size="14" class="thread-interaction-toggle-chevron" :class="{ 'is-open': answerExpanded }" aria-hidden="true" /></button>
+        <span
+          v-if="submittedAnswer && answerExpanded"
+          :id="answerRegionId"
+          class="thread-interaction-submitted-full"
+          data-test="thread-interaction-submitted-full"
+          tabindex="0"
+        >{{ submittedAnswer }}</span>
+      </div>
+      <button
+        type="button"
+        class="thread-interaction-receipt-close"
+        data-test="thread-interaction-receipt-close"
+        :aria-label="receiptLabel"
+        :title="receiptLabel"
+        @click="dismissReceipt"
+      ><X :size="14" aria-hidden="true" /></button>
+    </div>
+    <div
+      v-else-if="!settled && isPermission"
       ref="cardEl"
       class="thread-interaction-card is-permission"
       data-test="thread-permission"
@@ -182,7 +352,7 @@ defineExpose({ finish, fail });
         </span>
       </header>
       <p class="thread-interaction-prompt">{{ prompt }}</p>
-      <div class="thread-permission-actions">
+      <div v-if="!settled" class="thread-permission-actions">
         <button
           v-for="option in permissionOutcomes"
           :key="option.value"
@@ -190,16 +360,16 @@ defineExpose({ finish, fail });
           class="thread-permission-action"
           :class="{ allow: option.value.startsWith('allow'), reject: option.value.startsWith('reject') }"
           :data-test="`thread-permission-${option.value}`"
-          :disabled="submitting || outcome !== null"
+          :disabled="submitting || settled !== null"
           @click="choosePermission(option.value)"
         >{{ option.label }}</button>
       </div>
       <p v-if="errorCode" class="thread-interaction-error" role="alert" data-test="thread-interaction-error" :title="errorCode">{{ errorLabel }}</p>
-      <p v-else-if="outcome" class="thread-interaction-outcome" data-test="thread-interaction-outcome">{{ outcome }}</p>
+      <p v-else-if="settled" class="thread-interaction-outcome" role="status" data-test="thread-interaction-outcome">{{ outcomeLabel }}</p>
     </div>
 
     <form
-      v-else
+      v-else-if="!settled"
       ref="cardEl"
       class="thread-interaction-card is-question"
       data-test="thread-question"
@@ -220,20 +390,22 @@ defineExpose({ finish, fail });
       <p class="thread-interaction-prompt">{{ prompt }}</p>
       <p class="thread-agent">{{ agentName }}</p>
       <textarea
+        v-if="!settled"
         ref="answerEl"
         v-model="answer"
         class="thread-interaction-input"
         data-test="thread-question-answer"
         :aria-label="t('answer')"
-        :disabled="submitting || outcome !== null"
+        :disabled="submitting || settled !== null"
         maxlength="4000"
         rows="1"
         @input="autoGrow"
         @keydown="onAnswerKeydown"
       />
+      <p v-else-if="submittedAnswer" class="thread-interaction-submitted" data-test="thread-interaction-submitted-answer">{{ submittedAnswer }}</p>
       <p v-if="errorCode" class="thread-interaction-error" role="alert" data-test="thread-interaction-error" :title="errorCode">{{ errorLabel }}</p>
-      <p v-else-if="outcome" class="thread-interaction-outcome" data-test="thread-interaction-outcome">{{ outcome }}</p>
-      <div class="thread-question-actions">
+      <p v-else-if="settled" class="thread-interaction-outcome" role="status" data-test="thread-interaction-outcome">{{ outcomeLabel }}</p>
+      <div v-if="!settled" class="thread-question-actions">
         <button type="button" class="thread-interaction-primary" data-test="thread-question-submit" :disabled="submitting || !answer.trim()" @click="submit">
           {{ t('submitAnswer') }}
         </button>
@@ -249,6 +421,112 @@ defineExpose({ finish, fail });
 </template>
 
 <style scoped>
+.thread-interaction-root.is-settled {
+  min-width: 0;
+  background: transparent;
+}
+.thread-interaction-receipt {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.375rem 0.75rem;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--accent) 5%, var(--surface));
+  font-size: 0.75rem;
+}
+.thread-interaction-receipt.is-permission {
+  background: color-mix(in srgb, var(--warning) 6%, var(--surface));
+}
+.thread-interaction-receipt-icon {
+  flex: none;
+  margin-top: 0.125rem;
+  color: var(--accent);
+}
+.thread-interaction-receipt.is-permission .thread-interaction-receipt-icon {
+  color: var(--warning);
+}
+.thread-interaction-receipt-main {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 0.125rem;
+}
+/* DOM order is head -> toggle -> expanded region so a natural Tab from
+ *  the (still focused) toggle enters the expanded text; CSS order keeps
+ *  the visual layout head -> text -> toggle unchanged. No focus trap:
+ *  Tab continues on to the receipt close button and the composer. */
+.thread-interaction-receipt-head { order: 0; }
+.thread-interaction-receipt-main > .thread-interaction-submitted { order: 1; }
+.thread-interaction-receipt-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.375rem;
+  min-width: 0;
+}
+.thread-interaction-receipt-head .thread-interaction-outcome {
+  flex: none;
+  color: var(--fg);
+  font-size: 0.75rem;
+  font-weight: 650;
+}
+.thread-interaction-receipt-prompt {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread-interaction-submitted-full {
+  order: 1;
+  display: block;
+  max-height: min(38dvh, 18rem);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  color: var(--fg);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  overscroll-behavior: contain;
+}
+.thread-interaction-submitted-full:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.thread-interaction-submitted-toggle {
+  order: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: 2rem;
+  margin: 0;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+.thread-interaction-submitted-toggle:active { background: var(--fill-hover); }
+.thread-interaction-submitted-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.thread-interaction-toggle-chevron { transition: transform var(--dur-fast, 120ms) var(--ease, cubic-bezier(.23, 1, .32, 1)); }
+.thread-interaction-toggle-chevron.is-open { transform: rotate(180deg); }
+.thread-interaction-receipt-close {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  min-width: 2.75rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+.thread-interaction-receipt-close:hover { background: var(--fill-hover); color: var(--fg); }
+.thread-interaction-receipt-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .thread-interaction-overlay {
   position: absolute;
   inset: 0;
@@ -405,11 +683,28 @@ defineExpose({ finish, fail });
   color: var(--fg-muted);
   font-size: 0.75rem;
 }
+.thread-interaction-submitted {
+  display: block;
+  margin: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  color: var(--fg);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  /* Two-line selectable echo; when the clamp actually hides text
+     (measured, see answerTruncated) the toggle below expands it inline. */
+  max-height: calc(1.45em * 2);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
 @keyframes interaction-pop {
   from { opacity: 0; transform: translateY(8px) scale(0.98); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 @media (max-width: 480px) {
+  .thread-interaction-receipt { padding: 0.375rem 0.5rem; }
   .thread-interaction-overlay {
     padding: 0.5rem;
   }
@@ -433,7 +728,9 @@ defineExpose({ finish, fail });
   .thread-interaction-input,
   .thread-permission-action,
   .thread-interaction-primary,
-  .thread-interaction-secondary {
+  .thread-interaction-secondary,
+  .thread-interaction-submitted-toggle,
+  .thread-interaction-receipt-close {
     min-height: 2.75rem;
   }
 }
@@ -441,5 +738,7 @@ defineExpose({ finish, fail });
   .thread-interaction-card {
     animation: none;
   }
+  .thread-interaction-receipt-close { transition: none; }
+  .thread-interaction-toggle-chevron { transition: none; }
 }
 </style>

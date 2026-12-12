@@ -195,7 +195,10 @@ const cases: OverrideCase[] = [
   },
   {
     name: "desktop.view",
-    nativeTestId: "thread-desktop",
+    // The native default surface is the encoded-stream panel; the
+    // RFB `thread-desktop` section only renders after an explicit
+    // legacy switch, so the restore check expects the stream id.
+    nativeTestId: "desktop-stream",
     actions: ["open", "close", "submitCredentials", "toggleSmooth", "toggleFit", "fullscreen"],
     mount: (store, host) => mount(ThreadDesktop, { props: { store, scope, active: false }, global: { provide: provide(host) } }),
   },

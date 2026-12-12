@@ -153,6 +153,7 @@ describe("PluginsPanel", () => {
     await wrapper.get('[data-test="plugin-market"] form').trigger("submit");
     await flushPromises();
     expect(fake.calls.find((call) => call.name === "plugin.market.install")?.input).toEqual({ kind: "npm", spec: "@scope/plugin" });
+    expect(fake.calls.find((call) => call.name === "plugin.market.install")?.routing).toEqual({ instanceId: "i1" });
 
     await wrapper.get('[data-test="plugins-tab-local"]').trigger("click");
     await wrapper.get('[data-test="local-plugin-path"]').setValue("D:/plugins/private");
@@ -184,9 +185,11 @@ describe("PluginsPanel", () => {
     await wrapper.get('[data-test="plugin-reload-acme"]').trigger("click");
     await flushPromises();
     expect(fake.calls.find((call) => call.name === "plugin.market.reload")?.input).toEqual({ pluginId: "acme" });
+    expect(fake.calls.find((call) => call.name === "plugin.market.reload")?.routing).toEqual({ instanceId: "i1" });
     await wrapper.get('[data-test="plugin-uninstall-acme"]').trigger("click");
     await flushPromises();
     expect(fake.calls.find((call) => call.name === "plugin.market.uninstall")?.input).toEqual({ pluginId: "acme" });
+    expect(fake.calls.find((call) => call.name === "plugin.market.uninstall")?.routing).toEqual({ instanceId: "i1" });
 
     await wrapper.get('[data-test="plugins-tab-local"]').trigger("click");
     await wrapper.get('[data-test="plugin-create-with-agent"]').trigger("click");

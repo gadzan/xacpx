@@ -18,6 +18,7 @@ Use `XACPX_DEFAULT_WEB_PORT=<port>` for a one-process port override. Set `XACPX_
 ```
 xacpx run | start | status | stop | restart
 xacpx update [--all | <name>]
+xacpx auto-update status|enable|disable [--window HH:00+Hh]
 xacpx channel | ch  list | show | add | login | logout | rm | enable | disable  [--account <id>]
 xacpx plugin  list | add | install | update | remove | uninstall | enable | disable | doctor | data | known
 xacpx web  status | use <dir|builtin> | preview <dir> | reset | scaffold <name> [--template minimal|blank] [--activate] [--overwrite]
@@ -59,6 +60,21 @@ xacpx update <name>     # update a single target (the core, or a specific plugin
 - To manage a single plugin's version directly, use `xacpx plugin update <name>` (see [Channels](#channels-xacpx-channel) / [Plugins](#plugins-xacpx-plugin) below).
 - After updating, run `xacpx restart` so a running daemon loads the new version.
 - The legacy `weacpx-compat` package has been removed. Install `@ganglion/xacpx` and the channel plugins you need directly.
+
+## Idle auto-update — `xacpx auto-update`
+
+`xacpx auto-update` manages the daemon's idle auto-update policy in `config.json` (`autoUpdate` section). It is off by default, and writes take effect on the daemon's next poll round — no restart needed. Other config fields in the same file are preserved.
+
+```bash
+xacpx auto-update status                          # saved policy + daemon liveness/runtime notes
+xacpx auto-update enable                        # allow idle updates (still gated by runtime/busy/window policy)
+xacpx auto-update enable --window 03:00+2h      # only between 03:00 and 05:00 local time (wraps past midnight)
+xacpx auto-update disable                       # always available, including on unsupported runtimes
+```
+
+- `--window` takes `HH:00+Hh` (start hour 0-23, length 1-24 hours). Without it, a previously saved window/quiet period stays as-is.
+- `status` always shows the saved config and daemon liveness/PID, and is read-only (it never creates a missing config). The daemon's running version, runtime kind and block reason are shown as unavailable: there is no local CLI-to-daemon channel, and they are never guessed from this CLI's own build. A failed daemon query is reported as indeterminate, not stopped.
+- Enabling only flips the policy switch: the daemon still refuses to update on dev/unsupported runtimes, while busy, outside the window, or in backoff. `disable` never depends on runtime support.
 
 ## Channels — `xacpx channel`
 
