@@ -36,7 +36,11 @@ const noticeEl = ref<HTMLElement | null>(null);
 let timer: ReturnType<typeof setInterval> | null = null;
 let resizeObserver: ResizeObserver | null = null;
 let publishedTarget: HTMLElement | null = null;
-let inFlight = false;
+/** Captured at every scope (re)start: each instance visit is a new
+ *  scope, so a result from an earlier visit to the SAME instance id
+ *  must not be mistaken for the current visit's. */
+let scopeToken = 0;
+let statusInFlightToken = 0;
 let mounted = false;
 
 const english = computed(() => resolveThreadLocale(props.locale) === "en");
@@ -67,27 +71,33 @@ const visible = computed(() => Boolean(props.instanceId) && Boolean(lease.value?
 
 async function refresh(): Promise<void> {
   const instanceId = props.instanceId;
-  if (!instanceId || inFlight) return;
-  inFlight = true;
+  const token = scopeToken;
+  if (!instanceId || statusInFlightToken === token) return;
+  statusInFlightToken = token;
+  const isCurrent = (): boolean => mounted && token === scopeToken && instanceId === props.instanceId;
   try {
     const result = await props.store.rpc<{ active?: boolean; lease?: HostLease }>(
       "plugin.remote_ctrl.lease.status",
       { instanceId },
     );
-    if (!mounted || instanceId !== props.instanceId) return;
+    if (!isCurrent()) return;
     lease.value = result?.active && result.lease?.leaseId ? result.lease : null;
   } catch {
     // Plugin missing or unreachable: no banner rather than a false claim.
-    if (mounted && instanceId === props.instanceId) lease.value = null;
+    if (isCurrent()) lease.value = null;
   } finally {
-    inFlight = false;
+    // Only this scope's own read may clear its in-flight marking; a
+    // stale read finishing must not unblock or block the current scope.
+    if (statusInFlightToken === token) statusInFlightToken = 0;
   }
 }
 
 async function disconnect(): Promise<void> {
   const leaseId = lease.value?.leaseId;
   const instanceId = props.instanceId;
+  const token = scopeToken;
   if (!leaseId || !instanceId || busy.value) return;
+  const isCurrent = (): boolean => mounted && token === scopeToken && instanceId === props.instanceId;
   busy.value = true;
   releaseError.value = "";
   try {
@@ -96,18 +106,18 @@ async function disconnect(): Promise<void> {
       leaseId,
       reason: "user-stop",
     });
-    // The reader may have switched instances while this release was in
-    // flight: a late outcome for the old instance must not clear or
-    // rewrite the new instance's own notice.
-    if (mounted && instanceId === props.instanceId) lease.value = null;
+    // The reader may have switched instances (or left and returned to
+    // this one) while this release was in flight: a late outcome from a
+    // previous scope must not clear or rewrite the current scope's notice.
+    if (isCurrent()) lease.value = null;
   } catch (cause) {
-    if (mounted && instanceId === props.instanceId) {
+    if (isCurrent()) {
       releaseError.value = cause instanceof Error ? cause.message : String(cause);
     }
   } finally {
-    // Only the instance that started this disconnect may release its
-    // busy state; after a switch the new instance owns the button.
-    if (mounted && instanceId === props.instanceId) busy.value = false;
+    // Only the scope that started this disconnect may release its busy
+    // state; after a switch the new scope owns the button.
+    if (isCurrent()) busy.value = false;
   }
 }
 
@@ -118,6 +128,13 @@ function stopPolling(): void {
 
 function startPolling(): void {
   stopPolling();
+  // Every (re)start is a new scope — instance change, or a pollMs-only
+  // change which merely retimes the same instance's reads. Bumping the
+  // token makes any earlier visit's in-flight result inert, while
+  // statusInFlightToken resets so this scope reads immediately instead
+  // of waiting out the previous scope's pending read.
+  scopeToken += 1;
+  statusInFlightToken = 0;
   // A new instance owns this row now: drop the previous instance's
   // lease, error and busy state before its status arrives, so the old
   // banner (and its Disconnect) never shows as the new instance's.

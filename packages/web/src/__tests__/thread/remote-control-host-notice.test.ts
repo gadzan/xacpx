@@ -152,6 +152,126 @@ describe("host being-controlled notice", () => {
     wrapper.unmount();
   });
 
+  // A still-pending status read for the previous instance must not
+  // block the new instance's first read: the shared in-flight flag is
+  // per-scope state, and the old read finishing must not clear the new
+  // scope's in-flight marking either.
+  it("reads the new instance immediately while the old instance's status is still pending", async () => {
+    let resolveA!: (value: unknown) => void;
+    const aStatus = new Promise<unknown>((resolve) => { resolveA = resolve; });
+    const statusCalls: string[] = [];
+    const fake = fakeClient({
+      "plugin.remote_ctrl.lease.status": (input) => {
+        const { instanceId } = input as { instanceId?: string };
+        statusCalls.push(instanceId ?? "");
+        if (instanceId === "i2") return { active: true, lease: { leaseId: "lease-B", holderName: "Ben", transport: "rfb" } };
+        return aStatus;
+      },
+      "plugin.remote_ctrl.lease.release": () => ({ ok: true, stopReason: "user-stop" }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(RemoteControlNotice, { props: { store, instanceId: "i1" } });
+    await flushPromises();
+    expect(wrapper.find('[data-test="remote-control-notice"]').exists()).toBe(false);
+
+    await wrapper.setProps({ instanceId: "i2" });
+    await flushPromises();
+    // B issued its own status read right away and shows its own lease,
+    // without waiting for A's pending read or the next poll tick.
+    expect(statusCalls).toEqual(["i1", "i2"]);
+    expect(wrapper.get('[data-test="remote-control-notice-holder"]').text()).toContain("Ben");
+
+    // A's late completion is inert for B: still Ben, no clobber.
+    resolveA({ active: true, lease: { leaseId: "lease-A", holderName: "Ada", transport: "webrtc" } });
+    await flushPromises();
+    expect(wrapper.get('[data-test="remote-control-notice-holder"]').text()).toContain("Ben");
+    wrapper.unmount();
+  });
+
+  // Returning to a previously shown instance starts a NEW scope for it:
+  // a status/disconnect still in flight from the earlier visit to the
+  // same instance id must not be mistaken for the current visit's
+  // result (comparing instanceId alone cannot tell them apart).
+  it("ignores a stale status from an earlier visit to the same instance", async () => {
+    const pending: Array<(value: unknown) => void> = [];
+    const fake = fakeClient({
+      "plugin.remote_ctrl.lease.status": (input) => {
+        const { instanceId } = input as { instanceId?: string };
+        if (instanceId === "i2") return { active: true, lease: { leaseId: "lease-B", holderName: "Ben", transport: "rfb" } };
+        return new Promise<unknown>((resolve) => { pending.push(resolve); });
+      },
+      "plugin.remote_ctrl.lease.release": () => ({ ok: true, stopReason: "user-stop" }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(RemoteControlNotice, { props: { store, instanceId: "i1" } });
+    await flushPromises();
+    await wrapper.setProps({ instanceId: "i2" });
+    await flushPromises();
+    expect(wrapper.get('[data-test="remote-control-notice-holder"]').text()).toContain("Ben");
+
+    await wrapper.setProps({ instanceId: "i1" });
+    await flushPromises();
+    // New visit to i1 issued its own read; the first visit's pending
+    // read is still open (second i1 request). Resolving the FIRST (stale)
+    // one with an old lease must not surface as the current visit's state.
+    expect(pending).toHaveLength(2);
+    pending[0]({ active: true, lease: { leaseId: "lease-OLD", holderName: "OldAda", transport: "webrtc" } });
+    await flushPromises();
+    expect(wrapper.find('[data-test="remote-control-notice"]').exists()).toBe(false);
+
+    pending[1]({ active: true, lease: { leaseId: "lease-NEW", holderName: "NewAda", transport: "webrtc" } });
+    await flushPromises();
+    expect(wrapper.get('[data-test="remote-control-notice-holder"]').text()).toContain("NewAda");
+    wrapper.unmount();
+  });
+
+  it("does not let a stale Disconnect from an earlier visit clear the new visit's busy or lease", async () => {
+    const releases: Array<(value: unknown) => void> = [];
+    const fake = fakeClient({
+      "plugin.remote_ctrl.lease.status": (input) => {
+        const { instanceId } = input as { instanceId?: string };
+        return instanceId === "i2"
+          ? { active: true, lease: { leaseId: "lease-B", holderName: "Ben", transport: "rfb" } }
+          : { active: true, lease: { leaseId: "lease-A", holderName: "Ada", transport: "webrtc" } };
+      },
+      "plugin.remote_ctrl.lease.release": (input) => {
+        const { instanceId } = input as { instanceId?: string };
+        if (instanceId !== "i1") return { ok: true, stopReason: "user-stop" };
+        return new Promise<unknown>((resolve) => { releases.push(resolve); });
+      },
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(RemoteControlNotice, { props: { store, instanceId: "i1" } });
+    await flushPromises();
+    // First visit: Disconnect in flight, then leave for i2 and come back.
+    await wrapper.get('[data-test="remote-control-notice-disconnect"]').trigger("click").catch(() => undefined);
+    await flushPromises();
+    expect(releases).toHaveLength(1);
+    expect((wrapper.get('[data-test="remote-control-notice-disconnect"]').element as HTMLButtonElement).disabled).toBe(true);
+    await wrapper.setProps({ instanceId: "i2" });
+    await flushPromises();
+    await wrapper.setProps({ instanceId: "i1" });
+    await flushPromises();
+    expect(wrapper.get('[data-test="remote-control-notice-holder"]').text()).toContain("Ada");
+    // New visit's own Disconnect goes in flight (busy, second release);
+    // the stale first-visit release then succeeds late — it must neither
+    // clear the new visit's lease nor release its busy state.
+    await wrapper.get('[data-test="remote-control-notice-disconnect"]').trigger("click").catch(() => undefined);
+    await flushPromises();
+    expect(releases).toHaveLength(2);
+    expect((wrapper.get('[data-test="remote-control-notice-disconnect"]').element as HTMLButtonElement).disabled).toBe(true);
+    releases[0]({ ok: true, stopReason: "user-stop" });
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.find('[data-test="remote-control-notice"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="remote-control-notice-holder"]').text()).toContain("Ada");
+    expect((wrapper.get('[data-test="remote-control-notice-disconnect"]').element as HTMLButtonElement).disabled).toBe(true);
+    releases[1]({ ok: true, stopReason: "user-stop" });
+    await flushPromises();
+    expect(wrapper.find('[data-test="remote-control-notice"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it("renders nothing when the remote-control plugin is missing", async () => {
     const fake = fakeClient({
       "plugin.remote_ctrl.lease.status": () => {
