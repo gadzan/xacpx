@@ -114,7 +114,17 @@ The Web composer can pin one conversation back to the official `/status` handler
 
 `plugin.commands.list` marks only the `/status` row with an optional `executor`: `"instance"` while a replacement is effective, `"official"` when the replaceable default itself runs, and absent when that `/status` cannot be pinned (the default is no longer loaded) or for any other command. The value comes from the live kernel entries, not from a description or plugin name, and it is an instance fact: a conversation pinned to `official` still reports `"instance"`.
 
-Compatibility is one-way: the request shape is unchanged and every other row keeps its old keys, so older clients simply do not see the field. A missing `executor` means **unknown**, not `"official"`, and an old client shows no switch affordance rather than guessing.
+Compatibility is one-way: the request shape is unchanged and no row loses a key, so older clients simply do not see a field. A missing `executor` means **unknown**, not `"official"`, and an old client shows no switch affordance rather than guessing.
+
+### Command source on the list row
+
+A command registered by a host-mounted plugin carries an optional `sourcePluginId`: the id of the plugin that registered the effective handler for that row. The kernel's own built-in commands omit it, and so does every row from a daemon that predates the field.
+
+Attribution comes only from the plugin host's record of the plugin it started: the host issues one opaque token per activation, keeps the token → id mapping private, and looks a registration up by that exact object. A plugin cannot name a source — `CommandSpec` has no such field, a spec carrying `sourcePluginId` is ignored, and a context property the plugin extends itself does not move the row to another plugin. This is attribution, not isolation: plugins run in-process as trusted code, and the field is descriptive metadata rather than a boundary.
+
+The field follows the effective row, exactly like `executor`: while a plugin holds a replacement for `/status` (or any other name), the visible row reports that plugin, and stopping it returns the official row with no source. Host-mounted official blocks report their own ids as well; only the kernel's built-ins are unmarked. Pause/resume needs nothing special — a stopped plugin's rows disappear and a re-enabled plugin registers again under its own id.
+
+A client that predates the field renders every row as before, so absence means **unknown provenance**, not "official".
 
 ## Channel behavior
 

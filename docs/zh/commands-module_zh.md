@@ -14,7 +14,7 @@ Slash 命令是内核服务，不是频道功能。所有输入界面共用同�
 
 - 频道输入通过 `ChannelBridge` 进入；Web 输入框调用 `plugin.commands.exec`，参数为 `{ instanceId, threadId, text }`，`handled === true` 时直接渲染 `reply`。
 - `handled === false` 或命令 RPC 不可用时，Web 输入框会把同一段文本交给 `turns.send`，不会显示命令错误。因此 `/etc/hosts` 这样的路径仍会到达 agent。
-- `plugin.commands.list` 返回 `{ commands: [{ name, aliases, description, usage?, executor? }] }` 供 Web 展示斜杠提示；输入框在第一次出现开头的 `/` 时懒加载。
+- `plugin.commands.list` 返回 `{ commands: [{ name, aliases, description, usage?, executor?, sourcePluginId? }] }` 供 Web 展示斜杠提示；输入框在第一次出现开头的 `/` 时懒加载。
 - `CommandsPlugin.execute()` 只解析已注册的名字。未知的 `/foo` 会落回普通文本发给 Agent，不算命令错误。
 - 命令结果可以是文本、`{ text, threadId?, silent? }` 或它们的 Promise。
 - `threadId` 会把当前聊天绑定到 Thread（`/thread new`、`/thread use` 使用）。
@@ -129,7 +129,21 @@ Web 输入框可以把单个会话钉回官方的 `/status` 处理器，而实�
 
 该值取自内核里真实存活的条目，不看描述也不看插件名。**标志存在**才表示支持按会话选择；**标志的值**是实例当前状态，偏好可以从它切走。
 
-客户端兼容是单向的：请求形状不变，其它每一行保持原有键，早于该字段的客户端根本看不到它。所以缺失 `executor` 的含义是**未知**，而不是 `"official"`；旧客户端不展示切换入口，也不去猜一个值。
+客户端兼容是单向的：请求形状不变，没有一行会丢键，早于某个字段的客户端根本看不到它。所以缺失 `executor` 的含义是**未知**，而不是 `"official"`；旧客户端不展示切换入口，也不去猜一个值。
+
+#### 列表行上的 `sourcePluginId`
+
+由宿主挂载的插件注册的命令，行上带可选字段 `sourcePluginId`：注册该行生效处理器的插件 id。
+
+| 存在 | 缺失 |
+| --- | --- |
+| 这条命令来自某个插件，值就是它的插件 id | 内核自带的内置命令；以及早于该字段的守护进程返回的所有行 |
+
+归属只来自宿主自己对“启动哪个插件”的记录：宿主每次启动发放一枚不透明令牌，令牌 → id 的映射留在宿主内部，读时按这个对象本身查。`CommandSpec` 里没有来源字段，写在 spec 上的 `sourcePluginId` 会被忽略，插件自己 `extend` 出来的上下文属性也不能把这一行挪到别的插件名下。这是归属说明，不是隔离：插件与宿主同进程运行，属于可信代码，该字段只是描述性元数据，不构成边界。
+
+该字段跟 `executor` 一样跟随**生效行**：插件握着 `/status`（或任何其它名字）的替换时，用户看到的那一行报的就是这个插件；停用插件后回到官方行，不带来源。宿主挂载的官方块也报自己的 id，只有内核内置命令不带标记。暂停/恢复不需要特殊处理：停用的行消失，重新启用的插件以自身 id 重新注册。
+
+早于该字段的客户端照旧渲染每一行，因此缺失表示**来源未知**，而不是“官方”。
 
 ## 5. 频道行为
 

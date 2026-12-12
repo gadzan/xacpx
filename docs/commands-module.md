@@ -14,7 +14,7 @@ inbound text
 
 - Channel input enters through `ChannelBridge`; the Web composer calls `plugin.commands.exec` with `{ instanceId, threadId, text }` and renders `reply` when `handled === true`.
 - When `handled === false`, or the command RPC is unavailable, the Web composer sends the same text through `turns.send` without surfacing a command error. Paths such as `/etc/hosts` therefore still reach the agent.
-- `plugin.commands.list` returns `{ commands: [{ name, aliases, description, usage?, executor? }] }` for Web slash hints; the composer loads it lazily on the first leading `/`.
+- `plugin.commands.list` returns `{ commands: [{ name, aliases, description, usage?, executor?, sourcePluginId? }] }` for Web slash hints; the composer loads it lazily on the first leading `/`.
 - `CommandsPlugin.execute()` parses only registered names. An unknown `/foo` falls through and is sent to the agent as ordinary text; it is not a command error.
 - A command result can be text, `{ text, threadId?, silent? }`, or a promise of either.
 - `threadId` binds the current chat to a Thread (used by `/thread new` and `/thread use`).
@@ -129,7 +129,21 @@ The Web composer may pin one conversation back to the official `/status` handler
 
 The value is read from the live kernel entries, never from a description or a plugin name. Its **presence** is what tells a client the per-conversation preference is supported; its **value** is the instance's current state, which a preference can move away from.
 
-Client compatibility is one-way by design: the request shape is unchanged, every other row keeps exactly its old keys, and a client that predates this field simply does not see it. A missing `executor` therefore means **unknown** — not `"official"` — so an old client shows no switch affordance rather than guessing.
+Client compatibility is one-way by design: the request shape is unchanged, no row loses a key, and a client that predates a field simply does not see it. A missing `executor` therefore means **unknown** — not `"official"` — so an old client shows no switch affordance rather than guessing.
+
+#### `sourcePluginId` on the list row
+
+A command registered by a host-mounted plugin carries an optional `sourcePluginId`: the id of the plugin that registered the effective handler for that row.
+
+| present | absent |
+| --- | --- |
+| a plugin provides this command; the value is its plugin id | the kernel's own built-in commands, and every row from a daemon that predates the field |
+
+Attribution comes only from the host's own record of the plugin it started: the host issues one opaque token per activation, keeps the token → id mapping private, and looks a registration up by that exact object. `CommandSpec` has no source field, a spec carrying `sourcePluginId` is ignored, and a context property a plugin extends itself does not move the row to another plugin. This is attribution, not isolation — plugins run in the same process as trusted code, and the field is descriptive metadata rather than a boundary.
+
+The field follows the **effective** row, exactly like `executor`: while a plugin holds a replacement for `/status` (or any other name), the visible row reports that plugin, and stopping the plugin returns the official row with no source. Host-mounted official blocks report their own ids as well; only the kernel's built-ins are unmarked. Pause/resume is not special — a stopped plugin's rows disappear and a re-enabled plugin registers again under its own id.
+
+A client that predates the field renders every row as it does today, so absence means **unknown provenance**, not "official".
 
 ## 5. Channel behavior
 
