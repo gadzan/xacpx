@@ -263,14 +263,15 @@ describe("CollabHubDrawer collaboration modes", () => {
   });
 
   // Target/draft ownership for a late partial result: the reader may
-  // edit the NEXT message (text and/or recipients) while a fan-out is
-  // still in flight. The late merge must report the old round honestly
-  // but only auto-narrow the selection to proven-undelivered peers when
-  // content and recipients are still exactly that round's. Any drift —
-  // including a whitespace-only text edit — keeps the reader's current
-  // text and selection untouched, shows a hint other than “press Send
-  // to retry those”, and never lets a confirmed or unconfirmed peer of
-  // the old round become an auto-retry target.
+  // edit the NEXT message while a fan-out is still in flight. The late
+  // merge always reports the old round honestly, but only auto-narrows
+  // to proven-undelivered peers while the reader is still on that
+  // round — same effective (trimmed) payload and same recipients. A
+  // real text change or an explicit recipient change starts the next
+  // message: keep the current text/selection and show the next-message
+  // hint instead of “press Send to retry those”. A whitespace-only
+  // edit keeps the raw text verbatim yet is still the same round, so
+  // the next Send carries the same trimmed payload to proven peers only.
   it("retries only the proven peer when nothing was edited in flight (S1)", async () => {
     const gate = deferred<{ ok: true }>();
     const retry: string[] = [];
@@ -418,12 +419,15 @@ describe("CollabHubDrawer collaboration modes", () => {
     void wrapper;
   });
 
-  it("treats a whitespace-only in-flight edit as drift for the partial merge", async () => {
+  it("keeps a whitespace-only edit on the same round: only the proven peer receives the same payload again", async () => {
     const gate = deferred<{ ok: true }>();
+    const secondPress: Array<{ target: string; task: string }> = [];
+    let firstRound = true;
     const { store } = makeCollabStore({
       "plugin.collab.delegate": (input) => {
-        const target = (input as { targetThreadId?: string }).targetThreadId ?? "";
-        if (target === "t-session") return gate.promise.then(() => { throw Object.assign(new Error("gone"), { code: "not-found" }); });
+        const { targetThreadId, task } = input as { targetThreadId?: string; task?: string };
+        if (!firstRound) secondPress.push({ target: targetThreadId ?? "", task: task ?? "" });
+        if (firstRound && targetThreadId === "t-session") return gate.promise.then(() => { throw Object.assign(new Error("gone"), { code: "not-found" }); });
         return { ok: true };
       },
     });
@@ -436,17 +440,72 @@ describe("CollabHubDrawer collaboration modes", () => {
     await setChecked(byTest("collab-target-t-session") as HTMLInputElement, true);
     await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "first task");
     await click(byTest("collab-hub-send"));
-    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "first task\n");
+    // Whitespace-only in-flight edit, recipients untouched: the raw
+    // text survives verbatim, but this is still the same round.
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "first task\n  ");
+    firstRound = false;
     gate.resolve({ ok: true });
     await flushPromises();
     await flushPromises();
 
-    // Same trimmed payload, but the reader already started the next line:
-    // no auto-narrowing, and the confirmed peer is not re-targeted.
-    expect((byTest("collab-target-t-bot") as HTMLInputElement).checked).toBe(true);
+    // Narrowed to the proven peer (the confirmed bot is not retried),
+    // raw input preserved, and the retry hint — not the next-message hint.
+    expect((byTest("collab-target-t-bot") as HTMLInputElement).checked).toBe(false);
+    expect((byTest("collab-target-t-session") as HTMLInputElement).checked).toBe(true);
+    expect((byTest("collab-hub-text") as HTMLTextAreaElement).value).toBe("first task\n  ");
+    expect(document.querySelector('[data-test="collab-hub-sent-hint"]')).toBeNull();
+    expect(byTest("collab-hub-partial").textContent).toContain("Ship the release");
+    expect(byTest("collab-hub-partial").textContent).toContain("press Send again to retry just those");
+    await click(byTest("collab-hub-send"));
+    await flushPromises();
+    await flushPromises();
+    // Second Send: the same trimmed payload goes only to the proven peer;
+    // its success then clears the (second round's) unchanged raw text.
+    expect(secondPress).toEqual([{ target: "t-session", task: "first task" }]);
+    expect((byTest("collab-hub-text") as HTMLTextAreaElement).value).toBe("");
+    void wrapper;
+  });
+
+  it("keeps a whitespace-only edit off the unconfirmed peer too: only the proven peer is retried", async () => {
+    const gate = deferred<{ ok: true }>();
+    const secondPress: string[] = [];
+    let firstRound = true;
+    const { store } = makeCollabStore({
+      "plugin.collab.delegate": (input) => {
+        const target = (input as { targetThreadId?: string }).targetThreadId ?? "";
+        if (!firstRound) secondPress.push(target);
+        if (!firstRound) return { ok: true };
+        if (target === "t-session") return gate.promise.then(() => { throw Object.assign(new Error("gone"), { code: "not-found" }); });
+        return gate.promise.then(() => { throw Object.assign(new Error("dispatch failed"), { code: "collab-dispatch-failed" }); });
+      },
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    await click(byTest("collab-mode-delegate"));
+    await setChecked(byTest("collab-target-t-bot") as HTMLInputElement, true);
+    await setChecked(byTest("collab-target-t-session") as HTMLInputElement, true);
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "first task");
+    await click(byTest("collab-hub-send"));
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "first task\n");
+    firstRound = false;
+    gate.resolve({ ok: true });
+    await flushPromises();
+    await flushPromises();
+
+    // t-bot stayed unconfirmed (never auto-selected), t-session is the
+    // proven retry; the whitespace edit did not revive either old peer
+    // beyond that, and the raw text is untouched.
+    expect((byTest("collab-target-t-bot") as HTMLInputElement).checked).toBe(false);
     expect((byTest("collab-target-t-session") as HTMLInputElement).checked).toBe(true);
     expect((byTest("collab-hub-text") as HTMLTextAreaElement).value).toBe("first task\n");
-    expect(byTest("collab-hub-sent-hint").textContent).toContain("next message");
+    expect(byTest("collab-hub-partial").textContent).toContain("Ada the Bot");
+    expect(document.querySelector('[data-test="collab-hub-sent-hint"]')).toBeNull();
+    await click(byTest("collab-hub-send"));
+    await flushPromises();
+    await flushPromises();
+    expect(secondPress).toEqual(["t-session"]);
     void wrapper;
   });
 
