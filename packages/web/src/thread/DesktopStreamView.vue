@@ -71,6 +71,14 @@ interface ViewerPeer {
   onIceCandidate(listener: (candidate: SignalCandidate | null) => void): void;
   /** "connected" once media can flow; anything else means the picture failed. */
   connectionState(): string;
+  /**
+   * Terminal transitions of this peer after the picture went live. A real
+   * browser reports connected -> disconnected (ICE re-pairing, ~6s) -> failed
+   * when the remote machine is gone, so `failed` and `closed` (the connection
+   * ended while we did not close it) mean the picture will not resume by
+   * itself. `disconnected` alone is not terminal.
+   */
+  onConnectionState?(listener: (state: string) => void): void;
   close(): void;
 }
 type CreateViewerPeer = () => ViewerPeer;
@@ -82,7 +90,11 @@ function createBrowserPeer(): ViewerPeer {
   if (typeof RTCPeerConnection === "undefined") throw new Error("this browser has no RTCPeerConnection");
   const pc = new RTCPeerConnection();
   let state = "new";
-  pc.addEventListener("connectionstatechange", () => { state = pc.connectionState; });
+  const stateListeners: Array<(state: string) => void> = [];
+  pc.addEventListener("connectionstatechange", () => {
+    state = pc.connectionState;
+    for (const listener of [...stateListeners]) listener(state);
+  });
   return {
     addTransceiver: (kind, options) => pc.addTransceiver(kind, options),
     createOffer: async () => {
@@ -114,6 +126,7 @@ function createBrowserPeer(): ViewerPeer {
       });
     },
     connectionState: () => (state === "new" ? pc.connectionState : state),
+    onConnectionState: (listener) => { stateListeners.push(listener); },
     close: () => pc.close(),
   };
 }
@@ -162,8 +175,32 @@ function stopPump(): void {
 }
 
 function closePeer(): void {
-  try { peer?.close(); } catch { /* already closed */ }
+  // Drop our reference first: the peer reports `closed` from inside close(), and
+  // that transition is ours, not a live picture dying under the reader.
+  const connection = peer;
   peer = null;
+  try { connection?.close(); } catch { /* already closed */ }
+}
+
+/**
+ * The peer is the picture. Once the picture is live, a terminal peer state
+ * (`failed`, or `closed` from a connection we did not close) means it cannot
+ * resume on its own: say so on the surface the panel already has and keep the
+ * Retry entry, which re-opens over the same transport preference. A brief
+ * `disconnected` is ignored: the browser escalates it to `failed` only when the
+ * link never comes back, and a temporary flap resumes the same track.
+ */
+function watchPeer(connection: ViewerPeer, epoch: number): void {
+  connection.onConnectionState?.((state) => {
+    if (epoch !== instanceEpoch || peer !== connection || phase.value !== "live") return;
+    if (state !== "failed" && state !== "closed") return;
+    // Stop advertising a transport the reader can no longer watch.
+    transport.value = null;
+    fail(new Error(tr(
+      "The live picture disconnected. Retry to reconnect over the same transport.",
+      "实时画面已断开，可重试用同一传输重新连接。",
+    )));
+  });
 }
 
 function paint(frame: { contentType: string; dataBase64: string; reused?: boolean }): void {
@@ -436,6 +473,7 @@ async function start(): Promise<void> {
       if (epoch !== instanceEpoch) return;
       transport.value = "webrtc";
       phase.value = "live";
+      if (peer) watchPeer(peer, epoch);
       return;
     } catch (error) {
       closePeer();
