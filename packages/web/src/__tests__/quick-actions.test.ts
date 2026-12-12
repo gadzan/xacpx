@@ -496,4 +496,329 @@ describe("composer quick action chips", () => {
     expect(wrapper.get('[data-test="composer-quick-action"]').attributes("disabled")).toBeDefined();
     host.dispose();
   });
+
+  // A third-party plugin that takes over the official /status chip with its
+  // own text, registered through the same public contract.
+  async function statusTakeoverHost(text = "/status summary"): Promise<PluginUIHost> {
+    const { store: hostStore } = setupStore();
+    const host = new PluginUIHost({
+      store: hostStore,
+      safeMode: false,
+      getState: () => workbenchState(),
+      loadModule: async () => ({
+        activate(ui: WorkbenchUI) {
+          ui.registerQuickAction({
+            id: "core:status",
+            label: "Status summary",
+            text,
+            description: "Show status summary",
+            priority: 20,
+          });
+        },
+      }),
+    });
+    await host.syncBuiltInPlugins(quickActionActivations());
+    await host.sync([lateManifest("status-summary-plugin")]);
+    await flushPromises();
+    return host;
+  }
+
+  async function mountSlashComposer(host: PluginUIHost, commands: Array<{ name: string; aliases: string[]; description: string; hasInput: boolean }>) {
+    const wrapper = mount(ThreadComposer, {
+      props: { adapter: adapterFor("session"), store, draftKey: "i1:t1", commands },
+      attachTo: document.body,
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    await flushPromises();
+    return wrapper;
+  }
+
+  async function commandItemTexts(wrapper: Awaited<ReturnType<typeof mountSlashComposer>>): Promise<string[]> {
+    await vi.waitFor(() => {
+      expect(wrapper.findAll('[data-test="thread-command-item"]').length).toBeGreaterThan(0);
+    });
+    return wrapper.findAll('[data-test="thread-command-item"]').map((item) => item.text());
+  }
+
+  it("shows the takeover implementation as the single /status row in the slash menu", async () => {
+    const host = await statusTakeoverHost();
+    const wrapper = await mountSlashComposer(host, [{ name: "/status", aliases: [], description: "Runtime status", hasInput: false }]);
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    await textarea.setValue("/st");
+    (textarea.element as HTMLTextAreaElement).focus();
+    await nextTick();
+    const texts = await commandItemTexts(wrapper);
+    expect(texts).toEqual([expect.stringContaining("Show status summary")]);
+    wrapper.unmount();
+    host.dispose();
+  });
+
+  it("discovers the current /status implementation from the slash menu and fills the draft without sending", async () => {
+    const host = await statusTakeoverHost();
+    const wrapper = await mountSlashComposer(host, [{ name: "/status", aliases: [], description: "Runtime status", hasInput: false }]);
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    await textarea.setValue("/st");
+    (textarea.element as HTMLTextAreaElement).focus();
+    await nextTick();
+    const texts = await commandItemTexts(wrapper);
+    expect(texts).toEqual([expect.stringContaining("Show status summary")]);
+    await wrapper.findAll('[data-test="thread-command-item"]')[0]!.trigger("click");
+    await nextTick();
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("/status summary");
+    expect(wrapper.emitted("send")).toBeUndefined();
+    wrapper.unmount();
+    host.dispose();
+  });
+
+  it("does not offer a second /status row for the runtime command when the chip winner is discovered", async () => {
+    const host = await statusTakeoverHost();
+    const wrapper = await mountSlashComposer(host, [
+      { name: "/status", aliases: [], description: "Runtime status", hasInput: false },
+      { name: "/stats", aliases: [], description: "Stats", hasInput: false },
+    ]);
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    await textarea.setValue("/st");
+    (textarea.element as HTMLTextAreaElement).focus();
+    await nextTick();
+    const texts = await commandItemTexts(wrapper);
+    expect(texts.filter((text) => text.includes("Show status summary"))).toHaveLength(1);
+    expect(texts.filter((text) => text.includes("Runtime status"))).toHaveLength(0);
+    expect(texts.some((text) => text.includes("/stats"))).toBe(true);
+    wrapper.unmount();
+    host.dispose();
+  });
+
+  it("keeps the runtime /status row when no quick action covers it", async () => {
+    const { store: plainStore } = setupStore();
+    const host = new PluginUIHost({
+      store: plainStore,
+      safeMode: false,
+      getState: () => workbenchState(),
+      loadModule: async () => ({ activate: exampleActivate }),
+    });
+    const wrapper = await mountSlashComposer(host, [{ name: "/status", aliases: [], description: "Runtime status", hasInput: false }]);
+    expect(wrapper.find('[data-test="composer-quick-action"][data-action-id="core:status"]').exists()).toBe(false);
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    await textarea.setValue("/st");
+    (textarea.element as HTMLTextAreaElement).focus();
+    await nextTick();
+    const texts = await commandItemTexts(wrapper);
+    expect(texts).toEqual([expect.stringContaining("Runtime status")]);
+    wrapper.unmount();
+    host.dispose();
+  });
+
+  it("follows the pinned implementation in the slash menu and reverts when its owner is disabled", async () => {
+    const host = await statusTakeoverHost();
+    const wrapper = await mountSlashComposer(host, [{ name: "/status", aliases: [], description: "Runtime status", hasInput: false }]);
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    expect(wrapper.find('[data-test="composer-quick-action"][data-action-id="core:status"]').attributes("data-action-owner")).toBe("status-summary-plugin");
+
+    // Pin the official implementation through the chip chooser.
+    await wrapper.find('[data-test="composer-quick-action-choose"][data-action-id="core:status"]').trigger("click");
+    await nextTick();
+    document.querySelector('[data-test="composer-quick-action-option"][data-action-owner="xacpx.quick-actions-ui"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await nextTick();
+    expect(wrapper.find('[data-test="composer-quick-action"][data-action-id="core:status"]').attributes("data-action-owner")).toBe("xacpx.quick-actions-ui");
+
+    await textarea.setValue("/st");
+    (textarea.element as HTMLTextAreaElement).focus();
+    await nextTick();
+    // Pinned to the official winner, which inserts the bare command, so
+    // the row keeps the kernel's description rather than the chip's.
+    let texts = await commandItemTexts(wrapper);
+    expect(texts).toEqual([expect.stringContaining("Runtime status")]);
+
+    // Disabling the takeover plugin reverts the chip to the official winner
+    // and drops the stale pin without touching the draft or sending.
+    await host.sync([]);
+    await flushPromises();
+    expect(wrapper.find('[data-test="composer-quick-action"][data-action-id="core:status"]').attributes("data-action-owner")).toBe("xacpx.quick-actions-ui");
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("/st");
+    expect(wrapper.emitted("send")).toBeUndefined();
+
+    await textarea.setValue("/st");
+    (textarea.element as HTMLTextAreaElement).focus();
+    await nextTick();
+    texts = await commandItemTexts(wrapper);
+    expect(texts).toEqual([expect.stringContaining("Runtime status")]);
+    wrapper.unmount();
+    host.dispose();
+  });
+
+  it("never rewrites the /plugins hint, its alias, or its argument behaviour", async () => {
+    const host = await officialHost();
+    const wrapper = await mountSlashComposer(host, [
+      { name: "/plugins", aliases: ["plugin"], description: "Manage plugins", hasInput: true },
+    ]);
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+
+    await textarea.setValue("/pl");
+    (textarea.element as HTMLTextAreaElement).focus();
+    await nextTick();
+    let texts = await commandItemTexts(wrapper);
+    expect(texts).toEqual([expect.stringContaining("Manage plugins")]);
+    expect(texts.join(" ")).not.toContain("/plugins list");
+
+    await textarea.trigger("keydown", { key: "Tab" });
+    await nextTick();
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("/plugins ");
+    expect(wrapper.emitted("send")).toBeUndefined();
+
+    await textarea.setValue("/plugin");
+    (textarea.element as HTMLTextAreaElement).focus();
+    await nextTick();
+    texts = await commandItemTexts(wrapper);
+    expect(texts).toEqual([expect.stringContaining("Manage plugins")]);
+    wrapper.unmount();
+    host.dispose();
+  });
+
+  it("never rewrites an aliased command a plugin happens to share a first word with", async () => {
+    const host = setupHost({
+      module: {
+        activate(ui: WorkbenchUI) {
+          ui.registerQuickAction({ id: "ext:deploy", label: "Deploy now", text: "/deploy now", priority: 20 });
+        },
+      },
+    });
+    await host.sync([lateManifest("ext-deploy")]);
+    await flushPromises();
+    const wrapper = await mountSlashComposer(host, [
+      { name: "/deploy", aliases: ["ship"], description: "Deploy the app", hasInput: true },
+    ]);
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+
+    await textarea.setValue("/de");
+    (textarea.element as HTMLTextAreaElement).focus();
+    await nextTick();
+    let texts = await commandItemTexts(wrapper);
+    expect(texts).toEqual([expect.stringContaining("Deploy the app")]);
+
+    await textarea.trigger("keydown", { key: "Tab" });
+    await nextTick();
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("/deploy ");
+    expect(wrapper.emitted("send")).toBeUndefined();
+
+    await textarea.setValue("/sh");
+    (textarea.element as HTMLTextAreaElement).focus();
+    await nextTick();
+    texts = await commandItemTexts(wrapper);
+    expect(texts).toEqual([expect.stringContaining("Deploy the app")]);
+    wrapper.unmount();
+    host.dispose();
+  });
+
+  it("ignores a core:status winner whose text is not the /status command", async () => {
+    const host = await statusTakeoverHost("/help me");
+    const wrapper = await mountSlashComposer(host, [
+      { name: "/status", aliases: [], description: "Runtime status", hasInput: false },
+      { name: "/help", aliases: [], description: "Runtime help", hasInput: false },
+    ]);
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    await textarea.setValue("/st");
+    (textarea.element as HTMLTextAreaElement).focus();
+    await nextTick();
+    expect(await commandItemTexts(wrapper)).toEqual([expect.stringContaining("Runtime status")]);
+
+    await textarea.setValue("/he");
+    (textarea.element as HTMLTextAreaElement).focus();
+    await nextTick();
+    await vi.waitFor(() => {
+      expect(wrapper.findAll('[data-test="thread-command-item"]').map((item) => item.text())).toEqual([expect.stringContaining("Runtime help")]);
+    });
+    wrapper.unmount();
+    host.dispose();
+  });
+
+  it("keeps the /status row's aliases and exact-command submit semantics", async () => {
+    const host = await statusTakeoverHost();
+    const wrapper = await mountSlashComposer(host, [
+      { name: "/status", aliases: ["health"], description: "Runtime status", hasInput: false },
+    ]);
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    await textarea.setValue("/heal");
+    (textarea.element as HTMLTextAreaElement).focus();
+    await nextTick();
+    expect(await commandItemTexts(wrapper)).toEqual([expect.stringContaining("Show status summary")]);
+
+    await textarea.setValue("/st");
+    (textarea.element as HTMLTextAreaElement).focus();
+    await nextTick();
+    await commandItemTexts(wrapper);
+    await textarea.trigger("keydown", { key: "Enter" });
+    await nextTick();
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("/status summary");
+    expect(wrapper.emitted("send")).toBeUndefined();
+    wrapper.unmount();
+    host.dispose();
+  });
+
+  it("normalizes a leading-whitespace /status text for matching and filling", async () => {
+    const host = await statusTakeoverHost("  /status summary");
+    const wrapper = await mountSlashComposer(host, [
+      { name: "/status", aliases: [], description: "Runtime status", hasInput: false },
+    ]);
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    await textarea.setValue("/st");
+    (textarea.element as HTMLTextAreaElement).focus();
+    await nextTick();
+    expect(await commandItemTexts(wrapper)).toEqual([expect.stringContaining("Show status summary")]);
+    await wrapper.findAll('[data-test="thread-command-item"]')[0]!.trigger("click");
+    await nextTick();
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("/status summary");
+    expect(wrapper.emitted("send")).toBeUndefined();
+    wrapper.unmount();
+    host.dispose();
+  });
+
+  it("keeps the kernel description when the official winner inserts the bare /status", async () => {
+    const host = await officialHost();
+    const wrapper = await mountSlashComposer(host, [
+      { name: "/status", aliases: ["health"], description: "Kernel status v2", hasInput: false },
+    ]);
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    await textarea.setValue("/st");
+    (textarea.element as HTMLTextAreaElement).focus();
+    await nextTick();
+    const texts = await commandItemTexts(wrapper);
+    expect(texts).toEqual([expect.stringContaining("Kernel status v2")]);
+    expect(texts.join(" ")).not.toContain("Show the bound thread");
+
+    // Partial input + Enter only fills; the exact token keeps Enter-to-send.
+    await textarea.trigger("keydown", { key: "Enter" });
+    await nextTick();
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("/status");
+    expect(wrapper.emitted("send")).toBeUndefined();
+    await textarea.trigger("keydown", { key: "Enter" });
+    await nextTick();
+    expect(wrapper.emitted("send")?.[0]?.[0]).toMatchObject({ text: "/status" });
+    wrapper.unmount();
+    host.dispose();
+  });
+
+  it("never turns a plain phrase or a double-slash text into the /status command row", async () => {
+    for (const text of ["status update", "//status summary"]) {
+      const host = await statusTakeoverHost(text);
+      const wrapper = await mountSlashComposer(host, [
+        { name: "/status", aliases: [], description: "Runtime status", hasInput: false },
+      ]);
+      const textarea = wrapper.get('[data-test="thread-composer-text"]');
+      await textarea.setValue("/st");
+      (textarea.element as HTMLTextAreaElement).focus();
+      await nextTick();
+      const texts = await commandItemTexts(wrapper);
+      expect(texts).toEqual([expect.stringContaining("Runtime status")]);
+      expect(texts.join(" ")).not.toContain("Show status summary");
+      // The chip itself is untouched: from an empty draft it still inserts
+      // the registered text verbatim.
+      await textarea.setValue("");
+      await wrapper.find('[data-test="composer-quick-action"][data-action-id="core:status"]').trigger("click");
+      await nextTick();
+      expect((textarea.element as HTMLTextAreaElement).value).toBe(text.trim());
+      expect(wrapper.emitted("send")).toBeUndefined();
+      wrapper.unmount();
+      host.dispose();
+    }
+  });
 });

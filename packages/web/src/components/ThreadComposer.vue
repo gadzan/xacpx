@@ -98,6 +98,11 @@ const completionRegistry = props.completionRegistry
   ?? pluginHost?.completionRegistry
   ?? defaultCompletionRegistry;
 
+/** The one public quick-action id whose current winner the slash menu may
+ *  discover. Registered by the official activation and takeable by a plugin
+ *  through the same `ui.registerQuickAction` contract. */
+const STATUS_DISCOVERY_ACTION_ID = "core:status";
+
 const allCommands = computed<CompletionCommand[]>(() => {
   const merged = new Map<string, CompletionCommand>();
   const add = (command: ThreadCommandSummary) => {
@@ -136,7 +141,48 @@ const allCommands = computed<CompletionCommand[]>(() => {
       ...(record.kind === "skill" ? { kind: "skill" as const } : record.kind === "command" ? { kind: "command" as const } : {}),
     });
   }
-  return [...merged.values()];
+  const commands = [...merged.values()];
+  // Command discovery, scoped to the one public action this slice covers:
+  // the current effective `core:status` winner. When its text still names
+  // the `/status` command, that single menu row carries the winner's own
+  // text instead of the bare runtime command, so typing `/st…` finds the
+  // implementation this thread would run via the chip. The exact key
+  // (`status`) locates the row in place on the array, no Map rebuild; the
+  // replaced row's aliases survive, and the winner's text is complete, so
+  // `hasInput` stays false — selection fills the draft, only a real
+  // submit sends. Every other quick action, whatever its text, leaves the
+  // command list untouched.
+  const statusWinner = quickActions.value.find((action) => action.id === STATUS_DISCOVERY_ACTION_ID);
+  if (statusWinner) {
+    // The registered text itself must already be the command: check the
+    // first complete token on the trimmed original, stripped of exactly
+    // one leading slash. A plain phrase (`status update`) or a doubled
+    // slash (`//status summary`) is a chip-only text and never becomes a
+    // command row, however it is normalized afterwards.
+    const trimmed = statusWinner.text.trim();
+    const firstToken = trimmed.split(/\s+/, 1)[0]?.toLowerCase();
+    if (firstToken === "/status") {
+      const normalized = trimmed.replace(/^\//, "").trim();
+      const index = commands.findIndex((command) => command.name.toLowerCase() === "status");
+      if (index >= 0) {
+        const replaced = commands[index]!;
+        commands[index] = {
+          name: normalized,
+          aliases: replaced.aliases ?? [],
+          // A winner that inserts the bare command changes nothing about
+          // what the command does, so the kernel's own description (which
+          // a kernel plugin may have updated) stays. Only a different
+          // insert text brings its own description along.
+          description: normalized.toLowerCase() === "status"
+            ? replaced.description
+            : statusWinner.description ?? statusWinner.label,
+          hasInput: false,
+          kind: "command",
+        };
+      }
+    }
+  }
+  return commands;
 });
 
 const completionMembers = computed<CompletionMember[]>(() =>
