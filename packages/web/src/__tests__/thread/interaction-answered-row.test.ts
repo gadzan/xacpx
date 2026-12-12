@@ -49,6 +49,17 @@ function dismissedEvent(seq: number): ThreadEvent {
   });
 }
 
+/** Same record shape for the card's own 「拒绝」 button (`declineInteraction`):
+ *  `status: "answered"` plus the structured `{action:"decline"}`. */
+function declinedEvent(seq: number): ThreadEvent {
+  return makeEvent("t1", seq, {
+    id: `event-int-${seq}`,
+    kind: "interaction",
+    turnId: "turn-1",
+    payload: { ...interactionPayload("answered"), answer: { action: "decline" } },
+  });
+}
+
 function baseEvents(): ThreadEvent[] {
   return [
     makeEvent("t1", 1, { id: "user-1", payload: { text: "please ship it", role: "user" } }),
@@ -58,6 +69,7 @@ function baseEvents(): ThreadEvent[] {
 
 const ANSWERED = '[data-test="thread-interaction-answered"]';
 const CANCELLED = '[data-test="thread-interaction-cancelled"]';
+const DECLINED = '[data-test="thread-interaction-declined"]';
 
 beforeEach(() => { setActivePinia(createPinia()); });
 
@@ -74,7 +86,7 @@ function mountTimeline(events: ThreadEvent[], locale = "en", settledInteractionI
 }
 
 function markerCount(wrapper: VueWrapper) {
-  return wrapper.findAll(ANSWERED).length + wrapper.findAll(CANCELLED).length;
+  return wrapper.findAll(ANSWERED).length + wrapper.findAll(CANCELLED).length + wrapper.findAll(DECLINED).length;
 }
 
 describe("closed question feedback row", () => {
@@ -94,6 +106,7 @@ describe("closed question feedback row", () => {
   it("localises the row through threadText", () => {
     expect(mountTimeline([...baseEvents(), interactionEvent(3, "answered")], "zh").get(ANSWERED).text()).toBe("问题已回答");
     expect(mountTimeline([...baseEvents(), interactionEvent(3, "cancelled")], "zh").get(CANCELLED).text()).toBe("问题已取消");
+    expect(mountTimeline([...baseEvents(), declinedEvent(3)], "zh").get(DECLINED).text()).toBe("问题已拒绝");
   });
 
   it("renders no row for a question that is still open", () => {
@@ -128,10 +141,24 @@ describe("closed question feedback row", () => {
     wrapper.unmount();
   });
 
+  it("reads the structured refusal as declined, not as an answer", () => {
+    const wrapper = mountTimeline([...baseEvents(), declinedEvent(3)]);
+    const rows = wrapper.findAll(DECLINED);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.text()).toBe("Question declined");
+    expect(wrapper.findAll(ANSWERED)).toHaveLength(0);
+    expect(wrapper.findAll(CANCELLED)).toHaveLength(0);
+    const html = rows[0]!.html();
+    expect(html).not.toContain(PROMPT);
+    expect(html).not.toContain('"decline"');
+    expect(html).not.toContain("answer");
+    wrapper.unmount();
+  });
+
   it("keeps a real answer as answered however it is shaped", () => {
-    // Text that reads like a dismissal is still a typed answer; every shape
-    // the row does not recognise is a real answer, never a cancellation.
-    for (const answer of ["cancel", "please cancel", { action: "decline" }, { action: "CANCEL" }, { outcome: "allow_once" }, [1, 2], 42, true, null]) {
+    // Text that reads like a gesture is still a typed answer; every shape the
+    // row does not recognise is a real answer, never a closure by gesture.
+    for (const answer of ["cancel", "decline", "please decline", { action: "CANCEL" }, { action: "DECLINE" }, { action: "refuse" }, { decline: true }, { outcome: "reject_once" }, [1, 2], 42, true, null]) {
       const wrapper = mountTimeline([
         ...baseEvents(),
         makeEvent("t1", 3, {
@@ -143,6 +170,7 @@ describe("closed question feedback row", () => {
       ]);
       expect(wrapper.findAll(ANSWERED)).toHaveLength(1);
       expect(wrapper.findAll(CANCELLED)).toHaveLength(0);
+      expect(wrapper.findAll(DECLINED)).toHaveLength(0);
       wrapper.unmount();
     }
   });
@@ -155,6 +183,7 @@ describe("closed question feedback row", () => {
       { ...interactionPayload("answered"), id: "" },
       { ...interactionPayload("cancelled"), id: "" },
       { ...dismissedEvent(3).payload as Record<string, unknown>, id: "" },
+      { ...declinedEvent(3).payload as Record<string, unknown>, id: "" },
     ]) {
       const wrapper = mountTimeline([
         ...baseEvents(),
@@ -310,6 +339,57 @@ describe("closed question feedback row across clients", () => {
       await flushPromises();
       expect(markerCount(wrapper)).toBe(0);
       expect(wrapper.get('[data-test="thread-interaction-outcome"]').text()).toBe("Cancelled");
+      expect(calls).toHaveLength(1);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("shows a declined row for another client's refusal, and one receipt for this client's own", async () => {
+    const open = makeInteraction("t1", { id: "int-52", kind: "question", status: "open", prompt: PROMPT });
+    const answered = makeInteraction("t1", { id: "int-52", kind: "question", status: "answered", prompt: PROMPT, answer: { action: "decline" } });
+    const { wrapper, fake, pane, calls } = mountPane(answered, open);
+    try {
+      await flushPromises();
+      expect(wrapper.find('[data-test="thread-interaction"]').exists()).toBe(true);
+
+      // Another end pressed 「拒绝」: same record shape as a dismissal, only the
+      // structured action differs.
+      fake.emit({ type: "thread.event", instanceId: "i1", threadId: "t1", seq: 3, event: declinedEvent(3) });
+      fake.emit({ type: "interaction.updated", interaction: answered });
+      await flushPromises();
+
+      expect(wrapper.find('[data-test="thread-interaction"]').exists()).toBe(false);
+      expect(wrapper.findAll(DECLINED)).toHaveLength(1);
+      expect(wrapper.get(DECLINED).text()).toBe("Question declined");
+      expect(wrapper.findAll(ANSWERED)).toHaveLength(0);
+      expect(wrapper.findAll(CANCELLED)).toHaveLength(0);
+      expect(wrapper.text()).not.toContain(PROMPT);
+      expect(wrapper.text().replace("Question declined", "")).not.toContain("decline");
+      expect(calls).toHaveLength(0);
+
+      // Refresh reproduces the declined row from the persisted record alone.
+      pane.events = [...baseEvents(), declinedEvent(3)];
+      pane.interactions = [answered];
+      await flushPromises();
+      expect(wrapper.findAll(DECLINED)).toHaveLength(1);
+      expect(wrapper.find('[data-test="thread-interaction"]').exists()).toBe(false);
+
+      // This client refuses its own question: the receipt says declined and
+      // the timeline must not repeat it.
+      pane.events = baseEvents();
+      pane.interactions = [open];
+      await flushPromises();
+      await wrapper.get('[data-test="thread-question-decline"]').trigger("click");
+      await flushPromises();
+      await flushPromises();
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.answer).toEqual({ action: "decline" });
+      expect(wrapper.get('[data-test="thread-interaction-outcome"]').text()).toBe("Declined");
+      fake.emit({ type: "thread.event", instanceId: "i1", threadId: "t1", seq: 3, event: declinedEvent(3) });
+      await flushPromises();
+      expect(markerCount(wrapper)).toBe(0);
+      expect(wrapper.get('[data-test="thread-interaction-outcome"]').text()).toBe("Declined");
       expect(calls).toHaveLength(1);
     } finally {
       wrapper.unmount();
