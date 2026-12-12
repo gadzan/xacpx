@@ -64,6 +64,19 @@ const failed = ref(false);
 const busy = reactive<Record<string, boolean>>({});
 const errors = reactive<Record<string, string>>({});
 
+// One plugin id exists once per machine, so per-row state is keyed by
+// machine + plugin id: a toggle still in flight (or a failure already
+// shown) for machine A must never paint machine B's same-id switch busy
+// or failed — the display guard in toggle() already drops A's late value,
+// this keeps A's busy flag and error out of B's row in the first place.
+// Local mode has one machine, keyed by the empty target.
+function rowKey(target: string, pluginId: string): string {
+  return `${target}\u0000${pluginId}`;
+}
+function currentRowKey(pluginId: string): string {
+  return rowKey(pluginRouting()?.instanceId ?? "", pluginId);
+}
+
 const plugins = computed(() => [...localPlugins.value].sort((a, b) =>
   a.enabled === b.enabled ? a.name.localeCompare(b.name) : a.enabled ? -1 : 1));
 
@@ -160,15 +173,16 @@ watch(
 );
 
 async function toggle(plugin: PluginManifest): Promise<void> {
-  if (busy[plugin.id]) return;
   const routing = pluginRouting();
   // Relay without a confirmed machine: never write. The picker is empty or
   // unset, so this is unreachable in the UI — the guard is the contract.
   if (props.relay && !routing) return;
   const target = routing?.instanceId ?? "";
+  const key = rowKey(target, plugin.id);
+  if (busy[key]) return;
   const previous = plugin.enabled;
-  busy[plugin.id] = true;
-  delete errors[plugin.id];
+  busy[key] = true;
+  delete errors[key];
   try {
     const next = await props.store.setPlugin(plugin.id, !previous, undefined, routing);
     if (disposed) return;
@@ -191,9 +205,11 @@ async function toggle(plugin: PluginManifest): Promise<void> {
     if (disposed) return;
     if (target !== (pluginRouting()?.instanceId ?? "")) return;
     plugin.enabled = previous;
-    errors[plugin.id] = copy.value.failedApply;
+    errors[key] = copy.value.failedApply;
   } finally {
-    if (!disposed) busy[plugin.id] = false;
+    // Clear only this machine's own key: a late finally from machine A
+    // runs while machine B's same-id toggle may be in flight.
+    if (!disposed) busy[key] = false;
   }
 }
 
@@ -239,14 +255,14 @@ onBeforeUnmount(() => {
           <span class="block truncate text-[11px] text-fg-muted">
             {{ sourceLabel(plugin) }} · {{ copy.version }} {{ plugin.version }} · {{ plugin.rpcs.length }} {{ copy.rpc }} · {{ statusLabel(plugin) }}
           </span>
-          <span v-if="errors[plugin.id]" role="alert" class="mt-0.5 block text-xs text-danger-text" :data-test="`plugin-error-${plugin.id}`">{{ errors[plugin.id] }}</span>
+          <span v-if="errors[currentRowKey(plugin.id)]" role="alert" class="mt-0.5 block text-xs text-danger-text" :data-test="`plugin-error-${plugin.id}`">{{ errors[currentRowKey(plugin.id)] }}</span>
         </span>
         <UiSwitch
           :test-id="`plugin-toggle-${plugin.id}`"
           :checked="plugin.enabled"
           :label="plugin.name"
-          :busy="busy[plugin.id]"
-          :disabled="busy[plugin.id] || Boolean((plugin as WebPluginManifest).loadError)"
+          :busy="busy[currentRowKey(plugin.id)]"
+          :disabled="busy[currentRowKey(plugin.id)] || Boolean((plugin as WebPluginManifest).loadError)"
           @toggle="toggle(plugin)"
         />
       </li>

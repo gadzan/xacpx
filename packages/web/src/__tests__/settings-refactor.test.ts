@@ -323,14 +323,25 @@ describe("SettingsView refactor", () => {
       manifest({ id: "official-plugin", name: "Official plugin", enabled: true, rpcs: [{ name: "a", input: {}, output: {} }] }),
       manifest({ id: "community-plugin", name: "Community plugin", enabled: false, rpcs: [] }),
     ];
-    // Relay (this suite's default host): the page seeds the plugin machine
-    // from an open session's instance, so an open studio pane makes the list
-    // load scoped to studio instead of guessing or calling hub-local.
+    // Relay (this suite's default host): even with a cached studio pane and
+    // a single paired machine in the catalog, Settings cannot claim the
+    // studio daemon is the machine the user is aiming at without a click —
+    // the pane cache is not a mounted workbench (Settings is its own route,
+    // the shell that called openPane is unmounted), and one machine is
+    // still not proof of intent. The picker stays unpicked and no plugin
+    // call is made until the user chooses the machine.
     useThreadStore().ensurePane({ instanceId: "studio", threadId: "t-open" });
     useThreadStore().data.remoteInstances = [
       { instanceId: "studio", name: "Studio", online: true, capabilities: [] },
     ] as never;
     const { wrapper } = await mountSettings();
+    await flushPromises();
+    expect(wrapper.find('[data-test="plugins-pick-machine"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="plugins-machine-select"]').attributes("data-selected")).toBe("");
+    expect(requests.some((entry) => entry.body?.name === "plugins.list")).toBe(false);
+
+    await wrapper.get('[data-test="plugins-machine-select"]').trigger("click");
+    await wrapper.get('[data-value="studio"]').trigger("mousedown");
     await flushPromises();
     expect(wrapper.get('[data-test="plugin-row-official-plugin"]').text()).toContain("1 capabilities");
     expect(wrapper.get('[data-test="plugin-row-community-plugin"]').text()).toContain("0 capabilities");
@@ -344,6 +355,39 @@ describe("SettingsView refactor", () => {
     expect(wrapper.get('[data-test="plugin-row-official-plugin"]').text()).toContain("Enabled");
     const setRequest = requests.find((entry) => entry.body?.name === "plugins.set");
     expect(setRequest?.url).toContain("/api/instances/studio/rpc");
+  });
+
+  it("keeps the relay plugin machine unpicked with pane caches on both machines", async () => {
+    // Both catalog machines have pane-cache entries (not openScopes — the
+    // workbench unmounts on this route, so nothing is mounted). Directory
+    // order or cache presence must not preselect either one.
+    const store = useThreadStore();
+    store.ensurePane({ instanceId: "i-a", threadId: "t-a" });
+    store.ensurePane({ instanceId: "i-b", threadId: "t-b" });
+    store.data.remoteInstances = [
+      { instanceId: "i-a", name: "Machine A", online: true, capabilities: [] },
+      { instanceId: "i-b", name: "Machine B", online: true, capabilities: [] },
+    ] as never;
+    const { wrapper } = await mountSettings();
+    await flushPromises();
+    // mountSettings' own onMounted refresh re-reads the catalog; restore the
+    // two-machine catalog this scenario is about before asserting.
+    store.data.remoteInstances = [
+      { instanceId: "i-a", name: "Machine A", online: true, capabilities: [] },
+      { instanceId: "i-b", name: "Machine B", online: true, capabilities: [] },
+    ] as never;
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-test="plugins-pick-machine"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="plugins-machine-select"]').attributes("data-selected")).toBe("");
+    expect(requests.filter((entry) => entry.body?.name === "plugins.list")).toHaveLength(0);
+    // Clicking a machine is what issues the scoped request — to that machine.
+    await wrapper.get('[data-test="plugins-machine-select"]').trigger("click");
+    await wrapper.vm.$nextTick();
+    await wrapper.get('[data-value="i-b"]').trigger("mousedown");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    const listRequest = requests.find((entry) => entry.body?.name === "plugins.list");
+    expect(listRequest?.url).toContain("/api/instances/i-b/rpc");
   });
 });
 
@@ -583,6 +627,148 @@ describe("settings subcomponents", () => {
     // must not flip the row Settings is showing. (The store's global list is
     // still polluted by A's reply — that is the other panels' pre-existing
     // behaviour, out of this Settings-only fix.)
+    expect(wrapper.get('[data-test="plugin-row-shared"]').text()).toContain("Disabled");
+    expect(wrapper.get('[data-test="plugin-toggle-shared"]').attributes("aria-checked")).toBe("false");
+  });
+
+  it("does not show A's in-flight busy state on B's same-id switch", async () => {
+    const setA = deferred<{ plugin: WebPluginManifest }>();
+    const fake = fakeClient({
+      "plugins.list": (_input, routing) => routing?.instanceId === "i-a"
+        ? { plugins: [manifest({ id: "shared", name: "Shared", enabled: true })] }
+        : { plugins: [manifest({ id: "shared", name: "Shared", enabled: false })] },
+      "plugins.set": (input, routing) => routing?.instanceId === "i-a"
+        ? setA.promise
+        : { plugin: manifest({ id: "shared", name: "Shared", enabled: true }) },
+      "plugin.market.catalog": () => ({ plugins: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    store.data.remoteInstances = [
+      { instanceId: "i-a", name: "Machine A", online: true, capabilities: [] },
+      { instanceId: "i-b", name: "Machine B", online: true, capabilities: [] },
+    ] as never;
+    const host = new PluginUIHost({
+      store,
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "dark" }),
+      loadModule: async () => ({}),
+    });
+    const wrapper = mount(PluginSettingsSection, {
+      props: { store, relay: true, instanceId: "i-a" },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    await flushPromises();
+    // A's toggle is in flight and its switch is busy there; B's switch, once
+    // picked, must not inherit that busy/disabled state.
+    await wrapper.find('[data-test="plugin-toggle-shared"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-test="plugin-toggle-shared"]').attributes("aria-busy")).toBe("true");
+    await wrapper.setProps({ instanceId: "i-b" });
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    const bToggle = wrapper.get('[data-test="plugin-toggle-shared"]');
+    // UiSwitch only renders aria-busy when busy; absent means not busy.
+    expect(bToggle.attributes("aria-busy") ?? "false").toBe("false");
+    expect(bToggle.attributes("disabled")).toBeUndefined();
+    // B's own toggle is usable while A's write is still in flight, and goes
+    // to B only.
+    await bToggle.trigger("click");
+    await flushPromises();
+    const setCalls = fake.calls.filter((call) => call.name === "plugins.set");
+    expect(setCalls.map((call) => call.routing?.instanceId)).toEqual(["i-a", "i-b"]);
+    expect(wrapper.get('[data-test="plugin-toggle-shared"]').attributes("aria-checked")).toBe("true");
+    // A's late reply (and its finally) must not clear or flip B's settled row.
+    setA.resolve({ plugin: manifest({ id: "shared", name: "Shared", enabled: false }) });
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get('[data-test="plugin-toggle-shared"]').attributes("aria-checked")).toBe("true");
+    expect(wrapper.get('[data-test="plugin-toggle-shared"]').attributes("aria-busy") ?? "false").toBe("false");
+  });
+
+  it("keeps A's late finally from clearing B's in-flight busy state", async () => {
+    const setA = deferred<{ plugin: WebPluginManifest }>();
+    const setB = deferred<{ plugin: WebPluginManifest }>();
+    const fake = fakeClient({
+      "plugins.list": (_input, routing) => routing?.instanceId === "i-a"
+        ? { plugins: [manifest({ id: "shared", name: "Shared", enabled: true })] }
+        : { plugins: [manifest({ id: "shared", name: "Shared", enabled: false })] },
+      "plugins.set": (input, routing) => routing?.instanceId === "i-a" ? setA.promise : setB.promise,
+      "plugin.market.catalog": () => ({ plugins: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    store.data.remoteInstances = [
+      { instanceId: "i-a", name: "Machine A", online: true, capabilities: [] },
+      { instanceId: "i-b", name: "Machine B", online: true, capabilities: [] },
+    ] as never;
+    const host = new PluginUIHost({
+      store,
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "dark" }),
+      loadModule: async () => ({}),
+    });
+    const wrapper = mount(PluginSettingsSection, {
+      props: { store, relay: true, instanceId: "i-a" },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    await flushPromises();
+    await wrapper.find('[data-test="plugin-toggle-shared"]').trigger("click");
+    await flushPromises();
+    await wrapper.setProps({ instanceId: "i-b" });
+    await flushPromises();
+    await wrapper.find('[data-test="plugin-toggle-shared"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-test="plugin-toggle-shared"]').attributes("aria-busy")).toBe("true");
+    // A's request finishes first (late finally): B's operation is a different
+    // machine's, so B must still be busy and still refuse a second click.
+    setA.resolve({ plugin: manifest({ id: "shared", name: "Shared", enabled: false }) });
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get('[data-test="plugin-toggle-shared"]').attributes("aria-busy")).toBe("true");
+    setB.resolve({ plugin: manifest({ id: "shared", name: "Shared", enabled: true }) });
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get('[data-test="plugin-toggle-shared"]').attributes("aria-busy") ?? "false").toBe("false");
+    expect(wrapper.get('[data-test="plugin-toggle-shared"]').attributes("aria-checked")).toBe("true");
+    expect(fake.calls.filter((call) => call.name === "plugins.set")).toHaveLength(2);
+  });
+
+  it("does not show A's toggle error on B's same-id row", async () => {
+    const setA = deferred<{ plugin: WebPluginManifest }>();
+    const fake = fakeClient({
+      "plugins.list": (_input, routing) => routing?.instanceId === "i-a"
+        ? { plugins: [manifest({ id: "shared", name: "Shared", enabled: true })] }
+        : { plugins: [manifest({ id: "shared", name: "Shared", enabled: false })] },
+      "plugins.set": (input, routing) => routing?.instanceId === "i-a"
+        ? setA.promise
+        : { plugin: manifest({ id: "shared", name: "Shared", enabled: true }) },
+      "plugin.market.catalog": () => ({ plugins: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    store.data.remoteInstances = [
+      { instanceId: "i-a", name: "Machine A", online: true, capabilities: [] },
+      { instanceId: "i-b", name: "Machine B", online: true, capabilities: [] },
+    ] as never;
+    const host = new PluginUIHost({
+      store,
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "dark" }),
+      loadModule: async () => ({}),
+    });
+    const wrapper = mount(PluginSettingsSection, {
+      props: { store, relay: true, instanceId: "i-a" },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    await flushPromises();
+    await wrapper.find('[data-test="plugin-toggle-shared"]').trigger("click");
+    await flushPromises();
+    await wrapper.setProps({ instanceId: "i-b" });
+    await flushPromises();
+    // A's write fails after the switch: an error belonging to A must not
+    // appear under B's row, nor mutate B's displayed value.
+    setA.reject(new Error("boom"));
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-test="plugin-error-shared"]').exists()).toBe(false);
     expect(wrapper.get('[data-test="plugin-row-shared"]').text()).toContain("Disabled");
     expect(wrapper.get('[data-test="plugin-toggle-shared"]').attributes("aria-checked")).toBe("false");
   });
