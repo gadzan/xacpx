@@ -229,7 +229,7 @@ export class CommandsPlugin extends Service {
         fail(`${primary} cannot declare both replaceable and replaces; ${primary} was not registered`);
       }
       if (!claimed) {
-        fail(`replaces target ${target} is not registered; ${primary} was not registered`);
+        throw new RpcError("duplicate-command", `replaces target ${target} is not registered; ${primary} was not registered`);
       }
       if (claimed.spec.replaceable !== true || claimed.spec.replaces !== undefined
         || claimed.names.length !== 1 || claimed.names[0] !== primary) {
