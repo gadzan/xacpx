@@ -1632,12 +1632,15 @@ export function createThreadEngine(client: ThreadClient) {
         const commands = Array.isArray(result?.commands)
           ? result.commands
             .filter((command) => command && typeof command.name === "string")
-            .map((command) => ({
-              ...command,
-              aliases: Array.isArray(command.aliases) ? command.aliases : [],
-              description: typeof command.description === "string" ? command.description : "",
-              ...(command.executor === "official" || command.executor === "instance" ? { executor: command.executor } : {}),
-            }))
+            .map((command) => {
+              const { executor: _executor, ...rest } = command;
+              return {
+                ...rest,
+                aliases: Array.isArray(command.aliases) ? command.aliases : [],
+                description: typeof command.description === "string" ? command.description : "",
+                ...(command.executor === "official" || command.executor === "instance" ? { executor: command.executor } : {}),
+              };
+            })
           : [];
         if (account === accountEpoch) data.commands[instanceId] = commands;
         return commands;

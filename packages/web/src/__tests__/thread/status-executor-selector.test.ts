@@ -5,7 +5,8 @@ import { createPinia, setActivePinia } from "pinia";
 import ThreadPane from "../../thread/ThreadPane.vue";
 import { adapterFor } from "../../thread/kind-adapters";
 import { createThreadEngine } from "../../thread/store";
-import { fakeClient, makeThread, type FakeThreadClient } from "./helpers";
+import { fakeClient, makeThread, deferred, type FakeThreadClient } from "./helpers";
+import { ThreadRpcError } from "../../thread/client";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 
 type Settings = Record<string, unknown>;
@@ -14,13 +15,13 @@ function settled() {
   return flushPromises().then(() => nextTick());
 }
 
-function statusCommand(executor?: "official" | "instance") {
+function statusCommand(executor?: string, name = "/status") {
   return {
-    name: "/status",
+    name,
     aliases: ["health"],
     description: "Show the bound thread, queue, and runtime health",
     hasInput: false,
-    ...(executor ? { executor } : {}),
+    ...(executor !== undefined ? { executor } : {}),
   };
 }
 
@@ -153,7 +154,7 @@ describe("session /status executor selector", () => {
         updates += 1;
         if (failFirst) {
           failFirst = false;
-          throw Object.assign(new Error("revision-conflict: expected revision 3, found 4"), { code: "revision-conflict" });
+          throw new ThreadRpcError("revision-conflict", 409, "expected revision 3, found 4");
         }
         return { thread: { ...paneThread, revision: 5 } };
       },
@@ -272,7 +273,7 @@ describe("session /status executor selector", () => {
     });
     harness.store.ensurePane({ instanceId: "i1", threadId: "t1" });
     harness.store.pane({ instanceId: "i1", threadId: "t1" })!.thread = thread;
-    harness.store.data.commands["i1"] = [statusCommand()];
+    harness.store.data.commands["i1"] = [statusCommand("official")];
     const wrapper = mountPane(harness.store);
     await settled();
     await wrapper.get('[data-test="status-executor-trigger"]').trigger("click");
@@ -315,6 +316,135 @@ describe("session /status executor selector", () => {
     expect(wrapper.find('[data-test="status-executor-error"]').exists()).toBe(true);
     await wrapper.setProps({ scope: { instanceId: "i1", threadId: "t2" } });
     await settled();
+    expect(wrapper.find('[data-test="status-executor-error"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("stays hidden on an executor-less catalog even with a leftover default, and strips an invalid executor value", async () => {
+    const thread = makeThread({
+      id: "t1",
+      revision: 3,
+      settings: { composer: { commandDefaults: { "/status": "default" } } },
+    });
+    const harness = seededStore(thread, {
+      "plugin.commands.list": () => ({ commands: [statusCommand("bogus")] }),
+    });
+    harness.store.ensurePane({ instanceId: "i1", threadId: "t1" });
+    harness.store.pane({ instanceId: "i1", threadId: "t1" })!.thread = thread;
+    harness.store.data.commands["i1"] = [statusCommand("bogus")];
+    const wrapper = mountPane(harness.store);
+    await settled();
+    expect(wrapper.find('[data-test="status-executor-trigger"]').exists()).toBe(false);
+    const loaded = await harness.store.loadCommands("i2");
+    expect(loaded[0]).not.toHaveProperty("executor");
+    wrapper.unmount();
+  });
+
+  it("does not show the choice when the instance is already official and there is no explicit preference", async () => {
+    const thread = makeThread({ id: "t1", revision: 2, settings: {} });
+    const harness = seededStore(thread);
+    harness.store.ensurePane({ instanceId: "i1", threadId: "t1" });
+    harness.store.pane({ instanceId: "i1", threadId: "t1" })!.thread = thread;
+    harness.store.data.commands["i1"] = [statusCommand("official")];
+    const wrapper = mountPane(harness.store);
+    await settled();
+    expect(wrapper.find('[data-test="status-executor-trigger"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("matches a status row whose catalog name has surrounding whitespace and different case", async () => {
+    const threadA = makeThread({ id: "t1", revision: 3, settings: {} });
+    const threadB = makeThread({ id: "t2", revision: 2, settings: {} });
+    const harness = seededStore(threadA);
+    for (const [scope, thread] of [
+      [{ instanceId: "i1", threadId: "t1" }, threadA],
+      [{ instanceId: "i1", threadId: "t2" }, threadB],
+    ] as const) {
+      harness.store.ensurePane(scope);
+      harness.store.pane(scope)!.thread = thread;
+    }
+    harness.store.data.commands["i1"] = [statusCommand("instance", "  /STATUS  ")];
+    const a = mountPane(harness.store, "t1");
+    const b = mountPane(harness.store, "t2");
+    await settled();
+    expect(a.find('[data-test="status-executor-trigger"]').exists()).toBe(true);
+    expect(b.find('[data-test="status-executor-trigger"]').exists()).toBe(true);
+    a.unmount();
+    b.unmount();
+  });
+
+  it("re-reads the authoritative thread after a typed conflict and does not replay the write", async () => {
+    const seed = makeThread({ id: "t1", revision: 3, settings: { composer: { commandDefaults: { "/help": "default" } } } });
+    const changedElsewhere = makeThread({
+      id: "t1",
+      revision: 4,
+      settings: { permissionMode: "plan", composer: { commandDefaults: { "/help": "default" } } },
+    });
+    let gets = 0;
+    let updates = 0;
+    const harness = seededStore(seed, {
+      "threads.get": () => {
+        gets += 1;
+        return { thread: changedElsewhere };
+      },
+      "threads.update": () => {
+        updates += 1;
+        throw new ThreadRpcError("revision-conflict", 409, "expected revision 3, found 4");
+      },
+    });
+    harness.store.ensurePane({ instanceId: "i1", threadId: "t1" });
+    harness.store.pane({ instanceId: "i1", threadId: "t1" })!.thread = seed;
+    harness.store.data.commands["i1"] = [statusCommand("instance")];
+    const wrapper = mountPane(harness.store);
+    await settled();
+    await wrapper.get('[data-test="status-executor-trigger"]').trigger("click");
+    await settled();
+    await wrapper.get('[data-test="status-executor-option-official"]').trigger("click");
+    await settled();
+    expect(gets).toBeGreaterThanOrEqual(2);
+    expect(updates).toBe(1);
+    expect(harness.store.pane({ instanceId: "i1", threadId: "t1" })!.thread?.revision).toBe(4);
+    expect(wrapper.get('[data-test="status-executor-error"]').text()).toContain("未保存");
+    expect(wrapper.get('[data-test="status-executor-trigger"]').attributes("data-status-executor")).toBe("instance");
+    wrapper.unmount();
+  });
+
+  it("never sends threads.update when the pane leaves scope while the first authority read is pending", async () => {
+    const threadA = makeThread({ id: "t1", revision: 3, settings: {} });
+    const threadB = makeThread({ id: "t2", revision: 2, settings: {} });
+    const gate = deferred<{ thread: Thread }>();
+    let updates = 0;
+    const harness = seededStore(threadA, {
+      "threads.get": (input) => {
+        const threadId = (input as { threadId?: string }).threadId;
+        if (threadId === "t1") return gate.promise;
+        return { thread: threadB };
+      },
+      "threads.update": () => {
+        updates += 1;
+        return { thread: threadA };
+      },
+    });
+    for (const [scope, thread] of [
+      [{ instanceId: "i1", threadId: "t1" }, threadA],
+      [{ instanceId: "i1", threadId: "t2" }, threadB],
+    ] as const) {
+      harness.store.ensurePane(scope);
+      harness.store.pane(scope)!.thread = thread;
+    }
+    harness.store.data.commands["i1"] = [statusCommand("instance")];
+    const wrapper = mountPane(harness.store, "t1");
+    await settled();
+    await wrapper.get('[data-test="status-executor-trigger"]').trigger("click");
+    await settled();
+    const write = wrapper.get('[data-test="status-executor-option-official"]').trigger("click");
+    await flushPromises();
+    await wrapper.setProps({ scope: { instanceId: "i1", threadId: "t2" } });
+    await settled();
+    gate.resolve({ thread: threadA });
+    await write;
+    await settled();
+    expect(updates).toBe(0);
     expect(wrapper.find('[data-test="status-executor-error"]').exists()).toBe(false);
     wrapper.unmount();
   });
