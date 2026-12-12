@@ -2279,13 +2279,17 @@ export function createThreadEngine(client: ThreadClient) {
     for (const scope of activeScopes) {
       if (!offline.has(scope.instanceId)) instanceIds.add(scope.instanceId);
     }
-    // A hot catalog whose scope has no pane right now (menu read it earlier,
-    // then the pane closed) still refreshes; known-offline instances stay
-    // out. The Set keeps it to one refresh per instance per resync.
-    for (const instanceId of Object.keys(data.commands)) {
-      if (!offline.has(instanceId)) instanceIds.add(instanceId);
-    }
-    for (const instanceId of instanceIds) refreshHotCommands(instanceId);
+    // Restoring a hot catalog is this loop's only job: it must not widen
+    // the inbox scope below. The shared `instanceIds` Set keeps its
+    // original meaning (online instances of open panes / active turns),
+    // so a cached-command key with no pane and no turn refreshes its
+    // catalog here without gaining an interactions.list. One refresh per
+    // instance: the Set dedupes scopes that overlap.
+    const commandRefreshIds = new Set<string>([
+      ...instanceIds,
+      ...Object.keys(data.commands).filter((id) => !offline.has(id)),
+    ]);
+    for (const instanceId of commandRefreshIds) refreshHotCommands(instanceId);
     await Promise.allSettled([
       ...lists.map((list) => loadThreads(list.query)),
       ...openPanes.map((p) => loadThread(p)),

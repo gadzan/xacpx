@@ -1247,13 +1247,22 @@ describe("thread store slash commands", () => {
     expect(listCallsFor("i2")).toBe(0);
     expect(names("i2")).toEqual([]);
 
-    // A hot key whose pane has since closed (menu read it earlier) still
-    // refreshes on the next reconnect; cold stays cold.
-    store.closePane(scope);
+    // A warm catalog key with no pane, no turn and no online-list entry
+    // (i3 is deliberately absent from remote.instances.list) must still
+    // refresh its catalog on reconnect, but restoring the catalog is the
+    // only job: the cached-command key alone must not widen the inbox
+    // scope (no interactions.list for i3).
+    await store.loadCommands("i3");
+    const interactionsFor = (id: string) => fake.calls.filter(
+      (c) => c.name === "interactions.list"
+        && (c.input as { instanceId?: string }).instanceId === id,
+    ).length;
+    expect(listCallsFor("i3")).toBe(1);
+    expect(interactionsFor("i3")).toBe(0);
     acmeOn = false;
     fake.reconnect();
-    await vi.waitFor(() => expect(names("i1")).not.toContain("/acme"));
-    expect(listCallsFor("i1")).toBe(3);
+    await vi.waitFor(() => expect(listCallsFor("i3")).toBe(2));
+    expect(interactionsFor("i3")).toBe(0);
     expect(listCallsFor("i2")).toBe(0);
   });
 
