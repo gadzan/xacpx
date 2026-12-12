@@ -66,12 +66,16 @@ function writeFlag(key: string, value: boolean): void {
   try { localStorage.setItem(key, value ? "1" : "0"); } catch { /* storage disabled */ }
 }
 
-// With a confirmed scope, read this instance's own directory cell;
-// a late list for another instance must not gate this panel. Without
-// a scope, fall back to the legacy global table (direct-local).
-const scopedPlugins = computed(() => (
-  props.scope ? props.store.pluginsForInstance(props.scope.instanceId) : props.store.data.plugins
-));
+// With a scope whose instance cell has been confirmed (cells are
+// only written by explicitly routed calls), read only that cell; a
+// late list for another instance must not gate this panel. Until a
+// cell exists, keep the legacy global table (direct-local live
+// events still apply to the current row).
+const scopedPlugins = computed(() => {
+  if (!props.scope) return props.store.data.plugins;
+  const cell = props.store.pluginsForInstance(props.scope.instanceId);
+  return cell.length > 0 ? cell : props.store.data.plugins;
+});
 const pluginManifest = computed(() => scopedPlugins.value.find((plugin) => plugin.id === "plugin-files-explorer"));
 const filesEnabled = computed(() => pluginManifest.value?.enabled !== false);
 const gitManifest = computed(() => scopedPlugins.value.find((plugin) => plugin.id === "plugin-git"));
@@ -290,9 +294,9 @@ function dismissError(): void {
 }
 
 async function loadPlugins(): Promise<void> {
-  // Scoped panels load (and check) only their own instance cell: a
-  // non-empty global table from another instance must not skip the
-  // load that fills this cell, nor count as this instance's answer.
+  // Panels with a scope load (and check) only their own instance
+  // cell: a non-empty global table from another instance must not
+  // skip the load that fills this cell. Unscoped keeps global check.
   const loaded = props.scope
     ? props.store.pluginsForInstance(props.scope.instanceId).length > 0
     : props.store.data.plugins.length > 0;

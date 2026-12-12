@@ -84,11 +84,14 @@ const pluginLoading = ref(true);
 const query = ref("");
 const loadFailed = ref(false);
 
-// With a confirmed scope, read this instance's own directory cell;
-// without one, fall back to the legacy global table (direct-local).
-const scopedPlugins = computed(() => (
-  props.scope ? props.store.pluginsForInstance(props.scope.instanceId) : props.store.data.plugins
-));
+// With a scope whose instance cell has been confirmed (cells are
+// only written by explicitly routed calls), read only that cell;
+// until then keep the legacy global table (direct-local semantics).
+const scopedPlugins = computed(() => {
+  if (!props.scope) return props.store.data.plugins;
+  const cell = props.store.pluginsForInstance(props.scope.instanceId);
+  return cell.length > 0 ? cell : props.store.data.plugins;
+});
 const pluginManifest = computed(() => scopedPlugins.value.find((plugin) => plugin.id === "plugin-git"));
 const gitEnabled = computed(() => props.enabled !== false && pluginManifest.value?.enabled !== false);
 const target = computed<WorkspaceTarget | null>(() => props.scope ? workspaceTargetFor(props.store, props.scope) : null);
@@ -401,9 +404,8 @@ function dismissError(): void {
 }
 
 async function loadPlugins(): Promise<void> {
-  // Scoped panels load (and check) only their own instance cell; see
-  // FilesPanel for the same rule. A non-empty global table owned by
-  // another instance must not skip this instance's load.
+  // Scoped panels load (and check) only their own cell; see
+  // FilesPanel for the same rule.
   const loaded = props.scope
     ? props.store.pluginsForInstance(props.scope.instanceId).length > 0
     : props.store.data.plugins.length > 0;

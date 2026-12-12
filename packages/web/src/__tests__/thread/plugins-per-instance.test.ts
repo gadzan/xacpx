@@ -16,7 +16,7 @@ afterEach(() => { vi.restoreAllMocks(); document.body.innerHTML = ""; });
 const manifest = (id: string, enabled = true) => ({ id, name: id, version: "1", enabled, revision: 1, rpcs: [] });
 
 function routedFake(gateA: { promise: Promise<unknown> }) {
-  return fakeClient({
+  const fake = fakeClient({
     "plugins.list": (_input: unknown, routing?: { instanceId?: string }) => {
       if (routing?.instanceId === "A") return gateA.promise.then(() => ({ plugins: [manifest("p1", false)] }));
       if (routing?.instanceId === "B") return { plugins: [manifest("p1", true)] };
@@ -28,6 +28,9 @@ function routedFake(gateA: { promise: Promise<unknown> }) {
     "settings.get": () => { throw Object.assign(new Error("unset"), { status: 404 }); },
     "plugins.catalog": () => ({ items: [] }),
   } as never);
+  // These per-instance cases run on a confirmed relay host.
+  (fake.client as unknown as { config?: () => Promise<{ hostMode?: string }> }).config = async () => ({ hostMode: "relay" });
+  return fake;
 }
 
 describe("per-instance plugin directory", () => {

@@ -814,6 +814,8 @@ export function createThreadEngine(client: ThreadClient) {
     settledTurnIds.clear();
     data.commands = {};
     commandLoads.clear();
+    // The per-instance plugin directory is account-owned too.
+    data.pluginsByInstance = {};
     for (const runtime of Object.values(data.runtimes)) {
       // Commands/skills are projected from the authenticated runtime target.
       runtime.capabilities = undefined;
@@ -1918,14 +1920,18 @@ export function createThreadEngine(client: ThreadClient) {
    * schema rejects it.
    */
   async function listPlugins(routing?: RpcRouting): Promise<PluginManifest[]> {
+    const account = accountEpoch;
     const result = routing
       ? await pluginRpc<{ plugins: PluginManifest[] }>(client, "plugins.list", {}, routing)
       : await client.rpc["plugins.list"]({});
     const plugins = result.plugins as PluginManifest[];
-    // Routed reads populate only their own instance cell; the legacy
-    // global table is written solely by unscoped (direct-local) calls,
-    // so a late cross-instance result cannot flip another instance's
-    // panel rows or next toggle target.
+    // Account-owned: a result landing after an account switch belongs
+    // to the previous account and must not repopulate the directory.
+    if (account !== accountEpoch) return plugins;
+    // An explicitly routed call is the caller's confirmed source: it
+    // populates only its own instance cell, so a late cross-instance
+    // result cannot flip another instance's rows. Unscoped calls keep
+    // the legacy global table (direct-local semantics unchanged).
     if (routing?.instanceId) {
       data.pluginsByInstance[routing.instanceId] = plugins;
     } else {
@@ -1934,14 +1940,14 @@ export function createThreadEngine(client: ThreadClient) {
     return plugins;
   }
 
-  /** This instance's confirmed plugin directory (empty until listed).
-   *  Consumers with a scope read their own cell; the unscoped global
-   *  table is never consulted as a fallback for a routed instance. */
+  /** This instance's confirmed plugin directory on a relay host (empty
+   *  until listed). Direct-local consumers read the global table. */
   function pluginsForInstance(instanceId: string): PluginManifest[] {
     return data.pluginsByInstance[instanceId] ?? [];
   }
 
   async function setPlugin(pluginId: string, enabled: boolean, config?: JsonValue, routing?: RpcRouting): Promise<PluginManifest> {
+    const account = accountEpoch;
     const input = {
       pluginId,
       enabled,
@@ -1950,6 +1956,7 @@ export function createThreadEngine(client: ThreadClient) {
     const result = routing
       ? await pluginRpc<{ plugin: PluginManifest }>(client, "plugins.set", input, routing)
       : await client.rpc["plugins.set"](input);
+    if (account !== accountEpoch) return result.plugin;
     if (routing?.instanceId) {
       const cell = data.pluginsByInstance[routing.instanceId];
       if (cell) {
