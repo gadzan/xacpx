@@ -636,6 +636,60 @@ describe("CollabHubDrawer send while the record list refreshes", () => {
     void wrapper;
   });
 
+  it("keeps the second send busy while the first send's list refresh is still pending", async () => {
+    // The regression: "this send is over" and "the list it asked for is back"
+    // are two different moments. Clearing busy only when the refresh returns
+    // lets the second send's own busy be wiped by the first one's cleanup.
+    const refresh = deferred<{ envelopes: unknown[] }>();
+    const sends = [deferred<{ ok: true }>(), deferred<{ ok: true }>()];
+    let listCalls = 0;
+    let sendCalls = 0;
+    const { store, fake } = makeCollabStore({
+      "plugin.collab.list": () => {
+        listCalls += 1;
+        return listCalls === 1 ? { envelopes: [] } : refresh.promise;
+      },
+      "plugin.collab.send": () => sends[sendCalls++]!.promise,
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    const text = byTest("collab-hub-text") as HTMLTextAreaElement;
+    const sendButton = byTest("collab-hub-send") as HTMLButtonElement;
+    await setChecked(byTest("collab-target-t-bot") as HTMLInputElement, true);
+    await setText(text, "First note");
+    await click(sendButton);
+    sends[0]!.resolve({ ok: true });
+    await flushPromises();
+    expect(byTest("collab-hub-notice").textContent).toContain("Sent");
+    expect(sendButton.textContent).not.toContain("Saving");
+    // The list refresh this send asked for is still hanging.
+    expect((byTest("collab-hub-refresh") as HTMLButtonElement).disabled).toBe(true);
+
+    await setText(text, "Second note");
+    await click(sendButton);
+    expect(sendButton.textContent).toContain("Saving");
+    expect(sendButton.disabled).toBe(true);
+
+    refresh.resolve({ envelopes: [] });
+    await flushPromises();
+    await flushPromises();
+
+    // The first send's late list belongs to no send; the second one is still
+    // waiting and its button must not invite a third message.
+    expect(sendButton.textContent).toContain("Saving");
+    expect(sendButton.disabled).toBe(true);
+    await click(sendButton);
+    expect(fake.calls.filter((entry) => entry.name === "plugin.collab.send")).toHaveLength(2);
+
+    sends[1]!.resolve({ ok: true });
+    await flushPromises();
+    await flushPromises();
+    expect(sendButton.textContent).not.toContain("Saving");
+    void wrapper;
+  });
+
   it("drops the old outcome when the drawer moves to another conversation mid-send", async () => {
     const send = deferred<{ ok: true }>();
     const { store } = makeCollabStore({
@@ -664,7 +718,145 @@ describe("CollabHubDrawer send while the record list refreshes", () => {
     expect(byTest("collab-hub-send").textContent).not.toContain("Saving");
     expect((byTest("collab-hub-send") as HTMLButtonElement).disabled).toBe(false);
   });
+  it("keeps the verdict receipt and the approve button usable when the refresh finishes first", async () => {
+    const refresh = deferred<{ envelopes: unknown[] }>();
+    const verdict = deferred<{ ok: true }>();
+    let listCalls = 0;
+    const { store } = makeCollabStore({
+      "plugin.collab.list": () => {
+        listCalls += 1;
+        if (listCalls === 1) return { envelopes: [reviewRequest()] };
+        return listCalls === 2 ? refresh.promise : { envelopes: [reviewRequest()] };
+      },
+      "plugin.collab.reviewLoop": () => verdict.promise,
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    await click(byTest("collab-record-approve-rv-1"));
+    expect((byTest("collab-record-approve-rv-1") as HTMLButtonElement).disabled).toBe(true);
+
+    await click(byTest("collab-hub-refresh"));
+    refresh.resolve({ envelopes: [reviewRequest()] });
+    await flushPromises();
+    verdict.resolve({ ok: true });
+    await flushPromises();
+    await flushPromises();
+
+    expect(byTest("collab-hub-notice").textContent).toContain("Verdict sent");
+    expect((byTest("collab-record-approve-rv-1") as HTMLButtonElement).disabled).toBe(false);
+    void wrapper;
+  });
+
+  it("frees the cancel button when the refresh finishes before the cancel lands", async () => {
+    const refresh = deferred<{ envelopes: unknown[] }>();
+    const cancelCall = deferred<{ ok: true }>();
+    let listCalls = 0;
+    const { store } = makeCollabStore({
+      "plugin.collab.list": () => {
+        listCalls += 1;
+        if (listCalls === 1) return { envelopes: [runningDelegation()] };
+        return listCalls === 2 ? refresh.promise : { envelopes: [runningDelegation()] };
+      },
+      "plugin.collab.cancel": () => cancelCall.promise,
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    await click(byTest("collab-record-cancel"));
+    expect((byTest("collab-record-cancel") as HTMLButtonElement).disabled).toBe(true);
+
+    await click(byTest("collab-hub-refresh"));
+    refresh.resolve({ envelopes: [runningDelegation()] });
+    await flushPromises();
+    cancelCall.resolve({ ok: true });
+    await flushPromises();
+    await flushPromises();
+
+    expect((byTest("collab-record-cancel") as HTMLButtonElement).disabled).toBe(false);
+    void wrapper;
+  });
+  it("moves on from an in-flight verdict when the drawer switches conversation", async () => {
+    const verdict = deferred<{ ok: true }>();
+    const { store, fake } = makeCollabStore({
+      "plugin.collab.list": () => ({ envelopes: [reviewRequest()] }),
+      "plugin.collab.reviewLoop": () => verdict.promise,
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    await click(byTest("collab-record-approve-rv-1"));
+    const callsBefore = fake.calls.filter((entry) => entry.name === "plugin.collab.reviewLoop").length;
+    await wrapper.setProps({ scope: { instanceId: "i1", threadId: "t-session" } });
+    await flushPromises();
+    verdict.resolve({ ok: true });
+    await flushPromises();
+    await flushPromises();
+
+    // The previous conversation's verdict can no longer report here, and the
+    // new conversation's review must not inherit its busy marker.
+    expect(document.querySelector('[data-test="collab-hub-notice"]')).toBeNull();
+    await click(byTest("collab-record-approve-rv-1"));
+    expect(fake.calls.filter((entry) => entry.name === "plugin.collab.reviewLoop").length).toBe(callsBefore + 1);
+  });
+
+  it("moves on from an in-flight cancel when the drawer switches conversation", async () => {
+    const cancelCall = deferred<{ ok: true }>();
+    const { store, fake } = makeCollabStore({
+      "plugin.collab.list": () => ({ envelopes: [runningDelegation()] }),
+      "plugin.collab.cancel": () => cancelCall.promise,
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    await click(byTest("collab-record-cancel"));
+    const callsBefore = fake.calls.filter((entry) => entry.name === "plugin.collab.cancel").length;
+    await wrapper.setProps({ scope: { instanceId: "i1", threadId: "t-session" } });
+    await flushPromises();
+    cancelCall.resolve({ ok: true });
+    await flushPromises();
+    await flushPromises();
+
+    expect((byTest("collab-record-cancel") as HTMLButtonElement).disabled).toBe(false);
+    await click(byTest("collab-record-cancel"));
+    expect(fake.calls.filter((entry) => entry.name === "plugin.collab.cancel").length).toBe(callsBefore + 1);
+  });
 });
+
+function reviewRequest() {
+  return {
+    id: "rv-1",
+    mode: "review_request",
+    sourceThreadId: "t-bot",
+    sourceTitle: "Ada the Bot",
+    targetThreadId: "t-self",
+    targetTitle: "Me",
+    status: "completed",
+    summary: "Please review the diff",
+    round: 1,
+    maxRounds: 3,
+    correlationId: "c-rv",
+    createdAt: "2026-12-12T00:00:00.000Z",
+  };
+}
+
+function runningDelegation() {
+  return {
+    id: "dg-1",
+    mode: "delegate",
+    sourceThreadId: "t-self",
+    sourceTitle: "Me",
+    targetThreadId: "t-bot",
+    targetTitle: "Ada the Bot",
+    status: "running",
+    summary: "Ship the fix",
+    createdAt: "2026-12-12T00:00:00.000Z",
+  };
+}
 
 describe("CollabHubDrawer activity stream", () => {
   it("renders direction, mode, status and opens the peer thread", async () => {

@@ -344,7 +344,7 @@ function isFinalReviewRound(record: CollabRecord): boolean {
 async function submitVerdict(record: CollabRecord, verdict: "approve" | "request_changes"): Promise<void> {
   if (!isReviewRequest(record) || verdictBusyId.value) return;
   const { instanceId, threadId } = props.scope;
-  const epoch = recordsEpoch;
+  const epoch = scopeEpoch;
   const note = (verdictNotes.value[record.id] ?? "").trim();
   const maxRounds = record.maxRounds ?? 3;
   const nextRound = Math.min((record.round ?? 1) + 1, maxRounds);
@@ -364,20 +364,22 @@ async function submitVerdict(record: CollabRecord, verdict: "approve" | "request
       correlationId: record.correlationId,
       parentEnvelopeId: record.id,
     }, { instanceId });
-    if (disposed || epoch !== recordsEpoch) return;
+    if (disposed || epoch !== scopeEpoch) return;
     const nextNotes = { ...verdictNotes.value };
     delete nextNotes[record.id];
     verdictNotes.value = nextNotes;
     notice.value = t("collab.review.sent");
-    verdictBusyId.value = "";
-    await loadRecords();
   } catch (cause) {
-    if (disposed || epoch !== recordsEpoch) return;
+    if (disposed || epoch !== scopeEpoch) return;
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else error.value = errorMessage(cause);
-  } finally {
-    if (!disposed && epoch === recordsEpoch) verdictBusyId.value = "";
   }
+  // This verdict is over before the list read starts: a refresh that lands
+  // first can no longer discard the receipt or keep the buttons locked, and a
+  // later verdict owns the marker from here on.
+  if (disposed || epoch !== scopeEpoch) return;
+  verdictBusyId.value = "";
+  await loadRecords();
 }
 
 async function submit(): Promise<void> {
@@ -398,6 +400,10 @@ async function submit(): Promise<void> {
         text: content,
         mode: peerThreadIds.length > 1 ? "broadcast" : "message",
       }, { instanceId });
+      if (disposed || epoch !== scopeEpoch) return;
+      partialFailure.value = null;
+      text.value = "";
+      notice.value = t("collab.sent");
     } else {
       // One envelope per peer: settle every send so successful peers appear
       // even when another peer fails, then merge the round through the
@@ -431,31 +437,23 @@ async function submit(): Promise<void> {
       const results = await Promise.allSettled(peerThreadIds.map(sendToPeer));
       if (disposed || epoch !== scopeEpoch) return;
       mergeFanOutFailure(peerThreadIds, results);
-      // mergeFanOutFailure already set text/notice/partial state; reset busy
-      // before the post-send refresh so the button never waits on it.
-      busy.value = false;
-      await loadRecords();
-      return;
     }
-    if (disposed || epoch !== scopeEpoch) return;
-    partialFailure.value = null;
-    text.value = "";
-    notice.value = t("collab.sent");
-    // Reset busy before the post-send refresh so the button never waits on it.
-    busy.value = false;
-    await loadRecords();
   } catch (cause) {
     if (disposed || epoch !== scopeEpoch) return;
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else error.value = errorMessage(cause);
-  } finally {
-    if (!disposed && epoch === scopeEpoch) busy.value = false;
   }
+  // This send is over either way, BEFORE its list read: the button reflects
+  // the next send from here on, so a slow refresh can never clear a later
+  // send's busy state.
+  if (disposed || epoch !== scopeEpoch) return;
+  busy.value = false;
+  await loadRecords();
 }
 
 async function cancel(record: CollabRecord): Promise<void> {
   if (cancellingId.value) return;
-  const epoch = recordsEpoch;
+  const epoch = scopeEpoch;
   cancellingId.value = record.id;
   error.value = "";
   try {
@@ -463,16 +461,16 @@ async function cancel(record: CollabRecord): Promise<void> {
       instanceId: props.scope.instanceId,
       envelopeId: record.id,
     }, { instanceId: props.scope.instanceId });
-    if (disposed || epoch !== recordsEpoch) return;
-    cancellingId.value = "";
-    await loadRecords();
   } catch (cause) {
-    if (disposed || epoch !== recordsEpoch) return;
+    if (disposed || epoch !== scopeEpoch) return;
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else error.value = errorMessage(cause);
-  } finally {
-    if (!disposed && epoch === recordsEpoch) cancellingId.value = "";
   }
+  // The cancel is over before its list read, so a refresh that lands first
+  // cannot keep the button disabled.
+  if (disposed || epoch !== scopeEpoch) return;
+  cancellingId.value = "";
+  await loadRecords();
 }
 
 function openPeer(record: CollabRecord): void {
@@ -501,8 +499,12 @@ function reset(): void {
   targets.value = [];
   selectedIds.value = new Set();
   // A send from the previous conversation can no longer report here; the new
-  // one starts idle instead of inheriting its busy button.
+  // one starts idle instead of inheriting its busy button. Same for a verdict
+  // or a cancel: their in-flight markers are per-scope and must not block the
+  // next conversation.
   busy.value = false;
+  verdictBusyId.value = "";
+  cancellingId.value = "";
   error.value = "";
   notice.value = "";
   partialFailure.value = null;
