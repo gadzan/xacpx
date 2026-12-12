@@ -92,6 +92,98 @@ describe("ThreadInteractionForm overlay", () => {
     expect(wrapper.emitted("submit")?.[0]).toEqual(["main"]);
   });
 
+  it("shows a localized receipt after a confirmed answer instead of the raw outcome", async () => {
+    const zh = mount(ThreadInteractionForm, {
+      props: { interaction: makeInteraction("t1", { id: "int-zh", kind: "question", prompt: "Which branch?" }), agentName: "Codex", locale: "zh" },
+    });
+    wrappers.push(zh);
+    await zh.get('[data-test="thread-question-answer"]').setValue("main");
+    await zh.get('[data-test="thread-question-submit"]').trigger("click");
+    (zh.vm as unknown as { finish: (value: "accepted" | "declined" | "cancelled" | "withdrawn" | "gone", id?: string) => void }).finish("accepted", "int-zh");
+    await flushPromises();
+    expect(zh.get('[data-test="thread-interaction-outcome"]').text()).toBe("已提交");
+    expect(zh.get('[data-test="thread-interaction-outcome"]').attributes("role")).toBe("status");
+
+    const en = mount(ThreadInteractionForm, {
+      props: { interaction: makeInteraction("t1", { id: "int-en", kind: "permission", prompt: "Run tests?" }), agentName: "Codex", locale: "en" },
+    });
+    wrappers.push(en);
+    await en.get('[data-test="thread-permission-allow_once"]').trigger("click");
+    (en.vm as unknown as { finish: (value: "accepted" | "declined" | "cancelled" | "withdrawn" | "gone", id?: string) => void }).finish("declined", "int-en");
+    await flushPromises();
+    expect(en.get('[data-test="thread-interaction-outcome"]').text()).toBe("Declined");
+  });
+
+  it("keeps a confirmed answer visible in the pane until the next interaction arrives", async () => {
+    const first = makeInteraction("t1", { id: "int-first", kind: "question", prompt: "First?", status: "open" });
+    const answeredFirst = { ...first, status: "answered" as const, answer: "main" };
+    let responds = 0;
+    const fake = fakeClient({
+      "interactions.respond": () => {
+        responds += 1;
+        return { interaction: answeredFirst };
+      },
+      "interactions.list": () => ({ interactions: [answeredFirst] }),
+    });
+    const store = createThreadEngine(fake.client);
+    const scope = { instanceId: "i1", threadId: "t1" };
+    const pane = store.ensurePane(scope);
+    pane.thread = makeThread({ id: "t1" });
+    pane.interactions = [first];
+    const wrapper = mount(ThreadPane, {
+      attachTo: document.body,
+      props: { scope, store, locale: "zh", autoLoad: false },
+    });
+    wrappers.push(wrapper);
+    await flushPromises();
+    await wrapper.get('[data-test="thread-question-answer"]').setValue("main");
+    await wrapper.get('[data-test="thread-question-submit"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(responds).toBe(1);
+    expect(wrapper.find('[data-test="thread-interaction"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="thread-interaction-submitted-answer"]').text()).toBe("main");
+    expect(wrapper.get('[data-test="thread-interaction-outcome"]').text()).toBe("已提交");
+    expect(wrapper.find('[data-test="thread-question-submit"]').exists()).toBe(false);
+  });
+
+  it("renders a settled receipt without a dialog and collapses it in place", async () => {
+    const longAnswer = "x".repeat(4000);
+    const wrapper = mount(ThreadInteractionForm, {
+      attachTo: document.body,
+      props: {
+        interaction: makeInteraction("t1", { id: "int-settled", kind: "question", prompt: "Long?", status: "answered", answer: longAnswer }),
+        agentName: "Codex",
+        locale: "en",
+        settledOutcome: "accepted",
+      },
+    });
+    wrappers.push(wrapper);
+    await flushPromises();
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="thread-interaction-receipt"]').text()).toContain("Submitted");
+    expect(wrapper.get('[data-test="thread-interaction-outcome"]').text()).toBe("Submitted");
+    expect(wrapper.get('[data-test="thread-interaction-submitted-answer"]').attributes("title")).toBe(longAnswer);
+    await wrapper.get('[data-test="thread-interaction-receipt-close"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-interaction-receipt"]').exists()).toBe(false);
+  });
+
+  it("reads a permission receipt from the kernel-confirmed answer code", async () => {
+    const wrapper = mount(ThreadInteractionForm, {
+      props: {
+        interaction: makeInteraction("t1", { id: "int-perm", kind: "permission", prompt: "Run?", status: "answered", answer: "reject_once" }),
+        agentName: "Codex",
+        locale: "en",
+        settledOutcome: "accepted",
+      },
+    });
+    wrappers.push(wrapper);
+    await flushPromises();
+    expect(wrapper.get('[data-test="thread-interaction-outcome"]').text()).toBe("Reject");
+    expect(wrapper.find('[data-test="thread-permission-allow_once"]').exists()).toBe(false);
+  });
+
   it("Escape cancels a permission instead of allowing it", async () => {
     const wrapper = mount(ThreadInteractionForm, {
       attachTo: document.body,

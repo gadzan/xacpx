@@ -3,8 +3,8 @@ import { computed, defineComponent, inject, nextTick, onBeforeUnmount, onMounted
 import { Lock, Monitor, X } from "lucide-vue-next";
 import { useI18n } from "vue-i18n";
 import type { ThreadScope, ThreadEngine, ThreadSendDraft, ThreadSwitchTarget } from "./store";
-import type { JsonValue, Thread, ThreadKind } from "@ganglion/xacpx-relay-protocol";
-import { useThreadStore } from "./store";
+import type { Interaction, JsonValue, Thread, ThreadKind } from "@ganglion/xacpx-relay-protocol";
+import { scopeKey, useThreadStore } from "./store";
 import { adapterFor } from "./kind-adapters";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "./plugin-ui";
 import ThreadHeader from "./ThreadHeader.vue";
@@ -98,6 +98,35 @@ const kind = computed(() => pane.value?.thread?.kind ?? "session");
 const adapter = computed(() => pluginHost?.adapterFor(kind.value) ?? adapterFor(kind.value));
 const openInteraction = computed(() =>
   pane.value?.interactions.find((interaction) => interaction.status === "open") ?? null,
+);
+/** Last kernel-confirmed interaction for this pane, kept on screen after it
+ *  leaves `open` so the reader sees a receipt instead of the form vanishing
+ *  the instant the answer lands. Cleared as soon as a new open item arrives
+ *  (that item takes over the same slot) or the pane switches scope. */
+const settledInteraction = ref<{
+  key: string;
+  interaction: Interaction;
+  outcome: "accepted" | "declined" | "cancelled";
+} | null>(null);
+const settledFor = computed(() => {
+  const settled = settledInteraction.value;
+  if (!settled || openInteraction.value) return null;
+  const entry = (pane.value?.interactions ?? []).find((interaction) => interaction.id === settled.interaction.id);
+  return entry && entry.status !== "open" ? { ...settled, interaction: entry } : null;
+});
+function settleInteraction(
+  interaction: Interaction,
+  outcome: "accepted" | "declined" | "cancelled",
+): void {
+  settledInteraction.value = {
+    key: scopeKey(props.scope),
+    interaction,
+    outcome,
+  };
+}
+watch(
+  () => props.scope,
+  () => { settledInteraction.value = null; },
 );
 const activeTurn = computed(() =>
   [...(pane.value?.turns ?? [])].reverse().find((turn) => turn.state !== "terminal") ?? null,
@@ -523,10 +552,17 @@ async function respond(answer: string | Record<string, JsonValue>): Promise<void
   const interaction = openInteraction.value;
   if (!interaction) return;
   try {
-    await store.respondInteraction(props.scope, interaction.id, answer);
-    if (openInteraction.value?.id === interaction.id) {
-      interactionForm.value?.finish("accepted", interaction.id);
+    const settled = await store.respondInteraction(props.scope, interaction.id, answer);
+    // The store merge flips the item out of `open` before this await resumes,
+    // so `openInteraction` no longer names it and a form-side finish() would
+    // be skipped. Record the confirmed receipt here instead; the form keeps
+    // rendering the settled item until the next open one replaces it. Only
+    // this pane's own confirmations count — a realtime settle from elsewhere
+    // stays silent (the drawer entry simply leaves the pending list).
+    if (settled.threadId === props.scope.threadId && settled.instanceId === props.scope.instanceId) {
+      settleInteraction(settled, "accepted");
     }
+    interactionForm.value?.finish("accepted", interaction.id);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (openInteraction.value?.id === interaction.id) {
@@ -540,10 +576,11 @@ async function declineInteraction(action: "decline" | "cancel"): Promise<void> {
   const interaction = openInteraction.value;
   if (!interaction) return;
   try {
-    await store.respondInteraction(props.scope, interaction.id, { action });
-    if (openInteraction.value?.id === interaction.id) {
-      interactionForm.value?.finish(action === "decline" ? "declined" : "cancelled", interaction.id);
+    const settled = await store.respondInteraction(props.scope, interaction.id, { action });
+    if (settled.threadId === props.scope.threadId && settled.instanceId === props.scope.instanceId) {
+      settleInteraction(settled, action === "decline" ? "declined" : "cancelled");
     }
+    interactionForm.value?.finish(action === "decline" ? "declined" : "cancelled", interaction.id);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (openInteraction.value?.id === interaction.id) {
@@ -898,10 +935,11 @@ function botRemoved(): void {
     </div>
 
     <ThreadInteractionForm
-      v-if="openInteraction"
-      :key="`${scope.instanceId}:${scope.threadId}:${openInteraction.id}`"
+      v-if="openInteraction || settledFor"
+      :key="openInteraction ? `${scope.instanceId}:${scope.threadId}:${openInteraction.id}` : `settled:${settledFor!.key}:${settledFor!.interaction.id}`"
       ref="interactionForm"
-      :interaction="openInteraction"
+      :interaction="(openInteraction ?? settledFor!.interaction)"
+      :settled-outcome="openInteraction ? null : settledFor!.outcome"
       agent-name="Agent"
       :locale="locale"
       @submit="respond"

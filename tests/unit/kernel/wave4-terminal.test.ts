@@ -16,6 +16,8 @@ class FakeTerminal implements TerminalService {
   readonly buffers = new Map<string, string>();
   readonly writes: string[] = [];
   readonly resizes: Array<{ cols: number; rows: number }> = [];
+  /** Session whose buffer is still empty: its attach must report lastSeq -1. */
+  emptyId = "";
   private next = 1;
 
   create(input: TerminalCreateInput): { terminalId: string } {
@@ -33,7 +35,8 @@ class FakeTerminal implements TerminalService {
 
   attach(terminalId: string): TerminalAttachResult {
     if (!this.sessions.has(terminalId)) return { ok: false };
-    return { ok: true, buffer: this.buffers.get(terminalId) ?? "", lastSeq: 7 };
+    const buffer = this.buffers.get(terminalId) ?? "";
+    return { ok: true, buffer, lastSeq: terminalId === this.emptyId ? -1 : 7 };
   }
 
   write(_terminalId: string, data: string): void { this.writes.push(data); }
@@ -58,6 +61,24 @@ async function bootTerminal() {
     instanceId: INSTANCE, threadId: "thread-1", cols: 80, rows: 24,
   }) as { terminalId: string };
   terminal.buffers.set(opened.terminalId, "x".repeat(2000));
+  return { root, terminal, instance, sessionId: opened.terminalId };
+}
+
+async function bootTerminalEmpty() {
+  const root = tempRoot("xacpx-wave4-terminal-empty-");
+  roots.push(root);
+  mkdirSync(join(root, "ws"), { recursive: true });
+  const terminal = new FakeTerminal();
+  const instance = await bootWave4(root, { terminal: { service: terminal } });
+  instance.threads.db.transaction((session) => session.run(
+    `INSERT INTO threads(id, kind, title, workspace_id, policy_json, created_at, updated_at)
+     VALUES (?, 'session', 'Empty terminal', 'home', '{}', ?, ?)`,
+    ["thread-1", new Date().toISOString(), new Date().toISOString()],
+  ), "immediate");
+  const opened = await instance.rpc.dispatch("terminal.open", {
+    instanceId: INSTANCE, threadId: "thread-1", cols: 80, rows: 24,
+  }) as { terminalId: string };
+  terminal.emptyId = opened.terminalId;
   return { root, terminal, instance, sessionId: opened.terminalId };
 }
 
@@ -90,6 +111,22 @@ describe("Wave 4 terminal sessions", () => {
       await expect(instance.rpc.dispatch("terminal.open", {
         instanceId: INSTANCE, threadId: "missing-thread", cols: 80, rows: 24,
       })).rejects.toMatchObject({ code: "unknown-thread" });
+    } finally {
+      await instance.stop();
+    }
+  });
+
+  test("empty PTY attach/replay keep lastSeq -1 instead of failing schema validation", async () => {
+    const { terminal, instance } = await bootTerminalEmpty();
+    try {
+      const attached = await instance.rpc.dispatch("plugin.terminal.attach", {
+        instanceId: INSTANCE, sessionId: terminal.emptyId, viewerId: "viewer-1",
+      }) as { buffer: string; replay: string; lastSeq: number; canWrite: boolean };
+      expect(attached).toMatchObject({ buffer: "", replay: "", lastSeq: -1, canWrite: true });
+      const replay = await instance.rpc.dispatch("plugin.terminal.replay", {
+        instanceId: INSTANCE, sessionId: terminal.emptyId,
+      }) as { buffer: string; lastSeq: number; bufferBytes: number };
+      expect(replay).toMatchObject({ buffer: "", lastSeq: -1, bufferBytes: 0 });
     } finally {
       await instance.stop();
     }
