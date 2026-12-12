@@ -21,13 +21,204 @@ function seedOpenQuestion(store: ThreadEngine, scope: ThreadScope, interactionId
 }
 
 function mountPane(store: ThreadEngine, scope: ThreadScope) {
-  return mount(ThreadPane, { props: { scope, store, autoLoad: false } });
+  return mount(ThreadPane, { props: { scope, store, autoLoad: false }, attachTo: document.body });
 }
+
+import { ThreadRpcError } from "../../thread/transport";
+import { deferred } from "./helpers";
+
+function closedError(): ThreadRpcError {
+  return new ThreadRpcError("interaction-closed", 409, "interaction is no longer open");
+}
+
 
 function answerValue(wrapper: ReturnType<typeof mountPane>): string {
   const answer = wrapper.find('[data-test="thread-question-answer"]');
   return answer.exists() ? (answer.element as HTMLTextAreaElement).value : "";
 }
+
+describe("stale Ask User card after interaction-closed", () => {
+  const scopeA: ThreadScope = { instanceId: "i1", threadId: "t1" };
+
+  function mountStale(params: {
+    list: () => { interactions: ReturnType<typeof makeInteraction>[] };
+    respondError?: () => unknown;
+  }) {
+    const fake = fakeClient({
+      "interactions.list": params.list,
+      "interactions.respond": () => { throw params.respondError ? params.respondError() : closedError(); },
+    });
+    const store = createThreadEngine(fake.client);
+    seedOpenQuestion(store, scopeA, "ask-1");
+    return { fake, store, wrapper: mountPane(store, scopeA) };
+  }
+
+  it("re-reads once after typed interaction-closed, lands the next open question, and never resubmits", async () => {
+    const { fake, store, wrapper } = mountStale({
+      list: () => ({
+        interactions: [
+          makeInteraction("t1", { id: "ask-1", instanceId: "i1", status: "answered", answer: "B answer" }),
+          makeInteraction("t1", { id: "ask-2", instanceId: "i1", status: "open", prompt: "Second question" }),
+        ],
+      }),
+    });
+    await wrapper.get('[data-test="thread-question-answer"]').setValue("A answer");
+    await wrapper.get('[data-test="thread-question-submit"]').trigger("click");
+    await flushPromises();
+    await nextTick();
+    await flushPromises();
+    expect(fake.calls.filter((c) => c.name === "interactions.respond")).toHaveLength(1);
+    expect(fake.calls.filter((c) => c.name === "interactions.list")).toHaveLength(1);
+    expect(wrapper.get('[data-test="thread-question"]').text()).toContain("Second question");
+    expect(wrapper.find('[data-test="thread-interaction-error"]').exists()).toBe(false);
+    expect(store.pane(scopeA)?.interactions.map((i) => `${i.id}:${i.status}`)).toEqual(["ask-1:answered", "ask-2:open"]);
+    wrapper.unmount();
+    store.dispose();
+  });
+
+  it("falls back to a local gone receipt when the re-read fails, without showing any answer or refetching", async () => {
+    const { fake, store, wrapper } = mountStale({
+      list: () => { throw new Error("network down"); },
+    });
+    // A pre-existing pane error must survive this path completely untouched.
+    const p = store.pane(scopeA)!;
+    p.error = "earlier pane error";
+    await wrapper.get('[data-test="thread-question-answer"]').setValue("A answer");
+    await wrapper.get('[data-test="thread-question-submit"]').trigger("click");
+    await flushPromises();
+    await nextTick();
+    await flushPromises();
+    expect(fake.calls.filter((c) => c.name === "interactions.respond")).toHaveLength(1);
+    expect(fake.calls.filter((c) => c.name === "interactions.list")).toHaveLength(1);
+    await vi.waitFor(() => expect(wrapper.find('[data-test="thread-interaction-outcome"]').exists()).toBe(true));
+    expect(wrapper.find('[data-test="thread-question-submit"]').exists()).toBe(false);
+    const outcome = wrapper.get('[data-test="thread-interaction-outcome"]').text();
+    expect(outcome).toContain("No longer available");
+    expect(wrapper.find('[data-test="thread-interaction-submitted-answer"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("B answer");
+    // The re-read's own transport failure stays out of the header error lane
+    // (the switch-error row shows the pane's pre-existing error verbatim),
+    // and the stored pane error is not overwritten by it.
+    const switchError = wrapper.find('[data-test="thread-switch-error"]');
+    expect(switchError.exists()).toBe(true);
+    expect(switchError.text()).toContain("earlier pane error");
+    expect(switchError.text()).not.toContain("network down");
+    expect(store.pane(scopeA)?.error).toBe("earlier pane error");
+    wrapper.unmount();
+    store.dispose();
+  });
+
+  it("keeps the ordinary failure path for a non-closed error: no re-read, card stays actionable", async () => {
+    const { fake, store, wrapper } = mountStale({
+      list: () => ({ interactions: [] }),
+      respondError: () => new Error("boom"),
+    });
+    await wrapper.get('[data-test="thread-question-answer"]').setValue("A answer");
+    await wrapper.get('[data-test="thread-question-submit"]').trigger("click");
+    await flushPromises();
+    await nextTick();
+    await flushPromises();
+    expect(fake.calls.filter((c) => c.name === "interactions.list")).toHaveLength(0);
+    expect(wrapper.find('[data-test="thread-interaction-error"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-question-submit"]').exists()).toBe(true);
+    wrapper.unmount();
+    store.dispose();
+  });
+
+  it("does not pollute the pane it switched to while the stale re-read is pending", async () => {
+    const gate = deferred<{ interactions: ReturnType<typeof makeInteraction>[] }>();
+    const scopeB: ThreadScope = { instanceId: "i1", threadId: "t2" };
+    const fake = fakeClient({
+      "interactions.list": () => gate.promise,
+      "interactions.respond": () => { throw closedError(); },
+    });
+    const store = createThreadEngine(fake.client);
+    seedOpenQuestion(store, scopeA, "ask-1");
+    const a = mountPane(store, scopeA);
+    await a.get('[data-test="thread-question-answer"]').setValue("A answer");
+    const submit = a.get('[data-test="thread-question-submit"]').trigger("click");
+    await flushPromises();
+    await a.setProps({ scope: scopeB });
+    await flushPromises();
+    gate.resolve({ interactions: [makeInteraction("t1", { id: "ask-1", instanceId: "i1", status: "answered", answer: "B answer" })] });
+    await submit;
+    await flushPromises();
+    await nextTick();
+    expect(store.pane(scopeB)?.interactions ?? []).toEqual([]);
+    expect(a.find('[data-test="thread-interaction-outcome"]').exists()).toBe(false);
+    a.unmount();
+    store.dispose();
+  });
+
+  it("never leaves the old card stuck submitting when the freshness read is superseded and the next read fails", async () => {
+    // First read resolves with the answered item but a newer loadInteraction
+    // epoch (a refresh racing this fallback) supersedes it, so its merge is
+    // dropped and the card still reads open. The legacy second read then
+    // fails. The typed closed fact must still retire the card to "gone".
+    let listCalls = 0;
+    const stale = deferred<{ interactions: ReturnType<typeof makeInteraction>[] }>();
+    const fake = fakeClient({
+      "interactions.list": () => {
+        listCalls += 1;
+        if (listCalls === 1) return stale.promise;
+        throw new Error("network down");
+      },
+      "interactions.respond": () => { throw closedError(); },
+    });
+    const store = createThreadEngine(fake.client);
+    seedOpenQuestion(store, scopeA, "ask-1");
+    const a = mountPane(store, scopeA);
+    await a.get('[data-test="thread-question-answer"]').setValue("A answer");
+    const submit = a.get('[data-test="thread-question-submit"]').trigger("click");
+    await flushPromises();
+    // A racing refresh bumps the instance epoch before the fallback's read
+    // resolves, so that read's merge is discarded as stale.
+    const racing = store.loadInstanceInteractions("i1").catch(() => []);
+    stale.resolve({
+      interactions: [makeInteraction("t1", { id: "ask-1", instanceId: "i1", status: "answered", answer: "B answer" })],
+    });
+    await submit;
+    await racing;
+    await flushPromises();
+    await nextTick();
+    expect(fake.calls.filter((c) => c.name === "interactions.respond")).toHaveLength(1);
+    // The old card must not sit in a submitting state forever: it retires to
+    // the local gone outcome (no answer shown, no tombstone).
+    expect(a.find('[data-test="thread-interaction-outcome"]').exists()).toBe(true);
+    expect(a.get('[data-test="thread-interaction-outcome"]').text()).toContain("No longer available");
+    expect(a.find('[data-test="thread-question-submit"]').exists()).toBe(false);
+    expect(a.find('[data-test="thread-pane-error"]').exists()).toBe(false);
+    a.unmount();
+    store.dispose();
+  });
+
+  it("leaves no work behind when the pane truly unmounts while respond is pending", async () => {
+    const gate = deferred<never>();
+    const fake = fakeClient({
+      "interactions.list": () => ({ interactions: [] }),
+      "interactions.respond": () => gate.promise,
+    });
+    const store = createThreadEngine(fake.client);
+    seedOpenQuestion(store, scopeA, "ask-1");
+    const a = mountPane(store, scopeA);
+    await a.get('[data-test="thread-question-answer"]').setValue("A answer");
+    const submit = a.get('[data-test="thread-question-submit"]').trigger("click");
+    await flushPromises();
+    expect(fake.calls.filter((c) => c.name === "interactions.respond")).toHaveLength(1);
+    expect(fake.calls.filter((c) => c.name === "interactions.list")).toHaveLength(0);
+    a.unmount();
+    gate.reject(closedError());
+    await submit;
+    await flushPromises();
+    await nextTick();
+    expect(fake.calls.filter((c) => c.name === "interactions.list")).toHaveLength(0);
+    // The pane is closed by unmount, so there is no pane left to hold this
+    // submit's error; reopening reads fresh state.
+    expect("i1:t1" in store.data.openScopes).toBe(false);
+    a.unmount();
+    store.dispose();
+  });
+});
 
 describe("Ask User draft while switching conversations", () => {
   const scopeA: ThreadScope = { instanceId: "i1", threadId: "t1" };
