@@ -1857,6 +1857,7 @@ onBeforeUnmount(() => {
       :error="inbox.error.value"
       :locale="activeLocale"
       :respond="inbox.respond"
+      :retry-offer="inbox.retryOffer"
       @close="inboxOpen = false"
       @open-scope="openScope($event)"
     />

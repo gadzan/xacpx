@@ -30,6 +30,7 @@ const props = defineProps<{
   error: string;
   locale?: string;
   respond: (entry: NeedsYouEntry, answer: string | Record<string, JsonValue>) => Promise<void>;
+  retryOffer?: (entry: NeedsYouEntry) => Promise<void>;
 }>();
 const emit = defineEmits<{ close: []; "open-scope": [scope: { instanceId: string; threadId: string }] }>();
 
@@ -58,6 +59,11 @@ const COPY = {
     allowAlways: "Allow always",
     reject: "Deny",
     rejectAlways: "Always reject",
+    noOptions: "No options are available for this request.",
+    offerChecking: "Checking what this request offers…",
+    offerCheckFailed: "Couldn't confirm the available options.",
+    offerRetry: "Try again",
+    offerLegacyUnavailable: "This version doesn't provide verifiable options.",
     answer: "Answer",
     sending: "Sending…",
     answerPlaceholder: "Type an answer…",
@@ -89,6 +95,11 @@ const COPY = {
     allowAlways: "始终允许",
     reject: "拒绝",
     rejectAlways: "始终拒绝",
+    noOptions: "此请求没有可用的选项。",
+    offerChecking: "正在确认此请求提供的选项…",
+    offerCheckFailed: "无法确认可用的选项。",
+    offerRetry: "重试",
+    offerLegacyUnavailable: "此版本没有提供可核对的选项。",
     answer: "回答",
     sending: "发送中…",
     answerPlaceholder: "输入回答…",
@@ -149,19 +160,23 @@ function isBusy(entry: NeedsYouEntry): boolean {
 
 type PermissionAnswerButton = { testId: string; label: string; answer: string; allow: boolean };
 
-/** The decisions this permission request actually offers. An absent list is a
- *  legacy interaction and keeps the previous approve/deny pair; an explicitly
- *  empty one offers no decision at all. A generic "Approve" never stands in
- *  for a persistent grant: when the only allow the agent offered lasts, the
- *  button says so instead of quietly choosing it. */
+function entryOfferState(entry: NeedsYouEntry): string {
+  if (entry.interaction.availableOutcomes !== undefined) return "confirmed";
+  return entry.offerState ?? "legacy-unavailable";
+}
+
+/** The decisions this permission request actually offers, once confirmed.
+ *  An unconfirmed offer contributes no button at all — not even a one-shot:
+ *  the reader must never be offered a decision nobody has verified. A
+ *  generic "Approve" also never stands in for a persistent grant: when the
+ *  only allow the agent offered lasts, the button says so. */
 function permissionButtons(entry: NeedsYouEntry): PermissionAnswerButton[] {
-  const offered = entry.interaction.availableOutcomes;
-  const allow = offered === undefined ? "allow_once"
-    : offered.includes("allow_once") ? "allow_once"
-      : offered.includes("allow_always") ? "allow_always" : undefined;
-  const reject = offered === undefined ? "reject_once"
-    : offered.includes("reject_once") ? "reject_once"
-      : offered.includes("reject_always") ? "reject_always" : undefined;
+  if (entryOfferState(entry) !== "confirmed") return [];
+  const offered = entry.interaction.availableOutcomes ?? [];
+  const allow = offered.includes("allow_once") ? "allow_once"
+    : offered.includes("allow_always") ? "allow_always" : undefined;
+  const reject = offered.includes("reject_once") ? "reject_once"
+    : offered.includes("reject_always") ? "reject_always" : undefined;
   return [
     ...(allow
       ? [{
@@ -510,6 +525,13 @@ const overrideContextKey = computed(() => [
                 <span v-else>{{ button.label }}</span>
               </button>
             </div>
+            <p v-else-if="entryOfferState(entry) === 'confirmed'" class="inbox-offer-note" data-test="needs-you-offer-none">{{ copy.noOptions }}</p>
+            <p v-else-if="entryOfferState(entry) === 'checking'" class="inbox-offer-note" data-test="needs-you-offer-checking">{{ copy.offerChecking }}</p>
+            <div v-else-if="entryOfferState(entry) === 'check-failed'" class="inbox-offer-failed">
+              <p class="inbox-offer-note" data-test="needs-you-offer-check-failed">{{ copy.offerCheckFailed }}</p>
+              <button v-if="retryOffer" type="button" class="inbox-open" data-test="needs-you-offer-retry" @click="retryOffer(entry)">{{ copy.offerRetry }}</button>
+            </div>
+            <p v-else class="inbox-offer-note" data-test="needs-you-offer-legacy">{{ copy.offerLegacyUnavailable }}</p>
           </footer>
 
           <p v-if="errors[entryKey(entry)]" class="inbox-entry-error" role="alert" :data-test="`needs-you-entry-error-${entry.interaction.id}`">
@@ -675,6 +697,8 @@ const overrideContextKey = computed(() => [
 .inbox-answer-submit, .inbox-approve { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
 .inbox-deny { color: var(--danger); }
 .inbox-permission-actions { display: flex; margin-left: auto; gap: 0.375rem; }
+.inbox-offer-note { margin: 0; color: var(--fg-muted); font-size: 0.75rem; line-height: 1.45; }
+.inbox-offer-failed { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-left: auto; }
 .inbox-answer-submit:disabled, .inbox-approve:disabled, .inbox-deny:disabled, .inbox-open:disabled { opacity: 0.55; cursor: default; }
 .inbox-entry-error { display: flex; margin: 0; align-items: flex-start; gap: 0.3125rem; border-radius: 0.5rem; background: color-mix(in srgb, var(--danger) 9%, transparent); padding: 0.375rem 0.5rem; color: var(--danger); font-size: 0.6875rem; line-height: 1.45; }
 .inbox-entry-error svg { margin-top: 0.0625rem; flex: none; }

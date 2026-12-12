@@ -9,10 +9,13 @@ const wrappers: VueWrapper[] = [];
 const extras: HTMLElement[] = [];
 
 function entry(instanceName: string, threadId: string, overrides: Parameters<typeof makeInteraction>[1] = {}): NeedsYouEntry {
+  const interaction = makeInteraction(threadId, overrides);
   return {
     instanceId: overrides.instanceId ?? "i1",
     instanceName,
-    interaction: makeInteraction(threadId, overrides),
+    interaction: interaction.kind === "question" || interaction.availableOutcomes !== undefined
+      ? interaction
+      : { ...interaction, availableOutcomes: ["allow_once", "allow_always", "reject_once", "reject_always"] as const },
   };
 }
 

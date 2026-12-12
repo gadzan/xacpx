@@ -52,7 +52,7 @@ describe("ThreadInteractionForm", () => {
   it("turns a permission into one canonical ACP decision", async () => {
     const wrapper = mount(ThreadInteractionForm, {
       props: {
-        interaction: makeInteraction("t1", { kind: "permission", prompt: "Run tests?" }),
+        interaction: makeInteraction("t1", { kind: "permission", prompt: "Run tests?", availableOutcomes: ["allow_once"] }),
         agentName: "Codex",
       },
     });

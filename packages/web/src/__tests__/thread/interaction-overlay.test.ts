@@ -75,7 +75,7 @@ describe("ThreadInteractionForm overlay", () => {
 
   it("keeps the canonical permission values for all three outcomes", async () => {
     const wrapper = mount(ThreadInteractionForm, {
-      props: { interaction: makeInteraction("t1", { kind: "permission", prompt: "Run tests?" }), agentName: "Codex" },
+      props: { interaction: makeInteraction("t1", { kind: "permission", prompt: "Run tests?", availableOutcomes: ["allow_once"] }), agentName: "Codex" },
     });
     wrappers.push(wrapper);
     await wrapper.get('[data-test="thread-permission-allow_once"]').trigger("click");
@@ -99,7 +99,7 @@ describe("ThreadInteractionForm overlay", () => {
     }
     // Cancelling dismisses the request; it is never submitted as a decision.
     const cancelling = mount(ThreadInteractionForm, {
-      props: { interaction: makeInteraction("t1", { kind: "permission", prompt: "Run tests?" }), agentName: "Codex" },
+      props: { interaction: makeInteraction("t1", { kind: "permission", prompt: "Run tests?", availableOutcomes: ["allow_once"] }), agentName: "Codex" },
     });
     wrappers.push(cancelling);
     await cancelling.get('[data-test="thread-permission-cancel"]').trigger("click");
@@ -133,7 +133,7 @@ describe("ThreadInteractionForm overlay", () => {
     expect(zh.get('[data-test="thread-interaction-outcome"]').attributes("role")).toBe("status");
 
     const en = mount(ThreadInteractionForm, {
-      props: { interaction: makeInteraction("t1", { id: "int-en", kind: "permission", prompt: "Run tests?" }), agentName: "Codex", locale: "en" },
+      props: { interaction: makeInteraction("t1", { id: "int-en", kind: "permission", prompt: "Run tests?", availableOutcomes: ["allow_once"] }), agentName: "Codex", locale: "en" },
     });
     wrappers.push(en);
     await en.get('[data-test="thread-permission-allow_once"]').trigger("click");
@@ -411,7 +411,7 @@ describe("ThreadInteractionForm overlay", () => {
   it("Escape cancels a permission instead of allowing it", async () => {
     const wrapper = mount(ThreadInteractionForm, {
       attachTo: document.body,
-      props: { interaction: makeInteraction("t1", { kind: "permission", prompt: "Run tests?" }), agentName: "Codex" },
+      props: { interaction: makeInteraction("t1", { kind: "permission", prompt: "Run tests?", availableOutcomes: ["allow_once"] }), agentName: "Codex" },
     });
     wrappers.push(wrapper);
     await flushPromises();
@@ -429,7 +429,7 @@ describe("ThreadInteractionForm overlay", () => {
     composer.focus();
     const wrapper = mount(ThreadInteractionForm, {
       attachTo: document.body,
-      props: { interaction: makeInteraction("t1", { kind: "permission", prompt: "Run tests?" }), agentName: "Codex" },
+      props: { interaction: makeInteraction("t1", { kind: "permission", prompt: "Run tests?", availableOutcomes: ["allow_once"] }), agentName: "Codex" },
     });
     wrappers.push(wrapper);
     try {
@@ -452,7 +452,7 @@ describe("ThreadInteractionForm overlay", () => {
     host.focus();
     const wrapper = mount(ThreadInteractionForm, {
       attachTo: document.body,
-      props: { interaction: makeInteraction("t1", { kind: "permission", prompt: "Run tests?" }), agentName: "Codex" },
+      props: { interaction: makeInteraction("t1", { kind: "permission", prompt: "Run tests?", availableOutcomes: ["allow_once"] }), agentName: "Codex" },
     });
     wrappers.push(wrapper);
     try {
@@ -488,7 +488,7 @@ describe("ThreadInteractionForm overlay", () => {
   it("with a top-level layer open, Escape closes that layer only", async () => {
     const wrapper = mount(ThreadInteractionForm, {
       attachTo: document.body,
-      props: { interaction: makeInteraction("t1", { kind: "permission", prompt: "Run tests?" }), agentName: "Codex" },
+      props: { interaction: makeInteraction("t1", { kind: "permission", prompt: "Run tests?", availableOutcomes: ["allow_once"] }), agentName: "Codex" },
     });
     wrappers.push(wrapper);
     let closed = 0;

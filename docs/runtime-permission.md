@@ -37,7 +37,7 @@ An option with no usable `optionId` or `kind` is dropped before it can appear in
 
 `TurnScheduler` installs the runtime permission callback for each execution:
 
-1. The request becomes a Thread interaction event (`kind: "permission"`) with a deterministic id `${threadId}:${turnId}:${workItemId}`. The event carries the runtime's `availableOutcomes` — the decisions the agent actually offered — so both entry points (the thread card and the needs-you inbox) show only those. The field is optional: an interaction opened before it existed has no offer recorded, which is not the same as a request that offered nothing. Realtime `interaction.updated` frames deliberately keep the older shape without the field, because older Hubs and Browsers reject unknown keys and would drop the frame; a new client reads the offer from the instance-scoped `interactions.list` it already loads, and shows no persistent choice until that offer is known.
+1. The request becomes a Thread interaction event (`kind: "permission"`) with a deterministic id `${threadId}:${turnId}:${workItemId}`. The event carries the runtime's `availableOutcomes` — the decisions the agent actually offered — so both entry points (the thread card and the needs-you inbox) show only those. The field is optional: an interaction opened before it existed has no offer recorded, which is not the same as a request that offered nothing. Realtime `interaction.updated` frames deliberately keep the older shape without the field, because older Hubs and Browsers reject unknown keys and would drop the frame; a new client reads the offer from the instance-scoped `interactions.list` it already loads.
 2. The Web or channel UI calls `interactions.respond({ interactionId, answer })`.
 3. When the interaction carries an offered set, the answer must be one of the decisions in it, or `cancel`. A decision the agent did not offer is refused with `outcome-not-offered`: nothing is recorded, the interaction stays open, and the reader can pick again. xacpx never records a success for an unoffered decision and never substitutes a narrower or wider grant for the one the reader asked for. Interactions without the set keep the previous permissive mapping.
 4. `cancel` is the reader's own dismissal — a real ACP `cancel`, never one of the offered decisions and never recorded as a rejection.
@@ -45,6 +45,17 @@ An option with no usable `optionId` or `kind` is dropped before it can appear in
 6. First terminal answer wins. A timeout expires the interaction and rejects.
 
 The permission request never routes by “latest chat” state; it is bound to the originating Turn and WorkItem.
+
+### Confirming the offer on a legacy-shaped frame
+
+A new client that received a realtime frame without `availableOutcomes` must confirm the offer before it shows any decision — including a one-shot one — because it cannot tell an old daemon from a frame that is still on its way:
+
+- **Unconfirmed**: while the instance-scoped list is in flight, both entry points show a waiting note and only the dismissal (and, in the inbox, "Open thread"). No decision is offered and nothing is submitted.
+- **Confirmed**: the list answers with the offered set, and only those decisions appear. An explicit empty set means the request offers nothing, which the card states plainly.
+- **Temporarily failed**: the card and the inbox keep the request visible with an explicit retry. A duplicate realtime frame never retries on its own; only the reader's retry sends a request.
+- **Older daemon**: the list succeeds but never reports an offer set. The client says so instead of guessing a scope, keeps the request readable and dismissible, and offers no decision.
+
+Duplicate open frames for one instance coalesce onto a single in-flight list request; a different request arriving meanwhile is confirmed by the same response, and a request settled while the list was in flight is not resurrected.
 
 ## Live updates
 

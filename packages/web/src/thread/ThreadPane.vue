@@ -141,6 +141,11 @@ function saveInteractionDraft(text: string): void {
   if (!interaction) return;
   store.setInteractionDraft(props.scope, interaction.id, text);
 }
+function retryInteractionOffer(): void {
+  const interaction = openInteraction.value;
+  if (!interaction) return;
+  void store.retryInteractionOffer(interaction.instanceId, interaction.id).catch(() => undefined);
+}
 const activeTurn = computed(() =>
   [...(pane.value?.turns ?? [])].reverse().find((turn) => turn.state !== "terminal") ?? null,
 );
@@ -954,11 +959,13 @@ function botRemoved(): void {
       :interaction="(openInteraction ?? settledFor!.interaction)"
       :settled-outcome="openInteraction ? null : settledFor!.outcome"
       :draft="interactionDraftFor(openInteraction)"
+      :offer-state="openInteraction ? store.interactionOfferState(openInteraction.instanceId, openInteraction.id) : undefined"
       agent-name="Agent"
       :locale="locale"
       @submit="respond"
       @decline="declineInteraction('decline')"
       @cancel="declineInteraction('cancel')"
+      @retry-offer="retryInteractionOffer"
       @draft="saveInteractionDraft"
     />
 

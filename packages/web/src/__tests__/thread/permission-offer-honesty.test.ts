@@ -10,12 +10,12 @@ afterEach(() => {
   for (const wrapper of wrappers.splice(0)) wrapper.unmount();
 });
 
-function mountForm(overrides: Parameters<typeof makeInteraction>[1] = {}, settledOutcome: "accepted" | "declined" | "cancelled" | null = null) {
+function mountForm(overrides: Parameters<typeof makeInteraction>[1] = {}, settledOutcome: "accepted" | "declined" | "cancelled" | null = null, offerState?: "confirmed" | "checking" | "check-failed" | "legacy-unavailable") {
   const wrapper = mount(ThreadInteractionForm, {
     attachTo: document.body,
     props: {
       interaction: makeInteraction("t1", { kind: "permission", prompt: "Allow the release command?", ...overrides }),
-      agentName: "Agent", locale: "en", settledOutcome,
+      agentName: "Agent", locale: "en", settledOutcome, offerState,
     },
   });
   wrappers.push(wrapper);
@@ -27,17 +27,21 @@ function decisionTests(wrapper: ReturnType<typeof mountForm>): string[] {
     .map((node) => (node.attributes("data-test") ?? "").replace("thread-permission-", ""));
 }
 
-function mountInbox(options: { entries: NeedsYouEntry[]; respond?: (entry: NeedsYouEntry, answer: unknown) => Promise<void> }) {
+function mountInbox(options: { entries: NeedsYouEntry[]; respond?: (entry: NeedsYouEntry, answer: unknown) => Promise<void>; retryOffer?: (entry: NeedsYouEntry) => Promise<void> }) {
   const wrapper = mount(NeedsYouInbox, {
     attachTo: document.body,
-    props: { entries: options.entries, loading: false, error: "", locale: "en", respond: (options.respond ?? (async () => {})) as never },
+    props: {
+      entries: options.entries, loading: false, error: "", locale: "en",
+      respond: (options.respond ?? (async () => {})) as never,
+      retryOffer: options.retryOffer as never,
+    },
   });
   wrappers.push(wrapper);
   return wrapper;
 }
 
-function entry(overrides: Parameters<typeof makeInteraction>[1]): NeedsYouEntry {
-  return { instanceId: "i1", instanceName: "This device", interaction: makeInteraction("t1", { kind: "permission", prompt: "Allow the release command?", ...overrides }) };
+function entry(overrides: Parameters<typeof makeInteraction>[1], offerState?: NeedsYouEntry["offerState"]): NeedsYouEntry {
+  return { instanceId: "i1", instanceName: "This device", offerState, interaction: makeInteraction("t1", { kind: "permission", prompt: "Allow the release command?", ...overrides }) };
 }
 
 describe("thread permission card offered outcomes", () => {
@@ -72,14 +76,40 @@ describe("thread permission card offered outcomes", () => {
   it("does not invent decisions for a request that offers none", () => {
     const wrapper = mountForm({ availableOutcomes: [] });
     expect(decisionTests(wrapper)).toEqual([]);
-    expect(wrapper.find('[data-test="thread-permission-no-offer"]').text()).toContain("no permission choice");
+    expect(wrapper.find('[data-test="thread-permission-no-offer"]').text()).toContain("No options are available");
     expect(wrapper.find('[data-test="thread-permission-cancel"]').exists()).toBe(true);
   });
 
-  it("keeps legacy interactions readable without offering a persistent choice", () => {
+  it("offers no decision at all while the offered set is being checked", async () => {
+    const wrapper = mountForm({}, null, "checking");
+    expect(decisionTests(wrapper)).toEqual([]);
+    expect(wrapper.find('[data-test="thread-permission-offer-checking"]').text()).toContain("Checking what this request offers");
+    expect(wrapper.find('[data-test="thread-permission-cancel"]').exists()).toBe(true);
+    await wrapper.get('[data-test="thread-permission-cancel"]').trigger("click");
+    expect(wrapper.emitted("cancel")).toHaveLength(1);
+    expect(wrapper.emitted("submit")).toBeUndefined();
+  });
+
+  it("offers an explicit retry after the check fails", async () => {
+    const wrapper = mountForm({}, null, "check-failed");
+    expect(decisionTests(wrapper)).toEqual([]);
+    expect(wrapper.emitted("retryOffer")).toBeUndefined();
+    await wrapper.get('[data-test="thread-permission-offer-retry"]').trigger("click");
+    expect(wrapper.emitted("retryOffer")).toHaveLength(1);
+    expect(wrapper.emitted("submit")).toBeUndefined();
+  });
+
+  it("says plainly when this version provides no verifiable options", () => {
+    const wrapper = mountForm({}, null, "legacy-unavailable");
+    expect(decisionTests(wrapper)).toEqual([]);
+    expect(wrapper.find('[data-test="thread-permission-offer-legacy"]').text()).toContain("verifiable options");
+    expect(wrapper.find('[data-test="thread-permission-cancel"]').exists()).toBe(true);
+  });
+
+  it("keeps legacy interactions readable without offering an unconfirmed choice", () => {
     const wrapper = mountForm();
-    expect(decisionTests(wrapper)).toEqual(["allow_once", "reject_once"]);
-    expect(wrapper.find('[data-test="thread-permission-no-offer"]').exists()).toBe(false);
+    expect(decisionTests(wrapper)).toEqual([]);
+    expect(wrapper.find('[data-test="thread-permission-offer-legacy"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="thread-permission-cancel"]').exists()).toBe(true);
   });
 
@@ -127,15 +157,38 @@ describe("needs-you permission answers follow the offered set", () => {
     expect(wrapper.find('[data-test="needs-you-approve"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="needs-you-reject"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="needs-you-open"]').exists()).toBe(true);
+    expect(wrapper.text()).toContain("No options are available");
     expect(respond).not.toHaveBeenCalled();
   });
 
-  it("keeps legacy entries on the previous approve/deny codes", async () => {
+  it("offers no unconfirmed decision while checking or after a failed check", async () => {
+    const respond = vi.fn<(entry: NeedsYouEntry, answer: unknown) => Promise<void>>(async () => {});
+    const retryOffer = vi.fn(async () => {});
+    const checking = mountInbox({ entries: [entry({}, "checking")], respond });
+    await flushPromises();
+    expect(checking.find('[data-test="needs-you-approve"]').exists()).toBe(false);
+    expect(checking.find('[data-test="needs-you-reject"]').exists()).toBe(false);
+    expect(checking.text()).toContain("Checking what this request offers");
+    expect(checking.find('[data-test="needs-you-open"]').exists()).toBe(true);
+    checking.unmount();
+
+    const failed = mountInbox({ entries: [entry({}, "check-failed")], respond, retryOffer });
+    await flushPromises();
+    expect(failed.find('[data-test="needs-you-approve"]').exists()).toBe(false);
+    await failed.get('[data-test="needs-you-offer-retry"]').trigger("click");
+    expect(retryOffer).toHaveBeenCalledTimes(1);
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it("keeps legacy entries readable without an unconfirmed approve or deny", async () => {
     const respond = vi.fn<(entry: NeedsYouEntry, answer: unknown) => Promise<void>>(async () => {});
     const wrapper = mountInbox({ entries: [entry({})], respond });
     await flushPromises();
-    await wrapper.get('[data-test="needs-you-approve"]').trigger("click");
-    expect(respond.mock.calls[0]?.[1]).toBe("allow_once");
+    expect(wrapper.find('[data-test="needs-you-approve"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="needs-you-reject"]').exists()).toBe(false);
+    expect(wrapper.text()).toContain("verifiable options");
+    expect(wrapper.find('[data-test="needs-you-open"]').exists()).toBe(true);
+    expect(respond).not.toHaveBeenCalled();
   });
 
   it("keeps the in-flight marker and shows the rejection from the kernel", async () => {
