@@ -22,6 +22,31 @@ node ./scripts/verify-stack.mjs doctor
 Everything lives under `<tmp>/xacpx-verify-stack`, including a `manifest.json` that records the
 PIDs, the port and an mtime snapshot of the real `~/.xacpx`.
 
+## Two stacks in parallel
+
+The state root is `join(os.tmpdir(), "xacpx-verify-stack")`, evaluated when the script starts.
+On Windows, Node's `os.tmpdir()` honors the process `TMP`/`TEMP` variables (`TMPDIR` is ignored
+there), so each stack gets its own root simply by launching its commands with its own pair — plus
+a distinct, free `--port`. Run **every** command for a stack (`up`, `status`, `down`, `doctor`)
+with that same pair: `down`/`doctor` act only on the root they resolve, and running them with the
+default environment touches the default root, which may belong to another session's stack.
+
+```powershell
+# Stack A
+$env:TMP = 'C:\scratch\A'; $env:TEMP = 'C:\scratch\A'
+node scripts/verify-stack.mjs up --port 18791
+# Stack B, in its own process/shell
+$env:TMP = 'C:\scratch\B'; $env:TEMP = 'C:\scratch\B'
+node scripts/verify-stack.mjs up --port 18792
+# Tearing down A (same pair as its `up`) leaves B running.
+$env:TMP = 'C:\scratch\A'; $env:TEMP = 'C:\scratch\A'
+node scripts/verify-stack.mjs down
+```
+
+Set both variables, and set them before launching the script — `os.tmpdir()` is read at process
+start. On POSIX, `os.tmpdir()` honors `TMPDIR` instead; the same per-process pattern applies
+(Node semantics, not separately stack-tested on POSIX).
+
 ## What `up` builds
 
 - `config.json` and the daemon metadata path for the isolated daemon, pointing the relay channel at the local hub; conversation state lives in its `xacpx.sqlite`.
