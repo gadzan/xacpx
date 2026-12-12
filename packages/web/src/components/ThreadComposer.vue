@@ -120,6 +120,7 @@ const allCommands = computed<CompletionCommand[]>(() => {
       if (!existing.description && command.description) existing.description = command.description;
       if (existing.hasInput === undefined && command.hasInput !== undefined) existing.hasInput = command.hasInput;
       if (!existing.kind && command.kind) existing.kind = command.kind;
+      if (!existing.sourcePluginId && command.sourcePluginId) existing.sourcePluginId = command.sourcePluginId;
       return;
     }
     merged.set(name.toLowerCase(), {
@@ -127,6 +128,7 @@ const allCommands = computed<CompletionCommand[]>(() => {
       aliases: command.aliases ?? [],
       description: command.description,
       ...(command.hasInput === undefined ? {} : { hasInput: command.hasInput }),
+      ...(command.sourcePluginId ? { sourcePluginId: command.sourcePluginId } : {}),
       kind: command.kind === "skill" ? "skill" : "command",
     });
   };

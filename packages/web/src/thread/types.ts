@@ -19,6 +19,10 @@ export interface ThreadCommandSummary {
   /** Positive evidence from a newer kernel that this row can report which
    *  implementation is currently effective. Absent on older daemons. */
   executor?: "official" | "instance";
+  /** Owning plugin id on plugin-contributed rows (kernel `sourcePluginId`
+   *  contract); absent on built-in and older-daemon rows. Display only —
+   *  never an execution or permission signal. */
+  sourcePluginId?: string;
   usage?: string;
   /** Agent-advertised commands may require a parameter after the name. */
   hasInput?: boolean;
