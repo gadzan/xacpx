@@ -199,25 +199,32 @@ export class CommandsPlugin extends Service {
     // A replacement is valid only when both sides opt in: the existing
     // entry declared itself replaceable, and the new entry declares
     // `replaces` naming its own primary name with no alias claims. At
-    // most one replacement is effective per default — a claimed default
-    // (already shadowed) conflicts like any other duplicate. Everything
-    // else keeps the historical duplicate-command rejection.
+    // most one replacement is effective per default — once covered, the
+    // effective entry is the replacer itself (never replaceable), so a
+    // second replacer conflicts like any other duplicate. An explicit
+    // `replaces` that does not resolve to a live replaceable default
+    // fails here, before anything is registered — it never degrades to
+    // an ordinary command. Everything else keeps the historical
+    // duplicate-command rejection.
     let shadows: Entry | undefined;
     const primary = names[0]!;
     if (spec.replaces !== undefined) {
-      let target: string;
+      const fail = (): never => {
+        throw new RpcError("duplicate-command", `command already registered: ${primary}`);
+      };
+      let target = "";
       try {
         target = normalizeName(spec.replaces);
       } catch {
-        throw new RpcError("duplicate-command", `command already registered: ${primary}`);
+        fail();
       }
-      const claimed = this.entries.get(primary);
-      // The claimed default must be the effective entry itself (a replacer
-      // already covering it is not replaceable again).
-      if (target === primary && claimed?.spec.replaceable === true && !claimed.shadows
-        && names.length === 1 && !(claimed.names.some((name) => name !== primary))) {
-        shadows = claimed;
+      const claimed = names.length === 1 ? this.entries.get(primary) : undefined;
+      if (target !== primary || spec.replaceable === true || !claimed
+        || claimed.spec.replaceable !== true || claimed.spec.replaces !== undefined
+        || claimed.names.length !== 1 || claimed.names[0] !== primary) {
+        fail();
       }
+      shadows = claimed;
     }
     for (const name of names) {
       if (name === primary && shadows) continue;
@@ -232,18 +239,18 @@ export class CommandsPlugin extends Service {
       disposed = true;
       for (const name of names) {
         if (this.entries.get(name) === entry) {
-          // Unshadowing: restore the replaced default immediately and clear
-          // its claim marker so it reads as unclaimed everywhere.
-          if (entry.shadows) {
+          // Unshadowing: restore the replaced default only if it is still
+          // alive. A default that stopped first stays stopped — restoring
+          // it would resurrect a dead handler into execute while list/help
+          // (driven by commandSet) rightly exclude it.
+          if (entry.shadows && this.commandSet.has(entry.shadows)) {
             this.entries.set(name, entry.shadows);
-            entry.shadows.shadows = undefined;
           } else this.entries.delete(name);
         }
       }
       this.commandSet.delete(entry);
     };
     const effect = caller.effect(() => disposeEntry, `command:${names[0]}`);
-    if (shadows) shadows.shadows = entry;
     for (const name of names) this.entries.set(name, entry);
     this.commandSet.add(entry);
     return () => {
@@ -273,8 +280,12 @@ export class CommandsPlugin extends Service {
     try {
       // Both the replaced default's policy and any policy the replacer
       // added must pass before execution; neither can weaken the other.
+      // A default that already stopped no longer governs (its entry is
+      // gone from commandSet).
       this.assertOwner(entry.spec, parsed.args, context);
-      if (entry.shadows) this.assertOwner(entry.shadows.spec, parsed.args, context);
+      if (entry.shadows && this.commandSet.has(entry.shadows)) {
+        this.assertOwner(entry.shadows.spec, parsed.args, context);
+      }
       this.validate(entry.spec, parsed.args);
       const result = await entry.handler({ ...context, args: parsed.args, flags: parsed.flags, raw: parsed.raw });
       if (typeof result === "string") return { text: result };

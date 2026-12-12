@@ -288,3 +288,138 @@ test("illegal /status replacement shapes still run the original handler", async 
     await removeTemp(root);
   }
 });
+
+// Lifecycle order (Lead repro): plugin A provides a replaceable default,
+// plugin B replaces it. Whichever stops first, execute/list/help must
+// agree afterwards, and a stopped handler must never come back.
+test("plugin default/replacer stop order never resurrects an unloaded handler", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-commands-replace-order-"));
+  const boot = await bootXacpxKernel({
+    dbPath: join(root, "xacpx.sqlite"),
+    stateDir: root,
+    instanceId: "i1",
+    workspaces: [{ name: "ws", cwd: root }],
+    runtime: { createEngine: () => engine() },
+  });
+
+  try {
+    const provide = (ctx: import("cordis").Context) => {
+      ctx.commands.register(
+        { name: "/probe", description: "A default", replaceable: true },
+        () => "a-default",
+      );
+    };
+    provide.inject = ["commands"];
+    const replace = (ctx: import("cordis").Context) => {
+      ctx.commands.register(
+        { name: "/probe", description: "B replacer", replaces: "/probe" },
+        () => "b-replacer",
+      );
+    };
+    replace.inject = ["commands"];
+    boot.plugins.register({ id: "probe-a", version: "1.0.0", component: provide });
+    boot.plugins.register({ id: "probe-b", version: "1.0.0", component: replace });
+    const set = (id: string, enabled: boolean) => boot.rpc.dispatch("plugins.set", { pluginId: id, enabled });
+    const exec = async () => (await boot.commands.execute("/probe", { instanceId: "i1" }))?.text;
+    const listed = async () => ((await boot.rpc.dispatch("plugin.commands.list", { instanceId: "i1" }) as {
+      commands: Array<{ name: string; description: string }>;
+    }).commands.filter((c) => c.name === "/probe").map((c) => c.description));
+    const expectState = async (text: string | undefined, descriptions: string[]) => {
+      expect(await exec()).toBe(text);
+      expect(await listed()).toEqual(descriptions);
+      if (text === undefined) expect(boot.commands.helpText()).not.toContain("/probe");
+      else expect(boot.commands.helpText()).toContain(text === "a-default" ? "A default" : "B replacer");
+    };
+
+    // Order 1: stop the default first, then the replacer.
+    await set("probe-a", true);
+    await expectState("a-default", ["A default"]);
+    await set("probe-b", true);
+    await expectState("b-replacer", ["B replacer"]);
+    await set("probe-a", false);
+    await expectState("b-replacer", ["B replacer"]);
+    await set("probe-b", false);
+    // The stopped default must not resurrect into execute-only limbo.
+    await expectState(undefined, []);
+
+    // Order 2 (fresh cycle): stop the replacer first, then the default.
+    await set("probe-a", true);
+    await set("probe-b", true);
+    await expectState("b-replacer", ["B replacer"]);
+    await set("probe-b", false);
+    await expectState("a-default", ["A default"]);
+    await set("probe-a", false);
+    await expectState(undefined, []);
+
+    // Repeated cycles do not stack or resurrect.
+    for (let cycle = 0; cycle < 2; cycle += 1) {
+      await set("probe-a", true);
+      await set("probe-b", true);
+      await expectState("b-replacer", ["B replacer"]);
+      await set("probe-a", false);
+      await set("probe-b", false);
+      await expectState(undefined, []);
+    }
+  } finally {
+    await boot.stop();
+    await removeTemp(root);
+  }
+});
+
+// An explicit `replaces` that names no live replaceable default must fail
+// loudly with zero registration side effects — never silently degrade to
+// an ordinary command. Ordinary registration and conflicts are unchanged.
+test("replaces with a missing or mismatched target fails explicitly, registering nothing", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-commands-replace-invalid-"));
+  const boot = await bootXacpxKernel({
+    dbPath: join(root, "xacpx.sqlite"),
+    stateDir: root,
+    instanceId: "i1",
+    workspaces: [{ name: "ws", cwd: root }],
+    runtime: { createEngine: () => engine() },
+  });
+
+  try {
+    const badShapes: Array<{ id: string; spec: Record<string, unknown> }> = [
+      { id: "missing-target", spec: { name: "/probe2", description: "Missing target", replaces: "/missing" } },
+      { id: "mismatched-target", spec: { name: "/probe3", description: "Mismatched", replaces: "/status" } },
+      { id: "self-replace-no-default", spec: { name: "/probe4", description: "Self", replaces: "/probe4" } },
+    ];
+    for (const shape of badShapes) {
+      const component = (ctx: import("cordis").Context) => {
+        ctx.commands.register(shape.spec as never, () => "should-not-register");
+      };
+      component.inject = ["commands"];
+      boot.plugins.register({ id: shape.id, version: "1.0.0", component });
+      await expect(
+        boot.rpc.dispatch("plugins.set", { pluginId: shape.id, enabled: true }),
+      ).rejects.toMatchObject({ code: "duplicate-command" });
+      const name = String(shape.spec.name);
+      expect(await boot.commands.execute(name, { instanceId: "i1" })).toBeUndefined();
+      const listed = await boot.rpc.dispatch("plugin.commands.list", { instanceId: "i1" }) as { commands: Array<{ name: string }> };
+      expect(listed.commands.map((c) => c.name)).not.toContain(name);
+      expect(boot.commands.helpText()).not.toContain(name);
+    }
+
+    // Ordinary registration is untouched, and its duplicate still refuses.
+    const plain = (ctx: import("cordis").Context) => {
+      ctx.commands.register({ name: "/plain", description: "Plain" }, () => "plain");
+    };
+    plain.inject = ["commands"];
+    boot.plugins.register({ id: "plain-one", version: "1.0.0", component: plain });
+    await boot.rpc.dispatch("plugins.set", { pluginId: "plain-one", enabled: true });
+    expect(await boot.commands.execute("/plain", { instanceId: "i1" })).toEqual({ text: "plain" });
+    const plainDup = (ctx: import("cordis").Context) => {
+      ctx.commands.register({ name: "/plain", description: "Plain dup" }, () => "dup");
+    };
+    plainDup.inject = ["commands"];
+    boot.plugins.register({ id: "plain-two", version: "1.0.0", component: plainDup });
+    await expect(
+      boot.rpc.dispatch("plugins.set", { pluginId: "plain-two", enabled: true }),
+    ).rejects.toMatchObject({ code: "duplicate-command" });
+    expect(await boot.commands.execute("/plain", { instanceId: "i1" })).toEqual({ text: "plain" });
+  } finally {
+    await boot.stop();
+    await removeTemp(root);
+  }
+});
