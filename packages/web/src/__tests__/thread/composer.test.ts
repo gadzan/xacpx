@@ -123,6 +123,49 @@ describe("ThreadComposer completions", () => {
     expect((wrapper.get('[data-test="thread-composer-text"]').element as HTMLTextAreaElement).value).toBe("/deploy ");
   });
 
+  it("carries catalog sourcePluginId onto the slash row badge without inventing one from runtime capabilities", async () => {
+    const { store } = setupStore({
+      "threads.get": () => ({
+        thread: makeThread({ id: "t1", executionDriver: "codex", workspaceId: "w1" }),
+      }),
+      "runtime.capabilities.get": () => ({
+        models: [],
+        efforts: {},
+        commands: {
+          items: [
+            { name: "deploy", description: "Deploy the app", kind: "skill", hasInput: true },
+          ],
+        },
+      }),
+    });
+    await store.loadThread(scope);
+    store.data.commands["i1"] = [
+      { name: "/acme-now", aliases: [], description: "Acme now", sourcePluginId: "acme" },
+      { name: "/zeta-plan", aliases: [], description: "Zeta plan", sourcePluginId: "zeta" },
+      { name: "/status", aliases: [], description: "Status", sourcePluginId: "status-plugin" },
+    ];
+    const wrapper = mount(ThreadComposer, {
+      props: {
+        adapter: adapterFor("session"),
+        scope,
+        store,
+        thread: store.pane(scope)?.thread,
+        commands: store.commandsFor("i1"),
+      },
+    });
+    await flushPromises();
+
+    await wrapper.get('[data-test="thread-composer-text"]').setValue("/");
+    await nextTick();
+    await flushPromises();
+
+    const badges = wrapper.findAll(".completion-badge").map((badge) => badge.text());
+    expect(badges).toContain("acme");
+    expect(badges).toContain("zeta");
+    expect(badges).not.toContain("status-plugin");
+    expect(wrapper.find('[data-test="status-executor-trigger"]').exists()).toBe(false);
+  });
+
   it("supports mention selection and third-party trigger providers", async () => {
     const registry = new CompletionRegistry();
     registry.register("plugin-tags", {

@@ -134,7 +134,7 @@ function fullTitle(item: CompletionItem): string {
           type="button"
           role="option"
           class="completion-option"
-          :class="{ 'is-active': index === activeIndex }"
+          :class="{ 'is-active': index === activeIndex, 'has-source-badge': item.kind === 'command' || item.kind === 'skill' }"
           :aria-selected="index === activeIndex"
           :aria-label="fullTitle(item)"
           :title="fullTitle(item)"
@@ -259,6 +259,7 @@ function fullTitle(item: CompletionItem): string {
 }
 .completion-main {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   min-width: 0;
   gap: 0.375rem;
@@ -271,9 +272,18 @@ function fullTitle(item: CompletionItem): string {
   white-space: nowrap;
   font-weight: 600;
 }
-.completion-badge,
-.completion-role {
-  flex: 0 0 auto;
+.completion-option:not(.has-source-badge) .completion-main {
+  flex-wrap: nowrap;
+}
+.completion-badge {
+  /* A long source id wraps in place instead of truncating: the distinguishing
+     tail stays visible without hover. Short badges (Skill,
+     plugin-scheduler, …) still sit inline as before. */
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
   border-radius: 999px;
   padding: 0.0625rem 0.375rem;
   background: var(--accent-soft);
@@ -283,12 +293,19 @@ function fullTitle(item: CompletionItem): string {
   letter-spacing: 0.02em;
 }
 .completion-role {
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 6rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  border-radius: 999px;
+  padding: 0.0625rem 0.375rem;
   background: var(--fill-strong);
   color: var(--fg-muted);
+  font-size: 0.625rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
 }
 .completion-detail {
   min-width: 0;
