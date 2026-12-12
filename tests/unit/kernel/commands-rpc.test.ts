@@ -650,3 +650,174 @@ test("the /status preference never bypasses merged ownerOnly on the chat path", 
     await removeTemp(root);
   }
 });
+
+// The list row is the only place the Web can learn whether a per-thread
+// /status preference is supported and what runs today. Exactly one row —
+// /status — carries the optional `executor` flag; its value is the real
+// effective kernel entry ("official" when the default is in charge,
+// "instance" while a replacement is). The request shape is untouched and
+// every other row keeps its old keys, so an old client sees what it saw
+// before and simply ignores the extra field.
+test("plugin.commands.list marks only /status with the effective executor", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-commands-executor-flag-"));
+  const boot = await bootXacpxKernel({
+    dbPath: join(root, "xacpx.sqlite"),
+    stateDir: root,
+    instanceId: "i1",
+    workspaces: [{ name: "ws", cwd: root }],
+    runtime: { createEngine: () => engine() },
+  });
+
+  try {
+    const list = async (input: Record<string, unknown>) => (await boot.rpc.dispatch("plugin.commands.list", input) as {
+      commands: Array<Record<string, unknown>>;
+    }).commands;
+
+    // Old request shapes keep working: no input, or just instanceId.
+    for (const input of [{}, { instanceId: "i1" }]) {
+      const commands = await list(input);
+      const status = commands.find((command) => command.name === "/status");
+      expect(status?.executor).toBe("official");
+      // Only the /status row carries the flag.
+      const flagged = commands.filter((command) => Object.hasOwn(command, "executor"));
+      expect(flagged.map((command) => command.name)).toEqual(["/status"]);
+      // Every other row keeps exactly its old keys (old clients unaffected).
+      const others = commands.filter((command) => command.name !== "/status");
+      expect(others.length).toBeGreaterThan(5);
+      for (const command of others) {
+        expect(Object.keys(command).sort()).toEqual(
+          ["aliases", "description", "name", ...(command.usage === undefined ? [] : ["usage"])].sort(),
+        );
+      }
+    }
+
+    const replacer = (ctx: import("cordis").Context) => {
+      ctx.commands.register(
+        { name: "/status", description: "Plugin status flag", replaces: "/status" },
+        () => "plugin-status",
+      );
+    };
+    replacer.inject = ["commands"];
+    boot.plugins.register({ id: "status-flag-replacer", version: "1.0.0", component: replacer });
+    await boot.rpc.dispatch("plugins.set", { pluginId: "status-flag-replacer", enabled: true });
+
+    // A replacement is effective: the instance executor is the plugin's.
+    const replaced = (await list({ instanceId: "i1" })).find((command) => command.name === "/status");
+    expect(replaced).toMatchObject({ name: "/status", description: "Plugin status flag", executor: "instance" });
+
+    // The flag is an instance fact, not a per-thread one: a thread that
+    // pins /status keeps reporting the same effective entry in list.
+    const created = await boot.rpc.dispatch("threads.create", {
+      instanceId: "i1", kind: "direct", agent: "codex", workspace: "ws", title: "Flag",
+    }) as { thread: { id: string; revision: number } };
+    await boot.rpc.dispatch("threads.update", {
+      instanceId: "i1", threadId: created.thread.id, expectedRevision: created.thread.revision,
+      settings: { composer: { commandDefaults: { "/status": "default" } } },
+    });
+    const stillInstance = (await list({ instanceId: "i1" })).find((command) => command.name === "/status");
+    expect(stillInstance?.executor).toBe("instance");
+    // …while that thread really executes the official handler.
+    const pinned = await boot.rpc.dispatch("plugin.commands.exec", {
+      instanceId: "i1", threadId: created.thread.id, text: "/status",
+    }) as { reply?: string };
+    expect(pinned.reply).toContain("Instance: i1");
+
+    // Disabling the replacement returns the flag to the official entry.
+    await boot.rpc.dispatch("plugins.set", { pluginId: "status-flag-replacer", enabled: false });
+    const restored = (await list({ instanceId: "i1" })).find((command) => command.name === "/status");
+    expect(restored?.executor).toBe("official");
+    expect(restored?.description).toContain("bound thread");
+  } finally {
+    await boot.stop();
+    await removeTemp(root);
+  }
+});
+
+// Guard for the exact-name restriction inside the preference resolution:
+// the preference is about /status only. A second self-made replaceable
+// command with its own replacer must keep running ITS replacer while the
+// bound thread pins /status to the official default. Drop the exact
+// `/status` check and this test fails, because the thread's preference
+// would then send /probe to the official default too.
+test("a /status preference never reroutes another replaceable command", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-commands-status-guard-"));
+  const boot = await bootXacpxKernel({
+    dbPath: join(root, "xacpx.sqlite"),
+    stateDir: root,
+    instanceId: "i1",
+    workspaces: [{ name: "ws", cwd: root }],
+    runtime: { createEngine: () => engine() },
+  });
+
+  try {
+    const created = await boot.rpc.dispatch("threads.create", {
+      instanceId: "i1", kind: "direct", agent: "codex", workspace: "ws", title: "Guard",
+    }) as { thread: { id: string; revision: number } };
+    const threadId = created.thread.id;
+
+    let probeOfficialCalls = 0;
+    let probeReplacerCalls = 0;
+    const provide = (ctx: import("cordis").Context) => {
+      ctx.commands.register(
+        { name: "/probe", description: "Probe default", replaceable: true },
+        () => { probeOfficialCalls += 1; return "probe-default"; },
+      );
+    };
+    provide.inject = ["commands"];
+    const replaceProbe = (ctx: import("cordis").Context) => {
+      ctx.commands.register(
+        { name: "/probe", description: "Probe replacer", replaces: "/probe" },
+        () => { probeReplacerCalls += 1; return "probe-replacer"; },
+      );
+    };
+    replaceProbe.inject = ["commands"];
+    const replaceStatus = (ctx: import("cordis").Context) => {
+      ctx.commands.register(
+        { name: "/status", description: "Plugin status guard", replaces: "/status" },
+        () => "status-replacer",
+      );
+    };
+    replaceStatus.inject = ["commands"];
+    boot.plugins.register({ id: "guard-probe-default", version: "1.0.0", component: provide });
+    boot.plugins.register({ id: "guard-probe-replacer", version: "1.0.0", component: replaceProbe });
+    boot.plugins.register({ id: "guard-status-replacer", version: "1.0.0", component: replaceStatus });
+    for (const id of ["guard-probe-default", "guard-probe-replacer", "guard-status-replacer"]) {
+      await boot.rpc.dispatch("plugins.set", { pluginId: id, enabled: true });
+    }
+
+    // Pin this thread's /status to the official default.
+    await boot.rpc.dispatch("threads.update", {
+      instanceId: "i1", threadId, expectedRevision: created.thread.revision,
+      settings: { composer: { commandDefaults: { "/status": "default" } } },
+    });
+
+    const exec = async (text: string) => await boot.rpc.dispatch("plugin.commands.exec", {
+      instanceId: "i1", threadId, text,
+    }) as { handled: boolean; reply?: string };
+
+    // /status honors the pin; /probe keeps its own replacer.
+    expect((await exec("/status")).reply).toContain("Instance: i1");
+    expect(await exec("/probe")).toEqual({ handled: true, reply: "probe-replacer" });
+    expect(probeReplacerCalls).toBe(1);
+    expect(probeOfficialCalls).toBe(0);
+
+    // /probe's own default still exists and is not reachable by the pin.
+    expect((await exec("/probe again")).reply).toBe("probe-replacer");
+    expect(probeReplacerCalls).toBe(2);
+    expect(probeOfficialCalls).toBe(0);
+
+    // The /status list row still reports the instance executor (the
+    // replacer), because the flag is an instance fact, not the pin.
+    const statusRow = (await boot.rpc.dispatch("plugin.commands.list", { instanceId: "i1" }) as {
+      commands: Array<{ name: string; executor?: string }>;
+    }).commands.find((command) => command.name === "/status");
+    expect(statusRow?.executor).toBe("instance");
+    const probeRow = (await boot.rpc.dispatch("plugin.commands.list", { instanceId: "i1" }) as {
+      commands: Array<Record<string, unknown>>;
+    }).commands.find((command) => command.name === "/probe");
+    expect(probeRow && Object.hasOwn(probeRow, "executor")).toBe(false);
+  } finally {
+    await boot.stop();
+    await removeTemp(root);
+  }
+});

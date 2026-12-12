@@ -120,6 +120,20 @@ function prefersOfficialStatus(settings: unknown): boolean {
   return (defaults as Record<string, unknown>)["/status"] === "default";
 }
 
+/**
+ * `plugin.commands.list` marks the one command whose handler a thread may
+ * pin: `/status`. "instance" means a replacement is effective today,
+ * "official" means the replaceable default itself is. The flag stays
+ * absent for every other command, and for a `/status` whose official
+ * default is no longer alive (nothing could be pinned), so its presence
+ * alone is the Web's signal that the preference is supported.
+ */
+function executorFlag(name: string, entry: Entry | undefined, officialAlive: boolean): "official" | "instance" | undefined {
+  if (name !== "/status" || !entry) return undefined;
+  if (!entry.shadows) return "official";
+  return officialAlive ? "instance" : undefined;
+}
+
 function parseCommand(text: string): ParsedCommand | undefined {
   const raw = text.trim();
   if (!raw.startsWith("/")) return undefined;
@@ -165,15 +179,28 @@ export class CommandsPlugin extends Service {
           aliases: s.array(s.string()),
           description: s.string(),
           usage: s.string().optional(),
+          /**
+           * Present only on `/status`: which handler the instance runs
+           * right now, so the Web knows a per-thread preference exists
+           * and what it would move away from. Omitted for every other
+           * command and whenever the official default is gone.
+           */
+          executor: s.enum("official", "instance").optional(),
         })),
       }),
     ), () => ({
-      commands: this.list().map((command) => ({
-        name: command.name,
-        aliases: [...(command.aliases ?? [])],
-        description: command.description,
-        ...(command.usage !== undefined ? { usage: command.usage } : {}),
-      })),
+      commands: this.list().map((command) => {
+        const entry = this.entries.get(command.name);
+        const officialAlive = entry?.shadows ? this.commandSet.has(entry.shadows) : false;
+        const executor = executorFlag(command.name, entry, officialAlive);
+        return {
+          name: command.name,
+          aliases: [...(command.aliases ?? [])],
+          description: command.description,
+          ...(command.usage !== undefined ? { usage: command.usage } : {}),
+          ...(executor !== undefined ? { executor } : {}),
+        };
+      }),
     }));
     this.ctx.rpc.register(defineRpc(
       "plugin.commands.exec",
