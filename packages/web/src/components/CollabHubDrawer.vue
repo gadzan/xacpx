@@ -88,7 +88,7 @@ const verdictNotes = ref<Record<string, string>>({});
  *  bookkeeping included (setTargetTurn after turns.send returns a turn).
  *  Those peers are named but never auto-selected: resending stays the
  *  user's explicit call after checking Activity. */
-const partialFailure = ref<{ ids: string[]; unconfirmedIds: string[]; total: number } | null>(null);
+const partialFailure = ref<{ ids: string[]; unconfirmedIds: string[]; total: number; sentHint?: boolean } | null>(null);
 
 /** Only rejections the kernel proves happened BEFORE dispatch count as
  *  proven undelivered. Reading collab-bus-plugin.ts / rpc-handlers.ts sendTurn:
@@ -133,7 +133,7 @@ function isProvenUndelivered(reason: unknown): boolean {
 function mergeFanOutFailure(
   peerThreadIds: string[],
   results: PromiseSettledResult<unknown>[],
-  sentDraft: string,
+  sent: { draft: string; selection: string[] },
 ): void {
   const provenIds: string[] = [];
   const unconfirmedIds: string[] = [];
@@ -147,12 +147,23 @@ function mergeFanOutFailure(
     // Same ownership rule as the message path: a fully sent round clears
     // only the raw text it started from, never a newer draft — even a
     // whitespace-only edit — typed meanwhile.
-    if (text.value === sentDraft) text.value = "";
+    if (text.value === sent.draft) text.value = "";
     notice.value = t("collab.sent");
     return;
   }
-  partialFailure.value = { ids: provenIds, unconfirmedIds, total: peerThreadIds.length };
-  selectedIds.value = new Set(provenIds);
+  // Ownership for the partial round: the reader may have edited the next
+  // message (raw text, whitespace-only included) and/or changed the
+  // recipients while this round was in flight. The old round's counts
+  // and named peers stay as its receipt either way; only when the
+  // current draft and selection are still exactly this round's may the
+  // selection auto-narrow to the proven-undelivered peers — that is the
+  // #901 retry contract. On any drift the reader's next message keeps
+  // its text and recipients, and the hint must not present it as a retry.
+  const drifted = text.value !== sent.draft
+    || selectedIds.value.size !== sent.selection.length
+    || sent.selection.some((id) => !selectedIds.value.has(id));
+  partialFailure.value = { ids: provenIds, unconfirmedIds, total: peerThreadIds.length, ...(drifted ? { sentHint: true } : {}) };
+  if (!drifted) selectedIds.value = new Set(provenIds);
   notice.value = "";
 }
 
@@ -450,7 +461,7 @@ async function submit(): Promise<void> {
       };
       const results = await Promise.allSettled(peerThreadIds.map(sendToPeer));
       if (disposed || epoch !== scopeEpoch) return;
-      mergeFanOutFailure(peerThreadIds, results, sentDraft);
+      mergeFanOutFailure(peerThreadIds, results, { draft: sentDraft, selection: peerThreadIds });
     }
   } catch (cause) {
     if (disposed || epoch !== scopeEpoch) return;
@@ -685,7 +696,8 @@ onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; s
             <p v-else class="collab-partial-summary">{{ t("collab.partialFailure", { count: partialFailure.ids.length + partialFailure.unconfirmedIds.length, total: partialFailure.total, sent: partialFailure.total - partialFailure.ids.length - partialFailure.unconfirmedIds.length }) }}</p>
             <p v-if="partialFailure.ids.length" class="collab-partial-names">{{ t("collab.partialTargets") }} {{ partialNames.join("、") }}</p>
             <p v-if="partialFailure.unconfirmedIds.length" class="collab-partial-names">{{ t("collab.partialUnconfirmed") }} {{ unconfirmedNames.join("、") }}</p>
-            <p v-if="partialFailure.ids.length" class="collab-partial-hint">{{ t("collab.partialRetryHint") }}</p>
+            <p v-if="partialFailure.sentHint" class="collab-partial-hint" data-test="collab-hub-sent-hint">{{ t("collab.partialSentHint") }}</p>
+            <p v-else-if="partialFailure.ids.length" class="collab-partial-hint">{{ t("collab.partialRetryHint") }}</p>
             <p v-if="partialFailure.unconfirmedIds.length" class="collab-partial-hint">{{ t("collab.partialUnconfirmedHint") }}</p>
           </div>
           <p v-if="notice" class="collab-notice" role="status" data-test="collab-hub-notice">{{ notice }}</p>

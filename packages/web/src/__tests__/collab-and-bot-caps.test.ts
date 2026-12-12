@@ -262,6 +262,194 @@ describe("CollabHubDrawer collaboration modes", () => {
     void wrapper;
   });
 
+  // Target/draft ownership for a late partial result: the reader may
+  // edit the NEXT message (text and/or recipients) while a fan-out is
+  // still in flight. The late merge must report the old round honestly
+  // but only auto-narrow the selection to proven-undelivered peers when
+  // content and recipients are still exactly that round's. Any drift —
+  // including a whitespace-only text edit — keeps the reader's current
+  // text and selection untouched, shows a hint other than “press Send
+  // to retry those”, and never lets a confirmed or unconfirmed peer of
+  // the old round become an auto-retry target.
+  it("retries only the proven peer when nothing was edited in flight (S1)", async () => {
+    const gate = deferred<{ ok: true }>();
+    const retry: string[] = [];
+    let failSession = true;
+    const { fake, store } = makeCollabStore({
+      "plugin.collab.delegate": (input) => {
+        const target = (input as { targetThreadId?: string }).targetThreadId ?? "";
+        if (failSession && target === "t-session") return gate.promise.then(() => { throw Object.assign(new Error("gone"), { code: "not-found" }); });
+        retry.push(target);
+        return { ok: true };
+      },
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    await click(byTest("collab-mode-delegate"));
+    await setChecked(byTest("collab-target-t-bot") as HTMLInputElement, true);
+    await setChecked(byTest("collab-target-t-session") as HTMLInputElement, true);
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "ship both");
+    await click(byTest("collab-hub-send"));
+    gate.resolve({ ok: true });
+    await flushPromises();
+    await flushPromises();
+
+    expect((byTest("collab-target-t-bot") as HTMLInputElement).checked).toBe(false);
+    expect((byTest("collab-target-t-session") as HTMLInputElement).checked).toBe(true);
+    expect((byTest("collab-hub-text") as HTMLTextAreaElement).value).toBe("ship both");
+    expect(document.querySelector('[data-test="collab-hub-sent-hint"]')).toBeNull();
+    failSession = false;
+    retry.length = 0;
+    await click(byTest("collab-hub-send"));
+    await flushPromises();
+    await flushPromises();
+    expect(retry).toEqual(["t-session"]);
+    expect((byTest("collab-hub-text") as HTMLTextAreaElement).value).toBe("");
+    void fake;
+    void wrapper;
+  });
+
+  it("keeps the newer text and selection when it was edited in flight (S2)", async () => {
+    const gate = deferred<{ ok: true }>();
+    const secondPress: string[] = [];
+    let firstRound = true;
+    const { store } = makeCollabStore({
+      "plugin.collab.delegate": (input) => {
+        const target = (input as { targetThreadId?: string }).targetThreadId ?? "";
+        if (!firstRound) secondPress.push(target);
+        if (firstRound && target === "t-session") return gate.promise.then(() => { throw Object.assign(new Error("gone"), { code: "not-found" }); });
+        return { ok: true };
+      },
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    await click(byTest("collab-mode-delegate"));
+    await setChecked(byTest("collab-target-t-bot") as HTMLInputElement, true);
+    await setChecked(byTest("collab-target-t-session") as HTMLInputElement, true);
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "first task");
+    await click(byTest("collab-hub-send"));
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "second message for someone else");
+    firstRound = false;
+    gate.resolve({ ok: true });
+    await flushPromises();
+    await flushPromises();
+
+    // The user's in-flight edits survive: both original recipients stay
+    // checked, the new text stays, and the hint says this is NOT a retry.
+    expect((byTest("collab-target-t-bot") as HTMLInputElement).checked).toBe(true);
+    expect((byTest("collab-target-t-session") as HTMLInputElement).checked).toBe(true);
+    expect((byTest("collab-hub-text") as HTMLTextAreaElement).value).toBe("second message for someone else");
+    expect(byTest("collab-hub-partial").textContent).toContain("Ship the release");
+    expect(byTest("collab-hub-sent-hint").textContent).toContain("next message");
+    expect(byTest("collab-hub-partial").textContent).not.toContain("press Send again to retry just those");
+    // The next press goes to the reader's current selection with the
+    // current text — never silently narrowed to the old proven peer.
+    await click(byTest("collab-hub-send"));
+    await flushPromises();
+    await flushPromises();
+    expect(secondPress.sort()).toEqual(["t-bot", "t-session"]);
+    void wrapper;
+  });
+
+  it("keeps the newer selection when recipients were changed in flight (S3)", async () => {
+    const gate = deferred<{ ok: true }>();
+    const { store } = makeCollabStore({
+      "plugin.collab.delegate": (input) => {
+        const target = (input as { targetThreadId?: string }).targetThreadId ?? "";
+        if (target === "t-session") return gate.promise.then(() => { throw Object.assign(new Error("gone"), { code: "not-found" }); });
+        return { ok: true };
+      },
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    await click(byTest("collab-mode-delegate"));
+    await setChecked(byTest("collab-target-t-bot") as HTMLInputElement, true);
+    await setChecked(byTest("collab-target-t-session") as HTMLInputElement, true);
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "first task");
+    await click(byTest("collab-hub-send"));
+    // Next message should go only to Ada: uncheck the session while in flight.
+    await setChecked(byTest("collab-target-t-session") as HTMLInputElement, false);
+    gate.resolve({ ok: true });
+    await flushPromises();
+    await flushPromises();
+
+    expect((byTest("collab-target-t-session") as HTMLInputElement).checked).toBe(false);
+    expect((byTest("collab-target-t-bot") as HTMLInputElement).checked).toBe(true);
+    expect((byTest("collab-hub-text") as HTMLTextAreaElement).value).toBe("first task");
+    expect(byTest("collab-hub-sent-hint").textContent).toContain("next message");
+    void wrapper;
+  });
+
+  it("does not clear the selection for an unconfirmed round edited in flight (S2b)", async () => {
+    const gate = deferred<{ ok: true }>();
+    const { store } = makeCollabStore({
+      "plugin.collab.delegate": (input) => {
+        const target = (input as { targetThreadId?: string }).targetThreadId ?? "";
+        if (target === "t-session") return gate.promise.then(() => { throw Object.assign(new Error("dispatch failed"), { code: "collab-dispatch-failed" }); });
+        return { ok: true };
+      },
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    await click(byTest("collab-mode-delegate"));
+    await setChecked(byTest("collab-target-t-bot") as HTMLInputElement, true);
+    await setChecked(byTest("collab-target-t-session") as HTMLInputElement, true);
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "first task");
+    await click(byTest("collab-hub-send"));
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "next draft");
+    gate.resolve({ ok: true });
+    await flushPromises();
+    await flushPromises();
+
+    // Unconfirmed peers still never auto-select on their own, but the
+    // reader's explicit in-flight selection is not wiped either.
+    expect((byTest("collab-target-t-bot") as HTMLInputElement).checked).toBe(true);
+    expect((byTest("collab-target-t-session") as HTMLInputElement).checked).toBe(true);
+    expect((byTest("collab-hub-text") as HTMLTextAreaElement).value).toBe("next draft");
+    expect(byTest("collab-hub-sent-hint").textContent).toContain("next message");
+    void wrapper;
+  });
+
+  it("treats a whitespace-only in-flight edit as drift for the partial merge", async () => {
+    const gate = deferred<{ ok: true }>();
+    const { store } = makeCollabStore({
+      "plugin.collab.delegate": (input) => {
+        const target = (input as { targetThreadId?: string }).targetThreadId ?? "";
+        if (target === "t-session") return gate.promise.then(() => { throw Object.assign(new Error("gone"), { code: "not-found" }); });
+        return { ok: true };
+      },
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    await click(byTest("collab-mode-delegate"));
+    await setChecked(byTest("collab-target-t-bot") as HTMLInputElement, true);
+    await setChecked(byTest("collab-target-t-session") as HTMLInputElement, true);
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "first task");
+    await click(byTest("collab-hub-send"));
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "first task\n");
+    gate.resolve({ ok: true });
+    await flushPromises();
+    await flushPromises();
+
+    // Same trimmed payload, but the reader already started the next line:
+    // no auto-narrowing, and the confirmed peer is not re-targeted.
+    expect((byTest("collab-target-t-bot") as HTMLInputElement).checked).toBe(true);
+    expect((byTest("collab-target-t-session") as HTMLInputElement).checked).toBe(true);
+    expect((byTest("collab-hub-text") as HTMLTextAreaElement).value).toBe("first task\n");
+    expect(byTest("collab-hub-sent-hint").textContent).toContain("next message");
+    void wrapper;
+  });
+
   it("clears the text on success when it was not touched while sending", async () => {
     const { store } = makeCollabStore({
       "plugin.collab.send": () => ({ ok: true }),
