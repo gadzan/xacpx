@@ -23,6 +23,12 @@ export interface RpcWebGatewayOptions {
   logger?: RelayLogger;
 }
 
+interface RpcWebSocketEntry {
+  socket: WebSocketLike;
+  /** Browser opted in (pluginAttribution=1) on this socket's upgrade. */
+  pluginAttribution: boolean;
+}
+
 /**
  * Account-scoped fan-out for `/ws/rpc`.
  *
@@ -32,35 +38,52 @@ export interface RpcWebGatewayOptions {
  * belonging to that connector's account receives it verbatim. No cross-account
  * socket is ever iterated, so instance isolation is a property of the map key,
  * not of a filter that a later change could forget.
+ *
+ * One narrow exception: a socket that opted in with `pluginAttribution=1`
+ * receives `plugin.changed` frames wrapped as `{ data, instanceId }`, where
+ * `instanceId` is the Hub-authenticated source instance (never taken from
+ * the frame payload). Every other socket — and every other event type —
+ * receives the validated event byte-for-byte as before, so existing strict
+ * consumers keep parsing the same raw frames.
  */
 export class RpcWebGateway {
-  private readonly sockets = new Map<string, Set<WebSocketLike>>();
+  private readonly sockets = new Map<string, Set<RpcWebSocketEntry>>();
 
   constructor(private readonly options: RpcWebGatewayOptions = {}) {}
 
-  register(accountId: string, socket: WebSocketLike): void {
+  register(accountId: string, socket: WebSocketLike, options: { pluginAttribution?: boolean } = {}): void {
     let set = this.sockets.get(accountId);
     if (!set) {
       set = new Set();
       this.sockets.set(accountId, set);
     }
-    set.add(socket);
+    const entry: RpcWebSocketEntry = { socket, pluginAttribution: options.pluginAttribution === true };
+    set.add(entry);
     startHeartbeat(socket, undefined, undefined, this.options.logger);
     socket.on("close", () => {
       const current = this.sockets.get(accountId);
       if (!current) return;
-      current.delete(socket);
+      current.delete(entry);
       if (current.size === 0) this.sockets.delete(accountId);
     });
   }
 
-  /** Returns how many sockets accepted the frame (0 = nobody listening). */
-  broadcast(accountId: string, event: RealtimeEvent): number {
+  /**
+   * Returns how many sockets accepted the frame (0 = nobody listening).
+   * `sourceInstanceId` is the authenticated connector identity; it is only
+   * surfaced to sockets that opted in, and only around `plugin.changed`.
+   */
+  broadcast(accountId: string, event: RealtimeEvent, sourceInstanceId?: string): number {
     const set = this.sockets.get(accountId);
     if (!set) return 0;
-    const frame = JSON.stringify(event);
+    const rawFrame = JSON.stringify(event);
+    const attributedFrame = sourceInstanceId && event.type === "plugin.changed"
+      ? JSON.stringify({ data: event, instanceId: sourceInstanceId })
+      : rawFrame;
     let delivered = 0;
-    for (const socket of set) {
+    for (const entry of set) {
+      const { socket } = entry;
+      const frame = entry.pluginAttribution ? attributedFrame : rawFrame;
       if (typeof socket.readyState === "number" && socket.readyState !== WS_OPEN) continue;
       if (typeof socket.bufferedAmount === "number" && socket.bufferedAmount > BACKPRESSURE_MAX) {
         // Evict only the stalled socket; its close listener removes it from the set.
@@ -83,9 +106,9 @@ export class RpcWebGateway {
 
   close(): void {
     for (const set of this.sockets.values()) {
-      for (const socket of set) {
+      for (const entry of set) {
         try {
-          socket.close?.();
+          entry.socket.close?.();
         } catch {
           // already gone
         }

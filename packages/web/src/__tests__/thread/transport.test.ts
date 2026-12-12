@@ -306,4 +306,17 @@ describe("workbench transport", () => {
     expect(toRealtimeEvent({ event: { type: "unknown" } })).toBeUndefined();
     expect(toRealtimeEvent({ kind: "control-event", event: {} })).toBeUndefined();
   });
+
+  it("declares plugin attribution opt-in only for relay realtime sockets", () => {
+    const relay = realtimeEndpoint({
+      mode: "relay",
+      location: { protocol: "http:", host: "hub.test" },
+    });
+    const local = realtimeEndpoint({
+      mode: "local",
+      location: { protocol: "http:", host: "hub.test" },
+    });
+    expect(relay).toContain("pluginAttribution=1");
+    expect(local).not.toContain("pluginAttribution");
+  });
 });

@@ -4,7 +4,7 @@ import {
   type RealtimeEvent,
 } from "@ganglion/xacpx-relay-protocol";
 
-export type RealtimeListener = (event: RealtimeEvent) => void;
+export type RealtimeListener = (event: RealtimeEvent, sourceInstanceId?: string) => void;
 export type ReconnectListener = () => void;
 export type UnauthorizedListener = () => void;
 export type ConnectionLifecycleState = "connecting" | "open" | "reconnecting" | "closed";
@@ -110,6 +110,29 @@ export function toRealtimeEvent(value: unknown): RealtimeEvent | undefined {
   }
 }
 
+/**
+ * Parse one realtime frame, surfacing the Hub's authenticated source
+ * instance when it wrapped a `plugin.changed` event in the
+ * `{ data, instanceId }` envelope this transport opted into. The inner
+ * event is parsed by the strict schema unchanged; the outer instanceId is
+ * transport metadata, never part of the event itself. Raw frames (direct
+ * local, old Hub, every other event type) carry no source.
+ */
+export function parseRealtimeFrame(
+  value: unknown,
+): { event: RealtimeEvent; sourceInstanceId?: string } | undefined {
+  const event = toRealtimeEvent(value);
+  if (!event || event.type !== "plugin.changed") return event ? { event } : undefined;
+  if (typeof value !== "object" || value === null) return { event };
+  const record = value as Record<string, unknown>;
+  if (typeof record.type === "string") return { event };
+  if (record.data === undefined) return { event };
+  const source = record.instanceId;
+  return typeof source === "string" && source.length > 0
+    ? { event, sourceInstanceId: source }
+    : { event };
+}
+
 function tokenValue(options: WorkbenchTransportOptions): string | undefined {
   return typeof options.token === "function" ? options.token() : options.token;
 }
@@ -169,13 +192,27 @@ export function rpcEndpoint(
 export function realtimeEndpoint(options: WorkbenchTransportOptions): string {
   const explicit = options.wsPath;
   if (explicit && /^wss?:\/\//.test(explicit)) {
-    return appendToken(explicit, tokenValue(options));
+    return withAttributionAndToken(explicit, options);
   }
   const origin = realtimeOrigin(options);
   const wsOrigin = origin
     ? origin.replace(/^http:/, "ws:").replace(/^https:/, "wss:")
     : (options.location?.protocol === "https:" ? "wss://" : "ws://") + (options.location?.host ?? "");
-  return appendToken(`${wsOrigin}${explicit ?? "/ws/rpc"}`, tokenValue(options));
+  return withAttributionAndToken(`${wsOrigin}${explicit ?? "/ws/rpc"}`, options);
+}
+
+function withAttributionAndToken(url: string, options: WorkbenchTransportOptions): string {
+  // Relay browsers opt in on the existing socket: the Hub answers with the
+  // authenticated source instance wrapped around plugin.changed frames.
+  // Old Hubs ignore the parameter; direct-local sockets never receive a
+  // wrapped frame. Local mode does not declare.
+  const declared = options.mode === "relay" ? appendQuery(url, "pluginAttribution", "1") : url;
+  return appendToken(declared, tokenValue(options));
+}
+
+function appendQuery(url: string, key: string, value: string): string {
+  const separator = url.includes("?") ? "&" : "?";
+  return `${url}${separator}${key}=${encodeURIComponent(value)}`;
 }
 
 function appendToken(url: string, token: string | undefined): string {
@@ -260,6 +297,7 @@ export function createWorkbenchTransport(
   let hostConfigPromise: Promise<ThreadHostConfig> | undefined;
   let resolvedMode: WorkbenchTransportMode | undefined;
   let modePromise: Promise<WorkbenchTransportMode> | undefined;
+  let socketAttributionDeclared = false;
 
   async function loadHostConfig(): Promise<ThreadHostConfig> {
     const headers: Record<string, string> = {};
@@ -333,8 +371,20 @@ export function createWorkbenchTransport(
       return;
     }
     emitConnectionState(everOpened ? "reconnecting" : "connecting");
-    const ws = new Ctor(realtimeEndpoint({ ...options, token: authToken })) as unknown as SocketLike;
+    const socketMode = options.mode ?? resolvedMode;
+    socketAttributionDeclared = socketMode === "relay";
+    const ws = new Ctor(realtimeEndpoint({ ...options, mode: socketMode, token: authToken })) as unknown as SocketLike;
     socket = ws;
+    if (!socketAttributionDeclared) {
+      // Auto-detected mode: once the host confirms relay, reopen this one
+      // socket with the attribution declaration. Explicit local never does.
+      void effectiveMode().then((mode) => {
+        if (mode === "relay" && socket === ws && !socketAttributionDeclared && !closed && listeners.size > 0) {
+          closeSocket();
+          openSocket();
+        }
+      }).catch(() => {});
+    }
     const isCurrent = (): boolean => socket === ws;
     ws.onopen = () => {
       if (!isCurrent()) return;
@@ -352,9 +402,12 @@ export function createWorkbenchTransport(
       if (!isCurrent()) return;
       void parseSocketData(event.data).then((parsed) => {
         if (!isCurrent()) return;
-        const realtime = toRealtimeEvent(parsed);
-        if (!realtime) return;
-        for (const listener of [...listeners]) listener(realtime);
+        const frame = parseRealtimeFrame(parsed);
+        if (!frame) return;
+        for (const listener of [...listeners]) {
+          if (frame.sourceInstanceId) listener(frame.event, frame.sourceInstanceId);
+          else listener(frame.event);
+        }
       });
     };
     ws.onclose = () => {
@@ -437,9 +490,12 @@ export function createWorkbenchTransport(
         // still observes the same filtered events.
         if (!pipeOff) {
           pipeOff = options.subscribe((value) => {
-            const realtime = toRealtimeEvent(value);
-            if (!realtime) return;
-            for (const current of [...listeners]) current(realtime);
+            const frame = parseRealtimeFrame(value);
+            if (!frame) return;
+            for (const current of [...listeners]) {
+              if (frame.sourceInstanceId) current(frame.event, frame.sourceInstanceId);
+              else current(frame.event);
+            }
           });
         }
         return () => {

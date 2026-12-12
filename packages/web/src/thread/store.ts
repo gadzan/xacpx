@@ -1014,7 +1014,7 @@ export function createThreadEngine(client: ThreadClient) {
     return data.workspaces[executionInstanceId] ?? data.workspaces[instanceId] ?? [];
   }
 
-  function ingest(event: RealtimeEvent): void {
+  function ingest(event: RealtimeEvent, sourceInstanceId?: string): void {
     for (const listener of eventListeners) listener(event);
     if (event.type === "thread.event") {
       const key = scopeKey({ instanceId: event.instanceId, threadId: event.threadId });
@@ -1064,6 +1064,28 @@ export function createThreadEngine(client: ThreadClient) {
       return;
     }
     if (event.type === "plugin.changed") {
+      // Trusted attribution (Hub-authenticated source instance, delivered
+      // only to relay browsers that opted in on the socket): refresh only
+      // that instance's confirmed cell. Never write the global table or
+      // pluginStates from an attributed relay event, and never compare
+      // revision across machines.
+      const eventSource = (event as unknown as { instanceId?: unknown }).instanceId;
+      const attributed = sourceInstanceId
+        ?? (typeof eventSource === "string" && eventSource.length > 0 ? eventSource : undefined);
+      if (attributed && confirmedHostMode.value !== "local") {
+        const cell = data.pluginsByInstance[attributed];
+        if (cell) {
+          data.pluginsByInstance[attributed] = cell.map((plugin) => plugin.id === event.pluginId
+            ? { ...plugin, enabled: event.enabled, revision: event.revision }
+            : plugin);
+        }
+        return;
+      }
+      // No source: in confirmed relay mode this is not any instance's fact
+      // (old Hub / old daemon). Drop it; list/resync remains authoritative.
+      if (!attributed && confirmedHostMode.value === "relay") return;
+      // Direct-local (and not-yet-confirmed) frames keep the legacy live
+      // global semantics exactly as before.
       data.pluginStates[event.pluginId] = {
         pluginId: event.pluginId,
         enabled: event.enabled,
