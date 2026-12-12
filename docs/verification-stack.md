@@ -27,25 +27,39 @@ PIDs, the port and an mtime snapshot of the real `~/.xacpx`.
 The state root is `join(os.tmpdir(), "xacpx-verify-stack")`, evaluated when the script starts.
 On Windows, Node's `os.tmpdir()` honors the process `TMP`/`TEMP` variables (`TMPDIR` is ignored
 there), so each stack gets its own root simply by launching its commands with its own pair — plus
-a distinct, free `--port`. Run **every** command for a stack (`up`, `status`, `down`, `doctor`)
-with that same pair: `down`/`doctor` act only on the root they resolve, and running them with the
-default environment touches the default root, which may belong to another session's stack.
+a distinct, free `--port`.
+
+Create a fresh, writable scratch directory per stack, set **both** variables to it once, and
+reuse that same environment for every command of that stack (`up`, `status`, `down`, `doctor`) —
+`os.tmpdir()` is read at process start:
 
 ```powershell
 # Stack A
-$env:TMP = 'C:\scratch\A'; $env:TEMP = 'C:\scratch\A'
+$env:TMP = $env:TEMP = Join-Path $env:TEMP ("vs-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force $env:TEMP | Out-Null
 node scripts/verify-stack.mjs up --port 18791
-# Stack B, in its own process/shell
-$env:TMP = 'C:\scratch\B'; $env:TEMP = 'C:\scratch\B'
-node scripts/verify-stack.mjs up --port 18792
-# Tearing down A (same pair as its `up`) leaves B running.
-$env:TMP = 'C:\scratch\A'; $env:TEMP = 'C:\scratch\A'
-node scripts/verify-stack.mjs down
+node scripts/verify-stack.mjs status   # same session/environment as `up`
+node scripts/verify-stack.mjs down     # same pair — leaves the other stack running
+node scripts/verify-stack.mjs doctor
 ```
 
-Set both variables, and set them before launching the script — `os.tmpdir()` is read at process
-start. On POSIX, `os.tmpdir()` honors `TMPDIR` instead; the same per-process pattern applies
-(Node semantics, not separately stack-tested on POSIX).
+Run the equivalent once per stack in its own process/shell, each with a different scratch root
+and a different free `--port`. $env:TEMP is read on the right-hand side before assignment, so
+the fresh directory builds on the machine's default temp location rather than reusing another
+session's fixed path.
+
+Scope notes, so the root is not mistaken for total isolation: `down` tears down only its own
+resolved root (manifest PIDs, processes referencing that root, that root's port from the
+manifest). With no manifest it falls back to the default port `18787` for its still-held report
+only — it never kills by port. `doctor` is mostly root-scoped, but it also read-only checks the
+global default port `18787` and the fixed scheduled task name `xacpx-verify-stack`; a busy
+default port or such a task is reported whatever root `doctor` ran under, and nothing in that
+check kills anything. Running `down`/`doctor` with the default environment still resolves the
+default root, which may belong to another session's stack — never do that against a stack you
+did not start.
+
+On POSIX, `os.tmpdir()` honors `TMPDIR` instead; the same per-process pattern applies (Node
+semantics, not separately stack-tested on POSIX).
 
 ## What `up` builds
 
