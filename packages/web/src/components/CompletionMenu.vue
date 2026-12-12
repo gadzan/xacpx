@@ -274,6 +274,14 @@ function fullTitle(item: CompletionItem): string {
 .completion-option.has-source-badge .completion-main {
   flex-wrap: wrap;
 }
+.completion-badge,
+.completion-role {
+  border-radius: 999px;
+  padding: 0.0625rem 0.375rem;
+  font-size: 0.625rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
 .completion-badge {
   /* A long source id wraps in place instead of truncating: the distinguishing
      tail stays visible without hover. Short badges (Skill,
@@ -283,27 +291,18 @@ function fullTitle(item: CompletionItem): string {
   max-width: 100%;
   white-space: normal;
   overflow-wrap: anywhere;
-  border-radius: 999px;
-  padding: 0.0625rem 0.375rem;
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: 0.625rem;
-  font-weight: 700;
-  letter-spacing: 0.02em;
 }
 .completion-role {
   max-width: 6rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  border-radius: 999px;
-  padding: 0.0625rem 0.375rem;
   background: var(--fill-strong);
   color: var(--fg-muted);
-  font-size: 0.625rem;
-  font-weight: 700;
-  letter-spacing: 0.02em;
 }
+
 .completion-detail {
   min-width: 0;
   max-width: 100%;
