@@ -128,6 +128,19 @@ watch(
   () => props.scope,
   () => { settledInteraction.value = null; },
 );
+/** Answer text this dashboard already holds for the open question. It lives in
+ *  the pane state, so the form can be rebuilt for the same conversation
+ *  (`ThreadPane`/`ThreadInteractionForm` remount on a scope switch) without
+ *  losing what the reader typed and without touching server or browser
+ *  storage. */
+function interactionDraftFor(interaction: Interaction | null): string {
+  return interaction ? store.interactionDraft(props.scope, interaction.id) : "";
+}
+function saveInteractionDraft(text: string): void {
+  const interaction = openInteraction.value;
+  if (!interaction) return;
+  store.setInteractionDraft(props.scope, interaction.id, text);
+}
 const activeTurn = computed(() =>
   [...(pane.value?.turns ?? [])].reverse().find((turn) => turn.state !== "terminal") ?? null,
 );
@@ -940,11 +953,13 @@ function botRemoved(): void {
       ref="interactionForm"
       :interaction="(openInteraction ?? settledFor!.interaction)"
       :settled-outcome="openInteraction ? null : settledFor!.outcome"
+      :draft="interactionDraftFor(openInteraction)"
       agent-name="Agent"
       :locale="locale"
       @submit="respond"
       @decline="declineInteraction('decline')"
       @cancel="declineInteraction('cancel')"
+      @draft="saveInteractionDraft"
     />
 
     <ThreadComposer
