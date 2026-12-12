@@ -61,6 +61,68 @@ did not start.
 On POSIX, `os.tmpdir()` honors `TMPDIR` instead; the same per-process pattern applies (Node
 semantics, not separately stack-tested on POSIX).
 
+## Two daemons, one hub (same test account)
+
+The parallel-stacks recipe above runs two independent hubs. For cross-instance
+acceptance — "the same commands/plugins behave per machine" — you instead want
+**two isolated daemons under one hub and one test account**, so the signed-in
+Workbench lists both machines and a scenario can switch between them. This was
+proven end-to-end (install a read-only `/status` replacement on daemon A only:
+A served the replacement, B kept the default; disabling A left B untouched).
+
+What differs from the single-daemon `up`:
+
+- **Second HOME / config / runtime.** The daemon derives its runtime directory
+  (`daemon.pid`, consumer lock) from its config file's directory, so the second
+  daemon needs its config in its own subdirectory — sharing the stack root makes
+  the second `start` fail with "xacpx is already running in the background".
+  Give it its own `HOME`/`USERPROFILE`, config, state, and plugin home (reuse the
+  stack's plugin home read-only is fine), pointed at the same hub URL/port.
+- **Register as the same account.** Do not mint a second pairing token with
+  `xacpx-relay add token`: every call creates a *new* account, so the second
+  daemon would pair into an account the dashboard session cannot see. Instead
+  configure the second daemon's relay channel with the stack's existing test
+  account token (the token `up` printed — never echo it into logs, docs, or
+  reports). The hub registers a new instance for that account directly
+  (`registerInstanceForAccount`), which is repeatable, unlike single-use pairing
+  tokens. No credential values belong in this doc or in scenario output.
+- **Confirm two real online instances before asserting anything.** Check the hub
+  log for two `instance connected` lines with distinct instance ids (and, in the
+  browser, two online machines in the sidebar / `remote.instances.list` count 2).
+  One line means the second daemon paired into another account or never started;
+  fix pairing before drawing conclusions about isolation.
+- **Teardown order matters.** Stop your own second daemon first (its own
+  `daemon.pid` under its config subdirectory, re-identifying the process before
+  signalling it), then run the usual `down --port <your-port>` for the stack's
+  daemon + hub. `down` only reaps processes referencing the stack root and knows
+  nothing about the second daemon outside its manifest.
+
+Worked shape (placeholders only; `<stack>=<TMP>/xacpx-verify-stack`,
+`<port>=<your-stack-port>`):
+
+```powershell
+# Stack (daemon A + hub) exactly as in "Commands" above, unique TEMP root:
+#   node scripts/verify-stack.mjs up --port <port> --router-ready
+# Daemon B: own subdirectory so its runtime dir does not collide with A's:
+#   <stack>/b/config.json  — relay channel url ws://127.0.0.1:<port>,
+#                            token = the stack test-account token from `up`
+#   env: HOME/USERPROFILE=<stack>/homeB, WEACPX_CONFIG=<stack>/b/config.json,
+#        WEACPX_STATE=<stack>/b/state.json,
+#        XACPX_PLUGIN_HOME=<stack>/plugins, XACPX_NO_DEFAULT_WEB=1
+#   node dist/cli.js start        (from a build of this checkout)
+# Verify: hub.log shows a second "instance connected" (new instance id);
+#         signed-in Workbench lists 2 online machines.
+# Teardown: stop B by <stack>/b/runtime/daemon.pid, then
+#   node scripts/verify-stack.mjs down --port <port>   # same TEMP root as `up`
+```
+
+Same-machine caveat: two daemons on one host share the OS, disk, and loopback
+network, so this proves account/routing/isolation semantics, not cross-physical-
+machine behaviour (real network, clocks, firewalls, and a second OS install stay
+unverified). For a true two-machine run, put the second daemon on the other host
+with the same recipe (own HOME/config/runtime there, same hub account) and drive
+both from the one signed-in Workbench.
+
 ## What `up` builds
 
 - `config.json` and the daemon metadata path for the isolated daemon, pointing the relay channel at the local hub; conversation state lives in its `xacpx.sqlite`.
