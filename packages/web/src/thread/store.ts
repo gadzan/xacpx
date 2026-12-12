@@ -113,6 +113,12 @@ export interface ThreadPaneState {
   turns: Turn[];
   queue: WorkItem[];
   interactions: Interaction[];
+  /** Unsent answer text for this pane's questions, keyed by interaction id.
+   *  Memory only: a pane stays warm after it leaves the screen, so leaving a
+   *  conversation and coming back restores what the reader had typed without
+   *  any RPC, permission change, or browser storage. Dropped as soon as the
+   *  question leaves `open` (answered here, answered elsewhere, or withdrawn). */
+  interactionDrafts: Record<string, string>;
   members: Member[];
   policy: Policy | null;
   runs: Turn[];
@@ -289,6 +295,7 @@ function createPane(scope: ThreadScope): ThreadPaneState {
     turns: [],
     queue: [],
     interactions: [],
+    interactionDrafts: {},
     members: [],
     policy: null,
     runs: [],
@@ -719,6 +726,17 @@ export function createThreadEngine(client: ThreadClient) {
     for (const p of Object.values(data.panes)) {
       if (p.instanceId !== instanceId) continue;
       p.interactions = interactions.filter((interaction) => interaction.threadId === p.threadId);
+      pruneInteractionDrafts(p);
+    }
+  }
+
+  /** A question that is no longer `open` can never be answered with the text
+   *  typed so far, so its draft goes with it — including when another client
+   *  or the kernel itself settles the question. */
+  function pruneInteractionDrafts(p: ThreadPaneState): void {
+    const open = new Set(p.interactions.filter((interaction) => interaction.status === "open").map((interaction) => interaction.id));
+    for (const id of Object.keys(p.interactionDrafts)) {
+      if (!open.has(id)) delete p.interactionDrafts[id];
     }
   }
 
@@ -734,7 +752,21 @@ export function createThreadEngine(client: ThreadClient) {
     for (const p of Object.values(data.panes)) {
       if (p.instanceId !== interaction.instanceId || p.threadId !== interaction.threadId) continue;
       p.interactions = mergeInteraction(p.interactions, interaction);
+      pruneInteractionDrafts(p);
     }
+  }
+
+  /** The unsent answer text the running dashboard still holds for one question.
+   *  Empty when the reader never typed, or once the question has ended. */
+  function interactionDraft(scope: ThreadScope, interactionId: string): string {
+    return data.panes[scopeKey(scope)]?.interactionDrafts[interactionId] ?? "";
+  }
+
+  function setInteractionDraft(scope: ThreadScope, interactionId: string, text: string): void {
+    const p = data.panes[scopeKey(scope)];
+    if (!p) return;
+    if (text) p.interactionDrafts[interactionId] = text;
+    else delete p.interactionDrafts[interactionId];
   }
 
   function rememberThread(thread: Thread, instanceId: string): void {
@@ -777,6 +809,7 @@ export function createThreadEngine(client: ThreadClient) {
       p.turns = [];
       p.queue = [];
       p.interactions = [];
+      p.interactionDrafts = {};
       p.members = [];
       p.policy = null;
       p.runs = [];
@@ -2053,6 +2086,8 @@ export function createThreadEngine(client: ThreadClient) {
     loadTrace,
     loadInteractions,
     loadInstanceInteractions,
+    interactionDraft,
+    setInteractionDraft,
     respondInteraction,
     respondInteractionOnInstance,
     loadMembers,
