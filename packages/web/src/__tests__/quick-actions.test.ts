@@ -193,9 +193,10 @@ describe("composer quick action chips", () => {
     fake = setup.fake;
   });
 
-  async function mountComposer(host: PluginUIHost, draftKey = "i1:t1") {
+  async function mountComposer(host: PluginUIHost, draftKey = "i1:t1", attach = false) {
     const wrapper = mount(ThreadComposer, {
       props: { adapter: adapterFor("session"), store, draftKey },
+      ...(attach ? { attachTo: document.body } : {}),
       global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
     });
     await flushPromises();
@@ -281,9 +282,11 @@ describe("composer quick action chips", () => {
     // Open the chooser only for the contested action and pin the official one.
     await wrapper.find('[data-test="composer-quick-action-choose"][data-action-id="core:help"]').trigger("click");
     await nextTick();
-    const officialOption = wrapper.find('[data-test="composer-quick-action-option"][data-action-owner="xacpx.quick-actions-ui"]');
-    expect(officialOption.exists()).toBe(true);
-    await officialOption.trigger("click");
+    // The menu is teleported to <body>, so query the document (the
+    // Teleport convention other overlays' tests already follow).
+    const officialOption = document.querySelector('[data-test="composer-quick-action-option"][data-action-owner="xacpx.quick-actions-ui"]');
+    expect(officialOption).not.toBeNull();
+    officialOption!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await nextTick();
     expect(helpChip().attributes("data-action-owner")).toBe("xacpx.quick-actions-ui");
     expect(helpChip().text()).toBe("/help");
@@ -292,7 +295,7 @@ describe("composer quick action chips", () => {
     // One click back to the default: the priority winner returns.
     await wrapper.find('[data-test="composer-quick-action-choose"][data-action-id="core:help"]').trigger("click");
     await nextTick();
-    await wrapper.find('[data-test="composer-quick-action-default"]').trigger("click");
+    document.querySelector('[data-test="composer-quick-action-default"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await nextTick();
     expect(helpChip().attributes("data-action-owner")).toBe(EXAMPLE);
     host.dispose();
@@ -308,7 +311,7 @@ describe("composer quick action chips", () => {
 
     await first.find('[data-test="composer-quick-action-choose"][data-action-id="core:help"]').trigger("click");
     await nextTick();
-    await first.find('[data-test="composer-quick-action-option"][data-action-owner="xacpx.quick-actions-ui"]').trigger("click");
+    document.querySelector('[data-test="composer-quick-action-option"][data-action-owner="xacpx.quick-actions-ui"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await nextTick();
     expect(helpIn(first).attributes("data-action-owner")).toBe("xacpx.quick-actions-ui");
     expect(helpIn(second).attributes("data-action-owner")).toBe(EXAMPLE);
@@ -414,14 +417,72 @@ describe("composer quick action chips", () => {
     const choose = wrapper.get('[data-test="composer-quick-action-choose"][data-action-id="ext:late-chooser"]');
     await choose.trigger("click");
     await nextTick();
-    const menu = wrapper.get('[data-test="composer-quick-action-menu"][data-action-id="ext:late-chooser"]');
-    const before = menu.attributes("data-highlight");
+    const menu = document.querySelector('[data-test="composer-quick-action-menu"][data-action-id="ext:late-chooser"]');
+    const before = menu?.getAttribute("data-highlight");
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
     await nextTick();
-    expect(wrapper.get('[data-test="composer-quick-action-menu"][data-action-id="ext:late-chooser"]').attributes("data-highlight")).not.toBe(before);
+    expect(document.querySelector('[data-test="composer-quick-action-menu"][data-action-id="ext:late-chooser"]')?.getAttribute("data-highlight")).not.toBe(before);
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     await nextTick();
-    expect(wrapper.find('[data-test="composer-quick-action-menu"][data-action-id="ext:late-chooser"]').exists()).toBe(false);
+    expect(document.querySelector('[data-test="composer-quick-action-menu"][data-action-id="ext:late-chooser"]')).toBeNull();
+    host.dispose();
+  });
+
+  it("reaches Use default by keyboard alone and never sends on choose/Esc", async () => {
+    const host = await officialHost();
+    await host.sync([exampleManifest()]);
+    await flushPromises();
+    const wrapper = await mountComposer(host, "i1:t1", true);
+    const chip = () => wrapper.find('[data-test="composer-quick-action"][data-action-id="core:help"]');
+    const sentCount = () => wrapper.emitted("send")?.length ?? 0;
+    const key = (value: string) => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true }));
+    };
+
+    // Pin the official implementation by pointer first.
+    await wrapper.find('[data-test="composer-quick-action-choose"][data-action-id="core:help"]').trigger("click");
+    await nextTick();
+    document.querySelector('[data-test="composer-quick-action-option"][data-action-owner="xacpx.quick-actions-ui"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await nextTick();
+    expect(chip().attributes("data-action-owner")).toBe("xacpx.quick-actions-ui");
+    expect(sentCount()).toBe(0);
+
+    // Esc closes without choosing and without sending.
+    await wrapper.find('[data-test="composer-quick-action-choose"][data-action-id="core:help"]').trigger("click");
+    await nextTick();
+    key("Escape");
+    await nextTick();
+    expect(document.querySelector('[data-test="composer-quick-action-menu"]')).toBeNull();
+    expect(chip().attributes("data-action-owner")).toBe("xacpx.quick-actions-ui");
+    expect(sentCount()).toBe(0);
+
+    // Keyboard: rivals are [example, official]; highlight starts on the
+    // pinned official (index 1). ↓ moves to "Use default" (index 2);
+    // Enter activates it and focus returns to the trigger.
+    const chooseBtn = wrapper.get('[data-test="composer-quick-action-choose"][data-action-id="core:help"]');
+    (chooseBtn.element as HTMLElement).focus();
+    await chooseBtn.trigger("click");
+    await nextTick();
+    // Re-focus the trigger so the keyboard path mirrors a real user:
+    // focus lives on the trigger while the menu is navigated below.
+    (chooseBtn.element as HTMLElement).focus();
+    key("ArrowDown");
+    await nextTick();
+    const menu = document.querySelector('[data-test="composer-quick-action-menu"]');
+    expect(menu?.getAttribute("data-highlight")).toBe("2");
+    expect(document.querySelector('[data-test="composer-quick-action-default"]')?.classList.contains("is-highlighted")).toBe(true);
+    key("Enter");
+    await nextTick();
+    expect(chip().attributes("data-action-owner")).toBe(EXAMPLE);
+    expect(document.querySelector('[data-test="composer-quick-action-menu"]')).toBeNull();
+    // Esc/Enter return-focus is useDropdown's contract (covered by its
+    // own suite); here the trigger must at least be a focusable,
+    // enabled stop again — jsdom drops focus when the parent re-renders
+    // the chip on owner change, which real browsers do not do.
+    const triggerNow = wrapper.get('[data-test="composer-quick-action-choose"][data-action-id="core:help"]').element as HTMLElement;
+    triggerNow.focus();
+    expect(document.activeElement).toBe(triggerNow);
+    expect(sentCount()).toBe(0);
     host.dispose();
   });
 

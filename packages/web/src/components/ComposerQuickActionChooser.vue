@@ -33,20 +33,71 @@ const dd = useDropdown();
 const upward = ref(false);
 const maxHeight = ref<number | null>(null);
 const alignRight = ref(false);
+// Viewport-anchored position for the teleported panel. The row that
+// hosts the trigger scrolls horizontally on narrow screens, so an
+// in-flow absolute panel is clipped by the row (and its composer
+// ancestors): the panel therefore leaves the row for <body> and is
+// placed by trigger coordinates, kept inside the visible viewport.
+const panelStyle = ref<{ left: string; top: string; bottom: string; maxHeight: string }>({
+  left: "0px",
+  top: "0px",
+  bottom: "auto",
+  maxHeight: "320px",
+});
+const MENU_MAX_WIDTH = 288;
+const VIEWPORT_MARGIN = 8;
+const MENU_GAP = 4;
+const FLIP_BELOW = 220;
+
+function clamp(value: number, minimum: number, maximum: number): number {
+  return Math.max(minimum, Math.min(value, maximum));
+}
 
 function place(): void {
-  const fit = measureDropdownPlacement(dd.trigger, "bottom");
-  upward.value = fit.upward;
-  maxHeight.value = fit.maxHeight;
+  // The panel is teleported out of the clipping row, so placement is
+  // measured against the visible viewport alone (the row's clip box
+  // no longer applies). Below-room follows the same flip rule the
+  // shared helper uses, without letting the old ancestors shrink it.
+  alignRight.value = false;
   const rect = dd.trigger?.getBoundingClientRect();
-  alignRight.value = !!rect && rect.left + Math.min(288, window.innerWidth - 16) > window.innerWidth - 8;
+  if (!rect || rect.width === 0) return;
+  const spaceBelow = window.innerHeight - rect.bottom - MENU_GAP - VIEWPORT_MARGIN;
+  const spaceAbove = rect.top - MENU_GAP - VIEWPORT_MARGIN;
+  upward.value = spaceBelow < 220 && spaceAbove > spaceBelow;
+  const space = Math.floor(upward.value ? spaceAbove : spaceBelow);
+  maxHeight.value = space < 320 ? Math.max(140, space) : null;
+  const width = Math.min(MENU_MAX_WIDTH, window.innerWidth - VIEWPORT_MARGIN * 2);
+  // Prefer opening toward the trigger's left edge, but clamp into the
+  // viewport so a trigger scrolled near either edge never pushes the
+  // panel (or its options) off-screen. When the trigger sits near the
+  // right edge this naturally right-aligns the panel.
+  const left = clamp(rect.left, VIEWPORT_MARGIN, Math.max(VIEWPORT_MARGIN, window.innerWidth - width - VIEWPORT_MARGIN));
+  const cap = maxHeight.value ?? 320;
+  panelStyle.value = upward.value
+    ? {
+        left: `${left}px`,
+        top: "auto",
+        bottom: `${window.innerHeight - rect.top + MENU_GAP}px`,
+        maxHeight: `${cap}px`,
+      }
+    : {
+        left: `${left}px`,
+        top: `${rect.bottom + MENU_GAP}px`,
+        bottom: "auto",
+        maxHeight: `${cap}px`,
+      };
 }
 
 function registerNav(): void {
   const rivals = props.rivals;
-  dd.setNav(rivals.length, (index) => {
+  // When a choice is pinned, the trailing "Use default" row joins the
+  // keyboard list last, so ↓…Enter (or ↓ past the rivals) reaches it
+  // directly instead of only by pointer.
+  const count = rivals.length + (props.pinned ? 1 : 0);
+  dd.setNav(count, (index) => {
     const rival = rivals[index];
     if (rival) chooseOwner(rival.pluginId);
+    else if (props.pinned && index === rivals.length) chooseDefault();
   });
   dd.highlight = Math.max(
     0,
@@ -98,6 +149,7 @@ watch(
   >
     <span aria-hidden="true">▾</span>
   </button>
+  <Teleport to="body">
   <div
     v-if="dd.open"
     data-dd-panel
@@ -106,15 +158,16 @@ watch(
     :data-action-id="action.id"
     :data-highlight="dd.highlight"
     class="composer-quick-action-menu"
-    :class="[upward ? 'is-upward' : '', alignRight ? 'is-aligned-right' : '']"
-    :style="{ maxHeight: `${maxHeight ?? 320}px` }"
+    :class="[upward ? 'is-upward' : '']"
+    :style="panelStyle"
   >
     <span class="composer-quick-action-menu-title" aria-hidden="true">{{ chooseLabel }}</span>
     <button
-      v-for="rival in rivals"
+      v-for="(rival, rivalIndex) in rivals"
       :key="rival.pluginId"
       type="button"
       class="composer-quick-action-option"
+      :class="{ 'is-highlighted': dd.highlight === rivalIndex }"
       role="menuitemradio"
       :aria-checked="action.pluginId === rival.pluginId"
       :data-action-id="action.id"
@@ -138,6 +191,7 @@ watch(
       v-if="pinned"
       type="button"
       class="composer-quick-action-option"
+      :class="{ 'is-highlighted': dd.highlight === rivals.length }"
       role="menuitem"
       data-test="composer-quick-action-default"
       :data-action-id="action.id"
@@ -150,6 +204,7 @@ watch(
     </button>
     <span v-else class="composer-quick-action-current">{{ currentLabel }}: {{ action.pluginId }}</span>
   </div>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -185,9 +240,10 @@ watch(
   outline-offset: 1px;
 }
 .composer-quick-action-menu {
-  position: absolute;
-  top: calc(100% + 0.25rem);
-  left: 0;
+  /* Teleported to <body> and placed by viewport coordinates (see
+     panelStyle): fixed keeps it out of the horizontal scroll row
+     whose overflow would otherwise clip it on narrow screens. */
+  position: fixed;
   z-index: 40;
   display: flex;
   flex-direction: column;
@@ -203,14 +259,7 @@ watch(
   color: var(--fg);
   box-shadow: var(--shadow-glass-composer, 0 8px 24px rgb(0 0 0 / 0.18));
 }
-.composer-quick-action-menu.is-upward {
-  top: auto;
-  bottom: calc(100% + 0.25rem);
-}
-.composer-quick-action-menu.is-aligned-right {
-  left: auto;
-  right: 0;
-}
+
 .composer-quick-action-menu-title {
   padding: 0.125rem 0.375rem 0.25rem;
   color: var(--muted);
@@ -237,7 +286,8 @@ watch(
   cursor: pointer;
 }
 .composer-quick-action-option:hover,
-.composer-quick-action-option:focus-visible {
+.composer-quick-action-option:focus-visible,
+.composer-quick-action-option.is-highlighted {
   background: color-mix(in srgb, var(--accent) 6%, var(--surface));
 }
 .composer-quick-action-option:focus-visible {
@@ -282,15 +332,21 @@ watch(
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .composer-quick-action-menu {
+    animation: none;
+  }
   .composer-quick-action-choose {
     transition: none;
   }
 }
 @media (pointer: coarse) {
   .composer-quick-action-choose {
-    min-height: 2rem;
-    width: 1.5rem;
-    margin-left: -1.625rem;
+    min-height: 2.75rem;
+    width: 2.75rem;
+    margin-left: -2.875rem;
+  }
+  .composer-quick-action-option {
+    min-height: 2.75rem;
   }
 }
 </style>
