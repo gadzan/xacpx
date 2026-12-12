@@ -2,7 +2,7 @@
 // conversation pinned to the official handler while the instance runs a
 // replacement, the row's own text, aliases and send path stay exactly as they
 // are, and only the description changes to say who answers here.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { nextTick } from "vue";
 import { flushPromises, mount } from "@vue/test-utils";
 import ThreadComposer from "../../components/ThreadComposer.vue";
@@ -95,6 +95,18 @@ async function statusRow(wrapper: ReturnType<typeof mountComposer>) {
   await flushPromises();
   const item = wrapper.findAll('[data-test="thread-command-item"]')[0];
   return { textarea, item };
+}
+
+async function fillAndRow(wrapper: ReturnType<typeof mountComposer>, text: string) {
+  const textarea = wrapper.get('[data-test="thread-composer-text"]');
+  await textarea.setValue(text);
+  (textarea.element as HTMLTextAreaElement).focus();
+  await nextTick();
+  await flushPromises();
+  await vi.waitFor(() => {
+    expect(wrapper.findAll('[data-test="thread-command-item"]').length).toBeGreaterThan(0);
+  });
+  return { textarea, item: wrapper.findAll('[data-test="thread-command-item"]')[0] };
 }
 
 describe("the /status row in a conversation pinned to the official handler", () => {
@@ -207,6 +219,44 @@ describe("the /status row in a conversation pinned to the official handler", () 
     await nextTick();
     expect((textarea.element as HTMLTextAreaElement).value).toBe("/status plugin");
     expect(wrapper.emitted("send")).toBeUndefined();
+    wrapper.unmount();
+    host.dispose();
+  });
+
+  it("leaves a non-/status catalog row byte-for-byte as it arrived", async () => {
+    const host = await takeoverHost("/status plugin");
+    const catalog = [
+      { name: "  /deploy  ", aliases: ["ship"], description: "Ship it", hasInput: false },
+      { name: "  /STATUS  ", aliases: ["health"], description: "Plugin status pref", hasInput: false, executor: "instance" as const },
+    ] as Parameters<typeof mountComposer>[1];
+    const wrapper = mountComposer(host, catalog, pinnedToOfficial());
+    // /ship reaches the ordinary row through its alias: its arrived spelling
+    // (spaces included) is still what the row shows, and selecting it
+    // inserts exactly that.
+    const { textarea, item } = await fillAndRow(wrapper, "/ship");
+    expect(item).toBeDefined();
+    // The row label is `/` + the arrived name, so it starts with the two
+    // leading spaces of "  /deploy  " and carries its trailing spaces.
+    expect(item!.text()).toContain("Ship it");
+    expect(item!.text().startsWith("/  /deploy  ")).toBe(true);
+    await item!.trigger("click");
+    await nextTick();
+    // Insert is `/` + the arrived name — the leading-slash strip never ran
+    // on this row, so the inserted text keeps its spaces verbatim.
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("/  /deploy  ");
+    expect(wrapper.emitted("send")).toBeUndefined();
+
+    // The canonical /status row itself is still projected and corrected.
+    await textarea.setValue("/sta");
+    (textarea.element as HTMLTextAreaElement).focus();
+    await nextTick();
+    await flushPromises();
+    const items = wrapper.findAll('[data-test="thread-command-item"]');
+    const texts = items.map((entry) => entry.text());
+    const statusRows = texts.filter((text) => text.toLowerCase().includes("status"));
+    expect(statusRows).toHaveLength(1);
+    expect(statusRows[0]).toContain(OFFICIAL_COPY);
+    expect(statusRows[0]).toContain("/status plugin");
     wrapper.unmount();
     host.dispose();
   });

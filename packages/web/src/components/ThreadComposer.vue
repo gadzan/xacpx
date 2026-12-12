@@ -107,12 +107,12 @@ const STATUS_DISCOVERY_ACTION_ID = "core:status";
 const allCommands = computed<CompletionCommand[]>(() => {
   const merged = new Map<string, CompletionCommand>();
   const add = (command: ThreadCommandSummary) => {
-    // Every command keeps the name it arrived with; only the canonical
+    // Every command keeps the name it arrived with. Only the canonical
     // /status row is projected to its clean spelling, so the rest of this
     // function (and the whole catalog) treats it as the one row it is even
     // when a replacement was registered with surrounding whitespace.
-    const name = command.name.replace(/^\s+/, "").replace(/^\/+/, "").replace(/\s+$/, "");
     const isCanonicalStatus = isStatusCommandName(command.name);
+    const name = isCanonicalStatus ? "status" : command.name.replace(/^\/+/, "");
     if (!name) return;
     const existing = merged.get(name.toLowerCase());
     if (existing) {
