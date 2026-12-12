@@ -2254,7 +2254,12 @@ export function createThreadEngine(client: ThreadClient) {
   }
 
   /** Re-fetch every mounted pane, every cached first page and one interactions
-   *  snapshot per online instance after the socket returns. */
+   *  snapshot per online instance after the socket returns. Hot slash-command
+   *  catalogs refresh too: a plugin toggle that landed while disconnected
+   *  leaves no event behind (an old Hub never attributes one), so the cached
+   *  catalog would otherwise stay stale until reload. Cold catalogs stay cold
+   *  and known-offline instances are skipped, via refreshHotCommands' own
+   *  hot/in-flight guard. */
   async function resync(): Promise<void> {
     const lists = Object.values(data.lists).filter((list) => !list.query.cursor);
     const openPanes = Object.values(data.panes).filter((p) => data.openScopes[p.key]);
@@ -2274,6 +2279,17 @@ export function createThreadEngine(client: ThreadClient) {
     for (const scope of activeScopes) {
       if (!offline.has(scope.instanceId)) instanceIds.add(scope.instanceId);
     }
+    // Restoring a hot catalog is this loop's only job: it must not widen
+    // the inbox scope below. The shared `instanceIds` Set keeps its
+    // original meaning (online instances of open panes / active turns),
+    // so a cached-command key with no pane and no turn refreshes its
+    // catalog here without gaining an interactions.list. One refresh per
+    // instance: the Set dedupes scopes that overlap.
+    const commandRefreshIds = new Set<string>([
+      ...instanceIds,
+      ...Object.keys(data.commands).filter((id) => !offline.has(id)),
+    ]);
+    for (const instanceId of commandRefreshIds) refreshHotCommands(instanceId);
     await Promise.allSettled([
       ...lists.map((list) => loadThreads(list.query)),
       ...openPanes.map((p) => loadThread(p)),

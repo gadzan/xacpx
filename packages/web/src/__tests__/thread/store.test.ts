@@ -1197,6 +1197,75 @@ describe("thread store slash commands", () => {
     expect(store.commandsFor("i1")).toEqual([]);
   });
 
+  it("refreshes hot catalogs on reconnect so toggles missed while disconnected land", async () => {
+    // A read the catalog, the socket dropped, the backend catalog changed
+    // while away (plugin replaced/disabled; an old Hub may never deliver
+    // the attributed frame), then the socket reconnects: the mounted
+    // session's menu must recover without a reload. Only hot catalogs of
+    // online scopes refresh (once per instance); a cold catalog stays cold.
+    let acmeOn = false;
+    const fake = fakeClient({
+      "plugin.commands.list": (input) => ({
+        commands: [
+          { name: "/help", aliases: [], description: "List commands" },
+          ...((input as { instanceId?: string }).instanceId === "i1" && acmeOn
+            ? [{ name: "/acme", aliases: [], description: "Acme on i1" }] : []),
+        ],
+      }),
+      "remote.instances.list": () => ({ instances: [
+        { instanceId: "i1", name: "one", online: true },
+        { instanceId: "i2", name: "two", online: false },
+      ] }),
+      "plugins.list": () => ({ plugins: [] }),
+      "interactions.list": () => ({ interactions: [] }),
+      "threads.list": () => ({ threads: [], nextCursor: null }),
+    });
+    (fake.client as unknown as { config?: () => Promise<{ hostMode?: string }> }).config = async () => ({ hostMode: "relay" });
+    const store = createThreadEngine(fake.client);
+    const names = (id: string) => store.commandsFor(id).map((c) => c.name);
+    const listCallsFor = (id: string) => fake.calls.filter(
+      (c) => c.name === "plugin.commands.list" && (c.input as { instanceId?: string }).instanceId === id,
+    ).length;
+
+    await store.loadCommands("i1");
+    // The realtime subscription (and with it the reconnect listener) is
+    // created lazily by ensurePane in the real workbench; mirror that here
+    // by opening a pane on i1 so reconnect() reaches resync().
+    const scope = { instanceId: "i1", threadId: "t1" };
+    store.ensurePane(scope);
+    expect(names("i1")).toEqual(["/help"]);
+    expect(listCallsFor("i1")).toBe(1);
+    // i2 stays cold: no catalog read yet.
+    expect(listCallsFor("i2")).toBe(0);
+
+    // While disconnected the backend gains /acme on i1; no event reaches us.
+    acmeOn = true;
+    fake.reconnect();
+    await vi.waitFor(() => expect(names("i1")).toContain("/acme"));
+    expect(listCallsFor("i1")).toBe(2);
+    // Cold catalog is not warmed by resync.
+    expect(listCallsFor("i2")).toBe(0);
+    expect(names("i2")).toEqual([]);
+
+    // A warm catalog key with no pane, no turn and no online-list entry
+    // (i3 is deliberately absent from remote.instances.list) must still
+    // refresh its catalog on reconnect, but restoring the catalog is the
+    // only job: the cached-command key alone must not widen the inbox
+    // scope (no interactions.list for i3).
+    await store.loadCommands("i3");
+    const interactionsFor = (id: string) => fake.calls.filter(
+      (c) => c.name === "interactions.list"
+        && (c.input as { instanceId?: string }).instanceId === id,
+    ).length;
+    expect(listCallsFor("i3")).toBe(1);
+    expect(interactionsFor("i3")).toBe(0);
+    acmeOn = false;
+    fake.reconnect();
+    await vi.waitFor(() => expect(listCallsFor("i3")).toBe(2));
+    expect(interactionsFor("i3")).toBe(0);
+    expect(listCallsFor("i2")).toBe(0);
+  });
+
   it("scopes catalog refresh to the attributed instance in relay mode", async () => {
     let acmeOn = false;
     const fake = fakeClient({
