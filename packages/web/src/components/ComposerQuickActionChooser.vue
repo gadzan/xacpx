@@ -226,7 +226,11 @@ watch(
   justify-content: center;
   width: 1.25rem;
   min-height: 1.5rem;
-  margin-left: -1.375rem;
+  /* No negative margin: the arrow sits beside the chip's own box
+     (the chip reserves this width on its right edge for contested
+     actions), so the label and arrow hit areas never overlap and
+     the arrow centre always hits the arrow button itself. */
+  margin-left: 0;
   margin-right: 0.125rem;
   padding: 0;
   border: none;
@@ -338,7 +342,7 @@ watch(
   .composer-quick-action-choose {
     min-height: 2rem;
     width: 1.5rem;
-    margin-left: -1.625rem;
+    margin-left: 0;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -353,7 +357,7 @@ watch(
   .composer-quick-action-choose {
     min-height: 2.75rem;
     width: 2.75rem;
-    margin-left: -2.875rem;
+    margin-left: 0;
   }
   .composer-quick-action-option {
     min-height: 2.75rem;

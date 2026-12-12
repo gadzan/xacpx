@@ -152,6 +152,14 @@ function isPinned(action: QuickActionEntry): boolean {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
+/* A contested chip reserves its chooser arrow's width on the right
+   edge so the two hit areas sit side by side (never overlapped by a
+   negative margin): label taps insert, arrow taps open. Uncontested
+   chips keep their width. The coarse block widens the reservation to
+   the 44px arrow there. */
+.composer-quick-action-wrap:has(.composer-quick-action-choose) .composer-quick-action {
+  margin-right: 1.375rem;
+}
 /* Narrow screens swipe instead of stacking: the composer keeps its height. */
 @media (max-width: 600px) {
   .composer-quick-action {
@@ -186,16 +194,8 @@ function isPinned(action: QuickActionEntry): boolean {
   .composer-quick-action {
     min-height: 2rem;
   }
-  /* A contested chip hangs the chooser off its right edge without
-     the negative-margin overlap: the arrow sits beside the chip's
-     own box, so a tap on the label inserts and a tap on the arrow
-     opens the chooser — the two 44px hit areas never cover each
-     other. Uncontested chips keep their width. */
   .composer-quick-action-wrap:has(.composer-quick-action-choose) .composer-quick-action {
     margin-right: 2.75rem;
-  }
-  .composer-quick-action-wrap:has(.composer-quick-action-choose) .composer-quick-action-choose {
-    margin-left: -2.75rem;
   }
 }
 </style>
