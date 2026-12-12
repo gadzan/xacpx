@@ -298,10 +298,16 @@ export interface ChannelStartInput {
   /** Whether the kernel's PTY terminal port is enabled for this instance. */
   terminalEnabled?: boolean;
   /** A-side Relay transport + authenticated instance identity, when connected. */
+  /**
+   * Awaited by the channel before it answers kernel-bound requests:
+   * resolve only once the kernel identity matches the hub-assigned
+   * instance id, reject to keep the channel not-ready (the next
+   * authenticated socket retry re-runs this handshake).
+   */
   remoteAgentTransportReady?: (input: {
     transport: RemoteSessionTransport;
     instanceId?: string;
-  }) => void;
+  }) => void | Promise<void>;
 }
 
 export interface OrchestrationDeliveryCallbacks {

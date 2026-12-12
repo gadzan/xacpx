@@ -202,15 +202,25 @@ export async function runConsole(paths: RuntimePaths, deps: RunConsoleDeps): Pro
       terminalEnabled: kernel?.terminal?.enabled,
       remoteAgentHost: runtime.remoteAgentHost,
       rpcGateway: kernel?.rpcGateway,
-      remoteAgentTransportReady: ({ transport, instanceId }) => {
+      remoteAgentTransportReady: async ({ transport, instanceId }) => {
         remoteExecutionState.transport = transport;
         remoteExecutionState.instanceId = instanceId;
         if (instanceId && kernel) {
-          void kernel.setInstanceId(instanceId).catch((error) => runtime?.logger.warn(
-            "kernel.instance_id.update_failed",
-            "failed to update the kernel instance id after relay pairing",
-            { error: error instanceof Error ? error.message : String(error) },
-          ));
+          // Awaited: the channel refuses kernel-bound requests until
+          // this settles, so the kernel never answers under the
+          // pre-pairing "local" identity. A rejection propagates to
+          // the channel, which stays not-ready and retries on the
+          // next authenticated socket (see relay channel handshake).
+          try {
+            await kernel.setInstanceId(instanceId);
+          } catch (error) {
+            void runtime?.logger.warn(
+              "kernel.instance_id.update_failed",
+              "failed to update the kernel instance id after relay pairing",
+              { error: error instanceof Error ? error.message : String(error) },
+            );
+            throw error;
+          }
         }
       },
     }, (id) => kernel?.channels.agentFor(id) ?? fallbackAgent);
