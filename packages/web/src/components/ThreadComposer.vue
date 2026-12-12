@@ -521,6 +521,20 @@ function markAttachmentsUnavailable(): void {
 }
 
 const attachmentsPluginEnabled = computed(() => {
+  // On a confirmed relay host, the sourceless pluginStates event must
+  // not decide this pane: it carries no instanceId, so one instance's
+  // broadcast could disable another pane's attachments. Relay panes
+  // read only their confirmed directory cell. Direct-local keeps the
+  // live event-first behaviour. Missing entry keeps default-on (the
+  // direct RPC still fails closed when unavailable).
+  // Single routing rule: confirmed relay reads only its own cell
+  // (cold/empty included, sourceless events never decide); direct-
+  // local keeps the live event-first behaviour below.
+  if (props.scope && props.store?.isConfirmedRelay()) {
+    const plugin = props.store.pluginsForInstance(props.scope.instanceId)
+      .find((entry) => entry.id === "plugin-attachments");
+    return plugin ? plugin.enabled !== false : true;
+  }
   const state = props.store?.data.pluginStates["plugin-attachments"];
   if (state) return state.enabled;
   const plugin = props.store?.data.plugins.find((entry) => entry.id === "plugin-attachments");
@@ -972,6 +986,9 @@ const composerOverrideContextKey = computed(() => JSON.stringify({
 }));
 
 onMounted(() => {
+  // Attachment gating follows the confirmed host mode; trigger its
+  // resolution now so the computed below settles on the right route.
+  void props.store?.ensureHostMode();
   applyHeight();
   document.addEventListener("pointerdown", onDocumentPointerDown, true);
   requestAnimationFrame(() => { animateHeight.value = true; });

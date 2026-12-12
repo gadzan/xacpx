@@ -566,16 +566,24 @@ watch(() => auth.account?.username, () => {
   void probeNotifications();
 });
 
-async function loadPlugins(): Promise<void> {
-  try { await threadStore.listPlugins(); } catch { /* PluginsPanel keeps its own error state. */ }
-}
+// Plugins & extensions are per-machine. In relay mode this page picks the
+// machine the user is aiming at — and there is no trustworthy automatic
+// target to inherit here. Settings is its own route: the workbench shell
+// that called openPane unmounts on navigation, so openScopes is empty,
+// while data.panes still holds cached pane state for sessions that may be
+// closed — cache presence and directory order say nothing about which
+// daemon the user means now (#906's confirmed scope belongs to the
+// mounted workbench, a different route). The picker therefore starts
+// unpicked; clicking a machine is what issues the scoped values. Local
+// mode has exactly one daemon, so the section stays unscoped there.
+const pluginsRelay = computed(() => runtime.config.hostMode === "relay");
+const pluginMachineId = ref("");
 
 onMounted(async () => {
   await runtime.ensure().catch(() => undefined);
   void loadInstances();
   void loadVersion();
   void loadRelayAutoUpdate();
-  void loadPlugins();
   void probeNotifications();
   try {
     permissionStatus = (await navigator.permissions?.query({ name: "notifications" })) ?? null;
@@ -837,7 +845,12 @@ function navItemClass(group: SettingsGroup): string {
 
         <main :class="panelClass('plugins')" :hidden="activeGroup !== 'plugins'" data-test="settings-panel-plugins">
           <div class="grid gap-3">
-            <PluginSettingsSection :store="threadStore" />
+            <PluginSettingsSection
+              :store="threadStore"
+              :relay="pluginsRelay"
+              :instance-id="pluginMachineId"
+              @update:instance-id="pluginMachineId = $event"
+            />
           </div>
           <div v-if="pluginSections.plugins.length" class="mt-3 grid gap-3">
             <PluginSettingsCard

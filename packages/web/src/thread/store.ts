@@ -254,6 +254,11 @@ export interface ThreadStoreData {
   recentThreads: RecentThread[];
   commands: Record<string, ThreadCommandSummary[]>;
   plugins: PluginManifest[];
+  /** Per-instance plugin directory, keyed by confirmed instanceId.
+   *  A routed list/set writes only its own cell, so a late result for
+   *  instance A can never overwrite instance B's rows. Unscoped calls
+   *  keep using the legacy global `plugins` table above. */
+  pluginsByInstance: Record<string, PluginManifest[]>;
   pluginStates: Record<string, { pluginId: string; enabled: boolean; revision: number }>;
   terminals: Record<string, { generation: string; epoch: number; sequence: number; dataBase64: string }>;
   /** Set when the gateway rejects a call as unauthenticated. */
@@ -420,6 +425,7 @@ export function createThreadEngine(client: ThreadClient) {
     recentThreads: readRecentThreads(LOCAL_RECENT_NAMESPACE),
     commands: shallowReactive<Record<string, ThreadCommandSummary[]>>({}),
     plugins: [],
+    pluginsByInstance: shallowReactive<Record<string, PluginManifest[]>>({}),
     pluginStates: shallowReactive<Record<string, ThreadStoreData["pluginStates"][string]>>({}),
     terminals: shallowReactive<Record<string, ThreadStoreData["terminals"][string]>>({}),
     authRequired: false,
@@ -851,6 +857,11 @@ export function createThreadEngine(client: ThreadClient) {
     settledTurnIds.clear();
     data.commands = {};
     commandLoads.clear();
+    // The per-instance plugin directory is account-owned too.
+    // Clear in place: `data` is shallow-reactive, so replacing the
+    // record with a plain {} would stop later cell writes from
+    // triggering renders in mounted panels.
+    for (const key of Object.keys(data.pluginsByInstance)) delete data.pluginsByInstance[key];
     for (const runtime of Object.values(data.runtimes)) {
       // Commands/skills are projected from the authenticated runtime target.
       runtime.capabilities = undefined;
@@ -1949,21 +1960,61 @@ export function createThreadEngine(client: ThreadClient) {
     return result.revision;
   }
 
+  // Confirmed host mode via the existing client.config contract.
+  // Reactive: panels mounted before it resolves re-read once it lands.
+  // This gates only consumer routing (relay cells vs direct-local
+  // global); an explicit routed list/set is always a confirmed source.
+  const confirmedHostMode = ref<"local" | "relay" | undefined>(undefined);
+  let hostModePromise: Promise<void> | undefined;
+  function ensureHostMode(): Promise<void> {
+    if (!hostModePromise) {
+      hostModePromise = client.config?.()
+        .then((cfg) => {
+          confirmedHostMode.value = cfg?.hostMode === "relay" ? "relay" : cfg?.hostMode === "local" ? "local" : undefined;
+        })
+        .catch(() => { hostModePromise = undefined; }) ?? Promise.resolve();
+    }
+    return hostModePromise;
+  }
+  /** True only once the host is confirmed relay. */
+  function isConfirmedRelay(): boolean {
+    return confirmedHostMode.value === "relay";
+  }
+
   /**
    * `plugins.list` is an empty-input RPC, so the instance goes in the routing
    * envelope only — the input itself must stay `{}` or the kernel's strict
    * schema rejects it.
    */
   async function listPlugins(routing?: RpcRouting): Promise<PluginManifest[]> {
+    const account = accountEpoch;
     const result = routing
       ? await pluginRpc<{ plugins: PluginManifest[] }>(client, "plugins.list", {}, routing)
       : await client.rpc["plugins.list"]({});
     const plugins = result.plugins as PluginManifest[];
-    data.plugins = plugins;
+    // Account-owned: a result landing after an account switch belongs
+    // to the previous account and must not repopulate the directory.
+    if (account !== accountEpoch) return plugins;
+    // An explicitly routed call is the caller's confirmed source: it
+    // populates only its own instance cell, so a late cross-instance
+    // result cannot flip another instance's rows. Unscoped calls keep
+    // the legacy global table (direct-local semantics unchanged).
+    if (routing?.instanceId) {
+      data.pluginsByInstance[routing.instanceId] = plugins;
+    } else {
+      data.plugins = plugins;
+    }
     return plugins;
   }
 
+  /** This instance's confirmed plugin directory on a relay host (empty
+   *  until listed). Direct-local consumers read the global table. */
+  function pluginsForInstance(instanceId: string): PluginManifest[] {
+    return data.pluginsByInstance[instanceId] ?? [];
+  }
+
   async function setPlugin(pluginId: string, enabled: boolean, config?: JsonValue, routing?: RpcRouting): Promise<PluginManifest> {
+    const account = accountEpoch;
     const input = {
       pluginId,
       enabled,
@@ -1972,7 +2023,15 @@ export function createThreadEngine(client: ThreadClient) {
     const result = routing
       ? await pluginRpc<{ plugin: PluginManifest }>(client, "plugins.set", input, routing)
       : await client.rpc["plugins.set"](input);
-    data.plugins = data.plugins.map((plugin) => plugin.id === pluginId ? result.plugin : plugin);
+    if (account !== accountEpoch) return result.plugin;
+    if (routing?.instanceId) {
+      const cell = data.pluginsByInstance[routing.instanceId];
+      if (cell) {
+        data.pluginsByInstance[routing.instanceId] = cell.map((plugin) => plugin.id === pluginId ? result.plugin : plugin);
+      }
+    } else {
+      data.plugins = data.plugins.map((plugin) => plugin.id === pluginId ? result.plugin : plugin);
+    }
     return result.plugin;
   }
 
@@ -2042,6 +2101,7 @@ export function createThreadEngine(client: ThreadClient) {
     accountEpoch += 1;
     data.commands = {};
     data.plugins = [];
+    data.pluginsByInstance = {};
     data.pluginStates = {};
     data.terminals = {};
     data.authRequired = false;
@@ -2122,6 +2182,9 @@ export function createThreadEngine(client: ThreadClient) {
     mutateWorkspace,
     listPlugins,
     setPlugin,
+    pluginsForInstance,
+    isConfirmedRelay,
+    ensureHostMode,
     executionInstanceIdFor,
     driverFor,
     driverForThread,
