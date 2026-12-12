@@ -196,10 +196,12 @@ The registration is owned by the plugin's fiber: disabling the plugin removes th
 
 | RPC | Input | Output |
 |---|---|---|
-| `plugin.commands.list` | `{ instanceId?: string }` | `{ commands: Array<{ name: string; aliases: string[]; description: string; usage?: string; executor?: "official" | "instance" }> }` |
+| `plugin.commands.list` | `{ instanceId?: string }` | `{ commands: Array<{ name: string; aliases: string[]; description: string; usage?: string; executor?: "official" | "instance"; sourcePluginId?: string }> }` |
 | `plugin.commands.exec` | `{ instanceId: string; threadId: string; text: string }` | `{ handled: boolean; reply?: string }` |
 
 `executor` is present on exactly the `/status` row and reports which handler the instance runs today (`"instance"` while a plugin replacement is effective, `"official"` when the replaceable default itself runs). It is an instance fact, not a per-thread one; its absence means unknown (an older daemon, or any other command), never `"official"`. The per-conversation preference itself rides existing thread settings (`settings.composer.commandDefaults["/status"] = "default"`) and the existing `threads.get` / `threads.update` RPCs — no command RPC gains an input field. See [`commands-module.md`](commands-module.md#per-conversation-choice-of-the-official-handler).
+
+`sourcePluginId` names the host-mounted plugin that registered the effective handler for that row; the kernel's own built-ins omit it, and it is derived solely from the plugin host's registration identity, so a plugin cannot declare or impersonate a source. No request field, permission, or exec behaviour changes. See [`commands-module.md`](commands-module.md#sourcepluginid-on-the-list-row).
 
 The Web composer loads the list lazily when the text starts with `/`. It executes a candidate first and displays `reply` when `handled === true`; `handled === false` or an unavailable RPC (`unknown-rpc`, for example when the block is disabled) falls back to `turns.send` as a normal prompt. The exec RPC is an in-process trusted caller and does not enforce `ownerIds`; channel input enforces owner-only `/plugins`, `/ws`, and `/thread delete` when the merged owner list is non-empty. Each handled exec also appends a `lifecycle` event with `action: command.exec`.
 

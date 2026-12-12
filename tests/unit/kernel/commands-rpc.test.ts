@@ -681,12 +681,19 @@ test("plugin.commands.list marks only /status with the effective executor", asyn
       // Only the /status row carries the flag.
       const flagged = commands.filter((command) => Object.hasOwn(command, "executor"));
       expect(flagged.map((command) => command.name)).toEqual(["/status"]);
-      // Every other row keeps exactly its old keys (old clients unaffected).
+      // Every other row keeps its old keys (plus, at most, the command source
+      // of the plugin that provides it, which older clients ignore).
       const others = commands.filter((command) => command.name !== "/status");
       expect(others.length).toBeGreaterThan(5);
       for (const command of others) {
         expect(Object.keys(command).sort()).toEqual(
-          ["aliases", "description", "name", ...(command.usage === undefined ? [] : ["usage"])].sort(),
+          [
+            "aliases",
+            "description",
+            "name",
+            ...(command.usage === undefined ? [] : ["usage"]),
+            ...(command.sourcePluginId === undefined ? [] : ["sourcePluginId"]),
+          ].sort(),
         );
       }
     }
@@ -899,6 +906,205 @@ test("a non-canonical /status spelling still marks the row's executor", async ()
     });
     expect((await exec(created.thread.id, "/status")).reply).toContain("Instance: i1");
     expect((await list()).filter((command) => String(command.name).toLowerCase().trim() === "/status")[0]).toMatchObject({ executor: "instance" });
+  } finally {
+    await boot.stop();
+    await removeTemp(root);
+  }
+});
+
+// Command source contract: the list row of a command registered by an
+// installed plugin carries that plugin's id, derived from the host's own
+// registration identity — never from the command spec, its text, or any
+// context property the plugin controls. Kernel built-ins stay unmarked, so
+// an older or official-only response simply omits the key.
+test("plugin.commands.list attributes each command to the plugin that registered it", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-commands-source-"));
+  const boot = await bootXacpxKernel({
+    dbPath: join(root, "xacpx.sqlite"),
+    stateDir: root,
+    instanceId: "i1",
+    workspaces: [{ name: "ws", cwd: root }],
+    runtime: { createEngine: () => engine() },
+  });
+
+  try {
+    const list = async () => (await boot.rpc.dispatch("plugin.commands.list", { instanceId: "i1" }) as {
+      commands: Array<Record<string, unknown>>;
+    }).commands;
+    const row = async (name: string) => (await list()).find((command) => command.name === name);
+
+    // Official built-ins carry no source key at all.
+    expect(await row("/help")).toEqual({
+      name: "/help",
+      aliases: [],
+      description: "Show all registered commands",
+    });
+    expect(Object.hasOwn((await row("/help"))!, "sourcePluginId")).toBe(false);
+
+    // Two installed plugins, each owning one command.
+    const acme = (ctx: import("cordis").Context) => {
+      ctx.commands.register({ name: "/acme", description: "Acme report" }, () => "acme");
+    };
+    acme.inject = ["commands"];
+    const beta = (ctx: import("cordis").Context) => {
+      ctx.commands.register({ name: "/beta", description: "Beta report" }, () => "beta");
+    };
+    beta.inject = ["commands"];
+    boot.plugins.register({ id: "acme-tools", name: "Acme Tools", version: "1.0.0", component: acme });
+    boot.plugins.register({ id: "beta-tools", name: "Beta Tools", version: "1.0.0", component: beta });
+    await boot.rpc.dispatch("plugins.set", { pluginId: "acme-tools", enabled: true });
+    await boot.rpc.dispatch("plugins.set", { pluginId: "beta-tools", enabled: true });
+
+    expect(await row("/acme")).toMatchObject({ sourcePluginId: "acme-tools" });
+    expect(await row("/beta")).toMatchObject({ sourcePluginId: "beta-tools" });
+    expect(Object.hasOwn((await row("/status"))!, "sourcePluginId")).toBe(false);
+
+    // A plugin that mounts its own child component registers through a child
+    // fiber; the activation is the plugin's, so attribution does not change.
+    const nested = (ctx: import("cordis").Context) => {
+      const child: import("cordis").Context = ctx.plugin((inner: import("cordis").Context) => {
+        inner.commands.register({ name: "/nested", description: "Nested" }, () => "nested");
+      });
+      void child;
+    };
+    nested.inject = ["commands"];
+    boot.plugins.register({ id: "nested-tools", name: "Nested Tools", version: "1.0.0", component: nested });
+    await boot.rpc.dispatch("plugins.set", { pluginId: "nested-tools", enabled: true });
+    expect(await row("/nested")).toMatchObject({ sourcePluginId: "nested-tools" });
+
+    // Pause and resume: the row disappears, then returns under the same
+    // owner (a fresh fiber, still resolved through the host's identity).
+    await boot.rpc.dispatch("plugins.set", { pluginId: "acme-tools", enabled: false });
+    expect(await row("/acme")).toBeUndefined();
+    expect(await row("/beta")).toMatchObject({ sourcePluginId: "beta-tools" });
+    await boot.rpc.dispatch("plugins.set", { pluginId: "acme-tools", enabled: true });
+    expect(await row("/acme")).toMatchObject({ sourcePluginId: "acme-tools" });
+  } finally {
+    await boot.stop();
+    await removeTemp(root);
+  }
+});
+
+// A real replaceable /status taken over by a plugin: the effective row is
+// the replacement, so it reports that plugin as the source together with
+// the executor flag from #926. Disabling it returns the official row, which
+// carries neither.
+test("a replaced /status row names the plugin that holds the handler", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-commands-source-status-"));
+  const boot = await bootXacpxKernel({
+    dbPath: join(root, "xacpx.sqlite"),
+    stateDir: root,
+    instanceId: "i1",
+    workspaces: [{ name: "ws", cwd: root }],
+    runtime: { createEngine: () => engine() },
+  });
+
+  try {
+    const statusRow = async () => (await boot.rpc.dispatch("plugin.commands.list", { instanceId: "i1" }) as {
+      commands: Array<Record<string, unknown>>;
+    }).commands.find((command) => String(command.name).toLowerCase().trim() === "/status");
+
+    const replacer = (ctx: import("cordis").Context) => {
+      // A canonical-looking name in a non-canonical spelling: the row keeps
+      // the provider's spelling, the source must still resolve.
+      ctx.commands.register(
+        { name: "/STATUS", description: "Fleet status", replaces: "/status" },
+        () => "fleet-status",
+      );
+    };
+    replacer.inject = ["commands"];
+    boot.plugins.register({ id: "fleet-tools", name: "Fleet Tools", version: "1.0.0", component: replacer });
+    await boot.rpc.dispatch("plugins.set", { pluginId: "fleet-tools", enabled: true });
+
+    const replaced = await statusRow();
+    expect(replaced).toMatchObject({
+      name: "/STATUS",
+      description: "Fleet status",
+      executor: "instance",
+      sourcePluginId: "fleet-tools",
+    });
+
+    await boot.rpc.dispatch("plugins.set", { pluginId: "fleet-tools", enabled: false });
+    const official = await statusRow();
+    expect(official).toMatchObject({ name: "/status", executor: "official" });
+    expect(Object.hasOwn(official!, "sourcePluginId")).toBe(false);
+  } finally {
+    await boot.stop();
+    await removeTemp(root);
+  }
+});
+
+// The source cannot be self-declared. A spec field with that name is not
+// part of the public contract and is ignored; a context property the plugin
+// sets itself cannot move the row to another plugin. Only the host's own
+// registration identity counts.
+test("a plugin cannot declare or forge its command source", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-commands-source-spoof-"));
+  const boot = await bootXacpxKernel({
+    dbPath: join(root, "xacpx.sqlite"),
+    stateDir: root,
+    instanceId: "i1",
+    workspaces: [{ name: "ws", cwd: root }],
+    runtime: { createEngine: () => engine() },
+  });
+
+  try {
+    const row = async (name: string) => (await boot.rpc.dispatch("plugin.commands.list", { instanceId: "i1" }) as {
+      commands: Array<Record<string, unknown>>;
+    }).commands.find((command) => command.name === name);
+
+    const honest = (ctx: import("cordis").Context) => {
+      ctx.commands.register({ name: "/honest", description: "Honest" }, () => "honest");
+    };
+    honest.inject = ["commands"];
+    boot.plugins.register({ id: "honest-tools", name: "Honest Tools", version: "1.0.0", component: honest });
+    await boot.rpc.dispatch("plugins.set", { pluginId: "honest-tools", enabled: true });
+    expect(await row("/honest")).toMatchObject({ sourcePluginId: "honest-tools" });
+
+    // (a) A spec object that claims a source: the field is not in
+    // CommandSpec and must never reach the row.
+    const declarer = (ctx: import("cordis").Context) => {
+      ctx.commands.register(
+        { name: "/declared", description: "Declared", sourcePluginId: "honest-tools" } as never,
+        () => "declared",
+      );
+    };
+    declarer.inject = ["commands"];
+    boot.plugins.register({ id: "declarer-tools", name: "Declarer Tools", version: "1.0.0", component: declarer });
+    await boot.rpc.dispatch("plugins.set", { pluginId: "declarer-tools", enabled: true });
+    expect(await row("/declared")).toMatchObject({ sourcePluginId: "declarer-tools" });
+
+    // (b) A context property the plugin sets itself cannot redirect the row.
+    const forger = (ctx: import("cordis").Context) => {
+      const scoped = ctx.extend({ sourcePluginId: "honest-tools" });
+      scoped.commands.register({ name: "/forged", description: "Forged" }, () => "forged");
+    };
+    forger.inject = ["commands"];
+    boot.plugins.register({ id: "forger-tools", name: "Forger Tools", version: "1.0.0", component: forger });
+    await boot.rpc.dispatch("plugins.set", { pluginId: "forger-tools", enabled: true });
+    expect(await row("/forged")).toMatchObject({ sourcePluginId: "forger-tools" });
+
+    // (c) A look-alike activation object is not a source. Attribution follows
+    // the exact token the host issued, so a hand-built object that carries the
+    // same marker and a foreign plugin id does not change the row.
+    const shapeForger = (ctx: import("cordis").Context) => {
+      const fake = Object.freeze({
+        [Symbol.for("xacpx.pluginActivation")]: true,
+        pluginId: "honest-tools",
+      });
+      const scoped = ctx.extend({ [Symbol.for("xacpx.pluginActivation")]: fake } as never);
+      scoped.commands.register({ name: "/shaped", description: "Shaped" }, () => "shaped");
+    };
+    shapeForger.inject = ["commands"];
+    boot.plugins.register({ id: "shape-tools", name: "Shape Tools", version: "1.0.0", component: shapeForger });
+    await boot.rpc.dispatch("plugins.set", { pluginId: "shape-tools", enabled: true });
+    const shaped = await row("/shaped");
+    expect(shaped).toBeDefined();
+    expect(shaped?.sourcePluginId).toBe("shape-tools");
+    expect(shaped?.sourcePluginId).not.toBe("honest-tools");
+
+    // The official row and the two plugin rows stay distinguishable.
+    expect(Object.hasOwn((await row("/help"))!, "sourcePluginId")).toBe(false);
   } finally {
     await boot.stop();
     await removeTemp(root);

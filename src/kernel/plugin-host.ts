@@ -7,6 +7,7 @@ import {
 import { Service, type Fiber } from "cordis";
 
 import type { Component, Context } from "./context.js";
+import { activationScope } from "./plugin-owner.js";
 import {
   PluginStorageManager,
   assertPluginId,
@@ -201,7 +202,10 @@ export class PluginHostService extends Service {
   private async startEntry(entry: Entry, config: unknown = entry.config): Promise<void> {
     const storage = this.storage.create(entry.id);
     entry.storage = storage;
-    const scoped = this.ctx.extend({ storage });
+    const scoped = this.ctx.extend({
+      storage,
+      ...activationScope(entry.id),
+    } as never) as Context;
     const fiber = scoped.plugin(entry.component, config ?? {}) as Fiber;
     entry.fiber = fiber;
     try {

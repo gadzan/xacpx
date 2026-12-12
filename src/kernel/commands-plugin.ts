@@ -11,6 +11,7 @@ import { Service, symbols } from "cordis";
 
 import type { Context } from "./context";
 import type { DbService } from "../threads/db";
+import { pluginIdOfContext } from "./plugin-owner";
 import { appendEvent } from "../threads/plugin/store";
 import { toRpcEvent } from "../threads/plugin/protocol";
 import { emitThreadEvent } from "../threads/plugin/realtime";
@@ -85,6 +86,11 @@ interface Entry {
   handler: CommandHandler;
   /** The replaceable default this entry currently shadows, if any. */
   shadows?: Entry;
+  /**
+   * The plugin that registered this entry, resolved from the host's own
+   * fiber identity at registration time. Absent for the kernel's built-ins.
+   */
+  sourcePluginId?: string;
 }
 
 interface ParsedCommand {
@@ -197,6 +203,12 @@ export class CommandsPlugin extends Service {
            * command and whenever the official default is gone.
            */
           executor: s.enum("official", "instance").optional(),
+          /**
+           * The plugin that registered the effective handler, taken from
+           * the host's own fiber identity. Omitted for the kernel's
+           * built-in commands, so an older daemon response simply lacks it.
+           */
+          sourcePluginId: s.string().optional(),
         })),
       }),
     ), () => ({
@@ -211,6 +223,7 @@ export class CommandsPlugin extends Service {
           description: command.description,
           ...(command.usage !== undefined ? { usage: command.usage } : {}),
           ...(executor !== undefined ? { executor } : {}),
+          ...(entry?.sourcePluginId !== undefined ? { sourcePluginId: entry.sourcePluginId } : {}),
         };
       }),
     }));
@@ -306,6 +319,10 @@ export class CommandsPlugin extends Service {
     const entry: Entry = { spec, names, handler, ...(shadows ? { shadows } : {}) };
 
     const caller = ((this as unknown as Record<symbol, Context>)[symbols.caller] ?? this.ctx) as Context;
+    // The host's own registration identity decides the source; the spec text
+    // and any context property the plugin controls play no part.
+    const sourcePluginId = pluginIdOfContext(this.ctx);
+    if (sourcePluginId) entry.sourcePluginId = sourcePluginId;
     let disposed = false;
     const disposeEntry = (): void => {
       if (disposed) return;
