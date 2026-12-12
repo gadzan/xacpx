@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { computed, nextTick } from "vue";
 import type { WorkItem } from "@ganglion/xacpx-relay-protocol";
 import {
@@ -1152,6 +1152,148 @@ describe("thread store slash commands", () => {
 
     const missing = createThreadEngine(fakeClient({}).client);
     expect(await missing.loadCommands("i1")).toEqual([]);
+  });
+
+  it("refreshes a hot command catalog when an installed plugin toggles", async () => {
+    let withAcme = false;
+    const fake = fakeClient({
+      "plugin.commands.list": () => ({ commands: [
+        { name: "/help", aliases: [], description: "List commands" },
+        ...(withAcme ? [{ name: "/acme", aliases: [], description: "Acme command" }] : []),
+      ] }),
+    });
+    (fake.client as unknown as { config?: () => Promise<{ hostMode?: string }> }).config = async () => ({ hostMode: "local" });
+    const store = createThreadEngine(fake.client);
+    const names = () => store.commandsFor("i1").map((c) => c.name);
+    const listCalls = () => fake.calls.filter((c) => c.name === "plugin.commands.list").length;
+
+    await store.loadCommands("i1");
+    expect(names()).toEqual(["/help"]);
+    expect(listCalls()).toBe(1);
+
+    // Enable the plugin (kernel publishes after the toggle completes);
+    // the already-mounted session's menu must pick up /acme.
+    withAcme = true;
+    store.ingest({ type: "plugin.changed", pluginId: "acme", enabled: true, revision: 2 });
+    await vi.waitFor(() => expect(names()).toContain("/acme"));
+    expect(listCalls()).toBe(2);
+
+    // Disable again: /acme disappears without any reload.
+    withAcme = false;
+    store.ingest({ type: "plugin.changed", pluginId: "acme", enabled: false, revision: 3 });
+    await vi.waitFor(() => expect(names()).not.toContain("/acme"));
+    expect(listCalls()).toBe(3);
+  });
+
+  it("keeps a cold command catalog cold on plugin.changed (no prefetch)", async () => {
+    const fake = fakeClient({
+      "plugin.commands.list": () => ({ commands: [] }),
+    });
+    (fake.client as unknown as { config?: () => Promise<{ hostMode?: string }> }).config = async () => ({ hostMode: "local" });
+    const store = createThreadEngine(fake.client);
+    store.ingest({ type: "plugin.changed", pluginId: "acme", enabled: true, revision: 2 });
+    await nextTick();
+    expect(fake.calls.filter((c) => c.name === "plugin.commands.list")).toHaveLength(0);
+    expect(store.commandsFor("i1")).toEqual([]);
+  });
+
+  it("scopes catalog refresh to the attributed instance in relay mode", async () => {
+    let acmeOn = false;
+    const fake = fakeClient({
+      "plugin.commands.list": (input) => ({
+        commands: [
+          { name: "/help", aliases: [], description: "List commands" },
+          ...((input as { instanceId?: string }).instanceId === "i2" && acmeOn
+            ? [{ name: "/acme", aliases: [], description: "Acme on i2" }] : []),
+        ],
+      }),
+    });
+    (fake.client as unknown as { config?: () => Promise<{ hostMode?: string }> }).config = async () => ({ hostMode: "relay" });
+    const store = createThreadEngine(fake.client);
+    await store.ensureHostMode();
+    await store.loadCommands("i1");
+    await store.loadCommands("i2");
+    const listCallsFor = (id: string) => fake.calls.filter(
+      (c) => c.name === "plugin.commands.list" && (c.input as { instanceId?: string }).instanceId === id,
+    ).length;
+    expect(listCallsFor("i1")).toBe(1);
+    expect(listCallsFor("i2")).toBe(1);
+
+    // Attributed toggle for i2 refreshes only i2's catalog.
+    acmeOn = true;
+    store.ingest({ type: "plugin.changed", pluginId: "acme", enabled: true, revision: 5 }, "i2");
+    await vi.waitFor(() => expect(store.commandsFor("i2").map((c) => c.name)).toContain("/acme"));
+    expect(listCallsFor("i2")).toBe(2);
+    expect(listCallsFor("i1")).toBe(1);
+    expect(store.commandsFor("i1").map((c) => c.name)).toEqual(["/help"]);
+
+    // A sourceless frame in relay mode is not any instance's fact: no refresh.
+    acmeOn = false;
+    store.ingest({ type: "plugin.changed", pluginId: "acme", enabled: false, revision: 6 });
+    await nextTick();
+    expect(listCallsFor("i1") + listCallsFor("i2")).toBe(3);
+    expect(store.commandsFor("i2").map((c) => c.name)).toContain("/acme");
+  });
+
+  it("does not let a stale in-flight catalog overwrite the post-toggle refresh", async () => {
+    let acmeOn = false;
+    const first = deferred<{ commands: Array<{ name: string; aliases: string[]; description: string }> }>();
+    let calls = 0;
+    const fake = fakeClient({
+      "plugin.commands.list": () => {
+        calls += 1;
+        if (calls === 1) return first.promise;
+        return { commands: [
+          { name: "/help", aliases: [], description: "List commands" },
+          ...(acmeOn ? [{ name: "/acme", aliases: [], description: "Acme command" }] : []),
+        ] };
+      },
+    });
+    (fake.client as unknown as { config?: () => Promise<{ hostMode?: string }> }).config = async () => ({ hostMode: "local" });
+    const store = createThreadEngine(fake.client);
+
+    // A catalog fetch dispatched before the toggle is in flight.
+    const initial = store.loadCommands("i1");
+    await vi.waitFor(() => expect(calls).toBe(1));
+    // Kernel completes the toggle and publishes; the refresh must not be
+    // swallowed by coalescing onto the stale in-flight fetch.
+    acmeOn = true;
+    store.ingest({ type: "plugin.changed", pluginId: "acme", enabled: true, revision: 2 });
+    first.resolve({ commands: [{ name: "/help", aliases: [], description: "List commands" }] });
+    await initial;
+    await vi.waitFor(() => expect(store.commandsFor("i1").map((c) => c.name)).toContain("/acme"));
+    expect(calls).toBe(2);
+  });
+
+  it("drops a late catalog refresh after an account switch", async () => {
+    const refresh = deferred<{ commands: Array<{ name: string; aliases: string[]; description: string }> }>();
+    let calls = 0;
+    const fake = fakeClient({
+      "plugin.commands.list": () => {
+        calls += 1;
+        if (calls === 1) return { commands: [{ name: "/help", aliases: [], description: "List commands" }] };
+        return refresh.promise;
+      },
+    });
+    (fake.client as unknown as { config?: () => Promise<{ hostMode?: string }> }).config = async () => ({ hostMode: "local" });
+    const store = createThreadEngine(fake.client);
+    store.setRecentNamespace("relay:alice");
+    await store.loadCommands("i1");
+    expect(store.commandsFor("i1").map((c) => c.name)).toEqual(["/help"]);
+
+    store.ingest({ type: "plugin.changed", pluginId: "acme", enabled: true, revision: 2 });
+    await vi.waitFor(() => expect(calls).toBe(2));
+    store.setRecentNamespace("relay:bob");
+    refresh.resolve({ commands: [
+      { name: "/help", aliases: [], description: "List commands" },
+      { name: "/acme", aliases: [], description: "Acme command" },
+    ] });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // The previous account's late response must not land, and no new
+    // fetch may be issued for the switched-away catalog.
+    expect(store.commandsFor("i1")).toEqual([]);
+    expect(calls).toBe(2);
   });
 
   it("records a handled reply and leaves an unhandled command to turns.send", async () => {

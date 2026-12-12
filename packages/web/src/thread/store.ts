@@ -1212,6 +1212,9 @@ export function createThreadEngine(client: ThreadClient) {
             ? { ...plugin, enabled: event.enabled, revision: event.revision }
             : plugin);
         }
+        // The toggle completed before this event: refresh that instance's
+        // hot slash-command catalog (a cold one stays on-demand).
+        refreshHotCommands(attributed);
         return;
       }
       // No source: in confirmed relay mode this is not any instance's fact
@@ -1231,6 +1234,13 @@ export function createThreadEngine(client: ThreadClient) {
           enabled: event.enabled,
           revision: event.revision,
         };
+      }
+      // Direct-local: refresh the hot catalogs of the instances this
+      // browser serves (normally the one local instance), including an
+      // instance whose first catalog fetch is still in flight (its
+      // refresh chains after that fetch settles).
+      for (const instanceId of new Set([...Object.keys(data.commands), ...commandLoads.keys()])) {
+        refreshHotCommands(instanceId);
       }
       return;
     }
@@ -1570,6 +1580,32 @@ export function createThreadEngine(client: ThreadClient) {
     if (cached) return cached;
     const pending = commandLoads.get(instanceId);
     if (pending) return pending;
+    return fetchCommands(instanceId);
+  }
+
+  // Refetch the instance's slash-command catalog after a confirmed
+  // plugin toggle (kernel publishes plugin.changed only after the
+  // toggle completes). Only a hot catalog is refreshed — a cold one
+  // stays on-demand via loadCommands. Bypasses the cache; the fetch
+  // itself captures the account epoch, so a stale refresh cannot land
+  // after an account switch. Fire-and-forget: failures keep the old
+  // catalog (fetchCommands never throws).
+  function refreshHotCommands(instanceId: string): void {
+    const pending = commandLoads.get(instanceId);
+    if (!(instanceId in data.commands) && !pending) return;
+    if (pending) {
+      // A fetch dispatched before the toggle may still land with the
+      // pre-toggle catalog. Chain exactly one refetch after it settles
+      // (the in-flight load removes itself from commandLoads in its
+      // finally, before resolving) instead of coalescing onto it; the
+      // re-checks above then re-validate hotness and account freshness.
+      void pending.then(() => refreshHotCommands(instanceId));
+      return;
+    }
+    void fetchCommands(instanceId);
+  }
+
+  function fetchCommands(instanceId: string): Promise<ThreadCommandSummary[]> {
     const load = (async () => {
       const account = accountEpoch;
       try {
