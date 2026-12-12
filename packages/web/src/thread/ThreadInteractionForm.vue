@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { Interaction, JsonValue } from "@ganglion/xacpx-relay-protocol";
-import { CircleHelp, ShieldAlert } from "lucide-vue-next";
+import { CircleHelp, ShieldAlert, X } from "lucide-vue-next";
 import { modalLayers } from "../lib/mobile-back";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 
@@ -9,6 +9,9 @@ const props = defineProps<{
   interaction: Interaction;
   agentName: string;
   locale?: ThreadLocale | string;
+  /** Kernel-confirmed outcome when the pane keeps this card on screen after
+   *  the interaction leaves `open` (a receipt, not an actionable form). */
+  settledOutcome?: "accepted" | "declined" | "cancelled" | null;
 }>();
 
 const emit = defineEmits<{
@@ -21,6 +24,9 @@ const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.loca
 const answer = ref("");
 const submitting = ref(false);
 const outcome = ref<"accepted" | "declined" | "cancelled" | "withdrawn" | "gone" | null>(null);
+const settled = computed(() => props.settledOutcome ?? outcome.value);
+const receiptDismissed = ref(false);
+watch(settled, (value) => { if (value) receiptDismissed.value = false; });
 const errorCode = ref<string | null>(null);
 const rootEl = ref<HTMLElement | null>(null);
 const cardEl = ref<HTMLElement | null>(null);
@@ -44,9 +50,43 @@ const permissionOutcomes = computed<Array<{ value: string; label: string }>>(() 
   { value: "reject_always", label: t("permissionRejectAlways") },
   { value: "cancel", label: t("permissionCancel") },
 ]);
+/** Kernel-confirmed receipt in the reader's language — the raw outcome code
+ *  (`accepted`, `declined`, …) is internal state, never user copy. For a
+ *  permission the kernel-confirmed answer code is the reliable source, so a
+ *  rejection still reads as a rejection instead of a generic "Submitted". */
+const outcomeLabel = computed(() => {
+  if (!settled.value) return "";
+  if (isPermission.value && typeof props.interaction.answer === "string") {
+    const chosen = permissionOutcomes.value.find((option) => option.value === props.interaction.answer);
+    if (chosen) return chosen.label;
+  }
+  if (zh.value) {
+    switch (settled.value) {
+      case "accepted": return "已提交";
+      case "declined": return "已拒绝";
+      case "cancelled": return "已取消";
+      case "withdrawn": return "已撤回";
+      case "gone": return "已失效";
+    }
+  }
+  switch (settled.value) {
+    case "accepted": return "Submitted";
+    case "declined": return "Declined";
+    case "cancelled": return "Cancelled";
+    case "withdrawn": return "Withdrawn";
+    case "gone": return "No longer available";
+  }
+});
+/** The reader's own submitted answer, echoed on the receipt so they can see
+ *  exactly what landed. Permission answers are outcome codes, not copy — the
+ *  outcome label above already says what happened for those. */
+const submittedAnswer = computed(() =>
+  settled.value && !isPermission.value && typeof props.interaction.answer === "string" ? props.interaction.answer : "",
+);
+const receiptLabel = computed(() => zh.value ? "收起回执" : "Dismiss receipt");
 
 function requestCancel(): void {
-  if (submitting.value || outcome.value !== null) return;
+  if (submitting.value || settled.value !== null) return;
   submitting.value = true;
   errorCode.value = null;
   emit("cancel");
@@ -79,6 +119,8 @@ function isActiveInsideOtherInteraction(active: Element | null, ownRoot: HTMLEle
 
 onMounted(() => {
   document.addEventListener("keydown", onOverlayKeydown, true);
+  // A settled receipt is non-modal inline status: never move focus into it.
+  if (settled.value) return;
   // Initial focus: move into the card only when the user is not typing and
   // no other interaction overlay already owns focus. Stealing focus here
   // would also silently choose which pending item Escape cancels.
@@ -162,9 +204,48 @@ defineExpose({ finish, fail });
 </script>
 
 <template>
-  <div ref="rootEl" class="thread-interaction-overlay" data-test="thread-interaction" :data-kind="interaction.kind">
+  <div
+    ref="rootEl"
+    class="thread-interaction-root"
+    :class="settled ? 'is-settled' : 'thread-interaction-overlay'"
+    :data-settled="settled ? 'true' : undefined"
+    data-test="thread-interaction"
+    :data-kind="interaction.kind"
+  >
+    <!-- Settled receipt: short inline status in the pane flow, never a
+         dialog. It must not cover the transcript or the composer, must not
+         take focus, and collapses in place. -->
     <div
-      v-if="isPermission"
+      v-if="settled && !receiptDismissed"
+      class="thread-interaction-receipt"
+      :class="{ 'is-permission': isPermission }"
+      data-test="thread-interaction-receipt"
+    >
+      <ShieldAlert v-if="isPermission" :size="14" class="thread-interaction-receipt-icon" aria-hidden="true" />
+      <CircleHelp v-else :size="14" class="thread-interaction-receipt-icon" aria-hidden="true" />
+      <div class="thread-interaction-receipt-main">
+        <span class="thread-interaction-receipt-head">
+          <strong class="thread-interaction-outcome" role="status" data-test="thread-interaction-outcome">{{ outcomeLabel }}</strong>
+          <span v-if="prompt" class="thread-interaction-receipt-prompt" :title="prompt">{{ prompt }}</span>
+        </span>
+        <span
+          v-if="submittedAnswer"
+          class="thread-interaction-submitted"
+          data-test="thread-interaction-submitted-answer"
+          :title="submittedAnswer"
+        >{{ submittedAnswer }}</span>
+      </div>
+      <button
+        type="button"
+        class="thread-interaction-receipt-close"
+        data-test="thread-interaction-receipt-close"
+        :aria-label="receiptLabel"
+        :title="receiptLabel"
+        @click="receiptDismissed = true"
+      ><X :size="14" aria-hidden="true" /></button>
+    </div>
+    <div
+      v-else-if="!settled && isPermission"
       ref="cardEl"
       class="thread-interaction-card is-permission"
       data-test="thread-permission"
@@ -182,7 +263,7 @@ defineExpose({ finish, fail });
         </span>
       </header>
       <p class="thread-interaction-prompt">{{ prompt }}</p>
-      <div class="thread-permission-actions">
+      <div v-if="!settled" class="thread-permission-actions">
         <button
           v-for="option in permissionOutcomes"
           :key="option.value"
@@ -190,16 +271,16 @@ defineExpose({ finish, fail });
           class="thread-permission-action"
           :class="{ allow: option.value.startsWith('allow'), reject: option.value.startsWith('reject') }"
           :data-test="`thread-permission-${option.value}`"
-          :disabled="submitting || outcome !== null"
+          :disabled="submitting || settled !== null"
           @click="choosePermission(option.value)"
         >{{ option.label }}</button>
       </div>
       <p v-if="errorCode" class="thread-interaction-error" role="alert" data-test="thread-interaction-error" :title="errorCode">{{ errorLabel }}</p>
-      <p v-else-if="outcome" class="thread-interaction-outcome" data-test="thread-interaction-outcome">{{ outcome }}</p>
+      <p v-else-if="settled" class="thread-interaction-outcome" role="status" data-test="thread-interaction-outcome">{{ outcomeLabel }}</p>
     </div>
 
     <form
-      v-else
+      v-else-if="!settled"
       ref="cardEl"
       class="thread-interaction-card is-question"
       data-test="thread-question"
@@ -220,20 +301,22 @@ defineExpose({ finish, fail });
       <p class="thread-interaction-prompt">{{ prompt }}</p>
       <p class="thread-agent">{{ agentName }}</p>
       <textarea
+        v-if="!settled"
         ref="answerEl"
         v-model="answer"
         class="thread-interaction-input"
         data-test="thread-question-answer"
         :aria-label="t('answer')"
-        :disabled="submitting || outcome !== null"
+        :disabled="submitting || settled !== null"
         maxlength="4000"
         rows="1"
         @input="autoGrow"
         @keydown="onAnswerKeydown"
       />
+      <p v-else-if="submittedAnswer" class="thread-interaction-submitted" data-test="thread-interaction-submitted-answer">{{ submittedAnswer }}</p>
       <p v-if="errorCode" class="thread-interaction-error" role="alert" data-test="thread-interaction-error" :title="errorCode">{{ errorLabel }}</p>
-      <p v-else-if="outcome" class="thread-interaction-outcome" data-test="thread-interaction-outcome">{{ outcome }}</p>
-      <div class="thread-question-actions">
+      <p v-else-if="settled" class="thread-interaction-outcome" role="status" data-test="thread-interaction-outcome">{{ outcomeLabel }}</p>
+      <div v-if="!settled" class="thread-question-actions">
         <button type="button" class="thread-interaction-primary" data-test="thread-question-submit" :disabled="submitting || !answer.trim()" @click="submit">
           {{ t('submitAnswer') }}
         </button>
@@ -249,6 +332,72 @@ defineExpose({ finish, fail });
 </template>
 
 <style scoped>
+.thread-interaction-root.is-settled {
+  min-width: 0;
+  background: transparent;
+}
+.thread-interaction-receipt {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.375rem 0.75rem;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--accent) 5%, var(--surface));
+  font-size: 0.75rem;
+}
+.thread-interaction-receipt.is-permission {
+  background: color-mix(in srgb, var(--warning) 6%, var(--surface));
+}
+.thread-interaction-receipt-icon {
+  flex: none;
+  margin-top: 0.125rem;
+  color: var(--accent);
+}
+.thread-interaction-receipt.is-permission .thread-interaction-receipt-icon {
+  color: var(--warning);
+}
+.thread-interaction-receipt-main {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 0.125rem;
+}
+.thread-interaction-receipt-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.375rem;
+  min-width: 0;
+}
+.thread-interaction-receipt-head .thread-interaction-outcome {
+  flex: none;
+  color: var(--fg);
+  font-size: 0.75rem;
+  font-weight: 650;
+}
+.thread-interaction-receipt-prompt {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread-interaction-receipt-close {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+.thread-interaction-receipt-close:hover { background: var(--fill-hover); color: var(--fg); }
+.thread-interaction-receipt-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .thread-interaction-overlay {
   position: absolute;
   inset: 0;
@@ -405,11 +554,28 @@ defineExpose({ finish, fail });
   color: var(--fg-muted);
   font-size: 0.75rem;
 }
+.thread-interaction-submitted {
+  display: block;
+  margin: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  color: var(--fg);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  /* Short selectable echo: a 4000-character answer shows two lines here;
+     the full text stays in the title and remains selectable in the DOM. */
+  max-height: calc(1.45em * 2);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
 @keyframes interaction-pop {
   from { opacity: 0; transform: translateY(8px) scale(0.98); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 @media (max-width: 480px) {
+  .thread-interaction-receipt { padding: 0.375rem 0.5rem; }
   .thread-interaction-overlay {
     padding: 0.5rem;
   }
@@ -441,5 +607,6 @@ defineExpose({ finish, fail });
   .thread-interaction-card {
     animation: none;
   }
+  .thread-interaction-receipt-close { transition: none; }
 }
 </style>
