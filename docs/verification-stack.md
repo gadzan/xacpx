@@ -61,6 +61,84 @@ did not start.
 On POSIX, `os.tmpdir()` honors `TMPDIR` instead; the same per-process pattern applies (Node
 semantics, not separately stack-tested on POSIX).
 
+## Two daemons, one hub (same test account)
+
+The parallel-stacks recipe above runs two independent hubs. For cross-instance
+acceptance — "the same commands/plugins behave per machine" — you instead want
+**two isolated daemons under one hub and one test account**, so the signed-in
+Workbench lists both machines and a scenario can switch between them. This was
+proven end-to-end (install a read-only `/status` replacement on daemon A only:
+A served the replacement, B kept the default; disabling A left B untouched).
+
+What differs from the single-daemon `up`:
+
+- **Second HOME / config / runtime.** The daemon derives its runtime directory
+  (`daemon.pid`, consumer lock) from its config file's directory, so the second
+  daemon needs its config in its own subdirectory — sharing the stack root makes
+  the second `start` fail with "xacpx is already running in the background".
+  Give it its own `HOME`/`USERPROFILE`, config and state, pointed at the same
+  hub URL/port.
+- **Plugin home: prepare B's own, or treat A's as read-only.** `up` builds the
+  workspace connector closure under `<stack>/plugins`. The verified run pointed
+  B at that same directory **read-only** (connector loading only; nothing was
+  installed or written through it), so B's plugin *state* (its own installed
+  records and per-plugin data under its HOME) stayed separate while the built
+  artifacts were shared. Prefer giving B its own plugin home copied from A's
+  built `<stack>/plugins` tree before `start`, so installs on either daemon
+  cannot write into the other's home; that copy-first variant was not separately
+  exercised — only the shared-read run was.
+- **Register as the same account.** Do not mint a second pairing token with
+  `xacpx-relay add token`: every call creates a *new* account. Instead configure
+  the second daemon's relay channel with the stack's existing test-account token
+  (the token `up` printed). The hub registers a new instance for that account
+  directly (`registerInstanceForAccount`), which is repeatable, unlike single-use
+  pairing tokens.
+- **Confirm same-account visibility, not just connection count.** The hub log is
+  hub-wide: a second `instance connected` line (even a distinct instance id) only
+  proves some daemon connected — one paired into a different account logs there
+  too. What proves same-account is the signed-in list for the stack token showing
+  **both** A and B online (`remote.instances.list` count 2 with both ids).
+- **Teardown: stop B yourself first; do not rely on `down`'s sweep.** `down` does
+  reap leftover processes whose command line references the stack root, but B's
+  daemon process need not reference it (its config/env live under `b/`), so a
+  sweep-only teardown cannot be counted on. Stop B on purpose, in B's own
+  process environment: set the modern `XACPX_CONFIG=<stack>/b/config.json` and
+  `XACPX_STATE=<stack>/b/state.json` (the core reads `XACPX_*` before legacy
+  `WEACPX_*`, so a shell that already exports `XACPX_CONFIG` would otherwise
+  make `stop` resolve the wrong config), plus `HOME`/`USERPROFILE=<stack>/homeB`.
+  First run the existing CLI `status` under that same env and check it reports
+  B's pid/config paths; only then run `stop` under the same env and confirm B's
+  pid exited. Then run `down --port <port>` under A's original `TMP`/`TEMP` for
+  daemon A + hub.
+
+Worked shape (placeholders only; `<stack>=<TMP>/xacpx-verify-stack`,
+`<port>=<your-stack-port>`):
+
+```powershell
+# Stack (daemon A + hub) exactly as in "Commands" above, unique TEMP root:
+#   node scripts/verify-stack.mjs up --port <port> --router-ready
+# Daemon B: own subdirectory so its runtime dir does not collide with A's:
+#   <stack>/b/config.json  — relay channel url ws://127.0.0.1:<port>,
+#                            token = the stack test-account token from `up`
+#   env: HOME/USERPROFILE=<stack>/homeB, XACPX_CONFIG=<stack>/b/config.json,
+#        XACPX_STATE=<stack>/b/state.json, XACPX_NO_DEFAULT_WEB=1, and
+#        XACPX_PLUGIN_HOME=<stack>/pluginsB (copied from <stack>/plugins;
+#        the verified run shared <stack>/plugins read-only instead)
+#   node dist/cli.js start        (from a build of this checkout)
+# Verify: signed in with the stack token, the instance list shows A and B
+#         both online (hub.log lines alone do not prove same account).
+# Teardown: in B's env above, `status` (expect B's pid/config), then CLI
+#   `stop` (confirm B's pid exited), then
+#   node scripts/verify-stack.mjs down --port <port>   # A's original TEMP root
+```
+
+Same-machine caveat: two daemons on one host share the OS, disk, and loopback
+network, so this proves account/routing/isolation semantics, not cross-physical-
+machine behaviour (real network, clocks, firewalls, and a second OS install stay
+unverified). For a true two-machine run, put the second daemon on the other host
+with the same recipe (own HOME/config/runtime there, same hub account) and drive
+both from the one signed-in Workbench.
+
 ## What `up` builds
 
 - `config.json` and the daemon metadata path for the isolated daemon, pointing the relay channel at the local hub; conversation state lives in its `xacpx.sqlite`.
