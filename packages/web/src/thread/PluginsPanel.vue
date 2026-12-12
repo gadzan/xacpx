@@ -222,7 +222,10 @@ function hydrateJsonDrafts(plugin: PluginManifest): void {
 async function loadCatalog(token: number): Promise<void> {
   catalogLoading.value = true;
   try {
-    const result = await store.rpc<{ plugins?: typeof catalog.value; catalog?: typeof catalog.value } | typeof catalog.value>("plugin.market.catalog", {});
+    // Same instance as `plugins.list`: a hub-local catalog call without an
+    // instance is rejected, and the assets it rewrites are per instance.
+    const routing = props.instanceId ? { instanceId: props.instanceId } : undefined;
+    const result = await store.rpc<{ plugins?: typeof catalog.value; catalog?: typeof catalog.value } | typeof catalog.value>("plugin.market.catalog", {}, routing);
     if (stale(token)) return;
     catalog.value = Array.isArray(result) ? result : result.plugins ?? result.catalog ?? [];
   } catch {
@@ -239,7 +242,7 @@ async function load(): Promise<void> {
   for (const key of Object.keys(drafts)) delete drafts[key];
   for (const key of Object.keys(jsonDrafts)) delete jsonDrafts[key];
   try {
-    const manifests = await store.listPlugins();
+    const manifests = await store.listPlugins(props.instanceId ? { instanceId: props.instanceId } : undefined);
     if (stale(token)) return;
     for (const plugin of manifests) {
       ensureDraft(plugin);
@@ -263,6 +266,10 @@ async function load(): Promise<void> {
   }
 }
 async function refreshHost(): Promise<void> { await host?.refresh(); }
+/** Same confirmed instance as the list/catalog reads: installs and removals are per instance. */
+function instanceRouting(): { instanceId: string } | undefined {
+  return props.instanceId ? { instanceId: props.instanceId } : undefined;
+}
 async function toggle(plugin: PluginManifest): Promise<void> {
   if (busy[plugin.id]) return;
   const token = epoch;
@@ -270,7 +277,7 @@ async function toggle(plugin: PluginManifest): Promise<void> {
   beginRow(plugin);
   let applied = false;
   try {
-    await store.setPlugin(plugin.id, !previous);
+    await store.setPlugin(plugin.id, !previous, undefined, props.instanceId ? { instanceId: props.instanceId } : undefined);
     applied = true;
     if (stale(token)) return;
     try {
@@ -304,7 +311,7 @@ async function save(plugin: PluginManifest): Promise<void> {
   beginRow(plugin);
   try {
     const config = buildConfig(plugin);
-    await store.setPlugin(plugin.id, plugin.enabled, config);
+    await store.setPlugin(plugin.id, plugin.enabled, config, props.instanceId ? { instanceId: props.instanceId } : undefined);
     if (stale(token)) return;
     if (props.instanceId) {
       const instanceId = props.instanceId;
@@ -326,7 +333,7 @@ async function reload(plugin: PluginManifest): Promise<void> {
   const token = epoch;
   beginRow(plugin);
   try {
-    await store.rpc("plugin.market.reload", { pluginId: plugin.id });
+    await store.rpc("plugin.market.reload", { pluginId: plugin.id }, instanceRouting());
     if (stale(token)) return;
     await load();
     if (stale(token)) return;
@@ -340,7 +347,7 @@ async function uninstall(plugin: PluginManifest): Promise<void> {
   const token = epoch;
   beginRow(plugin);
   try {
-    await store.rpc("plugin.market.uninstall", { pluginId: plugin.id });
+    await store.rpc("plugin.market.uninstall", { pluginId: plugin.id }, instanceRouting());
     if (stale(token)) return;
     await load();
     if (stale(token)) return;
@@ -356,7 +363,7 @@ async function installNpm(spec: string): Promise<void> {
   busy.market = true;
   error.value = null;
   try {
-    await store.rpc("plugin.market.install", { kind: "npm", spec: value });
+    await store.rpc("plugin.market.install", { kind: "npm", spec: value }, instanceRouting());
     if (stale(token)) return;
     npmSpec.value = "";
     await load();
@@ -372,7 +379,7 @@ async function installLocal(): Promise<void> {
   busy.local = true;
   error.value = null;
   try {
-    await store.rpc("plugin.market.install", { kind: "local", path });
+    await store.rpc("plugin.market.install", { kind: "local", path }, instanceRouting());
     if (stale(token)) return;
     localPath.value = "";
     await load();
