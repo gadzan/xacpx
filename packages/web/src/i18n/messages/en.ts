@@ -1919,7 +1919,12 @@ export default {
     outbound: "Sent",
     cancel: "Cancel",
     runningCount: "running",
-    partialFailure: "{count} of {total} conversations could not be reached; the rest were sent.",
+    partialFailure: "{count} of {total} conversations could not be confirmed; {sent} were sent.",
+    partialAll: "None of the {total} conversations could be confirmed.",
+    partialTargets: "Not delivered:",
+    partialRetryHint: "Your text is kept and only the conversations above stay selected — press Send again to retry just those.",
+    partialUnconfirmed: "Couldn't confirm:",
+    partialUnconfirmedHint: "These may already have arrived — check the Activity list below before resending them.",
     review: {
       approve: "Approve",
       requestChanges: "Request changes",

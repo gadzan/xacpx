@@ -79,6 +79,78 @@ const records = ref<CollabRecord[]>([]);
 const cancellingId = ref("");
 const verdictBusyId = ref("");
 const verdictNotes = ref<Record<string, string>>({});
+/** Peer fan-out failures from the last round, split by what the client can
+ *  actually prove. `ids` are proven undelivered (see isProvenUndelivered),
+ *  so resending to exactly those peers cannot duplicate a confirmed
+ *  delegate/handoff/review. `unconfirmedIds` covers everything else —
+ *  including a `collab-dispatch-failed` reply, which the kernel wraps
+ *  around ANY failure inside its dispatch try/catch, post-delivery
+ *  bookkeeping included (setTargetTurn after turns.send returns a turn).
+ *  Those peers are named but never auto-selected: resending stays the
+ *  user's explicit call after checking Activity. */
+const partialFailure = ref<{ ids: string[]; unconfirmedIds: string[]; total: number } | null>(null);
+
+/** Only rejections the kernel proves happened BEFORE dispatch count as
+ *  proven undelivered. Reading collab-bus-plugin.ts / rpc-handlers.ts sendTurn:
+ *  the pre-delivery validation codes are not-found (thread missing),
+ *  collab-self-target, collab-loop, collab-depth-exceeded, invalid-collab,
+ *  invalid-review-round and invalid-attachment — each is thrown before
+ *  turns.send accepts (or with no turn at all), so the target provably
+ *  received nothing. Everything else stays unconfirmed, in particular:
+ *  - collab-dispatch-failed: wraps any error inside createEnvelope's try,
+ *    including setTargetTurn failing AFTER turns.send already returned a
+ *    turn — the target may hold the task while this code says failed.
+ *  - network/5xx/codeless and rpc-failed/invalid-envelope: delivery state
+ *    unknown; the kernel mints a fresh envelope per attempt with no dedupe
+ *    key a retry could reuse. */
+const PROVEN_UNDELIVERED_CODES = new Set([
+  "not-found",
+  "collab-self-target",
+  "collab-loop",
+  "collab-depth-exceeded",
+  "invalid-collab",
+  "invalid-review-round",
+  "invalid-attachment",
+]);
+function isProvenUndelivered(reason: unknown): boolean {
+  if (!(reason instanceof Error)) return false;
+  const code = (reason as { code?: unknown }).code;
+  return typeof code === "string" && PROVEN_UNDELIVERED_CODES.has(code);
+}
+
+/** Merge one fan-out round into drawer state (shared by delegate, handoff
+ *  and reviewLoop; `message` mode is a single broadcast RPC and keeps its
+ *  own path). Every non-clean round goes through here — there is no
+ *  all-failed escape hatch:
+ *  - proven-undelivered peers stay selected with the text kept, so pressing
+ *    Send again retries just those;
+ *  - unconfirmed peers are named and never auto-selected; when nothing is
+ *    proven (mixed or all-unconfirmed), the selection is cleared and Send
+ *    stays disabled (canSubmit needs a selection) until the user re-checks
+ *    a peer by hand after looking at Activity;
+ *  - an all-proven-failed round keeps every peer selected for retry.
+ *  The summary always reports the real counts (see the template). */
+function mergeFanOutFailure(
+  peerThreadIds: string[],
+  results: PromiseSettledResult<unknown>[],
+): void {
+  const provenIds: string[] = [];
+  const unconfirmedIds: string[] = [];
+  peerThreadIds.forEach((id, index) => {
+    const result = results[index];
+    if (result?.status !== "rejected") return;
+    (isProvenUndelivered(result.reason) ? provenIds : unconfirmedIds).push(id);
+  });
+  if (provenIds.length === 0 && unconfirmedIds.length === 0) {
+    partialFailure.value = null;
+    text.value = "";
+    notice.value = t("collab.sent");
+    return;
+  }
+  partialFailure.value = { ids: provenIds, unconfirmedIds, total: peerThreadIds.length };
+  selectedIds.value = new Set(provenIds);
+  notice.value = "";
+}
 
 let closed = false;
 let targetsEpoch = 0;
@@ -89,6 +161,11 @@ const botTargets = computed(() => targets.value.filter((thread) => thread.kind =
 const sessionTargets = computed(() => targets.value.filter((thread) => thread.kind === "session" || thread.kind === "topic"));
 const canSubmit = computed(() => selectedIds.value.size > 0 && text.value.trim().length > 0 && !busy.value && !unavailable.value);
 const runningCount = computed(() => records.value.filter((record) => record.status === "running" || record.status === "sent").length);
+function partialNameFor(id: string): string {
+  return targetName(targets.value.find((thread) => thread.id === id) ?? ({ id } as Thread));
+}
+const partialNames = computed(() => (partialFailure.value?.ids ?? []).map(partialNameFor));
+const unconfirmedNames = computed(() => (partialFailure.value?.unconfirmedIds ?? []).map(partialNameFor));
 
 function close(): void {
   if (closed) return;
@@ -210,12 +287,18 @@ function toggleTarget(id: string): void {
   else next.add(id);
   selectedIds.value = next;
   error.value = "";
+  if (partialFailure.value) {
+    const ids = partialFailure.value.ids.filter((entry) => entry !== id);
+    const unconfirmedIds = partialFailure.value.unconfirmedIds.filter((entry) => entry !== id);
+    partialFailure.value = ids.length || unconfirmedIds.length ? { ...partialFailure.value, ids, unconfirmedIds } : null;
+  }
 }
 
 function selectMode(next: Mode): void {
   mode.value = next;
   error.value = "";
   notice.value = "";
+  partialFailure.value = null;
 }
 
 const modeTabRefs = ref<(HTMLElement | null)[]>([]);
@@ -310,63 +393,47 @@ async function submit(): Promise<void> {
         text: content,
         mode: peerThreadIds.length > 1 ? "broadcast" : "message",
       }, { instanceId });
-    } else if (mode.value === "delegate") {
-      // Delegate is one envelope per peer; settle every send so successful
-      // peers appear even when another peer fails.
-      const results = await Promise.allSettled(peerThreadIds.map((targetThreadId) => props.store.rpc("plugin.collab.delegate", {
-        instanceId,
-        sourceThreadId: threadId,
-        targetThreadId,
-        task: content,
-        autoReturn: autoReturn.value,
-      }, { instanceId })));
-      const failed = results.filter((result) => result.status === "rejected");
-      if (failed.length === peerThreadIds.length) throw (failed[0] as PromiseRejectedResult).reason;
-      if (disposed || epoch !== recordsEpoch) return;
-      text.value = "";
-      notice.value = failed.length > 0
-        ? t("collab.partialFailure", { count: failed.length, total: peerThreadIds.length })
-        : t("collab.sent");
-      busy.value = false;
-      await loadRecords();
-      return;
-    } else if (mode.value === "handoff") {
-      const results = await Promise.allSettled(peerThreadIds.map((targetThreadId) => props.store.rpc("plugin.collab.handoff", {
-        instanceId,
-        sourceThreadId: threadId,
-        targetThreadId,
-        summary: content,
-        includeRecentMessages: Math.min(20, Math.max(0, Math.floor(attachCount.value) || 0)),
-      }, { instanceId })));
-      const failed = results.filter((result) => result.status === "rejected");
-      if (failed.length === peerThreadIds.length) throw (failed[0] as PromiseRejectedResult).reason;
-      if (disposed || epoch !== recordsEpoch) return;
-      text.value = "";
-      notice.value = failed.length > 0
-        ? t("collab.partialFailure", { count: failed.length, total: peerThreadIds.length })
-        : t("collab.sent");
-      busy.value = false;
-      await loadRecords();
-      return;
     } else {
-      const results = await Promise.allSettled(peerThreadIds.map((targetThreadId) => props.store.rpc("plugin.collab.reviewLoop", {
-        instanceId,
-        sourceThreadId: threadId,
-        targetThreadId,
-        prompt: content,
-      }, { instanceId })));
-      const failed = results.filter((result) => result.status === "rejected");
-      if (failed.length === peerThreadIds.length) throw (failed[0] as PromiseRejectedResult).reason;
+      // One envelope per peer: settle every send so successful peers appear
+      // even when another peer fails, then merge the round through the
+      // shared failure path (each mode keeps only its own payload below).
+      const sendToPeer = (targetThreadId: string) => {
+        if (mode.value === "delegate") {
+          return props.store.rpc("plugin.collab.delegate", {
+            instanceId,
+            sourceThreadId: threadId,
+            targetThreadId,
+            task: content,
+            autoReturn: autoReturn.value,
+          }, { instanceId });
+        }
+        if (mode.value === "handoff") {
+          return props.store.rpc("plugin.collab.handoff", {
+            instanceId,
+            sourceThreadId: threadId,
+            targetThreadId,
+            summary: content,
+            includeRecentMessages: Math.min(20, Math.max(0, Math.floor(attachCount.value) || 0)),
+          }, { instanceId });
+        }
+        return props.store.rpc("plugin.collab.reviewLoop", {
+          instanceId,
+          sourceThreadId: threadId,
+          targetThreadId,
+          prompt: content,
+        }, { instanceId });
+      };
+      const results = await Promise.allSettled(peerThreadIds.map(sendToPeer));
       if (disposed || epoch !== recordsEpoch) return;
-      text.value = "";
-      notice.value = failed.length > 0
-        ? t("collab.partialFailure", { count: failed.length, total: peerThreadIds.length })
-        : t("collab.sent");
+      mergeFanOutFailure(peerThreadIds, results);
+      // mergeFanOutFailure already set text/notice/partial state; reset busy
+      // before loadRecords bumps the epoch (same guard as the message path).
       busy.value = false;
       await loadRecords();
       return;
     }
     if (disposed || epoch !== recordsEpoch) return;
+    partialFailure.value = null;
     text.value = "";
     notice.value = t("collab.sent");
     // loadRecords() bumps recordsEpoch, so reset busy before it — otherwise the
@@ -430,6 +497,7 @@ function reset(): void {
   selectedIds.value = new Set();
   error.value = "";
   notice.value = "";
+  partialFailure.value = null;
   unavailable.value = false;
 }
 
@@ -579,6 +647,14 @@ onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; }
           </section>
 
           <p v-if="error" class="collab-error" role="alert" data-test="collab-hub-error">{{ error }}</p>
+          <div v-if="partialFailure" class="collab-partial" data-test="collab-hub-partial" role="status">
+            <p v-if="partialFailure.ids.length + partialFailure.unconfirmedIds.length >= partialFailure.total" class="collab-partial-summary">{{ t("collab.partialAll", { total: partialFailure.total }) }}</p>
+            <p v-else class="collab-partial-summary">{{ t("collab.partialFailure", { count: partialFailure.ids.length + partialFailure.unconfirmedIds.length, total: partialFailure.total, sent: partialFailure.total - partialFailure.ids.length - partialFailure.unconfirmedIds.length }) }}</p>
+            <p v-if="partialFailure.ids.length" class="collab-partial-names">{{ t("collab.partialTargets") }} {{ partialNames.join("、") }}</p>
+            <p v-if="partialFailure.unconfirmedIds.length" class="collab-partial-names">{{ t("collab.partialUnconfirmed") }} {{ unconfirmedNames.join("、") }}</p>
+            <p v-if="partialFailure.ids.length" class="collab-partial-hint">{{ t("collab.partialRetryHint") }}</p>
+            <p v-if="partialFailure.unconfirmedIds.length" class="collab-partial-hint">{{ t("collab.partialUnconfirmedHint") }}</p>
+          </div>
           <p v-if="notice" class="collab-notice" role="status" data-test="collab-hub-notice">{{ notice }}</p>
 
           <section class="collab-records" data-test="collab-hub-records" :aria-label="t('collab.records')">
@@ -852,6 +928,19 @@ onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; }
   padding: 0.5rem 0.625rem;
   font-size: 0.8125rem;
 }
+.collab-partial {
+  display: grid;
+  gap: 0.25rem;
+  border-radius: 0.625rem;
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--fg);
+  padding: 0.5rem 0.625rem;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+.collab-partial p { margin: 0; }
+.collab-partial-names { font-weight: 650; overflow-wrap: anywhere; }
+.collab-partial-hint { color: var(--fg-muted); font-size: 0.75rem; }
 .collab-empty { margin: 0; color: var(--fg-muted); font-size: 0.8125rem; }
 .collab-records h3 { margin: 0 0 0.5rem; font-size: 0.8125rem; font-weight: 650; }
 .collab-record-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }

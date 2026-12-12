@@ -495,7 +495,7 @@ After=network.target
 [Service]
 # Use the absolute path to the installed binary — find it with `command -v xacpx-relay`.
 ExecStart=/usr/bin/xacpx-relay start --host 127.0.0.1
-Restart=on-failure
+Restart=always
 User=xacpx
 
 [Install]
@@ -503,6 +503,10 @@ WantedBy=multi-user.target
 ```
 
 Bind to `127.0.0.1` and let your reverse proxy face the internet. The DB and dashboard are auto-detected from their defaults; add `--db` only if you want a non-default path.
+
+::: warning Idle auto-update requires `Restart=always`
+The hub's idle auto-update (`xacpx-relay auto-update set --enable`) installs a new version while the hub is quiet, then exits **0** through its normal graceful-shutdown path and expects the supervisor to relaunch it. `Restart=always` relaunches on both crashes and that clean exit-0 handoff; `Restart=on-failure` would leave the hub down after a handoff, and `Restart=on-success` would drop crash recovery. The setting is managed only from the hub machine (`xacpx-relay auto-update show|set`); the web dashboard is read-only because the hub has no admin role. Before enabling, declare the contract explicitly in the unit environment — `Environment=XACPX_RELAY_AUTO_UPDATE_RESTART=systemd` — and only when `Restart=always` is actually configured. Without that declaration the hub classifies itself unsupported and never installs, even under systemd.
+:::
 
 ## Running under pm2 (example)
 
@@ -516,6 +520,10 @@ pm2 startup     # prints a one-time command to enable boot-time startup
 ```
 
 pm2 resolves `xacpx-relay` from your `PATH` and stores its absolute path, so the saved process survives reboots. If pm2 can't find it (non-standard install), pass the full path from `command -v xacpx-relay` instead.
+
+::: warning pm2 default form does not support idle auto-update
+Idle auto-update ends with a clean exit 0 (after graceful shutdown) and relies on the supervisor relaunching on success. pm2's default `autorestart` only fires on abnormal exits, so a default pm2-hosted hub is **outside** the supported scope — keep using `xacpx-relay update` + `pm2 restart xacpx-relay` there. For auto-update, host the hub under systemd with `Restart=always` as above.
+:::
 
 Or pin the arguments in an ecosystem file (`pm2 start ecosystem.config.js`):
 

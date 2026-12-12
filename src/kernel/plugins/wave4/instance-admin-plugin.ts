@@ -17,7 +17,7 @@ import {
   AUTO_UPDATE_DEFAULT_QUIET_PERIOD_SECONDS,
   type AutoUpdateBlockReason,
   type AutoUpdateWindow,
-} from "../../../updater/auto-update-policy.js";
+} from "@ganglion/xacpx-relay-protocol/auto-update";
 import type { AutoUpdateService } from "../../../updater/auto-update-service.js";
 import { expandHome } from "../../../util/path.js";
 import { assertLocalInstance, type KernelPlugin } from "../shared.js";

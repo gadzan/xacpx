@@ -7,7 +7,7 @@ import {
   isNewerRelease,
   parseAutoUpdateWindow,
   type AutoUpdateBlockInput,
-} from "../../../src/updater/auto-update-policy.js";
+} from "@ganglion/xacpx-relay-protocol/auto-update";
 
 const NOW = 1_700_000_000_000;
 

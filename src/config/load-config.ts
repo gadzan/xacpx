@@ -7,7 +7,7 @@ import { normalizePath } from "../util/path";
 import { isLegacyPluginPackageName, normalizePluginPackageName } from "../plugins/plugin-renames";
 import { isValidAgentArgv } from "./agent-launch";
 import { resolveAgentCommand } from "./resolve-agent-command";
-import { parseAutoUpdateWindow } from "../updater/auto-update-policy";
+import { parseAutoUpdateWindow } from "@ganglion/xacpx-relay-protocol/auto-update";
 import { isLocale, type Locale } from "../i18n/resolve-locale";
 import type {
   AgentConfig,

@@ -139,6 +139,11 @@ describe("ThreadDesktop", () => {
     const store = createThreadEngine(fake.client);
     const wrapper = mount(ThreadDesktop, { props: { store, scope } });
     await flushPromises();
+    // Default picture is the encoded stream; the RFB tunnel is the
+    // explicit Legacy choice now. Switch there first, then assert.
+    await wrapper.get('[data-test="desktop-stream-legacy"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
 
     expect(fake.calls.find((entry) => entry.name === "desktop.open")?.input).toEqual({ instanceId: "i1" });
     expect(desktop.connect).toHaveBeenCalledTimes(1);
@@ -174,6 +179,9 @@ describe("ThreadDesktop", () => {
     });
     const store = createThreadEngine(fake.client);
     const wrapper = mount(ThreadDesktop, { props: { store, scope } });
+    await flushPromises();
+    await wrapper.get('[data-test="desktop-stream-legacy"]').trigger("click");
+    await flushPromises();
     await flushPromises();
     const input = desktop.connect.mock.calls.at(-1)![0] as {
       security: string;

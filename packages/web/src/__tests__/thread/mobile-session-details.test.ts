@@ -9,7 +9,7 @@ import { PLUGIN_UI_HOST_KEY, PluginUIHost } from "../../thread/plugin-ui";
 import { createThreadEngine, scopeKey } from "../../thread/store";
 import { KIND_ADAPTERS } from "../../thread/kind-adapters";
 import { modalLayers } from "../../lib/mobile-back";
-import { fakeClient, makeEvent, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
+import { deferred, fakeClient, makeEvent, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
 
 const scope = { instanceId: "i1", threadId: "t1" };
 const select = (id: string) => `[data-test="${id}"]`;
@@ -57,6 +57,8 @@ interface DetailOptions {
   description?: string;
   /** Override for `plugin.desktop_stream.status` (desktop-entry probe). */
   desktopStatus?: () => unknown;
+  /** When set, registers a `plugin.collab.list` handler (collab-entry probe). */
+  collabList?: () => unknown;
 }
 
 async function detailStore(thread: ReturnType<typeof makeThread>, options: DetailOptions = {}) {
@@ -65,6 +67,7 @@ async function detailStore(thread: ReturnType<typeof makeThread>, options: Detai
     "threads.list": () => ({ items: [thread] }),
     "workspaces.list": () => ({ workspaces: options.workspaces ?? [] }),
     "plugin.usage.get": () => ({ usage: null }),
+    ...(options.collabList ? { "plugin.collab.list": options.collabList } : {}),
     "plugin.desktop_stream.status": options.desktopStatus ?? (() => ({
       available: true,
       capture: { supported: true, backend: "x11grab" },
@@ -212,6 +215,132 @@ describe("mobile session details", () => {
     expect(transcript.get('[data-plugin-slot="thread.header"]').text()).toBe("Custom mobile header");
     expect(transcript.get('[data-plugin-slot="pane.banner"]').text()).toBe("Session banner");
     expect(wrapper.find(select("thread-header")).exists()).toBe(false);
+  });
+
+  it("offers the collaboration hub from details only when the collab plugin answers", async () => {
+    const thread = makeThread({ id: "t1", title: "Ship", workspaceId: "w1" });
+    const store = await detailStore(thread, { collabList: () => ({ envelopes: [] }) });
+    const wrapper = mountDetails(store, thread);
+    onTestFinished(() => wrapper.unmount());
+    await flushPromises();
+    await flushPromises();
+
+    const row = document.querySelector<HTMLElement>(select("thread-collab-open"));
+    expect(row).not.toBeNull();
+    expect(row!.textContent).toContain("Collaboration hub");
+    row!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    await flushPromises();
+    expect(wrapper.emitted("conversation")?.[0]).toEqual(["collab"]);
+  });
+
+  it("hides the collaboration hub entry when the collab plugin is unavailable", async () => {
+    const thread = makeThread({ id: "t1", title: "Ship", workspaceId: "w1" });
+    const store = await detailStore(thread, {
+      collabList: () => { throw new Error("unknown rpc: plugin.collab.list"); },
+    });
+    const wrapper = mountDetails(store, thread);
+    onTestFinished(() => wrapper.unmount());
+    await flushPromises();
+    await flushPromises();
+    expect(document.querySelector(select("thread-collab-open"))).toBeNull();
+  });
+
+  it("hides the collaboration entry on instance switch until the new probe settles", async () => {
+    // A has the plugin (entry shown); switching to B must hide it while B's
+    // probe is still in flight — the previous instance's `true` must not
+    // leak into an unconfirmed instance.
+    const gate = deferred<{ envelopes: never[] }>();
+    const thread = makeThread({ id: "t1", title: "Ship", workspaceId: "w1" });
+    const store = await detailStore(thread, {
+      collabList: () => ({
+        // fakeClient handlers are sync-shaped; a returned promise is awaited
+        // by the sheet's probe, which is exactly the pending window.
+        envelopes: [],
+      }) as never,
+    });
+    // Re-wire with a deferred B probe: A answers, B hangs.
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1", { name: "A" }), makeRuntimeStatus("i2", { name: "B" })] }),
+      "threads.list": () => ({ items: [thread] }),
+      "workspaces.list": () => ({ workspaces: [] }),
+      "plugin.usage.get": () => ({ usage: null }),
+      "plugin.desktop_stream.status": () => ({ available: false, platform: "linux", capture: { supported: false }, encoder: { present: false } }),
+      "plugin.collab.list": (input) => ((input as { instanceId?: string }).instanceId === "i2" ? gate.promise : { envelopes: [] }),
+    });
+    const liveStore = createThreadEngine(fake.client);
+    liveStore.ensurePane(scope).thread = thread;
+    await liveStore.loadRemoteInstances(true);
+    void store;
+    const wrapper = mount(MobileSessionDetailsSheet, {
+      attachTo: document.body,
+      props: {
+        store: liveStore, scope, thread, adapter: KIND_ADAPTERS[thread.kind],
+        driver: "codex", description: "", members: [], usage: null, usageSource: "none", inboxCount: 0, locale: "en",
+      },
+    });
+    onTestFinished(() => wrapper.unmount());
+    await flushPromises();
+    await flushPromises();
+    expect(document.querySelector(select("thread-collab-open"))).not.toBeNull();
+
+    await wrapper.setProps({ scope: { instanceId: "i2", threadId: "t1" } });
+    await flushPromises();
+    // B's probe has not settled: the entry must be hidden, not inherited.
+    expect(document.querySelector(select("thread-collab-open"))).toBeNull();
+
+    gate.resolve({ envelopes: [] });
+    await flushPromises();
+    await flushPromises();
+    expect(document.querySelector(select("thread-collab-open"))).not.toBeNull();
+  });
+
+  it("opens the collaboration drawer from mobile details and returns to the same session", async () => {
+    const thread = makeThread({ id: "t1", title: "Ship", workspaceId: "w1" });
+    const peer = makeThread({ id: "t2", title: "Review the diff", kind: "session", workspaceId: "w1" });
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1", { name: "Workbench fixture" })] }),
+      "threads.list": () => ({ items: [thread, peer] }),
+      "threads.get": () => ({ thread }),
+      "threads.timeline.get": () => ({ events: [], hasMore: false, clearEpoch: 0, revision: 1 }),
+      "workspaces.list": () => ({ workspaces: [makeWorkspace()] }),
+      "plugins.list": () => ({ plugins: [plugin] }),
+      "plugin.market.catalog": () => ({ plugins: [] }),
+      "plugin.usage.get": () => ({ usage: null }),
+      "plugin.collab.list": () => ({ envelopes: [] }),
+      "plugin.desktop_stream.status": () => ({
+        available: true, platform: "linux",
+        capture: { supported: true, backend: "x11grab" },
+        encoder: { present: true, version: "6.1.1" },
+      }),
+    });
+    const store = createThreadEngine(fake.client);
+    store.ensurePane(scope).thread = thread;
+    const wrapper = mount(ThreadPane, {
+      attachTo: document.body,
+      props: { scope, store, autoLoad: false, mobileChrome: true, mobileDetailsOpen: true },
+    });
+    onTestFinished(() => wrapper.unmount());
+    await flushPromises();
+    await flushPromises();
+
+    expect(document.querySelector(select("collab-hub-drawer"))).toBeNull();
+    const row = document.querySelector<HTMLElement>(select("thread-collab-open"));
+    expect(row).not.toBeNull();
+    row!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    await flushPromises();
+    await flushPromises();
+    // Details close is requested through the existing leaveMobileDetails flow…
+    expect(wrapper.emitted("close-mobile-details")).toHaveLength(1);
+    // …and the existing collaboration drawer opens over the same session.
+    expect(document.querySelector(select("collab-hub-drawer"))).not.toBeNull();
+    expect(wrapper.get(select("thread-title")).text()).toBe("Ship");
+
+    const close = document.querySelector<HTMLElement>(select("collab-hub-close"));
+    expect(close).not.toBeNull();
+    close!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    await flushPromises();
+    expect(document.querySelector(select("collab-hub-drawer"))).toBeNull();
+    expect(wrapper.get(select("thread-title")).text()).toBe("Ship");
   });
 
   it("opens details directly, retains a title anchor, and hands off to the split sheet", async () => {
