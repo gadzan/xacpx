@@ -36,7 +36,11 @@ const noticeEl = ref<HTMLElement | null>(null);
 let timer: ReturnType<typeof setInterval> | null = null;
 let resizeObserver: ResizeObserver | null = null;
 let publishedTarget: HTMLElement | null = null;
-let inFlight = false;
+/** Captured at every scope (re)start: each instance visit is a new
+ *  scope, so a result from an earlier visit to the SAME instance id
+ *  must not be mistaken for the current visit's. */
+let scopeToken = 0;
+let statusInFlightToken = 0;
 let mounted = false;
 
 const english = computed(() => resolveThreadLocale(props.locale) === "en");
@@ -67,27 +71,33 @@ const visible = computed(() => Boolean(props.instanceId) && Boolean(lease.value?
 
 async function refresh(): Promise<void> {
   const instanceId = props.instanceId;
-  if (!instanceId || inFlight) return;
-  inFlight = true;
+  const token = scopeToken;
+  if (!instanceId || statusInFlightToken === token) return;
+  statusInFlightToken = token;
+  const isCurrent = (): boolean => mounted && token === scopeToken && instanceId === props.instanceId;
   try {
     const result = await props.store.rpc<{ active?: boolean; lease?: HostLease }>(
       "plugin.remote_ctrl.lease.status",
       { instanceId },
     );
-    if (!mounted || instanceId !== props.instanceId) return;
+    if (!isCurrent()) return;
     lease.value = result?.active && result.lease?.leaseId ? result.lease : null;
   } catch {
     // Plugin missing or unreachable: no banner rather than a false claim.
-    if (mounted && instanceId === props.instanceId) lease.value = null;
+    if (isCurrent()) lease.value = null;
   } finally {
-    inFlight = false;
+    // Only this scope's own read may clear its in-flight marking; a
+    // stale read finishing must not unblock or block the current scope.
+    if (statusInFlightToken === token) statusInFlightToken = 0;
   }
 }
 
 async function disconnect(): Promise<void> {
   const leaseId = lease.value?.leaseId;
   const instanceId = props.instanceId;
+  const token = scopeToken;
   if (!leaseId || !instanceId || busy.value) return;
+  const isCurrent = (): boolean => mounted && token === scopeToken && instanceId === props.instanceId;
   busy.value = true;
   releaseError.value = "";
   try {
@@ -96,11 +106,18 @@ async function disconnect(): Promise<void> {
       leaseId,
       reason: "user-stop",
     });
-    lease.value = null;
+    // The reader may have switched instances (or left and returned to
+    // this one) while this release was in flight: a late outcome from a
+    // previous scope must not clear or rewrite the current scope's notice.
+    if (isCurrent()) lease.value = null;
   } catch (cause) {
-    releaseError.value = cause instanceof Error ? cause.message : String(cause);
+    if (isCurrent()) {
+      releaseError.value = cause instanceof Error ? cause.message : String(cause);
+    }
   } finally {
-    busy.value = false;
+    // Only the scope that started this disconnect may release its busy
+    // state; after a switch the new scope owns the button.
+    if (isCurrent()) busy.value = false;
   }
 }
 
@@ -109,17 +126,42 @@ function stopPolling(): void {
   timer = null;
 }
 
-function startPolling(): void {
+let pollingInstanceId: string | undefined;
+
+function restartPollingTimer(): void {
   stopPolling();
-  if (!props.instanceId) {
-    lease.value = null;
-    return;
-  }
-  void refresh();
+  if (!props.instanceId) return;
   timer = setInterval(() => { void refresh(); }, props.pollMs);
 }
 
-watch(() => [props.instanceId, props.pollMs] as const, () => startPolling());
+function startPolling(): void {
+  // Scope ownership is initialized only when the instance itself is
+  // (re)entered: bumping the token makes any earlier visit's in-flight
+  // result inert, resetting the status mark lets this scope read
+  // immediately instead of waiting out the previous visit's pending
+  // read, and the previous instance's lease/error/busy state drops so
+  // its banner (and Disconnect) never shows as this instance's.
+  scopeToken += 1;
+  statusInFlightToken = 0;
+  lease.value = null;
+  releaseError.value = "";
+  busy.value = false;
+  pollingInstanceId = props.instanceId;
+  // Timer (re)scheduling — including stopping when no instance is
+  // selected — goes through the one restart entry; a present instance
+  // additionally reads immediately.
+  if (props.instanceId) void refresh();
+  restartPollingTimer();
+}
+
+watch(() => props.instanceId, () => startPolling());
+
+// pollMs alone only retimes the interval for the SAME scope: no token
+// bump, no state clearing, no extra read — an in-flight status or
+// Disconnect result still lands on this instance exactly as before.
+watch(() => props.pollMs, () => {
+  if (props.instanceId && props.instanceId === pollingInstanceId) restartPollingTimer();
+});
 
 watch(noticeEl, (el) => {
   resizeObserver?.disconnect();
