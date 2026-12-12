@@ -248,6 +248,11 @@ export interface ThreadStoreData {
   recentThreads: RecentThread[];
   commands: Record<string, ThreadCommandSummary[]>;
   plugins: PluginManifest[];
+  /** Per-instance plugin directory, keyed by confirmed instanceId.
+   *  A routed list/set writes only its own cell, so a late result for
+   *  instance A can never overwrite instance B's rows. Unscoped calls
+   *  keep using the legacy global `plugins` table above. */
+  pluginsByInstance: Record<string, PluginManifest[]>;
   pluginStates: Record<string, { pluginId: string; enabled: boolean; revision: number }>;
   terminals: Record<string, { generation: string; epoch: number; sequence: number; dataBase64: string }>;
   /** Set when the gateway rejects a call as unauthenticated. */
@@ -413,6 +418,7 @@ export function createThreadEngine(client: ThreadClient) {
     recentThreads: readRecentThreads(LOCAL_RECENT_NAMESPACE),
     commands: shallowReactive<Record<string, ThreadCommandSummary[]>>({}),
     plugins: [],
+    pluginsByInstance: shallowReactive<Record<string, PluginManifest[]>>({}),
     pluginStates: shallowReactive<Record<string, ThreadStoreData["pluginStates"][string]>>({}),
     terminals: shallowReactive<Record<string, ThreadStoreData["terminals"][string]>>({}),
     authRequired: false,
@@ -1916,8 +1922,23 @@ export function createThreadEngine(client: ThreadClient) {
       ? await pluginRpc<{ plugins: PluginManifest[] }>(client, "plugins.list", {}, routing)
       : await client.rpc["plugins.list"]({});
     const plugins = result.plugins as PluginManifest[];
-    data.plugins = plugins;
+    // Routed reads populate only their own instance cell; the legacy
+    // global table is written solely by unscoped (direct-local) calls,
+    // so a late cross-instance result cannot flip another instance's
+    // panel rows or next toggle target.
+    if (routing?.instanceId) {
+      data.pluginsByInstance[routing.instanceId] = plugins;
+    } else {
+      data.plugins = plugins;
+    }
     return plugins;
+  }
+
+  /** This instance's confirmed plugin directory (empty until listed).
+   *  Consumers with a scope read their own cell; the unscoped global
+   *  table is never consulted as a fallback for a routed instance. */
+  function pluginsForInstance(instanceId: string): PluginManifest[] {
+    return data.pluginsByInstance[instanceId] ?? [];
   }
 
   async function setPlugin(pluginId: string, enabled: boolean, config?: JsonValue, routing?: RpcRouting): Promise<PluginManifest> {
@@ -1929,7 +1950,14 @@ export function createThreadEngine(client: ThreadClient) {
     const result = routing
       ? await pluginRpc<{ plugin: PluginManifest }>(client, "plugins.set", input, routing)
       : await client.rpc["plugins.set"](input);
-    data.plugins = data.plugins.map((plugin) => plugin.id === pluginId ? result.plugin : plugin);
+    if (routing?.instanceId) {
+      const cell = data.pluginsByInstance[routing.instanceId];
+      if (cell) {
+        data.pluginsByInstance[routing.instanceId] = cell.map((plugin) => plugin.id === pluginId ? result.plugin : plugin);
+      }
+    } else {
+      data.plugins = data.plugins.map((plugin) => plugin.id === pluginId ? result.plugin : plugin);
+    }
     return result.plugin;
   }
 
@@ -1999,6 +2027,7 @@ export function createThreadEngine(client: ThreadClient) {
     accountEpoch += 1;
     data.commands = {};
     data.plugins = [];
+    data.pluginsByInstance = {};
     data.pluginStates = {};
     data.terminals = {};
     data.authRequired = false;
@@ -2077,6 +2106,7 @@ export function createThreadEngine(client: ThreadClient) {
     mutateWorkspace,
     listPlugins,
     setPlugin,
+    pluginsForInstance,
     executionInstanceIdFor,
     driverFor,
     driverForThread,

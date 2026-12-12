@@ -66,9 +66,15 @@ function writeFlag(key: string, value: boolean): void {
   try { localStorage.setItem(key, value ? "1" : "0"); } catch { /* storage disabled */ }
 }
 
-const pluginManifest = computed(() => props.store.data.plugins.find((plugin) => plugin.id === "plugin-files-explorer"));
+// With a confirmed scope, read this instance's own directory cell;
+// a late list for another instance must not gate this panel. Without
+// a scope, fall back to the legacy global table (direct-local).
+const scopedPlugins = computed(() => (
+  props.scope ? props.store.pluginsForInstance(props.scope.instanceId) : props.store.data.plugins
+));
+const pluginManifest = computed(() => scopedPlugins.value.find((plugin) => plugin.id === "plugin-files-explorer"));
 const filesEnabled = computed(() => pluginManifest.value?.enabled !== false);
-const gitManifest = computed(() => props.store.data.plugins.find((plugin) => plugin.id === "plugin-git"));
+const gitManifest = computed(() => scopedPlugins.value.find((plugin) => plugin.id === "plugin-git"));
 const gitEnabled = computed(() => gitManifest.value?.enabled !== false);
 
 const workspaces = computed(() => props.scope ? props.store.workspacesFor(props.scope) : []);
@@ -284,11 +290,17 @@ function dismissError(): void {
 }
 
 async function loadPlugins(): Promise<void> {
-  if (props.store.data.plugins.length > 0) {
+  // Scoped panels load (and check) only their own instance cell: a
+  // non-empty global table from another instance must not skip the
+  // load that fills this cell, nor count as this instance's answer.
+  const loaded = props.scope
+    ? props.store.pluginsForInstance(props.scope.instanceId).length > 0
+    : props.store.data.plugins.length > 0;
+  if (loaded) {
     pluginLoading.value = false;
     return;
   }
-  try { await props.store.listPlugins(); } catch { /* degrade to direct RPC */ }
+  try { await props.store.listPlugins(props.scope ? { instanceId: props.scope.instanceId } : undefined); } catch { /* degrade to direct RPC */ }
   finally { if (!disposed) pluginLoading.value = false; }
 }
 

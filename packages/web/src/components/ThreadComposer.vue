@@ -470,7 +470,15 @@ function markAttachmentsUnavailable(): void {
 const attachmentsPluginEnabled = computed(() => {
   const state = props.store?.data.pluginStates["plugin-attachments"];
   if (state) return state.enabled;
-  const plugin = props.store?.data.plugins.find((entry) => entry.id === "plugin-attachments");
+  // With a confirmed scope, only this instance's directory cell may
+  // disable attachments; the legacy global table would let another
+  // instance's late list decide here. Without a scope, keep the
+  // direct-local global fallback. Missing entry keeps the default-on
+  // behaviour (the direct RPC still fails closed when unavailable).
+  const candidates = props.scope && props.store
+    ? props.store.pluginsForInstance(props.scope.instanceId)
+    : props.store?.data.plugins ?? [];
+  const plugin = candidates.find((entry) => entry.id === "plugin-attachments");
   return plugin ? plugin.enabled !== false : true;
 });
 const attachmentsAvailable = computed(() =>
