@@ -155,6 +155,11 @@ function mergeFanOutFailure(
 let closed = false;
 let targetsEpoch = 0;
 let recordsEpoch = 0;
+/** Which conversation this mounted drawer is showing. `recordsEpoch` says
+ *  whether a LIST answer is still the newest one, which changes every time the
+ *  header refresh runs — a send that is still in flight must not be judged
+ *  stale by that, only by the drawer having moved on or gone away. */
+let scopeEpoch = 0;
 let disposed = false;
 
 const botTargets = computed(() => targets.value.filter((thread) => thread.kind === "direct" || thread.kind === "group"));
@@ -378,7 +383,7 @@ async function submitVerdict(record: CollabRecord, verdict: "approve" | "request
 async function submit(): Promise<void> {
   if (!canSubmit.value) return;
   const { instanceId, threadId } = props.scope;
-  const epoch = recordsEpoch;
+  const epoch = scopeEpoch;
   busy.value = true;
   error.value = "";
   notice.value = "";
@@ -424,28 +429,27 @@ async function submit(): Promise<void> {
         }, { instanceId });
       };
       const results = await Promise.allSettled(peerThreadIds.map(sendToPeer));
-      if (disposed || epoch !== recordsEpoch) return;
+      if (disposed || epoch !== scopeEpoch) return;
       mergeFanOutFailure(peerThreadIds, results);
       // mergeFanOutFailure already set text/notice/partial state; reset busy
-      // before loadRecords bumps the epoch (same guard as the message path).
+      // before the post-send refresh so the button never waits on it.
       busy.value = false;
       await loadRecords();
       return;
     }
-    if (disposed || epoch !== recordsEpoch) return;
+    if (disposed || epoch !== scopeEpoch) return;
     partialFailure.value = null;
     text.value = "";
     notice.value = t("collab.sent");
-    // loadRecords() bumps recordsEpoch, so reset busy before it — otherwise the
-    // finally guard below would never match and the button stays disabled.
+    // Reset busy before the post-send refresh so the button never waits on it.
     busy.value = false;
     await loadRecords();
   } catch (cause) {
-    if (disposed || epoch !== recordsEpoch) return;
+    if (disposed || epoch !== scopeEpoch) return;
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else error.value = errorMessage(cause);
   } finally {
-    if (!disposed && epoch === recordsEpoch) busy.value = false;
+    if (!disposed && epoch === scopeEpoch) busy.value = false;
   }
 }
 
@@ -487,6 +491,7 @@ function recordTime(value: CollabRecord["createdAt"]): string {
 }
 
 watch(() => [props.scope.instanceId, props.scope.threadId], () => {
+  scopeEpoch += 1;
   reset();
   void loadAll();
 }, { immediate: true });
@@ -495,13 +500,16 @@ function reset(): void {
   records.value = [];
   targets.value = [];
   selectedIds.value = new Set();
+  // A send from the previous conversation can no longer report here; the new
+  // one starts idle instead of inheriting its busy button.
+  busy.value = false;
   error.value = "";
   notice.value = "";
   partialFailure.value = null;
   unavailable.value = false;
 }
 
-onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; });
+onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; scopeEpoch += 1; });
 </script>
 
 <template>

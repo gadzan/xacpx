@@ -560,6 +560,112 @@ describe("CollabHubDrawer collaboration modes", () => {
   });
 });
 
+describe("CollabHubDrawer send while the record list refreshes", () => {
+  /** The header refresh is the only way the reader pulls new activity while a
+   *  send is in flight. A list that finishes first must not swallow the send's
+   *  own outcome: no receipt, no unconfirmed-send prompt, no stuck Send. */
+  it("keeps the receipt when the refresh finishes before the send response", async () => {
+    const refresh = deferred<{ envelopes: unknown[] }>();
+    const send = deferred<{ ok: true }>();
+    let listCalls = 0;
+    const { store } = makeCollabStore({
+      "plugin.collab.list": () => {
+        listCalls += 1;
+        return listCalls === 1 ? { envelopes: [] } : refresh.promise;
+      },
+      "plugin.collab.send": () => send.promise,
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    await setChecked(byTest("collab-target-t-bot") as HTMLInputElement, true);
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "Hello Ada");
+    await click(byTest("collab-hub-send"));
+    expect((byTest("collab-hub-send") as HTMLButtonElement).disabled).toBe(true);
+
+    await click(byTest("collab-hub-refresh"));
+    refresh.resolve({ envelopes: [] });
+    await flushPromises();
+    expect(document.querySelector('[data-test="collab-hub-notice"]')).toBeNull();
+
+    send.resolve({ ok: true });
+    await flushPromises();
+    await flushPromises();
+
+    expect(byTest("collab-hub-notice").textContent).toContain("Sent");
+    // Busy must be over: the button shows its send label again, not "Saving".
+    expect(byTest("collab-hub-send").textContent).not.toContain("Saving");
+    void wrapper;
+  });
+
+  it("keeps the unconfirmed-send prompt when the refresh finishes before the fan-out settles", async () => {
+    const refresh = deferred<{ envelopes: unknown[] }>();
+    const send = deferred<{ ok: true }>();
+    let listCalls = 0;
+    const { store } = makeCollabStore({
+      "plugin.collab.list": () => {
+        listCalls += 1;
+        return listCalls === 1 ? { envelopes: [] } : refresh.promise;
+      },
+      "plugin.collab.delegate": () => send.promise,
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    await click(byTest("collab-mode-delegate"));
+    await setChecked(byTest("collab-target-t-bot") as HTMLInputElement, true);
+    await setChecked(byTest("collab-target-t-session") as HTMLInputElement, true);
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "Ship to both");
+    await click(byTest("collab-hub-send"));
+    expect((byTest("collab-hub-send") as HTMLButtonElement).disabled).toBe(true);
+
+    await click(byTest("collab-hub-refresh"));
+    refresh.resolve({ envelopes: [] });
+    await flushPromises();
+
+    send.reject(Object.assign(new Error("setTargetTurn failed"), { code: "collab-dispatch-failed" }));
+    await flushPromises();
+    await flushPromises();
+
+    const partial = byTest("collab-hub-partial");
+    expect(partial.textContent).toContain("Couldn't confirm:");
+    expect(partial.textContent).toContain("Ada the Bot");
+    expect((byTest("collab-hub-text") as HTMLTextAreaElement).value).toBe("Ship to both");
+    void wrapper;
+  });
+
+  it("drops the old outcome when the drawer moves to another conversation mid-send", async () => {
+    const send = deferred<{ ok: true }>();
+    const { store } = makeCollabStore({
+      "plugin.collab.list": () => ({ envelopes: [] }),
+      "plugin.collab.send": () => send.promise,
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    await setChecked(byTest("collab-target-t-bot") as HTMLInputElement, true);
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "Hello Ada");
+    await click(byTest("collab-hub-send"));
+    expect((byTest("collab-hub-send") as HTMLButtonElement).disabled).toBe(true);
+
+    await wrapper.setProps({ scope: { instanceId: "i1", threadId: "t-session" } });
+    await flushPromises();
+    send.resolve({ ok: true });
+    await flushPromises();
+    await flushPromises();
+
+    // The previous conversation's receipt must never appear on the new one.
+    expect(document.querySelector('[data-test="collab-hub-notice"]')).toBeNull();
+    await setChecked(byTest("collab-target-t-bot") as HTMLInputElement, true);
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "Next message");
+    expect(byTest("collab-hub-send").textContent).not.toContain("Saving");
+    expect((byTest("collab-hub-send") as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
 describe("CollabHubDrawer activity stream", () => {
   it("renders direction, mode, status and opens the peer thread", async () => {
     const { store } = makeCollabStore({
