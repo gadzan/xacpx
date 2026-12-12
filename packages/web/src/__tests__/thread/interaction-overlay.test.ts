@@ -85,7 +85,12 @@ describe("ThreadInteractionForm overlay", () => {
   it("emits allow_always and reject values unchanged", async () => {
     for (const value of ["allow_always", "reject_once", "reject_always"] as const) {
       const wrapper = mount(ThreadInteractionForm, {
-        props: { interaction: makeInteraction("t1", { kind: "permission", prompt: "Run tests?" }), agentName: "Codex" },
+        props: {
+          interaction: makeInteraction("t1", {
+            kind: "permission", prompt: "Run tests?",
+            availableOutcomes: ["allow_once", "allow_always", "reject_once", "reject_always"],
+          }), agentName: "Codex",
+        },
       });
       wrappers.push(wrapper);
       await wrapper.get(`[data-test="thread-permission-${value}"]`).trigger("click");

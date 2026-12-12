@@ -352,7 +352,13 @@ function mergeThreadEvents(events: readonly ThreadEvent[]): ThreadEvent[] {
 }
 
 function mergeInteraction(interactions: readonly Interaction[], interaction: Interaction): Interaction[] {
-  return upsertById(interactions.slice(), interaction);
+  const existing = interactions.find((entry) => entry.id === interaction.id);
+  // A legacy-shaped realtime frame must not erase an offered set already
+  // read from the scoped list; the offer belongs to the interaction.
+  const merged = existing?.availableOutcomes !== undefined && interaction.availableOutcomes === undefined
+    ? { ...interaction, availableOutcomes: existing.availableOutcomes }
+    : interaction;
+  return upsertById(interactions.slice(), merged);
 }
 
 function threadListKey(query: ThreadsListInput): string {
@@ -1035,6 +1041,15 @@ export function createThreadEngine(client: ThreadClient) {
     }
     if (event.type === "interaction.updated") {
       applyInteractionUpdate(event.interaction);
+      // Legacy-shaped realtime frames carry no offered set. For an open
+      // permission, read the offer once from the instance-scoped list the
+      // pane and inbox already use; no polling is involved.
+      const stored = data.interactionsByInstance[event.interaction.instanceId]?.find((entry) => entry.id === event.interaction.id);
+      if (event.interaction.status === "open"
+        && (event.interaction.kind === "permission" || event.interaction.kind === "approval")
+        && stored?.availableOutcomes === undefined) {
+        void loadInstanceInteractions(event.interaction.instanceId).catch(() => undefined);
+      }
       return;
     }
     if (event.type === "runtime.status") {

@@ -5,6 +5,9 @@ import type { XacpxKernel } from "../../../src/kernel/context";
 import { DbPlugin } from "../../../src/threads/plugin/db-plugin";
 import { DefaultRouterPlugin } from "../../../src/threads/plugin/default-router-plugin";
 import { ThreadsPlugin } from "../../../src/threads/plugin/threads-plugin";
+import { s } from "../../../packages/relay-protocol/src/rpc/schema";
+import { timestampSchema } from "../../../packages/relay-protocol/src/rpc/entities";
+import { createRpcClient, parseRealtimeEvent } from "../../../packages/relay-protocol/src/rpc/registry";
 
 const open: XacpxKernel[] = [];
 afterEach(async () => { await Promise.all(open.splice(0).map((kernel) => kernel.stop())); });
@@ -19,6 +22,7 @@ async function bootPermission(config: {
 }) {
   const outcomes: string[] = [];
   const payloads: Array<Record<string, unknown>> = [];
+  const frames: Array<Record<string, unknown>> = [];
   const engine: Record<string, unknown> = {
     start: () => {},
     dispose: async () => {},
@@ -49,6 +53,7 @@ async function bootPermission(config: {
   };
   const kernel = await createXacpxKernel(options);
   open.push(kernel);
+  kernel.on("interaction.updated", (interaction) => { frames.push(interaction as Record<string, unknown>); });
   const created = await kernel.rpc.dispatch("threads.create", { instanceId: "i1", kind: "direct", agent: "alpha" }) as {
     thread: { id: string };
   };
@@ -71,6 +76,7 @@ async function bootPermission(config: {
     threadId,
     turnId: sent.turn.id,
     outcomes,
+    frames,
     payloads,
     interaction: () => interaction,
     list: async () => (await kernel.rpc.dispatch("interactions.list", { instanceId: "i1" }) as {
@@ -131,4 +137,50 @@ test("a platform cancel is recorded and delivered as cancel, never as a denial",
   const settled = await run.respond({ action: "cancel" });
   expect(settled.interaction.answer).toBe("cancel");
   expect(run.outcomes).toEqual(["cancel"]);
+});
+
+// The interaction shape the pre-offered-set clients parse strictly. Their
+// `s.object` wrapper rejects unknown keys, so a new realtime field drops the
+// whole frame in an old Hub or an old Browser. The HTTP list is the carrier
+// that still reaches both: `createRpcClient` only proxies its transport.
+const legacyInteractionSchema = s.object({
+  id: s.string().min(1),
+  instanceId: s.string().min(1),
+  threadId: s.string().min(1),
+  turnId: s.string().min(1).optional(),
+  workItemId: s.string().min(1).optional(),
+  kind: s.enum("question", "permission", "approval"),
+  status: s.enum("open", "answered", "cancelled", "expired"),
+  prompt: s.string().max(20_000),
+  answer: s.json().optional(),
+  createdAt: timestampSchema,
+  expiresAt: timestampSchema.optional(),
+});
+const legacyInteractionUpdatedSchema = s.object({
+  type: s.literal("interaction.updated"),
+  interaction: legacyInteractionSchema,
+});
+
+test("the realtime frame keeps the legacy shape while list carries the offer", async () => {
+  const run = await bootPermission({ requestId: "perm-offer-7", availableOutcomes: ["allow_once", "reject_once"] });
+  const frame = run.frames.find((entry) => entry.id === "perm-offer-7" && entry.status === "open");
+  expect(frame).toBeDefined();
+  expect(frame).not.toHaveProperty("availableOutcomes");
+  // An old Hub and an old Browser parse this frame instead of dropping it.
+  expect(legacyInteractionUpdatedSchema.parse({ type: "interaction.updated", interaction: frame })).toEqual({
+    type: "interaction.updated", interaction: frame,
+  });
+  expect(parseRealtimeEvent({ type: "interaction.updated", interaction: frame })).toEqual({
+    type: "interaction.updated", interaction: frame,
+  });
+  // The scoped list is where a new client reads the offer.
+  expect(run.interaction()?.availableOutcomes).toEqual(["allow_once", "reject_once"]);
+});
+
+test("the RPC client proxy preserves an offered set it does not parse", async () => {
+  const client = createRpcClient(async () => ({
+    interactions: [{ id: "perm-offer-8", availableOutcomes: ["allow_once"] }],
+  }));
+  const result = await client["interactions.list"]({ instanceId: "i1", limit: 1 });
+  expect(result.interactions[0]?.availableOutcomes).toEqual(["allow_once"]);
 });

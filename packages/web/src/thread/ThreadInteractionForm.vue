@@ -88,12 +88,22 @@ const permissionOutcomes = computed<Array<{ value: string; label: string }>>(() 
     { value: "reject_once", label: t("permissionRejectOnce") },
     { value: "reject_always", label: t("permissionRejectAlways") },
   ];
-  // Only the decisions this request actually offers. An absent list is a
-  // legacy interaction that never reported one; it must not be read as
-  // "offers nothing".
+  // Only the decisions this request actually offers. An absent list means
+  // the offer has not been confirmed yet (a legacy-shaped realtime frame,
+  // or a daemon that predates the field): offer the one-shot pair only,
+  // never a persistent grant the reader cannot know was available.
   const offered = props.interaction.availableOutcomes;
-  return offered === undefined ? choices : choices.filter((choice) => offered.includes(choice.value as never));
+  if (offered === undefined) return choices.filter((choice) => !choice.value.endsWith("_always"));
+  return choices.filter((choice) => offered.includes(choice.value as never));
 });
+/** Labels for what the kernel recorded, including legacy persistent answers. */
+const permissionOutcomeLabels = computed(() => [
+  { value: "allow_once", label: t("permissionAllowOnce") },
+  { value: "allow_always", label: t("permissionAllowAlways") },
+  { value: "reject_once", label: t("permissionRejectOnce") },
+  { value: "reject_always", label: t("permissionRejectAlways") },
+  { value: "cancel", label: zh.value ? "已取消" : "Cancelled" },
+]);
 /** Cancelling dismisses the request; it is never one of the offered decisions. */
 const offersNothing = computed(() => props.interaction.availableOutcomes?.length === 0);
 /** Kernel-confirmed receipt in the reader's language — the raw outcome code
@@ -103,7 +113,7 @@ const offersNothing = computed(() => props.interaction.availableOutcomes?.length
 const outcomeLabel = computed(() => {
   if (!settled.value) return "";
   if (isPermission.value && typeof props.interaction.answer === "string") {
-    const chosen = permissionOutcomes.value.find((option) => option.value === props.interaction.answer);
+    const chosen = permissionOutcomeLabels.value.find((option) => option.value === props.interaction.answer);
     if (chosen) return chosen.label;
   }
   if (zh.value) {

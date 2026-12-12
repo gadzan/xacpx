@@ -76,9 +76,9 @@ describe("thread permission card offered outcomes", () => {
     expect(wrapper.find('[data-test="thread-permission-cancel"]').exists()).toBe(true);
   });
 
-  it("keeps legacy interactions readable without claiming a scope", () => {
+  it("keeps legacy interactions readable without offering a persistent choice", () => {
     const wrapper = mountForm();
-    expect(decisionTests(wrapper)).toEqual(["allow_once", "allow_always", "reject_once", "reject_always"]);
+    expect(decisionTests(wrapper)).toEqual(["allow_once", "reject_once"]);
     expect(wrapper.find('[data-test="thread-permission-no-offer"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="thread-permission-cancel"]').exists()).toBe(true);
   });
