@@ -128,6 +128,41 @@ watch(
   () => props.scope,
   () => { settledInteraction.value = null; },
 );
+/**
+ * When the other end settles the focused interaction, its card unmounts and
+ * the browser drops focus to <body>, interrupting keyboard work. The watch
+ * below hands focus back to THIS pane's composer (the same target
+ * dismissReceipt uses). It runs in the default `pre` flush — before the
+ * card's DOM is patched away — so it can read the live
+ * document.activeElement while the card is still mounted: focus is only
+ * claimed when the card (this pane's interaction root) truly holds it at
+ * settle time. A reader who deliberately blurred away beforehand, or who
+ * has since focused anything else, is never pulled back. The transfer
+ * itself waits for nextTick and re-checks that no successor question, own
+ * receipt, or other focus has taken over, and that the scope did not
+ * switch away. On coarse pointers a non-editing reader (e.g. focused on a
+ * permission button) is left alone so refocusing a textarea cannot pop the
+ * soft keyboard up uninvited; a reader who was typing keeps editing.
+ */
+const paneRoot = ref<HTMLElement | null>(null);
+watch(openInteraction, (next, previous) => {
+  if (!previous || next || settledFor.value) return;
+  const heldScopeKey = scopeKey(props.scope);
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement)) return;
+  const owner = active.closest('[data-test="thread-interaction"]');
+  if (!owner || !paneRoot.value?.contains(owner)) return;
+  const editing = active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement || active.isContentEditable;
+  const finePointer = typeof window.matchMedia !== "function" || window.matchMedia("(pointer: fine)").matches;
+  if (!editing && !finePointer) return;
+  void nextTick(() => {
+    if (heldScopeKey !== scopeKey(props.scope) || openInteraction.value || settledFor.value) return;
+    const now = document.activeElement;
+    if (now && now !== document.body) return;
+    const composerEl = paneRoot.value?.querySelector<HTMLTextAreaElement>('[data-test="thread-composer-text"]');
+    if (composerEl && !composerEl.disabled && composerEl.isConnected) composerEl.focus({ preventScroll: true });
+  });
+});
 /** Answer text this dashboard already holds for the open question. It lives in
  *  the pane state, so the form can be rebuilt for the same conversation
  *  (`ThreadPane`/`ThreadInteractionForm` remount on a scope switch) without
@@ -786,7 +821,7 @@ function botRemoved(): void {
 </script>
 
 <template>
-  <article class="thread-pane" :class="{ 'has-mobile-chrome': mobileChrome }" data-test="thread-pane" :data-thread-key="pane?.key ?? ''">
+  <article ref="paneRoot" class="thread-pane" :class="{ 'has-mobile-chrome': mobileChrome }" data-test="thread-pane" :data-thread-key="pane?.key ?? ''">
     <Teleport :to="mobilePrelude ?? undefined" :disabled="!mobileChrome || !mobilePrelude">
     <ThreadHeader
       :mobile-chrome="mobileChrome"
