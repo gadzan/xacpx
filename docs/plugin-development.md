@@ -783,6 +783,7 @@ export function activate(ui) {
 | `ui.registerTimelineCard(card)` | Render a matching trace/event with `{ id, match(event, ctx), priority?, render(el, ctx) }`; returns an unregister function. |
 | `ui.registerCompletionProvider(registration)` | Add composer completions with `{ id, trigger, priority?, provide(query, ctx) }`; returns an unregister function. |
 | `ui.registerCommand(command)` | Add a Command Palette command with `{ id, label, description?, keywords?, category?, shortcut?, priority?, when?(state), run(ctx) }`; returns an unregister function. |
+| `ui.registerQuickAction(action)` | Add one composer quick action with `{ id, label, text, description?, priority?, when?(state) }`; returns an unregister function. |
 
 Use `ui.on` / `ui.effect` for listeners and timers. The host stops the plugin's Vue `EffectScope`, runs every registered cleanup, and removes all Slot/Override/MessageRenderer/View, TimelineCard, CompletionProvider and Command registrations when the plugin is disabled or reloaded. Registrations made in safe mode or after the plugin scope is disposed are ignored.
 
@@ -824,6 +825,21 @@ export function activate(ui) {
 ```
 
 `ui.registerTimelineCard({ id, match, priority, render })` claims a matching event before the built-in transcript renderer. `match(event, ctx)` and `render(el, ctx)` are isolated; a failed card falls back to the native event row. `ui.registerCompletionProvider({ id, trigger, priority, provide })` adds `/`, `@` or plugin-owned prefixes to the composer. Providers are sorted by priority, awaited with a bounded timeout, and a failing provider contributes no items without blocking the built-in providers.
+
+`ui.registerQuickAction({ id, label, text })` adds a chip to the row above the composer; clicking it inserts `text` at the caret, so an existing draft is never replaced, and a separating space is added on whichever side of the caret does not already end or begin with whitespace. Chips are data, not DOM: the host owns the button, its labels and its motion, which is why a built-in activation and a third-party plugin look and behave identically. Official activations register at priority `0` and plugin contributions default to `10`, so a plugin can take over an official chip by reusing its `id` — the official chip comes back as soon as the plugin is disabled. Ordering is by descending `priority`, then by registration order; when two registrations share an `id` and a priority, the later one wins. The row shows at most six chips and the rest are simply not rendered — quick actions are composer-only today and are **not** surfaced in the Command Palette. A throwing `when(state)` hides only that chip.
+
+```js
+export function activate(ui) {
+  ui.registerQuickAction({
+    id: "core:help", // takes over the official /help chip while enabled
+    label: "Team handbook",
+    text: "/help",
+    description: "Open the command reference this team maintains",
+    priority: 20,
+    when: (state) => state.activeScope !== null,
+  });
+}
+```
 
 Both APIs return an idempotent unregister function and are also removed automatically when their owning plugin is disabled or hot-reloaded.
 

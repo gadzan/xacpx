@@ -772,6 +772,7 @@ export function activate(ui) {
 | `ui.registerTimelineCard(card)` | 用 `{ id, match(event, ctx), priority?, render(el, ctx) }` 接管匹配的 trace/event；返回取消注册函数。 |
 | `ui.registerCompletionProvider(registration)` | 用 `{ id, trigger, priority?, provide(query, ctx) }` 增加 Composer 补全；返回取消注册函数。 |
 | `ui.registerCommand(command)` | 用 `{ id, label, description?, keywords?, category?, shortcut?, priority?, when?(state), run(ctx) }` 增加命令面板命令；返回取消注册函数。 |
+| `ui.registerQuickAction(action)` | 用 `{ id, label, text, description?, priority?, when?(state) }` 增加一个 Composer 推荐指令；返回取消注册函数。 |
 
 监听器与定时器请使用 `ui.on` / `ui.effect`。插件禁用或重载时，宿主会停止插件的 Vue `EffectScope`，执行全部清理函数，并移除所有 Slot/Override/MessageRenderer/View、TimelineCard、CompletionProvider 与 Command 注册。安全模式或插件作用域已销毁后进行的注册会被忽略。
 
@@ -813,6 +814,21 @@ export function activate(ui) {
 ```
 
 `ui.registerTimelineCard({ id, match, priority, render })` 在内置转录渲染器之前认领匹配事件。`match(event, ctx)` 与 `render(el, ctx)` 相互隔离；卡片失败会回退到原生事件行。`ui.registerCompletionProvider({ id, trigger, priority, provide })` 为 Composer 增加 `/`、`@` 或插件自有前缀。提供者按优先级排序，异步调用有超时上限；某个提供者失败只贡献零项，不阻塞内置提供者。
+
+`ui.registerQuickAction({ id, label, text })` 在 Composer 上方增加一枚推荐指令：点击后把 `text` 插入光标位置，不会覆盖已经写了一半的草稿；光标任一侧不是空白时会自动补一个空格与后文分隔。推荐指令只是数据，按钮、文案与动效都由宿主拥有，所以内置激活与第三方插件看起来、行为上完全一致。内置激活的优先级为 `0`，插件贡献默认 `10`，因此插件复用同一个 `id` 就能接管内置推荐指令；插件一禁用，内置指令就会回来。排序按优先级降序、其次按注册顺序；同一 `id` 且同优先级时，后注册者胜出。一行最多六枚，其余不渲染——推荐指令目前只在 Composer 出现，**不会**进命令面板。`when(state)` 抛错只隐藏那一枚。
+
+```js
+export function activate(ui) {
+  ui.registerQuickAction({
+    id: "core:help", // 启用期间接管内置的 /help 推荐指令
+    label: "团队手册",
+    text: "/help",
+    description: "打开团队维护的命令参考",
+    priority: 20,
+    when: (state) => state.activeScope !== null,
+  });
+}
+```
 
 两个 API 都返回幂等的取消注册函数，并在所属插件禁用或热重载时自动移除。
 

@@ -684,6 +684,7 @@ export function activate(ui) {
 | `registerTimelineCard` | Claim a matching trace/event with `{ id, match, priority?, render }`; returns an unregister function. |
 | `registerCompletionProvider` | Add composer completions with `{ id, trigger, priority?, provide }`; returns an unregister function. |
 | `registerCommand` | Add a Command Palette command with `{ id, label, description?, keywords?, category?, shortcut?, priority?, when?(state), run(ctx) }`; returns an unregister function. |
+| `registerQuickAction` | Add one composer quick action with `{ id, label, text, description?, priority?, when?(state) }`; returns an unregister function. |
 
 The 60 slots are:
 
@@ -716,6 +717,21 @@ Fifteen of these are whole-surface `replace` slots: `command-palette`, `inbox`, 
 | `group.round-strip` | `{ scope, store, thread, round, progress, stateLabel, members, refresh }` |
 
 `ui.registerCommand` merges into the built-in Command Palette: the palette searches label, description, keywords, category and shortcut text, displays the shortcut, sorts by priority, and evaluates `when(state)` against the live `{ safeMode, activeScope, activeView, locale, theme }`. A throwing predicate hides only its command; a throwing run is caught and reported as a plugin failure toast. `ui.registerTimelineCard` claims matching events before the built-in transcript renderer and falls back to the native row when its `match` or `render` throws. `ui.registerCompletionProvider` adds `/`, `@` or plugin-owned composer prefixes, sorted by priority with a bounded await, and a failing provider contributes nothing without blocking built-in providers. All three return idempotent unregister functions and are removed when their owning plugin is disabled or hot-reloaded.
+
+`ui.registerQuickAction({ id, label, text })` adds a chip to the row above the composer; clicking it inserts `text` at the caret, so a half-written draft is never replaced, and a separating space is added on whichever side of the caret does not already end or begin with whitespace. Chips are data, not DOM: the host owns the button, its labels and its motion, so a built-in activation and a third-party plugin render identically. Official activations register at priority `0` and plugin contributions default to `10`, which lets a plugin take over an official chip by reusing its `id`; the official chip returns as soon as the plugin is disabled. Ordering is by descending `priority`, then by registration order; when two registrations share an `id` and a priority, the later one wins. The row shows at most six chips and the rest are simply not rendered — quick actions are composer-only today and are **not** surfaced in the Command Palette. A throwing `when(state)` hides only that chip.
+
+```js
+export function activate(ui) {
+  ui.registerQuickAction({
+    id: "core:help", // takes over the official /help chip while enabled
+    label: "Team handbook",
+    text: "/help",
+    description: "Open the command reference this team maintains",
+    priority: 20,
+    when: (state) => state.activeScope !== null,
+  });
+}
+```
 
 Every activation and render is isolated. A broken renderer shows an inline error card with **Disable plugin** and **Ask Agent to fix**; the repair action opens a Direct Thread with the stack. If activation is broken, open `?safe=1` or `/__rescue` to skip all plugin scripts/styles and recover from the Plugin Center or CLI:
 

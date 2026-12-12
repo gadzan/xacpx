@@ -14,6 +14,7 @@ import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey 
 import PluginSlot from "../thread/PluginSlot.vue";
 import CompletionMenu from "./CompletionMenu.vue";
 import QueueStrip from "./QueueStrip.vue";
+import ComposerQuickActions from "./ComposerQuickActions.vue";
 import ComposerAttachments from "./ComposerAttachments.vue";
 import AttachmentViewer from "./AttachmentViewer.vue";
 import type { ThreadEngine, ThreadScope, ThreadSwitchTarget } from "../thread/store";
@@ -40,6 +41,7 @@ import {
   type StagedAttachment,
 } from "../lib/attachments";
 import { composerAutogrowCap } from "../lib/composer-prefs";
+import type { QuickActionEntry } from "../lib/quick-actions";
 import {
   appendComposerHistory,
   readComposerHistory,
@@ -134,6 +136,38 @@ const allCommands = computed<CompletionCommand[]>(() => {
 const completionMembers = computed<CompletionMember[]>(() =>
   props.adapter.composer.showMentions ? [...(props.members ?? [])] : [],
 );
+
+/** Official and plugin chips share one registry; the host decides the winner. */
+const quickActions = computed<QuickActionEntry[]>(() => {
+  const registry = pluginHost?.quickActionRegistry;
+  if (!registry) return [];
+  // Reading the revision keeps the row live through enable, replace and undo.
+  void registry.revision.value;
+  return registry.list(pluginHost.getState());
+});
+
+/** Insert at the caret like a completion: an existing draft is never replaced. */
+function pickQuickAction(action: QuickActionEntry): void {
+  if (props.disabled) return;
+  const element = textarea.value;
+  const start = element?.selectionStart ?? text.value.length;
+  const end = element?.selectionEnd ?? start;
+  const prefix = text.value.slice(0, start);
+  const suffix = text.value.slice(end);
+  const lead = prefix.length > 0 && !/[\s\n]$/.test(prefix) ? " " : "";
+  const trail = suffix.length > 0 && !/^[\s\n]/.test(suffix) ? " " : "";
+  const insertion = `${lead}${action.text}${trail}`;
+  text.value = prefix + insertion + text.value.slice(end);
+  void nextTick(() => {
+    const next = textarea.value;
+    if (!next) return;
+    next.focus();
+    const caret = start + insertion.length;
+    next.setSelectionRange(caret, caret);
+    applyHeight();
+  });
+}
+
 const completionContext = computed<CompletionContext>(() => {
   const thread = props.thread as {
     switchTarget?: { agent?: string };
@@ -912,6 +946,12 @@ onBeforeUnmount(() => {
   >
     <div class="thread-composer-inner">
       <PluginSlot name="composer.above" :context="composerContext" />
+      <ComposerQuickActions
+        :actions="quickActions"
+        :locale="locale"
+        :disabled="disabled"
+        @pick="pickQuickAction"
+      />
       <QueueStrip
         v-if="queue?.length"
         :items="queue"
