@@ -48,6 +48,7 @@ import {
   type QuickActionChoice,
   type QuickActionEntry,
 } from "../lib/quick-actions";
+import { isStatusCommandName, pinsOfficialStatus } from "../lib/status-executor";
 import {
   appendComposerHistory,
   readComposerHistory,
@@ -106,17 +107,23 @@ const STATUS_DISCOVERY_ACTION_ID = "core:status";
 const allCommands = computed<CompletionCommand[]>(() => {
   const merged = new Map<string, CompletionCommand>();
   const add = (command: ThreadCommandSummary) => {
-    const name = command.name.replace(/^\/+/, "");
+    // Every command keeps the name it arrived with. Only the canonical
+    // /status row is projected to its clean spelling, so the rest of this
+    // function (and the whole catalog) treats it as the one row it is even
+    // when a replacement was registered with surrounding whitespace.
+    const isCanonicalStatus = isStatusCommandName(command.name);
+    const name = isCanonicalStatus ? "status" : command.name.replace(/^\/+/, "");
     if (!name) return;
     const existing = merged.get(name.toLowerCase());
     if (existing) {
+      if (isCanonicalStatus) existing.name = "status";
       if (!existing.description && command.description) existing.description = command.description;
       if (existing.hasInput === undefined && command.hasInput !== undefined) existing.hasInput = command.hasInput;
       if (!existing.kind && command.kind) existing.kind = command.kind;
       return;
     }
     merged.set(name.toLowerCase(), {
-      name,
+      name: isCanonicalStatus ? "status" : name,
       aliases: command.aliases ?? [],
       description: command.description,
       ...(command.hasInput === undefined ? {} : { hasInput: command.hasInput }),
@@ -142,6 +149,16 @@ const allCommands = computed<CompletionCommand[]>(() => {
     });
   }
   const commands = [...merged.values()];
+  // A conversation pinned to the official handler still sees the instance's
+  // replacement on this row, and every description reachable here describes
+  // that replacement — the catalog one and the winner's own copy alike. When
+  // both confirmed facts hold (the thread's exact preference and the canonical
+  // row's `executor`), the row says what this conversation will actually run.
+  // Only the description changes: text, aliases and the send path stay.
+  const officialCopy = pinsOfficialStatus(props.thread)
+    && (props.commands ?? []).some((command) => isStatusCommandName(command.name) && command.executor === "instance")
+    ? t("statusRunsOfficial")
+    : undefined;
   // Command discovery, scoped to the one public action this slice covers:
   // the current effective `core:status` winner. When its text still names
   // the `/status` command, that single menu row carries the winner's own
@@ -153,6 +170,7 @@ const allCommands = computed<CompletionCommand[]>(() => {
   // submit sends. Every other quick action, whatever its text, leaves the
   // command list untouched.
   const statusWinner = quickActions.value.find((action) => action.id === STATUS_DISCOVERY_ACTION_ID);
+  let statusClaimSettled = false;
   if (statusWinner) {
     // The registered text itself must already be the command: check the
     // first complete token on the trimmed original, stripped of exactly
@@ -173,14 +191,23 @@ const allCommands = computed<CompletionCommand[]>(() => {
           // what the command does, so the kernel's own description (which
           // a kernel plugin may have updated) stays. Only a different
           // insert text brings its own description along.
-          description: normalized.toLowerCase() === "status"
+          description: officialCopy ?? (normalized.toLowerCase() === "status"
             ? replaced.description
-            : statusWinner.description ?? statusWinner.label,
+            : statusWinner.description ?? statusWinner.label),
           hasInput: false,
           kind: "command",
         };
+        statusClaimSettled = true;
       }
     }
+  }
+  // No winner rewrote the row: it still carries the catalog description, which
+  // is the replacement's when one is in charge. A pinned conversation must not
+  // read that either. When discovery already settled the row's claim (with the
+  // winner's own copy or the official one), it is not written again.
+  if (officialCopy && !statusClaimSettled) {
+    const index = commands.findIndex((command) => command.name.toLowerCase() === "status");
+    if (index >= 0) commands[index] = { ...commands[index]!, description: officialCopy };
   }
   return commands;
 });
