@@ -822,6 +822,9 @@ export const test = base.extend<{ hub: MockHub }>({
           status: "open",
           prompt,
           createdAt: NOW,
+          // A current daemon reports the decisions the agent offered on the
+          // instance-scoped list; realtime frames stay legacy-shaped.
+          ...(kind === "permission" ? { availableOutcomes: ["allow_once", "reject_once"] as const } : {}),
         });
       },
     };
