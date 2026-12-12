@@ -112,7 +112,9 @@ export async function createRelayRuntime(
       const payload = envelope.payload as { event?: unknown } | undefined;
       if (!payload || typeof payload !== "object") return;
       try {
-        rpcWeb.broadcast(accountId, parseRealtimeEvent(payload.event));
+        // instanceId here is the authenticated connector identity bound to
+        // this socket, never a value taken from the event payload.
+        rpcWeb.broadcast(accountId, parseRealtimeEvent(payload.event), instanceId);
       } catch (err) {
         logger.warn("relay.rpc.event_invalid", "dropped an invalid realtime event", {
           instanceId,
@@ -290,7 +292,13 @@ export async function startRelayServer(options: StartRelayOptions): Promise<Runn
         socket.destroy();
         return;
       }
-      rpcWss.handleUpgrade(req, socket, head, (ws) => runtime.rpcWeb.register(accountId, ws));
+      let pluginAttribution = false;
+      try {
+        pluginAttribution = new URL(req.url ?? "", "http://localhost").searchParams.get("pluginAttribution") === "1";
+      } catch {
+        pluginAttribution = false;
+      }
+      rpcWss.handleUpgrade(req, socket, head, (ws) => runtime.rpcWeb.register(accountId, ws, { pluginAttribution }));
       return;
     }
     if (path === "/desktop/observe") {
