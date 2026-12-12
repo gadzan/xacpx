@@ -1082,6 +1082,7 @@ function botRemoved(): void {
         :has-more="pane?.hasMore ?? false"
         :instance-name="(id) => store.instanceNameFor(id)"
         :locale="locale"
+        :settled-interaction-id="settledFor?.interaction.id"
         @load-older="store.loadOlder(scope)"
         @fork="openFork($event)"
         @trace="openTrace($event)"

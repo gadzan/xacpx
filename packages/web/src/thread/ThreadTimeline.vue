@@ -40,7 +40,11 @@ const props = withDefaults(defineProps<{
   locale?: ThreadLocale | string;
   /** Friendly machine name for cross-machine switch boundaries. */
   instanceName?: (instanceId: string) => string;
-}>(), { shortcutActive: undefined });
+  /** The interaction this pane already confirms with its own receipt. The row
+   *  stands down for that one id, so a closure is never shown twice. A pane
+   *  holds one receipt at a time, so this is a single id, not a set. */
+  settledInteractionId?: string | null;
+}>(), { shortcutActive: undefined, settledInteractionId: undefined });
 
 const emit = defineEmits<{
   loadOlder: [];
@@ -76,7 +80,9 @@ interface TimelineRow {
   card?: TimelineCardMatch;
   context: TimelineCardContext;
   /** What the native fallback draws when no plugin card claims this event. */
-  display?: "message" | "parts" | "merged" | "switch" | "summary" | "failure";
+  display?: "message" | "parts" | "merged" | "switch" | "summary" | "failure" | "question-closed";
+  /** Verified closure facts for a `question-closed` row (id + outcome). */
+  closed?: ClosedQuestion;
   own?: boolean;
 }
 
@@ -113,6 +119,55 @@ function explicitTitle(event: ThreadEvent): string | undefined {
   return typeof label === "string" && label ? label : undefined;
 }
 function eventSummary(event: ThreadEvent): string { return explicitTitle(event) ?? event.kind; }
+/** How a question closed, in the vocabulary this end's own receipt already uses. */
+type ClosedQuestionStatus = "answered" | "cancelled" | "declined";
+interface ClosedQuestion { id: string; status: ClosedQuestionStatus }
+const CLOSED_QUESTION_LABEL: Record<ClosedQuestionStatus, Parameters<typeof threadText>[0]> = {
+  answered: "questionAnswered",
+  cancelled: "questionCancelled",
+  declined: "questionDeclined",
+};
+/**
+ * The one reader-visible trace of a question interaction closing: the kernel
+ * persists a `kind: "interaction"` event per status change, so a client that
+ * watched another end answer (or that reloads afterwards) can still tell
+ * "the question was answered" apart from the card simply vanishing. Only
+ * question closures count — permission/approval decisions never become a
+ * timeline row, and a still-open question is not feedback. The row reports
+ * the outcome only: the question body and the answer stay out of the timeline,
+ * and no answerer or device is invented because a reloaded timeline cannot
+ * know which client answered. Expired questions are deliberately not
+ * reported: expiry is a timer, not an answer, and the row must not present
+ * it as a closure someone made.
+ *
+ * Every fact the row needs is verified here, once, and the template renders the
+ * result as-is:
+ * - the id, because without it the record cannot be matched to a receipt;
+ * - `status: "cancelled"` — the runtime withdrew the pending question;
+ * - `status: "answered"` with the card's own gesture recorded in the answer:
+ *   `{action: "cancel"}` for 「取消」 and `{action: "decline"}` for 「拒绝」.
+ *   A question accepts any answer, so the kernel stores both gestures as
+ *   answered and reading the status alone would tell the other end "answered"
+ *   while this end's receipt says cancelled/declined. Only those exact records
+ *   count: a typed answer that happens to read "cancel"/"decline" is a real
+ *   answer, and every answer shape the row does not recognise stays answered.
+ *   The answer's content is never rendered.
+ */
+function closedQuestion(event: ThreadEvent): ClosedQuestion | null {
+  if (event.kind !== "interaction") return null;
+  const value = payload(event);
+  if (value.kind !== "question") return null;
+  if (typeof value.id !== "string" || !value.id) return null;
+  if (value.status === "cancelled") return { id: value.id, status: "cancelled" };
+  if (value.status !== "answered") return null;
+  const answer = value.answer;
+  const gesture = typeof answer === "object" && answer !== null && !Array.isArray(answer)
+    ? (answer as { action?: unknown }).action
+    : undefined;
+  if (gesture === "cancel") return { id: value.id, status: "cancelled" };
+  if (gesture === "decline") return { id: value.id, status: "declined" };
+  return { id: value.id, status: "answered" };
+}
 function isFailureEvent(event: ThreadEvent): boolean {
   const value = payload(event);
   return value.action === "turn.failed"
@@ -262,6 +317,25 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
       if (group.length > 0 && groupKey !== key) flush();
       if (group.length === 0) groupKey = key;
       group.push(event);
+      continue;
+    }
+    // Settled questions keep their place in the timeline after the card is
+    // gone. This runs before the failure/title fallbacks below so the row is
+    // driven by the interaction status alone — a payload without a title
+    // must not collapse into silence, and a failure-shaped payload (an error
+    // field rides along on some interaction payloads) must not turn a closure
+    // into an alert. Plugin cards still win above: a card that matches this
+    // event replaces the row, because `row.card` is checked first in the
+    // template and this branch is never reached for a claimed event.
+    const closed = closedQuestion(event);
+    if (closed) {
+      // The closure this pane already receipts in its composer area: nothing is
+      // drawn, and the surrounding message group is left unbroken because no
+      // timeline row appears at this position.
+      if (closed.id === props.settledInteractionId) continue;
+      flush();
+      rows.push({ key: `event:${event.id}`, kind: "interaction", event, context, display: "question-closed", closed, own: false });
+      hasConversation = true;
       continue;
     }
     if (event.kind === "switch") {
@@ -832,6 +906,16 @@ onBeforeUnmount(() => {
               :instance-name="instanceName"
               compact
             />
+            <div
+              v-else-if="row.display === 'question-closed' && row.closed"
+              class="thread-event thread-event-question-closed"
+              :data-test="`thread-interaction-${row.closed.status}`"
+              :data-interaction-id="row.closed.id"
+              role="status"
+            >
+              <Check :size="15" class="shrink-0" aria-hidden="true" />
+              <span>{{ t(CLOSED_QUESTION_LABEL[row.closed.status]) }}</span>
+            </div>
             <div v-else-if="row.display === 'failure'" class="thread-event-failure" data-test="thread-event-failed" role="alert">
               <TriangleAlert :size="15" class="shrink-0" aria-hidden="true" />
               <span>{{ failureText(row.event) }}</span>
@@ -990,6 +1074,14 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.thread-event-question-closed {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--fg-muted);
+  font-size: 0.8125rem;
+  line-height: 1.5;
 }
 .thread-event-failure {
   display: flex;
