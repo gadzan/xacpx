@@ -14,7 +14,7 @@ Slash 命令是内核服务，不是频道功能。所有输入界面共用同�
 
 - 频道输入通过 `ChannelBridge` 进入；Web 输入框调用 `plugin.commands.exec`，参数为 `{ instanceId, threadId, text }`，`handled === true` 时直接渲染 `reply`。
 - `handled === false` 或命令 RPC 不可用时，Web 输入框会把同一段文本交给 `turns.send`，不会显示命令错误。因此 `/etc/hosts` 这样的路径仍会到达 agent。
-- `plugin.commands.list` 返回 `{ commands: [{ name, aliases, description, usage? }] }` 供 Web 展示斜杠提示；输入框在第一次出现开头的 `/` 时懒加载。
+- `plugin.commands.list` 返回 `{ commands: [{ name, aliases, description, usage?, executor? }] }` 供 Web 展示斜杠提示；输入框在第一次出现开头的 `/` 时懒加载。
 - `CommandsPlugin.execute()` 只解析已注册的名字。未知的 `/foo` 会落回普通文本发给 Agent，不算命令错误。
 - 命令结果可以是文本、`{ text, threadId?, silent? }` 或它们的 Promise。
 - `threadId` 会把当前聊天绑定到 Thread（`/thread new`、`/thread use` 使用）。
@@ -103,6 +103,33 @@ export default function fleetStatus(ctx: Context): void {
 - 只有默认命令仍在加载时，卸载替换方才会回退到默认；若默认先停，命令直接消失，不会复活已停用的 handler。
 - 要恢复已停的默认，先停替换方再启默认；默认被覆盖期间启动会按重复被拒绝。
 - `replaces` 指向别的命令、目标未注册、目标不可替换、声明别名、或同时声明两个标志，均以 `duplicate-command` 拒绝且不注册任何东西。
+
+### 按会话选择官方处理器
+
+Web 输入框可以把单个会话钉回官方的 `/status` 处理器，而实例仍保留它的替换者。这里只复用现有的线程设置与现有的 RPC，不新增 RPC，也不新增入参：
+
+- **只影响精确的 `/status` 这一条命令**，且只用一个键：
+  `settings.composer.commandDefaults["/status"] = "default"`。
+- **写入**走 `threads.update` 并带 `expectedRevision`（现有的 CAS）。只改这一个键，`composer` 里其它设置原样带回，也不能用它选择其它命令。
+- **读取**在执行路径里：`plugin.commands.exec` 本来就要通过 `threads.get` 读回绑定的线程来做鉴权，同一份读回结果就提供了这个偏好。调用方无权访问的线程也无法指定处理器。
+- **撤销**就是删掉这个键（同样走 `threads.update`），该会话回到实例当前生效的处理器。
+- **未设置、值不认识、指向别的命令、别的线程、或官方默认已停**，一律保持实例当前生效的处理器；不从描述或插件名字猜。
+- **权限不变且不被绕过**：生效条目的 `ownerOnly` 与被替换默认命令的 `ownerOnly` 都仍在任何处理器运行前拦截。选官方只改变“谁执行”，不改变“按什么权限执行”。
+- `/status` 行上的 `executor` 是**实例事实**，不是会话事实：只要有替换者生效，即使该会话钉回了 `official`，它仍然报 `"instance"`。
+
+#### 列表行上的 `executor`
+
+`plugin.commands.list` 只给**一行**——`/status`——加可选字段 `executor`：
+
+| 值 | 含义 |
+| --- | --- |
+| `"instance"` | 当前有替换者生效，实例跑的是插件处理器 |
+| `"official"` | 跑的就是那个可被替换的默认命令 |
+| 省略 | 那条 `/status` 无法被钉（官方默认已不在运行），或这是别的命令 |
+
+该值取自内核里真实存活的条目，不看描述也不看插件名。**标志存在**才表示支持按会话选择；**标志的值**是实例当前状态，偏好可以从它切走。
+
+客户端兼容是单向的：请求形状不变，其它每一行保持原有键，早于该字段的客户端根本看不到它。所以缺失 `executor` 的含义是**未知**，而不是 `"official"`；旧客户端不展示切换入口，也不去猜一个值。
 
 ## 5. 频道行为
 

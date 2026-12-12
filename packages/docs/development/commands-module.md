@@ -102,6 +102,20 @@ Only `/status` opts in among built-ins, and a block may opt in for a default it 
 
 The replaced default's `ownerOnly` keeps applying for the replacement's whole lifetime, on top of the replacement's own rule. Unloading the replacement restores the default only while the default is still loaded; if the default was stopped first, the command disappears instead of reviving a stopped handler. To bring a stopped default back, stop the replacement first and then start the default again. Anything else — `replaces` naming another command, an unregistered or non-replaceable target, an alias claim, or both flags — is refused with `duplicate-command` and registers nothing.
 
+### Per-conversation choice of the official handler
+
+The Web composer can pin one conversation back to the official `/status` handler while the instance keeps its replacement. It reuses the existing thread settings and RPCs — no new RPC and no extra input field:
+
+- Only the exact `/status` command is affected, through one key: `settings.composer.commandDefaults["/status"] = "default"`.
+- Write it with `threads.update` plus `expectedRevision` (the existing CAS), sending every other `composer` setting back unchanged. No other command can be pinned.
+- The exec path reads it from the `threads.get` call it already makes for authorization, so a thread the caller cannot access cannot choose a handler.
+- Revoke by deleting that key. Unset, an unknown value, another command, another thread, or a stopped default all keep the instance's effective handler; nothing is inferred from descriptions or plugin names.
+- Both the effective entry's `ownerOnly` and the replaced default's still gate the call before any handler runs. Choosing the official handler changes which handler runs, never which policies apply.
+
+`plugin.commands.list` marks only the `/status` row with an optional `executor`: `"instance"` while a replacement is effective, `"official"` when the replaceable default itself runs, and absent when that `/status` cannot be pinned (the default is no longer loaded) or for any other command. The value comes from the live kernel entries, not from a description or plugin name, and it is an instance fact: a conversation pinned to `official` still reports `"instance"`.
+
+Compatibility is one-way: the request shape is unchanged and every other row keeps its old keys, so older clients simply do not see the field. A missing `executor` means **unknown**, not `"official"`, and an old client shows no switch affordance rather than guessing.
+
 ## Channel behavior
 
 - `channelId`, `accountId`, `chatKey`, and `senderId` come from the authenticated channel, not from message text.

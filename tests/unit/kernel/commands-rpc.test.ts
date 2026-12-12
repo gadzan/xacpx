@@ -488,3 +488,419 @@ test("replaces with a missing or mismatched target fails explicitly, registering
     await removeTemp(root);
   }
 });
+
+// Per-thread official-default preference: the Web exec RPC already reads
+// the bound thread back (threads.get) for authorization. When that
+// thread's validated settings pin composer.commandDefaults["/status"]
+// to exactly "default", this thread's exact /status resolves to the
+// still-alive official default the replacer shadows. Anything else —
+// unset, unrecognized, another thread, another command — keeps the
+// instance's currently effective handler. Chat execute() never reads
+// settings, so channel behavior is unchanged.
+test("a thread's /status default preference runs the official handler for that thread only", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-commands-status-pref-"));
+  const boot = await bootXacpxKernel({
+    dbPath: join(root, "xacpx.sqlite"),
+    stateDir: root,
+    instanceId: "i1",
+    workspaces: [{ name: "ws", cwd: root }],
+    runtime: { createEngine: () => engine() },
+  });
+
+  try {
+    const makeThread = async (title: string) => ((await boot.rpc.dispatch("threads.create", {
+      instanceId: "i1", kind: "direct", agent: "codex", workspace: "ws", title,
+    }) as { thread: { id: string } }).thread.id);
+    const first = await makeThread("Pref one");
+    const second = await makeThread("Pref two");
+    const exec = async (threadId: string, text: string) => await boot.rpc.dispatch("plugin.commands.exec", {
+      instanceId: "i1", threadId, text,
+    }) as { handled: boolean; reply?: string };
+    const setPreference = async (threadId: string, value: unknown) => {
+      const thread = ((await boot.rpc.dispatch("threads.get", { instanceId: "i1", threadId }) as {
+        thread: { revision: number };
+      }).thread);
+      return boot.rpc.dispatch("threads.update", {
+        instanceId: "i1", threadId, expectedRevision: thread.revision,
+        settings: { composer: { commandDefaults: value } },
+      });
+    };
+
+    let replaceCalls = 0;
+    const replacer = (ctx: import("cordis").Context) => {
+      ctx.commands.register(
+        { name: "/status", description: "Plugin status pref", replaces: "/status" },
+        () => { replaceCalls += 1; return "plugin-status"; },
+      );
+    };
+    replacer.inject = ["commands"];
+    boot.plugins.register({ id: "status-pref-replacer", version: "1.0.0", component: replacer });
+    await boot.rpc.dispatch("plugins.set", { pluginId: "status-pref-replacer", enabled: true });
+
+    // No preference anywhere: both threads run the replacement.
+    expect(await exec(first, "/status")).toEqual({ handled: true, reply: "plugin-status" });
+    expect(await exec(second, "/status")).toEqual({ handled: true, reply: "plugin-status" });
+    expect(replaceCalls).toBe(2);
+
+    // Pin thread one to the official default through the existing
+    // settings API and read it back validated.
+    await setPreference(first, { "/status": "default" });
+    const readBack = await boot.rpc.dispatch("threads.get", { instanceId: "i1", threadId: first }) as {
+      thread: { settings?: { composer?: { commandDefaults?: Record<string, unknown> } } };
+    };
+    expect(readBack.thread.settings?.composer?.commandDefaults?.["/status"]).toBe("default");
+    expect((await exec(first, "/status")).reply).toContain("Instance: i1");
+    expect(replaceCalls).toBe(2);
+    // The other thread is untouched.
+    expect(await exec(second, "/status")).toEqual({ handled: true, reply: "plugin-status" });
+    expect(replaceCalls).toBe(3);
+
+    // An unrecognized value is not a preference: effective handler wins.
+    await setPreference(first, { "/status": "official" });
+    expect(await exec(first, "/status")).toEqual({ handled: true, reply: "plugin-status" });
+    expect(replaceCalls).toBe(4);
+
+    // The preference is scoped to /status only: a fake /plugins pin
+    // cannot reroute the management command, and /status still honors
+    // its own pin.
+    await setPreference(first, { "/status": "default", "/plugins": "default" });
+    const plugins = await exec(first, "/plugins list");
+    expect(plugins.reply).toContain("plugin-router");
+    expect((await exec(first, "/status")).reply).toContain("Instance: i1");
+    expect(replaceCalls).toBe(4);
+
+    // Wrong instance or thread never executes under either preference.
+    await expect(boot.rpc.dispatch("plugin.commands.exec", {
+      instanceId: "i2", threadId: first, text: "/status",
+    })).rejects.toBeTruthy();
+    await expect(boot.rpc.dispatch("plugin.commands.exec", {
+      instanceId: "i1", threadId: "th_missing", text: "/status",
+    })).rejects.toBeTruthy();
+    expect(replaceCalls).toBe(4);
+
+    // Revoking the pin returns this thread to the replacement.
+    await setPreference(first, {});
+    expect(await exec(first, "/status")).toEqual({ handled: true, reply: "plugin-status" });
+    expect(replaceCalls).toBe(5);
+
+    // Pin again, then unload the replacer: the official default is the
+    // effective handler for everyone, with no drift from the pin.
+    await setPreference(first, { "/status": "default" });
+    await boot.rpc.dispatch("plugins.set", { pluginId: "status-pref-replacer", enabled: false });
+    expect((await exec(first, "/status")).reply).toContain("Instance: i1");
+    expect((await exec(second, "/status")).reply).toContain("Instance: i1");
+    expect(replaceCalls).toBe(5);
+
+    // Re-enable: the pin still applies to thread one only.
+    await boot.rpc.dispatch("plugins.set", { pluginId: "status-pref-replacer", enabled: true });
+    expect((await exec(first, "/status")).reply).toContain("Instance: i1");
+    expect(await exec(second, "/status")).toEqual({ handled: true, reply: "plugin-status" });
+    expect(replaceCalls).toBe(6);
+  } finally {
+    await boot.stop();
+    await removeTemp(root);
+  }
+});
+
+// The preference lives only on the authorized Web exec path. The chat
+// path (direct execute) never reads thread settings: a non-owner stays
+// refused by the replacer's merged ownerOnly rule even when the bound
+// thread pins /status to the official default.
+test("the /status preference never bypasses merged ownerOnly on the chat path", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-commands-status-pref-perm-"));
+  const boot = await bootXacpxKernel({
+    dbPath: join(root, "xacpx.sqlite"),
+    stateDir: root,
+    instanceId: "i1",
+    workspaces: [{ name: "ws", cwd: root }],
+    runtime: { createEngine: () => engine() },
+    config: { channel: { ownerIds: ["owner-1"] } } as never,
+  });
+
+  try {
+    const created = await boot.rpc.dispatch("threads.create", {
+      instanceId: "i1", kind: "direct", agent: "codex", workspace: "ws", title: "Pref perm",
+    }) as { thread: { id: string; revision: number } };
+    const threadId = created.thread.id;
+    let calls = 0;
+    const replacer = (ctx: import("cordis").Context) => {
+      ctx.commands.register(
+        { name: "/status", description: "Owner status pref", ownerOnly: true, replaces: "/status" },
+        () => { calls += 1; return "owner-status"; },
+      );
+    };
+    replacer.inject = ["commands"];
+    boot.plugins.register({ id: "status-pref-owner", version: "1.0.0", component: replacer });
+    await boot.rpc.dispatch("plugins.set", { pluginId: "status-pref-owner", enabled: true });
+    await boot.rpc.dispatch("threads.update", {
+      instanceId: "i1", threadId, expectedRevision: created.thread.revision,
+      settings: { composer: { commandDefaults: { "/status": "default" } } },
+    });
+
+    // Chat stranger: merged ownerOnly still refuses before any handler.
+    expect(await boot.commands.execute("/status", { instanceId: "i1", threadId, senderId: "stranger" }))
+      .toEqual({ text: expect.stringContaining("Only configured owners") });
+    expect(calls).toBe(0);
+    // Chat owner still reaches the replacement (no settings read here).
+    expect(await boot.commands.execute("/status", { instanceId: "i1", threadId, senderId: "owner-1" }))
+      .toEqual({ text: "owner-status" });
+    expect(calls).toBe(1);
+  } finally {
+    await boot.stop();
+    await removeTemp(root);
+  }
+});
+
+// The list row is the only place the Web can learn whether a per-thread
+// /status preference is supported and what runs today. Exactly one row —
+// /status — carries the optional `executor` flag; its value is the real
+// effective kernel entry ("official" when the default is in charge,
+// "instance" while a replacement is). The request shape is untouched and
+// every other row keeps its old keys, so an old client sees what it saw
+// before and simply ignores the extra field.
+test("plugin.commands.list marks only /status with the effective executor", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-commands-executor-flag-"));
+  const boot = await bootXacpxKernel({
+    dbPath: join(root, "xacpx.sqlite"),
+    stateDir: root,
+    instanceId: "i1",
+    workspaces: [{ name: "ws", cwd: root }],
+    runtime: { createEngine: () => engine() },
+  });
+
+  try {
+    const list = async (input: Record<string, unknown>) => (await boot.rpc.dispatch("plugin.commands.list", input) as {
+      commands: Array<Record<string, unknown>>;
+    }).commands;
+
+    // Old request shapes keep working: no input, or just instanceId.
+    for (const input of [{}, { instanceId: "i1" }]) {
+      const commands = await list(input);
+      const status = commands.find((command) => command.name === "/status");
+      expect(status?.executor).toBe("official");
+      // Only the /status row carries the flag.
+      const flagged = commands.filter((command) => Object.hasOwn(command, "executor"));
+      expect(flagged.map((command) => command.name)).toEqual(["/status"]);
+      // Every other row keeps exactly its old keys (old clients unaffected).
+      const others = commands.filter((command) => command.name !== "/status");
+      expect(others.length).toBeGreaterThan(5);
+      for (const command of others) {
+        expect(Object.keys(command).sort()).toEqual(
+          ["aliases", "description", "name", ...(command.usage === undefined ? [] : ["usage"])].sort(),
+        );
+      }
+    }
+
+    const replacer = (ctx: import("cordis").Context) => {
+      ctx.commands.register(
+        { name: "/status", description: "Plugin status flag", replaces: "/status" },
+        () => "plugin-status",
+      );
+    };
+    replacer.inject = ["commands"];
+    boot.plugins.register({ id: "status-flag-replacer", version: "1.0.0", component: replacer });
+    await boot.rpc.dispatch("plugins.set", { pluginId: "status-flag-replacer", enabled: true });
+
+    // A replacement is effective: the instance executor is the plugin's.
+    const replaced = (await list({ instanceId: "i1" })).find((command) => command.name === "/status");
+    expect(replaced).toMatchObject({ name: "/status", description: "Plugin status flag", executor: "instance" });
+
+    // The flag is an instance fact, not a per-thread one: a thread that
+    // pins /status keeps reporting the same effective entry in list.
+    const created = await boot.rpc.dispatch("threads.create", {
+      instanceId: "i1", kind: "direct", agent: "codex", workspace: "ws", title: "Flag",
+    }) as { thread: { id: string; revision: number } };
+    await boot.rpc.dispatch("threads.update", {
+      instanceId: "i1", threadId: created.thread.id, expectedRevision: created.thread.revision,
+      settings: { composer: { commandDefaults: { "/status": "default" } } },
+    });
+    const stillInstance = (await list({ instanceId: "i1" })).find((command) => command.name === "/status");
+    expect(stillInstance?.executor).toBe("instance");
+    // …while that thread really executes the official handler.
+    const pinned = await boot.rpc.dispatch("plugin.commands.exec", {
+      instanceId: "i1", threadId: created.thread.id, text: "/status",
+    }) as { reply?: string };
+    expect(pinned.reply).toContain("Instance: i1");
+
+    // Disabling the replacement returns the flag to the official entry.
+    await boot.rpc.dispatch("plugins.set", { pluginId: "status-flag-replacer", enabled: false });
+    const restored = (await list({ instanceId: "i1" })).find((command) => command.name === "/status");
+    expect(restored?.executor).toBe("official");
+    expect(restored?.description).toContain("bound thread");
+  } finally {
+    await boot.stop();
+    await removeTemp(root);
+  }
+});
+
+// Guard for the exact-name restriction inside the preference resolution:
+// the preference is about /status only. A second self-made replaceable
+// command with its own replacer must keep running ITS replacer while the
+// bound thread pins /status to the official default. Drop the exact
+// `/status` check and this test fails, because the thread's preference
+// would then send /probe to the official default too.
+test("a /status preference never reroutes another replaceable command", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-commands-status-guard-"));
+  const boot = await bootXacpxKernel({
+    dbPath: join(root, "xacpx.sqlite"),
+    stateDir: root,
+    instanceId: "i1",
+    workspaces: [{ name: "ws", cwd: root }],
+    runtime: { createEngine: () => engine() },
+  });
+
+  try {
+    const created = await boot.rpc.dispatch("threads.create", {
+      instanceId: "i1", kind: "direct", agent: "codex", workspace: "ws", title: "Guard",
+    }) as { thread: { id: string; revision: number } };
+    const threadId = created.thread.id;
+
+    let probeOfficialCalls = 0;
+    let probeReplacerCalls = 0;
+    const provide = (ctx: import("cordis").Context) => {
+      ctx.commands.register(
+        { name: "/probe", description: "Probe default", replaceable: true },
+        () => { probeOfficialCalls += 1; return "probe-default"; },
+      );
+    };
+    provide.inject = ["commands"];
+    const replaceProbe = (ctx: import("cordis").Context) => {
+      ctx.commands.register(
+        { name: "/probe", description: "Probe replacer", replaces: "/probe" },
+        () => { probeReplacerCalls += 1; return "probe-replacer"; },
+      );
+    };
+    replaceProbe.inject = ["commands"];
+    const replaceStatus = (ctx: import("cordis").Context) => {
+      ctx.commands.register(
+        { name: "/status", description: "Plugin status guard", replaces: "/status" },
+        () => "status-replacer",
+      );
+    };
+    replaceStatus.inject = ["commands"];
+    boot.plugins.register({ id: "guard-probe-default", version: "1.0.0", component: provide });
+    boot.plugins.register({ id: "guard-probe-replacer", version: "1.0.0", component: replaceProbe });
+    boot.plugins.register({ id: "guard-status-replacer", version: "1.0.0", component: replaceStatus });
+    for (const id of ["guard-probe-default", "guard-probe-replacer", "guard-status-replacer"]) {
+      await boot.rpc.dispatch("plugins.set", { pluginId: id, enabled: true });
+    }
+
+    // Pin this thread's /status to the official default.
+    await boot.rpc.dispatch("threads.update", {
+      instanceId: "i1", threadId, expectedRevision: created.thread.revision,
+      settings: { composer: { commandDefaults: { "/status": "default" } } },
+    });
+
+    const exec = async (text: string) => await boot.rpc.dispatch("plugin.commands.exec", {
+      instanceId: "i1", threadId, text,
+    }) as { handled: boolean; reply?: string };
+
+    // /status honors the pin; /probe keeps its own replacer.
+    expect((await exec("/status")).reply).toContain("Instance: i1");
+    expect(await exec("/probe")).toEqual({ handled: true, reply: "probe-replacer" });
+    expect(probeReplacerCalls).toBe(1);
+    expect(probeOfficialCalls).toBe(0);
+
+    // /probe's own default still exists and is not reachable by the pin.
+    expect((await exec("/probe again")).reply).toBe("probe-replacer");
+    expect(probeReplacerCalls).toBe(2);
+    expect(probeOfficialCalls).toBe(0);
+
+    // The /status list row still reports the instance executor (the
+    // replacer), because the flag is an instance fact, not the pin.
+    const statusRow = (await boot.rpc.dispatch("plugin.commands.list", { instanceId: "i1" }) as {
+      commands: Array<{ name: string; executor?: string }>;
+    }).commands.find((command) => command.name === "/status");
+    expect(statusRow?.executor).toBe("instance");
+    const probeRow = (await boot.rpc.dispatch("plugin.commands.list", { instanceId: "i1" }) as {
+      commands: Array<Record<string, unknown>>;
+    }).commands.find((command) => command.name === "/probe");
+    expect(probeRow && Object.hasOwn(probeRow, "executor")).toBe(false);
+  } finally {
+    await boot.stop();
+    await removeTemp(root);
+  }
+});
+
+// Registration normalizes the name (`/STATUS`, ` /status ` are the same
+// command), but the list keeps the provider's own spelling for display.
+// The executor flag must therefore be decided by the normalized name —
+// otherwise a legitimately registered uppercase or padded replacer
+// takes over /status while the row loses its flag and the Web never
+// learns the per-thread choice exists.
+test("a non-canonical /status spelling still marks the row's executor", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-commands-executor-normalize-"));
+  const boot = await bootXacpxKernel({
+    dbPath: join(root, "xacpx.sqlite"),
+    stateDir: root,
+    instanceId: "i1",
+    workspaces: [{ name: "ws", cwd: root }],
+    runtime: { createEngine: () => engine() },
+  });
+
+  try {
+    const list = async () => (await boot.rpc.dispatch("plugin.commands.list", { instanceId: "i1" }) as {
+      commands: Array<Record<string, unknown>>;
+    }).commands;
+
+    // Baseline: canonical official row carries the flag.
+    expect((await list()).find((command) => command.name === "/status")?.executor).toBe("official");
+
+    let calls = 0;
+    const upper = (ctx: import("cordis").Context) => {
+      ctx.commands.register(
+        { name: "/STATUS", description: "Upper status", replaces: "/status" },
+        () => { calls += 1; return "upper-status"; },
+      );
+    };
+    upper.inject = ["commands"];
+    boot.plugins.register({ id: "status-upper", version: "1.0.0", component: upper });
+    await boot.rpc.dispatch("plugins.set", { pluginId: "status-upper", enabled: true });
+
+    // It really became the effective handler for /status.
+    const created = await boot.rpc.dispatch("threads.create", {
+      instanceId: "i1", kind: "direct", agent: "codex", workspace: "ws", title: "Upper",
+    }) as { thread: { id: string } };
+    const exec = async (threadId: string, text: string) => await boot.rpc.dispatch("plugin.commands.exec", {
+      instanceId: "i1", threadId, text,
+    }) as { handled: boolean; reply?: string };
+    expect(await exec(created.thread.id, "/status")).toEqual({ handled: true, reply: "upper-status" });
+    expect(calls).toBe(1);
+
+    // The row keeps the provider's spelling for display, but must still
+    // report the instance executor.
+    const rows = (await list()).filter((command) => String(command.name).toLowerCase().trim() === "/status");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ name: "/STATUS", description: "Upper status", executor: "instance" });
+
+    // A padded, lower-case replacer behaves the same way.
+    await boot.rpc.dispatch("plugins.set", { pluginId: "status-upper", enabled: false });
+    const padded = (ctx: import("cordis").Context) => {
+      ctx.commands.register(
+        { name: "  /status  ", description: "Padded status", replaces: "/status" },
+        () => "padded-status",
+      );
+    };
+    padded.inject = ["commands"];
+    boot.plugins.register({ id: "status-padded", version: "1.0.0", component: padded });
+    await boot.rpc.dispatch("plugins.set", { pluginId: "status-padded", enabled: true });
+    const paddedRow = (await list()).filter((command) => String(command.name).toLowerCase().trim() === "/status");
+    expect(paddedRow).toHaveLength(1);
+    expect(paddedRow[0]).toMatchObject({ executor: "instance" });
+    expect(await exec(created.thread.id, "/status")).toEqual({ handled: true, reply: "padded-status" });
+
+    // The per-thread preference still resolves by canonical name.
+    const thread = (await boot.rpc.dispatch("threads.get", { instanceId: "i1", threadId: created.thread.id }) as {
+      thread: { revision: number };
+    }).thread;
+    await boot.rpc.dispatch("threads.update", {
+      instanceId: "i1", threadId: created.thread.id, expectedRevision: thread.revision,
+      settings: { composer: { commandDefaults: { "/status": "default" } } },
+    });
+    expect((await exec(created.thread.id, "/status")).reply).toContain("Instance: i1");
+    expect((await list()).filter((command) => String(command.name).toLowerCase().trim() === "/status")[0]).toMatchObject({ executor: "instance" });
+  } finally {
+    await boot.stop();
+    await removeTemp(root);
+  }
+});

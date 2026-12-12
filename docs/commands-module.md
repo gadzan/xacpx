@@ -14,7 +14,7 @@ inbound text
 
 - Channel input enters through `ChannelBridge`; the Web composer calls `plugin.commands.exec` with `{ instanceId, threadId, text }` and renders `reply` when `handled === true`.
 - When `handled === false`, or the command RPC is unavailable, the Web composer sends the same text through `turns.send` without surfacing a command error. Paths such as `/etc/hosts` therefore still reach the agent.
-- `plugin.commands.list` returns `{ commands: [{ name, aliases, description, usage? }] }` for Web slash hints; the composer loads it lazily on the first leading `/`.
+- `plugin.commands.list` returns `{ commands: [{ name, aliases, description, usage?, executor? }] }` for Web slash hints; the composer loads it lazily on the first leading `/`.
 - `CommandsPlugin.execute()` parses only registered names. An unknown `/foo` falls through and is sent to the agent as ordinary text; it is not a command error.
 - A command result can be text, `{ text, threadId?, silent? }`, or a promise of either.
 - `threadId` binds the current chat to a Thread (used by `/thread new` and `/thread use`).
@@ -103,6 +103,33 @@ export default function fleetStatus(ctx: Context): void {
 - Unloading the replacement restores the default only while the default is still loaded. If the default was stopped first, the command disappears instead of reviving a stopped handler.
 - To bring a stopped default back, stop the replacement first and then start the default again; starting a default while a replacement still covers it is refused as a duplicate.
 - A `replaces` that names another command, a target that is not registered, a target that is not replaceable, an alias claim, or declaring both flags is refused with `duplicate-command` and registers nothing.
+
+### Per-conversation choice of the official handler
+
+The Web composer may pin one conversation back to the official `/status` handler while the instance keeps its replacement. It reuses the existing thread settings and the existing RPCs — no new RPC, no extra input field:
+
+- **Only the exact `/status` command is affected**, and only this one key:
+  `settings.composer.commandDefaults["/status"] = "default"`.
+- **Write** it through `threads.update` with `expectedRevision` (the existing CAS). Only that key changes; every other setting inside `composer` is sent back unchanged, and no other command can be pinned.
+- **Read** it in the exec path: `plugin.commands.exec` already reads the bound thread back through `threads.get` for authorization, and that same read supplies the preference. A thread the caller cannot access cannot set the handler.
+- **Revoke** by deleting that key (again through `threads.update`); the conversation returns to whatever the instance runs.
+- **Unset, an unknown value, another command, another thread, or a stopped default** all keep the instance's currently effective handler. Nothing is guessed from descriptions or plugin names.
+- **Authorization is unchanged and never bypassed**: the effective entry's `ownerOnly` and the replaced default's `ownerOnly` both still gate the call before any handler runs. Choosing the official handler changes which handler runs, never which policies apply.
+- The `executor` field on the `/status` row is an **instance fact**, not a per-thread one: it keeps saying `"instance"` while a replacement is effective, even in a conversation that pins itself to `official`.
+
+#### `executor` on the list row
+
+`plugin.commands.list` marks **exactly one row**, `/status`, with an optional `executor`:
+
+| value | meaning |
+| --- | --- |
+| `"instance"` | a replacement is effective right now; the instance runs the plugin handler |
+| `"official"` | the replaceable default itself runs |
+| absent | that `/status` cannot be pinned (the official default is no longer loaded), or this is any other command |
+
+The value is read from the live kernel entries, never from a description or a plugin name. Its **presence** is what tells a client the per-conversation preference is supported; its **value** is the instance's current state, which a preference can move away from.
+
+Client compatibility is one-way by design: the request shape is unchanged, every other row keeps exactly its old keys, and a client that predates this field simply does not see it. A missing `executor` therefore means **unknown** — not `"official"` — so an old client shows no switch affordance rather than guessing.
 
 ## 5. Channel behavior
 
