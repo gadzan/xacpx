@@ -986,7 +986,10 @@ export function createThreadEngine(client: ThreadClient) {
     interactionOfferFollowUps.clear();
     turnWorkItems.clear();
     settledTurnIds.clear();
-    data.commands = {};
+    // In-place clear: replacing the record with a plain {} would drop
+    // its shallow reactivity, and later catalog fills would stop
+    // re-rendering mounted consumers (the pane menu computed).
+    for (const key of Object.keys(data.commands)) delete data.commands[key];
     commandLoads.clear();
     pendingRefreshEpochs.clear();
     // The per-instance plugin directory is account-owned too.
@@ -2314,7 +2317,7 @@ export function createThreadEngine(client: ThreadClient) {
     recentNamespace = null;
     recentNamespaceSignal.value = null;
     accountEpoch += 1;
-    data.commands = {};
+    for (const key of Object.keys(data.commands)) delete data.commands[key];
     data.plugins = [];
     data.pluginsByInstance = {};
     data.pluginStates = {};

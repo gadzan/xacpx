@@ -1382,6 +1382,42 @@ describe("thread store slash commands", () => {
     expect(calls).toBe(2);
   });
 
+  it("keeps a mounted consumer reactive to catalog fills after an account switch", async () => {
+    let acmeOn = false;
+    const serverCommands = () => [
+      ...Array.from({ length: 11 }, (_, i) => ({
+        name: i === 0 ? "/status" : `/cmd${i}`,
+        aliases: [],
+        description: `Command ${i}`,
+      })),
+      ...(acmeOn ? [{ name: "/acme", aliases: [], description: "Acme command" }] : []),
+    ];
+    const fake = fakeClient({
+      "plugin.commands.list": () => ({ commands: serverCommands() }),
+    });
+    (fake.client as unknown as { config?: () => Promise<{ hostMode?: string }> }).config = async () => ({ hostMode: "local" });
+    const store = createThreadEngine(fake.client);
+    // The pane's menu source: a computed over the catalog table, created
+    // before any account activity (as a mounted ThreadPane would).
+    const menuCommands = computed(() => store.commandsFor("i1"));
+    expect(menuCommands.value).toEqual([]);
+
+    // Login/account initialization replaces the catalog generation.
+    store.setRecentNamespace("relay:alice");
+    await store.loadCommands("i1");
+    expect(store.commandsFor("i1")).toHaveLength(11);
+    await nextTick();
+    expect(menuCommands.value.map((c) => c.name)).toContain("/status");
+    expect(menuCommands.value).toHaveLength(11);
+
+    // A post-toggle hot refresh after the switch re-renders too.
+    acmeOn = true;
+    store.ingest({ type: "plugin.changed", pluginId: "acme", enabled: true, revision: 2 });
+    await vi.waitFor(() => expect(store.commandsFor("i1").map((c) => c.name)).toContain("/acme"));
+    await nextTick();
+    expect(menuCommands.value.map((c) => c.name)).toContain("/acme");
+  });
+
   it("records a handled reply and leaves an unhandled command to turns.send", async () => {
     const fake = fakeClient({
       "plugin.commands.exec": (input) => String((input as { text: string }).text) === "/help"
