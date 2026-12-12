@@ -81,13 +81,21 @@ const heading = computed(() => isPermission.value
   ? (zh.value ? "权限请求" : "Permission request")
   : (zh.value ? "需要你的回答" : "Your answer needed"));
 const prompt = computed(() => props.interaction.prompt || (isPermission.value ? t("permissionRequired") : ""));
-const permissionOutcomes = computed<Array<{ value: string; label: string }>>(() => [
-  { value: "allow_once", label: t("permissionAllowOnce") },
-  { value: "allow_always", label: t("permissionAllowAlways") },
-  { value: "reject_once", label: t("permissionRejectOnce") },
-  { value: "reject_always", label: t("permissionRejectAlways") },
-  { value: "cancel", label: t("permissionCancel") },
-]);
+const permissionOutcomes = computed<Array<{ value: string; label: string }>>(() => {
+  const choices = [
+    { value: "allow_once", label: t("permissionAllowOnce") },
+    { value: "allow_always", label: t("permissionAllowAlways") },
+    { value: "reject_once", label: t("permissionRejectOnce") },
+    { value: "reject_always", label: t("permissionRejectAlways") },
+  ];
+  // Only the decisions this request actually offers. An absent list is a
+  // legacy interaction that never reported one; it must not be read as
+  // "offers nothing".
+  const offered = props.interaction.availableOutcomes;
+  return offered === undefined ? choices : choices.filter((choice) => offered.includes(choice.value as never));
+});
+/** Cancelling dismisses the request; it is never one of the offered decisions. */
+const offersNothing = computed(() => props.interaction.availableOutcomes?.length === 0);
 /** Kernel-confirmed receipt in the reader's language — the raw outcome code
  *  (`accepted`, `declined`, …) is internal state, never user copy. For a
  *  permission the kernel-confirmed answer code is the reliable source, so a
@@ -363,7 +371,7 @@ defineExpose({ finish, fail });
         </span>
       </header>
       <p class="thread-interaction-prompt">{{ prompt }}</p>
-      <div v-if="!settled" class="thread-permission-actions">
+      <div v-if="!settled && permissionOutcomes.length > 0" class="thread-permission-actions">
         <button
           v-for="option in permissionOutcomes"
           :key="option.value"
@@ -375,7 +383,17 @@ defineExpose({ finish, fail });
           @click="choosePermission(option.value)"
         >{{ option.label }}</button>
       </div>
+      <p v-if="offersNothing" class="thread-interaction-note" data-test="thread-permission-no-offer">{{ t("permissionNoOfferedChoice") }}</p>
       <p v-if="errorCode" class="thread-interaction-error" role="alert" data-test="thread-interaction-error" :title="errorCode">{{ errorLabel }}</p>
+      <div v-if="!settled" class="thread-permission-dismiss">
+        <button
+          type="button"
+          class="thread-interaction-secondary"
+          data-test="thread-permission-cancel"
+          :disabled="submitting"
+          @click="requestCancel"
+        >{{ t("permissionDismiss") }}</button>
+      </div>
       <p v-else-if="settled" class="thread-interaction-outcome" role="status" data-test="thread-interaction-outcome">{{ outcomeLabel }}</p>
     </div>
 
@@ -655,6 +673,16 @@ defineExpose({ finish, fail });
   display: flex;
   flex-wrap: wrap;
   gap: 0.375rem;
+}
+.thread-permission-dismiss {
+  display: flex;
+  justify-content: flex-start;
+}
+.thread-interaction-note {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+  line-height: 1.45;
 }
 .thread-permission-action,
 .thread-interaction-primary,

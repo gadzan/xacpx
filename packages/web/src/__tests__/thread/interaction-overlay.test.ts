@@ -83,7 +83,7 @@ describe("ThreadInteractionForm overlay", () => {
   });
 
   it("emits allow_always and reject values unchanged", async () => {
-    for (const value of ["allow_always", "reject_once", "reject_always", "cancel"] as const) {
+    for (const value of ["allow_always", "reject_once", "reject_always"] as const) {
       const wrapper = mount(ThreadInteractionForm, {
         props: { interaction: makeInteraction("t1", { kind: "permission", prompt: "Run tests?" }), agentName: "Codex" },
       });
@@ -92,6 +92,14 @@ describe("ThreadInteractionForm overlay", () => {
       expect(wrapper.emitted("submit")?.[0]).toEqual([value]);
       wrapper.unmount();
     }
+    // Cancelling dismisses the request; it is never submitted as a decision.
+    const cancelling = mount(ThreadInteractionForm, {
+      props: { interaction: makeInteraction("t1", { kind: "permission", prompt: "Run tests?" }), agentName: "Codex" },
+    });
+    wrappers.push(cancelling);
+    await cancelling.get('[data-test="thread-permission-cancel"]').trigger("click");
+    expect(cancelling.emitted("submit")).toBeUndefined();
+    expect(cancelling.emitted("cancel")).toHaveLength(1);
   });
 
   it("submits a question once and blocks double submits", async () => {

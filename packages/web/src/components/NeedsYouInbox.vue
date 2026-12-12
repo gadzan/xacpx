@@ -55,7 +55,9 @@ const COPY = {
     questionBadge: "Question",
     openThread: "Open thread",
     approve: "Approve",
+    allowAlways: "Allow always",
     reject: "Deny",
+    rejectAlways: "Always reject",
     answer: "Answer",
     sending: "Sending…",
     answerPlaceholder: "Type an answer…",
@@ -84,7 +86,9 @@ const COPY = {
     questionBadge: "提问",
     openThread: "打开会话",
     approve: "批准",
+    allowAlways: "始终允许",
     reject: "拒绝",
+    rejectAlways: "始终拒绝",
     answer: "回答",
     sending: "发送中…",
     answerPlaceholder: "输入回答…",
@@ -141,6 +145,39 @@ function entryKey(entry: NeedsYouEntry): string {
 
 function isBusy(entry: NeedsYouEntry): boolean {
   return Boolean(busy[entryKey(entry)]);
+}
+
+type PermissionAnswerButton = { testId: string; label: string; answer: string; allow: boolean };
+
+/** The decisions this permission request actually offers. An absent list is a
+ *  legacy interaction and keeps the previous approve/deny pair; an explicitly
+ *  empty one offers no decision at all. A generic "Approve" never stands in
+ *  for a persistent grant: when the only allow the agent offered lasts, the
+ *  button says so instead of quietly choosing it. */
+function permissionButtons(entry: NeedsYouEntry): PermissionAnswerButton[] {
+  const offered = entry.interaction.availableOutcomes;
+  const allow = offered === undefined ? "allow_once"
+    : offered.includes("allow_once") ? "allow_once"
+      : offered.includes("allow_always") ? "allow_always" : undefined;
+  const reject = offered === undefined ? "reject_once"
+    : offered.includes("reject_once") ? "reject_once"
+      : offered.includes("reject_always") ? "reject_always" : undefined;
+  return [
+    ...(allow
+      ? [{
+        testId: allow === "allow_once" ? "needs-you-approve" : "needs-you-allow-always",
+        label: allow === "allow_once" ? copy.value.approve : copy.value.allowAlways,
+        answer: allow, allow: true,
+      }]
+      : []),
+    ...(reject
+      ? [{
+        testId: reject === "reject_once" ? "needs-you-reject" : "needs-you-reject-always",
+        label: reject === "reject_once" ? copy.value.reject : copy.value.rejectAlways,
+        answer: reject, allow: false,
+      }]
+      : []),
+  ];
 }
 
 function kindLabel(entry: NeedsYouEntry): string {
@@ -456,16 +493,21 @@ const overrideContextKey = computed(() => [
               </button>
             </form>
 
-            <div v-else class="inbox-permission-actions">
-              <button type="button" class="inbox-approve" data-test="needs-you-approve" :disabled="isBusy(entry)" @click="answer(entry, 'allow_once')">
-                <LoaderCircle v-if="isBusy(entry)" :size="13" class="spinning" aria-hidden="true" />
-                <Check v-else :size="13" aria-hidden="true" />
-                <span v-if="isBusy(entry)" data-test="needs-you-busy">{{ copy.sending }}</span>
-                <span v-else>{{ copy.approve }}</span>
-              </button>
-              <button type="button" class="inbox-deny" data-test="needs-you-reject" :disabled="isBusy(entry)" @click="answer(entry, 'reject_once')">
-                <CircleX :size="13" aria-hidden="true" />
-                <span>{{ copy.reject }}</span>
+            <div v-else-if="permissionButtons(entry).length > 0" class="inbox-permission-actions">
+              <button
+                v-for="button in permissionButtons(entry)"
+                :key="button.testId"
+                type="button"
+                :class="button.allow ? 'inbox-approve' : 'inbox-deny'"
+                :data-test="button.testId"
+                :disabled="isBusy(entry)"
+                @click="answer(entry, button.answer)"
+              >
+                <LoaderCircle v-if="isBusy(entry) && button.allow" :size="13" class="spinning" aria-hidden="true" />
+                <Check v-else-if="button.allow" :size="13" aria-hidden="true" />
+                <CircleX v-else :size="13" aria-hidden="true" />
+                <span v-if="isBusy(entry) && button.allow" data-test="needs-you-busy">{{ copy.sending }}</span>
+                <span v-else>{{ button.label }}</span>
               </button>
             </div>
           </footer>
