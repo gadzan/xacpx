@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
+import { nextTick } from "vue";
 import ThreadPane from "../../thread/ThreadPane.vue";
 import { createThreadEngine, type ThreadEngine, type ThreadScope } from "../../thread/store";
 import { fakeClient, makeInteraction, makeThread } from "./helpers";
@@ -224,5 +225,225 @@ describe("Ask User draft while switching conversations", () => {
     await flushPromises();
     expect(store.interactionDraft(scopeA, "ask-old")).toBe("");
     other.unmount();
+  });
+});
+
+describe("focus after an interaction is settled elsewhere", () => {
+  const scopeA: ThreadScope = { instanceId: "i1", threadId: "t1" };
+  const scopeB: ThreadScope = { instanceId: "i1", threadId: "t2" };
+  const respondCalls = (fake: ReturnType<typeof fakeClient>) =>
+    fake.calls.filter((call) => call.name === "interactions.respond").length;
+  const composerOf = (wrapper: ReturnType<typeof mountPane>) =>
+    wrapper.get('[data-test="thread-composer-text"]').element as HTMLTextAreaElement;
+  // Real focus needs a connected tree: mount attached to document.body.
+  function mountAttachedPane(store: ThreadEngine, scope: ThreadScope) {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    return mount(ThreadPane, { props: { scope, store, autoLoad: false }, attachTo: host });
+  }
+
+  function settleElsewhere(store: ThreadEngine, interaction: ReturnType<typeof makeInteraction>) {
+    store.ingest({ type: "interaction.updated", interaction });
+  }
+
+  function stubPointerFine(matches: boolean) {
+    const original = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes("pointer") ? matches : false,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+      onchange: null,
+    })) as typeof window.matchMedia;
+    return () => { window.matchMedia = original; };
+  }
+
+  it("returns focus to this pane's composer when a focused permission button is settled elsewhere", async () => {
+    const fake = fakeClient({});
+    const store = createThreadEngine(fake.client);
+    store.ensurePane(scopeA);
+    const paneState = store.pane(scopeA)!;
+    paneState.thread = makeThread({ id: "t1", title: "t1" });
+    paneState.interactions = [makeInteraction("t1", {
+      id: "perm-1", kind: "permission", prompt: "Run it?", status: "open",
+      availableOutcomes: ["allow_once", "allow_always", "reject_once", "reject_always"],
+    })];
+    const pane = mountAttachedPane(store, scopeA);
+    const button = pane.get('[data-test="thread-permission-allow_once"]').element as HTMLButtonElement;
+    button.focus();
+    expect(document.activeElement).toBe(button);
+
+    settleElsewhere(store, makeInteraction("t1", {
+      id: "perm-1", kind: "permission", prompt: "Run it?", status: "answered", answer: "allow_once",
+      availableOutcomes: ["allow_once", "allow_always", "reject_once", "reject_always"],
+    }));
+    await flushPromises();
+    await nextTick();
+
+    expect(pane.find('[data-test="thread-permission"]').exists()).toBe(false);
+    expect(document.activeElement).toBe(composerOf(pane));
+    expect(respondCalls(fake)).toBe(0);
+    pane.unmount();
+  });
+
+  it("returns focus to this pane's composer when the ask textarea is settled elsewhere mid-typing", async () => {
+    const fake = fakeClient({});
+    const store = createThreadEngine(fake.client);
+    seedOpenQuestion(store, scopeA, "ask-a");
+    const pane = mountAttachedPane(store, scopeA);
+    const answer = pane.get('[data-test="thread-question-answer"]').element as HTMLTextAreaElement;
+    answer.focus();
+    await pane.get('[data-test="thread-question-answer"]').setValue("unsent draft");
+    expect(document.activeElement).toBe(answer);
+
+    settleElsewhere(store, makeInteraction("t1", { id: "ask-a", status: "answered", answer: "elsewhere" }));
+    await flushPromises();
+    await nextTick();
+
+    expect(document.activeElement).toBe(composerOf(pane));
+    expect(respondCalls(fake)).toBe(0);
+    pane.unmount();
+  });
+
+  it("does not steal focus when focus left the card before the settle arrived", async () => {
+    const fake = fakeClient({});
+    const store = createThreadEngine(fake.client);
+    seedOpenQuestion(store, scopeA, "ask-a");
+    const pane = mountAttachedPane(store, scopeA);
+    const answer = pane.get('[data-test="thread-question-answer"]').element as HTMLTextAreaElement;
+    answer.focus();
+    await pane.get('[data-test="thread-question-answer"]').setValue("unsent draft");
+    expect(document.activeElement).toBe(answer);
+
+    // The reader deliberately leaves the card (blur to <body>) and pauses;
+    // only later does the other end settle the item. The stale focus record
+    // must not pull focus back into the composer.
+    answer.blur();
+    await nextTick();
+    expect(document.activeElement).toBe(document.body);
+
+    settleElsewhere(store, makeInteraction("t1", { id: "ask-a", status: "answered", answer: "elsewhere" }));
+    await flushPromises();
+    await nextTick();
+
+    expect(document.activeElement).toBe(document.body);
+    expect(composerOf(pane)).not.toBe(document.activeElement);
+    pane.unmount();
+  });
+
+  it("does not steal focus when the card never held it", async () => {
+    const fake = fakeClient({});
+    const store = createThreadEngine(fake.client);
+    seedOpenQuestion(store, scopeA, "ask-a");
+    const pane = mountPane(store, scopeA);
+    document.body.focus();
+    expect(document.activeElement).toBe(document.body);
+
+    settleElsewhere(store, makeInteraction("t1", { id: "ask-a", status: "answered", answer: "elsewhere" }));
+    await flushPromises();
+    await nextTick();
+
+    expect(document.activeElement).toBe(document.body);
+    pane.unmount();
+  });
+
+  it("leaves focus with a successor question instead of the composer", async () => {
+    const fake = fakeClient({});
+    const store = createThreadEngine(fake.client);
+    seedOpenQuestion(store, scopeA, "ask-a");
+    const pane = mountAttachedPane(store, scopeA);
+    const answer = pane.get('[data-test="thread-question-answer"]').element as HTMLTextAreaElement;
+    answer.focus();
+
+    const paneState = store.pane(scopeA)!;
+    paneState.interactions = [
+      makeInteraction("t1", { id: "ask-a", status: "answered", answer: "elsewhere" }),
+      makeInteraction("t1", { id: "ask-b", status: "open", prompt: "Next?" }),
+    ];
+    await flushPromises();
+    await nextTick();
+    await nextTick();
+
+    const successor = pane.get('[data-test="thread-question-answer"]').element as HTMLTextAreaElement;
+    expect(successor).not.toBe(answer);
+    expect(document.activeElement).toBe(successor);
+    expect(respondCalls(fake)).toBe(0);
+    pane.unmount();
+  });
+
+  it("never moves focus into the neighbouring pane", async () => {
+    const fake = fakeClient({});
+    const store = createThreadEngine(fake.client);
+    seedOpenQuestion(store, scopeA, "ask-a");
+    seedOpenQuestion(store, scopeB, "ask-b");
+    const paneA = mountAttachedPane(store, scopeA);
+    const paneB = mountAttachedPane(store, scopeB);
+    (paneA.get('[data-test="thread-question-answer"]').element as HTMLTextAreaElement).focus();
+    const otherAnswer = paneB.get('[data-test="thread-question-answer"]').element as HTMLTextAreaElement;
+    otherAnswer.focus();
+    expect(document.activeElement).toBe(otherAnswer);
+
+    settleElsewhere(store, makeInteraction("t1", { id: "ask-a", status: "answered", answer: "elsewhere" }));
+    await flushPromises();
+    await nextTick();
+
+    expect(document.activeElement).toBe(otherAnswer);
+    expect(respondCalls(fake)).toBe(0);
+    paneA.unmount();
+    paneB.unmount();
+  });
+
+  it("keeps the soft keyboard closed on coarse pointers when the reader was not editing", async () => {
+    const restore = stubPointerFine(false);
+    try {
+      const fake = fakeClient({});
+      const store = createThreadEngine(fake.client);
+      store.ensurePane(scopeA);
+      const paneState = store.pane(scopeA)!;
+      paneState.thread = makeThread({ id: "t1", title: "t1" });
+      paneState.interactions = [makeInteraction("t1", {
+        id: "perm-1", kind: "permission", prompt: "Run it?", status: "open",
+        availableOutcomes: ["allow_once", "allow_always", "reject_once", "reject_always"],
+      })];
+      const pane = mountAttachedPane(store, scopeA);
+      (pane.get('[data-test="thread-permission-allow_once"]').element as HTMLButtonElement).focus();
+
+      settleElsewhere(store, makeInteraction("t1", {
+        id: "perm-1", kind: "permission", prompt: "Run it?", status: "answered", answer: "allow_once",
+        availableOutcomes: ["allow_once", "allow_always", "reject_once", "reject_always"],
+      }));
+      await flushPromises();
+      await nextTick();
+
+      expect(document.activeElement).toBe(document.body);
+      pane.unmount();
+    } finally {
+      restore();
+    }
+  });
+
+  it("restores composer focus on coarse pointers when the reader was editing", async () => {
+    const restore = stubPointerFine(false);
+    try {
+      const fake = fakeClient({});
+      const store = createThreadEngine(fake.client);
+      seedOpenQuestion(store, scopeA, "ask-a");
+      const pane = mountAttachedPane(store, scopeA);
+      const answer = pane.get('[data-test="thread-question-answer"]').element as HTMLTextAreaElement;
+      answer.focus();
+      await pane.get('[data-test="thread-question-answer"]').setValue("draft on touch");
+
+      settleElsewhere(store, makeInteraction("t1", { id: "ask-a", status: "answered", answer: "elsewhere" }));
+      await flushPromises();
+      await nextTick();
+
+      expect(document.activeElement).toBe(composerOf(pane));
+      pane.unmount();
+    } finally {
+      restore();
+    }
   });
 });
