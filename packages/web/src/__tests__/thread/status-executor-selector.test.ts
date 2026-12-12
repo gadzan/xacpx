@@ -449,6 +449,33 @@ describe("session /status executor selector", () => {
     wrapper.unmount();
   });
 
+  it("never sends threads.update when the pane unmounts while the first authority read is pending", async () => {
+    const thread = makeThread({ id: "t1", revision: 3, settings: {} });
+    const gate = deferred<{ thread: Thread }>();
+    let updates = 0;
+    const harness = seededStore(thread, {
+      "threads.get": () => gate.promise,
+      "threads.update": () => {
+        updates += 1;
+        return { thread };
+      },
+    });
+    harness.store.ensurePane({ instanceId: "i1", threadId: "t1" });
+    harness.store.pane({ instanceId: "i1", threadId: "t1" })!.thread = thread;
+    harness.store.data.commands["i1"] = [statusCommand("instance")];
+    const wrapper = mountPane(harness.store, "t1");
+    await settled();
+    await wrapper.get('[data-test="status-executor-trigger"]').trigger("click");
+    await settled();
+    const write = wrapper.get('[data-test="status-executor-option-official"]').trigger("click");
+    await flushPromises();
+    wrapper.unmount();
+    gate.resolve({ thread });
+    await write;
+    await settled();
+    expect(updates).toBe(0);
+  });
+
   it("adapter sanity", () => {
     expect(adapterFor("session").kind).toBe("session");
   });

@@ -598,6 +598,10 @@ onMounted(() => {
 onBeforeUnmount(() => {
   unsubscribeEvents?.();
   unsubscribeEvents = null;
+  // A pending executor write must not fire after this pane is gone:
+  // WorkbenchShell keys panes by scope, so leaving a session unmounts
+  // rather than switching props, and the scope watch never runs.
+  statusExecutorEpoch += 1;
   store.closePane(props.scope);
 });
 watch(
