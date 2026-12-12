@@ -144,4 +144,85 @@ describe("Ask User draft while switching conversations", () => {
 
     expect(store.interactionDraft(scopeA, "ask-a")).toBe("");
   });
+
+  it("keeps the draft when a newest-100 snapshot evicts the still-open question, and restores it when the question returns", async () => {
+    // The kernel lists interactions newest-first with no open-first
+    // priority and the client requests limit 100: an older still-open
+    // question can fall out of one snapshot entirely. Absence from a
+    // snapshot is not the server saying the question ended, so the typed
+    // text must survive the eviction and show again when the same open
+    // question is listed/replayed back into the pane.
+    const baseTime = Date.parse("2026-12-04T00:00:00.000Z");
+    const at = (offsetSec: number) => new Date(baseTime + offsetSec * 1000).toISOString();
+    const olderOpen = makeInteraction("t1", { id: "ask-old", instanceId: "i1", status: "open", createdAt: at(0) });
+    const newerSettled = Array.from({ length: 100 }, (_v, i) =>
+      makeInteraction("t1", { id: `done-${i}`, instanceId: "i1", status: "answered", createdAt: at(60 + i) }));
+    let page: unknown[] = [olderOpen];
+    const fake = fakeClient({
+      "interactions.list": () => ({ interactions: page }),
+    });
+    const store = createThreadEngine(fake.client);
+    seedOpenQuestion(store, scopeA, "ask-old");
+
+    const pane = mountPane(store, scopeA);
+    await pane.get('[data-test="thread-question-answer"]').setValue("still typing on the old question");
+    pane.unmount();
+    expect(store.interactionDraft(scopeA, "ask-old")).toBe("still typing on the old question");
+
+    // Refresh returns the newest 100 without ask-old (createdAt DESC, the
+    // kernel's order). The question is evicted from the pane list...
+    page = newerSettled.slice().reverse();
+    await store.loadInstanceInteractions("i1");
+    expect(store.pane(scopeA)!.interactions.some((entry) => entry.id === "ask-old")).toBe(false);
+    // ...but absence is not an ending: the draft must still be held.
+    expect(store.interactionDraft(scopeA, "ask-old")).toBe("still typing on the old question");
+
+    // The same open question comes back (replayed update): text is there.
+    store.ingest({
+      type: "interaction.updated",
+      interaction: makeInteraction("t1", { id: "ask-old", instanceId: "i1", status: "open", createdAt: at(0) }),
+    });
+    await flushPromises();
+    expect(store.pane(scopeA)!.interactions.some((entry) => entry.id === "ask-old" && entry.status === "open")).toBe(true);
+    const back = mountPane(store, scopeA);
+    expect(answerValue(back)).toBe("still typing on the old question");
+    back.unmount();
+
+    // And it is refilled by a later snapshot too (no replay needed).
+    page = [olderOpen];
+    await store.loadInstanceInteractions("i1");
+    const again = mountPane(store, scopeA);
+    expect(answerValue(again)).toBe("still typing on the old question");
+  });
+
+  it("drops the draft when a snapshot explicitly lists the question as ended", async () => {
+    const fake = fakeClient({
+      "interactions.list": () => ({
+        interactions: [makeInteraction("t1", { id: "ask-old", instanceId: "i1", status: "answered", answer: "done elsewhere" })],
+      }),
+    });
+    const store = createThreadEngine(fake.client);
+    seedOpenQuestion(store, scopeA, "ask-old");
+    store.setInteractionDraft(scopeA, "ask-old", "draft to drop");
+
+    await store.loadInstanceInteractions("i1");
+    expect(store.interactionDraft(scopeA, "ask-old")).toBe("");
+  });
+
+  it("drops the draft on a realtime ending even when the pane is not the current one", async () => {
+    const fake = fakeClient({});
+    const store = createThreadEngine(fake.client);
+    seedOpenQuestion(store, scopeA, "ask-old");
+    const other = mountPane(store, scopeB);
+    store.setInteractionDraft(scopeA, "ask-old", "draft in the background pane");
+    expect(store.interactionDraft(scopeA, "ask-old")).toBe("draft in the background pane");
+
+    store.ingest({
+      type: "interaction.updated",
+      interaction: makeInteraction("t1", { id: "ask-old", instanceId: "i1", status: "cancelled" }),
+    });
+    await flushPromises();
+    expect(store.interactionDraft(scopeA, "ask-old")).toBe("");
+    other.unmount();
+  });
 });

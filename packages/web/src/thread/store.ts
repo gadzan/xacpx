@@ -730,13 +730,23 @@ export function createThreadEngine(client: ThreadClient) {
     }
   }
 
-  /** A question that is no longer `open` can never be answered with the text
-   *  typed so far, so its draft goes with it — including when another client
-   *  or the kernel itself settles the question. */
+  /** A question the server has explicitly moved out of `open` can never be
+   *  answered with the text typed so far, so its draft goes with it —
+   *  including when another client or the kernel itself settles the
+   *  question. Absence from a snapshot is NOT an ending: the newest-100
+   *  interactions.list page can evict an older still-open question, and
+   *  treating that absence as settled would silently destroy the typed
+   *  text even though the question is still answerable when it returns.
+   *  Explicit endings are still pruned wherever they are reported — a
+   *  snapshot listing the question as ended, or a realtime update for a
+   *  pane that is not on screen. Account switches and pane teardown clear
+   *  drafts wholesale on their own paths. */
   function pruneInteractionDrafts(p: ThreadPaneState): void {
-    const open = new Set(p.interactions.filter((interaction) => interaction.status === "open").map((interaction) => interaction.id));
+    const ended = new Set(
+      p.interactions.filter((interaction) => interaction.status !== "open").map((interaction) => interaction.id),
+    );
     for (const id of Object.keys(p.interactionDrafts)) {
-      if (!open.has(id)) delete p.interactionDrafts[id];
+      if (ended.has(id)) delete p.interactionDrafts[id];
     }
   }
 
