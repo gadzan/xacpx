@@ -52,7 +52,10 @@ function installFetch(): void {
     const instanceRpc = /\/api\/instances\/[^/]+\/rpc$/.test(url);
     const machineProbe = instanceRpc && typeof body?.name === "string" &&
       (body.name.startsWith("plugin.agent_net.") || body.name.startsWith("plugin.remote_ctrl.") || body.name.startsWith("plugin.usage."));
-    if (url === "/api/rpc" || machineProbe) {
+    // Plugins are managed per machine too (Wave36): their list/set must be
+    // answered on the instance URL, with the routing envelope intact.
+    const pluginCall = instanceRpc && (body?.name === "plugins.list" || body?.name === "plugins.set");
+    if (url === "/api/rpc" || machineProbe || pluginCall) {
       if (body?.name === "remote.instances.list") {
         return rpcEnvelope({ instances: [{ instanceId: "studio", name: "Studio", online: true, capabilities: [] }] });
       }
@@ -320,16 +323,27 @@ describe("SettingsView refactor", () => {
       manifest({ id: "official-plugin", name: "Official plugin", enabled: true, rpcs: [{ name: "a", input: {}, output: {} }] }),
       manifest({ id: "community-plugin", name: "Community plugin", enabled: false, rpcs: [] }),
     ];
+    // Relay (this suite's default host): the page seeds the plugin machine
+    // from an open session's instance, so an open studio pane makes the list
+    // load scoped to studio instead of guessing or calling hub-local.
+    useThreadStore().ensurePane({ instanceId: "studio", threadId: "t-open" });
+    useThreadStore().data.remoteInstances = [
+      { instanceId: "studio", name: "Studio", online: true, capabilities: [] },
+    ] as never;
     const { wrapper } = await mountSettings();
     await flushPromises();
     expect(wrapper.get('[data-test="plugin-row-official-plugin"]').text()).toContain("1 capabilities");
     expect(wrapper.get('[data-test="plugin-row-community-plugin"]').text()).toContain("0 capabilities");
+    const listRequest = requests.find((entry) => entry.body?.name === "plugins.list");
+    expect(listRequest?.url).toContain("/api/instances/studio/rpc");
 
     pluginSetFails = true;
     await wrapper.get('[data-test="plugin-toggle-official-plugin"]').trigger("click");
     await flushPromises();
     expect(wrapper.get('[data-test="plugin-error-official-plugin"]').text()).toContain("did not apply");
     expect(wrapper.get('[data-test="plugin-row-official-plugin"]').text()).toContain("Enabled");
+    const setRequest = requests.find((entry) => entry.body?.name === "plugins.set");
+    expect(setRequest?.url).toContain("/api/instances/studio/rpc");
   });
 });
 
@@ -467,5 +481,88 @@ describe("settings subcomponents", () => {
     const wrapper = mount(PluginSettingsSection, { props: { store } });
     await flushPromises();
     expect(wrapper.find('[data-test="plugins-setting"]').exists()).toBe(true);
+  });
+
+  async function mountSettingsSection(options: {
+    relay: boolean;
+    instanceId?: string;
+  }) {
+    const byInstance: Record<string, WebPluginManifest[]> = {
+      "i-a": [manifest({ id: "plug-a", name: "Plug A" })],
+      "i-b": [manifest({ id: "plug-b", name: "Plug B", enabled: false })],
+      "": [manifest({ id: "plug-a", name: "Plug A" })],
+    };
+    const fake = fakeClient({
+      "plugins.list": (_input, routing) => ({ plugins: byInstance[routing?.instanceId ?? ""] ?? [] }),
+      "plugins.set": (input, routing) => {
+        const targetId = routing?.instanceId ?? "";
+        const target = (input as { pluginId?: string; enabled?: boolean });
+        const plugin = byInstance[targetId]?.find((entry) => entry.id === target.pluginId);
+        if (plugin) plugin.enabled = Boolean(target.enabled);
+        return { plugin };
+      },
+      "plugin.market.catalog": () => ({ plugins: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    store.data.remoteInstances = [
+      { instanceId: "i-a", name: "Machine A", online: true, capabilities: [] },
+      { instanceId: "i-b", name: "Machine B", online: true, capabilities: [] },
+    ] as never;
+    const host = new PluginUIHost({
+      store,
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "dark" }),
+      loadModule: async () => ({}),
+    });
+    const wrapper = mount(PluginSettingsSection, {
+      props: { store, relay: options.relay, instanceId: options.instanceId },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    await flushPromises();
+    return { wrapper, fake };
+  }
+
+  it("makes no plugin call in relay mode without a picked machine", async () => {
+    const { wrapper, fake } = await mountSettingsSection({ relay: true, instanceId: "" });
+    await flushPromises();
+    expect(fake.calls.filter((call) => call.name === "plugins.list")).toHaveLength(0);
+    expect(wrapper.find('[data-test="plugins-setting"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="plugins-pick-machine"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="plugins-machine-select"]').exists()).toBe(true);
+  });
+
+  it("scopes the settings list and toggle to the picked machine only", async () => {
+    const { wrapper, fake } = await mountSettingsSection({ relay: true, instanceId: "i-a" });
+    expect(wrapper.find('[data-test="plugin-row-plug-a"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="plugin-row-plug-b"]').exists()).toBe(false);
+    const listCall = fake.calls.find((call) => call.name === "plugins.list");
+    expect(listCall?.routing?.instanceId).toBe("i-a");
+    await wrapper.find('[data-test="plugin-toggle-plug-a"]').trigger("click");
+    await flushPromises();
+    const setCall = fake.calls.find((call) => call.name === "plugins.set");
+    expect(setCall?.routing?.instanceId).toBe("i-a");
+    expect((setCall?.input as { enabled?: boolean })?.enabled).toBe(false);
+    // Switching the picked machine must not reuse the previous list or
+    // write: the section reloads for the new machine before any toggle.
+    await wrapper.setProps({ instanceId: "i-b" });
+    await flushPromises();
+    expect(wrapper.find('[data-test="plugin-row-plug-b"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="plugin-row-plug-a"]').exists()).toBe(false);
+    await wrapper.find('[data-test="plugin-toggle-plug-b"]').trigger("click");
+    await flushPromises();
+    const setCalls = fake.calls.filter((call) => call.name === "plugins.set");
+    expect(setCalls).toHaveLength(2);
+    expect(setCalls[1]?.routing?.instanceId).toBe("i-b");
+    expect((setCalls[1]?.input as { enabled?: boolean })?.enabled).toBe(true);
+  });
+
+  it("keeps unscoped plugin calls in local mode", async () => {
+    const { wrapper, fake } = await mountSettingsSection({ relay: false });
+    expect(wrapper.find('[data-test="plugins-setting"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="plugins-machine-row"]').exists()).toBe(false);
+    const listCall = fake.calls.find((call) => call.name === "plugins.list");
+    expect(listCall).toBeDefined();
+    expect(listCall?.routing).toBeUndefined();
+    expect(wrapper.find('[data-test="plugin-toggle-plug-a"]').exists()).toBe(true);
   });
 });

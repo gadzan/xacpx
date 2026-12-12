@@ -1,14 +1,27 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref } from "vue";
+import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import type { PluginManifest } from "@ganglion/xacpx-relay-protocol";
 import { useLocaleStore } from "../../stores/locale";
 import type { ThreadEngine } from "../../thread/store";
+import type { RpcRouting } from "../../thread/transport";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost, type WebPluginManifest } from "../../thread/plugin-ui";
 import { inject } from "vue";
 import UiButton from "../UiButton.vue";
 import UiSwitch from "../UiSwitch.vue";
+import SelectMenu, { type SelectGroup } from "../SelectMenu.vue";
 
-const props = defineProps<{ store: ThreadEngine }>();
+const props = defineProps<{
+  store: ThreadEngine;
+  /**
+   * Relay: the confirmed machine plugins are managed against. Settings
+   * always passes its own picker value here; the section never guesses.
+   * Local mode ignores it — one daemon, one unscoped call.
+   */
+  instanceId?: string;
+  /** Relay host? Settings passes its confirmed runtime mode. Omitted = local. */
+  relay?: boolean;
+}>();
+const emit = defineEmits<{ "update:instanceId": [value: string] }>();
 const locale = useLocaleStore();
 const host = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const zh = computed(() => locale.locale.startsWith("zh"));
@@ -31,6 +44,9 @@ const copy = computed(() => ({
   web: zh.value ? "Web UI" : "Web UI",
   external: zh.value ? "外部插件" : "External",
   version: zh.value ? "版本" : "Version",
+  machine: zh.value ? "机器" : "Machine",
+  pickMachine: zh.value ? "先选择一台机器，再管理它的插件。" : "Pick a machine first, then manage its plugins.",
+  noMachines: zh.value ? "还没有已配对的机器。" : "No paired machines yet.",
 }));
 
 const BUILTIN_PLUGIN_IDS = new Set([
@@ -61,27 +77,93 @@ function statusLabel(plugin: PluginManifest): string {
   return plugin.enabled ? copy.value.enabled : copy.value.disabled;
 }
 
+/**
+ * The one routing decision #906 established, reused here: relay calls carry
+ * the confirmed instance in the envelope; without one there is no call at
+ * all (the hub rejects an instance-less relay RPC, and guessing the first
+ * machine could toggle the wrong daemon). Local hosts stay unscoped.
+ */
+function pluginRouting(): RpcRouting | undefined {
+  if (!props.relay) return undefined;
+  const id = props.instanceId?.trim();
+  return id ? { instanceId: id } : undefined;
+}
+const needsMachine = computed(() => props.relay === true && !props.instanceId?.trim());
+const machineGroups = computed<SelectGroup[]>(() => [{
+  options: props.store.data.remoteInstances.map((instance) => ({
+    value: instance.instanceId,
+    label: props.store.instanceNameFor(instance.instanceId),
+    disabled: !instance.online,
+    hint: instance.online ? "" : (zh.value ? "离线" : "Offline"),
+  })),
+}]);
+
+/**
+ * Plugins come from the one machine this section is pointed at. The store
+ * keeps a single global list, so switching machines must clear it first —
+ * otherwise the previous machine's rows (and their toggles) would linger
+ * under the new machine's name until the reload lands.
+ */
+let shownFor = "";
+// The picker lives inside this section so the choice and the list/toggles can
+// never disagree: changing it clears the old machine's rows immediately and
+// reloads for the new one.
+const machineChoice = computed({
+  get: () => props.instanceId?.trim() ?? "",
+  set: (value: string) => { emit("update:instanceId", value); },
+});
 async function load(): Promise<void> {
   const current = ++epoch;
+  const routing = pluginRouting();
+  if (props.relay && !routing) {
+    props.store.data.plugins = [];
+    shownFor = "";
+    loading.value = false;
+    failed.value = false;
+    return;
+  }
+  const target = routing?.instanceId ?? "";
+  if (target !== shownFor) {
+    props.store.data.plugins = [];
+    shownFor = target;
+  }
   loading.value = true;
   failed.value = false;
   try {
-    await props.store.listPlugins();
+    await props.store.listPlugins(routing);
   } catch {
     if (!disposed && current === epoch) failed.value = true;
   } finally {
     if (!disposed && current === epoch) loading.value = false;
   }
 }
+// Loading used to be the page's job (an unscoped preload in SettingsView).
+// The section owns it now so the request always carries the confirmed
+// routing: on mount, and again whenever the picked machine changes.
+watch(
+  () => [props.relay === true, props.instanceId?.trim() ?? ""] as const,
+  () => { void load(); },
+  { immediate: true },
+);
 
 async function toggle(plugin: PluginManifest): Promise<void> {
   if (busy[plugin.id]) return;
+  const routing = pluginRouting();
+  // Relay without a confirmed machine: never write. The picker is empty or
+  // unset, so this is unreachable in the UI — the guard is the contract.
+  if (props.relay && !routing) return;
+  const target = routing?.instanceId ?? "";
   const previous = plugin.enabled;
   busy[plugin.id] = true;
   delete errors[plugin.id];
   try {
-    const next = await props.store.setPlugin(plugin.id, !previous);
+    const next = await props.store.setPlugin(plugin.id, !previous, undefined, routing);
     if (disposed) return;
+    // The user changed machines while this write was in flight: the answer
+    // belongs to the previous machine, so it must not mutate the list now
+    // shown for the new one. The write itself already landed on the machine
+    // it was aimed at; only the local row update is dropped.
+    if (target !== (pluginRouting()?.instanceId ?? "")) return;
     if (next.enabled !== !previous) plugin.enabled = previous;
     try {
       await host?.refresh();
@@ -90,6 +172,7 @@ async function toggle(plugin: PluginManifest): Promise<void> {
     }
   } catch {
     if (disposed) return;
+    if (target !== (pluginRouting()?.instanceId ?? "")) return;
     plugin.enabled = previous;
     errors[plugin.id] = copy.value.failedApply;
   } finally {
@@ -110,7 +193,26 @@ onBeforeUnmount(() => {
         <h2>{{ copy.title }}</h2>
         <p>{{ copy.hint }}</p>
       </div>
-      <UiButton variant="secondary" size="sm" data-test="plugins-refresh" :disabled="loading" @click="load">{{ copy.retry }}</UiButton>
+      <UiButton variant="secondary" size="sm" data-test="plugins-refresh" :disabled="loading || needsMachine" @click="load">{{ copy.retry }}</UiButton>
+    </div>
+    <div
+      v-if="relay"
+      class="flex flex-wrap items-center gap-2 border-t border-hairline px-3 py-2.5"
+      data-test="plugins-machine-row"
+    >
+      <label class="text-sm text-fg" for="plugins-machine-select">{{ copy.machine }}</label>
+      <div class="min-w-40 flex-1 sm:max-w-64">
+        <SelectMenu
+          id="plugins-machine-select"
+          v-model="machineChoice"
+          :groups="machineGroups"
+          :data-test="'plugins-machine-select'"
+          :aria-label="copy.machine"
+          :placeholder="copy.pickMachine"
+          :disabled="!machineGroups[0]?.options.length"
+        />
+      </div>
+      <span v-if="!machineGroups[0]?.options.length" class="text-xs text-fg-muted" data-test="plugins-no-machines">{{ copy.noMachines }}</span>
     </div>
     <p v-if="loading && !plugins.length" class="settings-note" data-test="plugins-loading">{{ copy.loading }}</p>
     <ul v-else-if="plugins.length" class="settings-list">
@@ -132,6 +234,9 @@ onBeforeUnmount(() => {
         />
       </li>
     </ul>
+    <div v-else-if="needsMachine" class="settings-note" data-test="plugins-pick-machine" role="status">
+      <span>{{ copy.pickMachine }}</span>
+    </div>
     <div v-else-if="failed" class="settings-inline-error" role="alert" data-test="plugins-error">
       <span>{{ copy.failed }}</span>
       <UiButton variant="secondary" size="sm" data-test="plugins-retry" :disabled="loading" @click="load">{{ copy.retry }}</UiButton>
