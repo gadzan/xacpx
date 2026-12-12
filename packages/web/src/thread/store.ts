@@ -1,5 +1,5 @@
 import { defineStore } from "pinia";
-import { ref, shallowReactive } from "vue";
+import { reactive, ref, shallowReactive } from "vue";
 import type {
   CoreRpcInput,
   CoreRpcOutput,
@@ -91,6 +91,14 @@ export type ThreadWorkspaceMutation = DistributiveOmit<
   CoreRpcInput<"workspaces.mutate">,
   "instanceId"
 >;
+
+/** How far a permission request's offered set is confirmed.
+ *  - `confirmed`: the interaction carries `availableOutcomes`.
+ *  - `checking`: a scoped list is in flight for this instance.
+ *  - `check-failed`: the list failed; only an explicit retry re-requests.
+ *  - `legacy-unavailable`: a successful list reported no offer set at all
+ *    (an older daemon), so no decision may be offered. */
+export type InteractionOfferState = "confirmed" | "checking" | "check-failed" | "legacy-unavailable";
 
 export interface ThreadPaneState {
   key: string;
@@ -357,7 +365,13 @@ function mergeThreadEvents(events: readonly ThreadEvent[]): ThreadEvent[] {
 }
 
 function mergeInteraction(interactions: readonly Interaction[], interaction: Interaction): Interaction[] {
-  return upsertById(interactions.slice(), interaction);
+  const existing = interactions.find((entry) => entry.id === interaction.id);
+  // A legacy-shaped realtime frame must not erase an offered set already
+  // read from the scoped list; the offer belongs to the interaction.
+  const merged = existing?.availableOutcomes !== undefined && interaction.availableOutcomes === undefined
+    ? { ...interaction, availableOutcomes: existing.availableOutcomes }
+    : interaction;
+  return upsertById(interactions.slice(), merged);
 }
 
 function threadListKey(query: ThreadsListInput): string {
@@ -452,6 +466,11 @@ export function createThreadEngine(client: ThreadClient) {
   const interactionLoadEpochs = new Map<string, number>();
   const interactionUpdateSeq = new Map<string, number>();
   const interactionUpdates = new Map<string, Array<{ seq: number; interaction: Interaction }>>();
+  /** Reactive so a card re-renders the moment a check settles, fails, or is
+   *  retried; the in-flight loads below stay plain because they hold promises. */
+  const interactionOfferChecks = reactive<Record<string, Record<string, Exclude<InteractionOfferState, "confirmed">>>>({});
+  const interactionOfferLoads = new Map<string, Promise<Interaction[]>>();
+  const interactionOfferFollowUps = new Set<string>();
   const turnWorkItems = new Map<string, { started: Set<string>; settled: Set<string> }>();
   const settledTurnIds = new Set<string>();
   const eventListeners = new Set<(event: RealtimeEvent) => void>();
@@ -772,6 +791,109 @@ export function createThreadEngine(client: ThreadClient) {
     }
   }
 
+  function offerChecksFor(instanceId: string): Record<string, Exclude<InteractionOfferState, "confirmed">> {
+    return interactionOfferChecks[instanceId] ?? (interactionOfferChecks[instanceId] = {});
+  }
+
+  function storedInteraction(instanceId: string, interactionId: string): Interaction | undefined {
+    return data.interactionsByInstance[instanceId]?.find((entry) => entry.id === interactionId);
+  }
+
+  function isPermissionKind(kind: Interaction["kind"]): boolean {
+    return kind === "permission" || kind === "approval";
+  }
+
+  function interactionOfferState(instanceId: string, interactionId: string): InteractionOfferState {
+    if (storedInteraction(instanceId, interactionId)?.availableOutcomes !== undefined) return "confirmed";
+    return interactionOfferChecks[instanceId]?.[interactionId] ?? "legacy-unavailable";
+  }
+
+  function settleInteractionOfferChecks(instanceId: string, listed: readonly Interaction[]): void {
+    const checks = interactionOfferChecks[instanceId];
+    if (!checks) return;
+    const listedById = new Map(listed.map((entry) => [entry.id, entry]));
+    for (const interactionId of Object.keys(checks)) {
+      if (checks[interactionId] !== "checking") continue;
+      const listedEntry = listedById.get(interactionId);
+      const stored = storedInteraction(instanceId, interactionId);
+      if (listedEntry?.availableOutcomes !== undefined || stored?.availableOutcomes !== undefined) delete checks[interactionId];
+      else if (listedEntry) checks[interactionId] = "legacy-unavailable";
+      else if (!stored || stored.status !== "open" || !isPermissionKind(stored.kind)) delete checks[interactionId];
+      // Otherwise the snapshot predates a newer frame; it stays checking and
+      // the follow-up in requestInteractionOfferCheck reads it again.
+    }
+  }
+
+  function failInteractionOfferChecks(instanceId: string): void {
+    const checks = interactionOfferChecks[instanceId];
+    if (!checks) return;
+    for (const interactionId of Object.keys(checks)) {
+      if (checks[interactionId] !== "checking") continue;
+      const stored = storedInteraction(instanceId, interactionId);
+      if (stored?.status === "open" && isPermissionKind(stored.kind)) checks[interactionId] = "check-failed";
+      else delete checks[interactionId];
+    }
+  }
+
+  /** One in-flight list per instance: duplicate open frames coalesce onto it,
+   *  and a request that arrived while it was in flight is re-read once. */
+  function requestInteractionOfferCheck(instanceId: string, interactionId?: string): Promise<Interaction[]> {
+    const existing = interactionOfferLoads.get(instanceId);
+    if (existing) {
+      if (interactionId) interactionOfferFollowUps.add(instanceId);
+      return existing;
+    }
+    const account = accountEpoch;
+    let task!: Promise<Interaction[]>;
+    task = loadInstanceInteractions(instanceId)
+      .then((listed) => {
+        if (account === accountEpoch) settleInteractionOfferChecks(instanceId, listed);
+        return listed;
+      })
+      .catch((error: unknown) => {
+        if (account === accountEpoch) failInteractionOfferChecks(instanceId);
+        throw error;
+      })
+      .finally(() => {
+        if (interactionOfferLoads.get(instanceId) === task) interactionOfferLoads.delete(instanceId);
+        if (account !== accountEpoch) return;
+        const checks = interactionOfferChecks[instanceId];
+        if (!checks) return;
+        if (interactionOfferFollowUps.delete(instanceId)) {
+          const stillChecking = Object.keys(checks).some((id) => checks[id] === "checking"
+            && storedInteraction(instanceId, id)?.availableOutcomes === undefined);
+          if (stillChecking) {
+            void requestInteractionOfferCheck(instanceId).catch(() => undefined);
+            return;
+          }
+        }
+        // Nothing else will read this instance on its own: an offer that is
+        // still unconfirmed becomes retryable instead of waiting forever.
+        for (const id of Object.keys(checks)) if (checks[id] === "checking") checks[id] = "check-failed";
+      });
+    interactionOfferLoads.set(instanceId, task);
+    return task;
+  }
+
+  function beginInteractionOfferCheck(instanceId: string, interactionId: string): void {
+    const stored = storedInteraction(instanceId, interactionId);
+    if (!stored || stored.status !== "open" || !isPermissionKind(stored.kind) || stored.availableOutcomes !== undefined) return;
+    const checks = offerChecksFor(instanceId);
+    const current = checks[interactionId];
+    // A failed check and a legacy daemon are never retried by a repeated
+    // frame: only the reader's explicit retry sends another request.
+    if (current === "check-failed" || current === "legacy-unavailable") return;
+    if (current !== "checking") checks[interactionId] = "checking";
+    void requestInteractionOfferCheck(instanceId, interactionId).catch(() => undefined);
+  }
+
+  async function retryInteractionOffer(instanceId: string, interactionId: string): Promise<Interaction[]> {
+    const stored = storedInteraction(instanceId, interactionId);
+    if (!stored || stored.status !== "open" || stored.availableOutcomes !== undefined) return stored ? [stored] : [];
+    offerChecksFor(instanceId)[interactionId] = "checking";
+    return requestInteractionOfferCheck(instanceId, interactionId);
+  }
+
   /** The unsent answer text the running dashboard still holds for one question.
    *  Empty when the reader never typed, or once the question has ended. */
   function interactionDraft(scope: ThreadScope, interactionId: string): string {
@@ -853,6 +975,9 @@ export function createThreadEngine(client: ThreadClient) {
     interactionLoadEpochs.clear();
     interactionUpdateSeq.clear();
     interactionUpdates.clear();
+    for (const instanceId of Object.keys(interactionOfferChecks)) delete interactionOfferChecks[instanceId];
+    interactionOfferLoads.clear();
+    interactionOfferFollowUps.clear();
     turnWorkItems.clear();
     settledTurnIds.clear();
     data.commands = {};
@@ -1046,6 +1171,13 @@ export function createThreadEngine(client: ThreadClient) {
     }
     if (event.type === "interaction.updated") {
       applyInteractionUpdate(event.interaction);
+      // Legacy-shaped realtime frames carry no offered set. For an open
+      // permission, confirm it from the instance-scoped list the pane and
+      // inbox already use; duplicate frames for an instance whose check is
+      // in flight coalesce onto that one request.
+      if (event.interaction.status === "open" && isPermissionKind(event.interaction.kind)) {
+        beginInteractionOfferCheck(event.interaction.instanceId, event.interaction.id);
+      }
       return;
     }
     if (event.type === "runtime.status") {
@@ -1594,6 +1726,7 @@ export function createThreadEngine(client: ThreadClient) {
         if (update.seq > updateSeq) merged = mergeInteraction(merged, update.interaction);
       }
       applyInstanceInteractions(instanceId, merged);
+      settleInteractionOfferChecks(instanceId, result.interactions);
     }
     return result.interactions;
   }
@@ -2132,6 +2265,9 @@ export function createThreadEngine(client: ThreadClient) {
     interactionLoadEpochs.clear();
     interactionUpdateSeq.clear();
     interactionUpdates.clear();
+    for (const instanceId of Object.keys(interactionOfferChecks)) delete interactionOfferChecks[instanceId];
+    interactionOfferLoads.clear();
+    interactionOfferFollowUps.clear();
     turnWorkItems.clear();
     settledTurnIds.clear();
     eventListeners.clear();
@@ -2179,6 +2315,8 @@ export function createThreadEngine(client: ThreadClient) {
     loadTrace,
     loadInteractions,
     loadInstanceInteractions,
+    interactionOfferState,
+    retryInteractionOffer,
     interactionDraft,
     setInteractionDraft,
     respondInteraction,

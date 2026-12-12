@@ -1,11 +1,15 @@
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import type { Interaction, JsonValue } from "@ganglion/xacpx-relay-protocol";
-import type { ThreadEngine } from "../thread/store";
+import type { ThreadEngine, InteractionOfferState } from "../thread/store";
 
 export interface NeedsYouEntry {
   instanceId: string;
   instanceName: string;
   interaction: Interaction;
+  /** Confirmation state of the offered set for permission entries. Rows
+   *  from a successful list carry it implicitly (array = confirmed);
+   *  rows kept after a failed list carry the store's checking/failed state. */
+  offerState?: InteractionOfferState;
 }
 
 export type NeedsYouFilter = "all" | "permission" | "question";
@@ -48,20 +52,44 @@ export function useNeedsYou(store: ThreadEngine) {
         error.value = "";
         try {
           await store.loadRemoteInstances(true);
-          const groups = await Promise.allSettled(store.data.remoteInstances.map(async (instance) => {
+          const groups = await Promise.allSettled(store.data.remoteInstances.map(async (instance): Promise<NeedsYouEntry[]> => {
             const result = await store.client.rpc["interactions.list"]({ instanceId: instance.instanceId, limit: 200 });
             return result.interactions
               .filter((interaction) => interaction.status === "open")
               .map((interaction) => ({
                 instanceId: instance.instanceId,
                 instanceName: store.instanceNameFor(instance.instanceId),
+                offerState: (interaction.availableOutcomes !== undefined ? "confirmed" : "legacy-unavailable") as InteractionOfferState,
                 interaction,
               }));
           }));
           if (batchEpoch !== refreshEpoch) continue;
-          entries.value = groups
+          const fulfilled = groups
             .filter((group): group is PromiseFulfilledResult<NeedsYouEntry[]> => group.status === "fulfilled")
-            .flatMap((group) => group.value)
+            .flatMap((group) => group.value);
+          // A failed instance list must not present an unconfirmed choice
+          // or silently vanish: keep its open permissions from realtime
+          // state as retryable, never as a confirmed legacy answer.
+          const kept = groups.flatMap((group, index): NeedsYouEntry[] => {
+            if (group.status === "fulfilled") return [];
+            const instance = store.data.remoteInstances[index];
+            if (!instance) return [];
+            return (store.data.interactionsByInstance[instance.instanceId] ?? [])
+              .filter((interaction) => interaction.status === "open" && interaction.kind !== "question")
+              .map((interaction) => ({
+                instanceId: instance.instanceId,
+                instanceName: store.instanceNameFor(instance.instanceId),
+                // This instance's list just failed, so an offer nobody has
+                // confirmed stays retryable; the store's own check may still
+                // be in flight and is read live here.
+                get offerState(): InteractionOfferState {
+                  const current = store.interactionOfferState(instance.instanceId, interaction.id);
+                  return current === "legacy-unavailable" ? "check-failed" : current;
+                },
+                interaction,
+              }));
+          });
+          entries.value = [...fulfilled, ...kept]
             .sort((left, right) => left.interaction.createdAt.localeCompare(right.interaction.createdAt));
         } catch (cause) {
           if (batchEpoch === refreshEpoch) error.value = cause instanceof Error ? cause.message : String(cause);
@@ -80,6 +108,11 @@ export function useNeedsYou(store: ThreadEngine) {
     await refresh();
   }
 
+  async function retryOffer(entry: NeedsYouEntry): Promise<void> {
+    await store.retryInteractionOffer(entry.instanceId, entry.interaction.id).catch(() => undefined);
+    await refresh();
+  }
+
   let offEvents: (() => void) | undefined;
   let offReconnect: (() => void) | undefined;
   onMounted(() => {
@@ -94,5 +127,5 @@ export function useNeedsYou(store: ThreadEngine) {
     offEvents?.();
   });
 
-  return { entries, loading, error, refresh, respond };
+  return { entries, loading, error, refresh, respond, retryOffer };
 }

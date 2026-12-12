@@ -155,6 +155,7 @@ export declare const workspaceSchema: import("./schema.js").Schema<{
     parentWorkspaceId?: string | undefined;
 }>;
 export type Workspace = Infer<typeof workspaceSchema>;
+export declare const offeredPermissionOutcomeSchema: import("./schema.js").Schema<"allow_once" | "allow_always" | "reject_once" | "reject_always">;
 export declare const interactionSchema: import("./schema.js").Schema<{
     id: string;
     status: "open" | "answered" | "cancelled" | "expired";
@@ -165,6 +166,7 @@ export declare const interactionSchema: import("./schema.js").Schema<{
     instanceId: string;
 } & {
     expiresAt?: string | undefined;
+    availableOutcomes?: ("allow_once" | "allow_always" | "reject_once" | "reject_always")[] | undefined;
     turnId?: string | undefined;
     workItemId?: string | undefined;
     answer?: import("./schema.js").JsonValue | undefined;

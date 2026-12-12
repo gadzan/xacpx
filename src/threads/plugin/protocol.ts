@@ -87,16 +87,28 @@ export function toRpcEvent(event: ThreadEvent): RpcEvent {
     ...(typeof payloadRecord?.memberId === "string" ? { memberId: payloadRecord.memberId } : {}), createdAt: event.createdAt,
   };
 }
+import type { PermissionOutcome } from "../../permissions/permission-types";
+
 export interface InteractionPayload {
   id: string; instanceId: string; threadId: string; turnId?: string; workItemId?: string;
   kind: "question" | "permission" | "approval"; status: "open" | "answered" | "cancelled" | "expired";
   prompt: string; answer?: unknown; createdAt: string; expiresAt?: string; requestId?: string;
+  /** The permission decisions the agent actually offered, in the runtime's
+   *  vocabulary. Absent means the runtime reported no offer (interactions
+   *  opened before this field existed), which is not the same as an explicit
+   *  empty array. `cancel` is the client's own dismissal and is never here. */
+  availableOutcomes?: OfferedPermissionOutcome[];
 }
+
+/** Offered decisions only — `cancel` dismisses the request instead of deciding it. */
+export type OfferedPermissionOutcome = Exclude<PermissionOutcome, "cancel">;
+
 export function toRpcInteraction(value: InteractionPayload): RpcInteraction {
   return {
     id: value.id, instanceId: value.instanceId, threadId: value.threadId,
     ...(value.turnId ? { turnId: value.turnId } : {}), ...(value.workItemId ? { workItemId: value.workItemId } : {}),
     kind: value.kind, status: value.status, prompt: value.prompt,
+    ...(value.availableOutcomes ? { availableOutcomes: value.availableOutcomes } : {}),
     ...(value.answer !== undefined ? { answer: value.answer as never } : {}), createdAt: value.createdAt,
     ...(value.expiresAt ? { expiresAt: value.expiresAt } : {}),
   };

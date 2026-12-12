@@ -146,6 +146,8 @@ export const workspaceSchema = s.object({
 });
 export type Workspace = Infer<typeof workspaceSchema>;
 
+export const offeredPermissionOutcomeSchema = s.enum("allow_once", "allow_always", "reject_once", "reject_always");
+
 export const interactionSchema = s.object({
   id: idSchema,
   instanceId: idSchema,
@@ -155,6 +157,10 @@ export const interactionSchema = s.object({
   kind: s.enum("question", "permission", "approval"),
   status: s.enum("open", "answered", "cancelled", "expired"),
   prompt: s.string().max(20_000),
+  /** The decisions the agent actually offered. Optional so interactions that
+   *  predate this field (and question interactions) stay readable; absent is
+   *  "unknown", never "offers nothing". */
+  availableOutcomes: s.array(offeredPermissionOutcomeSchema).max(4).optional(),
   answer: s.json().optional(),
   createdAt: timestampSchema,
   expiresAt: timestampSchema.optional(),

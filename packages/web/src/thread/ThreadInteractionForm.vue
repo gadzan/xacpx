@@ -4,6 +4,7 @@ import type { Interaction, JsonValue } from "@ganglion/xacpx-relay-protocol";
 import { ChevronDown, CircleHelp, ShieldAlert, X } from "lucide-vue-next";
 import { modalLayers } from "../lib/mobile-back";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
+import type { InteractionOfferState } from "./store";
 
 const props = defineProps<{
   interaction: Interaction;
@@ -15,12 +16,16 @@ const props = defineProps<{
   /** Answer text the dashboard already holds for this question, restored when
    *  the reader leaves the conversation and comes back before submitting. */
   draft?: string;
+  /** Confirmation state of the offered set when it is not on the wire frame.
+   *  Absent means the scoped list has confirmed no offer set is reported. */
+  offerState?: InteractionOfferState;
 }>();
 
 const emit = defineEmits<{
   submit: [answer: string | Record<string, JsonValue>];
   decline: [];
   cancel: [];
+  retryOffer: [];
   /** Every keystroke, so leaving the pane cannot lose an unsubmitted answer. */
   draft: [text: string];
 }>();
@@ -81,13 +86,34 @@ const heading = computed(() => isPermission.value
   ? (zh.value ? "权限请求" : "Permission request")
   : (zh.value ? "需要你的回答" : "Your answer needed"));
 const prompt = computed(() => props.interaction.prompt || (isPermission.value ? t("permissionRequired") : ""));
-const permissionOutcomes = computed<Array<{ value: string; label: string }>>(() => [
+/**
+ * The confirmation state that decides whether any choice may be shown.
+ * A set on the wire is confirmed; otherwise the store's scoped-list check
+ * decides, and a missing prop means that check already confirmed this
+ * version reports no offer set.
+ */
+const effectiveOfferState = computed<InteractionOfferState>(() =>
+  props.interaction.availableOutcomes !== undefined ? "confirmed" : props.offerState ?? "legacy-unavailable");
+const permissionOutcomes = computed<Array<{ value: string; label: string }>>(() => {
+  if (effectiveOfferState.value !== "confirmed") return [];
+  const offered = props.interaction.availableOutcomes ?? [];
+  return [
+    { value: "allow_once", label: t("permissionAllowOnce") },
+    { value: "allow_always", label: t("permissionAllowAlways") },
+    { value: "reject_once", label: t("permissionRejectOnce") },
+    { value: "reject_always", label: t("permissionRejectAlways") },
+  ].filter((choice) => offered.includes(choice.value as never));
+});
+/** Labels for what the kernel recorded, including legacy persistent answers. */
+const permissionOutcomeLabels = computed(() => [
   { value: "allow_once", label: t("permissionAllowOnce") },
   { value: "allow_always", label: t("permissionAllowAlways") },
   { value: "reject_once", label: t("permissionRejectOnce") },
   { value: "reject_always", label: t("permissionRejectAlways") },
-  { value: "cancel", label: t("permissionCancel") },
+  { value: "cancel", label: zh.value ? "已取消" : "Cancelled" },
 ]);
+/** Cancelling dismisses the request; it is never one of the offered decisions. */
+const offersNothing = computed(() => effectiveOfferState.value === "confirmed" && props.interaction.availableOutcomes?.length === 0);
 /** Kernel-confirmed receipt in the reader's language — the raw outcome code
  *  (`accepted`, `declined`, …) is internal state, never user copy. For a
  *  permission the kernel-confirmed answer code is the reliable source, so a
@@ -95,7 +121,7 @@ const permissionOutcomes = computed<Array<{ value: string; label: string }>>(() 
 const outcomeLabel = computed(() => {
   if (!settled.value) return "";
   if (isPermission.value && typeof props.interaction.answer === "string") {
-    const chosen = permissionOutcomes.value.find((option) => option.value === props.interaction.answer);
+    const chosen = permissionOutcomeLabels.value.find((option) => option.value === props.interaction.answer);
     if (chosen) return chosen.label;
   }
   if (zh.value) {
@@ -363,7 +389,7 @@ defineExpose({ finish, fail });
         </span>
       </header>
       <p class="thread-interaction-prompt">{{ prompt }}</p>
-      <div v-if="!settled" class="thread-permission-actions">
+      <div v-if="!settled && permissionOutcomes.length > 0" class="thread-permission-actions">
         <button
           v-for="option in permissionOutcomes"
           :key="option.value"
@@ -375,7 +401,23 @@ defineExpose({ finish, fail });
           @click="choosePermission(option.value)"
         >{{ option.label }}</button>
       </div>
+      <p v-if="offersNothing" class="thread-interaction-note" data-test="thread-permission-no-offer">{{ t("permissionNoOfferedChoice") }}</p>
+      <p v-else-if="!settled && effectiveOfferState === 'checking'" class="thread-interaction-note" data-test="thread-permission-offer-checking">{{ t("permissionOfferChecking") }}</p>
+      <div v-else-if="!settled && effectiveOfferState === 'check-failed'" class="thread-permission-offer-failed">
+        <p class="thread-interaction-note" data-test="thread-permission-offer-check-failed">{{ t("permissionOfferCheckFailed") }}</p>
+        <button type="button" class="thread-interaction-secondary" data-test="thread-permission-offer-retry" :disabled="submitting" @click="emit('retryOffer')">{{ t("permissionOfferRetry") }}</button>
+      </div>
+      <p v-else-if="!settled && effectiveOfferState === 'legacy-unavailable'" class="thread-interaction-note" data-test="thread-permission-offer-legacy">{{ t("permissionOfferLegacyUnavailable") }}</p>
       <p v-if="errorCode" class="thread-interaction-error" role="alert" data-test="thread-interaction-error" :title="errorCode">{{ errorLabel }}</p>
+      <div v-if="!settled" class="thread-permission-dismiss">
+        <button
+          type="button"
+          class="thread-interaction-secondary"
+          data-test="thread-permission-cancel"
+          :disabled="submitting"
+          @click="requestCancel"
+        >{{ t("permissionDismiss") }}</button>
+      </div>
       <p v-else-if="settled" class="thread-interaction-outcome" role="status" data-test="thread-interaction-outcome">{{ outcomeLabel }}</p>
     </div>
 
@@ -655,6 +697,22 @@ defineExpose({ finish, fail });
   display: flex;
   flex-wrap: wrap;
   gap: 0.375rem;
+}
+.thread-permission-dismiss {
+  display: flex;
+  justify-content: flex-start;
+}
+.thread-permission-offer-failed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.thread-interaction-note {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+  line-height: 1.45;
 }
 .thread-permission-action,
 .thread-interaction-primary,

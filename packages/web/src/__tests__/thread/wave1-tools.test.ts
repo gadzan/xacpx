@@ -108,7 +108,7 @@ describe("Wave 1 tools", () => {
 
   it("F38: aggregates only open interactions and answers them in place", async () => {
     let interactions: Interaction[] = [
-      makeInteraction("t1", { id: "p1", instanceId: "i1", kind: "permission", status: "open", prompt: "Allow command" }),
+      makeInteraction("t1", { id: "p1", instanceId: "i1", kind: "permission", status: "open", prompt: "Allow command", availableOutcomes: ["allow_once", "reject_once"] }),
       makeInteraction("t2", { id: "q1", instanceId: "i2", kind: "question", status: "open", prompt: "Which branch?" }),
       makeInteraction("t3", { id: "done", instanceId: "i1", kind: "question", status: "answered", prompt: "Done" }),
     ];

@@ -11,6 +11,7 @@ import type { Thread, ThreadService } from "../types";
 import { appendEvent, attempts, decodeTurnCursor, encodeTurnCursor, firstProfileId, interactionEvent, interactionEvents, latestEvent, listThreadEvents, listTraceEvents, memberProfileRows, messageEvent, profile, queueItems, turn, turnByRequest, workItems, members, recordValue, workspace } from "./store";
 import { toRpcAttempt, toRpcEvent, toRpcInteraction, toRpcMember, toRpcPolicy, toRpcThread, toRpcTurn, toRpcWorkItem, threadInstance, type InteractionPayload } from "./protocol";
 import { emitInteractionUpdated, emitThreadEvent } from "./realtime";
+import { canonicalPermissionAnswer } from "./permission-answer";
 import type { TurnScheduler } from "./turn-scheduler";
 type Handler<K extends CoreRpcName> = (input: CoreRpcInput<K>) => CoreRpcOutput<K> | Promise<CoreRpcOutput<K>>;
 export interface ThreadRpcDependencies {
@@ -379,10 +380,17 @@ export class ThreadRpcHandlers {
       }
       throw new RpcError("interaction-closed", "interaction is no longer open");
     }
+    // Settle only with the decision the agent offered. A refusal is not a
+    // success: the question stays open, no event is written, and the reader
+    // can pick again.
+    const checked = canonicalPermissionAnswer(found, input.answer);
+    if ("error" in checked) {
+      throw new RpcError(checked.error, "the request did not offer that decision");
+    }
     const answered: InteractionPayload = {
       ...found,
       status: "answered",
-      answer: input.answer,
+      answer: checked.answer,
       ...(input.requestId ? { requestId: input.requestId } : {}),
     };
     const thread = this.requireThread(answered.threadId, input.instanceId);
@@ -394,7 +402,7 @@ export class ThreadRpcHandlers {
       ...(answered.workItemId ? { workItemId: answered.workItemId } : {}),
     }), "deferred");
     this.emitEvent(thread, event);
-    await this.deps.scheduler?.respondInteraction(answered.id, input.answer);
+    await this.deps.scheduler?.respondInteraction(answered.id, checked.answer);
     const interaction = toRpcInteraction(answered);
     emitInteractionUpdated(this.deps.ctx, interaction);
     return { interaction };

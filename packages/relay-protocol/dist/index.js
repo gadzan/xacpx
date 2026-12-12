@@ -858,6 +858,7 @@ var workspaceSchema = s.object({
   createdAt: timestampSchema,
   updatedAt: timestampSchema
 });
+var offeredPermissionOutcomeSchema = s.enum("allow_once", "allow_always", "reject_once", "reject_always");
 var interactionSchema = s.object({
   id: idSchema,
   instanceId: idSchema,
@@ -867,6 +868,7 @@ var interactionSchema = s.object({
   kind: s.enum("question", "permission", "approval"),
   status: s.enum("open", "answered", "cancelled", "expired"),
   prompt: s.string().max(20000),
+  availableOutcomes: s.array(offeredPermissionOutcomeSchema).max(4).optional(),
   answer: s.json().optional(),
   createdAt: timestampSchema,
   expiresAt: timestampSchema.optional()
@@ -1361,6 +1363,7 @@ export {
   limitSchema,
   maxBase64EncodedLength,
   memberSchema,
+  offeredPermissionOutcomeSchema,
   optNum,
   optStr,
   parseCanonicalBase64,

@@ -14,8 +14,17 @@ import { aggregateTurnStatus, assertTurnTransition, isTurnTerminal } from "../tr
 import type { Attempt, Claim, Thread, ThreadService, Turn, WorkItem, ThreadWorkItemSettledEvent } from "../types";
 import { emitInteractionUpdated, emitThreadEvent } from "./realtime";
 import { appendEvent, attempt, latestEvent, memberProfile, messagePayload, recordValue, threadOfTurn, turn, workspace } from "./store";
-import { toRpcEvent, toRpcInteraction, type InteractionPayload } from "./protocol";
+import { toRpcEvent, toRpcInteraction, type InteractionPayload, type OfferedPermissionOutcome } from "./protocol";
 const PERMISSION_OUTCOMES = ["allow_once", "allow_always", "reject_once", "reject_always", "cancel"] as const;
+const OFFERED_PERMISSION_KINDS = ["allow_once", "allow_always", "reject_once", "reject_always"] as const;
+
+/** The offered decisions the runtime reported. Only an explicit array reports
+ *  an offer; a payload without it knows nothing, and must never be read as
+ *  "this request offers nothing". */
+function offeredPermissionKinds(value: unknown): OfferedPermissionOutcome[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return OFFERED_PERMISSION_KINDS.filter((kind) => value.includes(kind));
+}
 export type ThreadPermissionModeId = "default" | "acceptEdits" | "plan" | "bypassPermissions";
 
 /** Map a per-thread UI permission mode onto xacpx's native permission resolver tuple. */
@@ -453,7 +462,8 @@ export class TurnScheduler {
     options.onPermissionRequest = async (payload: Record<string, unknown>) => {
       const info = this.contextFor(String(payload.logicalSessionId), typeof payload.interactionId === "string" ? payload.interactionId : undefined);
       if (!info) return typeof permission === "function" ? permission(payload) : { outcome: "reject_once" };
-      const answer = await this.openInteraction(info, "permission", String(payload.title ?? payload.kind ?? "Permission required"), String(payload.requestId ?? payload.interactionId ?? ""), permissionTimeout);
+      const offered = offeredPermissionKinds(payload.availableOutcomes);
+      const answer = await this.openInteraction(info, "permission", String(payload.title ?? payload.kind ?? "Permission required"), String(payload.requestId ?? payload.interactionId ?? ""), permissionTimeout, offered);
       return { outcome: permissionOutcome(answer) };
     };
     options.onElicitationRequest = async (payload: Record<string, unknown>) => {
@@ -463,8 +473,11 @@ export class TurnScheduler {
       return elicitationDecision(answer);
     };
   }
-  private openInteraction(info: ExecutionContext, kind: InteractionPayload["kind"], prompt: string, id: string, timeoutMs: number): Promise<unknown> {
-    const payload = this.interactionPayload(info, { id: id && !this.pending.has(id) ? id : `${id || "in"}:${randomUUID()}`, kind, prompt });
+  private openInteraction(info: ExecutionContext, kind: InteractionPayload["kind"], prompt: string, id: string, timeoutMs: number, availableOutcomes?: OfferedPermissionOutcome[]): Promise<unknown> {
+    const payload = this.interactionPayload(info, {
+      id: id && !this.pending.has(id) ? id : `${id || "in"}:${randomUUID()}`, kind, prompt,
+      ...(availableOutcomes !== undefined ? { availableOutcomes } : {}),
+    });
     this.options.db.transaction((db) => appendEvent(db, info.thread.id, {
       turnId: info.turn.id, workItemId: info.workItem.id, kind: "interaction", actor: "runtime", payload,
     }), "deferred");
@@ -520,11 +533,13 @@ export class TurnScheduler {
     this.emitEvent(info.instanceId, inserted);
   }
   private interactionPayload(info: ExecutionContext, raw: Record<string, unknown>): InteractionPayload {
+    const offered = offeredPermissionKinds(raw.availableOutcomes);
     return {
       id: typeof raw.id === "string" && raw.id.length > 0 ? raw.id : `in_${randomUUID()}`,
       instanceId: info.instanceId, threadId: info.thread.id, turnId: info.turn.id, workItemId: info.workItem.id,
       kind: raw.kind === "permission" || raw.kind === "approval" ? raw.kind : "question", status: "open",
       prompt: typeof raw.prompt === "string" ? raw.prompt : "Runtime input required",
+      ...(offered !== undefined ? { availableOutcomes: offered } : {}),
       createdAt: new Date().toISOString(), ...(typeof raw.expiresAt === "string" ? { expiresAt: raw.expiresAt } : {}),
     };
   }

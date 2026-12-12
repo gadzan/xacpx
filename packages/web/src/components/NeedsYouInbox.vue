@@ -30,6 +30,7 @@ const props = defineProps<{
   error: string;
   locale?: string;
   respond: (entry: NeedsYouEntry, answer: string | Record<string, JsonValue>) => Promise<void>;
+  retryOffer?: (entry: NeedsYouEntry) => Promise<void>;
 }>();
 const emit = defineEmits<{ close: []; "open-scope": [scope: { instanceId: string; threadId: string }] }>();
 
@@ -55,7 +56,14 @@ const COPY = {
     questionBadge: "Question",
     openThread: "Open thread",
     approve: "Approve",
+    allowAlways: "Allow always",
     reject: "Deny",
+    rejectAlways: "Always reject",
+    noOptions: "No options are available for this request.",
+    offerChecking: "Checking what this request offers…",
+    offerCheckFailed: "Couldn't confirm the available options.",
+    offerRetry: "Try again",
+    offerLegacyUnavailable: "This version doesn't provide verifiable options.",
     answer: "Answer",
     sending: "Sending…",
     answerPlaceholder: "Type an answer…",
@@ -84,7 +92,14 @@ const COPY = {
     questionBadge: "提问",
     openThread: "打开会话",
     approve: "批准",
+    allowAlways: "始终允许",
     reject: "拒绝",
+    rejectAlways: "始终拒绝",
+    noOptions: "此请求没有可用的选项。",
+    offerChecking: "正在确认此请求提供的选项…",
+    offerCheckFailed: "无法确认可用的选项。",
+    offerRetry: "重试",
+    offerLegacyUnavailable: "此版本没有提供可核对的选项。",
     answer: "回答",
     sending: "发送中…",
     answerPlaceholder: "输入回答…",
@@ -141,6 +156,43 @@ function entryKey(entry: NeedsYouEntry): string {
 
 function isBusy(entry: NeedsYouEntry): boolean {
   return Boolean(busy[entryKey(entry)]);
+}
+
+type PermissionAnswerButton = { testId: string; label: string; answer: string; allow: boolean };
+
+function entryOfferState(entry: NeedsYouEntry): string {
+  if (entry.interaction.availableOutcomes !== undefined) return "confirmed";
+  return entry.offerState ?? "legacy-unavailable";
+}
+
+/** The decisions this permission request actually offers, once confirmed.
+ *  An unconfirmed offer contributes no button at all — not even a one-shot:
+ *  the reader must never be offered a decision nobody has verified. A
+ *  generic "Approve" also never stands in for a persistent grant: when the
+ *  only allow the agent offered lasts, the button says so. */
+function permissionButtons(entry: NeedsYouEntry): PermissionAnswerButton[] {
+  if (entryOfferState(entry) !== "confirmed") return [];
+  const offered = entry.interaction.availableOutcomes ?? [];
+  const allow = offered.includes("allow_once") ? "allow_once"
+    : offered.includes("allow_always") ? "allow_always" : undefined;
+  const reject = offered.includes("reject_once") ? "reject_once"
+    : offered.includes("reject_always") ? "reject_always" : undefined;
+  return [
+    ...(allow
+      ? [{
+        testId: allow === "allow_once" ? "needs-you-approve" : "needs-you-allow-always",
+        label: allow === "allow_once" ? copy.value.approve : copy.value.allowAlways,
+        answer: allow, allow: true,
+      }]
+      : []),
+    ...(reject
+      ? [{
+        testId: reject === "reject_once" ? "needs-you-reject" : "needs-you-reject-always",
+        label: reject === "reject_once" ? copy.value.reject : copy.value.rejectAlways,
+        answer: reject, allow: false,
+      }]
+      : []),
+  ];
 }
 
 function kindLabel(entry: NeedsYouEntry): string {
@@ -456,18 +508,30 @@ const overrideContextKey = computed(() => [
               </button>
             </form>
 
-            <div v-else class="inbox-permission-actions">
-              <button type="button" class="inbox-approve" data-test="needs-you-approve" :disabled="isBusy(entry)" @click="answer(entry, 'allow_once')">
-                <LoaderCircle v-if="isBusy(entry)" :size="13" class="spinning" aria-hidden="true" />
-                <Check v-else :size="13" aria-hidden="true" />
-                <span v-if="isBusy(entry)" data-test="needs-you-busy">{{ copy.sending }}</span>
-                <span v-else>{{ copy.approve }}</span>
-              </button>
-              <button type="button" class="inbox-deny" data-test="needs-you-reject" :disabled="isBusy(entry)" @click="answer(entry, 'reject_once')">
-                <CircleX :size="13" aria-hidden="true" />
-                <span>{{ copy.reject }}</span>
+            <div v-else-if="permissionButtons(entry).length > 0" class="inbox-permission-actions">
+              <button
+                v-for="button in permissionButtons(entry)"
+                :key="button.testId"
+                type="button"
+                :class="button.allow ? 'inbox-approve' : 'inbox-deny'"
+                :data-test="button.testId"
+                :disabled="isBusy(entry)"
+                @click="answer(entry, button.answer)"
+              >
+                <LoaderCircle v-if="isBusy(entry) && button.allow" :size="13" class="spinning" aria-hidden="true" />
+                <Check v-else-if="button.allow" :size="13" aria-hidden="true" />
+                <CircleX v-else :size="13" aria-hidden="true" />
+                <span v-if="isBusy(entry) && button.allow" data-test="needs-you-busy">{{ copy.sending }}</span>
+                <span v-else>{{ button.label }}</span>
               </button>
             </div>
+            <p v-else-if="entryOfferState(entry) === 'confirmed'" class="inbox-offer-note" data-test="needs-you-offer-none">{{ copy.noOptions }}</p>
+            <p v-else-if="entryOfferState(entry) === 'checking'" class="inbox-offer-note" data-test="needs-you-offer-checking">{{ copy.offerChecking }}</p>
+            <div v-else-if="entryOfferState(entry) === 'check-failed'" class="inbox-offer-failed">
+              <p class="inbox-offer-note" data-test="needs-you-offer-check-failed">{{ copy.offerCheckFailed }}</p>
+              <button v-if="retryOffer" type="button" class="inbox-open" data-test="needs-you-offer-retry" @click="retryOffer(entry)">{{ copy.offerRetry }}</button>
+            </div>
+            <p v-else class="inbox-offer-note" data-test="needs-you-offer-legacy">{{ copy.offerLegacyUnavailable }}</p>
           </footer>
 
           <p v-if="errors[entryKey(entry)]" class="inbox-entry-error" role="alert" :data-test="`needs-you-entry-error-${entry.interaction.id}`">
@@ -633,6 +697,8 @@ const overrideContextKey = computed(() => [
 .inbox-answer-submit, .inbox-approve { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
 .inbox-deny { color: var(--danger); }
 .inbox-permission-actions { display: flex; margin-left: auto; gap: 0.375rem; }
+.inbox-offer-note { margin: 0; color: var(--fg-muted); font-size: 0.75rem; line-height: 1.45; }
+.inbox-offer-failed { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-left: auto; }
 .inbox-answer-submit:disabled, .inbox-approve:disabled, .inbox-deny:disabled, .inbox-open:disabled { opacity: 0.55; cursor: default; }
 .inbox-entry-error { display: flex; margin: 0; align-items: flex-start; gap: 0.3125rem; border-radius: 0.5rem; background: color-mix(in srgb, var(--danger) 9%, transparent); padding: 0.375rem 0.5rem; color: var(--danger); font-size: 0.6875rem; line-height: 1.45; }
 .inbox-entry-error svg { margin-top: 0.0625rem; flex: none; }

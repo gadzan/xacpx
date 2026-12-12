@@ -456,9 +456,11 @@ export class RuntimeSession {
       : undefined;
     const kind = inferredKind ?? readField(rawValue, "kind") ?? readField(toolRecord, "kind");
     const rawInput = readToolInputFromReq(req as unknown as RuntimePermissionRequest);
-    const availableOutcomes = offered.length > 0
-      ? OFFERED_PERMISSION_KINDS.filter((k) => offered.some((option) => option.kind === k))
-      : undefined;
+    // Always report the offered set, including an empty one: the thread UI
+    // must be able to tell "this request offers no decision" apart from an
+    // interaction that predates this field. `cancel` is never offered — it
+    // dismisses the request instead of deciding it.
+    const availableOutcomes = OFFERED_PERMISSION_KINDS.filter((k) => offered.some((option) => option.kind === k));
     const payload: RuntimeSessionPermissionRequestPayload = {
       logicalSessionId: this.state.ensureParams?.logicalSessionId ?? this.state.ensureParams?.sessionKey ?? "unknown",
       sessionKey: this.state.ensureParams?.sessionKey ?? "unknown",
@@ -470,7 +472,7 @@ export class RuntimeSession {
       policyGeneration: this.state.permissionGeneration,
       workerGeneration: this.state.workerGeneration,
       interactionId: activeInteractionId,
-      ...(availableOutcomes ? { availableOutcomes } : {}),
+      availableOutcomes,
     };
     const controller = new AbortController();
     const merged = AbortSignal.any([ctx.signal, controller.signal]);
