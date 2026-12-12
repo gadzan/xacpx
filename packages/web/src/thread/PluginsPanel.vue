@@ -27,7 +27,15 @@ function isBuiltinPlugin(pluginId: string): boolean { return BUILTIN_PLUGIN_IDS.
 const emit = defineEmits<{ createWithAgent: []; createWebShellWithAgent: [] }>();
 const store: ThreadEngine = props.store ?? useThreadStore();
 const host = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
-const plugins = computed(() => store.data.plugins as WebPluginManifest[]);
+// Rows come from this panel's confirmed instance cell when routed;
+// a late list for another instance writes only its own cell and so
+// can never flip these rows (or the next toggle's target). Unscoped
+// (direct-local) panels keep the legacy global table.
+const plugins = computed(() => (
+  props.instanceId
+    ? store.pluginsForInstance(props.instanceId) as WebPluginManifest[]
+    : store.data.plugins as WebPluginManifest[]
+));
 const tab = ref<"installed" | "market" | "local" | "web-shell">("installed");
 const loading = ref(false);
 const catalogLoading = ref(false);
@@ -235,6 +243,7 @@ async function loadCatalog(token: number): Promise<void> {
   }
 }
 async function load(): Promise<void> {
+  await store.ensureHostMode();
   const token = epoch;
   loading.value = true;
   error.value = null;
