@@ -22,6 +22,45 @@ node ./scripts/verify-stack.mjs doctor
 Everything lives under `<tmp>/xacpx-verify-stack`, including a `manifest.json` that records the
 PIDs, the port and an mtime snapshot of the real `~/.xacpx`.
 
+## Two stacks in parallel
+
+The state root is `join(os.tmpdir(), "xacpx-verify-stack")`, evaluated when the script starts.
+On Windows, Node's `os.tmpdir()` honors the process `TMP`/`TEMP` variables (`TMPDIR` is ignored
+there), so each stack gets its own root simply by launching its commands with its own pair — plus
+a distinct, free `--port`.
+
+Create a fresh, writable scratch directory per stack, set **both** variables to it once, and
+reuse that same environment for every command of that stack (`up`, `status`, `down`, `doctor`) —
+`os.tmpdir()` is read at process start:
+
+```powershell
+# Stack A
+$env:TMP = $env:TEMP = Join-Path $env:TEMP ("vs-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force $env:TEMP | Out-Null
+node scripts/verify-stack.mjs up --port 18791
+node scripts/verify-stack.mjs status   # same session/environment as `up`
+node scripts/verify-stack.mjs down     # same pair — leaves the other stack running
+node scripts/verify-stack.mjs doctor
+```
+
+Run the equivalent once per stack in its own process/shell, each with a different scratch root
+and a different free `--port`. $env:TEMP is read on the right-hand side before assignment, so
+the fresh directory builds on the machine's default temp location rather than reusing another
+session's fixed path.
+
+Scope notes, so the root is not mistaken for total isolation: `down` tears down only its own
+resolved root (manifest PIDs, processes referencing that root, that root's port from the
+manifest). With no manifest it falls back to the default port `18787` for its still-held report
+only — it never kills by port. `doctor` is mostly root-scoped, but it also read-only checks the
+global default port `18787` and the fixed scheduled task name `xacpx-verify-stack`; a busy
+default port or such a task is reported whatever root `doctor` ran under, and nothing in that
+check kills anything. Running `down`/`doctor` with the default environment still resolves the
+default root, which may belong to another session's stack — never do that against a stack you
+did not start.
+
+On POSIX, `os.tmpdir()` honors `TMPDIR` instead; the same per-process pattern applies (Node
+semantics, not separately stack-tested on POSIX).
+
 ## What `up` builds
 
 - `config.json` and the daemon metadata path for the isolated daemon, pointing the relay channel at the local hub; conversation state lives in its `xacpx.sqlite`.
