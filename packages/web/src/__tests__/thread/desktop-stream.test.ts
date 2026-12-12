@@ -941,6 +941,31 @@ describe("live peer termination: RPC up, only the media link drops", () => {
     wrapper.unmount();
   });
 
+  it("shows a gentle reconnecting note during a brief disconnected flap, then clears it on recovery", async () => {
+    const { fake, wrapper, factory } = mountLivePeer();
+    await settle();
+    expect(wrapper.get('[data-test="desktop-stream-transport"]').text()).not.toMatch(/Reconnecting|重新连接/);
+
+    // The peer link is interrupted but may recover on the same track: say
+    // so softly on the existing transport chip — no error card, no retry,
+    // no reopen, and the chip stops advertising the transport as live.
+    factory.created[0]!.setState("disconnected");
+    await settle(2);
+    expect(wrapper.find('[data-test="desktop-stream-error"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="desktop-stream-retry"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="desktop-stream-transport"]').text()).toMatch(/Reconnecting|重新连接/);
+    expect(opens(fake)).toHaveLength(1);
+    expect(closes(fake)).toHaveLength(0);
+
+    factory.created[0]!.setState("connected");
+    await settle(2);
+    expect(wrapper.get('[data-test="desktop-stream-transport"]').text()).not.toMatch(/Reconnecting|重新连接/);
+    expect(wrapper.get('[data-test="desktop-stream-transport"]').attributes("data-transport")).toBe("webrtc");
+    expect(opens(fake)).toHaveLength(1);
+    expect(closes(fake)).toHaveLength(0);
+    wrapper.unmount();
+  });
+
   it("ignores a brief disconnected->connected flap while the peer keeps the picture", async () => {
     const { fake, wrapper, factory } = mountLivePeer();
     await settle();
@@ -989,6 +1014,42 @@ describe("live peer termination: RPC up, only the media link drops", () => {
     await settle(4);
     expect(wrapper.find('[data-test="desktop-stream-error"]').exists()).toBe(false);
     expect(opens(fake)).toHaveLength(2);
+    wrapper.unmount();
+  });
+
+  it("announces the flap on the single existing transport chip live region", async () => {
+    const { wrapper, factory } = mountLivePeer();
+    await settle();
+    // Exactly one polite live region in the panel: the transport chip the
+    // reader already sees. No second row, no duplicate label.
+    const regions = wrapper.findAll('[role="status"]');
+    expect(regions).toHaveLength(1);
+    expect(regions[0]!.attributes("data-test")).toBe("desktop-stream-transport");
+
+    factory.created[0]!.setState("disconnected");
+    await settle(2);
+    expect(regions[0]!.text()).toMatch(/Reconnecting|重新连接/);
+    factory.created[0]!.setState("connected");
+    await settle(2);
+    expect(regions[0]!.text()).not.toMatch(/Reconnecting|重新连接/);
+    wrapper.unmount();
+  });
+
+  it("clears the reconnecting note when switching instance mid-flap", async () => {
+    const { fake, wrapper, factory } = mountLivePeer();
+    await settle();
+
+    factory.created[0]!.setState("disconnected");
+    await settle(2);
+    expect(wrapper.get('[data-test="desktop-stream-transport"]').text()).toMatch(/Reconnecting|重新连接/);
+
+    await wrapper.setProps({ scope: { instanceId: "i2", threadId: "t1" } });
+    await settle(4);
+    expect(opens(fake).map((entry) => (entry.input as { instanceId?: string }).instanceId)).toEqual(["i1", "i2"]);
+    // B's picture is live and its transport must be announced as itself,
+    // never as the old peer's leftover reconnecting note.
+    expect(wrapper.find('[data-test="desktop-stream-error"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="desktop-stream-transport"]').text()).not.toMatch(/Reconnecting|重新连接/);
     wrapper.unmount();
   });
 
