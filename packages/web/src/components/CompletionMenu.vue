@@ -276,6 +276,7 @@ function fullTitle(item: CompletionItem): string {
 }
 .completion-badge,
 .completion-role {
+  flex: 0 0 auto;
   border-radius: 999px;
   padding: 0.0625rem 0.375rem;
   font-size: 0.625rem;
@@ -302,7 +303,6 @@ function fullTitle(item: CompletionItem): string {
   background: var(--fill-strong);
   color: var(--fg-muted);
 }
-
 .completion-detail {
   min-width: 0;
   max-width: 100%;
