@@ -473,6 +473,9 @@ describe("Wave 4B desktop", () => {
     const store = createThreadEngine(fake.client);
     const wrapper = mount(ThreadDesktop, { props: { store, scope } });
     await flushPromises();
+    await wrapper.get('[data-test="desktop-stream-legacy"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
 
     expect(wrapper.find('[data-plugin-slot="desktop.toolbar"]').exists()).toBe(true);
     const input = desktop.connect.mock.calls.at(-1)![0] as {
@@ -510,22 +513,24 @@ describe("Wave 4B desktop", () => {
 
     await host.sync([]);
     await flushPromises();
-    expect(wrapper.find('[data-test="thread-desktop-host"]').exists()).toBe(true);
-    expect(fake.calls.filter((entry) => entry.name === "desktop.open")).toHaveLength(1);
-    expect(desktop.connect).toHaveBeenCalledTimes(1);
+    // Override removed: the native surface that returns is the
+    // default encoded-stream panel, not an RFB tunnel — no
+    // desktop.open is dialed for restoring it.
+    expect(wrapper.find('[data-test="desktop-stream"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-desktop-host"]').exists()).toBe(false);
+    expect(fake.calls.filter((entry) => entry.name === "desktop.open")).toHaveLength(0);
+    expect(desktop.connect).not.toHaveBeenCalled();
 
     await host.sync([uiManifest(2)]);
     await flushPromises();
     expect(wrapper.find('[data-test="thread-desktop-host"]').exists()).toBe(false);
-    expect(fake.calls.find((entry) => entry.name === "desktop.close")?.input).toMatchObject({
-      instanceId: "i1",
-      streamId: "stream-1",
-    });
-    expect(desktop.connection.dispose).toHaveBeenCalled();
+    expect(fake.calls.some((entry) => entry.name === "desktop.close")).toBe(false);
+    expect(desktop.connection.dispose).not.toHaveBeenCalled();
 
     await host.sync([]);
     await flushPromises();
-    expect(fake.calls.filter((entry) => entry.name === "desktop.open")).toHaveLength(2);
+    expect(wrapper.find('[data-test="desktop-stream"]').exists()).toBe(true);
+    expect(fake.calls.filter((entry) => entry.name === "desktop.open")).toHaveLength(0);
     wrapper.unmount();
     host.dispose();
   });

@@ -165,6 +165,9 @@ describe("desktop toolbar and lifecycle polish", () => {
     const store = createThreadEngine(fake.client);
     const wrapper = mount(ThreadDesktop, { props: { store, scope } });
     await flushPromises();
+    await wrapper.get('[data-test="desktop-stream-legacy"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
 
     desktopInput(0).hooks.onConnect();
     await flushPromises();
@@ -203,6 +206,9 @@ describe("desktop toolbar and lifecycle polish", () => {
     const store = createThreadEngine(fake.client);
     const wrapper = mount(ThreadDesktop, { props: { store, scope, locale: "zh" } });
     await flushPromises();
+    await wrapper.get('[data-test="desktop-stream-legacy"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
 
     expect(wrapper.get('[data-test="thread-desktop-status"]').attributes("data-status")).toBe("error");
     const card = wrapper.get('[data-test="thread-desktop-unavailable"]');
@@ -229,6 +235,9 @@ describe("desktop toolbar and lifecycle polish", () => {
     })));
     const store = createThreadEngine(fake.client);
     const wrapper = mount(ThreadDesktop, { props: { store, scope } });
+    await flushPromises();
+    await wrapper.get('[data-test="desktop-stream-legacy"]').trigger("click");
+    await flushPromises();
     await flushPromises();
     expect(wrapper.get('[data-test="thread-desktop-status"]').attributes("data-status")).toBe("connecting");
 
@@ -267,6 +276,9 @@ describe("desktop toolbar and lifecycle polish", () => {
     });
     const store = createThreadEngine(fake.client);
     const wrapper = mount(ThreadDesktop, { props: { store, scope } });
+    await flushPromises();
+    await wrapper.get('[data-test="desktop-stream-legacy"]').trigger("click");
+    await flushPromises();
     await flushPromises();
 
     expect(fake.calls.some((entry) => entry.name === "plugin.remote_ctrl.lease.acquire")).toBe(true);
@@ -312,6 +324,9 @@ describe("desktop toolbar and lifecycle polish", () => {
     const store = createThreadEngine(fake.client);
     const wrapper = mount(ThreadDesktop, { props: { store, scope } });
     await flushPromises();
+    await wrapper.get('[data-test="desktop-stream-legacy"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
 
     expect(fake.calls.some((entry) => entry.name === "desktop.open")).toBe(true);
     expect(desktop.connect).toHaveBeenCalledTimes(1);
@@ -352,17 +367,24 @@ describe("desktop toolbar and lifecycle polish", () => {
     const wrapper = mount(ThreadDesktop, { props: { store, scope } });
     await flushPromises();
     await flushPromises();
+    await wrapper.get('[data-test="desktop-stream-legacy"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
 
     expect(wrapper.find('[data-test="thread-desktop-in-use"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="thread-desktop-takeover"]').exists()).toBe(true);
+    // Two probes have landed by now (initial mount + Legacy host
+    // watch), both refused as occupied; the takeover affordance only
+    // arms on the first click, so it must not acquire yet.
+    expect(acquires).toBe(2);
 
     await wrapper.get('[data-test="thread-desktop-takeover"]').trigger("click");
     await flushPromises();
-    expect(acquires).toBe(1);
+    expect(acquires).toBe(2);
     await wrapper.get('[data-test="thread-desktop-takeover"]').trigger("click");
     await flushPromises();
     await flushPromises();
-    expect(acquires).toBe(2);
+    expect(acquires).toBe(3);
     const takeover = [...fake.calls].reverse().find((entry) => entry.name === "plugin.remote_ctrl.lease.acquire")!;
     expect(takeover.input).toMatchObject({ takeover: true });
     expect((takeover.input as { holderId?: string }).holderId).toMatch(/^web-[0-9a-f-]+-i1-t1$/i);
@@ -399,6 +421,9 @@ describe("desktop toolbar and lifecycle polish", () => {
     const store = createThreadEngine(fake.client);
     const wrapper = mount(ThreadDesktop, { props: { store, scope } });
     await flushPromises();
+    await wrapper.get('[data-test="desktop-stream-legacy"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
     expect(wrapper.find('[data-test="thread-desktop-transport"]').exists()).toBe(true);
 
     await vi.advanceTimersByTimeAsync(4000);
@@ -426,6 +451,9 @@ describe("desktop toolbar and lifecycle polish", () => {
     })));
     const store = createThreadEngine(fake.client);
     const wrapper = mount(ThreadDesktop, { props: { store, scope } });
+    await flushPromises();
+    await wrapper.get('[data-test="desktop-stream-legacy"]').trigger("click");
+    await flushPromises();
     await flushPromises();
 
     desktopInput(0).hooks.onCredentialsRequired();
