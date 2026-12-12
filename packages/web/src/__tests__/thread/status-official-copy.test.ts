@@ -182,4 +182,44 @@ describe("the /status row in a conversation pinned to the official handler", () 
     wrapper.unmount();
     host.dispose();
   });
+
+  // A replacement may be registered under a spelling with surrounding
+  // whitespace (e.g. " /status "): the kernel canonicalizes it, so the row
+  // is still the one canonical /status row. The claim must follow the same
+  // canonical name, and exactly one row must survive.
+  it("corrects a whitespace-spelled catalog /status row and keeps one row", async () => {
+    const host = await takeoverHost("/status plugin");
+    const catalog = [{ name: "  /STATUS  ", aliases: ["health"], description: "Plugin status pref", hasInput: false, executor: "instance" as const }];
+    const wrapper = mountComposer(host, catalog, pinnedToOfficial());
+    const { textarea } = await statusRow(wrapper);
+
+    const items = wrapper.findAll('[data-test="thread-command-item"]');
+    const statusRows = items.filter((item) => item.text().toLowerCase().includes("status"));
+    expect(statusRows).toHaveLength(1);
+    const text = statusRows[0]!.text();
+    expect(text).toContain("/status plugin");
+    expect(text).toContain(OFFICIAL_COPY);
+    expect(text).not.toContain(PLUGIN_COPY);
+    expect(text).not.toContain("Plugin status pref");
+
+    // The insert text and the catalog aliases stay exactly as they were.
+    await statusRows[0]!.trigger("click");
+    await nextTick();
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("/status plugin");
+    expect(wrapper.emitted("send")).toBeUndefined();
+    wrapper.unmount();
+    host.dispose();
+  });
+
+  it("leaves a whitespace-spelled row unchanged on a daemon without the marker", async () => {
+    const host = await takeoverHost("/status plugin");
+    const catalog: Array<Record<string, unknown>> = [{ name: "  /STATUS  ", aliases: ["health"], description: "Plugin status pref", hasInput: false }];
+    const wrapper = mountComposer(host, catalog as never, pinnedToOfficial());
+    const { item } = await statusRow(wrapper);
+
+    expect(item!.text()).toContain(PLUGIN_COPY);
+    expect(item!.text()).not.toContain(OFFICIAL_COPY);
+    wrapper.unmount();
+    host.dispose();
+  });
 });
