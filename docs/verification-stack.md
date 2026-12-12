@@ -101,12 +101,15 @@ What differs from the single-daemon `up`:
 - **Teardown: stop B yourself first; do not rely on `down`'s sweep.** `down` does
   reap leftover processes whose command line references the stack root, but B's
   daemon process need not reference it (its config/env live under `b/`), so a
-  sweep-only teardown cannot be counted on. Stop B on purpose: run the existing
-  CLI `stop` under B's own env (`WEACPX_CONFIG=<stack>/b/config.json`,
-  `WEACPX_STATE=<stack>/b/state.json`, `HOME`/`USERPROFILE=<stack>/homeB`) — the
-  controller resolves paths from that config, i.e. B's runtime dir — and confirm
-  B's pid is gone. Only then run `down --port <port>` under A's original
-  `TMP`/`TEMP` for daemon A + hub.
+  sweep-only teardown cannot be counted on. Stop B on purpose, in B's own
+  process environment: set the modern `XACPX_CONFIG=<stack>/b/config.json` and
+  `XACPX_STATE=<stack>/b/state.json` (the core reads `XACPX_*` before legacy
+  `WEACPX_*`, so a shell that already exports `XACPX_CONFIG` would otherwise
+  make `stop` resolve the wrong config), plus `HOME`/`USERPROFILE=<stack>/homeB`.
+  First run the existing CLI `status` under that same env and check it reports
+  B's pid/config paths; only then run `stop` under the same env and confirm B's
+  pid exited. Then run `down --port <port>` under A's original `TMP`/`TEMP` for
+  daemon A + hub.
 
 Worked shape (placeholders only; `<stack>=<TMP>/xacpx-verify-stack`,
 `<port>=<your-stack-port>`):
@@ -117,14 +120,15 @@ Worked shape (placeholders only; `<stack>=<TMP>/xacpx-verify-stack`,
 # Daemon B: own subdirectory so its runtime dir does not collide with A's:
 #   <stack>/b/config.json  — relay channel url ws://127.0.0.1:<port>,
 #                            token = the stack test-account token from `up`
-#   env: HOME/USERPROFILE=<stack>/homeB, WEACPX_CONFIG=<stack>/b/config.json,
-#        WEACPX_STATE=<stack>/b/state.json, XACPX_NO_DEFAULT_WEB=1, and
+#   env: HOME/USERPROFILE=<stack>/homeB, XACPX_CONFIG=<stack>/b/config.json,
+#        XACPX_STATE=<stack>/b/state.json, XACPX_NO_DEFAULT_WEB=1, and
 #        XACPX_PLUGIN_HOME=<stack>/pluginsB (copied from <stack>/plugins;
 #        the verified run shared <stack>/plugins read-only instead)
 #   node dist/cli.js start        (from a build of this checkout)
 # Verify: signed in with the stack token, the instance list shows A and B
 #         both online (hub.log lines alone do not prove same account).
-# Teardown: CLI `stop` under B's env above (confirm B's pid exited), then
+# Teardown: in B's env above, `status` (expect B's pid/config), then CLI
+#   `stop` (confirm B's pid exited), then
 #   node scripts/verify-stack.mjs down --port <port>   # A's original TEMP root
 ```
 
