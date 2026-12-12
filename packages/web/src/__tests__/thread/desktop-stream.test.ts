@@ -805,3 +805,220 @@ describe("peer-to-peer desktop video", () => {
     wrapper.unmount();
   });
 });
+
+describe("live peer termination: RPC up, only the media link drops", () => {
+  // The controlled machine's peer disappears after the picture was live. The
+  // RPC socket and the lease stay up; only the peer connection changes state.
+  // A real Chromium peer reports connected -> disconnected (~6s) -> failed
+  // (~16s) in that order, so `failed` is the terminal signal and `disconnected`
+  // must not be treated as a permanent failure.
+  const videoCapability = { available: true, codec: "video/H264" };
+
+  type PeerState = "new" | "connecting" | "connected" | "disconnected" | "failed" | "closed";
+
+  function peerFactory() {
+    const created: Array<{
+      state: PeerState;
+      closedCount: number;
+      attached: HTMLVideoElement[];
+      listeners: Array<(state: string) => void>;
+      setState(next: PeerState): void;
+      peer: any;
+    }> = [];
+    const createPeer = () => {
+      const record = {
+        state: "new" as PeerState,
+        closedCount: 0,
+        attached: [] as HTMLVideoElement[],
+        listeners: [] as Array<(state: string) => void>,
+        setState(next: PeerState) {
+          if (record.state === next) return;
+          record.state = next;
+          for (const listener of [...record.listeners]) listener(next);
+        },
+        peer: null as any,
+      };
+      let onTrack: ((track: { kind: string; attach(element: HTMLVideoElement): void }) => void) | null = null;
+      let onIce: ((candidate: unknown) => void) | null = null;
+      record.peer = {
+        addTransceiver() {},
+        async createOffer() { return { type: "offer", sdp: `v=0\r\noffer-${created.length + 1}` }; },
+        async setLocalDescription() { onIce?.({ candidate: "viewer-candidate", sdpMid: "0", sdpMLineIndex: 0 }); },
+        async setRemoteDescription() {
+          record.state = "connected";
+          onTrack?.({ kind: "video", attach: (element: HTMLVideoElement) => { record.attached.push(element); } });
+        },
+        async addIceCandidate() {},
+        onTrack(listener: (track: { kind: string; attach(element: HTMLVideoElement): void }) => void) { onTrack = listener; },
+        onIceCandidate(listener: (candidate: unknown) => void) { onIce = listener; },
+        onConnectionState(listener: (state: string) => void) { record.listeners.push(listener); },
+        connectionState() { return record.state; },
+        // A strict fake: the close notification arrives synchronously, which is
+        // never true of a browser peer and is exactly what must stay harmless.
+        close() {
+          record.closedCount += 1;
+          record.state = "closed";
+          for (const listener of [...record.listeners]) listener("closed");
+        },
+      };
+      created.push(record);
+      return record.peer;
+    };
+    return { created, createPeer };
+  }
+
+  function mountLivePeer(factory = peerFactory(), overrides: Record<string, unknown> = {}) {
+    const leaseReady = vi.fn(async () => true);
+    const fake = fakeClient({
+      ...streamHandlers({
+        "plugin.desktop_stream.open": () => ({
+          streamId: "ds_1",
+          mode: "encoded",
+          codec: "image/jpeg",
+          profile,
+          frameBudgetBytes: 12_500,
+          transports: ["webrtc", "direct", "relay", "screenshots"],
+          video: videoCapability,
+          degraded: false,
+        }),
+        "plugin.desktop_stream.signal": (input: unknown) => {
+          const kind = (input as { signal?: { kind?: string } }).signal?.kind;
+          return kind === "offer"
+            ? { ok: true, signals: [{ kind: "answer", payload: { type: "answer", sdp: "v=0\r\nhost-answer" } }] }
+            : { ok: true, signals: [] };
+        },
+        ...overrides,
+      }),
+    }, { config: async () => ({ hostMode: "local" as const }) });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(DesktopStreamView, {
+      props: { store, scope, active: true, leaseReady, createPeer: factory.createPeer },
+    });
+    return { fake, wrapper, leaseReady, factory, store };
+  }
+
+  const opens = (fake: ReturnType<typeof fakeClient>) =>
+    fake.calls.filter((entry) => entry.name === "plugin.desktop_stream.open");
+  const closes = (fake: ReturnType<typeof fakeClient>) =>
+    fake.calls.filter((entry) => entry.name === "plugin.desktop_stream.close");
+
+  async function settle(times = 3) {
+    for (let i = 0; i < times; i += 1) await flushPromises();
+  }
+
+  it("turns a failed live peer into the disconnected card and retries over the same transport", async () => {
+    const { fake, wrapper, factory, leaseReady } = mountLivePeer();
+    await settle();
+    expect(wrapper.get('[data-test="desktop-stream-transport"]').attributes("data-transport")).toBe("webrtc");
+    expect(factory.created).toHaveLength(1);
+    expect(opens(fake)).toHaveLength(1);
+
+    factory.created[0]!.setState("failed");
+    await settle();
+
+    // The picture state is explicit: alert card, named reason, retry entry.
+    const card = wrapper.get('[data-test="desktop-stream-error"]');
+    expect(card.attributes("role")).toBe("alert");
+    expect(card.text()).toContain("live picture disconnected");
+    expect(wrapper.find('[data-test="desktop-stream-retry"]').exists()).toBe(true);
+    // The header must stop claiming a live transport and no stale counter stays.
+    expect(wrapper.find('[data-test="desktop-stream-transport"]').exists()).toBe(false);
+    // The dead stream is released once; nothing restarts on its own.
+    expect(closes(fake)).toHaveLength(1);
+    expect(closes(fake)[0]!.input).toEqual({ instanceId: "i1", streamId: "ds_1" });
+    expect(opens(fake)).toHaveLength(1);
+    expect(factory.created[0]!.closedCount).toBe(1);
+
+    // Retry reuses the same transport preference and the lease already held.
+    await wrapper.get('[data-test="desktop-stream-retry"]').trigger("click");
+    await settle(4);
+    expect(opens(fake)).toHaveLength(2);
+    expect(factory.created).toHaveLength(2);
+    expect(leaseReady).toHaveBeenCalledTimes(2);
+    expect(wrapper.find('[data-test="desktop-stream-error"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="desktop-stream-transport"]').attributes("data-transport")).toBe("webrtc");
+    expect(factory.created[1]!.attached).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("ignores a brief disconnected->connected flap while the peer keeps the picture", async () => {
+    const { fake, wrapper, factory } = mountLivePeer();
+    await settle();
+
+    factory.created[0]!.setState("disconnected");
+    await settle(2);
+    expect(wrapper.find('[data-test="desktop-stream-error"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="desktop-stream-transport"]').attributes("data-transport")).toBe("webrtc");
+
+    factory.created[0]!.setState("connected");
+    await settle(2);
+    expect(wrapper.find('[data-test="desktop-stream-error"]').exists()).toBe(false);
+    expect(closes(fake)).toHaveLength(0);
+    expect(opens(fake)).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("an old peer's late failure never touches the recovered session or starts another stream", async () => {
+    const { fake, wrapper, factory } = mountLivePeer();
+    await settle();
+    factory.created[0]!.setState("failed");
+    await settle();
+    await wrapper.get('[data-test="desktop-stream-retry"]').trigger("click");
+    await settle(4);
+    expect(opens(fake)).toHaveLength(2);
+
+    factory.created[0]!.setState("failed");
+    factory.created[0]!.setState("closed");
+    await settle(3);
+    expect(wrapper.find('[data-test="desktop-stream-error"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="desktop-stream-transport"]').attributes("data-transport")).toBe("webrtc");
+    expect(opens(fake)).toHaveLength(2);
+    wrapper.unmount();
+  });
+
+  it("closing the panel closes the peer without painting a disconnection", async () => {
+    const { fake, wrapper, factory } = mountLivePeer();
+    await settle();
+
+    await wrapper.setProps({ active: false });
+    await settle(2);
+    expect(factory.created[0]!.closedCount).toBe(1);
+    expect(wrapper.find('[data-test="desktop-stream-error"]').exists()).toBe(false);
+
+    await wrapper.setProps({ active: true });
+    await settle(4);
+    expect(wrapper.find('[data-test="desktop-stream-error"]').exists()).toBe(false);
+    expect(opens(fake)).toHaveLength(2);
+    wrapper.unmount();
+  });
+
+  it("switching instance starts the new stream and ignores the old peer's termination", async () => {
+    const { fake, wrapper, factory } = mountLivePeer();
+    await settle();
+
+    await wrapper.setProps({ scope: { instanceId: "i2", threadId: "t1" } });
+    await settle(4);
+    expect(opens(fake).map((entry) => (entry.input as { instanceId?: string }).instanceId)).toEqual(["i1", "i2"]);
+    expect(factory.created[0]!.closedCount).toBe(1);
+    expect(wrapper.find('[data-test="desktop-stream-error"]').exists()).toBe(false);
+
+    factory.created[0]!.setState("failed");
+    factory.created[0]!.setState("closed");
+    await settle(2);
+    expect(wrapper.find('[data-test="desktop-stream-error"]').exists()).toBe(false);
+    expect(opens(fake)).toHaveLength(2);
+    wrapper.unmount();
+  });
+
+  it("a peer that closes itself while we did not close it also surfaces the card", async () => {
+    const { wrapper, factory } = mountLivePeer();
+    await settle();
+    // The browser reports `closed` on the peer only when that connection ended;
+    // the panel is still live and we never called close, so the picture is gone.
+    factory.created[0]!.setState("closed");
+    await settle();
+    expect(wrapper.find('[data-test="desktop-stream-error"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="desktop-stream-retry"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+});
