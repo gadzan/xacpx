@@ -36,6 +36,8 @@ export interface CompletionCommand {
   description?: string;
   hasInput?: boolean;
   kind?: "command" | "skill";
+  /** Owning plugin id when the trusted catalog attributes the row. */
+  sourcePluginId?: string;
 }
 
 export interface CompletionQuery {
@@ -151,7 +153,15 @@ export class CompletionRegistry {
             description: command.description,
             hasInput: command.hasInput,
             trailingSpace: command.hasInput !== false,
-            badge: command.kind === "skill" ? "Skill" : undefined,
+            // /status is special: quick-action insert and session
+            // execution are two levels, so its row never carries a
+            // source badge that could be read as naming the executor.
+            badge: command.kind === "skill"
+              ? "Skill"
+              : (typeof command.sourcePluginId === "string" && command.sourcePluginId.trim()
+                  && command.name.trim().replace(/^\/+/, "").toLowerCase() !== "status"
+                  ? command.sourcePluginId.trim()
+                  : undefined),
           }));
       },
     });

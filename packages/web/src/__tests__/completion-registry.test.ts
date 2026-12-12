@@ -23,6 +23,35 @@ describe("completion registry", () => {
     expect(items[1]?.badge).toBe("Skill");
   });
 
+  it("badges plugin-sourced slash commands with their source plugin id, keeping built-ins and skills unchanged", async () => {
+    const registry = new CompletionRegistry();
+    const items = await registry.complete("/", "", {
+      commands: [
+        { name: "/help", aliases: [], description: "List commands", kind: "command" },
+        { name: "/acme-now", aliases: ["acme"], description: "Acme now", kind: "command", sourcePluginId: "acme" },
+        { name: "/zeta-plan", aliases: [], description: "Zeta plan", kind: "command", sourcePluginId: "zeta" },
+        { name: "/legacy", aliases: [], description: "Legacy row", kind: "command" },
+        { name: "/blank", aliases: [], description: "Blank source", kind: "command", sourcePluginId: "  " },
+        { name: "/weird", aliases: [], description: "Non-string source", kind: "command", sourcePluginId: 42 as unknown as string },
+        { name: "/helper", aliases: [], description: "Agent skill", kind: "skill", sourcePluginId: "skilly" },
+        { name: "/status", aliases: [], description: "Status", kind: "command", sourcePluginId: "status-plugin" },
+      ],
+    }, 0, 3);
+    const byLabel = new Map(items.map((item) => [item.label, item]));
+    expect(byLabel.get("/acme-now")?.badge).toBe("acme");
+    expect(byLabel.get("/zeta-plan")?.badge).toBe("zeta");
+    expect(byLabel.get("/help")?.badge).toBeUndefined();
+    expect(byLabel.get("/legacy")?.badge).toBeUndefined();
+    expect(byLabel.get("/blank")?.badge).toBeUndefined();
+    expect(byLabel.get("/weird")?.badge).toBeUndefined();
+    expect(byLabel.get("/helper")?.badge).toBe("Skill");
+    // /status has two levels (quick-action insert vs session execution):
+    // never badge it as if this row named its executor.
+    expect(byLabel.get("/status")?.badge).toBeUndefined();
+    expect(items.map((item) => item.label)).toContain("/acme-now");
+    expect(items.map((item) => item.label)).toContain("/zeta-plan");
+  });
+
   it("disambiguates duplicate member names while inserting the stable handle", async () => {
     const registry = new CompletionRegistry();
     const items = await registry.complete("@", "re", {

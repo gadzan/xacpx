@@ -1633,12 +1633,16 @@ export function createThreadEngine(client: ThreadClient) {
           ? result.commands
             .filter((command) => command && typeof command.name === "string")
             .map((command) => {
-              const { executor: _executor, ...rest } = command;
+              const { executor: _executor, sourcePluginId: _source, ...rest } = command;
+              const sourcePluginId = typeof command.sourcePluginId === "string" && command.sourcePluginId.trim()
+                ? command.sourcePluginId.trim()
+                : undefined;
               return {
                 ...rest,
                 aliases: Array.isArray(command.aliases) ? command.aliases : [],
                 description: typeof command.description === "string" ? command.description : "",
                 ...(command.executor === "official" || command.executor === "instance" ? { executor: command.executor } : {}),
+                ...(sourcePluginId ? { sourcePluginId } : {}),
               };
             })
           : [];

@@ -1197,6 +1197,30 @@ describe("thread store slash commands", () => {
     expect(store.commandsFor("i1")).toEqual([]);
   });
 
+  it("keeps lawful sourcePluginId values, strips invalid ones, and drops the row when the source plugin toggles off", async () => {
+    let acmeOn = true;
+    const fake = fakeClient({
+      "plugin.commands.list": () => ({ commands: [
+        { name: "/help", aliases: [], description: "List commands" },
+        ...(acmeOn ? [{ name: "/acme-now", aliases: [], description: "Acme", sourcePluginId: "acme" }] : []),
+        { name: "/blank", aliases: [], description: "Blank", sourcePluginId: "  " },
+        { name: "/num", aliases: [], description: "Num", sourcePluginId: 42 },
+      ] }),
+    });
+    (fake.client as unknown as { config?: () => Promise<{ hostMode?: string }> }).config = async () => ({ hostMode: "local" });
+    const store = createThreadEngine(fake.client);
+    await store.loadCommands("i1");
+    const byName = () => new Map(store.commandsFor("i1").map((c) => [c.name, c]));
+    expect(byName().get("/acme-now")?.sourcePluginId).toBe("acme");
+    expect(byName().get("/help")).not.toHaveProperty("sourcePluginId");
+    expect(byName().get("/blank")).not.toHaveProperty("sourcePluginId");
+    expect(byName().get("/num")).not.toHaveProperty("sourcePluginId");
+
+    acmeOn = false;
+    store.ingest({ type: "plugin.changed", pluginId: "acme", enabled: false, revision: 3 });
+    await vi.waitFor(() => expect(store.commandsFor("i1").map((c) => c.name)).not.toContain("/acme-now"));
+  });
+
   it("refreshes hot catalogs on reconnect so toggles missed while disconnected land", async () => {
     // A read the catalog, the socket dropped, the backend catalog changed
     // while away (plugin replaced/disabled; an old Hub may never deliver
