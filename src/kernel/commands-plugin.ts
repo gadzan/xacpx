@@ -209,20 +209,31 @@ export class CommandsPlugin extends Service {
     let shadows: Entry | undefined;
     const primary = names[0]!;
     if (spec.replaces !== undefined) {
-      const fail = (): never => {
-        throw new RpcError("duplicate-command", `command already registered: ${primary}`);
+      // Keep the duplicate-command code (existing consumers key on it);
+      // the message distinguishes a real duplicate from a replacement
+      // whose target is missing, mismatched, or not replaceable.
+      const fail = (reason: string): never => {
+        throw new RpcError("duplicate-command", reason);
       };
       let target = "";
       try {
         target = normalizeName(spec.replaces);
       } catch {
-        fail();
+        fail(`replaces target is not a valid command: ${spec.replaces}; ${primary} was not registered`);
       }
       const claimed = names.length === 1 ? this.entries.get(primary) : undefined;
-      if (target !== primary || spec.replaceable === true || !claimed
-        || claimed.spec.replaceable !== true || claimed.spec.replaces !== undefined
+      if (target !== primary) {
+        fail(`replaces target ${target} does not match ${primary}; ${primary} was not registered`);
+      }
+      if (spec.replaceable === true) {
+        fail(`${primary} cannot declare both replaceable and replaces; ${primary} was not registered`);
+      }
+      if (!claimed) {
+        fail(`replaces target ${target} is not registered; ${primary} was not registered`);
+      }
+      if (claimed.spec.replaceable !== true || claimed.spec.replaces !== undefined
         || claimed.names.length !== 1 || claimed.names[0] !== primary) {
-        fail();
+        fail(`${target} is not replaceable; ${primary} was not registered`);
       }
       shadows = claimed;
     }
@@ -280,12 +291,12 @@ export class CommandsPlugin extends Service {
     try {
       // Both the replaced default's policy and any policy the replacer
       // added must pass before execution; neither can weaken the other.
-      // A default that already stopped no longer governs (its entry is
-      // gone from commandSet).
+      // Authorization follows the bound default for the replacer's whole
+      // lifetime — even if the default stops first, its rule still gates
+      // the replacer; only handler resurrection uses the liveness check
+      // in disposeEntry.
       this.assertOwner(entry.spec, parsed.args, context);
-      if (entry.shadows && this.commandSet.has(entry.shadows)) {
-        this.assertOwner(entry.shadows.spec, parsed.args, context);
-      }
+      if (entry.shadows) this.assertOwner(entry.shadows.spec, parsed.args, context);
       this.validate(entry.spec, parsed.args);
       const result = await entry.handler({ ...context, args: parsed.args, flags: parsed.flags, raw: parsed.raw });
       if (typeof result === "string") return { text: result };
@@ -297,9 +308,8 @@ export class CommandsPlugin extends Service {
   }
 
   helpText(): string {
-    return [...this.commandSet].filter((entry) => entry.names.every((name) => this.entries.get(name) === entry))
-      .sort((a, b) => a.spec.name.localeCompare(b.spec.name))
-      .map(({ spec }) => {
+    return this.list()
+      .map((spec) => {
         const aliases = spec.aliases?.length ? ` (${spec.aliases.join(", ")})` : "";
         return `${(spec.usage ?? spec.name).padEnd(34)} ${spec.description}${aliases}`;
       })

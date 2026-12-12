@@ -289,6 +289,71 @@ test("illegal /status replacement shapes still run the original handler", async 
   }
 });
 
+// Authorization must not degrade when the default stops first: the
+// replacer's authorization follows the default rule it was bound to for
+// as long as the replacer lives, even though the default handler itself
+// is gone and can never be restored.
+test("replacer keeps default authorization after the default stops", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-commands-replace-authz-"));
+  const boot = await bootXacpxKernel({
+    dbPath: join(root, "xacpx.sqlite"),
+    stateDir: root,
+    instanceId: "i1",
+    workspaces: [{ name: "ws", cwd: root }],
+    runtime: { createEngine: () => engine() },
+    config: { channel: { ownerIds: ["owner-1"] } } as never,
+  });
+
+  try {
+    let aCalls = 0;
+    let bCalls = 0;
+    const provide = (ctx: import("cordis").Context) => {
+      ctx.commands.register(
+        { name: "/probe", description: "A owner default", ownerOnly: true, replaceable: true },
+        () => { aCalls += 1; return "a-default"; },
+      );
+    };
+    provide.inject = ["commands"];
+    const replace = (ctx: import("cordis").Context) => {
+      ctx.commands.register(
+        { name: "/probe", description: "B replacer", replaces: "/probe" },
+        () => { bCalls += 1; return "b-replacer"; },
+      );
+    };
+    replace.inject = ["commands"];
+    boot.plugins.register({ id: "authz-a", version: "1.0.0", component: provide });
+    boot.plugins.register({ id: "authz-b", version: "1.0.0", component: replace });
+    const set = (id: string, enabled: boolean) => boot.rpc.dispatch("plugins.set", { pluginId: id, enabled });
+    const as = (senderId?: string) => boot.commands.execute("/probe", { instanceId: "i1", ...(senderId ? { senderId } : {}) });
+
+    await set("authz-a", true);
+    await set("authz-b", true);
+    // Stranger denied by the default's rule, handler untouched; owner runs B.
+    expect(await as("stranger")).toEqual({ text: expect.stringContaining("Only configured owners") });
+    expect(bCalls).toBe(0);
+    expect(await as("owner-1")).toEqual({ text: "b-replacer" });
+    expect(bCalls).toBe(1);
+
+    // Default stops first: B remains the effective command, still owner-gated.
+    await set("authz-a", false);
+    expect(await as("stranger")).toEqual({ text: expect.stringContaining("Only configured owners") });
+    expect(bCalls).toBe(1);
+    expect(await as()).toEqual({ text: expect.stringContaining("Only configured owners") });
+    expect(await as("owner-1")).toEqual({ text: "b-replacer" });
+    expect(bCalls).toBe(2);
+    expect(aCalls).toBe(0);
+
+    // Replacer stops: the whole command disappears (no resurrection).
+    await set("authz-b", false);
+    expect(await as("owner-1")).toBeUndefined();
+    expect(await as("stranger")).toBeUndefined();
+    expect(bCalls).toBe(2);
+  } finally {
+    await boot.stop();
+    await removeTemp(root);
+  }
+});
+
 // Lifecycle order (Lead repro): plugin A provides a replaceable default,
 // plugin B replaces it. Whichever stops first, execute/list/help must
 // agree afterwards, and a stopped handler must never come back.
