@@ -47,6 +47,19 @@ function exampleManifest(): WebPluginManifest {
   };
 }
 
+function lateManifest(id: string): WebPluginManifest {
+  return {
+    id,
+    name: id,
+    version: "0.1.0",
+    enabled: true,
+    revision: 1,
+    webRevision: 1,
+    webAssetUrl: `/api/plugins/${id}/web/asset.js`,
+    rpcs: [],
+  };
+}
+
 function setupHost(options: { state?: WorkbenchState; module?: { activate: (ui: WorkbenchUI) => void }; safeMode?: boolean } = {}) {
   const { store } = setupStore();
   const state = options.state ?? workbenchState();
@@ -371,6 +384,44 @@ describe("composer quick action chips", () => {
     await nextTick();
     expect((second.get('[data-test="thread-composer-text"]').element as HTMLTextAreaElement).value).toBe("/plugins list");
     expect((first.get('[data-test="thread-composer-text"]').element as HTMLTextAreaElement).value).toBe("/status");
+    host.dispose();
+  });
+
+  it("keeps keyboard and Esc working for an action that appears after mount", async () => {
+    const { store } = setupStore();
+    const host = new PluginUIHost({
+      store,
+      safeMode: false,
+      getState: () => workbenchState(),
+      loadModule: async (url: string) => ({
+        activate(ui: WorkbenchUI) {
+          const owner = url.includes("late-one") ? "late-one" : "late-two";
+          ui.registerQuickAction({
+            id: "ext:late-chooser",
+            label: owner === "late-one" ? "Late one" : "Late two",
+            text: owner === "late-one" ? "/late one" : "/late two",
+            priority: owner === "late-one" ? 20 : 30,
+          });
+        },
+      }),
+    });
+    await host.syncBuiltInPlugins(quickActionActivations());
+    const wrapper = await mountComposer(host);
+    expect(wrapper.find('[data-test="composer-quick-action"][data-action-id="ext:late-chooser"]').exists()).toBe(false);
+
+    await host.sync([lateManifest("late-one"), lateManifest("late-two")]);
+    await flushPromises();
+    const choose = wrapper.get('[data-test="composer-quick-action-choose"][data-action-id="ext:late-chooser"]');
+    await choose.trigger("click");
+    await nextTick();
+    const menu = wrapper.get('[data-test="composer-quick-action-menu"][data-action-id="ext:late-chooser"]');
+    const before = menu.attributes("data-highlight");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    await nextTick();
+    expect(wrapper.get('[data-test="composer-quick-action-menu"][data-action-id="ext:late-chooser"]').attributes("data-highlight")).not.toBe(before);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await nextTick();
+    expect(wrapper.find('[data-test="composer-quick-action-menu"][data-action-id="ext:late-chooser"]').exists()).toBe(false);
     host.dispose();
   });
 
