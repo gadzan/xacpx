@@ -102,6 +102,20 @@ export default function fleetStatus(ctx: Context): void {
 
 被替换默认的 `ownerOnly` 在替换方整个生命周期内持续生效，与替换方自己的规则叠加。只有默认命令仍在加载时，卸载替换方才会回退到默认；若默认先停，命令直接消失，不会复活已停用的 handler。要恢复已停的默认，先停替换方再启默认。其余情况——`replaces` 指向别的命令、目标未注册或不可替换、声明别名、同时声明两个标志——均以 `duplicate-command` 拒绝且不注册任何东西。
 
+### 按会话选择官方处理器
+
+Web 输入框可以把单个会话钉回官方的 `/status` 处理器，而实例仍保留它的替换者。这复用现有的线程设置与 RPC，不新增 RPC，也不新增入参：
+
+- 只影响精确的 `/status`，只用**一个键**：`settings.composer.commandDefaults["/status"] = "default"`。
+- 写入用 `threads.update` 加 `expectedRevision`（现有 CAS），`composer` 里其它设置原样带回；不能用来选其它命令。
+- 执行路径从本来就为鉴权做的 `threads.get` 读回里拿到这个偏好，因此调用方无权访问的线程无法指定处理器。
+- 撤销就是删掉这个键。未设置、值不认识、指向别的命令、别的线程或官方默认已停，一律保持实例当前生效的处理器；不从描述或插件名字猜。
+- 生效条目的 `ownerOnly` 与被替换默认命令的 `ownerOnly` 仍都在任何处理器运行前拦截。选官方只改变“谁执行”，不改变“按什么权限执行”。
+
+`plugin.commands.list` 只给 `/status` 一行加可选 `executor`：有替换者生效时为 `"instance"`，跑的就是那个默认命令时为 `"official"`，该 `/status` 无法被钉（默认已不在运行）或其它命令则省略。该值取自内核里真实存活的条目，不看描述也不看插件名，并且是**实例事实**：钉回 `official` 的会话仍然报 `"instance"`。
+
+兼容是单向的：请求形状不变，其它每一行保持原有键，旧客户端根本看不到这个字段。因此缺失 `executor` 的含义是**未知**，而不是 `"official"`；旧客户端不展示切换入口，也不去猜。
+
 ## 频道行为
 
 - `channelId`、`accountId`、`chatKey`、`senderId` 来自已认证频道，不来自消息文本。
