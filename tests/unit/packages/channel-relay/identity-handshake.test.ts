@@ -122,6 +122,39 @@ async function flush(turns = 6): Promise<void> {
   for (let i = 0; i < turns; i += 1) await Bun.sleep(0);
 }
 
+test("pre-start announce with an existing credential: its rejected alignment is handled, real onReady still gates", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on("unhandledRejection", onUnhandled);
+  let phase: "prestart" | "ready" = "prestart";
+  try {
+    const harness = await makeHarness({
+      initialCredential: { instanceId: UUID, credential: "c", relayUrl: "ws://h:1" },
+      align: async (instanceId) => {
+        if (instanceId && phase === "prestart") throw new Error("kernel identity store unavailable");
+      },
+    });
+    try {
+      await flush();
+      // The discarded pre-start promise must not become an unhandled rejection.
+      expect(unhandled).toEqual([]);
+      // The real handshake still gates: after the authenticated
+      // socket reports ready, alignment runs and the request proceeds.
+      phase = "ready";
+      harness.fireReady(UUID);
+      const response = await harness.request({ name: "plugin.desktop_stream.status", input: { instanceId: UUID } }) as { ok?: boolean };
+      expect(response.ok).toBe(true);
+      expect(harness.gatewayCalls).toHaveLength(1);
+      expect(unhandled).toEqual([]);
+    } finally {
+      harness.controller.abort();
+      await harness.started.catch(() => {});
+    }
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
 test("first pairing (empty credentials): first UUID-carrying RPC waits for identity alignment", async () => {
   const gate = deferred();
   const harness = await makeHarness({

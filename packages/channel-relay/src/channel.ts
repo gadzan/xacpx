@@ -222,16 +222,16 @@ export class RelayChannel implements MessageChannelRuntime {
         client.sendRequest!<T>(type, payload, options),
       sendEvent: (type, payload, onFlush) => client.sendEvent(type, payload, onFlush),
     });
-    // The onReady wiring above runs the identity handshake after
-    // every authenticated socket (first pairing included). The
-    // pre-start callback below only announces the transport with
-    // whatever credential already existed.
-    input.remoteAgentTransportReady?.({
-      transport: this.remoteAgentBridge,
-      ...(this.credentials.load()?.instanceId
-        ? { instanceId: this.credentials.load()!.instanceId }
-        : {}),
-    });
+    // Announce the transport before the socket opens so the host
+    // can register it. Identity alignment itself runs only on the
+    // authenticated onReady path below (every connect, first
+    // pairing included): the kernel already seeds its instance id
+    // from the stored credential at boot, so racing a second
+    // alignment here would only duplicate it — and a rejection
+    // nobody awaits would escape as an unhandled rejection.
+    void Promise.resolve(
+      input.remoteAgentTransportReady?.({ transport: this.remoteAgentBridge }),
+    ).catch(() => {});
 
     if (this.terminal) {
       this.viewerPublish = createTerminalViewerPublisher(
