@@ -13,8 +13,9 @@ import {
   type WebPluginManifest,
   type WorkbenchUI,
 } from "../thread/plugin-ui";
-import { fakeClient } from "./thread/helpers";
+import { fakeClient, deferred } from "./thread/helpers";
 import { createThreadEngine } from "../thread/store";
+import PluginsPanel from "../thread/PluginsPanel.vue";
 
 vi.mock("../lib/use-confirm", () => ({ confirm: vi.fn(async () => true) }));
 vi.mock("../lib/session-tail-cache", async (importOriginal) => ({
@@ -775,12 +776,16 @@ describe("settings subcomponents", () => {
 
   it("never lets a late Settings A list/set overwrite the Workbench B tool surface", async () => {
     // Lead's slice boundary: Settings is a separate route. Once the reader
-    // has left it, the Workbench tool surface for B reads the shared
-    // store list. A Settings request for A that is still in flight must
-    // not become a new writer of that shared list when it lands late —
-    // before this slice it could not (relay Settings never wrote at all),
-    // and B's row, visible enabled state, and the target of B's next
-    // toggle must all stay B's.
+    // has left it, the Workbench tool surface for B is the actual
+    // PluginsPanel mounted for B. A Settings request for A that is still
+    // in flight must not become a new writer that flips B's row, visible
+    // enabled state, or the target of B's next toggle when it lands late
+    // — before this slice it could not (relay Settings never wrote at
+    // all). The assertion is written against that panel surface, not
+    // against wherever B's list happens to be stored: the store's global
+    // table is only compared with its own pre-reply baseline below, so
+    // this same test stays true whether routed replies land in the
+    // legacy global table or in a per-instance cell.
     const listA = deferred<{ plugins: WebPluginManifest[] }>();
     const setA = deferred<{ plugin: WebPluginManifest }>();
     const sharedA = manifest({ id: "shared", name: "Shared A", enabled: true });
@@ -817,15 +822,27 @@ describe("settings subcomponents", () => {
     await flushPromises();
     settings.unmount();
 
-    // Workbench for B loads its own surface through the store.
-    await store.listPlugins({ instanceId: "i-b" });
-    expect(store.data.plugins).toEqual([sharedB]);
-    expect(store.data.plugins[0]?.enabled).toBe(false);
+    // Workbench for B loads its own surface: the actual PluginsPanel
+    // mounted for i-b. Baseline the global table at this moment — the
+    // late A replies below must leave it exactly as it was, whatever
+    // storage shape B's routed list uses internally.
+    const panel = mount(PluginsPanel, { props: { store, instanceId: "i-b" }, attachTo: document.body });
+    await flushPromises();
+    await flushPromises();
+    expect(panel.find('[data-test="plugin-card-shared"]').exists()).toBe(true);
+    expect(panel.get('[data-test="plugin-card-shared"]').text()).toContain("Shared B");
+    expect(panel.get('[data-test="plugin-toggle-shared"]').attributes("aria-checked")).toBe("false");
+    const globalBaseline = [...store.data.plugins];
 
-    // Settings' late A list lands now: the shared list must stay B's.
+    // Settings' late A list lands now: B's panel row must stay B's and
+    // the global table must be byte-identical to its baseline.
     listA.resolve({ plugins: [sharedA] });
     await flushPromises();
-    expect(store.data.plugins).toEqual([sharedB]);
+    await panel.vm.$nextTick();
+    expect(panel.get('[data-test="plugin-card-shared"]').text()).toContain("Shared B");
+    expect(panel.get('[data-test="plugin-card-shared"]').text()).not.toContain("Shared A");
+    expect(panel.get('[data-test="plugin-toggle-shared"]').attributes("aria-checked")).toBe("false");
+    expect(store.data.plugins).toEqual(globalBaseline);
 
     // Same for a late Settings A set, in a fresh Settings mount on A.
     const settings2 = mount(PluginSettingsSection, {
@@ -838,21 +855,26 @@ describe("settings subcomponents", () => {
     await settings2.find('[data-test="plugin-toggle-shared"]').trigger("click");
     await flushPromises();
     settings2.unmount();
-    await store.listPlugins({ instanceId: "i-b" });
-    expect(store.data.plugins).toEqual([sharedB]);
     setA.resolve({ plugin: manifest({ id: "shared", name: "Shared A", enabled: true }) });
     await flushPromises();
-    expect(store.data.plugins).toEqual([sharedB]);
-    expect(store.data.plugins[0]?.enabled).toBe(false);
+    await panel.vm.$nextTick();
+    expect(panel.get('[data-test="plugin-card-shared"]').text()).toContain("Shared B");
+    expect(panel.get('[data-test="plugin-card-shared"]').text()).not.toContain("Shared A");
+    expect(panel.get('[data-test="plugin-toggle-shared"]').attributes("aria-checked")).toBe("false");
+    expect(store.data.plugins).toEqual(globalBaseline);
 
-    // B's next toggle still goes to B with B's own previous value.
-    await store.setPlugin("shared", true, undefined, { instanceId: "i-b" });
+    // B's next toggle — clicked on the actual panel switch — still goes
+    // to B with B's own previous value flipped (false → true).
+    await panel.get('[data-test="plugin-toggle-shared"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
     const bSets = fake.calls.filter((call) => call.name === "plugins.set" && call.routing?.instanceId === "i-b");
     expect(bSets).toHaveLength(1);
     expect((bSets[0]?.input as { enabled?: boolean })?.enabled).toBe(true);
     const aSets = fake.calls.filter((call) => call.name === "plugins.set" && call.routing?.instanceId === "i-a");
     expect(aSets).toHaveLength(1);
     expect((aSets[0]?.input as { enabled?: boolean })?.enabled).toBe(false);
+    panel.unmount();
   });
 
   async function mountSettingsSection(options: {
