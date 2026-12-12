@@ -6,6 +6,7 @@ import type { ThreadScope, ThreadEngine, ThreadSendDraft, ThreadSwitchTarget } f
 import type { Interaction, JsonValue, Thread, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import { scopeKey, useThreadStore } from "./store";
 import { ThreadRpcError } from "./client";
+import { isStatusCommandName, pinsOfficialStatus } from "../lib/status-executor";
 import { adapterFor } from "./kind-adapters";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "./plugin-ui";
 import ThreadHeader from "./ThreadHeader.vue";
@@ -315,14 +316,11 @@ const statusExecutorError = ref<string | null>(null);
 let statusExecutorEpoch = 0;
 
 function statusCommandRow(): ThreadCommandSummary | undefined {
-  return commands.value.find((command) => command.name.trim().toLowerCase() === "/status");
+  return commands.value.find((command) => isStatusCommandName(command.name));
 }
 
 function explicitStatusExecutor(thread: unknown): StatusExecutorValue | undefined {
-  const settings = recordOf(recordOf(thread)?.settings);
-  const composer = recordOf(settings?.composer);
-  const defaults = recordOf(composer?.commandDefaults);
-  return defaults?.["/status"] === "default" ? "official" : undefined;
+  return pinsOfficialStatus(thread) ? "official" : undefined;
 }
 
 const statusExecutorVisible = computed(() => {
