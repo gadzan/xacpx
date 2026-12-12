@@ -216,6 +216,14 @@ export function initSchema(db: SqlDriver): void {
       preview_bundle_bytes INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT
     );
+    -- Hub-level settings (Wave 29 phase 3): single-row key/value table.
+    -- Auto-update config and its failure ledger live here, next to the
+    -- other relay settings, with no per-account rows.
+    CREATE TABLE IF NOT EXISTS relay_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
   `);
 
   // Idempotent column add for pre-existing local dev DBs (create-only schema otherwise).

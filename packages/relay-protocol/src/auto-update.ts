@@ -1,3 +1,8 @@
+// Shared idle auto-update policy (Wave 29). Single source of truth for
+// the daemon-side updater (root package) and the Relay Hub updater
+// (packages/relay, which ships as its own bundle and imports this module
+// through the @ganglion/xacpx-relay-protocol ./auto-update subpath).
+
 /**
  * Idle auto-update policy (phase 1: pure functions only).
  *
