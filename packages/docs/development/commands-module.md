@@ -83,6 +83,25 @@ Names and aliases must be unique (`duplicate-command`). Registration belongs to 
 
 Keep handlers thin. Use `ctx.rpc` or `ctx.threads` and return text; do not open another database connection or launch an agent directly.
 
+### Replacing a replaceable default
+
+Both sides opt in: the default sets `replaceable: true`, and the replacement sets `replaces` to its own primary name.
+
+```ts
+import type { Context } from "xacpx/plugin-api";
+
+export default function fleetStatus(ctx: Context): void {
+  ctx.commands.register(
+    { name: "/status", description: "Fleet status", replaces: "/status" },
+    () => "fleet: 3 online",
+  );
+}
+```
+
+Only `/status` opts in among built-ins, and a block may opt in for a default it registers itself; nothing else, including the management commands, can be replaced. The replacement must use the same name, claim no aliases, and must not declare `replaceable` itself. At most one replacement is effective at a time, and exactly one entry stays visible to `execute`, `plugin.commands.list`, and `/help`.
+
+The replaced default's `ownerOnly` keeps applying for the replacement's whole lifetime, on top of the replacement's own rule. Unloading the replacement restores the default only while the default is still loaded; if the default was stopped first, the command disappears instead of reviving a stopped handler. To bring a stopped default back, stop the replacement first and then start the default again. Anything else — `replaces` naming another command, an unregistered or non-replaceable target, an alias claim, or both flags — is refused with `duplicate-command` and registers nothing.
+
 ## Channel behavior
 
 - `channelId`, `accountId`, `chatKey`, and `senderId` come from the authenticated channel, not from message text.
