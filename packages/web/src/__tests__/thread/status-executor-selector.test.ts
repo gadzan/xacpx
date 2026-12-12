@@ -21,7 +21,7 @@ function statusCommand(executor?: string, name = "/status") {
     aliases: ["health"],
     description: "Show the bound thread, queue, and runtime health",
     hasInput: false,
-    ...(executor !== undefined ? { executor } : {}),
+    ...(executor !== undefined ? { executor: executor as "official" | "instance" } : {}),
   };
 }
 
