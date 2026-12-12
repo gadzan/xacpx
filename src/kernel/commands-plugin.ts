@@ -29,6 +29,19 @@ export interface CommandSpec {
   args?: readonly CommandArgument[];
   /** Restrict the whole command, or only the named first argument, to owners. */
   ownerOnly?: boolean | readonly string[];
+  /**
+   * The provider declares this default replaceable by exactly one plugin
+   * entry that names it via `replaces`. Among built-ins only `/status`
+   * opts in today; a block may also opt in for a default it registers
+   * itself. Without this, duplicates are rejected.
+   */
+  replaceable?: boolean;
+  /**
+   * This entry replaces the named replaceable default while it is alive.
+   * Must name the entry's own primary name; alias claims and replacing
+   * non-replaceable commands are refused as duplicates.
+   */
+  replaces?: string;
 }
 
 export interface CommandContext {
@@ -70,6 +83,8 @@ interface Entry {
   spec: CommandSpec;
   names: string[];
   handler: CommandHandler;
+  /** The replaceable default this entry currently shadows, if any. */
+  shadows?: Entry;
 }
 
 interface ParsedCommand {
@@ -182,10 +197,52 @@ export class CommandsPlugin extends Service {
 
   register(spec: CommandSpec, handler: CommandHandler): () => void {
     const names = [normalizeName(spec.name), ...(spec.aliases ?? []).map(normalizeName)];
+    // A replacement is valid only when both sides opt in: the existing
+    // entry declared itself replaceable, and the new entry declares
+    // `replaces` naming its own primary name with no alias claims. At
+    // most one replacement is effective per default — once covered, the
+    // effective entry is the replacer itself (never replaceable), so a
+    // second replacer conflicts like any other duplicate. An explicit
+    // `replaces` that does not resolve to a live replaceable default
+    // fails here, before anything is registered — it never degrades to
+    // an ordinary command. Everything else keeps the historical
+    // duplicate-command rejection.
+    let shadows: Entry | undefined;
+    const primary = names[0]!;
+    if (spec.replaces !== undefined) {
+      // Keep the duplicate-command code (existing consumers key on it);
+      // the message distinguishes a real duplicate from a replacement
+      // whose target is missing, mismatched, or not replaceable.
+      const fail = (reason: string): never => {
+        throw new RpcError("duplicate-command", reason);
+      };
+      let target = "";
+      try {
+        target = normalizeName(spec.replaces);
+      } catch {
+        fail(`replaces target is not a valid command: ${spec.replaces}; ${primary} was not registered`);
+      }
+      const claimed = names.length === 1 ? this.entries.get(primary) : undefined;
+      if (target !== primary) {
+        fail(`replaces target ${target} does not match ${primary}; ${primary} was not registered`);
+      }
+      if (spec.replaceable === true) {
+        fail(`${primary} cannot declare both replaceable and replaces; ${primary} was not registered`);
+      }
+      if (!claimed) {
+        throw new RpcError("duplicate-command", `replaces target ${target} is not registered; ${primary} was not registered`);
+      }
+      if (claimed.spec.replaceable !== true || claimed.spec.replaces !== undefined
+        || claimed.names.length !== 1 || claimed.names[0] !== primary) {
+        fail(`${target} is not replaceable; ${primary} was not registered`);
+      }
+      shadows = claimed;
+    }
     for (const name of names) {
+      if (name === primary && shadows) continue;
       if (this.entries.has(name)) throw new RpcError("duplicate-command", `command already registered: ${name}`);
     }
-    const entry: Entry = { spec, names, handler };
+    const entry: Entry = { spec, names, handler, ...(shadows ? { shadows } : {}) };
 
     const caller = ((this as unknown as Record<symbol, Context>)[symbols.caller] ?? this.ctx) as Context;
     let disposed = false;
@@ -193,7 +250,15 @@ export class CommandsPlugin extends Service {
       if (disposed) return;
       disposed = true;
       for (const name of names) {
-        if (this.entries.get(name) === entry) this.entries.delete(name);
+        if (this.entries.get(name) === entry) {
+          // Unshadowing: restore the replaced default only if it is still
+          // alive. A default that stopped first stays stopped — restoring
+          // it would resurrect a dead handler into execute while list/help
+          // (driven by commandSet) rightly exclude it.
+          if (entry.shadows && this.commandSet.has(entry.shadows)) {
+            this.entries.set(name, entry.shadows);
+          } else this.entries.delete(name);
+        }
       }
       this.commandSet.delete(entry);
     };
@@ -207,7 +272,11 @@ export class CommandsPlugin extends Service {
   }
 
   list(): CommandSpec[] {
-    return [...this.commandSet].map((entry) => entry.spec).sort((a, b) => a.name.localeCompare(b.name));
+    // Shadowed defaults are not effective: exactly one /status is listed.
+    // An entry is shadowed iff some replacement currently covers it, i.e.
+    // the effective entries map no longer points at it.
+    return [...this.commandSet].filter((entry) => entry.names.every((name) => this.entries.get(name) === entry))
+      .map((entry) => entry.spec).sort((a, b) => a.name.localeCompare(b.name));
   }
 
   isKnownCommand(text: string): boolean {
@@ -221,7 +290,14 @@ export class CommandsPlugin extends Service {
     const entry = this.entries.get(parsed.name);
     if (!entry) return undefined;
     try {
+      // Both the replaced default's policy and any policy the replacer
+      // added must pass before execution; neither can weaken the other.
+      // Authorization follows the bound default for the replacer's whole
+      // lifetime — even if the default stops first, its rule still gates
+      // the replacer; only handler resurrection uses the liveness check
+      // in disposeEntry.
       this.assertOwner(entry.spec, parsed.args, context);
+      if (entry.shadows) this.assertOwner(entry.shadows.spec, parsed.args, context);
       this.validate(entry.spec, parsed.args);
       const result = await entry.handler({ ...context, args: parsed.args, flags: parsed.flags, raw: parsed.raw });
       if (typeof result === "string") return { text: result };
@@ -233,9 +309,8 @@ export class CommandsPlugin extends Service {
   }
 
   helpText(): string {
-    return [...this.commandSet]
-      .sort((a, b) => a.spec.name.localeCompare(b.spec.name))
-      .map(({ spec }) => {
+    return this.list()
+      .map((spec) => {
         const aliases = spec.aliases?.length ? ` (${spec.aliases.join(", ")})` : "";
         return `${(spec.usage ?? spec.name).padEnd(34)} ${spec.description}${aliases}`;
       })
@@ -286,7 +361,7 @@ export class CommandsPlugin extends Service {
 
   private registerBuiltins(): void {
     this.register({ name: "/help", description: "Show all registered commands" }, () => this.helpText());
-    this.register({ name: "/status", description: "Show the bound thread, queue, and runtime health" }, (ctx) => this.status(ctx));
+    this.register({ name: "/status", description: "Show the bound thread, queue, and runtime health", replaceable: true }, (ctx) => this.status(ctx));
     this.register(
       { name: "/thread", aliases: ["/session"], description: "Create, select, and manage threads", usage: "/thread <new|list|use|rename|fork|clear|archive|delete>", ownerOnly: ["delete"] },
       (ctx) => this.threadCommand(ctx),

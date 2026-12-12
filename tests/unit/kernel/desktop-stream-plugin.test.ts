@@ -69,10 +69,12 @@ function manualSource() {
   const pending: Buffer[] = [];
   const waiters: Array<{ resolve: (frame: Buffer) => void; reject: (error: Error) => void }> = [];
   let stopped = false;
+  let failure: Error | null = null;
   const source: FrameSource = {
     next: () => {
       const queued = pending.shift();
       if (queued) return Promise.resolve(queued);
+      if (failure) return Promise.reject(failure);
       if (stopped) return Promise.reject(new Error("stopped"));
       return new Promise<Buffer>((resolve, reject) => waiters.push({ resolve, reject }));
     },
@@ -87,6 +89,11 @@ function manualSource() {
       const waiter = waiters.shift();
       if (waiter) waiter.resolve(frame);
       else pending.push(frame);
+    },
+    /** Fail every pending/future read, like the real source on exit/timeout. Does not stop(). */
+    fail(error: Error) {
+      failure = error;
+      while (waiters.length) waiters.shift()!.reject(error);
     },
     get stopped() {
       return stopped;
@@ -810,6 +817,34 @@ describe("peer-to-peer desktop video", () => {
     await tick();
     expect(peer.record.closed).toBe(true);
     expect(h.videoSource.stopped).toBe(true);
+  });
+
+  it("closes the peer when the capture source fails after going live", async () => {
+    const peer = fakePeer();
+    const h = harness({ peer });
+    await acquireLease(h);
+    const opened = await h.dispatch("plugin.desktop_stream.open", { instanceId: "i1" }) as { streamId: string };
+    await h.dispatch("plugin.desktop_stream.signal", { instanceId: "i1", streamId: opened.streamId, signal: offer });
+    h.videoSource.push(h264AccessUnit());
+    await tick();
+    await tick();
+    expect(peer.record.rtpPackets).toBeGreaterThan(0);
+    expect(peer.record.closed).toBe(false);
+
+    // The capture dies after the picture went live: the peer must be torn
+    // down so the browser side reaches its disconnected state, instead of
+    // holding a healthy connection over a permanently frozen picture.
+    h.videoSource.fail(new Error("capture process exited"));
+    await tick();
+    await tick();
+    await tick();
+    expect(peer.record.closed).toBe(true);
+    expect(h.videoSource.stopped).toBe(true);
+
+    // The viewer's later explicit close stays a harmless no-op.
+    await h.dispatch("plugin.desktop_stream.close", { instanceId: "i1", streamId: opened.streamId });
+    await tick();
+    expect(peer.record.closed).toBe(true);
   });
 
   it("refuses a payload too large to be signaling", async () => {

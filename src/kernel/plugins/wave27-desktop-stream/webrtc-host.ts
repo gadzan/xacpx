@@ -148,6 +148,19 @@ export function createDesktopVideoHost(options: DesktopVideoHostOptions): Deskto
   const candidates: DesktopSignalCandidate[] = [];
   let gatheringDone: (() => void) | null = null;
 
+  const closeHost = async (): Promise<void> => {
+    if (closed) return;
+    closed = true;
+    source?.stop();
+    source = null;
+    try { track?.stop(); } catch { /* already stopped */ }
+    track = null;
+    packetizer = null;
+    const connection = peer;
+    peer = null;
+    try { await connection?.close(); } catch { /* already closed */ }
+  };
+
   const pump = (): void => {
     void (async () => {
       let timestamp = 0;
@@ -157,6 +170,12 @@ export function createDesktopVideoHost(options: DesktopVideoHostOptions): Deskto
         try {
           unit = await source.next();
         } catch {
+          // A definite capture failure (process exit, read timeout) after the
+          // picture went live: tear the session down so the viewer reaches
+          // its disconnected state instead of holding a healthy connection
+          // over a frozen picture. A rejection caused by our own close()
+          // lands here too, but `closed` guards it into a no-op.
+          if (!closed) void closeHost();
           return;
         }
         if (closed || !track || !packetizer) return;
@@ -204,17 +223,6 @@ export function createDesktopVideoHost(options: DesktopVideoHostOptions): Deskto
     drainCandidates() {
       return candidates.splice(0);
     },
-    async close() {
-      if (closed) return;
-      closed = true;
-      source?.stop();
-      source = null;
-      try { track?.stop(); } catch { /* already stopped */ }
-      track = null;
-      packetizer = null;
-      const connection = peer;
-      peer = null;
-      try { await connection?.close(); } catch { /* already closed */ }
-    },
+    close: closeHost,
   };
 }

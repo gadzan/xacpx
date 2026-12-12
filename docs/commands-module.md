@@ -82,6 +82,28 @@ ctx.commands.register(
 - The registration is owned by the calling fiber. Disabling the plugin removes the command from `/help` and from channel hints.
 - Keep command handlers thin: dispatch an RPC or call `ctx.threads`, and return user-facing text. Do not open a second SQLite connection or spawn an agent directly.
 
+### Replacing a replaceable default
+
+A default may declare itself replaceable, and a block may then take its place. Both sides opt in: the default sets `replaceable: true`, and the replacement sets `replaces` to **its own primary name**.
+
+```ts
+import type { Context } from "xacpx/plugin-api";
+
+export default function fleetStatus(ctx: Context): void {
+  ctx.commands.register(
+    { name: "/status", description: "Fleet status", replaces: "/status" },
+    () => "fleet: 3 online",
+  );
+}
+```
+
+- Among built-ins only `/status` opts in today. A block may opt in for a default **it registers itself**; nothing else — including the management commands — can be replaced.
+- The replacement must use the same name, claim no aliases, and must not declare `replaceable` itself. At most one replacement is effective at a time; exactly one entry stays visible to `execute`, `plugin.commands.list`, and `/help`, and a second replacement is refused like any other duplicate.
+- The replaced default's `ownerOnly` keeps applying for the replacement's whole lifetime, on top of the replacement's own rule. The Web `plugin.commands.exec` caller stays privileged, as for every command.
+- Unloading the replacement restores the default only while the default is still loaded. If the default was stopped first, the command disappears instead of reviving a stopped handler.
+- To bring a stopped default back, stop the replacement first and then start the default again; starting a default while a replacement still covers it is refused as a duplicate.
+- A `replaces` that names another command, a target that is not registered, a target that is not replaceable, an alias claim, or declaring both flags is refused with `duplicate-command` and registers nothing.
+
 ## 5. Channel behavior
 
 `ChannelBridge` builds command context from the authenticated channel identity and the Thread binding:
