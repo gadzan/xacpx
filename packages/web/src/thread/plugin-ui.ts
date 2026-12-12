@@ -3,7 +3,7 @@ import type { PluginManifest, RealtimeEvent, ThreadEvent } from "@ganglion/xacpx
 import { useThreadStore, type ThreadEngine, type ThreadScope } from "./store";
 import { KindRegistry, type ThreadKindAdapter, type ThreadKindRegistration } from "./kind-adapters";
 import { CompletionRegistry, type CompletionProviderRegistration } from "../lib/completion-registry";
-import { QuickActionRegistry, type QuickActionEntry, type QuickActionRegistration } from "../lib/quick-actions";
+import { QuickActionRegistry, type QuickActionChoice, type QuickActionEntry, type QuickActionRegistration } from "../lib/quick-actions";
 
 export interface WebPluginManifest extends PluginManifest {
   webAssetUrl?: string;
@@ -939,6 +939,22 @@ export class PluginUIHost {
     record.cleanups.push(unregister);
     this.revision.value += 1;
     return unregister;
+  }
+
+  /** Chips for the current workbench state. The composer reads the registry
+directly, optionally applying this thread's pinned implementation choices. */
+  visibleQuickActions(state: WorkbenchState = this.getState(), choices?: Readonly<Record<string, QuickActionChoice>>): QuickActionEntry[] {
+    return this.quickActionRegistry.list(state, choices);
+  }
+
+  /** Every visible implementation of one action, best first. */
+  quickActionProviders(id: string, state: WorkbenchState = this.getState()): QuickActionEntry[] {
+    return this.quickActionRegistry.providers(id, state);
+  }
+
+  /** Actions that currently have more than one implementation: the chooser's entry point. */
+  contestedQuickActionIds(state: WorkbenchState = this.getState()): string[] {
+    return this.quickActionRegistry.contestedIds(state);
   }
 
   private removeTimelineCard(card: TimelineCardRecord): void {
