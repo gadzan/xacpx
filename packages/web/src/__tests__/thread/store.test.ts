@@ -1296,6 +1296,92 @@ describe("thread store slash commands", () => {
     expect(calls).toBe(2);
   });
 
+  it("never lets account A's settle delete or chain onto account B's in-flight fetch", async () => {
+    const aFetch = deferred<{ commands: Array<{ name: string; aliases: string[]; description: string }> }>();
+    const bFetch = deferred<{ commands: Array<{ name: string; aliases: string[]; description: string }> }>();
+    let calls = 0;
+    const fake = fakeClient({
+      "plugin.commands.list": () => {
+        calls += 1;
+        if (calls === 1) return { commands: [{ name: "/help", aliases: [], description: "List commands" }] };
+        if (calls === 2) return aFetch.promise;
+        if (calls === 3) return bFetch.promise;
+        return { commands: [{ name: "/help", aliases: [], description: "List commands" }] };
+      },
+    });
+    (fake.client as unknown as { config?: () => Promise<{ hostMode?: string }> }).config = async () => ({ hostMode: "local" });
+    const store = createThreadEngine(fake.client);
+    store.setRecentNamespace("relay:alice");
+    await store.loadCommands("i1");
+    expect(store.commandsFor("i1").map((c) => c.name)).toEqual(["/help"]);
+
+    // A: toggle queues a post-settle refresh behind A's in-flight fetch.
+    store.ingest({ type: "plugin.changed", pluginId: "acme", enabled: true, revision: 2 });
+    await vi.waitFor(() => expect(calls).toBe(2));
+    store.ingest({ type: "plugin.changed", pluginId: "acme", enabled: true, revision: 3 });
+
+    // Switch to B (same instance key) and start B's own fetch.
+    store.setRecentNamespace("relay:bob");
+    const bLoad = store.loadCommands("i1");
+    await vi.waitFor(() => expect(calls).toBe(3));
+    // B's fetch is still the in-flight one: a further load coalesces
+    // onto it instead of issuing a fourth fetch.
+    void store.loadCommands("i1");
+    expect(calls).toBe(3);
+
+    // A settles first: it must neither delete B's in-flight entry nor
+    // chain a further fetch from A's queued refresh.
+    aFetch.resolve({ commands: [
+      { name: "/help", aliases: [], description: "List commands" },
+      { name: "/acme", aliases: [], description: "Acme command" },
+    ] });
+    for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(calls).toBe(3);
+    expect(store.commandsFor("i1")).toEqual([]);
+    void store.loadCommands("i1");
+    expect(calls).toBe(3);
+
+    // B settles: only B's catalog lands, and A's queued refresh must not
+    // fire afterwards either (its continuation belongs to account A).
+    bFetch.resolve({ commands: [{ name: "/help", aliases: [], description: "B help" }] });
+    const bCommands = await bLoad;
+    for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(bCommands.map((c) => c.name)).toEqual(["/help"]);
+    expect(store.commandsFor("i1")).toEqual([
+      { name: "/help", aliases: [], description: "B help" },
+    ]);
+    expect(calls).toBe(3);
+  });
+
+  it("coalesces repeated toggles during one in-flight fetch into a single refetch", async () => {
+    const first = deferred<{ commands: Array<{ name: string; aliases: string[]; description: string }> }>();
+    let acmeOn = false;
+    let calls = 0;
+    const fake = fakeClient({
+      "plugin.commands.list": () => {
+        calls += 1;
+        if (calls === 1) return first.promise;
+        return { commands: [
+          { name: "/help", aliases: [], description: "List commands" },
+          ...(acmeOn ? [{ name: "/acme", aliases: [], description: "Acme command" }] : []),
+        ] };
+      },
+    });
+    (fake.client as unknown as { config?: () => Promise<{ hostMode?: string }> }).config = async () => ({ hostMode: "local" });
+    const store = createThreadEngine(fake.client);
+    const initial = store.loadCommands("i1");
+    await vi.waitFor(() => expect(calls).toBe(1));
+
+    acmeOn = true;
+    store.ingest({ type: "plugin.changed", pluginId: "acme", enabled: true, revision: 2 });
+    store.ingest({ type: "plugin.changed", pluginId: "acme", enabled: true, revision: 3 });
+    store.ingest({ type: "plugin.changed", pluginId: "acme", enabled: true, revision: 4 });
+    first.resolve({ commands: [{ name: "/help", aliases: [], description: "List commands" }] });
+    await initial;
+    await vi.waitFor(() => expect(store.commandsFor("i1").map((c) => c.name)).toContain("/acme"));
+    expect(calls).toBe(2);
+  });
+
   it("records a handled reply and leaves an unhandled command to turns.send", async () => {
     const fake = fakeClient({
       "plugin.commands.exec": (input) => String((input as { text: string }).text) === "/help"

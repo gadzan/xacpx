@@ -446,6 +446,12 @@ export function createThreadEngine(client: ThreadClient) {
   });
 
   const commandLoads = new Map<string, Promise<ThreadCommandSummary[]>>();
+  // One queued post-toggle refetch per instance, tagged with the account
+  // epoch that queued it (see refreshHotCommands). Consumed in
+  // fetchCommands' settle path; cleared on account switch with
+  // commandLoads so a stale account can neither delete the new
+  // account's in-flight entry nor fire into it.
+  const pendingRefreshEpochs = new Map<string, number>();
 
   /** In-memory per-(executionInstanceId, agent) caches; mirrors whatever any
    *  probe on this machine returned for that agent. The backend keeps its own
@@ -982,6 +988,7 @@ export function createThreadEngine(client: ThreadClient) {
     settledTurnIds.clear();
     data.commands = {};
     commandLoads.clear();
+    pendingRefreshEpochs.clear();
     // The per-instance plugin directory is account-owned too.
     // Clear in place: `data` is shallow-reactive, so replacing the
     // record with a plain {} would stop later cell writes from
@@ -1595,18 +1602,23 @@ export function createThreadEngine(client: ThreadClient) {
     if (!(instanceId in data.commands) && !pending) return;
     if (pending) {
       // A fetch dispatched before the toggle may still land with the
-      // pre-toggle catalog. Chain exactly one refetch after it settles
-      // (the in-flight load removes itself from commandLoads in its
-      // finally, before resolving) instead of coalescing onto it; the
-      // re-checks above then re-validate hotness and account freshness.
-      void pending.then(() => refreshHotCommands(instanceId));
+      // pre-toggle catalog. Record one queued refresh for the current
+      // account epoch instead of chaining a continuation per event:
+      // repeated toggles during the same in-flight fetch coalesce into
+      // that single mark. The mark is consumed exactly where the load
+      // settles (fetchCommands' finally, identity-checked), so an
+      // account switch — which clears both records — can neither let a
+      // stale fetch delete the new account's entry nor let a stale
+      // continuation fire into it.
+      pendingRefreshEpochs.set(instanceId, accountEpoch);
       return;
     }
     void fetchCommands(instanceId);
   }
 
   function fetchCommands(instanceId: string): Promise<ThreadCommandSummary[]> {
-    const load = (async () => {
+    let load!: Promise<ThreadCommandSummary[]>;
+    load = (async () => {
       const account = accountEpoch;
       try {
         const result = await pluginRpc<{ commands?: ThreadCommandSummary[] }>(
@@ -1630,7 +1642,18 @@ export function createThreadEngine(client: ThreadClient) {
         if (account === accountEpoch && commandRpcUnavailable(error)) data.commands[instanceId] = [];
         return [];
       } finally {
-        commandLoads.delete(instanceId);
+        // Identity-checked cleanup: after an account switch this load's
+        // entry is already gone from the map (cleared), and the key now
+        // holds the new account's fetch — deleting here would evict it.
+        const stillCurrent = commandLoads.get(instanceId) === load;
+        if (stillCurrent) commandLoads.delete(instanceId);
+        // Consume the single queued refresh (same epoch only) exactly
+        // once, here at settle: an account switch cleared the mark (and
+        // changed the epoch), so nothing stale can chain a refetch.
+        if (stillCurrent && pendingRefreshEpochs.get(instanceId) === account) {
+          pendingRefreshEpochs.delete(instanceId);
+          void fetchCommands(instanceId);
+        }
       }
     })();
     commandLoads.set(instanceId, load);
@@ -2298,6 +2321,7 @@ export function createThreadEngine(client: ThreadClient) {
     data.terminals = {};
     data.authRequired = false;
     commandLoads.clear();
+    pendingRefreshEpochs.clear();
     interactionLoadEpochs.clear();
     interactionUpdateSeq.clear();
     interactionUpdates.clear();
