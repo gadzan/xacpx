@@ -488,3 +488,165 @@ test("replaces with a missing or mismatched target fails explicitly, registering
     await removeTemp(root);
   }
 });
+
+// Per-thread official-default preference: the Web exec RPC already reads
+// the bound thread back (threads.get) for authorization. When that
+// thread's validated settings pin composer.commandDefaults["/status"]
+// to exactly "default", this thread's exact /status resolves to the
+// still-alive official default the replacer shadows. Anything else —
+// unset, unrecognized, another thread, another command — keeps the
+// instance's currently effective handler. Chat execute() never reads
+// settings, so channel behavior is unchanged.
+test("a thread's /status default preference runs the official handler for that thread only", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-commands-status-pref-"));
+  const boot = await bootXacpxKernel({
+    dbPath: join(root, "xacpx.sqlite"),
+    stateDir: root,
+    instanceId: "i1",
+    workspaces: [{ name: "ws", cwd: root }],
+    runtime: { createEngine: () => engine() },
+  });
+
+  try {
+    const makeThread = async (title: string) => ((await boot.rpc.dispatch("threads.create", {
+      instanceId: "i1", kind: "direct", agent: "codex", workspace: "ws", title,
+    }) as { thread: { id: string } }).thread.id);
+    const first = await makeThread("Pref one");
+    const second = await makeThread("Pref two");
+    const exec = async (threadId: string, text: string) => await boot.rpc.dispatch("plugin.commands.exec", {
+      instanceId: "i1", threadId, text,
+    }) as { handled: boolean; reply?: string };
+    const setPreference = async (threadId: string, value: unknown) => {
+      const thread = ((await boot.rpc.dispatch("threads.get", { instanceId: "i1", threadId }) as {
+        thread: { revision: number };
+      }).thread);
+      return boot.rpc.dispatch("threads.update", {
+        instanceId: "i1", threadId, expectedRevision: thread.revision,
+        settings: { composer: { commandDefaults: value } },
+      });
+    };
+
+    let replaceCalls = 0;
+    const replacer = (ctx: import("cordis").Context) => {
+      ctx.commands.register(
+        { name: "/status", description: "Plugin status pref", replaces: "/status" },
+        () => { replaceCalls += 1; return "plugin-status"; },
+      );
+    };
+    replacer.inject = ["commands"];
+    boot.plugins.register({ id: "status-pref-replacer", version: "1.0.0", component: replacer });
+    await boot.rpc.dispatch("plugins.set", { pluginId: "status-pref-replacer", enabled: true });
+
+    // No preference anywhere: both threads run the replacement.
+    expect(await exec(first, "/status")).toEqual({ handled: true, reply: "plugin-status" });
+    expect(await exec(second, "/status")).toEqual({ handled: true, reply: "plugin-status" });
+    expect(replaceCalls).toBe(2);
+
+    // Pin thread one to the official default through the existing
+    // settings API and read it back validated.
+    await setPreference(first, { "/status": "default" });
+    const readBack = await boot.rpc.dispatch("threads.get", { instanceId: "i1", threadId: first }) as {
+      thread: { settings?: { composer?: { commandDefaults?: Record<string, unknown> } } };
+    };
+    expect(readBack.thread.settings?.composer?.commandDefaults?.["/status"]).toBe("default");
+    expect((await exec(first, "/status")).reply).toContain("Instance: i1");
+    expect(replaceCalls).toBe(2);
+    // The other thread is untouched.
+    expect(await exec(second, "/status")).toEqual({ handled: true, reply: "plugin-status" });
+    expect(replaceCalls).toBe(3);
+
+    // An unrecognized value is not a preference: effective handler wins.
+    await setPreference(first, { "/status": "official" });
+    expect(await exec(first, "/status")).toEqual({ handled: true, reply: "plugin-status" });
+    expect(replaceCalls).toBe(4);
+
+    // The preference is scoped to /status only: a fake /plugins pin
+    // cannot reroute the management command, and /status still honors
+    // its own pin.
+    await setPreference(first, { "/status": "default", "/plugins": "default" });
+    const plugins = await exec(first, "/plugins list");
+    expect(plugins.reply).toContain("plugin-router");
+    expect((await exec(first, "/status")).reply).toContain("Instance: i1");
+    expect(replaceCalls).toBe(4);
+
+    // Wrong instance or thread never executes under either preference.
+    await expect(boot.rpc.dispatch("plugin.commands.exec", {
+      instanceId: "i2", threadId: first, text: "/status",
+    })).rejects.toBeTruthy();
+    await expect(boot.rpc.dispatch("plugin.commands.exec", {
+      instanceId: "i1", threadId: "th_missing", text: "/status",
+    })).rejects.toBeTruthy();
+    expect(replaceCalls).toBe(4);
+
+    // Revoking the pin returns this thread to the replacement.
+    await setPreference(first, {});
+    expect(await exec(first, "/status")).toEqual({ handled: true, reply: "plugin-status" });
+    expect(replaceCalls).toBe(5);
+
+    // Pin again, then unload the replacer: the official default is the
+    // effective handler for everyone, with no drift from the pin.
+    await setPreference(first, { "/status": "default" });
+    await boot.rpc.dispatch("plugins.set", { pluginId: "status-pref-replacer", enabled: false });
+    expect((await exec(first, "/status")).reply).toContain("Instance: i1");
+    expect((await exec(second, "/status")).reply).toContain("Instance: i1");
+    expect(replaceCalls).toBe(5);
+
+    // Re-enable: the pin still applies to thread one only.
+    await boot.rpc.dispatch("plugins.set", { pluginId: "status-pref-replacer", enabled: true });
+    expect((await exec(first, "/status")).reply).toContain("Instance: i1");
+    expect(await exec(second, "/status")).toEqual({ handled: true, reply: "plugin-status" });
+    expect(replaceCalls).toBe(6);
+  } finally {
+    await boot.stop();
+    await removeTemp(root);
+  }
+});
+
+// The preference lives only on the authorized Web exec path. The chat
+// path (direct execute) never reads thread settings: a non-owner stays
+// refused by the replacer's merged ownerOnly rule even when the bound
+// thread pins /status to the official default.
+test("the /status preference never bypasses merged ownerOnly on the chat path", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-commands-status-pref-perm-"));
+  const boot = await bootXacpxKernel({
+    dbPath: join(root, "xacpx.sqlite"),
+    stateDir: root,
+    instanceId: "i1",
+    workspaces: [{ name: "ws", cwd: root }],
+    runtime: { createEngine: () => engine() },
+    config: { channel: { ownerIds: ["owner-1"] } } as never,
+  });
+
+  try {
+    const created = await boot.rpc.dispatch("threads.create", {
+      instanceId: "i1", kind: "direct", agent: "codex", workspace: "ws", title: "Pref perm",
+    }) as { thread: { id: string; revision: number } };
+    const threadId = created.thread.id;
+    let calls = 0;
+    const replacer = (ctx: import("cordis").Context) => {
+      ctx.commands.register(
+        { name: "/status", description: "Owner status pref", ownerOnly: true, replaces: "/status" },
+        () => { calls += 1; return "owner-status"; },
+      );
+    };
+    replacer.inject = ["commands"];
+    boot.plugins.register({ id: "status-pref-owner", version: "1.0.0", component: replacer });
+    await boot.rpc.dispatch("plugins.set", { pluginId: "status-pref-owner", enabled: true });
+    await boot.rpc.dispatch("threads.update", {
+      instanceId: "i1", threadId, expectedRevision: created.thread.revision,
+      settings: { composer: { commandDefaults: { "/status": "default" } } },
+    });
+
+    // Chat stranger: merged ownerOnly still refuses before any handler.
+    expect(await boot.commands.execute("/status", { instanceId: "i1", threadId, senderId: "stranger" }))
+      .toEqual({ text: expect.stringContaining("Only configured owners") });
+    expect(calls).toBe(0);
+    // Chat owner still reaches the replacement (no settings read here).
+    expect(await boot.commands.execute("/status", { instanceId: "i1", threadId, senderId: "owner-1" }))
+      .toEqual({ text: "owner-status" });
+    expect(calls).toBe(1);
+  } finally {
+    await boot.stop();
+    await removeTemp(root);
+  }
+});

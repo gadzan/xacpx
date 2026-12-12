@@ -102,6 +102,24 @@ function normalizeName(value: string): string {
   return name;
 }
 
+/**
+ * The one per-thread command preference the kernel consumes today: this
+ * thread's composer pins /status to the official default handler. The
+ * setting arrives as validated JSON through threads.update and is read
+ * back here, but it is still narrowed defensively — only the exact
+ * path and the exact value "default" count; anything else (unset,
+ * unknown, a different command) leaves the instance's effective
+ * handler in charge.
+ */
+function prefersOfficialStatus(settings: unknown): boolean {
+  if (typeof settings !== "object" || settings === null || Array.isArray(settings)) return false;
+  const composer = (settings as Record<string, unknown>).composer;
+  if (typeof composer !== "object" || composer === null || Array.isArray(composer)) return false;
+  const defaults = (composer as Record<string, unknown>).commandDefaults;
+  if (typeof defaults !== "object" || defaults === null || Array.isArray(defaults)) return false;
+  return (defaults as Record<string, unknown>)["/status"] === "default";
+}
+
 function parseCommand(text: string): ParsedCommand | undefined {
   const raw = text.trim();
   if (!raw.startsWith("/")) return undefined;
@@ -170,12 +188,16 @@ export class CommandsPlugin extends Service {
         reply: s.string().optional(),
       }),
     ), async (input) => {
-      await this.rpc("threads.get", { instanceId: input.instanceId, threadId: input.threadId });
-      const result = await this.execute(input.text, {
+      // threads.get is the authorization read for this request (instance
+      // and thread must match); the same already-read thread also
+      // carries the caller's /status preference, so no second read and
+      // no way to pin a handler for a thread the caller cannot access.
+      const { thread } = await this.rpc("threads.get", { instanceId: input.instanceId, threadId: input.threadId });
+      const result = await this.executeResolved(input.text, {
         instanceId: input.instanceId,
         threadId: input.threadId,
         privileged: true,
-      });
+      }, prefersOfficialStatus(thread.settings));
       if (!result) return { handled: false };
       const db = this.ctx.db as unknown as DbService;
       const event = db.transaction((session) => appendEvent(session, input.threadId, {
@@ -285,21 +307,39 @@ export class CommandsPlugin extends Service {
   }
 
   async execute(text: string, context: CommandContext): Promise<CommandResult | undefined> {
+    return this.executeResolved(text, context, false);
+  }
+
+  private async executeResolved(
+    text: string,
+    context: CommandContext,
+    preferOfficialStatus: boolean,
+  ): Promise<CommandResult | undefined> {
     const parsed = parseCommand(text);
     if (!parsed) return undefined;
     const entry = this.entries.get(parsed.name);
     if (!entry) return undefined;
+    // A thread preference may resolve /status back to the official
+    // default this entry shadows — only while that default is still
+    // alive (the same liveness rule disposeEntry uses), and only for
+    // the exact /status command. Otherwise the instance's currently
+    // effective entry runs unchanged.
+    const official = preferOfficialStatus && parsed.name === "/status" && entry.shadows
+      && this.commandSet.has(entry.shadows)
+      ? entry.shadows
+      : undefined;
     try {
       // Both the replaced default's policy and any policy the replacer
       // added must pass before execution; neither can weaken the other.
       // Authorization follows the bound default for the replacer's whole
       // lifetime — even if the default stops first, its rule still gates
       // the replacer; only handler resurrection uses the liveness check
-      // in disposeEntry.
+      // in disposeEntry. Preferring the official handler changes which
+      // handler runs, never which policies gate it.
       this.assertOwner(entry.spec, parsed.args, context);
       if (entry.shadows) this.assertOwner(entry.shadows.spec, parsed.args, context);
-      this.validate(entry.spec, parsed.args);
-      const result = await entry.handler({ ...context, args: parsed.args, flags: parsed.flags, raw: parsed.raw });
+      this.validate((official ?? entry).spec, parsed.args);
+      const result = await (official ?? entry).handler({ ...context, args: parsed.args, flags: parsed.flags, raw: parsed.raw });
       if (typeof result === "string") return { text: result };
       return { text: result.text ?? "", ...(result.threadId ? { threadId: result.threadId } : {}), ...(result.silent ? { silent: true } : {}) };
     } catch (error) {
