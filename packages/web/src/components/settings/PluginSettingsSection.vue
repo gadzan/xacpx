@@ -300,6 +300,6 @@ onBeforeUnmount(() => {
     <div v-else-if="!plugins.length && needsMachine" class="settings-note" data-test="plugins-pick-machine" role="status">
       <span>{{ copy.pickMachine }}</span>
     </div>
-    <p v-else-if="!plugins.length && !failed" class="settings-note" data-test="plugins-empty">{{ copy.empty }}</p>
+    <p v-else-if="!plugins.length && !failed && !loading" class="settings-note" data-test="plugins-empty">{{ copy.empty }}</p>
   </section>
 </template>

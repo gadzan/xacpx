@@ -417,12 +417,10 @@ describe("SettingsView refactor", () => {
       loadModule: async () => ({}),
     });
     const wrapper = mount(PluginSettingsSection, {
-      props: { store },
+      props: { store, relay: true, instanceId: "i-a" },
       global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
     });
-    // main's section does not self-load (SettingsView preloads); drive
-    // the first load through the refresh button itself.
-    await wrapper.get('[data-test="plugins-refresh"]').trigger("click");
+    // The section self-loads for the picked machine; wait for its rows.
     await flushPromises();
     await wrapper.vm.$nextTick();
     expect(wrapper.get('[data-test="plugin-row-plug"]').text()).toContain("Plug");
@@ -455,16 +453,39 @@ describe("SettingsView refactor", () => {
     expect(listCalls).toBe(3);
   });
 
+  // Cold load with an empty machine: exactly one status note at a time
+  // (loading, then empty) — never two stacked messages. The list is an
+  // independent v-if, so the empty/pick notes must stay guarded by
+  // !plugins.length or the first paint shows loading + empty together.
+  it("shows exactly one status note on cold load with an empty list", async () => {
+    const gate = deferred<{ plugins: WebPluginManifest[] }>();
+    const fake = fakeClient({
+      "plugins.list": () => gate.promise,
+    });
+    const store = createThreadEngine(fake.client);
+    const host = new PluginUIHost({ store, safeMode: false, getState: () => hostState, loadModule: async () => ({}) });
+    const wrapper = mount(PluginSettingsSection, {
+      props: { store, relay: true, instanceId: "i-a" },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-test="plugins-loading"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="plugins-empty"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="plugins-pick-machine"]').exists()).toBe(false);
+    gate.resolve({ plugins: [] });
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-test="plugins-loading"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="plugins-empty"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="plugins-pick-machine"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   // Machine switching must never inherit the previous machine's rows or
-  // its refresh failure. This base (origin/main) has no relay machine
-  // picker in the section, so the guard is asserted where the affordance
-  // exists and skipped where it does not — on the #912 stack the same
-  // test body runs against the picked-machine section.
+  // its refresh failure: A's slow failure landing after the reader picked
+  // B (whose load succeeded) must not paint A's error over B's rows.
   it("does not leak the previous machine's rows or failure after a switch", async () => {
-    if (!document.querySelector('[data-test="plugins-machine-select"]')) {
-      expect(wrapperMissingMachinePicker()).toBe(true);
-      return;
-    }
     const gate = deferred<{ plugins: WebPluginManifest[] }>();
     const fake = fakeClient({
       "plugins.list": (_input, routing) => routing?.instanceId === "i-b"
@@ -478,24 +499,24 @@ describe("SettingsView refactor", () => {
     ] as never;
     const host = new PluginUIHost({ store, safeMode: false, getState: () => hostState, loadModule: async () => ({}) });
     const wrapper = mount(PluginSettingsSection, {
-      props: { store, relay: true, instanceId: "i-a" } as never,
+      props: { store, relay: true, instanceId: "i-a" },
       global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
     });
     await flushPromises();
-    gate.reject(new Error("boom"));
+    // A's load is slow; the reader switches to B before it lands.
+    await wrapper.setProps({ instanceId: "i-b" });
     await flushPromises();
     await wrapper.vm.$nextTick();
-    expect(wrapper.find('[data-test="plugins-error"]').exists()).toBe(true);
-    await wrapper.setProps({ instanceId: "i-b" } as never);
+    expect(wrapper.get('[data-test="plugin-row-plug-b"]').text()).toContain("Plug B");
+    expect(wrapper.find('[data-test="plugins-error"]').exists()).toBe(false);
+    // A's late failure lands now: B's rows stay and no A error appears.
+    gate.reject(new Error("boom"));
     await flushPromises();
     await wrapper.vm.$nextTick();
     expect(wrapper.find('[data-test="plugins-error"]').exists()).toBe(false);
     expect(wrapper.get('[data-test="plugin-row-plug-b"]').text()).toContain("Plug B");
+    expect(wrapper.find('[data-test="plugin-row-plug"]').exists()).toBe(false);
   });
-
-  function wrapperMissingMachinePicker(): boolean {
-    return true;
-  }
 });
 
 describe("machine settings folding", () => {
