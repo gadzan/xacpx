@@ -48,6 +48,7 @@ import {
   type QuickActionChoice,
   type QuickActionEntry,
 } from "../lib/quick-actions";
+import { isStatusCommandName, pinsOfficialStatus } from "../lib/status-executor";
 import {
   appendComposerHistory,
   readComposerHistory,
@@ -142,6 +143,16 @@ const allCommands = computed<CompletionCommand[]>(() => {
     });
   }
   const commands = [...merged.values()];
+  // A conversation pinned to the official handler still sees the instance's
+  // replacement on this row, and every description reachable here describes
+  // that replacement — the catalog one and the winner's own copy alike. When
+  // both confirmed facts hold (the thread's exact preference and the canonical
+  // row's `executor`), the row says what this conversation will actually run.
+  // Only the description changes: text, aliases and the send path stay.
+  const officialCopy = pinsOfficialStatus(props.thread)
+    && (props.commands ?? []).some((command) => isStatusCommandName(command.name) && command.executor === "instance")
+    ? t("statusRunsOfficial")
+    : undefined;
   // Command discovery, scoped to the one public action this slice covers:
   // the current effective `core:status` winner. When its text still names
   // the `/status` command, that single menu row carries the winner's own
@@ -173,14 +184,21 @@ const allCommands = computed<CompletionCommand[]>(() => {
           // what the command does, so the kernel's own description (which
           // a kernel plugin may have updated) stays. Only a different
           // insert text brings its own description along.
-          description: normalized.toLowerCase() === "status"
+          description: officialCopy ?? (normalized.toLowerCase() === "status"
             ? replaced.description
-            : statusWinner.description ?? statusWinner.label,
+            : statusWinner.description ?? statusWinner.label),
           hasInput: false,
           kind: "command",
         };
       }
     }
+  }
+  // No winner rewrote the row: it still carries the catalog description, which
+  // is the replacement's when one is in charge. A pinned conversation must not
+  // read that either.
+  if (officialCopy) {
+    const index = commands.findIndex((command) => command.name.toLowerCase() === "status");
+    if (index >= 0) commands[index] = { ...commands[index]!, description: officialCopy };
   }
   return commands;
 });
