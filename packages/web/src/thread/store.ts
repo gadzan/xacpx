@@ -1636,6 +1636,7 @@ export function createThreadEngine(client: ThreadClient) {
               ...command,
               aliases: Array.isArray(command.aliases) ? command.aliases : [],
               description: typeof command.description === "string" ? command.description : "",
+              ...(command.executor === "official" || command.executor === "instance" ? { executor: command.executor } : {}),
             }))
           : [];
         if (account === accountEpoch) data.commands[instanceId] = commands;

@@ -12,6 +12,7 @@ import ThreadSwitchControl from "./ThreadSwitchControl.vue";
 import ThreadTimeline from "./ThreadTimeline.vue";
 import ThreadComposer from "../components/ThreadComposer.vue";
 import PermissionSelector, { type ThreadPermissionMode } from "../components/PermissionSelector.vue";
+import StatusExecutorSelector, { type StatusExecutorPreference } from "../components/StatusExecutorSelector.vue";
 import ThreadInteractionForm from "./ThreadInteractionForm.vue";
 import ForkTopicDialog, { type ForkBoundary } from "../components/ForkTopicDialog.vue";
 import ThreadImpactDialog from "../components/ThreadImpactDialog.vue";
@@ -306,6 +307,76 @@ function explicitPermissionMode(thread: unknown): ThreadPermissionMode | undefin
 
 const permissionPending = ref<ThreadPermissionMode | null>(null);
 let permissionEpoch = 0;
+
+type StatusExecutorValue = StatusExecutorPreference;
+const statusExecutorBusy = ref(false);
+const statusExecutorError = ref<string | null>(null);
+let statusExecutorEpoch = 0;
+
+function statusCommandRow(): ThreadCommandSummary | undefined {
+  return commands.value.find((command) => command.name.replace(/^\/+/, "").toLowerCase() === "status");
+}
+
+function explicitStatusExecutor(thread: unknown): StatusExecutorValue | undefined {
+  const settings = recordOf(recordOf(thread)?.settings);
+  const composer = recordOf(settings?.composer);
+  const defaults = recordOf(composer?.commandDefaults);
+  return defaults?.["/status"] === "default" ? "official" : undefined;
+}
+
+const statusExecutorVisible = computed(() => {
+  if (!pane.value?.thread) return false;
+  const row = statusCommandRow();
+  // Positive executor evidence from a newer daemon is the only reason to
+  // offer choosing. An explicit preference remains visible (and therefore
+  // undoable) even if the instance later reports official itself.
+  return Boolean(row?.executor || explicitStatusExecutor(pane.value.thread));
+});
+
+const confirmedStatusExecutor = computed<StatusExecutorValue>(() =>
+  explicitStatusExecutor(pane.value?.thread) ?? "instance");
+
+function withStatusExecutor(settings: Record<string, JsonValue>, value: StatusExecutorValue): Record<string, JsonValue> {
+  const composerRecord = recordOf(settings.composer);
+  const composer: Record<string, JsonValue> = composerRecord ? { ...(composerRecord as Record<string, JsonValue>) } : {};
+  const defaultsRecord = recordOf(composer.commandDefaults);
+  const commandDefaults: Record<string, JsonValue> = defaultsRecord ? { ...(defaultsRecord as Record<string, JsonValue>) } : {};
+  if (value === "official") commandDefaults["/status"] = "default";
+  else delete commandDefaults["/status"];
+  composer.commandDefaults = commandDefaults;
+  return { ...settings, composer };
+}
+
+async function updateStatusExecutor(next: StatusExecutorValue): Promise<void> {
+  const thread = pane.value?.thread;
+  if (!thread || statusExecutorBusy.value) return;
+  const epoch = ++statusExecutorEpoch;
+  const scope = { ...props.scope };
+  statusExecutorBusy.value = true;
+  statusExecutorError.value = null;
+  try {
+    // The pane snapshot is only a draft: re-read the authoritative thread
+    // so sibling settings written meanwhile are preserved verbatim.
+    const latest = await store.loadThread(scope);
+    const latestSettings = latest.settings && typeof latest.settings === "object" && !Array.isArray(latest.settings)
+      ? (latest.settings as Record<string, JsonValue>)
+      : {};
+    await store.updateThread(scope, {
+      settings: withStatusExecutor(latestSettings, next),
+      expectedRevision: latest.revision,
+    });
+  } catch (error) {
+    if (epoch === statusExecutorEpoch) {
+      const raw = error instanceof Error ? error.message : String(error);
+      const conflict = /revision-conflict/i.test(raw);
+      statusExecutorError.value = conflict
+        ? copy("This session changed elsewhere, so the choice was not saved. It was re-read — choose again if you still want it.", "该会话已在别处变更，本次选择未保存。已重读最新状态，如仍需要请重新选择。")
+        : raw;
+    }
+  } finally {
+    if (epoch === statusExecutorEpoch) statusExecutorBusy.value = false;
+  }
+}
 const threadPermissionMode = computed<ThreadPermissionMode>(() => permissionPending.value
   ?? explicitPermissionMode(pane.value?.thread)
   ?? "default");
@@ -524,6 +595,9 @@ watch(
     closeWorktree();
     permissionPending.value = null;
     permissionEpoch += 1;
+    statusExecutorError.value = null;
+    statusExecutorEpoch += 1;
+    statusExecutorBusy.value = false;
     void refresh();
     void resolveParentKind();
   },
@@ -932,6 +1006,9 @@ function botRemoved(): void {
         @dismiss="showUsage = false"
       />
     </Transition>
+    <p v-if="statusExecutorError" class="thread-pane-error" role="alert" data-test="status-executor-error">
+      {{ statusExecutorError }}
+    </p>
     <Transition name="thread-fade">
       <p v-if="composerError" class="thread-pane-error" role="alert" data-test="thread-pane-error">
         {{ composerError }}
@@ -1039,6 +1116,14 @@ function botRemoved(): void {
           :busy="permissionPending !== null"
           :locale="locale"
           @update:model-value="updatePermissionMode"
+        />
+        <StatusExecutorSelector
+          v-if="statusExecutorVisible"
+          :model-value="confirmedStatusExecutor"
+          :disabled="!pane?.thread || botDisabledState"
+          :busy="statusExecutorBusy"
+          :locale="locale"
+          @update:model-value="updateStatusExecutor"
         />
       </template>
       <template #controls>
