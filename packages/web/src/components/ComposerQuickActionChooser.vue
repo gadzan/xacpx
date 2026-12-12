@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import { Check } from "lucide-vue-next";
-import { measureDropdownPlacement, useDropdown } from "../lib/use-dropdown";
+import { useDropdown } from "../lib/use-dropdown";
 import type { QuickActionChoice, QuickActionEntry } from "../lib/quick-actions";
 
 /**
@@ -32,7 +32,7 @@ const currentLabel = computed(() => (zh.value ? "当前使用" : "Current"));
 const dd = useDropdown();
 const upward = ref(false);
 const maxHeight = ref<number | null>(null);
-const alignRight = ref(false);
+
 // Viewport-anchored position for the teleported panel. The row that
 // hosts the trigger scrolls horizontally on narrow screens, so an
 // in-flow absolute panel is clipped by the row (and its composer
@@ -47,6 +47,8 @@ const panelStyle = ref<{ left: string; top: string; bottom: string; maxHeight: s
 const MENU_MAX_WIDTH = 288;
 const VIEWPORT_MARGIN = 8;
 const MENU_GAP = 4;
+// Flip upward instead of opening below when less than this much room
+// remains under the trigger (the shared dropdowns' flip threshold).
 const FLIP_BELOW = 220;
 
 function clamp(value: number, minimum: number, maximum: number): number {
@@ -58,12 +60,11 @@ function place(): void {
   // measured against the visible viewport alone (the row's clip box
   // no longer applies). Below-room follows the same flip rule the
   // shared helper uses, without letting the old ancestors shrink it.
-  alignRight.value = false;
   const rect = dd.trigger?.getBoundingClientRect();
   if (!rect || rect.width === 0) return;
   const spaceBelow = window.innerHeight - rect.bottom - MENU_GAP - VIEWPORT_MARGIN;
   const spaceAbove = rect.top - MENU_GAP - VIEWPORT_MARGIN;
-  upward.value = spaceBelow < 220 && spaceAbove > spaceBelow;
+  upward.value = spaceBelow < FLIP_BELOW && spaceAbove > spaceBelow;
   const space = Math.floor(upward.value ? spaceAbove : spaceBelow);
   maxHeight.value = space < 320 ? Math.max(140, space) : null;
   const width = Math.min(MENU_MAX_WIDTH, window.innerWidth - VIEWPORT_MARGIN * 2);
@@ -105,14 +106,23 @@ function registerNav(): void {
   );
 }
 
+function settleChoice(choice: QuickActionChoice): void {
+  // Close first, then emit (the parent swaps the winning row), and
+  // only then return focus: the trigger is keyed by action id and
+  // survives the swap, but focusing it before the parent re-renders
+  // loses focus again when the highlighted row unmounts. Focusing
+  // the live trigger after the update lands on the same element.
+  dd.closeMenu();
+  emit("choose", props.action.id, choice);
+  void nextTick(() => dd.trigger?.focus());
+}
+
 function chooseOwner(owner: string): void {
-  emit("choose", props.action.id, { pluginId: owner });
-  dd.closeMenu({ focusTrigger: true });
+  settleChoice({ pluginId: owner });
 }
 
 function chooseDefault(): void {
-  emit("choose", props.action.id, "fallback");
-  dd.closeMenu({ focusTrigger: true });
+  settleChoice("fallback");
 }
 
 watch(

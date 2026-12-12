@@ -7,13 +7,16 @@ import type { QuickActionChoice, QuickActionEntry } from "../lib/quick-actions";
  * Host-owned chip row for composer quick actions. Every chip comes from the
  * registry, so the official set and a plugin contribution render identically
  * and disappear the moment their owner unregisters. When one action has more
- * than one live implementation, the same dropdown behaviour every picker uses
- * (`useDropdown` + `data-dd-panel` + `measureDropdownPlacement`) lets the user
- * pin this thread's implementation — or return to whatever wins by priority —
- * without touching any plugin switch. The chooser itself is a child component
+ * than one live implementation, the shared dropdown behaviour every picker
+ * uses (`useDropdown` + `data-dd-panel`) lets the user pin this thread's
+ * implementation — or return to whatever wins by priority — without touching
+ * any plugin switch. The chooser itself is a child component
  * (`ComposerQuickActionChooser`) so its dropdown controller is created in that
  * child's setup — a plugin action that appears after mount still gets bound
- * document listeners for keyboard and outside-click dismissal.
+ * document listeners for keyboard and outside-click dismissal. Chips are keyed
+ * by action id alone: choosing a rival implementation swaps the winner in
+ * place instead of remounting the row, so the chooser trigger (and keyboard
+ * focus returned to it) survives the owner change.
  */
 const props = defineProps<{
   actions: readonly QuickActionEntry[];
@@ -57,7 +60,7 @@ function isPinned(action: QuickActionEntry): boolean {
     <div class="composer-quick-actions-row">
       <span
         v-for="action in actions"
-        :key="`${action.pluginId}:${action.id}`"
+        :key="action.id"
         class="composer-quick-action-wrap"
       >
         <button
@@ -182,6 +185,17 @@ function isPinned(action: QuickActionEntry): boolean {
 @media (pointer: coarse) {
   .composer-quick-action {
     min-height: 2rem;
+  }
+  /* A contested chip hangs the chooser off its right edge without
+     the negative-margin overlap: the arrow sits beside the chip's
+     own box, so a tap on the label inserts and a tap on the arrow
+     opens the chooser — the two 44px hit areas never cover each
+     other. Uncontested chips keep their width. */
+  .composer-quick-action-wrap:has(.composer-quick-action-choose) .composer-quick-action {
+    margin-right: 2.75rem;
+  }
+  .composer-quick-action-wrap:has(.composer-quick-action-choose) .composer-quick-action-choose {
+    margin-left: -2.75rem;
   }
 }
 </style>
