@@ -118,13 +118,32 @@ const machineGroups = computed<SelectGroup[]>(() => [{
  * under the new machine's name until the reload lands.
  */
 let shownFor = "";
-// The store keeps one global plugin list and writes every reply into it
-// unconditionally (listPlugins/setPlugin await, then assign), so a late
-// reply for machine A would overwrite machine B's rows even though the
-// routing was correct. Settings therefore owns its displayed rows from
-// the RPC return values and only commits a result whose target is still
-// the picked machine and whose load is still the latest.
+// The store keeps one global plugin list and its listPlugins/setPlugin
+// write every reply into it unconditionally. That shared list belongs to
+// the Workbench tool surface: a scoped Settings reply must never write
+// it — Settings is on its own route, and a late A reply landing after
+// the reader returned to a B workbench would otherwise overwrite B's
+// rows (and aim B's next toggle at A's values). So the scoped path below
+// takes results through the store's plain routed rpc() (same RPC names,
+// same envelope, no shared-list write) and keeps only its own rows;
+// the unscoped local path keeps the store helpers, single-daemon
+// behaviour included. Workbench's own multi-instance sharing is a
+// pre-existing separate issue and is not touched here.
 const localPlugins = ref<PluginManifest[]>([]);
+
+async function scopedList(routing: RpcRouting): Promise<PluginManifest[]> {
+  const result = await props.store.rpc<{ plugins: PluginManifest[] }>("plugins.list", {}, routing);
+  return result.plugins as PluginManifest[];
+}
+
+async function scopedSet(pluginId: string, enabled: boolean, routing: RpcRouting): Promise<PluginManifest> {
+  const result = await props.store.rpc<{ plugin: PluginManifest }>(
+    "plugins.set",
+    { pluginId, enabled },
+    routing,
+  );
+  return result.plugin;
+}
 // The picker lives inside this section so the choice and the list/toggles can
 // never disagree: changing it clears the old machine's rows immediately and
 // reloads for the new one.
@@ -150,7 +169,7 @@ async function load(): Promise<void> {
   loading.value = true;
   failed.value = false;
   try {
-    const result = await props.store.listPlugins(routing);
+    const result = routing ? await scopedList(routing) : await props.store.listPlugins(routing);
     // Commit only this load's own machine and only while it is still the
     // latest load. A late A reply after the user picked B is dropped here
     // even though the store already wrote it into its global list.
@@ -184,7 +203,9 @@ async function toggle(plugin: PluginManifest): Promise<void> {
   busy[key] = true;
   delete errors[key];
   try {
-    const next = await props.store.setPlugin(plugin.id, !previous, undefined, routing);
+    const next = routing
+      ? await scopedSet(plugin.id, !previous, routing)
+      : await props.store.setPlugin(plugin.id, !previous);
     if (disposed) return;
     // The user changed machines while this write was in flight: the answer
     // belongs to the previous machine, so it must not mutate the list now
@@ -192,8 +213,9 @@ async function toggle(plugin: PluginManifest): Promise<void> {
     // it was aimed at; only the local row update is dropped.
     if (target !== (pluginRouting()?.instanceId ?? "")) return;
     // Commit the returned manifest into this section's own rows only.
-    // The store has already mapped it into its global list by id, which
-    // for a same-id row on the other machine would be the wrong owner.
+    // On the unscoped local path the store helper has already mapped it
+    // into the single-daemon list; on the scoped path nothing shared was
+    // written, which is exactly the point (see scopedList/scopedSet).
     localPlugins.value = localPlugins.value.map((row) => row.id === next.id ? next : row);
     if (next.enabled !== !previous) plugin.enabled = previous;
     try {

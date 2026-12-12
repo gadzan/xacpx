@@ -773,6 +773,88 @@ describe("settings subcomponents", () => {
     expect(wrapper.get('[data-test="plugin-toggle-shared"]').attributes("aria-checked")).toBe("false");
   });
 
+  it("never lets a late Settings A list/set overwrite the Workbench B tool surface", async () => {
+    // Lead's slice boundary: Settings is a separate route. Once the reader
+    // has left it, the Workbench tool surface for B reads the shared
+    // store list. A Settings request for A that is still in flight must
+    // not become a new writer of that shared list when it lands late —
+    // before this slice it could not (relay Settings never wrote at all),
+    // and B's row, visible enabled state, and the target of B's next
+    // toggle must all stay B's.
+    const listA = deferred<{ plugins: WebPluginManifest[] }>();
+    const setA = deferred<{ plugin: WebPluginManifest }>();
+    const sharedA = manifest({ id: "shared", name: "Shared A", enabled: true });
+    const sharedB = manifest({ id: "shared", name: "Shared B", enabled: false });
+    const fake = fakeClient({
+      "plugins.list": (_input, routing) => {
+        if (routing?.instanceId === "i-a") return listA.promise;
+        if (routing?.instanceId === "i-b") return { plugins: [sharedB] };
+        return { plugins: [] };
+      },
+      "plugins.set": (input, routing) => {
+        if (routing?.instanceId === "i-a") return setA.promise;
+        const target = input as { enabled?: boolean };
+        return { plugin: manifest({ id: "shared", name: "Shared B", enabled: Boolean(target.enabled) }) };
+      },
+      "plugin.market.catalog": () => ({ plugins: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    store.data.remoteInstances = [
+      { instanceId: "i-a", name: "Machine A", online: true, capabilities: [] },
+      { instanceId: "i-b", name: "Machine B", online: true, capabilities: [] },
+    ] as never;
+    const host = new PluginUIHost({
+      store,
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "dark" }),
+      loadModule: async () => ({}),
+    });
+    // Settings on A: list in flight, then unmount (reader left the page).
+    const settings = mount(PluginSettingsSection, {
+      props: { store, relay: true, instanceId: "i-a" },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    await flushPromises();
+    settings.unmount();
+
+    // Workbench for B loads its own surface through the store.
+    await store.listPlugins({ instanceId: "i-b" });
+    expect(store.data.plugins).toEqual([sharedB]);
+    expect(store.data.plugins[0]?.enabled).toBe(false);
+
+    // Settings' late A list lands now: the shared list must stay B's.
+    listA.resolve({ plugins: [sharedA] });
+    await flushPromises();
+    expect(store.data.plugins).toEqual([sharedB]);
+
+    // Same for a late Settings A set, in a fresh Settings mount on A.
+    const settings2 = mount(PluginSettingsSection, {
+      props: { store, relay: true, instanceId: "i-a" },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    await flushPromises();
+    listA.resolve({ plugins: [sharedA] });
+    await flushPromises();
+    await settings2.find('[data-test="plugin-toggle-shared"]').trigger("click");
+    await flushPromises();
+    settings2.unmount();
+    await store.listPlugins({ instanceId: "i-b" });
+    expect(store.data.plugins).toEqual([sharedB]);
+    setA.resolve({ plugin: manifest({ id: "shared", name: "Shared A", enabled: true }) });
+    await flushPromises();
+    expect(store.data.plugins).toEqual([sharedB]);
+    expect(store.data.plugins[0]?.enabled).toBe(false);
+
+    // B's next toggle still goes to B with B's own previous value.
+    await store.setPlugin("shared", true, undefined, { instanceId: "i-b" });
+    const bSets = fake.calls.filter((call) => call.name === "plugins.set" && call.routing?.instanceId === "i-b");
+    expect(bSets).toHaveLength(1);
+    expect((bSets[0]?.input as { enabled?: boolean })?.enabled).toBe(true);
+    const aSets = fake.calls.filter((call) => call.name === "plugins.set" && call.routing?.instanceId === "i-a");
+    expect(aSets).toHaveLength(1);
+    expect((aSets[0]?.input as { enabled?: boolean })?.enabled).toBe(false);
+  });
+
   async function mountSettingsSection(options: {
     relay: boolean;
     instanceId?: string;
