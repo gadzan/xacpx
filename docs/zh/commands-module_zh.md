@@ -82,6 +82,28 @@ ctx.commands.register(
 - 注册绑定调用方 fiber。禁用插件后命令会从 `/help` 与频道提示中消失。
 - 命令 handler 保持轻薄：调用 RPC 或 `ctx.threads`，返回用户可见文本。不要另开 SQLite 连接，也不要直接启动 Agent。
 
+### 替换可被替换的默认命令
+
+默认命令可以声明自己可被替换，由另一个 block 接管。两侧都要显式 opt-in：默认声明 `replaceable: true`，替换方把 `replaces` 设为**自己的主名**。
+
+```ts
+import type { Context } from "xacpx/plugin-api";
+
+export default function fleetStatus(ctx: Context): void {
+  ctx.commands.register(
+    { name: "/status", description: "Fleet status", replaces: "/status" },
+    () => "fleet: 3 online",
+  );
+}
+```
+
+- 内置命令里目前只有 `/status` 声明 opt-in。block 只能为**自己注册的默认命令**显式 opt-in；其它命令（包括管理类命令）都不能被替换。
+- 替换方必须同名、不得声明别名，也不得同时声明 `replaceable`。同一时刻只有一个替换方生效；`execute`、`plugin.commands.list` 与 `/help` 始终只看到一条，第二个替换方按普通重复被拒绝。
+- 被替换默认的 `ownerOnly` 在替换方整个生命周期内持续生效，与替换方自己的规则叠加。Web 的 `plugin.commands.exec` 仍是受信任调用者，与其它命令一致。
+- 只有默认命令仍在加载时，卸载替换方才会回退到默认；若默认先停，命令直接消失，不会复活已停用的 handler。
+- 要恢复已停的默认，先停替换方再启默认；默认被覆盖期间启动会按重复被拒绝。
+- `replaces` 指向别的命令、目标未注册、目标不可替换、声明别名、或同时声明两个标志，均以 `duplicate-command` 拒绝且不注册任何东西。
+
 ## 5. 频道行为
 
 `ChannelBridge` 用已认证的频道身份与 Thread 绑定构造命令上下文：

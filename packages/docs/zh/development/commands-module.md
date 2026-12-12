@@ -83,6 +83,25 @@ ctx.commands.register(
 
 handler 保持轻薄。使用 `ctx.rpc` 或 `ctx.threads` 并返回文本；不要另开数据库连接或直接启动 Agent。
 
+### 替换可被替换的默认命令
+
+两侧都要显式 opt-in：默认声明 `replaceable: true`，替换方把 `replaces` 设为自己的主名。
+
+```ts
+import type { Context } from "xacpx/plugin-api";
+
+export default function fleetStatus(ctx: Context): void {
+  ctx.commands.register(
+    { name: "/status", description: "Fleet status", replaces: "/status" },
+    () => "fleet: 3 online",
+  );
+}
+```
+
+内置命令里只有 `/status` 声明 opt-in，block 只能为自己注册的默认命令显式 opt-in；其它命令（包括管理类命令）都不能被替换。替换方必须同名、不得声明别名，也不得同时声明 `replaceable`。同一时刻只有一个替换方生效，`execute`、`plugin.commands.list` 与 `/help` 始终只看到一条。
+
+被替换默认的 `ownerOnly` 在替换方整个生命周期内持续生效，与替换方自己的规则叠加。只有默认命令仍在加载时，卸载替换方才会回退到默认；若默认先停，命令直接消失，不会复活已停用的 handler。要恢复已停的默认，先停替换方再启默认。其余情况——`replaces` 指向别的命令、目标未注册或不可替换、声明别名、同时声明两个标志——均以 `duplicate-command` 拒绝且不注册任何东西。
+
 ## 频道行为
 
 - `channelId`、`accountId`、`chatKey`、`senderId` 来自已认证频道，不来自消息文本。

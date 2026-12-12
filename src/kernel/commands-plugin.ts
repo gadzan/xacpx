@@ -31,8 +31,9 @@ export interface CommandSpec {
   ownerOnly?: boolean | readonly string[];
   /**
    * The provider declares this default replaceable by exactly one plugin
-   * entry that names it via `replaces`. Only official defaults opt in
-   * (currently just `/status`); without this, duplicates are rejected.
+   * entry that names it via `replaces`. Among built-ins only `/status`
+   * opts in today; a block may also opt in for a default it registers
+   * itself. Without this, duplicates are rejected.
    */
   replaceable?: boolean;
   /**
