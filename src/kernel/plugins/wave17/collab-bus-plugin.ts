@@ -546,10 +546,11 @@ export const collabBusPlugin: KernelPlugin<CollabBusPluginOptions> = (ctx, optio
     if (childDepth > MAX_COLLAB_DEPTH) return;
     if (envelope.sourceThreadId === envelope.targetThreadId) return;
     const reply = `[COLLAB RESULT]\nCorrelation: ${envelope.correlationId}\nEnvelope: ${envelope.id}\nStatus: ${status}\n${replyText ?? ""}`.trimEnd();
+    let returnEnvelope: CollabEnvelope | undefined;
     try {
       // The return edge is its own envelope, created before dispatch so the turn
       // can be registered against it (never written back to the parent envelope).
-      const returnEnvelope = store.insert({
+      returnEnvelope = store.insert({
         id: randomUUID(),
         instanceId: local(),
         sourceThreadId: envelope.targetThreadId,
@@ -574,8 +575,18 @@ export const collabBusPlugin: KernelPlugin<CollabBusPluginOptions> = (ctx, optio
       });
       pendingTurns.set(turnId, returnEnvelope.id);
       store.setTargetTurn(local(), returnEnvelope.id, turnId, now());
-    } catch {
-      // The settled envelope keeps the reply even if the return turn cannot start.
+    } catch (error) {
+      // The settled parent keeps the reply even if the return turn cannot
+      // start. The child envelope above already exists, though: settle it
+      // failed (same shape as createEnvelope's catch) instead of leaving it
+      // on its insert-time "sent" status forever. No retry is attempted.
+      if (returnEnvelope) store.settle({
+        envelopeId: returnEnvelope.id,
+        instanceId: local(),
+        status: "failed",
+        replyText: error instanceof Error ? error.message : String(error),
+        now: now(),
+      });
     }
   });
 
