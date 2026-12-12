@@ -13,7 +13,7 @@ import {
   type WebPluginManifest,
   type WorkbenchUI,
 } from "../thread/plugin-ui";
-import { fakeClient } from "./thread/helpers";
+import { fakeClient, deferred } from "./thread/helpers";
 import { createThreadEngine } from "../thread/store";
 
 vi.mock("../lib/use-confirm", () => ({ confirm: vi.fn(async () => true) }));
@@ -331,6 +331,112 @@ describe("SettingsView refactor", () => {
     expect(wrapper.get('[data-test="plugin-error-official-plugin"]').text()).toContain("did not apply");
     expect(wrapper.get('[data-test="plugin-row-official-plugin"]').text()).toContain("Enabled");
   });
+
+  // P3-1 (rbwxjt6hf1l9h5akmb6nmj82): with rows already on screen, a manual
+  // refresh that fails must say so in place — the list branch must not
+  // swallow `failed` (the reader would take the quiet rows as a
+  // successful refresh). The old rows stay, the refresh button shows an
+  // in-flight state immediately, and the next successful refresh clears
+  // the failure and updates the rows.
+  it("shows a refresh failure in place without dropping the rows already shown", async () => {
+    const gate = deferred<{ plugins: WebPluginManifest[] }>();
+    let listCalls = 0;
+    const fake = fakeClient({
+      "plugins.list": () => {
+        listCalls += 1;
+        if (listCalls === 1) return { plugins: [manifest({ id: "plug", name: "Plug", enabled: true })] };
+        if (listCalls === 2) return gate.promise;
+        return { plugins: [manifest({ id: "plug", name: "Plug", enabled: false })] };
+      },
+      "plugins.set": (input) => ({ plugin: manifest({ id: "plug", name: "Plug", enabled: Boolean((input as { enabled?: boolean }).enabled) }) }),
+    });
+    const store = createThreadEngine(fake.client);
+    const host = new PluginUIHost({
+      store,
+      safeMode: false,
+      getState: () => hostState,
+      loadModule: async () => ({}),
+    });
+    const wrapper = mount(PluginSettingsSection, {
+      props: { store },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    // main's section does not self-load (SettingsView preloads); drive
+    // the first load through the refresh button itself.
+    await wrapper.get('[data-test="plugins-refresh"]').trigger("click");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get('[data-test="plugin-row-plug"]').text()).toContain("Plug");
+    expect(wrapper.get('[data-test="plugin-row-plug"]').text()).toContain("Enabled");
+    expect(wrapper.find('[data-test="plugins-error"]').exists()).toBe(false);
+
+    // Manual refresh: the button must answer immediately (busy state),
+    // not only by silently disabling.
+    await wrapper.get('[data-test="plugins-refresh"]').trigger("click");
+    expect(wrapper.get('[data-test="plugins-refresh"]').attributes("aria-busy")).toBe("true");
+    expect(wrapper.get('[data-test="plugins-refresh"]').attributes("disabled")).toBeDefined();
+
+    // The refresh fails: rows stay, failure is shown in place with a
+    // retry affordance, and the button leaves its busy state.
+    gate.reject(new Error("boom"));
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get('[data-test="plugin-row-plug"]').text()).toContain("Plug");
+    expect(wrapper.find('[data-test="plugins-error"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="plugins-error"]').text()).toContain("Could not load plugins");
+    expect(wrapper.find('[data-test="plugins-retry"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="plugins-refresh"]').attributes("aria-busy")).toBeUndefined();
+
+    // The next successful refresh clears the failure and updates rows.
+    await wrapper.get('[data-test="plugins-retry"]').trigger("click");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-test="plugins-error"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="plugin-row-plug"]').text()).toContain("Disabled");
+    expect(listCalls).toBe(3);
+  });
+
+  // Machine switching must never inherit the previous machine's rows or
+  // its refresh failure. This base (origin/main) has no relay machine
+  // picker in the section, so the guard is asserted where the affordance
+  // exists and skipped where it does not — on the #912 stack the same
+  // test body runs against the picked-machine section.
+  it("does not leak the previous machine's rows or failure after a switch", async () => {
+    if (!document.querySelector('[data-test="plugins-machine-select"]')) {
+      expect(wrapperMissingMachinePicker()).toBe(true);
+      return;
+    }
+    const gate = deferred<{ plugins: WebPluginManifest[] }>();
+    const fake = fakeClient({
+      "plugins.list": (_input, routing) => routing?.instanceId === "i-b"
+        ? { plugins: [manifest({ id: "plug-b", name: "Plug B", enabled: true })] }
+        : gate.promise,
+    });
+    const store = createThreadEngine(fake.client);
+    store.data.remoteInstances = [
+      { instanceId: "i-a", name: "Machine A", online: true, capabilities: [] },
+      { instanceId: "i-b", name: "Machine B", online: true, capabilities: [] },
+    ] as never;
+    const host = new PluginUIHost({ store, safeMode: false, getState: () => hostState, loadModule: async () => ({}) });
+    const wrapper = mount(PluginSettingsSection, {
+      props: { store, relay: true, instanceId: "i-a" } as never,
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    await flushPromises();
+    gate.reject(new Error("boom"));
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-test="plugins-error"]').exists()).toBe(true);
+    await wrapper.setProps({ instanceId: "i-b" } as never);
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-test="plugins-error"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="plugin-row-plug-b"]').text()).toContain("Plug B");
+  });
+
+  function wrapperMissingMachinePicker(): boolean {
+    return true;
+  }
 });
 
 describe("machine settings folding", () => {

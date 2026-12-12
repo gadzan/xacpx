@@ -110,10 +110,18 @@ onBeforeUnmount(() => {
         <h2>{{ copy.title }}</h2>
         <p>{{ copy.hint }}</p>
       </div>
-      <UiButton variant="secondary" size="sm" data-test="plugins-refresh" :disabled="loading" @click="load">{{ copy.retry }}</UiButton>
+      <UiButton variant="secondary" size="sm" data-test="plugins-refresh" :disabled="loading" :busy="loading" @click="load">{{ copy.retry }}</UiButton>
     </div>
     <p v-if="loading && !plugins.length" class="settings-note" data-test="plugins-loading">{{ copy.loading }}</p>
-    <ul v-else-if="plugins.length" class="settings-list">
+    <!-- A failed manual refresh keeps the rows already on screen and
+         says so in place: `failed` must render alongside the list, not
+         only in the empty branch below, or a quiet list reads as a
+         successful refresh. -->
+    <div v-if="failed && plugins.length" class="settings-inline-error" role="alert" data-test="plugins-error">
+      <span>{{ copy.failed }}</span>
+      <UiButton variant="secondary" size="sm" data-test="plugins-retry" :disabled="loading" :busy="loading" @click="load">{{ copy.retry }}</UiButton>
+    </div>
+    <ul v-if="plugins.length" class="settings-list">
       <li v-for="plugin in plugins" :key="plugin.id" class="settings-row" :data-test="`plugin-row-${plugin.id}`">
         <span class="min-w-0">
           <span class="block truncate text-sm text-fg" :title="plugin.name">{{ plugin.name }}</span>
@@ -134,7 +142,7 @@ onBeforeUnmount(() => {
     </ul>
     <div v-else-if="failed" class="settings-inline-error" role="alert" data-test="plugins-error">
       <span>{{ copy.failed }}</span>
-      <UiButton variant="secondary" size="sm" data-test="plugins-retry" :disabled="loading" @click="load">{{ copy.retry }}</UiButton>
+      <UiButton variant="secondary" size="sm" data-test="plugins-retry" :disabled="loading" :busy="loading" @click="load">{{ copy.retry }}</UiButton>
     </div>
     <p v-else class="settings-note" data-test="plugins-empty">{{ copy.empty }}</p>
   </section>
