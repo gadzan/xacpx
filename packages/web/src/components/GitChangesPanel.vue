@@ -84,13 +84,13 @@ const pluginLoading = ref(true);
 const query = ref("");
 const loadFailed = ref(false);
 
-// With a scope whose instance cell has been confirmed (cells are
-// only written by explicitly routed calls), read only that cell;
-// until then keep the legacy global table (direct-local semantics).
+// Single routing rule: confirmed relay reads only its own cell
+// (cold/empty included); direct-local always reads global.
 const scopedPlugins = computed(() => {
-  if (!props.scope) return props.store.data.plugins;
-  const cell = props.store.pluginsForInstance(props.scope.instanceId);
-  return cell.length > 0 ? cell : props.store.data.plugins;
+  if (props.scope && props.store.isConfirmedRelay()) {
+    return props.store.pluginsForInstance(props.scope.instanceId);
+  }
+  return props.store.data.plugins;
 });
 const pluginManifest = computed(() => scopedPlugins.value.find((plugin) => plugin.id === "plugin-git"));
 const gitEnabled = computed(() => props.enabled !== false && pluginManifest.value?.enabled !== false);
@@ -388,7 +388,14 @@ async function createBranchFrom(name: string, base = ""): Promise<void> {
 
 async function enableGit(): Promise<void> {
   try {
-    await props.store.setPlugin("plugin-git", true);
+    await props.store.setPlugin(
+      "plugin-git",
+      true,
+      undefined,
+      props.scope && props.store.isConfirmedRelay()
+        ? { instanceId: props.scope.instanceId }
+        : undefined,
+    );
   } catch { /* the disabled state remains */ }
 }
 
@@ -404,16 +411,16 @@ function dismissError(): void {
 }
 
 async function loadPlugins(): Promise<void> {
-  // Scoped panels load (and check) only their own cell; see
-  // FilesPanel for the same rule.
-  const loaded = props.scope
+  await props.store.ensureHostMode();
+  // Relay panels load their own cell; see FilesPanel for the rule.
+  const loaded = props.scope && props.store.isConfirmedRelay()
     ? props.store.pluginsForInstance(props.scope.instanceId).length > 0
     : props.store.data.plugins.length > 0;
   if (loaded) {
     pluginLoading.value = false;
     return;
   }
-  try { await props.store.listPlugins(props.scope ? { instanceId: props.scope.instanceId } : undefined); } catch { /* direct RPC still works */ }
+  try { await props.store.listPlugins(props.scope && props.store.isConfirmedRelay() ? { instanceId: props.scope.instanceId } : undefined); } catch { /* direct RPC still works */ }
   finally { if (!disposed) pluginLoading.value = false; }
 }
 

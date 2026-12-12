@@ -243,6 +243,7 @@ async function loadCatalog(token: number): Promise<void> {
   }
 }
 async function load(): Promise<void> {
+  await store.ensureHostMode();
   const token = epoch;
   loading.value = true;
   error.value = null;

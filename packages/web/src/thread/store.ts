@@ -815,7 +815,10 @@ export function createThreadEngine(client: ThreadClient) {
     data.commands = {};
     commandLoads.clear();
     // The per-instance plugin directory is account-owned too.
-    data.pluginsByInstance = {};
+    // Clear in place: `data` is shallow-reactive, so replacing the
+    // record with a plain {} would stop later cell writes from
+    // triggering renders in mounted panels.
+    for (const key of Object.keys(data.pluginsByInstance)) delete data.pluginsByInstance[key];
     for (const runtime of Object.values(data.runtimes)) {
       // Commands/skills are projected from the authenticated runtime target.
       runtime.capabilities = undefined;
@@ -1914,6 +1917,27 @@ export function createThreadEngine(client: ThreadClient) {
     return result.revision;
   }
 
+  // Confirmed host mode via the existing client.config contract.
+  // Reactive: panels mounted before it resolves re-read once it lands.
+  // This gates only consumer routing (relay cells vs direct-local
+  // global); an explicit routed list/set is always a confirmed source.
+  const confirmedHostMode = ref<"local" | "relay" | undefined>(undefined);
+  let hostModePromise: Promise<void> | undefined;
+  function ensureHostMode(): Promise<void> {
+    if (!hostModePromise) {
+      hostModePromise = client.config?.()
+        .then((cfg) => {
+          confirmedHostMode.value = cfg?.hostMode === "relay" ? "relay" : cfg?.hostMode === "local" ? "local" : undefined;
+        })
+        .catch(() => { hostModePromise = undefined; }) ?? Promise.resolve();
+    }
+    return hostModePromise;
+  }
+  /** True only once the host is confirmed relay. */
+  function isConfirmedRelay(): boolean {
+    return confirmedHostMode.value === "relay";
+  }
+
   /**
    * `plugins.list` is an empty-input RPC, so the instance goes in the routing
    * envelope only — the input itself must stay `{}` or the kernel's strict
@@ -2114,6 +2138,8 @@ export function createThreadEngine(client: ThreadClient) {
     listPlugins,
     setPlugin,
     pluginsForInstance,
+    isConfirmedRelay,
+    ensureHostMode,
     executionInstanceIdFor,
     driverFor,
     driverForThread,

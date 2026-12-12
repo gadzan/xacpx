@@ -474,15 +474,13 @@ const attachmentsPluginEnabled = computed(() => {
   // read only their confirmed directory cell. Direct-local keeps the
   // live event-first behaviour. Missing entry keeps default-on (the
   // direct RPC still fails closed when unavailable).
-  if (props.scope && props.store) {
-    const cell = props.store.pluginsForInstance(props.scope.instanceId);
-    // A populated cell is itself the confirmed answer for this
-    // instance (cells are only written by explicitly routed calls);
-    // an empty cell leaves the direct-local live behaviour intact.
-    if (cell.length > 0) {
-      const plugin = cell.find((entry) => entry.id === "plugin-attachments");
-      return plugin ? plugin.enabled !== false : true;
-    }
+  // Single routing rule: confirmed relay reads only its own cell
+  // (cold/empty included, sourceless events never decide); direct-
+  // local keeps the live event-first behaviour below.
+  if (props.scope && props.store?.isConfirmedRelay()) {
+    const plugin = props.store.pluginsForInstance(props.scope.instanceId)
+      .find((entry) => entry.id === "plugin-attachments");
+    return plugin ? plugin.enabled !== false : true;
   }
   const state = props.store?.data.pluginStates["plugin-attachments"];
   if (state) return state.enabled;
@@ -935,6 +933,9 @@ const composerOverrideContextKey = computed(() => JSON.stringify({
 }));
 
 onMounted(() => {
+  // Attachment gating follows the confirmed host mode; trigger its
+  // resolution now so the computed below settles on the right route.
+  void props.store?.ensureHostMode();
   applyHeight();
   document.addEventListener("pointerdown", onDocumentPointerDown, true);
   requestAnimationFrame(() => { animateHeight.value = true; });
