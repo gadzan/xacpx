@@ -12,16 +12,21 @@ const props = defineProps<{
   /** Kernel-confirmed outcome when the pane keeps this card on screen after
    *  the interaction leaves `open` (a receipt, not an actionable form). */
   settledOutcome?: "accepted" | "declined" | "cancelled" | null;
+  /** Answer text the dashboard already holds for this question, restored when
+   *  the reader leaves the conversation and comes back before submitting. */
+  draft?: string;
 }>();
 
 const emit = defineEmits<{
   submit: [answer: string | Record<string, JsonValue>];
   decline: [];
   cancel: [];
+  /** Every keystroke, so leaving the pane cannot lose an unsubmitted answer. */
+  draft: [text: string];
 }>();
 
 const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
-const answer = ref("");
+const answer = ref(props.draft ?? "");
 const submitting = ref(false);
 const outcome = ref<"accepted" | "declined" | "cancelled" | "withdrawn" | "gone" | null>(null);
 const settled = computed(() => props.settledOutcome ?? outcome.value);
@@ -195,6 +200,7 @@ onMounted(() => {
   // no other interaction overlay already owns focus. Stealing focus here
   // would also silently choose which pending item Escape cancels.
   void nextTick(() => {
+    autoGrow();
     const active = document.activeElement;
     const own = rootEl.value;
     if (isTypingSurface(active instanceof Element ? active : null)) return;
@@ -213,13 +219,18 @@ onBeforeUnmount(() => {
 watch(
   () => [props.interaction.id, props.interaction.prompt] as const,
   () => {
-    answer.value = "";
+    answer.value = props.draft ?? "";
     submitting.value = false;
     outcome.value = null;
     errorCode.value = null;
     void nextTick(autoGrow);
   },
 );
+
+function onAnswerInput(): void {
+  autoGrow();
+  emit("draft", answer.value);
+}
 
 function autoGrow(): void {
   const el = answerEl.value;
@@ -399,7 +410,7 @@ defineExpose({ finish, fail });
         :disabled="submitting || settled !== null"
         maxlength="4000"
         rows="1"
-        @input="autoGrow"
+        @input="onAnswerInput"
         @keydown="onAnswerKeydown"
       />
       <p v-else-if="submittedAnswer" class="thread-interaction-submitted" data-test="thread-interaction-submitted-answer">{{ submittedAnswer }}</p>

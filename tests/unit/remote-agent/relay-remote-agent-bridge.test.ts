@@ -182,7 +182,7 @@ describe("RemoteAgentBridge", () => {
     const deadline = Date.now() + 2_000;
     while (!options) { if (Date.now() > deadline) throw new Error("channel did not create client"); await Bun.sleep(5); }
     expect(readyCalls).toBe(1);
-    expect(order).toEqual(["ready:a", "start"]);
+    expect(order).toEqual(["ready:undefined", "start"]);
     let response: unknown;
     options.onRequest(envelope(MSG.remoteSessionOpen, openPayload), (payload: unknown) => { response = payload; });
     await new Promise((resolve) => setTimeout(resolve, 0));

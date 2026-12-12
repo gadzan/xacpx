@@ -155,6 +155,11 @@ function mergeFanOutFailure(
 let closed = false;
 let targetsEpoch = 0;
 let recordsEpoch = 0;
+/** Which conversation this mounted drawer is showing. `recordsEpoch` says
+ *  whether a LIST answer is still the newest one, which changes every time the
+ *  header refresh runs — a send that is still in flight must not be judged
+ *  stale by that, only by the drawer having moved on or gone away. */
+let scopeEpoch = 0;
 let disposed = false;
 
 const botTargets = computed(() => targets.value.filter((thread) => thread.kind === "direct" || thread.kind === "group"));
@@ -339,7 +344,7 @@ function isFinalReviewRound(record: CollabRecord): boolean {
 async function submitVerdict(record: CollabRecord, verdict: "approve" | "request_changes"): Promise<void> {
   if (!isReviewRequest(record) || verdictBusyId.value) return;
   const { instanceId, threadId } = props.scope;
-  const epoch = recordsEpoch;
+  const epoch = scopeEpoch;
   const note = (verdictNotes.value[record.id] ?? "").trim();
   const maxRounds = record.maxRounds ?? 3;
   const nextRound = Math.min((record.round ?? 1) + 1, maxRounds);
@@ -359,26 +364,33 @@ async function submitVerdict(record: CollabRecord, verdict: "approve" | "request
       correlationId: record.correlationId,
       parentEnvelopeId: record.id,
     }, { instanceId });
-    if (disposed || epoch !== recordsEpoch) return;
+    if (disposed || epoch !== scopeEpoch) return;
     const nextNotes = { ...verdictNotes.value };
     delete nextNotes[record.id];
     verdictNotes.value = nextNotes;
     notice.value = t("collab.review.sent");
-    verdictBusyId.value = "";
-    await loadRecords();
   } catch (cause) {
-    if (disposed || epoch !== recordsEpoch) return;
+    if (disposed || epoch !== scopeEpoch) return;
+    // This verdict is over: free its button first, then keep this outcome on
+    // screen. No list read here — a failing list would replace the verdict
+    // error with its own and drop the rows the reader was looking at.
+    verdictBusyId.value = "";
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else error.value = errorMessage(cause);
-  } finally {
-    if (!disposed && epoch === recordsEpoch) verdictBusyId.value = "";
+    return;
   }
+  // This verdict is over before the list read starts: a refresh that lands
+  // first can no longer discard the receipt or keep the buttons locked, and a
+  // later verdict owns the marker from here on.
+  if (disposed || epoch !== scopeEpoch) return;
+  verdictBusyId.value = "";
+  await loadRecords();
 }
 
 async function submit(): Promise<void> {
   if (!canSubmit.value) return;
   const { instanceId, threadId } = props.scope;
-  const epoch = recordsEpoch;
+  const epoch = scopeEpoch;
   busy.value = true;
   error.value = "";
   notice.value = "";
@@ -393,6 +405,10 @@ async function submit(): Promise<void> {
         text: content,
         mode: peerThreadIds.length > 1 ? "broadcast" : "message",
       }, { instanceId });
+      if (disposed || epoch !== scopeEpoch) return;
+      partialFailure.value = null;
+      text.value = "";
+      notice.value = t("collab.sent");
     } else {
       // One envelope per peer: settle every send so successful peers appear
       // even when another peer fails, then merge the round through the
@@ -424,34 +440,30 @@ async function submit(): Promise<void> {
         }, { instanceId });
       };
       const results = await Promise.allSettled(peerThreadIds.map(sendToPeer));
-      if (disposed || epoch !== recordsEpoch) return;
+      if (disposed || epoch !== scopeEpoch) return;
       mergeFanOutFailure(peerThreadIds, results);
-      // mergeFanOutFailure already set text/notice/partial state; reset busy
-      // before loadRecords bumps the epoch (same guard as the message path).
-      busy.value = false;
-      await loadRecords();
-      return;
     }
-    if (disposed || epoch !== recordsEpoch) return;
-    partialFailure.value = null;
-    text.value = "";
-    notice.value = t("collab.sent");
-    // loadRecords() bumps recordsEpoch, so reset busy before it — otherwise the
-    // finally guard below would never match and the button stays disabled.
-    busy.value = false;
-    await loadRecords();
   } catch (cause) {
-    if (disposed || epoch !== recordsEpoch) return;
+    if (disposed || epoch !== scopeEpoch) return;
+    // This send failed: free the button first, then keep the send's own error
+    // on screen. No list read here — a failing list would replace that error
+    // with its own and drop the rows the reader was looking at.
+    busy.value = false;
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else error.value = errorMessage(cause);
-  } finally {
-    if (!disposed && epoch === recordsEpoch) busy.value = false;
+    return;
   }
+  // This send is over either way, BEFORE its list read: the button reflects
+  // the next send from here on, so a slow refresh can never clear a later
+  // send's busy state.
+  if (disposed || epoch !== scopeEpoch) return;
+  busy.value = false;
+  await loadRecords();
 }
 
 async function cancel(record: CollabRecord): Promise<void> {
   if (cancellingId.value) return;
-  const epoch = recordsEpoch;
+  const epoch = scopeEpoch;
   cancellingId.value = record.id;
   error.value = "";
   try {
@@ -459,16 +471,20 @@ async function cancel(record: CollabRecord): Promise<void> {
       instanceId: props.scope.instanceId,
       envelopeId: record.id,
     }, { instanceId: props.scope.instanceId });
-    if (disposed || epoch !== recordsEpoch) return;
-    cancellingId.value = "";
-    await loadRecords();
   } catch (cause) {
-    if (disposed || epoch !== recordsEpoch) return;
+    if (disposed || epoch !== scopeEpoch) return;
+    // The cancel failed: free its button first, then keep the cancel's own
+    // error on screen without a list read that could replace it.
+    cancellingId.value = "";
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else error.value = errorMessage(cause);
-  } finally {
-    if (!disposed && epoch === recordsEpoch) cancellingId.value = "";
+    return;
   }
+  // The cancel is over before its list read, so a refresh that lands first
+  // cannot keep the button disabled.
+  if (disposed || epoch !== scopeEpoch) return;
+  cancellingId.value = "";
+  await loadRecords();
 }
 
 function openPeer(record: CollabRecord): void {
@@ -487,6 +503,7 @@ function recordTime(value: CollabRecord["createdAt"]): string {
 }
 
 watch(() => [props.scope.instanceId, props.scope.threadId], () => {
+  scopeEpoch += 1;
   reset();
   void loadAll();
 }, { immediate: true });
@@ -495,13 +512,20 @@ function reset(): void {
   records.value = [];
   targets.value = [];
   selectedIds.value = new Set();
+  // A send from the previous conversation can no longer report here; the new
+  // one starts idle instead of inheriting its busy button. Same for a verdict
+  // or a cancel: their in-flight markers are per-scope and must not block the
+  // next conversation.
+  busy.value = false;
+  verdictBusyId.value = "";
+  cancellingId.value = "";
   error.value = "";
   notice.value = "";
   partialFailure.value = null;
   unavailable.value = false;
 }
 
-onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; });
+onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; scopeEpoch += 1; });
 </script>
 
 <template>

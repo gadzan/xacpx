@@ -1,48 +1,91 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import type { QuickActionEntry } from "../lib/quick-actions";
+import ComposerQuickActionChooser from "./ComposerQuickActionChooser.vue";
+import type { QuickActionChoice, QuickActionEntry } from "../lib/quick-actions";
 
 /**
  * Host-owned chip row for composer quick actions. Every chip comes from the
  * registry, so the official set and a plugin contribution render identically
- * and disappear the moment their owner unregisters.
+ * and disappear the moment their owner unregisters. When one action has more
+ * than one live implementation, the shared dropdown behaviour every picker
+ * uses (`useDropdown` + `data-dd-panel`) lets the user pin this thread's
+ * implementation — or return to whatever wins by priority — without touching
+ * any plugin switch. The chooser itself is a child component
+ * (`ComposerQuickActionChooser`) so its dropdown controller is created in that
+ * child's setup — a plugin action that appears after mount still gets bound
+ * document listeners for keyboard and outside-click dismissal. Chips are keyed
+ * by action id alone: choosing a rival implementation swaps the winner in
+ * place instead of remounting the row, so the chooser trigger (and keyboard
+ * focus returned to it) survives the owner change.
  */
 const props = defineProps<{
   actions: readonly QuickActionEntry[];
+  /** Live implementations per contested action; absent means nothing to choose. */
+  providers?: Readonly<Record<string, readonly QuickActionEntry[]>>;
+  choices?: Readonly<Record<string, QuickActionChoice>>;
   locale?: string;
   disabled?: boolean;
 }>();
 
 const emit = defineEmits<{
   pick: [action: QuickActionEntry];
+  choose: [id: string, choice: QuickActionChoice];
 }>();
 
-const heading = computed(() => (props.locale === "zh" ? "推荐指令" : "Suggested"));
+const zh = computed(() => props.locale === "zh");
+const heading = computed(() => (zh.value ? "推荐指令" : "Suggested"));
 
 function hint(action: QuickActionEntry): string {
   return action.description ? `${action.label} — ${action.description}` : action.label;
 }
+
+function providersOf(id: string): readonly QuickActionEntry[] {
+  return props.providers?.[id] ?? [];
+}
+
+function hasChoice(id: string): boolean {
+  return providersOf(id).length > 1;
+}
+
+function isPinned(action: QuickActionEntry): boolean {
+  const choice = props.choices?.[action.id];
+  return typeof choice === "object" && choice !== null && choice.pluginId === action.pluginId;
+}
+
 </script>
 
 <template>
   <div v-if="actions.length" class="composer-quick-actions" data-test="composer-quick-actions">
     <span class="composer-quick-actions-title" aria-hidden="true">{{ heading }}</span>
     <div class="composer-quick-actions-row">
-      <button
+      <span
         v-for="action in actions"
-        :key="`${action.pluginId}:${action.id}`"
-        type="button"
-        class="composer-quick-action"
-        data-test="composer-quick-action"
-        :data-action-id="action.id"
-        :data-action-owner="action.pluginId"
-        :aria-label="hint(action)"
-        :title="hint(action)"
-        :disabled="disabled"
-        @click="emit('pick', action)"
+        :key="action.id"
+        class="composer-quick-action-wrap"
       >
-        {{ action.label }}
-      </button>
+        <button
+          type="button"
+          class="composer-quick-action"
+          data-test="composer-quick-action"
+          :data-action-id="action.id"
+          :data-action-owner="action.pluginId"
+          :aria-label="hint(action)"
+          :title="hint(action)"
+          :disabled="disabled"
+          @click="emit('pick', action)"
+        >
+          {{ action.label }}
+        </button>
+        <ComposerQuickActionChooser
+          v-if="hasChoice(action.id)"
+          :action="action"
+          :rivals="providersOf(action.id)"
+          :pinned="isPinned(action)"
+          :locale="locale"
+          :disabled="disabled"
+          @choose="(id, choice) => emit('choose', id, choice)"
+        />
+      </span>
     </div>
   </div>
 </template>
@@ -69,6 +112,11 @@ function hint(action: QuickActionEntry): string {
   align-items: center;
   gap: 0.375rem 0.375rem;
   min-width: 0;
+}
+.composer-quick-action-wrap {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
 }
 .composer-quick-action {
   flex: 0 0 auto;

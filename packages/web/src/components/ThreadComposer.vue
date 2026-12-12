@@ -41,7 +41,13 @@ import {
   type StagedAttachment,
 } from "../lib/attachments";
 import { composerAutogrowCap } from "../lib/composer-prefs";
-import type { QuickActionEntry } from "../lib/quick-actions";
+import {
+  readQuickActionChoices,
+  reconcileQuickActionChoices,
+  writeQuickActionChoices,
+  type QuickActionChoice,
+  type QuickActionEntry,
+} from "../lib/quick-actions";
 import {
   appendComposerHistory,
   readComposerHistory,
@@ -137,14 +143,60 @@ const completionMembers = computed<CompletionMember[]>(() =>
   props.adapter.composer.showMentions ? [...(props.members ?? [])] : [],
 );
 
-/** Official and plugin chips share one registry; the host decides the winner. */
+const quickActionChoices = ref<Record<string, QuickActionChoice>>({});
+
+/** Official and plugin chips share one registry; this thread's choice pins one. */
 const quickActions = computed<QuickActionEntry[]>(() => {
   const registry = pluginHost?.quickActionRegistry;
   if (!registry) return [];
   // Reading the revision keeps the row live through enable, replace and undo.
   void registry.revision.value;
-  return registry.list(pluginHost.getState());
+  return registry.list(pluginHost.getState(), quickActionChoices.value);
 });
+
+/** Only actions with more than one live implementation get a chooser. */
+const quickActionProviders = computed<Record<string, QuickActionEntry[]>>(() => {
+  const registry = pluginHost?.quickActionRegistry;
+  if (!registry) return {};
+  void registry.revision.value;
+  const state = pluginHost.getState();
+  const providers: Record<string, QuickActionEntry[]> = {};
+  for (const action of quickActions.value) {
+    const rivals = registry.providers(action.id, state);
+    if (rivals.length > 1) providers[action.id] = rivals;
+  }
+  return providers;
+});
+
+function chooseQuickAction(id: string, choice: QuickActionChoice): void {
+  if (props.disabled) return;
+  if (choice === "fallback") {
+    const { [id]: _removed, ...rest } = quickActionChoices.value;
+    quickActionChoices.value = rest;
+  } else {
+    quickActionChoices.value = { ...quickActionChoices.value, [id]: choice };
+  }
+  writeQuickActionChoices(namespace.value ?? "", props.draftKey, quickActionChoices.value);
+}
+
+// When a provider disappears its pinned choice stops being honoured and is
+// dropped, so the chip reverts to the live winner and no dead state survives.
+watch(quickActionProviders, (providers) => {
+  const registry = pluginHost?.quickActionRegistry;
+  if (!registry) return;
+  const state = pluginHost.getState();
+  const all: Record<string, QuickActionEntry[]> = {};
+  const fallbackOwner: Record<string, string | undefined> = {};
+  for (const id of Object.keys(quickActionChoices.value)) {
+    all[id] = registry.providers(id, state);
+    fallbackOwner[id] = all[id][0]?.pluginId;
+  }
+  const reconciled = reconcileQuickActionChoices(quickActionChoices.value, all, fallbackOwner);
+  if (Object.keys(reconciled).length !== Object.keys(quickActionChoices.value).length) {
+    quickActionChoices.value = reconciled;
+    writeQuickActionChoices(namespace.value ?? "", props.draftKey, reconciled);
+  }
+}, { immediate: true });
 
 /** Insert at the caret like a completion: an existing draft is never replaced. */
 function pickQuickAction(action: QuickActionEntry): void {
@@ -311,6 +363,7 @@ function reloadHistory(): void {
 
 watch([namespace, () => props.draftKey], () => {
   reloadHistory();
+  quickActionChoices.value = readQuickActionChoices(namespace.value ?? "", props.draftKey);
   applyingHistory = true;
   text.value = readDraft();
   void nextTick(() => { applyingHistory = false; });
@@ -965,9 +1018,12 @@ onBeforeUnmount(() => {
       <PluginSlot name="composer.above" :context="composerContext" />
       <ComposerQuickActions
         :actions="quickActions"
+        :providers="quickActionProviders"
+        :choices="quickActionChoices"
         :locale="locale"
         :disabled="disabled"
         @pick="pickQuickAction"
+        @choose="chooseQuickAction"
       />
       <QueueStrip
         v-if="queue?.length"

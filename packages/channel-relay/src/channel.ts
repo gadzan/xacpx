@@ -117,6 +117,17 @@ export class RelayChannel implements MessageChannelRuntime {
   private viewerPublish:
     | ((event: TerminalViewerEvent, onFlush?: (error?: Error) => void) => void)
     | null = null;
+  /**
+   * Kernel identity alignment for the currently authenticated hub
+   * socket. Resolves only after the hub-assigned instance id has
+   * been adopted by the kernel (run-console awaits setInstanceId);
+   * rejects when alignment fails, leaving the channel not-ready
+   * until the next authenticated socket retries the handshake.
+   * Until it resolves, kernel-bound requests are refused rather
+   * than answered under the pre-pairing "local" identity.
+   */
+  private identityReady: Promise<void> | null = null;
+  private identityInstanceId = "";
 
   constructor(
     options: Record<string, unknown> | undefined,
@@ -187,6 +198,7 @@ export class RelayChannel implements MessageChannelRuntime {
       coreVersion: input.coreVersion,
       capabilities: [],
       onRequest: (envelope, respond) => this.handleRequest(envelope, respond),
+      onReady: () => this.beginIdentityAlignment(input),
       onEvent: (envelope) => this.handleEvent(envelope),
       onDisconnected: () => {
         void this.remoteAgentBridge?.handleDisconnected().catch(() => {});
@@ -210,11 +222,21 @@ export class RelayChannel implements MessageChannelRuntime {
         client.sendRequest!<T>(type, payload, options),
       sendEvent: (type, payload, onFlush) => client.sendEvent(type, payload, onFlush),
     });
-    input.remoteAgentTransportReady?.({
-      transport: this.remoteAgentBridge,
-      ...(this.credentials.load()?.instanceId
-        ? { instanceId: this.credentials.load()!.instanceId }
-        : {}),
+    // Announce the transport before the socket opens so the host
+    // can register it. Identity alignment itself runs only on the
+    // authenticated onReady path below (every connect, first
+    // pairing included): the kernel already seeds its instance id
+    // from the stored credential at boot, so racing a second
+    // alignment here would only duplicate it — and a rejection
+    // nobody awaits would escape as an unhandled rejection.
+    void Promise.resolve(
+      input.remoteAgentTransportReady?.({ transport: this.remoteAgentBridge }),
+    ).catch((error: unknown) => {
+      void input.logger?.warn(
+        "relay.transport_announce_failed",
+        "pre-start remote-agent transport announcement failed; identity alignment still runs on the authenticated socket",
+        { error: error instanceof Error ? error.message : String(error) },
+      );
     });
 
     if (this.terminal) {
@@ -295,7 +317,54 @@ export class RelayChannel implements MessageChannelRuntime {
     return this.desktop;
   }
 
+  private identityAlignmentFailed = false;
+
+  private beginIdentityAlignment(input: ChannelStartInput): void {
+    const instanceId = this.credentials.load()?.instanceId;
+    if (!instanceId) {
+      this.identityReady = null;
+      this.identityInstanceId = "";
+      this.identityAlignmentFailed = false;
+      return;
+    }
+    // One alignment per identity; a FAILED alignment may retry on
+    // the next authenticated socket (onReady fires per connect).
+    if (instanceId === this.identityInstanceId && this.identityReady && !this.identityAlignmentFailed) return;
+    this.identityInstanceId = instanceId;
+    this.identityAlignmentFailed = false;
+    const run = input.remoteAgentTransportReady;
+    this.identityReady = (async () => {
+      if (run) {
+        await run({ transport: this.remoteAgentBridge!, instanceId });
+      }
+    })();
+    // A failed alignment must not surface as an unhandled rejection;
+    // handleRequest observes the same promise and refuses meanwhile.
+    this.identityReady.catch(() => {
+      this.identityAlignmentFailed = true;
+    });
+  }
+
   private handleRequest(envelope: RelayEnvelope, respond: (payload: unknown) => void): void {
+    if (envelope.type === RELAY_PLUGIN_ASSET_REQUEST_TYPE
+      || envelope.type === WEB_SHELL_ASSET_REQUEST_TYPE
+      || envelope.type === RPC_SCHEMA_REQUEST_TYPE
+      || envelope.type === RELAY_RPC_REQUEST_TYPE) {
+      const ready = this.identityReady;
+      if (ready) {
+        void ready.then(
+          () => this.dispatchKernelRequest(envelope, respond),
+          () => respond({ ok: false, error: "instance identity is not ready", code: "instance-not-ready" }),
+        );
+        return;
+      }
+      // No alignment in flight (no credential yet / direct local
+      // path): fall through to the existing dispatch unchanged.
+    }
+    this.dispatchKernelRequest(envelope, respond);
+  }
+
+  private dispatchKernelRequest(envelope: RelayEnvelope, respond: (payload: unknown) => void): void {
     if (envelope.type === RELAY_PLUGIN_ASSET_REQUEST_TYPE) {
       const rpc = this.activeRpcGateway;
       const payload = (envelope.payload ?? {}) as { pluginId?: unknown; path?: unknown };
