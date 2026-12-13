@@ -70,6 +70,11 @@ const findActive = ref(0);
 const findBarShell = ref<HTMLElement | null>(null);
 let findReturnFocus: HTMLElement | null = null;
 let findScrollTimer: ReturnType<typeof setTimeout> | null = null;
+/** Query of the find-bar load-earlier click awaiting its page landing.
+ *  Cleared on the first prepend that consumes it (or on query change/close),
+ *  so only that one landing may steal the scroll for a new hit; ordinary
+ *  top-of-timeline loads never enter this state. */
+let findLoadAwaitingQuery: string | null = null;
 
 interface TimelineRow {
   key: string;
@@ -522,13 +527,13 @@ function hasBlockingDialog(element: HTMLElement, eventTarget: Node | null, activ
   );
 }
 
-function scrollToFindMatch(): void {
+function scrollToFindMatch(instant = false): void {
   if (!findOpen.value) return;  const match = findActiveMatch.value;
   const list = scrollEl.value?.querySelector<HTMLElement>(".thread-timeline-list");
   const row = list?.children.item(match?.rowIndex ?? -1) as HTMLElement | null;
   if (!row) return;
-  const reduced = typeof window.matchMedia === "function"
-    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const reduced = instant || (typeof window.matchMedia === "function"
+    && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
   row.scrollIntoView?.({ block: "center", inline: "nearest", behavior: reduced ? "auto" : "smooth" });
   scheduleSave();
 }
@@ -544,7 +549,17 @@ function scheduleFindScroll(): void {
 function updateFindQuery(value: string): void {
   findQuery.value = value;
   findActive.value = 0;
+  findLoadAwaitingQuery = null;
   scheduleFindScroll();
+}
+
+/** One click loads one earlier page through the existing pane path. The
+ *  query stays applied; when the page lands, the prepend watcher reuses the
+ *  normal find locate. No repeated scanning is implied. */
+function loadOlderForFind(): void {
+  if (props.loadingOlder || !props.hasMore) return;
+  findLoadAwaitingQuery = findQuery.value.trim().toLowerCase();
+  emit("loadOlder");
 }
 
 function moveFind(direction: 1 | -1): void {
@@ -584,6 +599,7 @@ function openFind(): void {
 function closeFind(restoreFocus = true): void {
   if (!findOpen.value) return;
   findOpen.value = false;
+  findLoadAwaitingQuery = null;
   findQuery.value = "";
   findActive.value = 0;
   if (findScrollTimer) {
@@ -675,6 +691,9 @@ function onTimelineKeydown(event: KeyboardEvent): void {
   jumpLatest();
 }
 function onLoadOlder(): void {
+  // The ordinary top entry starts a pagination of its own: any find-bar
+  // intent still awaiting a landing must not hijack this load's scroll.
+  findLoadAwaitingQuery = null;
   const element = scrollEl.value;
   olderAnchor = element ? { height: element.scrollHeight, top: element.scrollTop } : null;
   emit("loadOlder");
@@ -709,6 +728,19 @@ watch(
       const element = scrollEl.value;
       if (!element) return;
       if (prepended) {
+        // Only the find bar's own load-earlier landing may steal the scroll,
+        // and only when that same query gained a hit in the new page. Jump
+        // directly (instant) so Chromium's scroll anchoring on a newly
+        // prepended page cannot overshoot a smooth scroll off-viewport.
+        const locateFindHit = findOpen.value && findLoadAwaitingQuery !== null
+          && findLoadAwaitingQuery === findQuery.value.trim().toLowerCase()
+          && findMatches.value.length > 0;
+        findLoadAwaitingQuery = null;
+        if (locateFindHit) {
+          olderAnchor = null;
+          scrollToFindMatch(true);
+          return;
+        }
         const delta = element.scrollHeight - (olderAnchor?.height ?? element.scrollHeight);
         element.scrollTop = (olderAnchor?.top ?? element.scrollTop) + Math.max(0, delta);
         olderAnchor = null;
@@ -946,10 +978,13 @@ onBeforeUnmount(() => {
         :query="findQuery"
         :match-count="findMatches.length"
         :active-index="findActiveIndex"
+        :has-more="hasMore"
+        :loading-older="loadingOlder"
         :locale="locale"
         @update:query="updateFindQuery"
         @previous="moveFind(-1)"
         @next="moveFind(1)"
+        @load-older="loadOlderForFind"
         @close="closeFind(true)"
       />
     </div>
