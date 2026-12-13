@@ -58,6 +58,7 @@ import {
   type QuickActionEntry,
 } from "../lib/quick-actions";
 import { isStatusCommandName, pinsOfficialStatus } from "../lib/status-executor";
+import { computePasteUrlLinkEdit } from "../lib/composer-paste-link";
 import {
   appendComposerHistory,
   readComposerHistory,
@@ -838,6 +839,14 @@ function onPaste(event: ClipboardEvent): void {
   }
   if (props.disabled) return;
   const plain = event.clipboardData?.getData("text/plain") ?? "";
+  const el = textarea.value;
+  if (el && plain) {
+    const linkEdit = computePasteUrlLinkEdit(text.value, el.selectionStart ?? 0, el.selectionEnd ?? 0, plain);
+    if (linkEdit && applyListEdit(linkEdit)) {
+      event.preventDefault();
+      return;
+    }
+  }
   if (!plain || !isLongPasteText(plain)) return;
   if (text.value.trimStart().startsWith("/") && !plain.includes("\n") && !plain.includes("\r")) return;
   event.preventDefault();
