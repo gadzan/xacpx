@@ -22,7 +22,10 @@ export function parseHttpUrl(raw: string): string | null {
 }
 
 function escapeLinkLabel(label: string): string {
-  return label.replace(/\[/g, "\\[").replace(/\]/g, "\\]");
+  // Backslashes first: a trailing backslash would otherwise escape the
+  // closing bracket itself. Brackets second keeps mid-text backslashes
+  // literal under CommonMark too.
+  return label.replace(/\\/g, "\\\\").replace(/([\[\]])/g, "\\$1");
 }
 
 function encodeLinkUrl(url: string): string {

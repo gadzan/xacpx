@@ -21,6 +21,7 @@ describe("parseHttpUrl", () => {
     expect(parseHttpUrl("javascript:alert(1)")).toBeNull();
     expect(parseHttpUrl("data:text/html,<b>x</b>")).toBeNull();
     expect(parseHttpUrl("file:///etc/passwd")).toBeNull();
+    expect(parseHttpUrl("ftp://example.com/x")).toBeNull();
     expect(parseHttpUrl("just some words")).toBeNull();
     expect(parseHttpUrl("https://example.com/a b")).toBeNull();
     expect(parseHttpUrl("https://example.com/a\nhttps://b.example")).toBeNull();
@@ -55,6 +56,17 @@ describe("computePasteUrlLinkEdit", () => {
     expect(paren?.value).toBe("see [wiki](https://example.com/a_%28b%29)");
     const bracket = computePasteUrlLinkEdit("open [a] now", 5, 8, "https://example.com");
     expect(bracket?.value).toBe("open [\\[a\\]](https://example.com) now");
+  });
+
+  it("escapes backslashes before brackets so a trailing backslash cannot eat the closing bracket", () => {
+    const win = "open C:\\foo\\ now";
+    const ws = win.indexOf("C:");
+    const winEdit = computePasteUrlLinkEdit(win, ws, ws + "C:\\foo\\".length, "https://example.com");
+    expect(winEdit?.value).toBe("open [C:\\\\foo\\\\](https://example.com) now");
+    const combo = "see a[b]\\c end";
+    const cs = combo.indexOf("a[");
+    const comboEdit = computePasteUrlLinkEdit(combo, cs, cs + "a[b]\\c".length, "https://example.com");
+    expect(comboEdit?.value).toBe("see [a\\[b\\]\\\\c](https://example.com) end");
   });
 
   it("returns null for empty, out-of-range, or whitespace-only selections", () => {
