@@ -438,6 +438,27 @@ export declare const CORE_RPCS: {
         } & {
             memberId?: string | undefined;
         })[];
+    } & {
+        paused?: boolean | undefined;
+    }>>;
+    readonly "turns.queue.pause": RpcDefinition<Schema<{
+        threadId: string;
+        paused: boolean;
+        instanceId: string;
+    } & {}>, Schema<{
+        items: ({
+            id: string;
+            state: "running" | "terminal" | "queued" | "blocked";
+            kind: "roundtable" | "assignment" | "member-turn";
+            revision: number;
+            threadId: string;
+            turnId: string;
+            dependsOn: string[];
+            attempt: number;
+        } & {
+            memberId?: string | undefined;
+        })[];
+        paused: boolean;
     } & {}>>;
     readonly "turns.queue.cancel": RpcDefinition<Schema<{
         threadId: string;

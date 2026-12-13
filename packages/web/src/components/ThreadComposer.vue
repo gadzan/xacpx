@@ -84,6 +84,7 @@ const props = defineProps<{
   store?: ThreadEngine;
   members?: readonly CompletionMember[];
   queue?: readonly WorkItem[];
+  queuePaused?: boolean;
   events?: readonly ThreadEvent[];
   usage?: UsageSnapshot | null;
   usageSource?: UsageSource;
@@ -1235,6 +1236,22 @@ function moveQueued(payload: { queueItemId: string; targetIndex: number }): void
     });
 }
 
+const pausingQueue = ref(false);
+function toggleQueuePause(paused: boolean): void {
+  const store = props.store;
+  const scope = props.scope;
+  if (!store || !scope || pausingQueue.value) return;
+  pausingQueue.value = true;
+  queueError.value = null;
+  void store.setQueuePaused(scope, paused)
+    .catch((error) => {
+      queueError.value = error instanceof Error ? error.message : t("queuePauseFailed");
+    })
+    .finally(() => {
+      pausingQueue.value = false;
+    });
+}
+
 function insertAtCaret(value: string): void {
   const element = textarea.value;
   const start = element?.selectionStart ?? text.value.length;
@@ -1366,8 +1383,11 @@ onBeforeUnmount(() => {
         @choose="chooseQuickAction"
       />
       <QueueStrip
-        v-if="queue?.length"
-        :items="queue"
+        v-if="queue?.length || queuePaused"
+        :items="queue ?? []"
+        :paused="queuePaused ?? false"
+        :allow-pause="Boolean(store && scope)"
+        :pause-pending="pausingQueue"
         :events="events ?? []"
         :members="members"
         :locale="locale === 'zh' ? 'zh' : 'en'"
@@ -1377,6 +1397,7 @@ onBeforeUnmount(() => {
         @edit="startEditQueued"
         @cancel="cancelQueued"
         @move="moveQueued"
+        @toggle-pause="toggleQueuePause"
       />
       <p v-if="queueError" class="thread-composer-error" role="alert" data-test="composer-queue-error">
         {{ queueError }}

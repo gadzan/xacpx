@@ -136,4 +136,38 @@ describe("QueueStrip", () => {
     await row("q-b").get('[data-test="queue-move-up"]').trigger("click");
     expect(wrapper.emitted("move")).toEqual([[{ queueItemId: "q-b", targetIndex: 0 }]]);
   });
+
+  it("renders pause/resume toggle, paused badge, and blocks re-entry while pending", async () => {
+    const wrapper = mount(QueueStrip, {
+      props: { items: [item({ id: "q-a", turnId: "turn-a" })], allowPause: true },
+    });
+    const toggle = wrapper.get('[data-test="queue-pause-toggle"]');
+    expect(toggle.text()).toContain("Pause queue");
+    expect(toggle.attributes("aria-pressed")).toBe("false");
+    expect(wrapper.find('[data-test="queue-paused-badge"]').exists()).toBe(false);
+    await toggle.trigger("click");
+    expect(wrapper.emitted("togglePause")).toEqual([[true]]);
+
+    await wrapper.setProps({ paused: true });
+    expect(wrapper.get('[data-test="queue-paused-badge"]').text()).toBe("Queue paused");
+    const resume = wrapper.get('[data-test="queue-pause-toggle"]');
+    expect(resume.text()).toContain("Resume");
+    expect(resume.attributes("aria-pressed")).toBe("true");
+    await resume.trigger("click");
+    expect(wrapper.emitted("togglePause")).toEqual([[true], [false]]);
+
+    await wrapper.setProps({ pausePending: true });
+    const pending = wrapper.get('[data-test="queue-pause-toggle"]');
+    expect((pending.element as HTMLButtonElement).disabled).toBe(true);
+    expect(pending.attributes("aria-busy")).toBe("true");
+    await pending.trigger("click");
+    expect(wrapper.emitted("togglePause")).toHaveLength(2);
+  });
+
+  it("stays visible while paused even with no pending items", () => {
+    const wrapper = mount(QueueStrip, { props: { items: [], paused: true, allowPause: true } });
+    expect(wrapper.get('[data-test="queue-strip"]').text()).toContain("Queue paused");
+    expect(wrapper.get('[data-test="queue-paused-badge"]').text()).toBe("Queue paused");
+    expect(wrapper.get('[data-test="queue-pause-toggle"]').text()).toContain("Resume");
+  });
 });

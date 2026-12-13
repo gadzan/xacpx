@@ -1014,6 +1014,11 @@ var turnsInput = {
     requestId: idSchema.optional()
   }), (value) => value.runId !== undefined || value.requestId !== undefined, "cancel requires runId or requestId"),
   "queue.list": threadScope,
+  "queue.pause": s.object({
+    instanceId: idSchema,
+    threadId: idSchema,
+    paused: s.boolean()
+  }),
   "queue.cancel": s.object({ instanceId: idSchema, threadId: idSchema, queueItemId: idSchema }),
   "queue.move": s.object({
     instanceId: idSchema,
@@ -1091,7 +1096,8 @@ var CORE_RPCS = {
   })),
   "turns.send": defineRpc("turns.send", "turns", turnsInput.send, s.object({ turn: turnSchema, event: threadEventSchema })),
   "turns.cancel": defineRpc("turns.cancel", "turns", turnsInput.cancel, s.object({ turn: turnSchema })),
-  "turns.queue.list": defineRpc("turns.queue.list", "turns", turnsInput["queue.list"], s.object({ items: s.array(workItemSchema).max(200) })),
+  "turns.queue.list": defineRpc("turns.queue.list", "turns", turnsInput["queue.list"], s.object({ items: s.array(workItemSchema).max(200), paused: s.boolean().optional() })),
+  "turns.queue.pause": defineRpc("turns.queue.pause", "turns", turnsInput["queue.pause"], s.object({ paused: s.boolean(), items: s.array(workItemSchema).max(200) })),
   "turns.queue.cancel": defineRpc("turns.queue.cancel", "turns", turnsInput["queue.cancel"], ok()),
   "turns.queue.move": defineRpc("turns.queue.move", "turns", turnsInput["queue.move"], s.object({ items: s.array(workItemSchema).max(200) })),
   "turns.queue.edit": defineRpc("turns.queue.edit", "turns", turnsInput["queue.edit"], s.object({

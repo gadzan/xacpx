@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { ArrowDown, ArrowUp, Clock3, Pencil, X } from "lucide-vue-next";
+import { ArrowDown, ArrowUp, Clock3, Pause, Pencil, Play, X } from "lucide-vue-next";
 import type { ThreadEvent, WorkItem } from "@ganglion/xacpx-relay-protocol";
 
 const props = withDefaults(defineProps<{
@@ -11,6 +11,9 @@ const props = withDefaults(defineProps<{
   editingId?: string | null;
   allowEdit?: boolean;
   allowMove?: boolean;
+  paused?: boolean;
+  allowPause?: boolean;
+  pausePending?: boolean;
 }>(), {
   events: () => [],
   members: () => [],
@@ -18,12 +21,16 @@ const props = withDefaults(defineProps<{
   editingId: null,
   allowEdit: false,
   allowMove: false,
+  paused: false,
+  allowPause: false,
+  pausePending: false,
 });
 
 const emit = defineEmits<{
   cancel: [queueItemId: string];
   edit: [payload: { queueItemId: string; turnId: string; text: string }];
   move: [payload: { queueItemId: string; targetIndex: number }];
+  togglePause: [paused: boolean];
 }>();
 
 const labels = computed(() => props.locale === "zh"
@@ -36,6 +43,9 @@ const labels = computed(() => props.locale === "zh"
     edit: "编辑排队消息",
     moveUp: "上移排队消息",
     moveDown: "下移排队消息",
+    pauseQueue: "暂停队列",
+    resumeQueue: "继续发送",
+    queuePaused: "队列已暂停",
     cancel: "取消排队消息",
     position: (index: number) => `排队位置 ${index}`,
     fallback: "排队消息",
@@ -49,6 +59,9 @@ const labels = computed(() => props.locale === "zh"
     edit: "Edit queued message",
     moveUp: "Move queued message up",
     moveDown: "Move queued message down",
+    pauseQueue: "Pause queue",
+    resumeQueue: "Resume",
+    queuePaused: "Queue paused",
     cancel: "Cancel queued message",
     position: (index: number) => `Queued position ${index}`,
     fallback: "Queued message",
@@ -214,6 +227,11 @@ function editItem(item: WorkItem): void {
   emit("edit", { queueItemId: item.id, turnId: item.turnId, text });
 }
 
+function togglePause(): void {
+  if (!props.allowPause || props.pausePending) return;
+  emit("togglePause", !props.paused);
+}
+
 function cancelItem(id: string): void {
   if (isCancelling(id)) return;
   cancelling.value = [...cancelling.value, id];
@@ -234,10 +252,30 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section v-if="pendingCount > 0" class="queue-strip" data-test="queue-strip" aria-live="polite">
+  <section v-if="pendingCount > 0 || (paused && allowPause)" class="queue-strip" :class="{ 'is-paused': paused }" data-test="queue-strip" aria-live="polite">
     <header class="queue-strip-header">
-      <Clock3 :size="13" aria-hidden="true" />
-      <span data-test="queue-count">{{ labels.heading(pendingCount) }}</span>
+      <span class="queue-strip-title">
+        <Clock3 :size="13" aria-hidden="true" />
+        <span data-test="queue-count">{{ labels.heading(pendingCount) }}</span>
+        <span v-if="paused" class="queue-paused-badge" data-test="queue-paused-badge">{{ labels.queuePaused }}</span>
+      </span>
+      <button
+        v-if="allowPause"
+        type="button"
+        class="queue-pause-toggle"
+        :class="{ 'is-resume': paused }"
+        data-test="queue-pause-toggle"
+        :aria-label="paused ? labels.resumeQueue : labels.pauseQueue"
+        :title="paused ? labels.resumeQueue : labels.pauseQueue"
+        :aria-pressed="paused ? 'true' : 'false'"
+        :aria-busy="pausePending ? 'true' : undefined"
+        :disabled="pausePending"
+        @click="togglePause"
+      >
+        <Play v-if="paused" :size="13" />
+        <Pause v-else :size="13" />
+        <span class="queue-pause-label">{{ paused ? labels.resumeQueue : labels.pauseQueue }}</span>
+      </button>
     </header>
     <TransitionGroup tag="ul" name="queue" class="queue-strip-list">
       <li
@@ -336,12 +374,66 @@ onBeforeUnmount(() => {
 .queue-strip-header {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 0.375rem;
   color: var(--fg-muted);
   font-size: 0.6875rem;
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
+}
+.queue-strip-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+}
+.queue-paused-badge {
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  padding: 0.0625rem 0.4375rem;
+  font-size: 0.625rem;
+  font-weight: 700;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.queue-pause-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex: 0 0 auto;
+  min-height: 1.75rem;
+  padding: 0.1875rem 0.5625rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--fg-muted);
+  font: inherit;
+  cursor: pointer;
+}
+.queue-pause-toggle:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.queue-pause-toggle.is-resume {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.queue-pause-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.queue-pause-toggle:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.queue-pause-label {
+  text-transform: none;
+  letter-spacing: 0;
+  white-space: nowrap;
 }
 .queue-strip-list {
   display: grid;
@@ -522,6 +614,13 @@ onBeforeUnmount(() => {
   .queue-move {
     width: 2.75rem;
     height: 2.75rem;
+  }
+  .queue-pause-toggle {
+    min-height: 2.75rem;
+    padding: 0.375rem 0.75rem;
+  }
+  .queue-strip-header {
+    flex-wrap: wrap;
   }
 }
 @media (prefers-reduced-motion: reduce) {

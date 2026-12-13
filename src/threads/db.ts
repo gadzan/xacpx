@@ -58,6 +58,10 @@ export class SqliteDbService implements DbService {
     if (path !== ":memory:") this.database.exec("PRAGMA journal_mode = WAL");
     this.database.exec(THREAD_SCHEMA);
     this.migrateWorkItemsQueueOrder();
+    this.migrateThreadsQueuePaused();
+    // Created after migrations: the index references queue_order, which a
+    // legacy database only gains in migrateWorkItemsQueueOrder above.
+    this.database.exec("CREATE INDEX IF NOT EXISTS idx_work_items_claim ON work_items(thread_id, status, round, queue_order, created_at, id)");
   }
 
   /** Idempotent column add for databases created before queue_order existed. */
@@ -67,6 +71,16 @@ export class SqliteDbService implements DbService {
     const columns = database.prepare("PRAGMA table_info(work_items)").all() as Array<{ name: string }>;
     if (columns.length > 0 && !columns.some((column) => column.name === "queue_order")) {
       database.exec("ALTER TABLE work_items ADD COLUMN queue_order INTEGER NOT NULL DEFAULT 0");
+    }
+  }
+
+  /** Idempotent column add for databases created before queue_paused existed. */
+  private migrateThreadsQueuePaused(): void {
+    const database = this.database;
+    if (!database) return;
+    const columns = database.prepare("PRAGMA table_info(threads)").all() as Array<{ name: string }>;
+    if (columns.length > 0 && !columns.some((column) => column.name === "queue_paused")) {
+      database.exec("ALTER TABLE threads ADD COLUMN queue_paused INTEGER NOT NULL DEFAULT 0");
     }
   }
 

@@ -680,3 +680,97 @@ test("turns.queue.move rejects round>1 work and round-1 moves keep list order ro
   releaseRound1!();
   await Bun.sleep(120);
 });
+
+test("turns.queue.pause holds queued turns until resumed, auto-resets when the queue empties, and scopes by thread/instance", async () => {
+  const received: string[] = [];
+  let releaseFirst: (() => void) | undefined;
+  let enteredFirst = false;
+  const engine = runtimeEngine({
+    prompt: async (input: EnginePromptInput) => {
+      received.push(input.text);
+      if (input.text === "pause running turn") {
+        enteredFirst = true;
+        await new Promise<void>((resolve) => { releaseFirst = resolve; });
+      }
+      return { text: `ok:${input.text}` };
+    },
+  });
+  const { kernel } = await setup(engine, { maxConcurrent: 1 });
+  const threadId = await createThread(kernel);
+  const otherThreadId = await createThread(kernel);
+
+  const first = await send(kernel, threadId, "pause running turn", "qp-1");
+  for (let i = 0; i < 200 && !enteredFirst; i += 1) await Bun.sleep(5);
+  expect(enteredFirst).toBe(true);
+  const a = await send(kernel, threadId, "pause queued A", "qp-2");
+  const b = await send(kernel, threadId, "pause queued B", "qp-3");
+  const other = await send(kernel, otherThreadId, "other thread turn", "qp-other");
+
+  const listQueue = async (tid: string) => await kernel.rpc.dispatch("turns.queue.list", { instanceId: "i1", threadId: tid }) as {
+    items: Array<{ id: string; turnId: string; state: string }>;
+    paused?: boolean;
+  };
+  const before = await listQueue(threadId);
+  const byTurn = (turnId: string) => before.items.find((item) => item.turnId === turnId)!;
+  const aItem = byTurn(a.turn.id);
+  const bItem = byTurn(b.turn.id);
+  expect(before.paused).toBe(false);
+
+  // Cross-thread / cross-instance pause attempts are not-found.
+  const otherListed = await listQueue(otherThreadId);
+  const otherItem = otherListed.items[0]!;
+  await expect(kernel.rpc.dispatch("turns.queue.pause", {
+    instanceId: "i1", threadId, queueItemId: otherItem.id, paused: true,
+  } as never)).rejects.toThrow();
+  await expect(kernel.rpc.dispatch("turns.queue.pause", {
+    instanceId: "nope", threadId, paused: true,
+  })).rejects.toMatchObject({ code: "not-found" });
+
+  const pausedNow = await kernel.rpc.dispatch("turns.queue.pause", {
+    instanceId: "i1", threadId, paused: true,
+  }) as { paused: boolean; items: Array<{ turnId: string }> };
+  expect(pausedNow.paused).toBe(true);
+  expect(pausedNow.items.map((item) => item.turnId)).toEqual([first.turn.id, a.turn.id, b.turn.id]);
+  expect((await listQueue(threadId)).paused).toBe(true);
+
+  // Editing and reordering still work while paused.
+  await kernel.rpc.dispatch("turns.queue.edit", {
+    instanceId: "i1", threadId, queueItemId: aItem.id, text: "pause queued A edited",
+  });
+  await kernel.rpc.dispatch("turns.queue.move", {
+    instanceId: "i1", threadId, queueItemId: bItem.id, targetIndex: 0,
+  });
+
+  // Release the running turn: paused queue must NOT dispatch A/B, but the
+  // unrelated thread completes normally.
+  releaseFirst!();
+  await waitTerminal(kernel, threadId, first.turn.id);
+  await waitTerminal(kernel, otherThreadId, other.turn.id);
+  await Bun.sleep(150);
+  expect(received.filter((text) => text.startsWith("pause queued"))).toEqual([]);
+  expect((await listQueue(threadId)).paused).toBe(true);
+
+  // Resume: queued turns dispatch in the moved order with the edited text.
+  const resumed = await kernel.rpc.dispatch("turns.queue.pause", {
+    instanceId: "i1", threadId, paused: false,
+  }) as { paused: boolean };
+  expect(resumed.paused).toBe(false);
+  await waitTerminal(kernel, threadId, b.turn.id);
+  await waitTerminal(kernel, threadId, a.turn.id);
+  expect(received.filter((text) => text.startsWith("pause queued"))).toEqual(["pause queued B", "pause queued A edited"]);
+  expect((await listQueue(threadId)).paused).toBe(false);
+
+  // Auto-reset: pausing then cancelling the last queued item clears the flag
+  // so the next send executes without a manual resume.
+  const gate = await send(kernel, threadId, "auto-reset gatekeeper", "qp-4");
+  for (let i = 0; i < 200 && !received.includes("auto-reset gatekeeper"); i += 1) await Bun.sleep(5);
+  const held = await send(kernel, threadId, "auto-reset held", "qp-5");
+  await kernel.rpc.dispatch("turns.queue.pause", { instanceId: "i1", threadId, paused: true });
+  const heldItem = (await listQueue(threadId)).items.find((item) => item.turnId === held.turn.id)!;
+  await kernel.rpc.dispatch("turns.queue.cancel", { instanceId: "i1", threadId, queueItemId: heldItem.id });
+  expect((await listQueue(threadId)).paused).toBe(false);
+  const after = await send(kernel, threadId, "after auto-reset", "qp-6");
+  await waitTerminal(kernel, threadId, gate.turn.id);
+  await waitTerminal(kernel, threadId, after.turn.id);
+  expect(received).toContain("after auto-reset");
+});

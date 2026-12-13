@@ -1180,6 +1180,7 @@ function botRemoved(): void {
       :store="store"
       :members="composerMembers"
       :queue="pane?.queue ?? []"
+      :queue-paused="pane?.queuePaused ?? false"
       :events="pane?.events ?? []"
       :controls="composerControlsVisible"
       @send="send"

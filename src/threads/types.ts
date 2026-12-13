@@ -35,6 +35,7 @@ export interface Thread {
   title: string;
   workspaceId: string;
   archived: boolean;
+  queuePaused?: boolean;
   clearEpoch: number;
   nextSeq: number;
   revision: number;
