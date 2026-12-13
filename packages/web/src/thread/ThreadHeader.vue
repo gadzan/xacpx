@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, type Component } from "vue";
 import { useI18n } from "vue-i18n";
-import { ArrowLeftRight, Activity, Archive, ArchiveRestore, GitBranch, GitFork, MessagesSquare, MoreHorizontal, RotateCcw, Settings2, Trash2, Users } from "lucide-vue-next";
+import { ArrowLeftRight, Activity, Archive, ArchiveRestore, Download, GitBranch, GitFork, MessagesSquare, MoreHorizontal, RotateCcw, Settings2, Trash2, Users } from "lucide-vue-next";
 import AgentIcon from "../components/AgentIcon.vue";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 
@@ -62,6 +62,7 @@ const emit = defineEmits<{
   trace: [];
   usage: [];
   collab: [];
+  "export-markdown": [];
 }>();
 
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
@@ -124,6 +125,9 @@ const toolItems = computed<MenuItem[]>(() => {
   }
   if (props.thread) {
     items.push({ id: "collab", testId: "thread-collab-open", label: copy("Collaboration hub", "协作中心"), icon: ArrowLeftRight, run: () => emit("collab") });
+  }
+  if (props.thread) {
+    items.push({ id: "export-markdown", testId: "thread-export-markdown", label: t("exportMarkdown"), icon: Download, run: () => emit("export-markdown") });
   }
   return items;
 });
@@ -667,6 +671,9 @@ const overrideContextKey = computed(() => [
 .thread-more-item:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
+}
+@media (pointer: coarse) {
+  .thread-more-item { min-height: 2.75rem; }
 }
 .thread-more-item.is-danger:hover {
   background: color-mix(in srgb, var(--danger) 10%, transparent);
