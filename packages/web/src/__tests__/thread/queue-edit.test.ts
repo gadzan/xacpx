@@ -324,3 +324,39 @@ describe("ThreadTimeline revised user message rendering", () => {
     expect(wrapper.get('[data-test="timeline-message-edited"]').text()).toBe("已修改");
   });
 });
+
+describe("store.moveQueuedMessage", () => {
+  it("applies the returned queue order to the pane", async () => {
+    const reordered = [
+      makeQueueItem({ id: "wi_b", turnId: "turn_b" }),
+      makeQueueItem({ id: "wi_a", turnId: "turn_a" }),
+    ];
+    const { fake, store } = setupStore({
+      "turns.queue.move": () => ({ items: reordered }),
+    });
+    await store.openPane(scope);
+    await flushPromises();
+
+    const result = await store.moveQueuedMessage(scope, "wi_b", 0);
+    expect(result.map((item) => item.id)).toEqual(["wi_b", "wi_a"]);
+    expect(store.pane(scope)?.queue.map((item) => item.id)).toEqual(["wi_b", "wi_a"]);
+    const moveCall = fake.calls.find((call) => call.name === "turns.queue.move");
+    expect(moveCall?.input).toMatchObject({ instanceId: "i1", threadId: "t1", queueItemId: "wi_b", targetIndex: 0 });
+  });
+
+  it("resyncs the queue and rethrows on conflict", async () => {
+    const fresh = [makeQueueItem({ id: "wi_a", turnId: "turn_a" })];
+    const { fake, store } = setupStore({
+      "turns.queue.move": () => {
+        throw new ThreadRpcError("conflict", 409, "work has already started and cannot be moved");
+      },
+      "turns.queue.list": () => ({ items: fresh }),
+    });
+    await store.openPane(scope);
+    await flushPromises();
+
+    await expect(store.moveQueuedMessage(scope, "wi_a", 0)).rejects.toMatchObject({ code: "conflict" });
+    expect(store.pane(scope)?.queue.map((item) => item.id)).toEqual(["wi_a"]);
+    expect(fake.calls.filter((call) => call.name === "turns.queue.list")).toHaveLength(1);
+  });
+});

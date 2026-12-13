@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
-import { Clock3, Pencil, X } from "lucide-vue-next";
+import { ArrowDown, ArrowUp, Clock3, Pencil, X } from "lucide-vue-next";
 import type { ThreadEvent, WorkItem } from "@ganglion/xacpx-relay-protocol";
 
 const props = withDefaults(defineProps<{
@@ -10,17 +10,20 @@ const props = withDefaults(defineProps<{
   locale?: "en" | "zh";
   editingId?: string | null;
   allowEdit?: boolean;
+  allowMove?: boolean;
 }>(), {
   events: () => [],
   members: () => [],
   locale: "en",
   editingId: null,
   allowEdit: false,
+  allowMove: false,
 });
 
 const emit = defineEmits<{
   cancel: [queueItemId: string];
   edit: [payload: { queueItemId: string; turnId: string; text: string }];
+  move: [payload: { queueItemId: string; targetIndex: number }];
 }>();
 
 const labels = computed(() => props.locale === "zh"
@@ -31,6 +34,8 @@ const labels = computed(() => props.locale === "zh"
     running: "正在执行",
     editing: "编辑中",
     edit: "编辑排队消息",
+    moveUp: "上移排队消息",
+    moveDown: "下移排队消息",
     cancel: "取消排队消息",
     position: (index: number) => `排队位置 ${index}`,
     fallback: "排队消息",
@@ -42,6 +47,8 @@ const labels = computed(() => props.locale === "zh"
     running: "Running",
     editing: "Editing",
     edit: "Edit queued message",
+    moveUp: "Move queued message up",
+    moveDown: "Move queued message down",
     cancel: "Cancel queued message",
     position: (index: number) => `Queued position ${index}`,
     fallback: "Queued message",
@@ -125,6 +132,32 @@ const queuedOrder = computed(() => {
 });
 
 const pendingCount = computed(() => props.items.filter((item) => item.state !== "running").length);
+// Movable items are exactly the queued ones; running/blocked rows never
+// enter the target-index arithmetic.
+const movableItems = computed(() => props.items.filter((item) => item.state === "queued"));
+function movableIndex(id: string): number {
+  return movableItems.value.findIndex((item) => item.id === id);
+}
+function canMove(item: WorkItem, direction: "up" | "down"): boolean {
+  if (!props.allowMove || item.state !== "queued" || movableItems.value.length < 2) return false;
+  if (isCancelling(item.id) || movingId.value) return false;
+  if (props.editingId === item.id) return false;
+  const index = movableIndex(item.id);
+  if (index < 0) return false;
+  return direction === "up" ? index > 0 : index < movableItems.value.length - 1;
+}
+function moveItem(item: WorkItem, direction: "up" | "down"): void {
+  if (!canMove(item, direction)) return;
+  const index = movableIndex(item.id);
+  const targetIndex = direction === "up" ? index - 1 : index + 1;
+  movingId.value = item.id;
+  emit("move", { queueItemId: item.id, targetIndex });
+  const timer = setTimeout(() => {
+    if (movingId.value === item.id) movingId.value = "";
+    moveTimers.delete(item.id);
+  }, 1200);
+  moveTimers.set(item.id, timer);
+}
 const memberNames = computed(() => {
   const names = new Map<string, string>();
   for (const member of props.members) {
@@ -135,7 +168,9 @@ const memberNames = computed(() => {
 });
 
 const cancelling = ref<string[]>([]);
+const movingId = ref("");
 const cancelTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const moveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 function stateLabel(item: WorkItem): string {
   if (item.state === "blocked") return labels.value.blocked;
@@ -183,6 +218,8 @@ function cancelItem(id: string): void {
 onBeforeUnmount(() => {
   for (const timer of cancelTimers.values()) clearTimeout(timer);
   cancelTimers.clear();
+  for (const timer of moveTimers.values()) clearTimeout(timer);
+  moveTimers.clear();
 });
 </script>
 
@@ -221,6 +258,30 @@ onBeforeUnmount(() => {
           {{ memberLabel(item) }}
         </span>
         <div v-if="item.state !== 'running'" class="queue-actions">
+          <button
+            v-if="props.allowMove && item.state === 'queued' && movableItems.length >= 2"
+            type="button"
+            class="queue-move"
+            data-test="queue-move-up"
+            :aria-label="labels.moveUp"
+            :title="labels.moveUp"
+            :disabled="!canMove(item, 'up')"
+            @click="moveItem(item, 'up')"
+          >
+            <ArrowUp :size="13" />
+          </button>
+          <button
+            v-if="props.allowMove && item.state === 'queued' && movableItems.length >= 2"
+            type="button"
+            class="queue-move"
+            data-test="queue-move-down"
+            :aria-label="labels.moveDown"
+            :title="labels.moveDown"
+            :disabled="!canMove(item, 'down')"
+            @click="moveItem(item, 'down')"
+          >
+            <ArrowDown :size="13" />
+          </button>
           <button
             v-if="canEdit(item)"
             type="button"
@@ -369,7 +430,8 @@ onBeforeUnmount(() => {
   justify-self: end;
 }
 .queue-edit,
-.queue-cancel {
+.queue-cancel,
+.queue-move {
   display: grid;
   place-items: center;
   width: 1.75rem;
@@ -389,13 +451,19 @@ onBeforeUnmount(() => {
   background: color-mix(in srgb, var(--danger) 12%, transparent);
   color: var(--danger);
 }
+.queue-move:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
 .queue-edit:focus-visible,
-.queue-cancel:focus-visible {
+.queue-cancel:focus-visible,
+.queue-move:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 .queue-edit:disabled,
-.queue-cancel:disabled {
+.queue-cancel:disabled,
+.queue-move:disabled {
   cursor: default;
   opacity: 0.55;
 }
@@ -440,7 +508,8 @@ onBeforeUnmount(() => {
     max-width: 100%;
   }
   .queue-edit,
-  .queue-cancel {
+  .queue-cancel,
+  .queue-move {
     width: 2.75rem;
     height: 2.75rem;
   }

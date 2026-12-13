@@ -536,3 +536,91 @@ test("turns.queue.edit revises a queued human message in place, enforces unconsu
     "cron prompt",
   ]);
 });
+
+test("turns.queue.move reorders queued turns and the scheduler executes them in the new order", async () => {
+  const received: string[] = [];
+  let releaseFirst: (() => void) | undefined;
+  let enteredFirst = false;
+  const engine = runtimeEngine({
+    prompt: async (input: EnginePromptInput) => {
+      received.push(input.text);
+      if (input.text === "first running turn") {
+        enteredFirst = true;
+        await new Promise<void>((resolve) => { releaseFirst = resolve; });
+      }
+      return { text: `ok:${input.text}` };
+    },
+  });
+  const { kernel } = await setup(engine, { maxConcurrent: 1 });
+  const threadId = await createThread(kernel);
+  const otherThreadId = await createThread(kernel);
+
+  const first = await send(kernel, threadId, "first running turn", "qm-1");
+  for (let i = 0; i < 200 && !enteredFirst; i += 1) await Bun.sleep(5);
+  expect(enteredFirst).toBe(true);
+
+  const a = await send(kernel, threadId, "queued A", "qm-2");
+  const b = await send(kernel, threadId, "queued B", "qm-3");
+  const c = await send(kernel, threadId, "queued C", "qm-4");
+  const other = await send(kernel, otherThreadId, "other thread queued", "qm-other");
+
+  const listIds = async (tid: string) => {
+    const listed = await kernel.rpc.dispatch("turns.queue.list", { instanceId: "i1", threadId: tid }) as {
+      items: Array<{ id: string; turnId: string; state: string }>;
+    };
+    return listed.items;
+  };
+  const before = await listIds(threadId);
+  const byTurn = (items: Awaited<ReturnType<typeof listIds>>, turnId: string) => items.find((item) => item.turnId === turnId)!;
+  const firstItem = byTurn(before, first.turn.id);
+  const aItem = byTurn(before, a.turn.id);
+  const bItem = byTurn(before, b.turn.id);
+  const cItem = byTurn(before, c.turn.id);
+  const otherItem = byTurn(await listIds(otherThreadId), other.turn.id);
+  expect(firstItem.state).toBe("running");
+  expect(before.map((item) => item.turnId)).toEqual([first.turn.id, a.turn.id, b.turn.id, c.turn.id]);
+
+  // Guards: running / not-found / cross-thread / cancelled / negative index.
+  await expect(kernel.rpc.dispatch("turns.queue.move", {
+    instanceId: "i1", threadId, queueItemId: firstItem.id, targetIndex: 0,
+  })).rejects.toMatchObject({ code: "conflict" });
+  await expect(kernel.rpc.dispatch("turns.queue.move", {
+    instanceId: "i1", threadId, queueItemId: "wi_missing", targetIndex: 0,
+  })).rejects.toMatchObject({ code: "not-found" });
+  await expect(kernel.rpc.dispatch("turns.queue.move", {
+    instanceId: "i1", threadId, queueItemId: otherItem.id, targetIndex: 0,
+  })).rejects.toMatchObject({ code: "not-found" });
+  await expect(kernel.rpc.dispatch("turns.queue.move", {
+    instanceId: "i1", threadId, queueItemId: cItem.id, targetIndex: -1,
+  })).rejects.toThrow();
+
+  await kernel.rpc.dispatch("turns.queue.cancel", { instanceId: "i1", threadId, queueItemId: bItem.id });
+  await expect(kernel.rpc.dispatch("turns.queue.move", {
+    instanceId: "i1", threadId, queueItemId: bItem.id, targetIndex: 0,
+  })).rejects.toMatchObject({ code: "conflict" });
+
+  // Move C to the front of the movable queue; the running turn is not counted.
+  const moved = await kernel.rpc.dispatch("turns.queue.move", {
+    instanceId: "i1", threadId, queueItemId: cItem.id, targetIndex: 0,
+  }) as { items: Array<{ id: string; turnId: string; state: string }> };
+  expect(moved.items.map((item) => item.turnId)).toEqual([first.turn.id, c.turn.id, a.turn.id]);
+  expect(moved.items.map((item) => item.state)).toEqual(["running", "queued", "queued"]);
+  const afterMove = await listIds(threadId);
+  expect(afterMove.map((item) => item.turnId)).toEqual([first.turn.id, c.turn.id, a.turn.id]);
+
+  // Oversized target clamps to the end of the movable range.
+  const clamped = await kernel.rpc.dispatch("turns.queue.move", {
+    instanceId: "i1", threadId, queueItemId: cItem.id, targetIndex: 99,
+  }) as { items: Array<{ turnId: string }> };
+  expect(clamped.items.map((item) => item.turnId)).toEqual([first.turn.id, a.turn.id, c.turn.id]);
+
+  // Move it back to the front; execution must follow the final order exactly.
+  await kernel.rpc.dispatch("turns.queue.move", {
+    instanceId: "i1", threadId, queueItemId: cItem.id, targetIndex: 0,
+  });
+  releaseFirst!();
+  await waitTerminal(kernel, threadId, first.turn.id);
+  await waitTerminal(kernel, threadId, c.turn.id);
+  await waitTerminal(kernel, threadId, a.turn.id);
+  expect(received.filter((text) => text !== "other thread queued")).toEqual(["first running turn", "queued C", "queued A"]);
+});

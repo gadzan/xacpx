@@ -1159,8 +1159,7 @@ export function createThreadEngine(client: ThreadClient) {
         p.events = mergeThreadEvent(p.events, event.event);
         p.nextSeq = Math.max(p.nextSeq ?? 0, event.seq);
         if (p.thread) p.thread = { ...p.thread, nextSeq: Math.max(p.thread.nextSeq, event.seq) };
-        if (event.event.kind === "lifecycle" && (event.event.payload as { action?: unknown } | null)?.action === "thread.cleared") {
-          // The epoch changed server-side: the old timeline and its cached tail
+        if (event.event.kind === "lifecycle" && (event.event.payload as { action?: unknown } | null)?.action === "thread.cleared") {          // The epoch changed server-side: the old timeline and its cached tail
           // belong to the previous epoch. Cancel any page still in flight so it
           // cannot paint those events back.
           const clearEpoch = (event.event.payload as { clearEpoch?: unknown } | null)?.clearEpoch;
@@ -1174,6 +1173,10 @@ export function createThreadEngine(client: ThreadClient) {
           p.nextSeq = Math.max(p.nextSeq ?? 0, event.seq);
           if (typeof clearEpoch === "number") p.clearEpoch = clearEpoch;
           void dropTailCache(recentNamespace, p.instanceId, p.threadId);
+        } else if (event.event.kind === "lifecycle" && (event.event.payload as { action?: unknown } | null)?.action === "queue.reordered") {
+          // Another client reordered the queue: refresh from the server so
+          // this pane's order, indices, and movable set stay authoritative.
+          void loadQueue({ instanceId: p.instanceId, threadId: p.threadId }).catch(() => undefined);
         }
       }
       applyTurnEvent(event.instanceId, event.event);
@@ -1730,6 +1733,28 @@ export function createThreadEngine(client: ThreadClient) {
     const p = ensurePane(scope);
     await client.rpc["turns.queue.cancel"]({ ...scope, queueItemId });
     p.queue = p.queue.filter((item) => item.id !== queueItemId);
+  }
+
+  async function moveQueuedMessage(
+    scope: ThreadScope,
+    queueItemId: string,
+    targetIndex: number,
+  ): Promise<WorkItem[]> {
+    const p = ensurePane(scope);
+    const account = accountEpoch;
+    try {
+      const result = await client.rpc["turns.queue.move"]({ ...scope, queueItemId, targetIndex });
+      if (account === accountEpoch) p.queue = result.items;
+      return result.items;
+    } catch (error) {
+      // The item may have started executing between render and click
+      // (conflict): resync the authoritative queue so the strip reflects
+      // reality instead of staying stuck on the stale order.
+      if (account === accountEpoch && error instanceof ThreadRpcError && error.code === "conflict") {
+        await loadQueue(scope).catch(() => undefined);
+      }
+      throw error;
+    }
   }
 
   async function editQueue(
@@ -2418,6 +2443,7 @@ export function createThreadEngine(client: ThreadClient) {
     cancel,
     loadQueue,
     cancelQueue,
+    moveQueuedMessage,
     editQueue,
     loadRuns,
     loadRun,

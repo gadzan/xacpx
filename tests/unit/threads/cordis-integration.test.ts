@@ -23,6 +23,7 @@ const CORE_RPCS = [
   "turns.queue.list",
   "turns.queue.cancel",
   "turns.queue.edit",
+  "turns.queue.move",
   "turns.runs.list",
   "turns.runs.get",
   "turns.trace.get",

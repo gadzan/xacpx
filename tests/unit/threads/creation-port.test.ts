@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { DatabaseSync } from "node:sqlite";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -193,5 +194,48 @@ describe("atomic thread creation", () => {
     expect(events).toHaveLength(before);
     const listed = await kernel.rpc.dispatch("threads.list", { instanceId: "i1" }) as { items: Array<{ id: string }> };
     expect(listed.items.map((thread) => thread.id)).toEqual([created.thread.id]);
+  });
+
+  test("migrates a legacy work_items table without queue_order idempotently", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "xacpx-queue-order-migration-"));
+    const path = join(dir, "legacy.db");
+    try {
+      // A pre-queue_order database: work_items exists without the column.
+      const legacy = new DatabaseSync(path);
+      legacy.exec(`CREATE TABLE work_items (
+        id TEXT PRIMARY KEY,
+        turn_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        depends_on_json TEXT NOT NULL DEFAULT '[]',
+        round INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`);
+      legacy.close();
+
+      const opened = new SqliteDbService();
+      opened.open(path);
+      try {
+        const columns = opened.transaction((session) => session.all<{ name: string }>("PRAGMA table_info(work_items)"), "deferred");
+        expect(columns.map((column) => column.name)).toContain("queue_order");
+        expect(columns.find((column) => column.name === "queue_order")).toMatchObject({ type: "INTEGER", notnull: 1, dflt_value: "0" });
+      } finally {
+        opened.close();
+      }
+
+      // Reopening an already-migrated database must not throw or duplicate.
+      const reopened = new SqliteDbService();
+      reopened.open(path);
+      try {
+        const columns = reopened.transaction((session) => session.all<{ name: string }>("PRAGMA table_info(work_items)"), "deferred");
+        expect(columns.filter((column) => column.name === "queue_order")).toHaveLength(1);
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      await rmTemp(dir);
+    }
   });
 });

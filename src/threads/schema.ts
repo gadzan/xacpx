@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS work_items (
   status TEXT NOT NULL,
   depends_on_json TEXT NOT NULL DEFAULT '[]',
   round INTEGER NOT NULL DEFAULT 1,
+  queue_order INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
