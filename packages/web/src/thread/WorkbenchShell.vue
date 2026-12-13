@@ -1142,6 +1142,50 @@ function onGlobalKeydown(event: KeyboardEvent): void {
     event.preventDefault();
     navigateBack();
   }
+  const mod = event.metaKey || event.ctrlKey;
+  const key = event.key.toLowerCase();
+  if (mod && !event.shiftKey && !event.altKey && key === "b") {
+    if (event.defaultPrevented || event.isComposing || event.repeat) return;
+    const strictModal = modalLayers.value.some((layer) =>
+      layer.id !== "shortcut-cheatsheet-dialog" && !overlayRemovers.has(layer.id),
+    );
+    if (strictModal || shortcutsOpen.value || paletteOpen.value) return;
+    if (isContentEditable(event.target)) return;
+    event.preventDefault();
+    closeMore(true);
+    togglePaletteSidebar();
+    return;
+  }
+  if (mod && event.shiftKey && !event.altKey && key === "o") {
+    if (event.defaultPrevented || event.isComposing || event.repeat) return;
+    const canCreateThread = Boolean(defaultCreateKind.value) || store.data.remoteInstances.length > 0;
+    if (!canCreateThread) return;
+    if (dialogOpen.value) return;
+    const strictModal = modalLayers.value.some((layer) =>
+      layer.id !== "shortcut-cheatsheet-dialog" && !overlayRemovers.has(layer.id),
+    );
+    if (strictModal && !paletteOpen.value && !shortcutsOpen.value) return;
+    event.preventDefault();
+    closeMore(true);
+    if (paletteOpen.value) {
+      paletteYieldFocus.value = true;
+      closePalette();
+    }
+    if (shortcutsOpen.value) shortcutsOpen.value = false;
+    openCreate();
+    return;
+  }
+}
+
+function isContentEditable(target: EventTarget | null): boolean {
+  const candidates = [target instanceof Element ? target : null, document.activeElement]
+    .filter((el): el is Element => el !== null);
+  return candidates.some((el) =>
+    el.closest("[contenteditable]:not([contenteditable='false'])") !== null
+      || (el as HTMLElement).isContentEditable === true
+      || (el as HTMLElement).contentEditable === "true"
+      || (el as HTMLElement).contentEditable === "",
+  );
 }
 
 function isTypingSurface(target: EventTarget | null): boolean {
