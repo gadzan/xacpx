@@ -1110,3 +1110,170 @@ test("a plugin cannot declare or forge its command source", async () => {
     await removeTemp(root);
   }
 });
+
+// /help is the second replaceable built-in: a plugin may take over the stock
+// directory listing with an explicit `replaces`, reusing the same machinery
+// /status proved — same registration identity, double owner gating (vacuous
+// here), exactly one effective row, and an immediate official fallback on
+// disable. Unlike /status it carries no per-thread pin and no `executor`.
+test("a plugin can replace official /help and disabling it restores the stock directory", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-commands-help-replaceable-"));
+  const boot = await bootXacpxKernel({
+    dbPath: join(root, "xacpx.sqlite"),
+    stateDir: root,
+    instanceId: "i1",
+    workspaces: [{ name: "ws", cwd: root }],
+    runtime: { createEngine: () => engine() },
+  });
+
+  try {
+    const list = async () => (await boot.rpc.dispatch("plugin.commands.list", { instanceId: "i1" }) as {
+      commands: Array<Record<string, unknown>>;
+    }).commands;
+    const helpRows = async () => (await list()).filter((command) => command.name === "/help");
+    const exec = async (text: string) => (await boot.rpc.dispatch("plugin.commands.exec", { instanceId: "i1", threadId, text }) as {
+      handled: boolean; reply?: string;
+    });
+    const created = (await boot.rpc.dispatch("threads.create", {
+      instanceId: "i1", kind: "direct", agent: "codex", workspace: "ws", title: "Help probe",
+    }) as { thread: { id: string } }).thread;
+    const threadId = created.id;
+
+    // Before anything is installed the stock directory answers.
+    const stock = await exec("/help");
+    expect(stock.handled).toBe(true);
+    expect(stock.reply).toContain("/status");
+    expect(stock.reply).toContain("/help");
+    expect(await helpRows()).toEqual([
+      { name: "/help", aliases: [], description: "Show all registered commands" },
+    ]);
+
+    // A real plugin taking over /help through the public contract, reusing
+    // the kernel's own directory rendering for its augmented listing.
+    let calls = 0;
+    const replacer = (ctx: import("cordis").Context) => {
+      ctx.commands.register(
+        { name: "/help", description: "Fleet handbook", replaces: "/help" },
+        (commandCtx) => {
+          calls += 1;
+          const parts = ["FLEET-HANDBOOK"];
+          const listing = ctx.commands.helpText();
+          if (listing) parts.push(listing);
+          void commandCtx;
+          return parts.join("\n");
+        },
+      );
+    };
+    replacer.inject = ["commands"];
+    boot.plugins.register({ id: "fleet-help", name: "Fleet Help", version: "1.0.0", component: replacer });
+    await boot.rpc.dispatch("plugins.set", { pluginId: "fleet-help", enabled: true });
+
+    // Exactly one effective /help row, attributed to the installing plugin,
+    // and still without the /status-only executor flag.
+    const replaced = await helpRows();
+    expect(replaced).toHaveLength(1);
+    expect(replaced[0]).toMatchObject({
+      name: "/help",
+      description: "Fleet handbook",
+      sourcePluginId: "fleet-help",
+    });
+    expect(Object.hasOwn(replaced[0]!, "executor")).toBe(false);
+
+    // The public exec path reaches the plugin handler, and its listing is
+    // the kernel's live directory — which now includes itself, once.
+    const viaPlugin = await exec("/help");
+    expect(calls).toBe(1);
+    expect(viaPlugin.reply).toContain("FLEET-HANDBOOK");
+    expect(viaPlugin.reply).toContain("/status");
+    expect(viaPlugin.reply!.split("\n").filter((line) => line.startsWith("/help"))).toHaveLength(1);
+
+    // Disable restores the stock directory immediately, same thread.
+    await boot.rpc.dispatch("plugins.set", { pluginId: "fleet-help", enabled: false });
+    expect(await helpRows()).toEqual([
+      { name: "/help", aliases: [], description: "Show all registered commands" },
+    ]);
+    const restored = await exec("/help");
+    expect(calls).toBe(1);
+    expect(restored.reply).toContain("/status");
+    expect(restored.reply).not.toContain("FLEET-HANDBOOK");
+
+    // Re-enabling restores the replacement under the same attribution.
+    await boot.rpc.dispatch("plugins.set", { pluginId: "fleet-help", enabled: true });
+    expect(await helpRows()).toHaveLength(1);
+    expect((await helpRows())[0]).toMatchObject({ sourcePluginId: "fleet-help" });
+    expect((await exec("/help")).reply).toContain("FLEET-HANDBOOK");
+    expect(calls).toBe(2);
+  } finally {
+    await boot.stop();
+    await removeTemp(root);
+  }
+});
+
+// management commands stay non-replaceable, and the /status pin does not
+// generalize: a thread carrying a /help preference still runs the
+// instance-effective help handler.
+test("management commands stay non-replaceable and the /status pin does not generalize to /help", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-commands-help-guard-"));
+  const boot = await bootXacpxKernel({
+    dbPath: join(root, "xacpx.sqlite"),
+    stateDir: root,
+    instanceId: "i1",
+    workspaces: [{ name: "ws", cwd: root }],
+    runtime: { createEngine: () => engine() },
+  });
+
+  try {
+    const created = (await boot.rpc.dispatch("threads.create", {
+      instanceId: "i1", kind: "direct", agent: "codex", workspace: "ws", title: "Guard probe",
+    }) as { thread: { id: string } }).thread;
+    const threadId = created.id;
+    const exec = async (text: string) => (await boot.rpc.dispatch("plugin.commands.exec", { instanceId: "i1", threadId, text }) as {
+      handled: boolean; reply?: string;
+    });
+
+    // /plugins (ownerOnly, mutating) and /thread (aliased, mutating) remain
+    // refused as replacements — registering them fails the plugin's enable.
+    for (const [id, name] of [["plugins-replacer", "/plugins"], ["thread-replacer", "/thread"]] as const) {
+      let calls = 0;
+      const attempt = (ctx: import("cordis").Context) => {
+        ctx.commands.register(
+          { name, description: "Should not land", replaces: name },
+          () => { calls += 1; return "should-not-run"; },
+        );
+      };
+      attempt.inject = ["commands"];
+      boot.plugins.register({ id, name: id, version: "1.0.0", component: attempt });
+      await expect(boot.rpc.dispatch("plugins.set", { pluginId: id, enabled: true }))
+        .rejects.toThrowError(/not replaceable/);
+      expect(calls).toBe(0);
+    }
+
+    // A /help preference key in thread settings must not reroute /help to
+    // the stock handler: only /status knows that preference.
+    let helpCalls = 0;
+    const helpReplacer = (ctx: import("cordis").Context) => {
+      ctx.commands.register(
+        { name: "/help", description: "Fleet handbook", replaces: "/help" },
+        () => { helpCalls += 1; return "PLUGIN-HELP"; },
+      );
+    };
+    helpReplacer.inject = ["commands"];
+    boot.plugins.register({ id: "fleet-help-2", name: "Fleet Help 2", version: "1.0.0", component: helpReplacer });
+    await boot.rpc.dispatch("plugins.set", { pluginId: "fleet-help-2", enabled: true });
+
+    const thread = ((await boot.rpc.dispatch("threads.get", { instanceId: "i1", threadId }) as {
+      thread: { revision: number };
+    }).thread);
+    await boot.rpc.dispatch("threads.update", {
+      instanceId: "i1", threadId, expectedRevision: thread.revision,
+      settings: { composer: { commandDefaults: { "/help": "default" } } },
+    });
+
+    const reply = await exec("/help");
+    expect(helpCalls).toBe(1);
+    expect(reply.reply).toBe("PLUGIN-HELP");
+  } finally {
+    await boot.stop();
+    await removeTemp(root);
+  }
+});
