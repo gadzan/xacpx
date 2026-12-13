@@ -56,6 +56,7 @@ const props = defineProps<{
   canCreate?: boolean;
 }>();
 const emit = defineEmits<{
+  "open-scheduled": [];
   "close-mobile-details": [];
   "mobile-workbench": [action: MobileWorkbenchAction];
   open: [scope: ThreadScope];
@@ -1137,6 +1138,8 @@ function botRemoved(): void {
         :loading-older="pane?.loadingOlder ?? false"
         :has-more="pane?.hasMore ?? false"
         :instance-name="(id) => store.instanceNameFor(id)"
+        :can-open-scheduled="true"
+        @open-scheduled="emit('open-scheduled')"
         :locale="locale"
         :settled-interaction-id="settledFor?.interaction.id"
         @load-older="store.loadOlder(scope)"
