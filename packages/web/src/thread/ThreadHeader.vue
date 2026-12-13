@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, type Component } from "vue";
 import { useI18n } from "vue-i18n";
-import { ArrowLeftRight, Activity, Archive, ArchiveRestore, Download, GitBranch, GitFork, MessagesSquare, MoreHorizontal, RotateCcw, Settings2, Trash2, Users } from "lucide-vue-next";
+import { ArrowLeftRight, Activity, Archive, ArchiveRestore, Copy, Download, GitBranch, GitFork, MessagesSquare, MoreHorizontal, RotateCcw, Settings2, Trash2, Users } from "lucide-vue-next";
 import AgentIcon from "../components/AgentIcon.vue";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 
@@ -63,6 +63,7 @@ const emit = defineEmits<{
   usage: [];
   collab: [];
   "export-markdown": [];
+  "copy-markdown": [];
 }>();
 
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
@@ -128,6 +129,7 @@ const toolItems = computed<MenuItem[]>(() => {
   }
   if (props.thread) {
     items.push({ id: "export-markdown", testId: "thread-export-markdown", label: t("exportMarkdown"), icon: Download, run: () => emit("export-markdown") });
+    items.push({ id: "copy-markdown", testId: "thread-copy-markdown", label: t("copyMarkdown"), icon: Copy, run: () => emit("copy-markdown") });
   }
   return items;
 });

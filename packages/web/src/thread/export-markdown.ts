@@ -14,7 +14,8 @@
  *   (turnId, workItemId/member) already settled, the settled text wins and
  *   shards are never double-exported.
  * - slash-command receipts: `kind: "lifecycle"`,
- *   `payload.action === "command.exec"`, non-empty `payload.reply`.
+ *   `payload.action === "command.exec"`, `payload.command` (the triggering
+ *   command text, kernel-truncated) and non-empty `payload.reply`.
  * - non-own `kind: "message"` rows (legacy shapes) export as assistant text.
  */
 import type { ThreadEvent } from "@ganglion/xacpx-relay-protocol";
@@ -106,10 +107,12 @@ function traceText(event: ThreadEvent): string | null {
   return text.trim() ? text : null;
 }
 
-function commandReply(event: ThreadEvent): string | null {
+function commandReceipt(event: ThreadEvent): { command?: string; reply: string } | null {
   const data = payload(event);
   if (event.kind !== "lifecycle" || data.action !== "command.exec") return null;
-  return typeof data.reply === "string" && data.reply.trim() ? (data.reply as string) : null;
+  if (typeof data.reply !== "string" || !data.reply.trim()) return null;
+  const command = typeof data.command === "string" && data.command.trim() ? data.command.trim() : undefined;
+  return { command, reply: data.reply };
 }
 
 /** Dedup key for agent text: one reply per (turn, work item or member). */
@@ -139,7 +142,10 @@ export function formatThreadMarkdown(input: FormatThreadMarkdownInput): FormatTh
   const members = input.members ?? [];
   const exportedAt = input.exportedAt ?? new Date();
   const stamp = Number.isNaN(exportedAt.getTime()) ? "" : exportedAt.toISOString();
-  const events = input.events;
+  // Export in authoritative timeline order even if a caller hands over a
+  // shuffled page: revisions, shard assembly, and latest-settled dedup all
+  // key off seq order rather than array position.
+  const events = [...input.events].sort((left, right) => left.seq - right.seq);
 
   // message.revised overlay — own user messages only (mirrors the timeline:
   // the revision rewrites the queued prompt row, never an assistant reply
@@ -207,14 +213,25 @@ export function formatThreadMarkdown(input: FormatThreadMarkdownInput): FormatTh
       if (settled !== null) {
         const key = agentKey(event);
         if (key) {
+          const latest = settledByKey.get(key);
+          // A retry settles the same key again: only the latest settled
+          // event renders, at its own position in the timeline.
+          if (!latest || latest.event !== event) continue;
           if (emittedAgentKeys.has(key)) continue;
           emittedAgentKeys.add(key);
+          sections.push({ heading: agentHeading(event), body: latest.text.trim() });
+        } else {
+          sections.push({ heading: agentHeading(event), body: settled.trim() });
         }
-        sections.push({ heading: agentHeading(event), body: settled.trim() });
         continue;
       }
-      const reply = commandReply(event);
-      if (reply !== null) sections.push({ heading: agentHeading(event), body: reply.trim() });
+      const receipt = commandReceipt(event);
+      if (receipt) {
+        const quoted = receipt.command
+          ? `${receipt.command.split(/\r?\n/).map((line) => `> ${line}`).join("\n")}\n\n`
+          : "";
+        sections.push({ heading: agentHeading(event), body: `${quoted}${receipt.reply.trim()}` });
+      }
       continue;
     }
     if (event.kind === "trace") {

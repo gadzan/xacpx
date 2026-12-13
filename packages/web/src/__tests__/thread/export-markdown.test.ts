@@ -79,7 +79,7 @@ describe("formatThreadMarkdown", () => {
     expect(markdown).toContain("## Assistant\n\nStill thinking…");
   });
 
-  it("exports command.exec receipts", () => {
+  it("exports command.exec receipts with the triggering command quoted", () => {
     const { markdown, messageCount } = formatThreadMarkdown({
       title: "T",
       events: [user(1, "/status", {}, { turnId: "turn-2" }), commandExec(2, "Instance: local\nThread: t1")],
@@ -87,7 +87,50 @@ describe("formatThreadMarkdown", () => {
       exportedAt: AT,
     });
     expect(messageCount).toBe(2);
-    expect(markdown).toContain("## Assistant\n\nInstance: local\nThread: t1");
+    expect(markdown).toContain("## Assistant\n\n> /status\n\nInstance: local\nThread: t1");
+  });
+
+  it("keeps command receipts compatible when the payload carries no command text", () => {
+    const noCommand = ev(1, { action: "command.exec", reply: "reply only" }, { kind: "lifecycle", actor: "human" });
+    const blankCommand = ev(2, { action: "command.exec", command: "  ", reply: "second reply" }, { kind: "lifecycle", actor: "human" });
+    const { markdown } = formatThreadMarkdown({ title: "T", events: [noCommand, blankCommand], locale: "en", exportedAt: AT });
+    expect(markdown).toContain("## Assistant\n\nreply only");
+    expect(markdown).toContain("## Assistant\n\nsecond reply");
+    expect(markdown).not.toContain("> \n");
+  });
+
+  it("takes the latest settled text when the same agent key settles twice", () => {
+    const events = [
+      user(1, "Retry this", {}, { turnId: "turn-r" }),
+      settled(2, "stale first result", { turnId: "turn-r", workItemId: "wi-r" }),
+      settled(3, "latest retry result", { turnId: "turn-r", workItemId: "wi-r" }),
+    ];
+    const { markdown, messageCount } = formatThreadMarkdown({ title: "T", events, locale: "en", exportedAt: AT });
+    expect(messageCount).toBe(2);
+    expect(markdown).toContain("## Assistant\n\nlatest retry result");
+    expect(markdown).not.toContain("stale first result");
+  });
+
+  it("dedupes double-settled multi-member turns and exports in seq order", () => {
+    const events = [
+      settled(3, "Ada second settle", { turnId: "turn-g", memberId: "m-ada" }),
+      user(1, "Group question", {}, { turnId: "turn-g" }),
+      settled(2, "Ada first settle", { turnId: "turn-g", memberId: "m-ada" }),
+      settled(4, "Ben answer", { turnId: "turn-g", memberId: "m-ben" }),
+    ];
+    const { markdown, messageCount } = formatThreadMarkdown({
+      title: "T",
+      events,
+      members: [{ id: "m-ada", name: "Ada" }, { id: "m-ben", name: "Ben" }],
+      locale: "en",
+      exportedAt: AT,
+    });
+    expect(messageCount).toBe(3);
+    expect(markdown).toContain("## Ada\n\nAda second settle");
+    expect(markdown).toContain("## Ben\n\nBen answer");
+    expect(markdown).not.toContain("Ada first settle");
+    expect(markdown.indexOf("## You")).toBeLessThan(markdown.indexOf("## Ada"));
+    expect(markdown.indexOf("## Ada")).toBeLessThan(markdown.indexOf("## Ben"));
   });
 
   it("exports revised queued prompts but never rewrites assistant text", () => {
@@ -258,6 +301,22 @@ describe("ThreadHeader export entry", () => {
     expect(document.querySelector('[data-test="thread-export-markdown"]')?.textContent).toContain("导出 Markdown");
   });
 
+  it("renders the copy item next to export and emits copy-markdown", async () => {
+    const wrapper = makeHeader("en");
+    await wrapper.get('[data-test="thread-more-toggle"]').trigger("click");
+    const item = document.querySelector<HTMLElement>('[data-test="thread-copy-markdown"]');
+    expect(item).not.toBeNull();
+    expect(item!.textContent).toContain("Copy as Markdown");
+    item!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(wrapper.emitted("copy-markdown")).toHaveLength(1);
+  });
+
+  it("shows the Chinese copy label in zh", async () => {
+    const wrapper = makeHeader("zh");
+    await wrapper.get('[data-test="thread-more-toggle"]').trigger("click");
+    expect(document.querySelector('[data-test="thread-copy-markdown"]')?.textContent).toContain("复制为 Markdown");
+  });
+
   it("caps the menu height so coarse rows cannot push Delete off-screen", () => {
     const header = readThread("ThreadHeader.vue");
     expect(header).toContain("max-height: calc(100dvh - 2rem);");
@@ -299,6 +358,37 @@ describe("MobileSessionDetailsSheet export entry (runtime)", () => {
     rowEl!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await nextTick();
     expect(wrapper.emitted("conversation")?.[0]).toEqual(["export-markdown"]);
+  });
+
+  it("renders the copy row and emits the copy conversation action", async () => {
+    const thread = makeThread({ id: "t1", title: "Ship", kind: "session" });
+    const fake = fakeClient({ "plugin.desktop_stream.status": () => ({ available: false }) });
+    const store = createThreadEngine(fake.client);
+    store.ensurePane({ instanceId: "i1", threadId: "t1" }).thread = thread as never;
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const wrapper = track(mount(MobileSessionDetailsSheet, {
+      attachTo: host,
+      props: {
+        store,
+        scope: { instanceId: "i1", threadId: "t1" },
+        thread,
+        adapter: KIND_ADAPTERS.session,
+        driver: "codex",
+        members: [],
+        usage: null,
+        usageSource: "none",
+        inboxCount: 0,
+        locale: "en",
+      },
+    }));
+    await nextTick();
+    const row = document.querySelector<HTMLElement>('[data-test="thread-copy-markdown"]');
+    expect(row).not.toBeNull();
+    expect(row!.textContent).toContain("Copy as Markdown");
+    row!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await nextTick();
+    expect(wrapper.emitted("conversation")?.[0]).toEqual(["copy-markdown"]);
   });
 });
 
@@ -387,5 +477,68 @@ describe("ThreadPane export runtime", () => {
     document.querySelector<HTMLElement>('[data-test="thread-export-markdown"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     expect(createObjectURL).not.toHaveBeenCalled();
     expect(toasts).toContain("No messages to export yet");
+  });
+
+  async function clickCopy(wrapper: ReturnType<typeof mountPaneWith>["wrapper"]) {
+    await flushPromises();
+    await nextTick();
+    await wrapper.get('[data-test="thread-more-toggle"]').trigger("click");
+    document.querySelector<HTMLElement>('[data-test="thread-copy-markdown"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await flushPromises();
+    await nextTick();
+  }
+
+  function stubClipboard(writeText: ReturnType<typeof vi.fn>) {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  }
+
+  it("copies the full formatted markdown and toasts the count", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    stubClipboard(writeText);
+    const events = [
+      user(1, "COPYPROBE question", {}, { turnId: "turn-1" }),
+      settled(2, "COPYPROBE answer", { turnId: "turn-1" }),
+    ];
+    const { wrapper, toasts } = mountPaneWith(events, false);
+    await clickCopy(wrapper);
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copied = String(writeText.mock.calls[0]?.[0]);
+    expect(copied).toContain("# Release notes");
+    expect(copied).toContain("COPYPROBE question");
+    expect(copied).toContain("COPYPROBE answer");
+    expect(toasts).toContain("Copied 2 messages");
+  });
+
+  it("names the loaded-page limit when older history remains", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    stubClipboard(writeText);
+    const { wrapper, toasts } = mountPaneWith([user(1, "Only page question")], true);
+    await clickCopy(wrapper);
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(toasts).toContain("Copied 1 loaded messages");
+  });
+
+  it("shows the empty toast and never touches the clipboard for an empty thread", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    stubClipboard(writeText);
+    const { wrapper, toasts } = mountPaneWith([], false);
+    await clickCopy(wrapper);
+    expect(writeText).not.toHaveBeenCalled();
+    expect(toasts).toContain("No messages to export yet");
+  });
+
+  it("falls back to execCommand and reports failure honestly when both paths fail", async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error("denied"));
+    stubClipboard(writeText);
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: vi.fn(() => false),
+    });
+    const { wrapper, toasts } = mountPaneWith([user(1, "Copy me not")], false);
+    await clickCopy(wrapper);
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(document.execCommand).toHaveBeenCalledWith("copy");
+    expect(toasts).toContain("Copy failed — select the conversation and copy manually");
+    expect(toasts.some((toast) => toast.includes("Copied"))).toBe(false);
   });
 });
