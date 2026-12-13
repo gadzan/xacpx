@@ -1732,6 +1732,27 @@ export function createThreadEngine(client: ThreadClient) {
     p.queue = p.queue.filter((item) => item.id !== queueItemId);
   }
 
+  async function editQueue(
+    scope: ThreadScope,
+    queueItemId: string,
+    text: string,
+    requestId?: string,
+  ): Promise<CoreRpcOutput<"turns.queue.edit">> {
+    const p = ensurePane(scope);
+    const result = await client.rpc["turns.queue.edit"]({
+      ...scope,
+      queueItemId,
+      text,
+      ...(requestId ? { requestId } : {}),
+    });
+    if (result.event) {
+      p.events = mergeThreadEvent(p.events, result.event);
+      p.nextSeq = Math.max(p.nextSeq ?? 0, result.event.seq);
+      if (p.thread) p.thread = { ...p.thread, nextSeq: Math.max(p.thread.nextSeq, result.event.seq) };
+    }
+    return result;
+  }
+
   async function loadRuns(scope: ThreadScope, options: { cursor?: string; limit?: number } = {}): Promise<Turn[]> {
     const p = ensurePane(scope);
     const epoch = ++p.epochs.runs;
@@ -2397,6 +2418,7 @@ export function createThreadEngine(client: ThreadClient) {
     cancel,
     loadQueue,
     cancelQueue,
+    editQueue,
     loadRuns,
     loadRun,
     loadTrace,

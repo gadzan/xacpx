@@ -22,6 +22,7 @@ const validInputs: Record<CoreRpcName, unknown> = {
   "turns.cancel": { instanceId: "i1", threadId: "t1", runId: "r1" },
   "turns.queue.list": { instanceId: "i1", threadId: "t1" },
   "turns.queue.cancel": { instanceId: "i1", threadId: "t1", queueItemId: "q1" },
+  "turns.queue.edit": { instanceId: "i1", threadId: "t1", queueItemId: "q1", text: "revised prompt", requestId: "req-edit-1" },
   "turns.runs.list": { instanceId: "i1", threadId: "t1", limit: 10 },
   "turns.runs.get": { instanceId: "i1", threadId: "t1", runId: "r1" },
   "turns.trace.get": { instanceId: "i1", threadId: "t1", runId: "r1", cursor: 0, limit: 10 },
@@ -62,6 +63,7 @@ const invalidInputs: Array<[CoreRpcName, unknown]> = [
   ["threads.timeline.get", { instanceId: "i1", threadId: "t1", beforeSeq: 2, afterSeq: 1 }],
   ["turns.send", { instanceId: "i1", threadId: "t1", text: "x" }],
   ["turns.cancel", { instanceId: "i1", threadId: "t1" }],
+  ["turns.queue.edit", { instanceId: "i1", threadId: "t1", queueItemId: "q1", text: "   " }],
   ["turns.trace.get", { instanceId: "i1", threadId: "t1", runId: "r1", attempt: 1.5 }],
   ["interactions.respond", { instanceId: "i1", interactionId: "int1", answer: "x".repeat(4_001) }],
   ["remote.agents.list", {}],
@@ -108,8 +110,8 @@ describe("core RPC definitions", () => {
     }] });
   });
 
-  test("declares exactly 44 RPCs across 13 domains", () => {
-    expect(CORE_RPC_NAMES).toHaveLength(44);
+  test("declares exactly 45 RPCs across 13 domains", () => {
+    expect(CORE_RPC_NAMES).toHaveLength(45);
     const counts: Record<string, number> = {};
     for (const name of CORE_RPC_NAMES) {
       const domain = CORE_RPCS[name].domain;
@@ -117,7 +119,7 @@ describe("core RPC definitions", () => {
     }
     expect(counts).toEqual({
       threads: 10,
-      turns: 7,
+      turns: 8,
       interactions: 2,
       runtime: 3,
       remote: 2,

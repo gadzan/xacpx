@@ -2,8 +2,10 @@
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   ArrowUp,
+  Check,
   Images,
   LoaderCircle,
+  Pencil,
   Plus,
   Square,
 } from "lucide-vue-next";
@@ -63,6 +65,7 @@ import {
   serializePastedDraft,
   type PastedTextSnippet,
 } from "../lib/pasted-text";
+import { randomUuid } from "../lib/random-id";
 import { useIsMobile } from "../lib/use-dropdown";
 
 const props = defineProps<{
@@ -492,7 +495,22 @@ function reloadHistory(): void {
   resetHistoryTraversal();
 }
 
+interface EditingQueueState {
+  queueItemId: string;
+  turnId: string;
+  originalText: string;
+  requestId: string;
+  lastAttemptText?: string;
+}
+
+const editingQueueItem = ref<EditingQueueState | null>(null);
+const editingSaving = ref(false);
+const stashedDraftBeforeEdit = ref<{ text: string; pasted: PastedTextSnippet[] } | null>(null);
+
 watch([namespace, () => props.draftKey], () => {
+  editingQueueItem.value = null;
+  editingSaving.value = false;
+  stashedDraftBeforeEdit.value = null;
   reloadHistory();
   quickActionChoices.value = readQuickActionChoices(namespace.value ?? "", props.draftKey);
   applyingHistory = true;
@@ -687,17 +705,22 @@ const readyAttachments = computed(() =>
 const sentAttachments = computed(() =>
   attachmentsFromEvents(props.events ?? []).filter((entry) => entry.kind === "image" || entry.kind === "audio"),
 );
-const canSend = computed(() =>
-  !props.disabled
-  && !uploading.value
-  && (text.value.trim().length > 0 || pastedSnippets.value.length > 0 || readyAttachments.value.length > 0),
-);
+const canSend = computed(() => {
+  if (props.disabled) return false;
+  if (editingQueueItem.value) {
+    return !editingSaving.value
+      && composeTextWithPastedSnippets(text.value, pastedSnippets.value).trim().length > 0;
+  }
+  return !uploading.value
+    && (text.value.trim().length > 0 || pastedSnippets.value.length > 0 || readyAttachments.value.length > 0);
+});
 
 const surfaceExpanded = computed(() =>
   !isMobile.value
   || focused.value
   || engaged.value
   || dragOver.value
+  || editingQueueItem.value !== null
   || text.value.length > 0
   || pastedSnippets.value.length > 0
   || attachments.value.length > 0
@@ -844,6 +867,10 @@ function onDragOver(event: DragEvent): void {
 
 function submit(): void {
   if (!canSend.value) return;
+  if (editingQueueItem.value) {
+    void saveEditQueued();
+    return;
+  }
   const value = composeTextWithPastedSnippets(text.value, pastedSnippets.value);
   const sending = readyAttachments.value;
   text.value = "";
@@ -971,6 +998,11 @@ function onKeydown(event: KeyboardEvent): void {
     completion.value = null;
     return;
   }
+  if (event.key === "Escape" && editingQueueItem.value && !editingSaving.value) {
+    event.preventDefault();
+    cancelEditQueued();
+    return;
+  }
   if (event.key === "ArrowUp" && !event.shiftKey && caretOnFirstLine()) {
     if (historyIndex.value !== null || history.value.length) {
       event.preventDefault();
@@ -1025,6 +1057,7 @@ watch(text, (value) => {
   if (!applyingHistory) resetHistoryTraversal();
   scheduleCompletion();
   void nextTick(applyHeight);
+  if (editingQueueItem.value) return;
   const key = draftStorageKey();
   if (!key) return;
   try {
@@ -1036,6 +1069,7 @@ watch(text, (value) => {
 });
 
 watch(pastedSnippets, (list) => {
+  if (editingQueueItem.value) return;
   const key = pastedStorageKey();
   if (!key) return;
   try {
@@ -1074,10 +1108,111 @@ function mentionsFromText(value: string): ThreadMentionDraft[] | undefined {
   return mentions.length ? mentions : undefined;
 }
 
+function startEditQueued(payload: { queueItemId: string; turnId: string; text: string }): void {
+  if (props.disabled || editingSaving.value) return;
+  if (editingQueueItem.value?.queueItemId === payload.queueItemId) {
+    void nextTick(() => {
+      textarea.value?.focus();
+    });
+    return;
+  }
+  if (!editingQueueItem.value) {
+    stashedDraftBeforeEdit.value = {
+      text: text.value,
+      pasted: [...pastedSnippets.value],
+    };
+  }
+  queueError.value = null;
+  completion.value = null;
+  completionDismissed.value = true;
+  editingQueueItem.value = {
+    queueItemId: payload.queueItemId,
+    turnId: payload.turnId,
+    originalText: payload.text,
+    requestId: randomUuid(),
+  };
+  applyingHistory = true;
+  text.value = payload.text;
+  pastedSnippets.value = [];
+  void nextTick(() => {
+    applyingHistory = false;
+    applyHeight();
+    textarea.value?.focus();
+    const end = text.value.length;
+    textarea.value?.setSelectionRange(end, end);
+  });
+}
+
+function cancelEditQueued(options: { restoreDraft?: boolean } = {}): void {
+  const restoreDraft = options.restoreDraft ?? true;
+  editingQueueItem.value = null;
+  queueError.value = null;
+  const stashed = stashedDraftBeforeEdit.value;
+  stashedDraftBeforeEdit.value = null;
+  if (restoreDraft) {
+    applyingHistory = true;
+    text.value = stashed?.text ?? "";
+    pastedSnippets.value = stashed?.pasted ?? [];
+    void nextTick(() => {
+      applyingHistory = false;
+      applyHeight();
+      textarea.value?.focus();
+    });
+  }
+}
+
+async function saveEditQueued(): Promise<void> {
+  const active = editingQueueItem.value;
+  const store = props.store;
+  const scope = props.scope;
+  if (!active || !store || !scope || editingSaving.value) return;
+  const nextText = composeTextWithPastedSnippets(text.value, pastedSnippets.value);
+  if (!nextText.trim()) return;
+  if (nextText === active.originalText) {
+    cancelEditQueued({ restoreDraft: true });
+    return;
+  }
+  const requestId = active.lastAttemptText === nextText ? active.requestId : randomUuid();
+  active.requestId = requestId;
+  active.lastAttemptText = nextText;
+  editingSaving.value = true;
+  queueError.value = null;
+  try {
+    await store.editQueue(scope, active.queueItemId, nextText, requestId);
+    editingSaving.value = false;
+    cancelEditQueued({ restoreDraft: true });
+  } catch (error) {
+    editingSaving.value = false;
+    // Fail closed: exit edit mode, keep the user's edited draft intact in the
+    // composer, report the server error, and NEVER silently re-send as a new turn.
+    editingQueueItem.value = null;
+    stashedDraftBeforeEdit.value = null;
+    queueError.value = error instanceof Error && error.message ? error.message : t("queueEditFailed");
+    void nextTick(() => {
+      applyHeight();
+      textarea.value?.focus();
+    });
+  }
+}
+
+watch(() => props.queue, (items) => {
+  const active = editingQueueItem.value;
+  if (!active || editingSaving.value) return;
+  const stillQueued = (items ?? []).some((item) => item.id === active.queueItemId && item.state === "queued");
+  if (!stillQueued) {
+    editingQueueItem.value = null;
+    stashedDraftBeforeEdit.value = null;
+    queueError.value = t("queueEditStarted");
+  }
+}, { deep: true });
+
 function cancelQueued(queueItemId: string): void {
   const store = props.store;
   const scope = props.scope;
   if (!store || !scope) return;
+  if (editingQueueItem.value?.queueItemId === queueItemId) {
+    cancelEditQueued({ restoreDraft: true });
+  }
   queueError.value = null;
   void store.cancelQueue(scope, queueItemId).catch((error) => {
     queueError.value = error instanceof Error ? error.message : t("queueCancelFailed");
@@ -1220,6 +1355,9 @@ onBeforeUnmount(() => {
         :events="events ?? []"
         :members="members"
         :locale="locale === 'zh' ? 'zh' : 'en'"
+        :editing-id="editingQueueItem?.queueItemId ?? null"
+        :allow-edit="Boolean(store && scope)"
+        @edit="startEditQueued"
         @cancel="cancelQueued"
       />
       <p v-if="queueError" class="thread-composer-error" role="alert" data-test="composer-queue-error">
@@ -1245,9 +1383,29 @@ onBeforeUnmount(() => {
           canAttach ? 'has-attach' : '',
           disabled ? 'cursor-not-allowed opacity-60' : '',
           dragOver ? 'is-drop-target' : '',
+          editingQueueItem ? 'is-editing-queue' : '',
         ]"
         :aria-disabled="disabled ? 'true' : undefined"
       >
+        <div
+          v-if="editingQueueItem"
+          class="thread-composer-edit-banner"
+          data-test="composer-queue-edit-banner"
+        >
+          <span class="thread-composer-edit-label">
+            <Pencil :size="13" aria-hidden="true" />
+            <span>{{ t('queueEditBanner') }}</span>
+          </span>
+          <button
+            type="button"
+            class="thread-composer-edit-cancel"
+            data-test="composer-queue-edit-cancel"
+            :disabled="editingSaving"
+            @click="cancelEditQueued()"
+          >
+            {{ t('queueEditCancel') }}
+          </button>
+        </div>
         <CompletionMenu
           :open="completionOpen"
           :items="completion?.items ?? []"
@@ -1400,12 +1558,16 @@ onBeforeUnmount(() => {
               type="submit"
               class="thread-composer-send"
               data-test="thread-composer-send"
-              :class="{ 'can-send': canSend }"
+              :class="{ 'can-send': canSend, 'is-editing': Boolean(editingQueueItem) }"
               :disabled="!canSend"
-              :aria-label="t('send')"
-              :title="t('send')"
+              :aria-label="editingQueueItem ? t('queueEditSave') : t('send')"
+              :title="editingQueueItem ? t('queueEditSave') : t('send')"
             >
-              <span class="thread-composer-send-icon"><ArrowUp :size="14" :stroke-width="2.5" /></span>
+              <span class="thread-composer-send-icon">
+                <LoaderCircle v-if="editingSaving" :size="14" class="animate-spin motion-reduce:animate-none" />
+                <Check v-else-if="editingQueueItem" :size="14" :stroke-width="2.5" />
+                <ArrowUp v-else :size="14" :stroke-width="2.5" />
+              </span>
             </button>
           </div>
         </div>
@@ -1470,6 +1632,66 @@ onBeforeUnmount(() => {
   flex-direction: column;
   justify-content: space-between;
   min-width: 0;
+}
+.thread-composer-surface.is-editing-queue {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--hairline));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent), var(--shadow-composer);
+}
+.thread-composer-edit-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.375rem 0.75rem;
+  border-bottom: 1px solid var(--hairline);
+  border-radius: inherit;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  background: color-mix(in srgb, var(--accent-soft) 55%, transparent);
+  color: var(--accent-text, var(--accent));
+  font-size: 0.75rem;
+}
+.thread-composer-edit-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+  font-weight: 600;
+}
+.thread-composer-edit-label > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread-composer-edit-cancel {
+  flex: 0 0 auto;
+  min-height: 1.75rem;
+  padding: 0.125rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  background: var(--surface);
+  color: var(--fg);
+  font-size: 0.75rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+.thread-composer-edit-cancel:hover:not(:disabled) {
+  background: var(--fill-hover);
+}
+.thread-composer-edit-cancel:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.thread-composer-edit-cancel:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+@media (max-width: 640px) {
+  .thread-composer-edit-cancel {
+    min-height: 2.25rem;
+    padding: 0.25rem 0.625rem;
+  }
 }
 .thread-composer-footer {
   display: flex;

@@ -89,6 +89,8 @@ interface TimelineRow {
   /** Verified closure facts for a `question-closed` row (id + outcome). */
   closed?: ClosedQuestion;
   own?: boolean;
+  /** True when the queued human prompt was edited via `turns.queue.edit`. */
+  edited?: boolean;
 }
 
 function memberForEvent(event: ThreadEvent): AvatarMember | undefined {
@@ -265,6 +267,17 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
   const rows: TimelineRow[] = [];
   let group: ThreadEvent[] = [];
   let groupKey = "";
+  const revisedByTurn = new Map<string, string>();
+  for (const event of events) {
+    const data = payload(event);
+    const isRevision = (event.kind === "lifecycle" && data.action === "message.revised")
+      || (event.kind as string) === "message.revised";
+    if (!isRevision) continue;
+    const turnId = turnIdForEvent(event);
+    if (turnId && typeof data.text === "string") {
+      revisedByTurn.set(turnId, data.text);
+    }
+  }
   // A Thread is born with its initial model selection already set. That
   // `switch.set` is configuration, not a mid-conversation handoff, so only a
   // switch after real dialogue earns a divider.
@@ -308,7 +321,21 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
       const own = messageOwn(event);
       if (own) {
         flush();
-        rows.push({ key: `event:${event.id}`, kind: "message", event, context, display: "message", own });
+        const turnId = turnIdForEvent(event);
+        const revisedText = turnId ? revisedByTurn.get(turnId) : undefined;
+        const effectiveEvent = revisedText !== undefined
+          ? { ...event, payload: { ...payload(event), text: revisedText } }
+          : event;
+        const effectiveContext = revisedText !== undefined ? contextFor(effectiveEvent) : context;
+        rows.push({
+          key: `event:${event.id}`,
+          kind: "message",
+          event: effectiveEvent,
+          context: effectiveContext,
+          display: "message",
+          own,
+          ...(revisedText !== undefined ? { edited: true } : {}),
+        });
         hasConversation = true;
         continue;
       }
@@ -893,6 +920,11 @@ onBeforeUnmount(() => {
                     class="shrink-0 whitespace-nowrap font-mono text-xs tabular-nums"
                     :datetime="dateTime(row.event)"
                   >{{ timeLabel(row.event) }}</time>
+                  <span
+                    v-if="row.edited"
+                    data-test="timeline-message-edited"
+                    class="mx-1 shrink-0 whitespace-nowrap text-xs text-fg-muted"
+                  >{{ t('messageEdited') }}</span>
                   <PluginSlot
                     v-for="event in row.events ?? [row.event]"
                     :key="`actions:${event.id}`"

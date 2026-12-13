@@ -438,3 +438,101 @@ test("scheduler serializes same-member turns even when before-turn annotates log
   await waitTerminal(kernel, threadA, turnB.turn.id);
   expect(started).toEqual(["turn-A", "turn-C", "turn-B"]);
 });
+
+test("turns.queue.edit revises a queued human message in place, enforces unconsumed boundary, and respects idempotency", async () => {
+  const received: string[] = [];
+  let releaseFirst: (() => void) | undefined;
+  const engine = runtimeEngine({
+    prompt: async (input: EnginePromptInput) => {
+      received.push(input.text);
+      if (input.text === "first running turn") {
+        await new Promise<void>((resolve) => { releaseFirst = resolve; });
+      }
+      return { text: `ok:${input.text}` };
+    },
+  });
+  const { kernel } = await setup(engine, { maxConcurrent: 2 });
+  const threadId = await createThread(kernel);
+
+  const first = await send(kernel, threadId, "first running turn", "qe-1");
+  for (let i = 0; i < 200 && !releaseFirst; i += 1) await Bun.sleep(5);
+  expect(releaseFirst).toBeDefined();
+
+  const second = await send(kernel, threadId, "second draft typo", "qe-2");
+  const third = await send(kernel, threadId, "third queued message", "qe-3");
+  const scheduled = await send(kernel, threadId, "cron prompt", "schedule:job-1:1000");
+
+  const queueBefore = await kernel.rpc.dispatch("turns.queue.list", { instanceId: "i1", threadId }) as {
+    items: Array<{ id: string; turnId: string; state: string }>;
+  };
+  const firstItem = queueBefore.items.find((item) => item.turnId === first.turn.id)!;
+  const secondItem = queueBefore.items.find((item) => item.turnId === second.turn.id)!;
+  const thirdItem = queueBefore.items.find((item) => item.turnId === third.turn.id)!;
+  const scheduledItem = queueBefore.items.find((item) => item.turnId === scheduled.turn.id)!;
+
+  expect(firstItem.state).toBe("running");
+  expect(secondItem.state).toBe("queued");
+  expect(thirdItem.state).toBe("queued");
+
+  // Running work cannot be edited.
+  await expect(kernel.rpc.dispatch("turns.queue.edit", {
+    instanceId: "i1", threadId, queueItemId: firstItem.id, text: "too late",
+  })).rejects.toMatchObject({ code: "conflict" });
+
+  // Scheduled turns cannot be edited from the queue.
+  await expect(kernel.rpc.dispatch("turns.queue.edit", {
+    instanceId: "i1", threadId, queueItemId: scheduledItem.id, text: "tamper cron",
+  })).rejects.toMatchObject({ code: "conflict" });
+
+  // No-op edit does not append a revision event.
+  const noop = await kernel.rpc.dispatch("turns.queue.edit", {
+    instanceId: "i1", threadId, queueItemId: secondItem.id, text: "second draft typo",
+  }) as { ok: true; revision: number; event?: unknown };
+  expect(noop).toMatchObject({ ok: true, revision: 0 });
+  expect(noop.event).toBeUndefined();
+
+  // Real edit appends message.revised with revision 1 and supports idempotent requestId replay.
+  const edited = await kernel.rpc.dispatch("turns.queue.edit", {
+    instanceId: "i1", threadId, queueItemId: secondItem.id, text: "second draft corrected", requestId: "edit-req-1",
+  }) as { ok: true; turnId: string; queueItemId: string; text: string; revision: number; event?: { id: string; kind: string; payload: Record<string, unknown> } };
+  expect(edited).toMatchObject({
+    ok: true,
+    turnId: second.turn.id,
+    queueItemId: secondItem.id,
+    text: "second draft corrected",
+    revision: 1,
+  });
+  expect(edited.event?.kind).toBe("lifecycle");
+  expect(edited.event?.payload).toMatchObject({ action: "message.revised", text: "second draft corrected", revision: 1 });
+
+  // Same requestId + same text replays without adding another event.
+  const replay = await kernel.rpc.dispatch("turns.queue.edit", {
+    instanceId: "i1", threadId, queueItemId: secondItem.id, text: "second draft corrected", requestId: "edit-req-1",
+  }) as { ok: true; revision: number; event?: { id: string } };
+  expect(replay.revision).toBe(1);
+  expect(replay.event?.id).toBe(edited.event?.id);
+
+  // Same requestId + different text fails with fingerprint conflict.
+  await expect(kernel.rpc.dispatch("turns.queue.edit", {
+    instanceId: "i1", threadId, queueItemId: secondItem.id, text: "different text", requestId: "edit-req-1",
+  })).rejects.toMatchObject({ code: "conflict" });
+
+  // Queue order is completely preserved.
+  const queueAfter = await kernel.rpc.dispatch("turns.queue.list", { instanceId: "i1", threadId }) as {
+    items: Array<{ id: string }>;
+  };
+  expect(queueAfter.items.map((item) => item.id)).toEqual(queueBefore.items.map((item) => item.id));
+
+  // Release first turn: second turn executes with the revised text, in original queue order.
+  releaseFirst!();
+  await waitTerminal(kernel, threadId, first.turn.id);
+  await waitTerminal(kernel, threadId, second.turn.id);
+  await waitTerminal(kernel, threadId, third.turn.id);
+  await waitTerminal(kernel, threadId, scheduled.turn.id);
+  expect(received).toEqual([
+    "first running turn",
+    "second draft corrected",
+    "third queued message",
+    "cron prompt",
+  ]);
+});
