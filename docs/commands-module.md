@@ -97,7 +97,7 @@ export default function fleetStatus(ctx: Context): void {
 }
 ```
 
-- Among built-ins only `/status` opts in today. A block may opt in for a default **it registers itself**; nothing else — including the management commands — can be replaced.
+- Among built-ins `/status` and `/help` (both read-only) opt in today. A block may opt in for a default **it registers itself**; nothing else — including the management commands — can be replaced.
 - The replacement must use the same name, claim no aliases, and must not declare `replaceable` itself. At most one replacement is effective at a time; exactly one entry stays visible to `execute`, `plugin.commands.list`, and `/help`, and a second replacement is refused like any other duplicate.
 - The replaced default's `ownerOnly` keeps applying for the replacement's whole lifetime, on top of the replacement's own rule. The Web `plugin.commands.exec` caller stays privileged, as for every command.
 - Unloading the replacement restores the default only while the default is still loaded. If the default was stopped first, the command disappears instead of reviving a stopped handler.

@@ -97,7 +97,7 @@ export default function fleetStatus(ctx: Context): void {
 }
 ```
 
-- 内置命令里目前只有 `/status` 声明 opt-in。block 只能为**自己注册的默认命令**显式 opt-in；其它命令（包括管理类命令）都不能被替换。
+- 内置命令里目前 `/status` 与 `/help`（均为只读）声明 opt-in。block 只能为**自己注册的默认命令**显式 opt-in；其它命令（包括管理类命令）都不能被替换。
 - 替换方必须同名、不得声明别名，也不得同时声明 `replaceable`。同一时刻只有一个替换方生效；`execute`、`plugin.commands.list` 与 `/help` 始终只看到一条，第二个替换方按普通重复被拒绝。
 - 被替换默认的 `ownerOnly` 在替换方整个生命周期内持续生效，与替换方自己的规则叠加。Web 的 `plugin.commands.exec` 仍是受信任调用者，与其它命令一致。
 - 只有默认命令仍在加载时，卸载替换方才会回退到默认；若默认先停，命令直接消失，不会复活已停用的 handler。

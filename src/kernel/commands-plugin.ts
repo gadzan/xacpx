@@ -32,9 +32,9 @@ export interface CommandSpec {
   ownerOnly?: boolean | readonly string[];
   /**
    * The provider declares this default replaceable by exactly one plugin
-   * entry that names it via `replaces`. Among built-ins only `/status`
-   * opts in today; a block may also opt in for a default it registers
-   * itself. Without this, duplicates are rejected.
+   * entry that names it via `replaces`. Among built-ins `/status` and
+   * `/help` (both read-only) opt in today; a block may also opt in for a
+   * default it registers itself. Without this, duplicates are rejected.
    */
   replaceable?: boolean;
   /**
@@ -456,7 +456,7 @@ export class CommandsPlugin extends Service {
   }
 
   private registerBuiltins(): void {
-    this.register({ name: "/help", description: "Show all registered commands" }, () => this.helpText());
+    this.register({ name: "/help", description: "Show all registered commands", replaceable: true }, () => this.helpText());
     this.register({ name: "/status", description: "Show the bound thread, queue, and runtime health", replaceable: true }, (ctx) => this.status(ctx));
     this.register(
       { name: "/thread", aliases: ["/session"], description: "Create, select, and manage threads", usage: "/thread <new|list|use|rename|fork|clear|archive|delete>", ownerOnly: ["delete"] },
