@@ -77,9 +77,9 @@ describe("ThreadTimeline long user message collapse", () => {
   it("never shows a toggle for a short user message", async () => {
     const wrapper = makeTimeline([userEvent("u1", 1, "short hello")]);
     await rendered();
-    expect(wrapper.get('[data-test="timeline-user-bubble"]').text()).toContain("short hello");
+    expect(wrapper.get('[data-test="timeline-user-body"]').text()).toContain("short hello");
     expect(wrapper.find('[data-test="timeline-user-collapse-toggle"]').exists()).toBe(false);
-    expect(wrapper.get('[data-test="timeline-user-bubble"]').classes()).not.toContain("is-collapsed");
+    expect(wrapper.get('[data-test="timeline-user-body"]').classes()).not.toContain("is-collapsed");
   });
 
   it("collapses a long user message by default and toggles expand/collapse", async () => {
@@ -88,20 +88,20 @@ describe("ThreadTimeline long user message collapse", () => {
     const toggle = wrapper.get('[data-test="timeline-user-collapse-toggle"]');
     expect(toggle.attributes("aria-expanded")).toBe("false");
     expect(toggle.text()).toContain("Show more");
-    expect(wrapper.get('[data-test="timeline-user-bubble"]').classes()).toContain("is-collapsed");
+    expect(wrapper.get('[data-test="timeline-user-body"]').classes()).toContain("is-collapsed");
 
     await toggle.trigger("click");
     await rendered();
     expect(toggle.attributes("aria-expanded")).toBe("true");
     expect(toggle.text()).toContain("Show less");
-    expect(wrapper.get('[data-test="timeline-user-bubble"]').classes()).not.toContain("is-collapsed");
+    expect(wrapper.get('[data-test="timeline-user-body"]').classes()).not.toContain("is-collapsed");
     // Full text stays in the DOM either way.
-    expect(wrapper.get('[data-test="timeline-user-bubble"]').text()).toContain("line-20");
+    expect(wrapper.get('[data-test="timeline-user-body"]').text()).toContain("line-20");
 
     await toggle.trigger("click");
     await rendered();
     expect(toggle.attributes("aria-expanded")).toBe("false");
-    expect(wrapper.get('[data-test="timeline-user-bubble"]').classes()).toContain("is-collapsed");
+    expect(wrapper.get('[data-test="timeline-user-body"]').classes()).toContain("is-collapsed");
   });
 
   it("collapses scheduler-sourced messages past the tighter threshold", async () => {
@@ -109,7 +109,7 @@ describe("ThreadTimeline long user message collapse", () => {
     const wrapper = makeTimeline([schedulerEvent("s1", 1, sixLines)]);
     await rendered();
     expect(wrapper.find('[data-test="timeline-user-collapse-toggle"]').exists()).toBe(true);
-    expect(wrapper.get('[data-test="timeline-user-bubble"]').classes()).toContain("is-collapsed");
+    expect(wrapper.get('[data-test="timeline-user-body"]').classes()).toContain("is-collapsed");
 
     // The same six lines as an ordinary user message stay expanded.
     const plain = makeTimeline([userEvent("u9", 9, sixLines)], "t2");
@@ -120,22 +120,22 @@ describe("ThreadTimeline long user message collapse", () => {
   it("auto-expands a collapsed row when find matches inside it", async () => {
     const wrapper = makeTimeline([userEvent("u1", 1, LONG_WITH_NEEDLE)]);
     await rendered();
-    expect(wrapper.get('[data-test="timeline-user-bubble"]').classes()).toContain("is-collapsed");
+    expect(wrapper.get('[data-test="timeline-user-body"]').classes()).toContain("is-collapsed");
     pressFind();
     await rendered();
     typeFind("unique-token");
     await rendered();
     await new Promise((resolve) => setTimeout(resolve, 160));
     await rendered();
-    expect(wrapper.get('[data-test="timeline-user-bubble"]').classes()).not.toContain("is-collapsed");
+    expect(wrapper.get('[data-test="timeline-user-body"]').classes()).not.toContain("is-collapsed");
     expect(wrapper.get('[data-test="timeline-user-collapse-toggle"]').attributes("aria-expanded")).toBe("true");
-    expect(wrapper.get('[data-test="timeline-user-bubble"]').text()).toContain(NEEDLE);
+    expect(wrapper.get('[data-test="timeline-user-body"]').text()).toContain(NEEDLE);
   });
 
   it("keeps the full original text in the DOM while collapsed (copy/quote read it whole)", async () => {
     const wrapper = makeTimeline([userEvent("u1", 1, LONG)]);
     await rendered();
-    expect(wrapper.get('[data-test="timeline-user-bubble"]').classes()).toContain("is-collapsed");
+    expect(wrapper.get('[data-test="timeline-user-body"]').classes()).toContain("is-collapsed");
     // Collapsing is purely visual (max-height + mask): every line stays in
     // the DOM, so selection-quote and text extraction see the original.
     const bodyText = wrapper.get('[data-test="timeline-user-body"]').text();
@@ -157,8 +157,71 @@ describe("ThreadTimeline long user message collapse", () => {
     } as unknown as ThreadEvent;
     const wrapper = makeTimeline([original, revision]);
     await rendered();
-    expect(wrapper.get('[data-test="timeline-user-bubble"]').text()).toContain("short now");
+    expect(wrapper.get('[data-test="timeline-user-body"]').text()).toContain("short now");
     expect(wrapper.find('[data-test="timeline-user-collapse-toggle"]').exists()).toBe(false);
+  });
+
+  it("re-collapses after manual expand, revision shortens, then lengthens again", async () => {
+    const withTurn = (eventId: string, seq: number, text: string) => ({
+      ...makeEvent("t1", seq, { payload: { text } }),
+      turnId: "turn-42",
+    }) as unknown as ThreadEvent;
+    const revision = (seq: number, text: string) => ({
+      ...makeEvent("t1", seq, { kind: "lifecycle", payload: { action: "message.revised", text } } ),
+      turnId: "turn-42",
+    }) as unknown as ThreadEvent;
+    const wrapper = makeTimeline([
+      withTurn("u1", 1, LONG),
+      revision(2, "short"),
+    ]);
+    await rendered();
+    // Short again: no toggle, expanded by definition.
+    expect(wrapper.find('[data-test="timeline-user-collapse-toggle"]').exists()).toBe(false);
+
+    // Manual expand is forgotten once a revision makes the row short:
+    // lengthening again must re-collapse, not resurrect the old choice.
+    await wrapper.setProps({
+      events: [withTurn("u1", 1, LONG)],
+    });
+    await rendered();
+    await wrapper.get('[data-test="timeline-user-collapse-toggle"]').trigger("click");
+    await rendered();
+    expect(wrapper.get('[data-test="timeline-user-body"]').classes()).not.toContain("is-collapsed");
+    await wrapper.setProps({
+      events: [
+        withTurn("u1", 1, LONG),
+        revision(2, "short"),
+      ],
+    });
+    await rendered();
+    expect(wrapper.find('[data-test="timeline-user-collapse-toggle"]').exists()).toBe(false);
+
+    await wrapper.setProps({
+      events: [
+        withTurn("u1", 1, LONG),
+        revision(2, "short"),
+        revision(3, LONG),
+      ],
+    });
+    await rendered();
+    const toggle = wrapper.get('[data-test="timeline-user-collapse-toggle"]');
+    expect(toggle.attributes("aria-expanded")).toBe("false");
+    expect(wrapper.get('[data-test="timeline-user-body"]').classes()).toContain("is-collapsed");
+
+    await toggle.trigger("click");
+    await rendered();
+    expect(wrapper.get('[data-test="timeline-user-body"]').classes()).not.toContain("is-collapsed");
+  });
+
+  it("never collapses agent reply rows", async () => {
+    const agentLong = Array.from({ length: 20 }, (_, index) => `agent-line-${index + 1}`).join("\n");
+    const wrapper = makeTimeline([
+      makeEvent("t1", 1, { payload: { text: agentLong, role: "assistant" } }) as unknown as ThreadEvent,
+    ]);
+    await rendered();
+    expect(wrapper.find('[data-test="timeline-user-bubble"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="timeline-user-collapse-toggle"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="timeline-agent-reply"]').text()).toContain("agent-line-20");
   });
 
   it("does not carry expansion state across threads", async () => {
@@ -166,9 +229,9 @@ describe("ThreadTimeline long user message collapse", () => {
     await rendered();
     await first.get('[data-test="timeline-user-collapse-toggle"]').trigger("click");
     await rendered();
-    expect(first.get('[data-test="timeline-user-bubble"]').classes()).not.toContain("is-collapsed");
+    expect(first.get('[data-test="timeline-user-body"]').classes()).not.toContain("is-collapsed");
     await first.setProps({ scope: { instanceId: "i1", threadId: "t2" }, events: [userEvent("u2", 1, LONG)] });
     await rendered();
-    expect(first.get('[data-test="timeline-user-bubble"]').classes()).toContain("is-collapsed");
+    expect(first.get('[data-test="timeline-user-body"]').classes()).toContain("is-collapsed");
   });
 });

@@ -95,6 +95,9 @@ interface TimelineRow {
   own?: boolean;
   /** True when the queued human prompt was edited via `turns.queue.edit`. */
   edited?: boolean;
+  /** Own user rows past their visual-line threshold, computed once at
+   *  row-build time so renders never rescan the text. */
+  collapsible?: boolean;
 }
 
 function memberForEvent(event: ThreadEvent): AvatarMember | undefined {
@@ -134,16 +137,16 @@ function userRowKey(row: TimelineRow): string {
   const scopePart = props.scope ? transcriptScrollKey(props.scope.instanceId, props.scope.threadId) : "";
   return `${scopePart}\0${row.key}`;
 }
-function userRowCollapsible(row: TimelineRow): boolean {
-  if (!row.own || row.display !== "message") return false;
-  const text = messageText(row.event);
+/** Computed once per row at build time (rowsFor), never per render:
+ *  own user text past its threshold. Agent rows are never collapsible. */
+function collapsibleFor(event: ThreadEvent): boolean {
   return shouldCollapseUserMessage(
-    text,
-    userMessageCollapseThreshold(messageSchedulerSourced(row.event)),
+    messageText(event),
+    userMessageCollapseThreshold(messageSchedulerSourced(event)),
   );
 }
 function userRowCollapsed(row: TimelineRow): boolean {
-  return userRowCollapsible(row) && !expandedUserRows.value.has(userRowKey(row));
+  return row.collapsible === true && !expandedUserRows.value.has(userRowKey(row));
 }
 function toggleUserRow(row: TimelineRow): void {
   const key = userRowKey(row);
@@ -377,6 +380,7 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
           context: effectiveContext,
           display: "message",
           own,
+          collapsible: collapsibleFor(effectiveEvent),
           ...(revisedText !== undefined ? { edited: true } : {}),
         });
         hasConversation = true;
@@ -468,16 +472,18 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
 }
 const rows = computed(() => {
   void pluginHost?.revision.value;
-  const built = rowsFor(props.events);
-  // A revision (or any rebuild) can make a manually expanded row short
-  // again; drop its stale key so a later lengthening re-collapses cleanly
-  // instead of resurrecting the old manual choice.
-  if (expandedUserRows.value.size > 0) {
-    const stillCollapsible = new Set(built.filter((row) => userRowCollapsible(row)).map((row) => userRowKey(row)));
-    const pruned = new Set([...expandedUserRows.value].filter((key) => stillCollapsible.has(key)));
-    if (pruned.size !== expandedUserRows.value.size) expandedUserRows.value = pruned;
-  }
-  return built;
+  return rowsFor(props.events);
+});
+
+// Pruning lives in a watcher, never inside the computed: a revision (or
+// any rebuild) can make a manually expanded row short again; drop its
+// stale key so a later lengthening re-collapses cleanly instead of
+// resurrecting the old manual choice.
+watch(rows, (built) => {
+  if (expandedUserRows.value.size === 0) return;
+  const stillCollapsible = new Set(built.filter((row) => row.collapsible === true).map((row) => userRowKey(row)));
+  const pruned = new Set([...expandedUserRows.value].filter((key) => stillCollapsible.has(key)));
+  if (pruned.size !== expandedUserRows.value.size) expandedUserRows.value = pruned;
 });
 
 function searchableRowText(row: TimelineRow): string {
@@ -950,14 +956,13 @@ onBeforeUnmount(() => {
               <div
                 v-if="row.own"
                 class="timeline-user-bubble min-w-0 max-w-full rounded-2xl rounded-br-[4px] border border-accent/20 bg-accent-soft px-3.5 py-2 text-sm leading-relaxed text-fg shadow-press"
-                :class="{ 'is-collapsed': userRowCollapsed(row) }"
                 data-test="timeline-user-bubble"
               >
                 <div class="timeline-user-body" data-test="timeline-user-body" :class="{ 'is-collapsed': userRowCollapsed(row) }">
                   <StreamMarkdown :text="messageText(row.event)" :streaming="streaming(row.event, events.indexOf(row.event))" />
                 </div>
                 <button
-                  v-if="userRowCollapsible(row)"
+                  v-if="row.collapsible === true"
                   type="button"
                   class="timeline-user-toggle"
                   data-test="timeline-user-collapse-toggle"
@@ -1294,9 +1299,6 @@ onBeforeUnmount(() => {
   word-break: break-word;
   font-size: 0.75rem;
 }
-.timeline-user-body {
-  transition: max-height var(--dur-base, 180ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1));
-}
 .timeline-user-body.is-collapsed {
   max-height: 9.75rem;
   overflow: hidden;
@@ -1317,6 +1319,7 @@ onBeforeUnmount(() => {
   font-size: 0.75rem;
   font-weight: 600;
   cursor: pointer;
+  transition: background-color var(--dur-micro, 100ms) var(--ease, cubic-bezier(0.25, 1, 0.5, 1));
 }
 .timeline-user-toggle:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .timeline-user-toggle:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
@@ -1324,6 +1327,6 @@ onBeforeUnmount(() => {
   .timeline-user-toggle { min-height: 2.75rem; padding: 0.5rem 0.75rem; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .timeline-user-body { transition: none; }
+  .timeline-user-toggle { transition: none; }
 }
 </style>
