@@ -206,10 +206,43 @@ describe("WorkbenchShell Cmd/Ctrl+Shift+O new thread", () => {
     await flush();
     expect(document.querySelector('[data-test="command-palette"]')).toBeNull();
     expect(wrapper.find('[data-test="thread-dialog"]').exists()).toBe(true);
-    // The yield flag means closePalette clears its opener instead of
-    // scheduling a restore to it; in jsdom the dialog does not auto-focus,
-    // so the observable contract is: palette closed, dialog open.
-    expect(document.querySelector('[data-test="command-palette"]')).toBeNull();
+    // P2-1: CommandPalette.onBeforeUnmount must not bounce focus back to
+    // the recorded opener — the exposed synchronous yieldFocus() wins.
+    expect(document.activeElement).not.toBe(jump);
+  });
+
+  it("does not toggle or stack dialogs while manage-instance is open (P2-2)", async () => {
+    const { wrapper } = await mountShell({
+      "instances.manage.get": () => ({ instance: null }),
+      "instances.manage.update": () => ({ ok: true }),
+      "instances.manage.remove": () => ({ ok: true }),
+      "plugins.list": () => ({ plugins: [] }),
+    });
+    const remove = pushModal({ id: "manage-instance", close: () => undefined });
+    press({ key: "b", ctrlKey: true });
+    await flush();
+    expect(collapsed()).toBe(false);
+    press({ key: "O", ctrlKey: true, shiftKey: true });
+    await flush();
+    expect(wrapper.find('[data-test="thread-dialog"]').exists()).toBe(false);
+    remove();
+    press({ key: "b", ctrlKey: true });
+    await flush();
+    expect(collapsed()).toBe(true);
+  });
+
+  it("leaves defaultPrevented false when the chord is blocked (canCreate/strict contract)", async () => {
+    const { wrapper } = await mountShell();
+    const remove = pushModal({ id: "manage-instance", close: () => undefined });
+    const blocked = press({ key: "O", ctrlKey: true, shiftKey: true });
+    await flush();
+    expect(blocked.defaultPrevented).toBe(false);
+    expect(wrapper.find('[data-test="thread-dialog"]').exists()).toBe(false);
+    remove();
+    const allowed = press({ key: "O", ctrlKey: true, shiftKey: true });
+    await flush();
+    expect(allowed.defaultPrevented).toBe(true);
+    expect(wrapper.find('[data-test="thread-dialog"]').exists()).toBe(true);
   });
 });
 
