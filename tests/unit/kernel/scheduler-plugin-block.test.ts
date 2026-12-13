@@ -487,6 +487,20 @@ test("scheduler records lastDispatchedAt and lastDispatchedTurnId only on accept
   expect(typeof normalListed.lastDispatchedTurnId).toBe("string");
   expect(normalListed.lastDispatchedTurnId!.length).toBeGreaterThan(0);
 
+  // The default dispatch persists the scheduler origin on the message
+  // event itself, so every client can identify scheduler-sourced user
+  // messages (QueueStrip, timeline tight-threshold collapse) without
+  // guessing from the caller-supplied requestId.
+  const timeline = await boot.rpc.dispatch("threads.timeline.get", {
+    instanceId: "i1",
+    threadId,
+    limit: 50,
+  }) as { events: Array<{ kind: string; turnId?: string; payload: Record<string, unknown> }> };
+  const dispatchedMessage = timeline.events.find((event) =>
+    event.kind === "message" && event.turnId === normalListed.lastDispatchedTurnId);
+  expect(dispatchedMessage).toBeDefined();
+  expect((dispatchedMessage!.payload.metadata as Record<string, unknown> | undefined)?.source).toBe("scheduler");
+
   // Handled-by-extension and guard-rejected jobs must never record default dispatch metadata.
   expect(handledListed.lastDispatchedAt).toBeNull();
   expect(handledListed.lastDispatchedTurnId).toBeNull();

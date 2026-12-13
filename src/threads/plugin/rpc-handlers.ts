@@ -235,6 +235,7 @@ export class ThreadRpcHandlers {
       source: "turns.send",
       requestId: input.requestId,
       payload: {
+        ...(input.requestId?.startsWith("schedule:") ? { source: "scheduler" } : {}),
         ...(input.attachments ? { attachments: input.attachments } : {}),
         ...(input.mentions ? { mentions: input.mentions } : {}),
         ...(target ? { target } : {}),
