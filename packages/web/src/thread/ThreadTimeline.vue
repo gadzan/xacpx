@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Activity, CalendarClock, Check, Copy, GitFork, RotateCw, TriangleAlert } from "lucide-vue-next";
+import { Activity, CalendarClock, Check, Copy, GitFork, Quote, RotateCw, TriangleAlert } from "lucide-vue-next";
 import type { Thread, ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import TranscriptRow from "../components/TranscriptRow.vue";
 import StreamMarkdown from "../components/StreamMarkdown.vue";
@@ -23,6 +23,7 @@ import { modalLayers } from "../lib/mobile-back";
 import type { ThreadCommandNotice } from "./types";
 import type { ThreadScope, ThreadSendDraft, ThreadSwitchTarget } from "./store";
 import { resolveFailedTurnRetryDraft } from "../lib/failed-turn-retry";
+import { buildRowQuoteText } from "../lib/timeline-quote";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 import {
   shouldCollapseUserMessage,
@@ -58,9 +59,13 @@ const props = withDefaults(defineProps<{
   /** One-click recovery for failed turns. Only the writable workbench pane
    *  opts in; read-only/trace embeds keep the stock passive failure row. */
   canRetry?: boolean;
+  /** One-click row quote into the composer. Only the writable workbench
+   *  pane opts in (same writability as sending); read-only/trace embeds
+   *  leave it unset and no quote button renders. */
+  canQuote?: boolean;
   /** Turn whose retry is in flight, so its button disables and relabels. */
   retryingTurnId?: string | null;
-}>(), { shortcutActive: undefined, settledInteractionId: undefined, canOpenScheduled: false, canRetry: false, retryingTurnId: null });
+}>(), { shortcutActive: undefined, settledInteractionId: undefined, canOpenScheduled: false, canRetry: false, canQuote: false, retryingTurnId: null });
 
 const emit = defineEmits<{
   loadOlder: [];
@@ -593,6 +598,22 @@ function dateTime(event: ThreadEvent): string | undefined {
   const date = new Date(event.createdAt);
   return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }
+/** Quote source for a row: own messages are excluded from `copyText`
+ *  (copy is for agent text), so an own row quotes its (possibly revised)
+ *  message text directly; other rows quote the same text Copy would send. */
+function quoteText(row: TimelineRow): string {
+  return row.own ? messageText(row.event) : copyText(row);
+}
+
+/** One-click quote of a whole row, bounded at 600 code points by
+ *  buildRowQuoteText and prefixed per line with `> ` (the same shape
+ *  SelectionQuoteButton.formatQuote emits): insertQuote appends the
+ *  block and focuses the draft. Never reads beyond the row's text. */
+function quoteRow(row: TimelineRow): void {
+  const quoted = buildRowQuoteText(quoteText(row));
+  if (quoted) emit("quote", `${quoted.split("\n").map((line) => `> ${line}`).join("\n")}\n\n`);
+}
+
 function copyRow(row: TimelineRow): void {
   const text = copyText(row);
   if (!text) return;
@@ -1152,6 +1173,15 @@ onBeforeUnmount(() => {
                       :aria-label="t('copySelection')"
                       @click="copyRow(row)"
                     ><Check v-if="copiedKey === row.key" :size="14" /><Copy v-else :size="14" /></button>
+                    <button
+                      v-if="canQuote && buildRowQuoteText(quoteText(row))"
+                      type="button"
+                      class="timeline-meta-action grid place-items-center border-0 bg-transparent text-fg-muted hover:bg-fill-hover hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      data-test="timeline-quote"
+                      :title="t('quoteMessage')"
+                      :aria-label="t('quoteMessage')"
+                      @click="quoteRow(row)"
+                    ><Quote :size="14" /></button>
                   </div>
                 </div>
               </template>
