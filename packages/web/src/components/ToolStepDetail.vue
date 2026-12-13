@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { AlertTriangle, ChevronDown, ChevronUp, Clock3 } from "lucide-vue-next";
+import { AlertTriangle, Check, ChevronDown, ChevronUp, Clock3, Copy } from "lucide-vue-next";
 import type { ToolStepView } from "../lib/turn-parts";
+import { extractToolCommandText, extractToolOutputText } from "../lib/tool-step-copy";
 import ToolDetail from "./ToolDetail.vue";
 
 const props = defineProps<{ step: ToolStepView; hydrating?: boolean; locale?: string }>();
@@ -64,8 +65,99 @@ const duration = computed(() => {
   if (value < 60_000) return `${(value / 1_000).toFixed(value < 10_000 ? 1 : 0)}s`;
   return `${(value / 60_000).toFixed(1)}m`;
 });
-watch(() => props.step.toolCallId, () => { outputExpanded.value = false; });
+watch(() => props.step.toolCallId, () => { outputExpanded.value = false; resetStepCopy(); });
 function toggleOutput(): void { outputExpanded.value = !outputExpanded.value; }
+
+// One-click copy of the command / full output from the summary bar. The
+// copied text is the step's complete payload (extractTool*Copy), never
+// the collapsed rendering, so a folded long output still copies whole.
+const commandText = computed(() => extractToolCommandText(props.step));
+const outputCopyText = computed(() => extractToolOutputText(props.step));
+const copiedKind = ref<"command" | "output" | null>(null);
+const copyFailedKind = ref<"command" | "output" | null>(null);
+let copyTimer: ReturnType<typeof setTimeout> | null = null;
+/** Guards the async copy settle: a late resolution from a superseded copy,
+ *  a previous step, or an unmounted component must not write state or
+ *  arm a timer into whatever is current. */
+let copyEpoch = 0;
+let unmounted = false;
+function clearCopyTimer(): void {
+  if (copyTimer) clearTimeout(copyTimer);
+  copyTimer = null;
+}
+function resetStepCopy(): void {
+  copyEpoch += 1;
+  clearCopyTimer();
+  copiedKind.value = null;
+  copyFailedKind.value = null;
+}
+onBeforeUnmount(() => {
+  unmounted = true;
+  copyEpoch += 1;
+  clearCopyTimer();
+});
+
+/** Async clipboard first; a hidden readonly textarea via execCommand when
+ *  the async API is unavailable or rejected. Throws only when both paths
+ *  fail, so the button never claims a copy that did not happen. */
+async function writeStepClipboard(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // Permission-gated in some browsers; fall through to the textarea path.
+    }
+  }
+  if (typeof document.execCommand !== "function") throw new Error("clipboard-unavailable");
+  const active = document.activeElement as HTMLElement | null;
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.top = "-9999px";
+  area.style.opacity = "0";
+  document.body.appendChild(area);
+  area.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } finally {
+    area.remove();
+    active?.focus?.({ preventScroll: true });
+  }
+  if (!ok) throw new Error("clipboard-unavailable");
+}
+
+async function copyStep(kind: "command" | "output", text: string | null): Promise<void> {
+  if (!text) return;
+  const epoch = ++copyEpoch;
+  clearCopyTimer();
+  copiedKind.value = null;
+  copyFailedKind.value = null;
+  try {
+    await writeStepClipboard(text);
+    if (unmounted || epoch !== copyEpoch) return;
+    copiedKind.value = kind;
+  } catch {
+    if (unmounted || epoch !== copyEpoch) return;
+    copyFailedKind.value = kind;
+  }
+  copyTimer = setTimeout(() => {
+    copiedKind.value = null;
+    copyFailedKind.value = null;
+    copyTimer = null;
+  }, 1800);
+}
+
+const stepCopyLabels = computed(() => zh.value
+  ? { command: "复制命令", output: "复制输出", copied: "已复制", failed: "复制失败" }
+  : { command: "Copy command", output: "Copy output", copied: "Copied", failed: "Copy failed" });
+function stepCopyCaption(kind: "command" | "output"): string {
+  if (copiedKind.value === kind) return stepCopyLabels.value.copied;
+  if (copyFailedKind.value === kind) return stepCopyLabels.value.failed;
+  return stepCopyLabels.value[kind];
+}
 </script>
 
 <template>
@@ -80,6 +172,32 @@ function toggleOutput(): void { outputExpanded.value = !outputExpanded.value; }
       </span>
       <span v-if="duration" class="tool-step-duration" data-test="tool-step-duration">
         <Clock3 :size="11" />{{ duration }}
+      </span>
+      <span v-if="!hydrating && (commandText || outputCopyText)" class="tool-step-copy-actions">
+        <button
+          v-if="commandText"
+          type="button"
+          class="tool-step-copy-button"
+          data-test="tool-step-copy-command"
+          :aria-label="stepCopyLabels.command"
+          :title="stepCopyLabels.command"
+          @click="copyStep('command', commandText)"
+        >
+          <Check v-if="copiedKind === 'command'" :size="12" /><Copy v-else :size="12" />
+          <span class="tool-step-copy-caption" :class="{ 'is-failed': copyFailedKind === 'command' }" role="status">{{ stepCopyCaption('command') }}</span>
+        </button>
+        <button
+          v-if="outputCopyText"
+          type="button"
+          class="tool-step-copy-button"
+          data-test="tool-step-copy-output"
+          :aria-label="stepCopyLabels.output"
+          :title="stepCopyLabels.output"
+          @click="copyStep('output', outputCopyText)"
+        >
+          <Check v-if="copiedKind === 'output'" :size="12" /><Copy v-else :size="12" />
+          <span class="tool-step-copy-caption" :class="{ 'is-failed': copyFailedKind === 'output' }" role="status">{{ stepCopyCaption('output') }}</span>
+        </button>
       </span>
     </div>
 
@@ -150,13 +268,21 @@ function toggleOutput(): void { outputExpanded.value = !outputExpanded.value; }
 .tool-step-content.is-output-expanded :deep(.tool-detail-code),
 .tool-step-content.is-output-expanded :deep(.tool-detail-markdown) { max-height: none; }
 .tool-step-output-toggle { display: inline-flex; min-height: 2rem; align-items: center; justify-content: center; gap: 0.25rem; border: 1px solid var(--border); border-radius: var(--r-item); background: var(--surface); color: var(--fg-muted); padding: 0 0.625rem; font: inherit; font-size: 0.6875rem; cursor: pointer; }
+.tool-step-copy-actions { display: inline-flex; flex: none; flex-wrap: wrap; align-items: center; gap: 0.25rem; margin-left: auto; }
+.tool-step-copy-button { display: inline-flex; min-height: 1.5rem; align-items: center; gap: 0.25rem; border: 1px solid transparent; border-radius: var(--r-item); background: transparent; color: var(--fg-muted); padding: 0 0.375rem; font: inherit; font-size: 0.625rem; font-weight: 600; cursor: pointer; transition: background-color 120ms var(--ease), color 120ms var(--ease); }
+.tool-step-copy-button:hover, .tool-step-copy-button:focus-visible { background: var(--fill-hover); color: var(--fg); }
+.tool-step-copy-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tool-step-copy-caption { white-space: nowrap; }
+.tool-step-copy-caption.is-failed { color: rgb(var(--c-danger-text)); }
 .tool-step-output-toggle:hover { color: var(--fg); }
 .tool-step-output-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 480px), (pointer: coarse) {
   .tool-step-output-toggle { min-height: 2.75rem; }
+  .tool-step-copy-button { min-height: 2.75rem; padding: 0 0.5rem; }
 }
 @media (prefers-reduced-motion: reduce) {
   .tool-step-content :deep(.tool-detail-code),
   .tool-step-content :deep(.tool-detail-markdown) { transition: none; }
+  .tool-step-copy-button { transition: none; }
 }
 </style>
