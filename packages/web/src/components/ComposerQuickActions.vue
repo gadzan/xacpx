@@ -44,7 +44,10 @@ const zh = computed(() => props.locale === "zh");
 const heading = computed(() => (zh.value ? "推荐指令" : "Suggested"));
 
 function hint(action: QuickActionEntry): string {
-  const override = props.hints?.[action.id];
+  // Own keys only: a chip id is any non-empty string, and `constructor` or
+  // `toString` are ordinary names that would otherwise read an inherited
+  // function off the override map and print it as this chip's promise.
+  const override = props.hints && Object.hasOwn(props.hints, action.id) ? props.hints[action.id] : undefined;
   if (override) return `${action.label} — ${override}`;
   return action.description ? `${action.label} — ${action.description}` : action.label;
 }

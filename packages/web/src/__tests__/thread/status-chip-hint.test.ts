@@ -35,13 +35,18 @@ function store() {
 
 /** A plugin taking over the /status chip through the public contract. */
 async function chipHost(text: string, label = "/status plugin"): Promise<PluginUIHost> {
+  return hostRegistering([{ id: "core:status", label, text, description: PLUGIN_COPY, priority: 20 }]);
+}
+
+/** Any plugin chip registered through the same public contract. */
+async function hostRegistering(registrations: { id: string; label: string; text: string; description: string; priority?: number }[]): Promise<PluginUIHost> {
   const host = new PluginUIHost({
     store: store(),
     safeMode: false,
     getState: () => workbenchState(),
     loadModule: async () => ({
       activate(ui: WorkbenchUI) {
-        ui.registerQuickAction({ id: "core:status", label, text, description: PLUGIN_COPY, priority: 20 });
+        for (const registration of registrations) ui.registerQuickAction(registration);
       },
     }),
   });
@@ -164,4 +169,35 @@ describe("the /status chip hint in a conversation pinned to official", () => {
     wrapper.unmount();
     host.dispose();
   });
+});
+
+// A plugin may name its chip anything non-empty, and `constructor` / `toString`
+// are ordinary names in Object.prototype. Reading the host's hint overrides
+// with a plain index would then find an inherited function instead of nothing
+// and print it as the chip's promise.
+describe("a non-/status chip named like a prototype member", () => {
+  for (const id of ["constructor", "toString"]) {
+    it(`still shows its own description under the id ${id}`, async () => {
+      const host = await hostRegistering([{ id, label: "/deploy now", text: "/deploy now", description: "Ships the app" }]);
+      // Both conversations: the override map is empty here, which is exactly
+      // the shape that used to leak an inherited key.
+      for (const thread of [pinned(), { settings: {} }]) {
+        const wrapper = mountComposer(host, replacedCatalogRow(), thread);
+        const chip = wrapper.find(`[data-test="composer-quick-action"][data-action-id="${id}"]`);
+        expect(chip.exists()).toBe(true);
+        expect(chip.attributes("title")).toBe("/deploy now — Ships the app");
+        expect(chip.attributes("aria-label")).toBe("/deploy now — Ships the app");
+        // The chip still works: picking it fills its own insert and sends nothing.
+        // (Drafts are cached per draft key across mounts, so start from empty.)
+        const textarea = wrapper.get('[data-test="thread-composer-text"]');
+        await textarea.setValue("");
+        await chip.trigger("click");
+        await nextTick();
+        expect((textarea.element as HTMLTextAreaElement).value).toBe("/deploy now");
+        expect(wrapper.emitted("send")).toBeUndefined();
+        wrapper.unmount();
+      }
+      host.dispose();
+    });
+  }
 });
