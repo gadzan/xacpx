@@ -1,13 +1,13 @@
 <script lang="ts">
 export type MobileWorkbenchAction = "files" | "terminal" | "desktop" | "sessions" | "search" | "inbox" | "split" | "create";
-export type MobileConversationAction = "trace" | "members" | "policy" | "persona" | "worktree" | "roundtable" | "fork" | "clear" | "archive" | "delete" | "collab" | "export-markdown";
+export type MobileConversationAction = "trace" | "members" | "policy" | "persona" | "worktree" | "roundtable" | "fork" | "clear" | "archive" | "delete" | "collab" | "export-markdown" | "copy-markdown";
 </script>
 
 <script setup lang="ts">
 import { computed, ref, watch, type Component } from "vue";
 import { useI18n } from "vue-i18n";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
-import { Activity, Archive, ArchiveRestore, ArrowLeftRight, ChevronDown, ChevronRight, Columns2, Download, ExternalLink, FileText, FolderGit2, FolderTree, GitBranch, GitFork, GitPullRequest, Inbox, List, MessagesSquare, Monitor, Plus, RotateCcw, Search, Shield, Sparkles, TerminalSquare, Trash2, Users } from "lucide-vue-next";
+import { Activity, Archive, ArchiveRestore, ArrowLeftRight, ChevronDown, ChevronRight, Columns2, Copy, Download, ExternalLink, FileText, FolderGit2, FolderTree, GitBranch, GitFork, GitPullRequest, Inbox, List, MessagesSquare, Monitor, Plus, RotateCcw, Search, Shield, Sparkles, TerminalSquare, Trash2, Users } from "lucide-vue-next";
 import type { BotAvatarConfig } from "../lib/bot-avatar/types";
 import { botDisabled, botLinkedWorkspaces, threadProfileId } from "../lib/bot-group-api";
 import type { UsageSnapshot } from "../lib/turn-parts";
@@ -241,6 +241,7 @@ const groups = computed((): { id: string; label: string; rows: Row[] }[] => {
       { testId: "thread-collab-open", label: appT("collab.title"), icon: ArrowLeftRight, run: conversation("collab"), show: collabAvailable.value && Boolean(props.thread) },
       { testId: "thread-fork", label: t("forkThread"), icon: GitFork, run: conversation("fork"), show: capabilities.fork },
       { testId: "thread-export-markdown", label: t("exportMarkdown"), icon: Download, run: conversation("export-markdown"), show: Boolean(props.thread) },
+      { testId: "thread-copy-markdown", label: t("copyMarkdown"), icon: Copy, run: conversation("copy-markdown"), show: Boolean(props.thread) },
       { testId: "thread-clear", label: t("clearContext"), icon: RotateCcw, run: conversation("clear") },
       { testId: "thread-archive", label: t(archived.value ? "unarchiveThread" : "archiveThread"), icon: archived.value ? ArchiveRestore : Archive, run: conversation("archive") },
       { testId: "thread-delete", label: t("deleteThread"), icon: Trash2, run: conversation("delete"), show: kind.value === "topic" || kind.value === "session", danger: true },

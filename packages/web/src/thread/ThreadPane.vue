@@ -872,6 +872,55 @@ function exportMarkdown(): void {
   const key = current?.hasMore ? "exportMarkdownLoadedDone" : "exportMarkdownDone";
   pluginHost?.toast(t(key).replace("{count}", () => String(messageCount)));
 }
+
+async function writeClipboardText(markdown: string): Promise<boolean> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(markdown);
+      return true;
+    } catch {
+      // Non-secure contexts and permission prompts can block the async API.
+    }
+  }
+  if (typeof document.execCommand !== "function") return false;
+  const focused = document.activeElement;
+  const area = document.createElement("textarea");
+  area.value = markdown;
+  area.readOnly = true;
+  area.style.cssText = "position:fixed;top:0;left:0;opacity:0;pointer-events:none";
+  document.body.append(area);
+  try {
+    area.select();
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    area.remove();
+    if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
+  }
+}
+
+/** Copy the currently loaded conversation to the clipboard; older history
+ *  still on the server is named honestly in the partial toast. */
+async function copyMarkdown(): Promise<void> {
+  const current = pane.value;
+  const { markdown, messageCount } = formatThreadMarkdown({
+    title: current?.thread?.title ?? "",
+    events: current?.events ?? [],
+    members: composerMembers.value,
+    locale: resolveThreadLocale(props.locale),
+  });
+  if (messageCount === 0) {
+    pluginHost?.toast(t("exportMarkdownEmpty"));
+    return;
+  }
+  if (!(await writeClipboardText(markdown))) {
+    pluginHost?.toast(t("copyMarkdownFailed"));
+    return;
+  }
+  const key = current?.hasMore ? "copyMarkdownPartial" : "copyMarkdownSuccess";
+  pluginHost?.toast(t(key).replace("{count}", () => String(messageCount)));
+}
 function openTrace(turnId?: string): void {
   if (turnId) {
     traceTurnId.value = turnId;
@@ -1034,6 +1083,7 @@ function openMobileConversationAction(action: MobileConversationAction): void {
       case "roundtable": openGroupView("roundtable"); return;
       case "collab": openCollab(); return;
       case "export-markdown": exportMarkdown(); return;
+      case "copy-markdown": void copyMarkdown(); return;
     }
   });
 }
@@ -1087,6 +1137,7 @@ function botRemoved(): void {
       @trace="openTrace()"
       @collab="openCollab"
       @export-markdown="exportMarkdown"
+      @copy-markdown="copyMarkdown"
       :locale="locale"
     />
 
