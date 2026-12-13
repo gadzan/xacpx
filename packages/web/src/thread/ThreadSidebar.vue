@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Archive, ChevronRight, FolderTree, LayoutGrid, LayoutList, Plus, RefreshCw, Search } from "lucide-vue-next";
+import { Archive, Bell, ChevronRight, FolderTree, LayoutGrid, LayoutList, Plus, RefreshCw, Search } from "lucide-vue-next";
 import type { Thread, ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope } from "./store";
 import { useThreadStore } from "./store";
@@ -13,6 +13,7 @@ import { avatarForThread, threadAvatarMembers, threadSettings } from "../lib/bot
 import { botDisabled, setBotDisabled } from "../lib/bot-group-api";
 import { loadBotsViewMode, loadPinnedThreads, loadReadSequences, saveBotsViewMode, savePinnedThreads, saveReadSequences, threadPinKey, THREAD_BOTS_VIEW_STORAGE_KEY, THREAD_PINS_STORAGE_KEY, THREAD_READ_SEQUENCES_STORAGE_KEY, type SidebarBotViewMode } from "../lib/sidebar-prefs";
 import ThreadSidebarRow from "../components/ThreadSidebarRow.vue";
+import { countAttention, needsAttention, type SidebarAttentionSignals } from "../lib/sidebar-filter";
 import BrandLogo from "../components/BrandLogo.vue";
 import type { AvatarMember } from "../components/GroupAvatarStack.vue";
 import BotRemovalDialog from "../components/BotRemovalDialog.vue";
@@ -53,6 +54,7 @@ const directCreateEntry = computed(() => createKinds.value.find((entry) => entry
 const groupCreateEntry = computed(() => createKinds.value.find((entry) => entry.kind === "group"));
 const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
 const search = ref("");
+const attentionOnly = ref(false);
 const expanded = ref<Record<string, boolean>>({});
 const groupExpanded = ref<Record<string, boolean>>({});
 const archiveExpanded = ref<Record<string, boolean>>({});
@@ -177,9 +179,56 @@ function matchesSearch(instanceId: string, thread: Thread): boolean {
     || agentLabel(thread).toLowerCase().includes(query);
 }
 
+function attentionSignals(instanceId: string, thread: Thread): SidebarAttentionSignals {
+  return {
+    running: isRunning(instanceId, thread),
+    needsYou: needsYouCount(instanceId, thread),
+    queued: hasQueuedTurn(instanceId, thread),
+    unread: unreadCount(instanceId, thread),
+  };
+}
+
+function matchesAttention(instanceId: string, thread: Thread): boolean {
+  return needsAttention(attentionSignals(instanceId, thread));
+}
+
+function matchesVisible(instanceId: string, thread: Thread): boolean {
+  if (!matchesSearch(instanceId, thread)) return false;
+  if (!attentionOnly.value) return true;
+  if (thread.status === "archived" && !matchesAttention(instanceId, thread)) return false;
+  return matchesAttention(instanceId, thread) || isBotKind(thread.kind);
+}
+
+function ancestorAttentionVisible(instanceId: string, thread: Thread): boolean {
+  let parentId = thread.parentThreadId;
+  const seen = new Set<string>([thread.id]);
+  while (parentId && !seen.has(parentId)) {
+    seen.add(parentId);
+    const parent = store.threadsForKinds(instanceId, SIDEBAR_KINDS).find((candidate) => candidate.id === parentId);
+    if (!parent || !matchesSearch(instanceId, parent)) return false;
+    if (matchesAttention(instanceId, parent)) return true;
+    parentId = parent.parentThreadId;
+  }
+  return false;
+}
+
+function botMatchesVisible(instanceId: string, thread: Thread): boolean {
+  if (!attentionOnly.value) return matchesSearch(instanceId, thread);
+  if (thread.kind !== "topic") return hasAttentionDescendant(instanceId, thread) || (matchesSearch(instanceId, thread) && matchesAttention(instanceId, thread));
+  return matchesSearch(instanceId, thread) && matchesAttention(instanceId, thread);
+}
+
+function hasAttentionDescendant(instanceId: string, thread: Thread): boolean {
+  const children = store.threadsForKinds(instanceId, SIDEBAR_KINDS).filter((candidate) => candidate.parentThreadId === thread.id && isBotKind(candidate.kind));
+  return children.some((child) => (matchesSearch(instanceId, child) && matchesAttention(instanceId, child)) || hasAttentionDescendant(instanceId, child));
+}
+
 function visibleThreads(instanceId: string): Thread[] {
   void listRevision.value;
-  return store.threadsForKinds(instanceId, SIDEBAR_KINDS).filter((thread) => matchesSearch(instanceId, thread));
+  return store.threadsForKinds(instanceId, SIDEBAR_KINDS).filter((thread) => {
+    if (isBotKind(thread.kind)) return botMatchesVisible(instanceId, thread);
+    return matchesVisible(instanceId, thread);
+  });
 }
 
 function isExpanded(key: string): boolean {
@@ -488,12 +537,17 @@ function open(instanceId: string, thread: Thread, split: boolean): void {
   emit("open", { scope: { instanceId, threadId: thread.id }, split });
 }
 
-const visibleSessionThreads = computed(() => allThreads.value.filter((entry) => isSessionKind(entry.thread.kind) && matchesSearch(entry.instanceId, entry.thread)));
-const visibleBotThreads = computed(() => allThreads.value.filter((entry) => isBotKind(entry.thread.kind) && matchesSearch(entry.instanceId, entry.thread)));
+const visibleSessionThreads = computed(() => allThreads.value.filter((entry) => isSessionKind(entry.thread.kind) && matchesVisible(entry.instanceId, entry.thread)));
+const visibleBotThreads = computed(() => allThreads.value.filter((entry) => isBotKind(entry.thread.kind) && botMatchesVisible(entry.instanceId, entry.thread)));
 const botInstanceIds = computed(() => instanceIds.value.filter((instanceId) => botCountFor(instanceId) > 0));
 const sessionInstanceIds = computed(() => instanceIds.value.filter((instanceId) => sessionCountFor(instanceId) > 0));
 const hasSearchQuery = computed(() => search.value.trim().length > 0);
 const noSearchResults = computed(() => hasSearchQuery.value && visibleBotThreads.value.length === 0 && visibleSessionThreads.value.length === 0);
+const attentionSessionCount = computed(() => countAttention(sessionThreads.value, (entry) => attentionSignals(entry.instanceId, entry.thread)));
+const attentionBotCount = computed(() => countAttention(botThreads.value, (entry) => attentionSignals(entry.instanceId, entry.thread)));
+const attentionCount = computed(() => attentionSessionCount.value + attentionBotCount.value);
+const noAttentionResults = computed(() => attentionOnly.value && visibleBotThreads.value.length === 0 && visibleSessionThreads.value.length === 0);
+const attentionLabel = computed(() => resolveThreadLocale(props.locale) === "zh" ? "待处理" : "Attention");
 // While searching, create entries stay hidden for every machine: the search
 // is looking for existing bots/sessions. Empty-machine entries are also
 // gated on this; per-instance section headers only render for instances
@@ -728,6 +782,20 @@ defineExpose({ refresh });
         />
       </label>
 
+      <div class="thread-sidebar-filter-row">
+        <button
+          type="button"
+          class="thread-sidebar-attention-filter"
+          data-test="sidebar-filter-attention"
+          :aria-pressed="attentionOnly"
+          @click="attentionOnly = !attentionOnly"
+        >
+          <Bell :size="13" aria-hidden="true" />
+          <span>{{ attentionLabel }}</span>
+          <span v-if="attentionCount > 0" class="thread-sidebar-attention-count" data-test="sidebar-filter-attention-count">{{ attentionCount }}</span>
+        </button>
+      </div>
+
       <PluginSlot name="sidebar.tabs" :context="sidebarContext" :context-key="sidebarContextKey" />
 
       <p v-if="error" class="thread-sidebar-error" role="alert">{{ error }}</p>
@@ -757,7 +825,11 @@ defineExpose({ refresh });
       </div>
 
       <div class="thread-sidebar-scroll">
-        <p v-if="noSearchResults" class="thread-sidebar-empty" data-test="thread-sidebar-no-results">{{ t('noSearchResults') }}</p>
+        <div v-if="noAttentionResults" class="thread-sidebar-empty thread-sidebar-attention-empty" data-test="sidebar-filter-attention-empty">
+          <span>{{ resolveThreadLocale(locale) === 'zh' ? '当前没有待处理会话' : 'No threads need attention right now' }}</span>
+          <button type="button" data-test="sidebar-filter-attention-reset" @click="attentionOnly = false">{{ resolveThreadLocale(locale) === 'zh' ? '显示全部' : 'Show all' }}</button>
+        </div>
+        <p v-else-if="noSearchResults" class="thread-sidebar-empty" data-test="thread-sidebar-no-results">{{ t('noSearchResults') }}</p>
         <div v-if="!noSearchResults && quietEmptyBotInstanceIds.length && (directCreateEntry || groupCreateEntry)" class="thread-sidebar-quick-create" data-sidebar-quick-create>
           <template v-for="instanceId in quietEmptyBotInstanceIds" :key="instanceId">
             <button v-if="directCreateEntry" type="button" data-test="thread-create-direct" :data-instance-id="instanceId" :title="`${createActionLabel(directCreateEntry, 'newBot')} · ${displayInstanceName(store, instanceId)}`" @click="chooseCreate(instanceId, 'direct')">{{ createActionLabel(directCreateEntry, 'newBot') }} · {{ displayInstanceName(store, instanceId) }}</button>
@@ -1117,6 +1189,69 @@ defineExpose({ refresh });
   background: var(--raised);
   box-shadow: inset 0 0 0 1px var(--hairline-strong), var(--shadow-select);
 }
+.thread-sidebar-filter-row {
+  display: flex;
+  margin: 0 0.5rem 0.375rem;
+}
+.thread-sidebar-attention-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  min-height: 1.75rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--fg-muted);
+  padding: 0.1875rem 0.5625rem;
+  font: inherit;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.thread-sidebar-attention-filter:hover { color: var(--fg); background: var(--fill-hover); }
+.thread-sidebar-attention-filter[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.thread-sidebar-attention-filter:focus-visible,
+.thread-sidebar-attention-empty button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.thread-sidebar-attention-count {
+  min-width: 1.1rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  padding: 0 0.25rem;
+  font-size: 0.625rem;
+  line-height: 1.35;
+  text-align: center;
+}
+.thread-sidebar-attention-filter[aria-pressed="false"] .thread-sidebar-attention-count {
+  background: var(--fill-strong);
+  color: var(--fg-muted);
+}
+.thread-sidebar-attention-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.thread-sidebar-attention-empty button {
+  min-height: 1.75rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--accent);
+  padding: 0.25rem 0.625rem;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
 .thread-sidebar-search input {
   min-width: 0;
   flex: 1;
@@ -1408,6 +1543,8 @@ defineExpose({ refresh });
   }
 }
 @media (pointer: coarse) {
+  .thread-sidebar-attention-filter { min-height: 44px; padding: 0.375rem 0.75rem; }
+  .thread-sidebar-attention-empty button { min-height: 44px; padding: 0.375rem 0.75rem; }
   .thread-instance-toggle, .thread-session-group-toggle, .thread-archive-toggle, .thread-disabled-toggle {
     min-height: 44px;
   }
@@ -1415,6 +1552,7 @@ defineExpose({ refresh });
   .thread-row-main { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
+  .thread-sidebar-attention-filter, .thread-sidebar-attention-empty button { transition: none; }
   .thread-instance-chevron, .thread-sidebar-view-controls button, .thread-session-group-toggle, .thread-archive-toggle, .thread-disabled-toggle, .thread-load-more, .thread-sidebar-quick-create button { transition: none; }
   .spinning { animation: none; }
 }
