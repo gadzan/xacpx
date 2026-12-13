@@ -74,6 +74,14 @@ describe("formatDayDividerLabel", () => {
     expect(formatDayDividerLabel("2026-11-01", "en", dstNow)).toBe("Yesterday");
     expect(formatDayDividerLabel("2026-11-02", "en", dstNow)).toBe("Today");
   });
+
+  it("returns an empty string (never throws) for malformed day keys", () => {
+    for (const bad of ["garbage", "", "2026-02-31", "2026-13-01", "26-12-12", "2026/12/12"]) {
+      expect(() => formatDayDividerLabel(bad, "en", NOW)).not.toThrow();
+      expect(formatDayDividerLabel(bad, "en", NOW)).toBe("");
+      expect(formatDayDividerLabel(bad, "zh", NOW)).toBe("");
+    }
+  });
 });
 
 describe("formatFullTimestamp", () => {

@@ -42,8 +42,15 @@ function dayKeyOf(date: Date): string {
  * `12月12日`/`Dec 12`, or with the year `2025年11月3日`/`Nov 3, 2025`.
  */
 export function formatDayDividerLabel(dayKey: string, locale: "zh" | "en", now: Date = new Date()): string {
-  const [year, month, day] = dayKey.split("-").map(Number);
-  const date = new Date(year, (month ?? 1) - 1, day ?? 1);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dayKey);
+  if (!match) return "";
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(year, month - 1, day);
+  // Calendar read-back: rejects overflow dates such as 2026-02-31,
+  // which the Date constructor would otherwise roll into March.
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return "";
   const diff = localDayDiff(date, now);
   if (diff === 0) return locale === "zh" ? "今天" : "Today";
   if (diff === 1) return locale === "zh" ? "昨天" : "Yesterday";
