@@ -5,6 +5,7 @@ import { flushPromises } from "@vue/test-utils";
 import ToolStepDetail from "../../components/ToolStepDetail.vue";
 import { extractToolCommandText, extractToolOutputText } from "../../lib/tool-step-copy";
 import type { ToolStepView } from "../../lib/turn-parts";
+import { deferred } from "./helpers";
 
 function step(overrides: Partial<ToolStepView> = {}): ToolStepView {
   return {
@@ -114,6 +115,22 @@ describe("extractToolOutputText", () => {
     expect(extractToolOutputText(step({}))).toBeNull();
     expect(extractToolOutputText(step({ rawOutput: "  " }))).toBeNull();
     expect(extractToolOutputText(step({ rawOutput: [], error: " " }))).toBeNull();
+  });
+
+  it("falls back to content when rawOutput extracts blank", () => {
+    expect(extractToolOutputText(step({ rawOutput: "", content: "from content" }))).toBe("from content");
+    expect(extractToolOutputText(step({ rawOutput: [], content: "from content" }))).toBe("from content");
+    // A real raw output still wins over content.
+    expect(extractToolOutputText(step({ rawOutput: "real", content: "from content" }))).toBe("real");
+  });
+
+  it("treats an empty object as empty output, never a literal {}", () => {
+    expect(extractToolOutputText(step({ rawOutput: {} }))).toBeNull();
+    expect(extractToolOutputText(step({ rawOutput: {}, content: "from content" }))).toBe("from content");
+  });
+
+  it("does not prefix a whitespace-only output before the error", () => {
+    expect(extractToolOutputText(step({ status: "error", rawOutput: "  ", error: "boom" }))).toBe("boom");
   });
 });
 
@@ -225,6 +242,26 @@ describe("ToolStepDetail one-click copy", () => {
     vi.advanceTimersByTime(2_000);
     await nextTick();
     expect(wrapper.get('[data-test="tool-step-copy-output"]').text()).toContain("Copy output");
+    wrapper.unmount();
+  });
+
+  it("ignores a late clipboard settle after the step switches mid-copy", async () => {
+    const pending = deferred<void>();
+    stubClipboard(() => pending.promise);
+    const wrapper = mountStep(step({ toolCallId: "call-1", rawOutput: "first output" }));
+    await flush();
+    // Start the copy; the clipboard promise stays in flight.
+    void wrapper.get('[data-test="tool-step-copy-output"]').trigger("click");
+    await flush();
+    // Switch steps while the old copy is still pending: epoch advances.
+    await wrapper.setProps({ step: step({ toolCallId: "call-2", title: "Read", rawOutput: "second output" }) });
+    await nextTick();
+    pending.resolve(undefined);
+    await flush();
+    const label = wrapper.get('[data-test="tool-step-copy-output"]').text();
+    expect(label).toContain("Copy output");
+    expect(label).not.toContain("Copied");
+    expect(label).not.toContain("Copy failed");
     wrapper.unmount();
   });
 

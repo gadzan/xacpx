@@ -71,6 +71,9 @@ const OUTPUT_KEYS = ["stdout", "stderr", "output", "text"] as const;
 function outputTextOf(value: unknown): string {
   const record = recordOf(value);
   if (record) {
+    // An empty object is empty output (same rule as an empty array),
+    // never a literal "{}" to copy.
+    if (Object.keys(record).length === 0) return "";
     const parts: string[] = [];
     for (const key of OUTPUT_KEYS) {
       const field = record[key];
@@ -84,17 +87,20 @@ function outputTextOf(value: unknown): string {
 }
 
 /**
- * The complete, untruncated output text of a step: raw output (or content
- * when there is no raw output), plus `step.error` appended when it is not
- * already part of that text — the same rule the error banner uses. An
- * error-only step copies just the error. Blank everywhere → null.
+ * The complete, untruncated output text of a step: raw output, falling
+ * back to content when the raw output extracts to blank, plus
+ * `step.error` appended when it is not already part of that text — the
+ * same rule the error banner uses. An error-only step copies just the
+ * error. Blank everywhere → null.
  */
 export function extractToolOutputText(step: ToolStepView): string | null {
-  const raw = step.rawOutput ?? step.content;
-  let text = raw === undefined || raw === null ? "" : outputTextOf(raw);
+  let text = step.rawOutput === undefined || step.rawOutput === null ? "" : outputTextOf(step.rawOutput);
+  if (!text.trim()) {
+    text = step.content === undefined || step.content === null ? "" : outputTextOf(step.content);
+  }
   const error = step.error?.trim() ?? "";
   if (error && !text.includes(error)) {
-    text = text ? `${text}\n${step.error}` : (step.error ?? "");
+    text = text.trim() ? `${text}\n${step.error}` : (step.error ?? "");
   }
   return text.trim() ? text : null;
 }

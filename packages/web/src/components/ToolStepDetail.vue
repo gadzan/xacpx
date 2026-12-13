@@ -76,16 +76,26 @@ const outputCopyText = computed(() => extractToolOutputText(props.step));
 const copiedKind = ref<"command" | "output" | null>(null);
 const copyFailedKind = ref<"command" | "output" | null>(null);
 let copyTimer: ReturnType<typeof setTimeout> | null = null;
+/** Guards the async copy settle: a late resolution from a superseded copy,
+ *  a previous step, or an unmounted component must not write state or
+ *  arm a timer into whatever is current. */
+let copyEpoch = 0;
+let unmounted = false;
 function clearCopyTimer(): void {
   if (copyTimer) clearTimeout(copyTimer);
   copyTimer = null;
 }
 function resetStepCopy(): void {
+  copyEpoch += 1;
   clearCopyTimer();
   copiedKind.value = null;
   copyFailedKind.value = null;
 }
-onBeforeUnmount(clearCopyTimer);
+onBeforeUnmount(() => {
+  unmounted = true;
+  copyEpoch += 1;
+  clearCopyTimer();
+});
 
 /** Async clipboard first; a hidden readonly textarea via execCommand when
  *  the async API is unavailable or rejected. Throws only when both paths
@@ -121,13 +131,16 @@ async function writeStepClipboard(text: string): Promise<void> {
 
 async function copyStep(kind: "command" | "output", text: string | null): Promise<void> {
   if (!text) return;
+  const epoch = ++copyEpoch;
   clearCopyTimer();
   copiedKind.value = null;
   copyFailedKind.value = null;
   try {
     await writeStepClipboard(text);
+    if (unmounted || epoch !== copyEpoch) return;
     copiedKind.value = kind;
   } catch {
+    if (unmounted || epoch !== copyEpoch) return;
     copyFailedKind.value = kind;
   }
   copyTimer = setTimeout(() => {
