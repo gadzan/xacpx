@@ -32,6 +32,7 @@ import { forkOriginFor } from "../lib/topic-nav";
 import type { ThreadCommandSummary, ThreadComposerPayload } from "./types";
 import { toSendAttachment } from "../lib/attachments";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
+import { buildExportFilename, formatThreadMarkdown } from "./export-markdown";
 import { displayInstanceName } from "./instance-name";
 import { avatarForThread, rememberThreadAvatar, threadAvatarMembers } from "../lib/bot-avatar-state";
 import { botDisabled, groupDescription } from "../lib/bot-group-api";
@@ -799,6 +800,39 @@ async function declineInteraction(action: "decline" | "cancel"): Promise<void> {
   }
 }
 
+/** Export the currently loaded conversation as a .md download. Only the
+ *  loaded page is in hand, so when older history exists the toast says
+ *  "loaded messages" honestly instead of implying a full export. */
+function exportMarkdown(): void {
+  const current = pane.value;
+  const events = current?.events ?? [];
+  const { markdown, messageCount } = formatThreadMarkdown({
+    title: current?.thread?.title ?? "",
+    events,
+    // composerMembers already resolved profileId -> display name via
+    // threadAvatarMembers; pane.members (RpcMember) carries no name.
+    members: composerMembers.value,
+    locale: resolveThreadLocale(props.locale),
+  });
+  if (messageCount === 0) {
+    pluginHost?.toast(t("exportMarkdownEmpty"));
+    return;
+  }
+  const filename = buildExportFilename(current?.thread?.title ?? "", current?.thread?.id);
+  const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  // Mounted briefly so strict engines (Safari) dispatch the download;
+  // the object URL is released on the next tick, after the click.
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+  const key = current?.hasMore ? "exportMarkdownLoadedDone" : "exportMarkdownDone";
+  pluginHost?.toast(t(key).replace("{count}", () => String(messageCount)));
+}
 function openTrace(turnId?: string): void {
   if (turnId) {
     traceTurnId.value = turnId;
@@ -960,6 +994,7 @@ function openMobileConversationAction(action: MobileConversationAction): void {
       case "worktree": openWorktree(); return;
       case "roundtable": openGroupView("roundtable"); return;
       case "collab": openCollab(); return;
+      case "export-markdown": exportMarkdown(); return;
     }
   });
 }
@@ -1012,6 +1047,7 @@ function botRemoved(): void {
       @roundtable="openGroupView('roundtable')"
       @trace="openTrace()"
       @collab="openCollab"
+      @export-markdown="exportMarkdown"
       :locale="locale"
     />
 
