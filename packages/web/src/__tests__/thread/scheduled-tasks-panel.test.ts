@@ -351,11 +351,7 @@ describe("ScheduledTasksPanel", () => {
     await wrapper.vm.$nextTick();
     const presetSelect = wrapper.get('[data-test="scheduled-trigger"]').element as HTMLSelectElement;
     expect(presetSelect.value).toBe("keep-interval");
-    // jsdom freezes dynamically inserted option text at insertion time, so
-    // assert the option exists for the exact spacing instead of its minutes:
-    // the value-level guarantees below (no trigger sent / hourly sent) are
-    // the behavioral contract; real browsers re-render the text correctly.
-    expect([...presetSelect.options].map((option) => option.value)).toContain("keep-interval");
+    expect(presetSelect.options[presetSelect.selectedIndex].text).toBe("Keep current (every 5 minutes)");
 
     // Rename only: no trigger is sent, so the 300_000 spacing survives.
     await wrapper.get('[data-test="scheduled-name"]').setValue("Renamed check");
@@ -375,6 +371,39 @@ describe("ScheduledTasksPanel", () => {
     const updates = harness.fake.calls.filter((call) => call.name === "plugin.scheduler.update");
     expect(updates).toHaveLength(2);
     expect(updates[1]).toMatchObject({ input: { id: "job-interval", trigger: { type: "interval", ms: 3_600_000 } } });
+
+    // The keep-interval option must survive switching away and back: pick
+    // hourly, then keep-interval again — the form key returns to its
+    // initial value, so saving still sends no trigger.
+    let fiveMinute = { ...job("job-interval", "session-1", "Five minute check"), text: "Check things", trigger: { type: "interval" as const, ms: 300_000 } };
+    const harness2 = schedulerStore([fiveMinute], {
+      "plugin.scheduler.list": () => ({ jobs: [fiveMinute] }),
+      "plugin.scheduler.update": (input: unknown) => {
+        const patch = input as { id: string; name?: string; text?: string; trigger?: { type: "interval"; ms: number } };
+        fiveMinute = {
+          ...fiveMinute,
+          name: patch.name ?? fiveMinute.name,
+          text: patch.text ?? fiveMinute.text,
+          trigger: patch.trigger ?? fiveMinute.trigger,
+        };
+        return { job: fiveMinute };
+      },
+    });
+    const wrapper2 = mount(ScheduledTasksPanel, { props: { store: harness2.store, instanceId: "i1", locale: "en" } });
+    await flushPromises();
+    await wrapper2.get('[data-test="scheduled-edit"]').trigger("click");
+    await flushPromises();
+    await wrapper2.get('[data-test="scheduled-trigger"]').setValue("hourly");
+    await flushPromises();
+    const stillThere = wrapper2.get('[data-test="scheduled-trigger"]').element as HTMLSelectElement;
+    expect([...stillThere.options].map((option) => option.value)).toContain("keep-interval");
+    await wrapper2.get('[data-test="scheduled-trigger"]').setValue("keep-interval");
+    await wrapper2.get('[data-test="scheduled-composer"]').trigger("submit");
+    await flushPromises();
+    const backUpdate = harness2.fake.calls.find((call) => call.name === "plugin.scheduler.update");
+    expect((backUpdate?.input as Record<string, unknown>).trigger).toBeUndefined();
+    expect(fiveMinute.trigger).toEqual({ type: "interval", ms: 300_000 });
+    wrapper2.unmount();
     wrapper.unmount();
   });
 });

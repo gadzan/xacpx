@@ -153,6 +153,7 @@ function toggleCreateComposer(): void {
 
 function startEdit(job: OwnedScheduledJob): void {
   if (busy.value || pendingToggleIds.value.has(job.id) || pendingRunIds.value.has(job.id)) return;
+  editingIntervalMs.value = null;
   editingJob.value = job;
   threadId.value = job.threadId;
   name.value = job.name;
@@ -166,7 +167,7 @@ function startEdit(job: OwnedScheduledJob): void {
     // keep-interval records the exact original spacing so leaving the
     // preset untouched sends no trigger at all.
     creationPreset.value = job.trigger.ms === 3_600_000 ? "hourly" : "keep-interval";
-    editingIntervalMs.value = job.trigger.ms;
+    if (job.trigger.ms !== 3_600_000) editingIntervalMs.value = job.trigger.ms;
     onceAt.value = "";
     cron.value = "0 9 * * *";
   } else if (job.trigger.expression === "0 9 * * *") {
@@ -643,7 +644,7 @@ const overrideContextKey = computed(() => [
           <label class="field"><span>{{ zh ? "会话" : "Thread" }}</span><select v-model="threadId" data-test="scheduled-thread"><option value="">—</option><option v-for="thread in threadOptions" :key="thread.id" :value="thread.id">{{ thread.title || thread.id }}</option></select></label>
           <label class="field"><span>{{ zh ? "名称" : "Name" }}</span><input v-model="name" data-test="scheduled-name" /></label>
           <label class="field"><span>{{ zh ? "内容" : "Prompt" }}</span><textarea v-model="text" rows="3" required data-test="scheduled-text" /></label>
-          <label class="field"><span>{{ zh ? "常用预设" : "Preset" }}</span><select v-model="creationPreset" data-test="scheduled-trigger"><option value="daily">{{ zh ? "每天 09:00" : "Every day at 09:00" }}</option><option value="hourly">{{ zh ? "每小时" : "Every hour" }}</option><option v-if="creationPreset === 'keep-interval'" value="keep-interval">{{ zh ? `保持当前（每 ${Math.round((editingIntervalMs ?? 0) / 60_000)} 分钟）` : `Keep current (every ${Math.round((editingIntervalMs ?? 0) / 60_000)} minutes)` }}</option><option value="once">{{ zh ? "一次性" : "Once" }}</option><option value="cron">{{ zh ? "自定义 Cron" : "Custom Cron" }}</option></select></label>
+          <label class="field"><span>{{ zh ? "常用预设" : "Preset" }}</span><select v-model="creationPreset" data-test="scheduled-trigger"><option value="daily">{{ zh ? "每天 09:00" : "Every day at 09:00" }}</option><option value="hourly">{{ zh ? "每小时" : "Every hour" }}</option><option v-if="editingIntervalMs !== null" value="keep-interval">{{ zh ? `保持当前（每 ${Math.round((editingIntervalMs ?? 0) / 60_000)} 分钟）` : `Keep current (every ${Math.round((editingIntervalMs ?? 0) / 60_000)} minutes)` }}</option><option value="once">{{ zh ? "一次性" : "Once" }}</option><option value="cron">{{ zh ? "自定义 Cron" : "Custom Cron" }}</option></select></label>
           <label v-if="creationPreset === 'once'" class="field"><span>{{ zh ? "时间" : "Time" }}</span><input v-model="onceAt" type="datetime-local" data-test="scheduled-once" /></label>
           <label v-else-if="creationPreset === 'cron'" class="field"><span>Cron</span><input v-model="cron" placeholder="0 9 * * *" data-test="scheduled-cron" /></label>
           <div class="task-composer-actions">

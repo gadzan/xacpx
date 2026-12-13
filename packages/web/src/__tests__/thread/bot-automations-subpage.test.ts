@@ -210,11 +210,7 @@ describe("BotAutomationsSubpage", () => {
     // ...and the edit preset must offer keep-current as the initial choice.
     const presetSelect = wrapper.get('[data-test="bot-automations-preset"]').element as HTMLSelectElement;
     expect(presetSelect.value).toBe("keep-interval");
-    // jsdom freezes dynamically inserted option text at insertion time, so
-    // assert the option exists for the exact spacing instead of its minutes:
-    // the value-level guarantees below (no trigger sent / hourly sent) are
-    // the behavioral contract; real browsers re-render the text correctly.
-    expect([...presetSelect.options].map((option) => option.value)).toContain("keep-interval");
+    expect(presetSelect.options[presetSelect.selectedIndex].text).toBe("保持当前（每 5 分钟）");
 
     await wrapper.get('[data-test="bot-automations-name"]').setValue("Renamed automation");
     await wrapper.get('[data-test="bot-automations-form"]').trigger("submit");
@@ -235,5 +231,42 @@ describe("BotAutomationsSubpage", () => {
     expect(rpc).toHaveBeenCalledWith("plugin.scheduler.update", expect.objectContaining({
       trigger: { type: "interval", ms: 3_600_000 },
     }), { instanceId: "i1" });
+    rpc.mockClear();
+
+    // keep-interval must survive switching to hourly and back: the form key
+    // returns to its initial value, so saving sends no trigger.
+    let fiveMinute = { ...job("a"), text: "Initial instruction", trigger: { type: "interval" as const, ms: 300_000 } };
+    const rpc2 = vi.fn(async (method: string, input: unknown) => {
+      if (method === "plugin.scheduler.list") return { jobs: [fiveMinute] };
+      if (method === "plugin.scheduler.update") {
+        const patch = input as { name?: string; text?: string; trigger?: { type: "interval"; ms: number } };
+        fiveMinute = {
+          ...fiveMinute,
+          name: patch.name ?? fiveMinute.name,
+          text: patch.text ?? fiveMinute.text,
+          trigger: patch.trigger ?? fiveMinute.trigger,
+        };
+        return { job: fiveMinute };
+      }
+      return {};
+    });
+    const wrapper2 = render(rpc2);
+    await flushPromises();
+    await wrapper2.get('[data-test="bot-automation-edit"]').trigger("click");
+    await flushPromises();
+    await wrapper2.get('[data-test="bot-automations-preset"]').setValue("hourly");
+    await flushPromises();
+    const stillThere = wrapper2.get('[data-test="bot-automations-preset"]').element as HTMLSelectElement;
+    expect([...stillThere.options].map((option) => option.value)).toContain("keep-interval");
+    await wrapper2.get('[data-test="bot-automations-preset"]').setValue("keep-interval");
+    await wrapper2.get('[data-test="bot-automations-form"]').trigger("submit");
+    await flushPromises();
+    expect(rpc2).toHaveBeenCalledWith("plugin.scheduler.update", {
+      id: "a",
+      name: "a",
+      text: "Initial instruction",
+    }, { instanceId: "i1" });
+    expect(fiveMinute.trigger).toEqual({ type: "interval", ms: 300_000 });
+    wrapper2.unmount();
   });
 });
