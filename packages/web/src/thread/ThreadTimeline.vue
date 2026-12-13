@@ -22,6 +22,10 @@ import { modalLayers } from "../lib/mobile-back";
 import type { ThreadCommandNotice } from "./types";
 import type { ThreadScope, ThreadSwitchTarget } from "./store";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
+import {
+  shouldCollapseUserMessage,
+  userMessageCollapseThreshold,
+} from "./user-message-collapse";
 
 const props = withDefaults(defineProps<{
   events: ThreadEvent[];
@@ -110,6 +114,45 @@ function messageSpeaker(event: ThreadEvent): string | undefined {
   const value = payload(event).speaker ?? payload(event).author;
   return typeof value === "string" && value ? value : undefined;
 }
+/** Scheduler-sourced user messages collapse at the tighter threshold.
+ *  Identification mirrors QueueStrip: an explicit scheduler actor, or
+ *  `payload.metadata.source === "scheduler"`. Nothing else is invented. */
+function messageSchedulerSourced(event: ThreadEvent): boolean {
+  if ((event as { actor?: unknown }).actor === "scheduler") return true;
+  const metadata = payload(event).metadata;
+  if (metadata && typeof metadata === "object" && !Array.isArray(metadata)) {
+    return (metadata as Record<string, unknown>).source === "scheduler";
+  }
+  return false;
+}
+
+/** Per-row manual expansion keys, scoped by instance/thread + the row's
+ *  own key so switching threads never carries an expansion over (row keys
+ *  alone can collide when two threads share event ids). */
+const expandedUserRows = ref(new Set<string>());
+function userRowKey(row: TimelineRow): string {
+  const scopePart = props.scope ? transcriptScrollKey(props.scope.instanceId, props.scope.threadId) : "";
+  return `${scopePart}\0${row.key}`;
+}
+function userRowCollapsible(row: TimelineRow): boolean {
+  if (!row.own || row.display !== "message") return false;
+  const text = messageText(row.event);
+  return shouldCollapseUserMessage(
+    text,
+    userMessageCollapseThreshold(messageSchedulerSourced(row.event)),
+  );
+}
+function userRowCollapsed(row: TimelineRow): boolean {
+  return userRowCollapsible(row) && !expandedUserRows.value.has(userRowKey(row));
+}
+function toggleUserRow(row: TimelineRow): void {
+  const key = userRowKey(row);
+  const next = new Set(expandedUserRows.value);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  expandedUserRows.value = next;
+}
+
 function messageOwn(event: ThreadEvent): boolean {
   const value = payload(event);
   if (value.own === true || value.role === "user") return true;
@@ -425,7 +468,16 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
 }
 const rows = computed(() => {
   void pluginHost?.revision.value;
-  return rowsFor(props.events);
+  const built = rowsFor(props.events);
+  // A revision (or any rebuild) can make a manually expanded row short
+  // again; drop its stale key so a later lengthening re-collapses cleanly
+  // instead of resurrecting the old manual choice.
+  if (expandedUserRows.value.size > 0) {
+    const stillCollapsible = new Set(built.filter((row) => userRowCollapsible(row)).map((row) => userRowKey(row)));
+    const pruned = new Set([...expandedUserRows.value].filter((key) => stillCollapsible.has(key)));
+    if (pruned.size !== expandedUserRows.value.size) expandedUserRows.value = pruned;
+  }
+  return built;
 });
 
 function searchableRowText(row: TimelineRow): string {
@@ -556,6 +608,18 @@ function hasBlockingDialog(element: HTMLElement, eventTarget: Node | null, activ
 
 function scrollToFindMatch(instant = false): void {
   if (!findOpen.value) return;  const match = findActiveMatch.value;
+  // A hit inside a collapsed long user message must be truly visible:
+  // expand that row first, then locate it on the next frame.
+  if (match) {
+    const hitRow = rows.value[match.rowIndex];
+    if (hitRow && userRowCollapsed(hitRow)) {
+      const next = new Set(expandedUserRows.value);
+      next.add(userRowKey(hitRow));
+      expandedUserRows.value = next;
+      void nextTick(() => scrollToFindMatch(instant));
+      return;
+    }
+  }
   const list = scrollEl.value?.querySelector<HTMLElement>(".thread-timeline-list");
   const row = list?.children.item(match?.rowIndex ?? -1) as HTMLElement | null;
   if (!row) return;
@@ -885,10 +949,21 @@ onBeforeUnmount(() => {
               </template>
               <div
                 v-if="row.own"
-                class="min-w-0 max-w-full rounded-2xl rounded-br-[4px] border border-accent/20 bg-accent-soft px-3.5 py-2 text-sm leading-relaxed text-fg shadow-press"
+                class="timeline-user-bubble min-w-0 max-w-full rounded-2xl rounded-br-[4px] border border-accent/20 bg-accent-soft px-3.5 py-2 text-sm leading-relaxed text-fg shadow-press"
+                :class="{ 'is-collapsed': userRowCollapsed(row) }"
                 data-test="timeline-user-bubble"
               >
-                <StreamMarkdown :text="messageText(row.event)" :streaming="streaming(row.event, events.indexOf(row.event))" />
+                <div class="timeline-user-body" data-test="timeline-user-body" :class="{ 'is-collapsed': userRowCollapsed(row) }">
+                  <StreamMarkdown :text="messageText(row.event)" :streaming="streaming(row.event, events.indexOf(row.event))" />
+                </div>
+                <button
+                  v-if="userRowCollapsible(row)"
+                  type="button"
+                  class="timeline-user-toggle"
+                  data-test="timeline-user-collapse-toggle"
+                  :aria-expanded="!userRowCollapsed(row)"
+                  @click.stop="toggleUserRow(row)"
+                >{{ userRowCollapsed(row) ? t('showMoreMessage') : t('showLessMessage') }}</button>
               </div>
               <TurnParts v-if="!row.own && row.display === 'parts'" :parts="row.parts ?? []" />
               <StreamMarkdown v-else-if="!row.own && row.display === 'message'" :text="messageText(row.event)" :streaming="streaming(row.event, events.indexOf(row.event))" />
@@ -1218,5 +1293,37 @@ onBeforeUnmount(() => {
   white-space: pre-wrap;
   word-break: break-word;
   font-size: 0.75rem;
+}
+.timeline-user-body {
+  transition: max-height var(--dur-base, 180ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1));
+}
+.timeline-user-body.is-collapsed {
+  max-height: 9.75rem;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, black 62%, transparent 98%);
+  mask-image: linear-gradient(to bottom, black 62%, transparent 98%);
+}
+.timeline-user-toggle {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 0.25rem;
+  min-height: 1.75rem;
+  padding: 0.125rem 0.5rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.timeline-user-toggle:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.timeline-user-toggle:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
+@media (max-width: 1023px), (pointer: coarse) {
+  .timeline-user-toggle { min-height: 2.75rem; padding: 0.5rem 0.75rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .timeline-user-body { transition: none; }
 }
 </style>
