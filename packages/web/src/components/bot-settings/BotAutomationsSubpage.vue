@@ -8,7 +8,17 @@ import UiSwitch from "../UiSwitch.vue";
 import { botSettingsText, type BotSettingsTextKey } from "./labels";
 
 type Trigger = { type: "cron"; expression: string } | { type: "interval"; ms: number } | { type: "once"; at: string };
-type Job = { id: string; name: string; threadId: string; text: string; trigger: Trigger; nextRunAt: number; enabled: boolean };
+type Job = {
+  id: string;
+  name: string;
+  threadId: string;
+  text: string;
+  trigger: Trigger;
+  nextRunAt: number;
+  enabled: boolean;
+  lastDispatchedAt?: string | null;
+  lastDispatchedTurnId?: string | null;
+};
 type Preset = "daily" | "hourly" | "once" | "cron";
 const props = defineProps<{ store: ThreadEngine; scope: ThreadScope; locale?: string }>();
 const textLabel = (key: BotSettingsTextKey) => botSettingsText(props.locale, key);
@@ -149,6 +159,15 @@ async function create(): Promise<void> {
     if (inFlight === request) inFlight = null;
   }
 }
+function lastDispatched(at?: string | null): string {
+  if (typeof at === "string" && at.trim()) {
+    const parsed = new Date(at);
+    if (Number.isFinite(parsed.getTime())) {
+      return `${textLabel("automationsLastDispatched")} · ${parsed.toLocaleString(props.locale)}`;
+    }
+  }
+  return textLabel("automationsNoDispatch");
+}
 async function flush(): Promise<boolean> {
   await inFlight?.catch(() => undefined);
   return true;
@@ -170,6 +189,7 @@ defineExpose({ flush, canLeave: flush, reload: load });
             <strong>{{ job.name }}</strong>
             <small>{{ frequency(job.trigger) }}</small>
             <small>{{ job.enabled ? textLabel("automationsNext") + " · " + new Date(job.nextRunAt).toLocaleString(locale) : textLabel("automationsPaused") }}</small>
+            <small data-test="bot-automation-last-dispatched">{{ lastDispatched(job.lastDispatchedAt) }}</small>
           </div>
           <UiSwitch :checked="job.enabled" :label="job.name" :busy="busyId === job.id" :disabled="!!busyId" test-id="bot-automation-toggle" @toggle="toggle(job)" />
           <button type="button" class="bot-automation-delete" data-test="bot-automation-delete" :aria-label="textLabel('automationsDelete')" :disabled="!!busyId" @click="remove(job)"><Trash2 :size="15" /></button>

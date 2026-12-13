@@ -23,7 +23,12 @@ function job(id: string, threadId: string, name: string, enabled = true, nextRun
   };
 }
 
-function schedulerStore(jobs: ReturnType<typeof job>[], extra: Record<string, unknown> = {}) {
+type TestJob = ReturnType<typeof job> & {
+  lastDispatchedAt?: string | null;
+  lastDispatchedTurnId?: string | null;
+};
+
+function schedulerStore(jobs: TestJob[], extra: Record<string, unknown> = {}) {
   const fake = fakeClient({
     "remote.instances.list": () => ({ instances: [{ instanceId: "i1", online: true, capabilities: [], name: "Machine" }] }),
       "threads.list": (input: unknown): { items: ReturnType<typeof thread>[] } => {
@@ -237,5 +242,23 @@ describe("ScheduledTasksPanel", () => {
     expect(attempts).toBe(2);
     expect(failedWrapper.find('[data-test="scheduled-error"]').exists()).toBe(false);
     failedWrapper.unmount();
+  });
+
+  it("shows honest last-dispatched metadata and falls back cleanly when absent or null", async () => {
+    const dispatchedAt = "2026-12-13T04:00:00.000Z";
+    const harness = schedulerStore([
+      { ...job("job-dispatched", "bot-1", "Daily check"), lastDispatchedAt: dispatchedAt, lastDispatchedTurnId: "turn-42" },
+      { ...job("job-none", "session-1", "Fresh job"), lastDispatchedAt: null, lastDispatchedTurnId: null },
+      job("job-legacy", "session-1", "Legacy daemon job"),
+    ]);
+    const wrapper = mount(ScheduledTasksPanel, { props: { store: harness.store, instanceId: "i1", locale: "zh-CN" } });
+    await flushPromises();
+    const lines = wrapper.findAll('[data-test="scheduled-last-dispatched"]').map((node) => node.text());
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toContain("最近派发");
+    expect(lines[0]).toContain(new Date(dispatchedAt).toLocaleString("zh-CN"));
+    expect(lines[1]).toBe("暂无派发记录");
+    expect(lines[2]).toBe("暂无派发记录");
+    wrapper.unmount();
   });
 });

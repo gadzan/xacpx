@@ -422,3 +422,124 @@ test("the market cannot install or uninstall the reserved scheduler id", async (
   })).rejects.toMatchObject({ code: "builtin-plugin-protected" });
   expect(boot.plugins.has(SCHEDULER_PLUGIN_ID)).toBe(true);
 });
+
+test("scheduler records lastDispatchedAt and lastDispatchedTurnId only on accepted default turns.send and preserves them across toggle and restart", async () => {
+  const root = tempRoot();
+  const extension = Object.assign((ctx: Context) => {
+    ctx.kernelExtensions.registerSchedulerJobGuard({
+      id: "acme:reject-guarded",
+      priority: 100,
+      validate(input) {
+        if (input.job.text === "guarded-job") throw new RpcError("policy-denied", "blocked by guard");
+      },
+    });
+    ctx.kernelExtensions.registerSchedulerExecutionHandler({
+      id: "acme:handle-custom",
+      execute(input) {
+        return input.job.text === "handled-job";
+      },
+    });
+  }, { inject: ["kernelExtensions"] as const });
+
+  const { boot, prompts } = await start(root, {
+    schedulerPlugin: { tickMs: 5 },
+    plugins: [{ id: "acme-dispatch-ext", component: extension }],
+  });
+  await boot.plugins.set("acme-dispatch-ext", true);
+  const threadId = await createThread(boot);
+
+  const normal = await createJob(boot, {
+    threadId,
+    text: "dispatched-once",
+    trigger: { type: "once", at: new Date(Date.now() + 25).toISOString() },
+  });
+  expect(normal.lastDispatchedAt).toBeNull();
+  expect(normal.lastDispatchedTurnId).toBeNull();
+
+  const handled = await createJob(boot, {
+    threadId,
+    text: "handled-job",
+    trigger: { type: "once", at: new Date(Date.now() + 25).toISOString() },
+  });
+  const guarded = await createJob(boot, {
+    threadId,
+    text: "guarded-job",
+    trigger: { type: "once", at: new Date(Date.now() + 25).toISOString() },
+  });
+
+  await waitFor(() => prompts.some((prompt) => prompt.text.includes("dispatched-once")), "default dispatch prompt");
+  await waitFor(
+    () => storedJob(boot, normal.id)?.enabled === 0
+      && storedJob(boot, handled.id)?.enabled === 0
+      && storedJob(boot, guarded.id)?.enabled === 0,
+    "all three one-shot jobs settled",
+  );
+
+  const listed = await boot.rpc.dispatch("plugin.scheduler.list", {}) as { jobs: SchedulerJob[] };
+  const normalListed = listed.jobs.find((item) => item.id === normal.id)!;
+  const handledListed = listed.jobs.find((item) => item.id === handled.id)!;
+  const guardedListed = listed.jobs.find((item) => item.id === guarded.id)!;
+
+  expect(typeof normalListed.lastDispatchedAt).toBe("string");
+  expect(Number.isFinite(Date.parse(normalListed.lastDispatchedAt!))).toBe(true);
+  expect(typeof normalListed.lastDispatchedTurnId).toBe("string");
+  expect(normalListed.lastDispatchedTurnId!.length).toBeGreaterThan(0);
+
+  // Handled-by-extension and guard-rejected jobs must never record default dispatch metadata.
+  expect(handledListed.lastDispatchedAt).toBeNull();
+  expect(handledListed.lastDispatchedTurnId).toBeNull();
+  expect(guardedListed.lastDispatchedAt).toBeNull();
+  expect(guardedListed.lastDispatchedTurnId).toBeNull();
+
+  // Toggling preserves the recorded dispatch pointer.
+  const toggled = await boot.rpc.dispatch("plugin.scheduler.toggle", { id: normal.id, enabled: false }) as { job: SchedulerJob };
+  expect(toggled.job.lastDispatchedAt).toBe(normalListed.lastDispatchedAt);
+  expect(toggled.job.lastDispatchedTurnId).toBe(normalListed.lastDispatchedTurnId);
+
+  // Persistence across kernel restart.
+  await stop(boot);
+  const restarted = await start(root, { schedulerPlugin: { tickMs: 5 } });
+  const afterRestart = await restarted.boot.rpc.dispatch("plugin.scheduler.list", {}) as { jobs: SchedulerJob[] };
+  const persisted = afterRestart.jobs.find((item) => item.id === normal.id)!;
+  expect(persisted.lastDispatchedAt).toBe(normalListed.lastDispatchedAt);
+  expect(persisted.lastDispatchedTurnId).toBe(normalListed.lastDispatchedTurnId);
+});
+
+test("scheduler migrates a legacy scheduled_jobs table without dispatch columns cleanly", async () => {
+  const root = tempRoot();
+  const dbPath = join(root, "xacpx.sqlite");
+  const { DatabaseSync } = await import("node:sqlite");
+  const legacy = new DatabaseSync(dbPath);
+  legacy.exec(`CREATE TABLE scheduled_jobs (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    text TEXT NOT NULL,
+    trigger_json TEXT NOT NULL,
+    next_run_at INTEGER NOT NULL,
+    enabled INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`);
+  const nowIso = new Date().toISOString();
+  legacy.prepare(`INSERT INTO scheduled_jobs (id, name, thread_id, text, trigger_json, next_run_at, enabled, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    "legacy-job-1",
+    "Legacy Job",
+    "th-legacy",
+    "hi",
+    JSON.stringify({ type: "cron", expression: "0 9 * * *" }),
+    Date.now() + 60_000,
+    0,
+    nowIso,
+    nowIso,
+  );
+  legacy.close();
+
+  const { boot } = await start(root);
+  const listed = await boot.rpc.dispatch("plugin.scheduler.list", {}) as { jobs: SchedulerJob[] };
+  const migrated = listed.jobs.find((item) => item.id === "legacy-job-1");
+  expect(migrated).toBeDefined();
+  expect(migrated!.lastDispatchedAt).toBeNull();
+  expect(migrated!.lastDispatchedTurnId).toBeNull();
+});

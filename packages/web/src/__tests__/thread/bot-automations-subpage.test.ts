@@ -126,4 +126,21 @@ describe("BotAutomationsSubpage", () => {
     expect(wrapper.text()).toContain("new");
     expect(wrapper.text()).not.toContain("old");
   });
+
+  it("displays last dispatched timestamp when present and falls back when null or omitted", async () => {
+    const dispatchedAt = "2026-12-13T04:00:00.000Z";
+    const rpc = vi.fn(async () => ({
+      jobs: [
+        { ...job("a"), lastDispatchedAt: dispatchedAt, lastDispatchedTurnId: "turn-99" },
+        { ...job("b"), lastDispatchedAt: null, lastDispatchedTurnId: null },
+      ],
+    }));
+    const wrapper = render(rpc);
+    await flushPromises();
+    const lines = wrapper.findAll('[data-test="bot-automation-last-dispatched"]').map((node) => node.text());
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain("最近派发");
+    expect(lines[0]).toContain(new Date(dispatchedAt).toLocaleString("zh-CN"));
+    expect(lines[1]).toBe("暂无派发记录");
+  });
 });
