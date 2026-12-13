@@ -372,7 +372,23 @@ async function syncCompletion(): Promise<void> {
       return;
     }
     const stillSame = completion.value && completionKey(completion.value.query) === key;
+    // Hot catalog update under an unchanged query: items may have been
+    // inserted/deleted ahead of the highlighted row, so the numeric
+    // highlight would land on a different command. Relocate it by the
+    // row's identity (ownerId/providerId + id, since a bare id is only
+    // unique within one provider) read from the menu still open at this
+    // moment — after the await, so a row the reader picked while waiting
+    // is the one followed. A row that truly vanished keeps the existing
+    // clamp below.
+    const highlighted = stillSame ? completion.value!.items[activeCompletion.value] : undefined;
     completion.value = { query, items };
+    if (highlighted) {
+      const relocated = items.findIndex((item) =>
+        item.data?.ownerId === highlighted.data?.ownerId
+        && item.data?.providerId === highlighted.data?.providerId
+        && item.id === highlighted.id);
+      if (relocated >= 0) activeCompletion.value = relocated;
+    }
     if (!stillSame) activeCompletion.value = 0;
     if (activeCompletion.value >= items.length) activeCompletion.value = items.length - 1;
   } catch {

@@ -263,6 +263,86 @@ describe("ThreadComposer completions", () => {
     await textarea.trigger("keydown", { key: "Escape" });
     expect(wrapper.find('[data-test="thread-completion-menu"]').exists()).toBe(false);
   });
+
+  // Hot catalog update with an unchanged query: the highlight must follow
+  // the item the reader picked, not the numeric slot. A command inserted
+  // before it shifts every later row down by one. (The command list comes
+  // in through one provider, so ownerId/providerId/id is the identity.)
+  it("keeps the highlighted command when a hot catalog update inserts before it", async () => {
+    const wrapper = mount(ThreadComposer, {
+      props: {
+        adapter: adapterFor("session"),
+        commands: [
+          { name: "/help", aliases: [], description: "Help" },
+          { name: "/hel", aliases: [], description: "Near miss" },
+          { name: "/health", aliases: [], description: "Health" },
+        ],
+      },
+    });
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    await textarea.setValue("/he");
+    await nextTick();
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-completion-menu"]').exists()).toBe(true);
+
+    // Highlight row 1 (/hel) with ArrowDown, then apply a catalog that
+    // inserts /hello immediately ahead of it — same query, no typing.
+    await textarea.trigger("keydown", { key: "ArrowDown" });
+    await wrapper.setProps({
+      commands: [
+        { name: "/help", aliases: [], description: "Help" },
+        { name: "/hello", aliases: [], description: "Hello" },
+        { name: "/hel", aliases: [], description: "Near miss" },
+        { name: "/health", aliases: [], description: "Health" },
+      ],
+    });
+    await nextTick();
+    await flushPromises();
+    await nextTick();
+    await flushPromises();
+
+    await textarea.trigger("keydown", { key: "Enter" });
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("/hel ");
+    expect(wrapper.emitted("send")).toBeUndefined();
+  });
+
+  // Same hot update, opposite direction: deleting an unrelated command
+  // ahead of the highlight must not move it onto the next row either.
+  it("keeps the highlighted command when a hot catalog update deletes before it", async () => {
+    const wrapper = mount(ThreadComposer, {
+      props: {
+        adapter: adapterFor("session"),
+        commands: [
+          { name: "/hello", aliases: [], description: "Hello" },
+          { name: "/help", aliases: [], description: "Help" },
+          { name: "/health", aliases: [], description: "Health" },
+        ],
+      },
+    });
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    await textarea.setValue("/he");
+    await nextTick();
+    await flushPromises();
+
+    // ArrowDown once highlights /help (index 1); dropping /hello shifts it
+    // up to index 0 — the highlight must follow the command, not the slot.
+    await textarea.trigger("keydown", { key: "ArrowDown" });
+    expect(wrapper.findAll('[data-test="thread-command-item"]').find((n) => n.classes().includes("is-active"))?.text()).toContain("/help");
+    await wrapper.setProps({
+      commands: [
+        { name: "/help", aliases: [], description: "Help" },
+        { name: "/health", aliases: [], description: "Health" },
+      ],
+    });
+    await nextTick();
+    await flushPromises();
+    await nextTick();
+    await flushPromises();
+
+    await textarea.trigger("keydown", { key: "Enter" });
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("/help ");
+    expect(wrapper.emitted("send")).toBeUndefined();
+  });
 });
 
 describe("ThreadComposer surface", () => {
