@@ -8,8 +8,12 @@
  * always own; otherwise a `message` event with no member/speaker/author and a
  * role that is not assistant/agent/bot/system is own. The revision walk
  * mirrors the timeline/export overlay: any `message.revised` for the turn
- * replaces the prompt text, in event order. Metadata is revalidated field by
- * field so one malformed entry cannot veto the whole retry.
+ * replaces the prompt text, in event order. Metadata is revalidated field
+ * by field, but fail-closed: when the prompt *carried* a non-empty
+ * attachments/mentions payload that does not validate, the retry is
+ * refused (null) rather than silently downgrading to a text-only send
+ * that would drop images or lose @member routing. Only an absent or
+ * empty field counts as "nothing was attached".
  */
 import type { ThreadEvent } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadSendDraft } from "../thread/store";
@@ -127,12 +131,35 @@ export function resolveFailedTurnRetryDraft(
     : undefined;
   const mentions = metadata ? validMentions(metadata.mentions) : undefined;
   const attachments = metadata ? validAttachments(metadata.attachments) : undefined;
+  // Fail closed: a field that was present and non-empty but did not
+  // validate must never degrade into a silent text-only retry.
+  const carriedAttachments = metadata?.attachments;
+  if (carriedAttachments !== undefined && !(Array.isArray(carriedAttachments) && carriedAttachments.length === 0) && !attachments) {
+    return null;
+  }
+  const carriedMentions = metadata?.mentions;
+  if (carriedMentions !== undefined && !(Array.isArray(carriedMentions) && carriedMentions.length === 0) && !mentions) {
+    return null;
+  }
   const originalText = typeof payload.text === "string" ? payload.text : "";
-  const text = (revisedText !== undefined ? revisedText : originalText).trim();
+  const rawText = revisedText !== undefined ? revisedText : originalText;
+  const text = rawText.trim();
   if (!text && !attachments) return null;
+  let retryMentions = mentions;
+  if (retryMentions && revisedText !== undefined && revisedText !== originalText) {
+    // The revision rewrote the prompt; mention ranges were computed
+    // against the original text. Clamp each range into the final text
+    // (keeping the handle for routing) instead of sending a range the
+    // server would reject or misapply.
+    retryMentions = retryMentions.map((mention) => {
+      const start = Math.min(Math.max(0, mention.range[0]), text.length);
+      const end = Math.max(start, Math.min(Math.max(0, mention.range[1]), text.length));
+      return { range: [start, end] as [number, number], handle: mention.handle };
+    });
+  }
   return {
     text,
-    ...(mentions ? { mentions } : {}),
+    ...(retryMentions ? { mentions: retryMentions } : {}),
     ...(attachments ? { attachments } : {}),
   };
 }

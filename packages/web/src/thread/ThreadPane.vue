@@ -71,6 +71,9 @@ const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const composerError = ref<string | null>(null);
 /** Turn whose failed-prompt retry is in flight; non-null blocks a second. */
 const retryingTurnId = ref<string | null>(null);
+/** Identity of the in-flight retry; only that attempt may release the lock.
+ *  A late settle from a previous scope must not clear a newer scope's lock. */
+let retryOpToken: symbol | null = null;
 const interactionForm = ref<InstanceType<typeof ThreadInteractionForm> | null>(null);
 const groupSettingsView = ref<"members" | "policy" | "roundtable" | null>(null);
 const showPersona = ref(false);
@@ -637,6 +640,7 @@ watch(
     statusExecutorEpoch += 1;
     statusExecutorBusy.value = false;
     retryingTurnId.value = null;
+    retryOpToken = null;
     lastCollabReceipt.value = null;
     void refresh();
     void resolveParentKind();
@@ -659,6 +663,8 @@ let unsubscribeEvents: (() => void) | null = null;
 async function retryFailedTurn(payload: { turnId: string; draft: ThreadSendDraft }): Promise<void> {
   if (retryingTurnId.value !== null) return;
   const scopeAtRetry = { ...props.scope };
+  const token = Symbol();
+  retryOpToken = token;
   retryingTurnId.value = payload.turnId;
   composerError.value = null;
   try {
@@ -669,7 +675,10 @@ async function retryFailedTurn(payload: { turnId: string; draft: ThreadSendDraft
       composerError.value = error instanceof Error ? error.message : String(error);
     }
   } finally {
-    retryingTurnId.value = null;
+    if (retryOpToken === token) {
+      retryOpToken = null;
+      retryingTurnId.value = null;
+    }
   }
 }
 

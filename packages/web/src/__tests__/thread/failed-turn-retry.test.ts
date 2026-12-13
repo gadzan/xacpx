@@ -6,7 +6,7 @@ import type { ThreadEvent } from "@ganglion/xacpx-relay-protocol";
 import ThreadTimeline from "../../thread/ThreadTimeline.vue";
 import ThreadPane from "../../thread/ThreadPane.vue";
 import { resolveFailedTurnRetryDraft } from "../../lib/failed-turn-retry";
-import { fakeClient, makeEvent, makeThread, makeTurn } from "./helpers";
+import { deferred, fakeClient, makeEvent, makeThread, makeTurn } from "./helpers";
 import { createThreadEngine } from "../../thread/store";
 import { threadText } from "../../thread/text";
 
@@ -88,21 +88,53 @@ describe("resolveFailedTurnRetryDraft", () => {
     expect(resolveFailedTurnRetryDraft([ownMessage(1, "   ", "turn-1")], failureEvent(9, "turn-1"))).toBeNull();
   });
 
-  it("drops malformed metadata but keeps the text", () => {
+  it("fails closed when carried attachments do not validate (never drops them silently)", () => {
     const draft = resolveFailedTurnRetryDraft([
-      ownMessage(1, "still usable", "turn-1", { mentions: "Ada", attachments: "nope" }),
+      ownMessage(1, "see this image", "turn-1", { attachments: "nope" }),
     ], failureEvent(9, "turn-1"));
-    expect(draft).toEqual({ text: "still usable" });
+    expect(draft).toBeNull();
+    const badItem = resolveFailedTurnRetryDraft([
+      ownMessage(1, "see this image", "turn-1", { attachments: [{ id: "x" }] }),
+    ], failureEvent(9, "turn-1"));
+    expect(badItem).toBeNull();
   });
 
-  it("drops malformed mention and attachment items", () => {
+  it("fails closed when carried mentions do not validate (never loses routing)", () => {
     const draft = resolveFailedTurnRetryDraft([
-      ownMessage(1, "usable", "turn-1", {
-        mentions: [{ range: [0], handle: "Ada" }],
-        attachments: [{ id: "x" }],
-      }),
+      ownMessage(1, "ask @Ada", "turn-1", { mentions: "Ada" }),
     ], failureEvent(9, "turn-1"));
-    expect(draft).toEqual({ text: "usable" });
+    expect(draft).toBeNull();
+    const badItem = resolveFailedTurnRetryDraft([
+      ownMessage(1, "ask @Ada", "turn-1", { mentions: [{ range: [0], handle: "Ada" }] }),
+    ], failureEvent(9, "turn-1"));
+    expect(badItem).toBeNull();
+  });
+
+  it("still retries text when attachments/mentions are absent or empty arrays", () => {
+    const absent = resolveFailedTurnRetryDraft([
+      ownMessage(1, "plain question", "turn-1"),
+    ], failureEvent(9, "turn-1"));
+    expect(absent).toEqual({ text: "plain question" });
+    const empty = resolveFailedTurnRetryDraft([
+      ownMessage(1, "plain question", "turn-1", { attachments: [], mentions: [] }),
+    ], failureEvent(9, "turn-1"));
+    expect(empty).toEqual({ text: "plain question" });
+  });
+
+  it("clamps mention ranges into the shortened revised text, keeping handles", () => {
+    const draft = resolveFailedTurnRetryDraft([
+      ownMessage(1, "please ask @Ada about the long release plan", "turn-1", {
+        mentions: [{ range: [11, 15], handle: "Ada" }, { range: [30, 40], handle: "Bob" }],
+      }),
+      revised(2, "ask @Ada now"),
+    ], failureEvent(9, "turn-1"));
+    expect(draft?.text).toBe("ask @Ada now");
+    expect(draft?.mentions).toEqual([
+      { range: [11, 12], handle: "Ada" },
+      // Fully past the end: clamps to an empty range at the text end,
+      // handle retained for routing.
+      { range: [12, 12], handle: "Bob" },
+    ]);
   });
 
   it("keeps a blank revised text recoverable only with attachments", () => {
@@ -116,6 +148,14 @@ describe("resolveFailedTurnRetryDraft", () => {
       revised(2, "   "),
     ], failureEvent(9, "turn-1"));
     expect(without).toBeNull();
+  });
+
+  it("fails closed when the revised prompt carried invalid attachments", () => {
+    const draft = resolveFailedTurnRetryDraft([
+      ownMessage(1, "wording", "turn-1", { attachments: [{ id: "broken" }] }),
+      revised(2, "final wording"),
+    ], failureEvent(9, "turn-1"));
+    expect(draft).toBeNull();
   });
 });
 
@@ -242,6 +282,82 @@ describe("ThreadPane failed-turn retry", () => {
     expect(wrapper.get('[data-test="thread-pane-error"]').text()).toBe("network down");
     const button = wrapper.get('[data-test="thread-failed-retry"]');
     expect((button.element as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("a late settle from the previous scope never unlocks the new scope's retry (success path)", async () => {
+    const { wrapper, store } = mountPane([
+      ownMessage(1, "first question", "turn-a"),
+      failureEvent(9, "turn-a"),
+    ]);
+    await flush();
+    const first = deferred<never>();
+    store.send = () => first.promise as never;
+    await wrapper.get('[data-test="thread-failed-retry"]').trigger("click");
+    await flush();
+    expect((wrapper.get('[data-test="thread-failed-retry"]').element as HTMLButtonElement).disabled).toBe(true);
+
+    // Switch scopes: the watcher clears the lock and token.
+    const scope2 = { instanceId: "i1", threadId: "t2" };
+    const pane2 = store.ensurePane(scope2);
+    pane2.thread = makeThread({ id: "t2", title: "Second", kind: "session" }) as never;
+    pane2.events = [ownMessage(1, "second question", "turn-b"), failureEvent(9, "turn-b")];
+    pane2.timelineLoaded = true;
+    await wrapper.setProps({ scope: scope2 });
+    await flush();
+
+    const second = deferred<never>();
+    store.send = () => second.promise as never;
+    const buttonB = wrapper.get('[data-test="thread-failed-retry"]');
+    await buttonB.trigger("click");
+    await flush();
+    expect((buttonB.element as HTMLButtonElement).disabled).toBe(true);
+
+    // Scope1's request settles late: it must not release scope2's lock
+    // and must not write any error into scope2.
+    first.resolve(undefined as never);
+    await flush();
+    const errorEl = wrapper.find('[data-test="thread-pane-error"]');
+    expect(errorEl.exists()).toBe(false);
+    expect((wrapper.get('[data-test="thread-failed-retry"]').element as HTMLButtonElement).disabled).toBe(true);
+
+    second.resolve(undefined as never);
+    await flush();
+    expect((wrapper.get('[data-test="thread-failed-retry"]').element as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("a late failure from the previous scope neither unlocks nor pollutes the new scope", async () => {
+    const { wrapper, store } = mountPane([
+      ownMessage(1, "first question", "turn-a"),
+      failureEvent(9, "turn-a"),
+    ]);
+    await flush();
+    const first = deferred<never>();
+    store.send = () => first.promise as never;
+    await wrapper.get('[data-test="thread-failed-retry"]').trigger("click");
+    await flush();
+
+    const scope2 = { instanceId: "i1", threadId: "t2" };
+    const pane2 = store.ensurePane(scope2);
+    pane2.thread = makeThread({ id: "t2", title: "Second", kind: "session" }) as never;
+    pane2.events = [ownMessage(1, "second question", "turn-b"), failureEvent(9, "turn-b")];
+    pane2.timelineLoaded = true;
+    await wrapper.setProps({ scope: scope2 });
+    await flush();
+
+    const second = deferred<never>();
+    store.send = () => second.promise as never;
+    await wrapper.get('[data-test="thread-failed-retry"]').trigger("click");
+    await flush();
+    expect((wrapper.get('[data-test="thread-failed-retry"]').element as HTMLButtonElement).disabled).toBe(true);
+
+    first.reject(new Error("scope1 network down"));
+    await flush();
+    expect(wrapper.find('[data-test="thread-pane-error"]').exists()).toBe(false);
+    expect((wrapper.get('[data-test="thread-failed-retry"]').element as HTMLButtonElement).disabled).toBe(true);
+
+    second.resolve(undefined as never);
+    await flush();
+    expect((wrapper.get('[data-test="thread-failed-retry"]').element as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("does not expose retry on an archived thread", async () => {
