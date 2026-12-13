@@ -67,22 +67,43 @@ describe("BotAutomationsSubpage", () => {
     const rpc = vi.fn(async (method: string, _input: unknown) => method === "plugin.scheduler.list" ? { jobs: [] } : { job: job("new") });
     const wrapper = render(rpc);
     await flushPromises();
-    for (const preset of ["hourly", "once", "cron"] as const) {
+    for (const preset of ["hourly", "interval", "once", "cron"] as const) {
       await wrapper.get('[data-test="bot-automations-new"]').trigger("click");
       await wrapper.get('[data-test="bot-automations-name"]').setValue(preset);
       await wrapper.get('[data-test="bot-automations-text"]').setValue("Do work");
       await wrapper.get('[data-test="bot-automations-preset"]').setValue(preset);
       if (preset === "once") await wrapper.get('[data-test="bot-automations-once"]').setValue("2099-01-01T09:00");
       if (preset === "cron") await wrapper.get('[data-test="bot-automations-cron"]').setValue("15 10 * * 1");
+      if (preset === "interval") {
+        expect((wrapper.get('[data-test="bot-automations-interval-minutes"]').element as HTMLInputElement).value).toBe("15");
+        await wrapper.get('[data-test="bot-automations-interval-minutes"]').setValue("15");
+      }
       await wrapper.get('[data-test="bot-automations-form"]').trigger("submit");
       await flushPromises();
     }
     const created = rpc.mock.calls.filter((call) => call[0] === "plugin.scheduler.create").map((call) => call[1] as Record<string, unknown>);
-    expect(created).toHaveLength(3);
+    expect(created).toHaveLength(4);
     expect(created[0]!.trigger).toEqual({ type: "interval", ms: 3_600_000 });
-    expect(created[1]!.trigger).toEqual({ type: "once", at: new Date("2099-01-01T09:00").toISOString() });
-    expect(created[2]!.trigger).toEqual({ type: "cron", expression: "15 10 * * 1" });
+    expect(created[1]!.trigger).toEqual({ type: "interval", ms: 900_000 });
+    expect(created[2]!.trigger).toEqual({ type: "once", at: new Date("2099-01-01T09:00").toISOString() });
+    expect(created[3]!.trigger).toEqual({ type: "cron", expression: "15 10 * * 1" });
     for (const payload of created) expect(Object.keys(payload!).sort()).toEqual(["name", "text", "threadId", "trigger"]);
+  });
+
+  it.each(["0", "1441", "1.5", ""])("blocks invalid custom interval minutes %s without creating", async (minutes) => {
+    const rpc = vi.fn(async (method: string) => method === "plugin.scheduler.list" ? { jobs: [] } : { job: job("new") });
+    const wrapper = render(rpc);
+    await flushPromises();
+    await wrapper.get('[data-test="bot-automations-new"]').trigger("click");
+    await wrapper.get('[data-test="bot-automations-name"]').setValue("Bad interval");
+    await wrapper.get('[data-test="bot-automations-text"]').setValue("Do work");
+    await wrapper.get('[data-test="bot-automations-preset"]').setValue("interval");
+    await wrapper.get('[data-test="bot-automations-interval-minutes"]').setValue(minutes);
+    expect((wrapper.get('[data-test="bot-automations-create"]').element as HTMLButtonElement).disabled).toBe(true);
+    await wrapper.get('[data-test="bot-automations-form"]').trigger("submit");
+    await flushPromises();
+    expect(rpc.mock.calls.some((call) => call[0] === "plugin.scheduler.create")).toBe(false);
+    wrapper.unmount();
   });
 
   it("requires confirmation before deletion", async () => {
@@ -207,10 +228,11 @@ describe("BotAutomationsSubpage", () => {
     await wrapper.vm.$nextTick();
     // The row itself must not claim "hourly" for a 5-minute interval...
     expect(wrapper.get('[data-test="bot-automation-row"]').text()).toContain("每 5 分钟");
-    // ...and the edit preset must offer keep-current as the initial choice.
+    // ...and the edit preset opens the editable interval preset backfilled
+    // with the exact minute count.
     const presetSelect = wrapper.get('[data-test="bot-automations-preset"]').element as HTMLSelectElement;
-    expect(presetSelect.value).toBe("keep-interval");
-    expect(presetSelect.options[presetSelect.selectedIndex].text).toBe("保持当前（每 5 分钟）");
+    expect(presetSelect.value).toBe("interval");
+    expect((wrapper.get('[data-test="bot-automations-interval-minutes"]').element as HTMLInputElement).value).toBe("5");
 
     await wrapper.get('[data-test="bot-automations-name"]').setValue("Renamed automation");
     await wrapper.get('[data-test="bot-automations-form"]').trigger("submit");
@@ -225,6 +247,16 @@ describe("BotAutomationsSubpage", () => {
 
     await wrapper.get('[data-test="bot-automation-edit"]').trigger("click");
     await flushPromises();
+    await wrapper.get('[data-test="bot-automations-interval-minutes"]').setValue("15");
+    await wrapper.get('[data-test="bot-automations-form"]').trigger("submit");
+    await flushPromises();
+    expect(rpc).toHaveBeenCalledWith("plugin.scheduler.update", expect.objectContaining({
+      trigger: { type: "interval", ms: 900_000 },
+    }), { instanceId: "i1" });
+    rpc.mockClear();
+
+    await wrapper.get('[data-test="bot-automation-edit"]').trigger("click");
+    await flushPromises();
     await wrapper.get('[data-test="bot-automations-preset"]').setValue("hourly");
     await wrapper.get('[data-test="bot-automations-form"]').trigger("submit");
     await flushPromises();
@@ -233,8 +265,8 @@ describe("BotAutomationsSubpage", () => {
     }), { instanceId: "i1" });
     rpc.mockClear();
 
-    // keep-interval must survive switching to hourly and back: the form key
-    // returns to its initial value, so saving sends no trigger.
+    // Returning to the original minutes restores the initial form key, so
+    // saving sends no trigger.
     let fiveMinute = { ...job("a"), text: "Initial instruction", trigger: { type: "interval" as const, ms: 300_000 } };
     const rpc2 = vi.fn(async (method: string, input: unknown) => {
       if (method === "plugin.scheduler.list") return { jobs: [fiveMinute] };
@@ -256,9 +288,8 @@ describe("BotAutomationsSubpage", () => {
     await flushPromises();
     await wrapper2.get('[data-test="bot-automations-preset"]').setValue("hourly");
     await flushPromises();
-    const stillThere = wrapper2.get('[data-test="bot-automations-preset"]').element as HTMLSelectElement;
-    expect([...stillThere.options].map((option) => option.value)).toContain("keep-interval");
-    await wrapper2.get('[data-test="bot-automations-preset"]').setValue("keep-interval");
+    await wrapper2.get('[data-test="bot-automations-preset"]').setValue("interval");
+    await wrapper2.get('[data-test="bot-automations-interval-minutes"]').setValue("5");
     await wrapper2.get('[data-test="bot-automations-form"]').trigger("submit");
     await flushPromises();
     expect(rpc2).toHaveBeenCalledWith("plugin.scheduler.update", {
@@ -268,5 +299,45 @@ describe("BotAutomationsSubpage", () => {
     }, { instanceId: "i1" });
     expect(fiveMinute.trigger).toEqual({ type: "interval", ms: 300_000 });
     wrapper2.unmount();
+  });
+
+  it("preserves a legacy sub-minute interval exactly in keep-current and never rounds it to 0 minutes", async () => {
+    let current = { ...job("a"), text: "Initial instruction", trigger: { type: "interval" as const, ms: 30_000 } };
+    const rpc = vi.fn(async (method: string, input: unknown) => {
+      if (method === "plugin.scheduler.list") return { jobs: [current] };
+      if (method === "plugin.scheduler.update") {
+        const patch = input as { name?: string; text?: string; trigger?: { type: "interval"; ms: number } };
+        current = {
+          ...current,
+          name: patch.name ?? current.name,
+          text: patch.text ?? current.text,
+          trigger: patch.trigger ?? current.trigger,
+        };
+        return { job: current };
+      }
+      return {};
+    });
+    const wrapper = render(rpc);
+    await flushPromises();
+    expect(wrapper.get('[data-test="bot-automation-row"]').text()).toContain("每 30 秒");
+    expect(wrapper.get('[data-test="bot-automation-row"]').text()).not.toContain("每 0 分钟");
+
+    await wrapper.get('[data-test="bot-automation-edit"]').trigger("click");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    const presetSelect = wrapper.get('[data-test="bot-automations-preset"]').element as HTMLSelectElement;
+    expect(presetSelect.value).toBe("keep-interval");
+    expect(presetSelect.options[presetSelect.selectedIndex].text).toBe("保持当前（每 30 秒）");
+
+    await wrapper.get('[data-test="bot-automations-name"]').setValue("Renamed legacy");
+    await wrapper.get('[data-test="bot-automations-form"]').trigger("submit");
+    await flushPromises();
+    expect(rpc).toHaveBeenCalledWith("plugin.scheduler.update", {
+      id: "a",
+      name: "Renamed legacy",
+      text: "Initial instruction",
+    }, { instanceId: "i1" });
+    expect(current.trigger).toEqual({ type: "interval", ms: 30_000 });
+    wrapper.unmount();
   });
 });

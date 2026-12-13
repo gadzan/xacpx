@@ -19,7 +19,7 @@ type Job = {
   lastDispatchedAt?: string | null;
   lastDispatchedTurnId?: string | null;
 };
-type Preset = "daily" | "hourly" | "once" | "cron" | "keep-interval";
+type Preset = "daily" | "hourly" | "interval" | "once" | "cron" | "keep-interval";
 const props = defineProps<{ store: ThreadEngine; scope: ThreadScope; locale?: string }>();
 const textLabel = (key: BotSettingsTextKey) => botSettingsText(props.locale, key);
 const jobs = ref<Job[]>([]);
@@ -34,6 +34,7 @@ const composerOpen = ref(false);
 const editingJob = ref<Job | null>(null);
 const initialTriggerKey = ref("");
 const editingIntervalMs = ref<number | null>(null);
+const intervalMinutes = ref("15");
 const name = ref("");
 const instruction = ref("");
 const preset = ref<Preset>("daily");
@@ -51,9 +52,18 @@ function toLocalDateTimeInput(iso: string): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+function isWholeMinuteInterval(ms: number): boolean {
+  return ms >= 60_000 && ms % 60_000 === 0 && ms <= 86_400_000;
+}
+
+function keepIntervalLabel(ms: number): string {
+  if (ms % 60_000 === 0) return textLabel("automationsKeepInterval").replace("{minutes}", String(ms / 60_000));
+  return textLabel("automationsKeepIntervalSeconds").replace("{seconds}", String(ms / 1_000));
+}
+
 function triggerFormKey(): string {
   const intervalPart = editingJob.value?.trigger.type === "interval" ? editingJob.value.trigger.ms : "";
-  return `${preset.value}|${onceAt.value}|${cron.value.trim()}|${intervalPart}`;
+  return `${preset.value}|${onceAt.value}|${cron.value.trim()}|${intervalPart}|${preset.value === "interval" ? intervalMinutes.value : ""}`;
 }
 
 function resetComposer(): void {
@@ -63,6 +73,7 @@ function resetComposer(): void {
   name.value = "";
   instruction.value = "";
   preset.value = "daily";
+  intervalMinutes.value = "15";
   onceAt.value = "";
   cron.value = "0 9 * * *";
 }
@@ -88,11 +99,17 @@ function startEdit(job: Job): void {
     onceAt.value = toLocalDateTimeInput(job.trigger.at);
     cron.value = "0 9 * * *";
   } else if (job.trigger.type === "interval") {
-    // A non-hourly interval must not be mislabelled as the hourly preset:
-    // keep-interval records the exact original spacing so leaving the
-    // preset untouched sends no trigger at all.
-    preset.value = job.trigger.ms === 3_600_000 ? "hourly" : "keep-interval";
-    if (job.trigger.ms !== 3_600_000) editingIntervalMs.value = job.trigger.ms;
+    if (job.trigger.ms === 3_600_000) {
+      preset.value = "hourly";
+    } else if (isWholeMinuteInterval(job.trigger.ms)) {
+      preset.value = "interval";
+      intervalMinutes.value = String(job.trigger.ms / 60_000);
+    } else {
+      // Legacy sub-minute/non-whole-minute spacing stays losslessly
+      // available through keep-interval until the user picks a new preset.
+      preset.value = "keep-interval";
+      editingIntervalMs.value = job.trigger.ms;
+    }
     onceAt.value = "";
     cron.value = "0 9 * * *";
   } else if (job.trigger.expression === "0 9 * * *") {
@@ -125,7 +142,8 @@ function frequency(trigger: Trigger): string {
   if (trigger.type === "once") return `${textLabel("automationsOnce")} · ${new Date(trigger.at).toLocaleString(props.locale)}`;
   if (trigger.type === "interval") {
     if (trigger.ms === 3_600_000) return textLabel("automationsHourly");
-    return textLabel("automationsEvery").replace("{minutes}", String(Math.round(trigger.ms / 60_000)));
+    if (trigger.ms % 60_000 === 0) return textLabel("automationsEvery").replace("{minutes}", String(trigger.ms / 60_000));
+    return textLabel("automationsEverySeconds").replace("{seconds}", String(trigger.ms / 1_000));
   }
   return trigger.expression === "0 9 * * *" ? textLabel("automationsDaily") : `Cron · ${trigger.expression}`;
 }
@@ -181,7 +199,10 @@ async function toggle(job: Job): Promise<void> {
       error.value = `${textLabel("automationsActionFailed")} ${message(cause)}`;
     }
   } finally {
-    if (epoch === loadEpoch) busyId.value = "";
+    // Always release this row's busy mark: a concurrent load() may bump
+    // loadEpoch, and gating cleanup on it would strand every action.
+    // Scope switches clear the mark in their watcher.
+    if (busyId.value === job.id) busyId.value = "";
     if (inFlight === request) inFlight = null;
   }
 }
@@ -195,10 +216,10 @@ async function remove(job: Job): Promise<void> {
   error.value = "";
   const request = props.store.rpc("plugin.scheduler.delete", { id: job.id }, { instanceId });
   inFlight = request;
-  try { await request; if (!disposed && epoch === loadEpoch) { busyId.value = ""; await load(); } }
+  try { await request; if (!disposed && epoch === loadEpoch) await load(); }
   catch (cause) { if (!disposed && epoch === loadEpoch) error.value = `${textLabel("automationsActionFailed")} ${message(cause)}`; }
   finally {
-    if (epoch === loadEpoch) busyId.value = "";
+    if (busyId.value === job.id) busyId.value = "";
     if (inFlight === request) inFlight = null;
   }
 }
@@ -227,10 +248,8 @@ async function runNow(job: Job): Promise<void> {
       else error.value = `${textLabel("automationsActionFailed")} ${message(cause)}`;
     }
   } finally {
-    if (epoch === loadEpoch) {
-      busyId.value = "";
-      runningId.value = "";
-    }
+    if (busyId.value === job.id) busyId.value = "";
+    if (runningId.value === job.id) runningId.value = "";
     if (inFlight === request) inFlight = null;
   }
 }
@@ -244,6 +263,11 @@ async function saveForm(): Promise<void> {
     if (preset.value === "daily") trigger = { type: "cron", expression: "0 9 * * *" };
     else if (preset.value === "hourly") trigger = { type: "interval", ms: 3_600_000 };
     else if (preset.value === "keep-interval") trigger = { type: "interval", ms: editingIntervalMs.value ?? 3_600_000 };
+    else if (preset.value === "interval") {
+      const minutes = Number(intervalMinutes.value);
+      if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) { error.value = textLabel("automationsInvalidInterval"); return; }
+      trigger = { type: "interval", ms: minutes * 60_000 };
+    }
     else if (preset.value === "cron") {
       if (!cron.value.trim()) { error.value = textLabel("automationsRequired"); return; }
       trigger = { type: "cron", expression: cron.value.trim() };
@@ -275,7 +299,6 @@ async function saveForm(): Promise<void> {
     await request;
     if (!disposed && epoch === loadEpoch) {
       closeComposer();
-      busyId.value = "";
       await load();
     }
   } catch (cause) {
@@ -284,7 +307,7 @@ async function saveForm(): Promise<void> {
       else error.value = `${textLabel("automationsActionFailed")} ${message(cause)}`;
     }
   } finally {
-    if (epoch === loadEpoch) busyId.value = "";
+    if (!disposed && busyId.value === (editing ? editing.id : "create")) busyId.value = "";
     if (inFlight === request) inFlight = null;
   }
 }
@@ -333,10 +356,11 @@ defineExpose({ flush, canLeave: flush, reload: load });
       <form v-if="composerOpen" class="bot-settings-card bot-automations-form" data-test="bot-automations-form" @submit.prevent="saveForm">
         <label class="bot-settings-field"><span>{{ textLabel("automationsName") }}</span><input v-model="name" data-test="bot-automations-name" maxlength="200" /></label>
         <label class="bot-settings-field"><span>{{ textLabel("automationsPrompt") }}</span><textarea v-model="instruction" data-test="bot-automations-text" rows="4" /></label>
-        <label class="bot-settings-field"><span>{{ editingJob ? textLabel("automationsEdit") : textLabel("automationsNew") }}</span><select v-model="preset" data-test="bot-automations-preset"><option value="daily">{{ textLabel("automationsDaily") }}</option><option value="hourly">{{ textLabel("automationsHourly") }}</option><option v-if="editingIntervalMs !== null" value="keep-interval">{{ textLabel("automationsKeepInterval").replace("{minutes}", String(Math.round((editingIntervalMs ?? 0) / 60_000))) }}</option><option value="once">{{ textLabel("automationsOnce") }}</option><option value="cron">{{ textLabel("automationsCustom") }}</option></select></label>
+        <label class="bot-settings-field"><span>{{ editingJob ? textLabel("automationsEdit") : textLabel("automationsNew") }}</span><select v-model="preset" data-test="bot-automations-preset"><option value="daily">{{ textLabel("automationsDaily") }}</option><option value="hourly">{{ textLabel("automationsHourly") }}</option><option value="interval">{{ textLabel("automationsCustomInterval") }}</option><option v-if="editingIntervalMs !== null" value="keep-interval">{{ keepIntervalLabel(editingIntervalMs ?? 0) }}</option><option value="once">{{ textLabel("automationsOnce") }}</option><option value="cron">{{ textLabel("automationsCustom") }}</option></select></label>
+        <label v-if="preset === 'interval'" class="bot-settings-field"><span>{{ textLabel("automationsIntervalMinutes") }}</span><input v-model="intervalMinutes" type="number" min="1" max="1440" step="1" inputmode="numeric" data-test="bot-automations-interval-minutes" /></label>
         <label v-if="preset === 'once'" class="bot-settings-field"><span>{{ textLabel("automationsTime") }}</span><input v-model="onceAt" type="datetime-local" data-test="bot-automations-once" /></label>
         <label v-if="preset === 'cron'" class="bot-settings-field"><span>{{ textLabel("automationsCron") }}</span><input v-model="cron" data-test="bot-automations-cron" placeholder="0 9 * * *" /></label>
-        <div class="bot-automations-form-actions"><button type="button" class="bot-settings-button" data-test="bot-automations-cancel" @click="closeComposer">{{ textLabel("automationsCancel") }}</button><button type="submit" class="bot-settings-button is-primary" :data-test="editingJob ? 'bot-automations-save' : 'bot-automations-create'" :disabled="!!busyId">{{ editingJob ? textLabel("automationsSave") : textLabel("automationsCreate") }}</button></div>
+        <div class="bot-automations-form-actions"><button type="button" class="bot-settings-button" data-test="bot-automations-cancel" @click="closeComposer">{{ textLabel("automationsCancel") }}</button><button type="submit" class="bot-settings-button is-primary" :data-test="editingJob ? 'bot-automations-save' : 'bot-automations-create'" :disabled="!!busyId || (preset === 'interval' && (!Number.isInteger(Number(intervalMinutes)) || Number(intervalMinutes) < 1 || Number(intervalMinutes) > 1440))">{{ editingJob ? textLabel("automationsSave") : textLabel("automationsCreate") }}</button></div>
       </form>
     </template>
   </div>

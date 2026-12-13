@@ -144,5 +144,6 @@ describe("ThreadTimeline scheduler-origin badge", () => {
     const shell = readThread("WorkbenchShell.vue");
     expect(shell).toContain("@open-scheduled=\"tasksOpen = true\"");
     expect(shell).toContain("<ScheduledTasksPanel v-if=\"tasksOpen\"");
+    expect(shell).toContain("@open-thread=\"openScope($event); tasksOpen = false\"");
   });
 });

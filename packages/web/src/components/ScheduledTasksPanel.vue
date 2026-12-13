@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { CalendarClock, LoaderCircle, Pencil, Play, Plus, Trash2, X } from "lucide-vue-next";
+import { ArrowUpRight, CalendarClock, LoaderCircle, Pencil, Play, Plus, Trash2, X } from "lucide-vue-next";
 import type { ThreadEngine } from "../thread/store";
 import PluginSlot from "../thread/PluginSlot.vue";
 import { isPluginUnavailable } from "../lib/bot-group-api";
@@ -42,7 +42,7 @@ interface SchedulerThread {
 }
 
 type AudienceFilter = "all" | "bot" | "session";
-type CreationPreset = "daily" | "hourly" | "once" | "cron" | "keep-interval";
+type CreationPreset = "daily" | "hourly" | "interval" | "once" | "cron" | "keep-interval";
 
 interface TaskOwner {
   name: string;
@@ -52,7 +52,7 @@ interface TaskOwner {
 }
 
 const props = defineProps<{ store: ThreadEngine; locale?: string; instanceId?: string }>();
-const emit = defineEmits<{ close: [] }>();
+const emit = defineEmits<{ close: []; "open-thread": [scope: { instanceId: string; threadId: string }] }>();
 const panel = ref<HTMLElement | null>(null);
 let closed = false;
 let unregisterLayer: (() => void) | null = null;
@@ -109,6 +109,7 @@ const composerOpen = ref(false);
 const editingJob = ref<OwnedScheduledJob | null>(null);
 const editingTriggerKey = ref("");
 const editingIntervalMs = ref<number | null>(null);
+const intervalMinutes = ref("15");
 const threadId = ref("");
 const text = ref("");
 const name = ref("");
@@ -125,9 +126,29 @@ function toLocalDateTimeInput(iso: string): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+function isWholeMinuteInterval(ms: number): boolean {
+  return ms >= 60_000 && ms % 60_000 === 0 && ms <= 86_400_000;
+}
+
+function formatIntervalDuration(ms: number): string {
+  if (ms % 60_000 === 0) return zh.value ? `${ms / 60_000} 分钟` : `${ms / 60_000} minutes`;
+  const seconds = ms / 1_000;
+  return zh.value ? `${seconds} 秒` : `${seconds}s`;
+}
+
+function formatIntervalSearch(ms: number): string {
+  if (ms % 60_000 === 0) return `${ms / 60_000} min`;
+  return `${ms / 1_000}s`;
+}
+
+function openThread(job: OwnedScheduledJob): void {
+  if (!job.threadId) return;
+  emit("open-thread", { instanceId: job.ownerInstanceId, threadId: job.threadId });
+}
+
 function triggerFormKey(): string {
   const intervalPart = editingJob.value?.trigger.type === "interval" ? editingJob.value.trigger.ms : "";
-  return `${creationPreset.value}|${onceAt.value}|${cron.value.trim()}|${intervalPart}`;
+  return `${creationPreset.value}|${onceAt.value}|${cron.value.trim()}|${intervalPart}|${creationPreset.value === "interval" ? intervalMinutes.value : ""}`;
 }
 
 function resetForm(): void {
@@ -138,6 +159,7 @@ function resetForm(): void {
   text.value = "";
   name.value = "";
   creationPreset.value = "daily";
+  intervalMinutes.value = "15";
   onceAt.value = "";
   cron.value = "0 9 * * *";
 }
@@ -163,11 +185,17 @@ function startEdit(job: OwnedScheduledJob): void {
     onceAt.value = toLocalDateTimeInput(job.trigger.at);
     cron.value = "0 9 * * *";
   } else if (job.trigger.type === "interval") {
-    // A non-hourly interval must not be mislabelled as the hourly preset:
-    // keep-interval records the exact original spacing so leaving the
-    // preset untouched sends no trigger at all.
-    creationPreset.value = job.trigger.ms === 3_600_000 ? "hourly" : "keep-interval";
-    if (job.trigger.ms !== 3_600_000) editingIntervalMs.value = job.trigger.ms;
+    if (job.trigger.ms === 3_600_000) {
+      creationPreset.value = "hourly";
+    } else if (isWholeMinuteInterval(job.trigger.ms)) {
+      creationPreset.value = "interval";
+      intervalMinutes.value = String(job.trigger.ms / 60_000);
+    } else {
+      // Legacy sub-minute/non-whole-minute spacing stays losslessly
+      // available through keep-interval until the user picks a new preset.
+      creationPreset.value = "keep-interval";
+      editingIntervalMs.value = job.trigger.ms;
+    }
     onceAt.value = "";
     cron.value = "0 9 * * *";
   } else if (job.trigger.expression === "0 9 * * *") {
@@ -224,7 +252,7 @@ function ownerFor(job: OwnedScheduledJob): TaskOwner {
 
 function triggerSearchLabel(trigger: Trigger): string {
   if (trigger.type === "once") return trigger.at;
-  if (trigger.type === "interval") return `${Math.round(trigger.ms / 60_000)} min`;
+  if (trigger.type === "interval") return formatIntervalSearch(trigger.ms);
   return trigger.expression;
 }
 
@@ -236,7 +264,7 @@ function triggerLabel(trigger: Trigger): string {
   if (trigger.type === "once") return `${zh.value ? "一次" : "Once"} · ${new Date(trigger.at).toLocaleString(props.locale)}`;
   if (trigger.type === "interval") {
     if (trigger.ms === 3_600_000) return zh.value ? "每小时" : "Every hour";
-    return `${Math.round(trigger.ms / 60_000)} min`;
+    return formatIntervalDuration(trigger.ms);
   }
   if (trigger.expression === "0 9 * * *") return zh.value ? "每天 09:00" : "Every day at 09:00";
   return `Cron · ${trigger.expression}`;
@@ -407,6 +435,14 @@ async function create(): Promise<void> {
     if (creationPreset.value === "daily") trigger = { type: "cron", expression: "0 9 * * *" };
     else if (creationPreset.value === "hourly") trigger = { type: "interval", ms: 3_600_000 };
     else if (creationPreset.value === "keep-interval") trigger = { type: "interval", ms: editingIntervalMs.value ?? 3_600_000 };
+    else if (creationPreset.value === "interval") {
+      const minutes = Number(intervalMinutes.value);
+      if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+        error.value = zh.value ? "请输入 1 到 1440 之间的整数分钟数。" : "Enter a whole number of minutes from 1 to 1440.";
+        return;
+      }
+      trigger = { type: "interval", ms: minutes * 60_000 };
+    }
     else if (creationPreset.value === "once") {
       if (!onceAt.value) return;
       trigger = { type: "once", at: new Date(onceAt.value).toISOString() };
@@ -479,7 +515,10 @@ async function remove(job: OwnedScheduledJob): Promise<void> {
     if (schedulerUnavailable(cause)) disabled.value = true;
     else error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    if (epoch === loadEpoch) pendingRemovalId = "";
+    // Always release the removal marker for this row: another row's load()
+    // may bump loadEpoch, and gating cleanup on it would strand the delete
+    // action. Instance switches clear the marker in their watcher.
+    if (pendingRemovalId === job.id) pendingRemovalId = "";
     if (!disposed && epoch === loadEpoch) {
       busy.value = false;
       if (instanceId === selectedInstanceId.value) await load();
@@ -549,6 +588,7 @@ const overrideContext = computed(() => ({
   toggle,
   runNow,
   startEdit,
+  openThread,
   close: requestClose,
   refresh: load,
   remove,
@@ -633,6 +673,7 @@ const overrideContextKey = computed(() => [
           </div>
           <div class="task-actions">
             <UiSwitch :checked="job.enabled" :label="(zh ? '启用' : 'Enable') + ' ' + (job.name || job.text)" :busy="pendingToggleIds.has(job.id)" :disabled="pendingToggleIds.has(job.id) || pendingRunIds.has(job.id) || busy" test-id="scheduled-toggle" @toggle="toggle(job)" />
+            <button v-if="job.threadId" type="button" class="task-action-neutral" :aria-label="zh ? '打开会话' : 'Open thread'" :title="zh ? '打开会话' : 'Open thread'" data-test="scheduled-open-thread" @click="openThread(job)"><ArrowUpRight :size="14" /></button>
             <button type="button" class="task-action-neutral" :disabled="busy || pendingToggleIds.has(job.id) || pendingRunIds.has(job.id)" :aria-label="zh ? '立即运行任务' : 'Run task now'" :title="zh ? '立即运行' : 'Run now'" data-test="scheduled-run-now" @click="runNow(job)"><LoaderCircle v-if="pendingRunIds.has(job.id)" :size="14" class="animate-spin motion-reduce:animate-none" /><Play v-else :size="14" /></button>
             <button type="button" class="task-action-neutral" :class="{ 'is-active': editingJob?.id === job.id }" :disabled="busy || pendingToggleIds.has(job.id) || pendingRunIds.has(job.id)" :aria-label="zh ? '编辑任务' : 'Edit task'" :title="zh ? '编辑任务' : 'Edit task'" data-test="scheduled-edit" @click="startEdit(job)"><Pencil :size="14" /></button>
             <button type="button" class="task-action-danger" :disabled="busy || pendingToggleIds.has(job.id) || pendingRunIds.has(job.id)" :aria-label="zh ? '删除任务' : 'Delete task'" :title="zh ? '删除任务' : 'Delete task'" data-test="scheduled-delete" @click="remove(job)"><Trash2 :size="14" /></button>
@@ -644,12 +685,13 @@ const overrideContextKey = computed(() => [
           <label class="field"><span>{{ zh ? "会话" : "Thread" }}</span><select v-model="threadId" data-test="scheduled-thread"><option value="">—</option><option v-for="thread in threadOptions" :key="thread.id" :value="thread.id">{{ thread.title || thread.id }}</option></select></label>
           <label class="field"><span>{{ zh ? "名称" : "Name" }}</span><input v-model="name" data-test="scheduled-name" /></label>
           <label class="field"><span>{{ zh ? "内容" : "Prompt" }}</span><textarea v-model="text" rows="3" required data-test="scheduled-text" /></label>
-          <label class="field"><span>{{ zh ? "常用预设" : "Preset" }}</span><select v-model="creationPreset" data-test="scheduled-trigger"><option value="daily">{{ zh ? "每天 09:00" : "Every day at 09:00" }}</option><option value="hourly">{{ zh ? "每小时" : "Every hour" }}</option><option v-if="editingIntervalMs !== null" value="keep-interval">{{ zh ? `保持当前（每 ${Math.round((editingIntervalMs ?? 0) / 60_000)} 分钟）` : `Keep current (every ${Math.round((editingIntervalMs ?? 0) / 60_000)} minutes)` }}</option><option value="once">{{ zh ? "一次性" : "Once" }}</option><option value="cron">{{ zh ? "自定义 Cron" : "Custom Cron" }}</option></select></label>
+          <label class="field"><span>{{ zh ? "常用预设" : "Preset" }}</span><select v-model="creationPreset" data-test="scheduled-trigger"><option value="daily">{{ zh ? "每天 09:00" : "Every day at 09:00" }}</option><option value="hourly">{{ zh ? "每小时" : "Every hour" }}</option><option value="interval">{{ zh ? "自定义间隔（分钟）" : "Custom interval (minutes)" }}</option><option v-if="editingIntervalMs !== null" value="keep-interval">{{ zh ? `保持当前（每 ${formatIntervalDuration(editingIntervalMs ?? 0)}）` : `Keep current (every ${formatIntervalDuration(editingIntervalMs ?? 0)})` }}</option><option value="once">{{ zh ? "一次性" : "Once" }}</option><option value="cron">{{ zh ? "自定义 Cron" : "Custom Cron" }}</option></select></label>
+          <label v-if="creationPreset === 'interval'" class="field"><span>{{ zh ? "间隔（分钟）" : "Interval (minutes)" }}</span><input v-model="intervalMinutes" type="number" min="1" max="1440" step="1" inputmode="numeric" data-test="scheduled-interval-minutes" /></label>
           <label v-if="creationPreset === 'once'" class="field"><span>{{ zh ? "时间" : "Time" }}</span><input v-model="onceAt" type="datetime-local" data-test="scheduled-once" /></label>
           <label v-else-if="creationPreset === 'cron'" class="field"><span>Cron</span><input v-model="cron" placeholder="0 9 * * *" data-test="scheduled-cron" /></label>
           <div class="task-composer-actions">
             <button v-if="editingJob" type="button" class="tasks-inline-button" data-test="scheduled-cancel-edit" :disabled="busy" @click="cancelComposer">{{ zh ? "取消" : "Cancel" }}</button>
-            <button type="submit" class="primary" :disabled="busy || !threadId || !text.trim()" :data-test="editingJob ? 'scheduled-save' : 'scheduled-create'">{{ editingJob ? (zh ? "保存修改" : "Save changes") : (zh ? "创建任务" : "Create task") }}</button>
+            <button type="submit" class="primary" :disabled="busy || !threadId || !text.trim() || (creationPreset === 'interval' && (!Number.isInteger(Number(intervalMinutes)) || Number(intervalMinutes) < 1 || Number(intervalMinutes) > 1440))" :data-test="editingJob ? 'scheduled-save' : 'scheduled-create'">{{ editingJob ? (zh ? "保存修改" : "Save changes") : (zh ? "创建任务" : "Create task") }}</button>
           </div>
         </form>
       </template>
