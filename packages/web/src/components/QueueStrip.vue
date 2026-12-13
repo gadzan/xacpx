@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
-import { Clock3, X } from "lucide-vue-next";
+import { Clock3, Pencil, X } from "lucide-vue-next";
 import type { ThreadEvent, WorkItem } from "@ganglion/xacpx-relay-protocol";
 
 const props = withDefaults(defineProps<{
@@ -8,13 +8,20 @@ const props = withDefaults(defineProps<{
   events?: readonly ThreadEvent[];
   members?: ReadonlyArray<{ id: string; name?: string }>;
   locale?: "en" | "zh";
+  editingId?: string | null;
+  allowEdit?: boolean;
 }>(), {
   events: () => [],
   members: () => [],
   locale: "en",
+  editingId: null,
+  allowEdit: false,
 });
 
-const emit = defineEmits<{ cancel: [queueItemId: string] }>();
+const emit = defineEmits<{
+  cancel: [queueItemId: string];
+  edit: [payload: { queueItemId: string; turnId: string; text: string }];
+}>();
 
 const labels = computed(() => props.locale === "zh"
   ? {
@@ -22,6 +29,8 @@ const labels = computed(() => props.locale === "zh"
     queued: "排队",
     blocked: "等待依赖",
     running: "正在执行",
+    editing: "编辑中",
+    edit: "编辑排队消息",
     cancel: "取消排队消息",
     position: (index: number) => `排队位置 ${index}`,
     fallback: "排队消息",
@@ -31,29 +40,79 @@ const labels = computed(() => props.locale === "zh"
     queued: "Queued",
     blocked: "Blocked",
     running: "Running",
+    editing: "Editing",
+    edit: "Edit queued message",
     cancel: "Cancel queued message",
     position: (index: number) => `Queued position ${index}`,
     fallback: "Queued message",
   });
 
-const previews = computed(() => {
-  const map = new Map<string, string>();
+function eventPayload(event: ThreadEvent): Record<string, unknown> {
+  return event.payload && typeof event.payload === "object" && !Array.isArray(event.payload)
+    ? (event.payload as Record<string, unknown>)
+    : {};
+}
+
+function isSchedulerEvent(event: ThreadEvent, payload: Record<string, unknown>): boolean {
+  if ((event as { actor?: unknown }).actor === "scheduler") return true;
+  const metadata = payload.metadata;
+  if (metadata && typeof metadata === "object" && !Array.isArray(metadata)) {
+    const source = (metadata as Record<string, unknown>).source;
+    if (source === "scheduler") return true;
+  }
+  return false;
+}
+
+function isHumanMessageEvent(event: ThreadEvent, payload: Record<string, unknown>): boolean {
+  if (event.kind !== "message") return false;
+  if (isSchedulerEvent(event, payload)) return false;
+  if (payload.own === true || payload.role === "user" || (event as { actor?: unknown }).actor === "human") return true;
+  if (event.memberId !== undefined || payload.memberId !== undefined || payload.speaker !== undefined || payload.author !== undefined) return false;
+  const role = typeof payload.role === "string" ? payload.role : "";
+  return !["assistant", "agent", "bot", "system"].includes(role);
+}
+
+function isRevisedMessageEvent(event: ThreadEvent, payload: Record<string, unknown>): boolean {
+  return (event.kind === "lifecycle" && payload.action === "message.revised")
+    || (event.kind as string) === "message.revised";
+}
+
+const turnTextState = computed(() => {
+  const raw = new Map<string, string>();
+  const preview = new Map<string, string>();
+  const editable = new Set<string>();
   for (const item of props.items) {
-    if (map.has(item.turnId)) continue;
+    if (preview.has(item.turnId)) continue;
+    let scheduler = false;
+    let hasHumanBase = false;
+    let latestRevised: string | undefined;
+    let latestBase: string | undefined;
+    let fallbackText: string | undefined;
     for (let index = props.events.length - 1; index >= 0; index -= 1) {
       const event = props.events[index]!;
       if (event.turnId !== item.turnId) continue;
-      const payload = event.payload;
-      const text = payload && typeof payload === "object" && !Array.isArray(payload)
-        ? (payload as Record<string, unknown>).text
-        : undefined;
-      if (typeof text === "string" && text.trim()) {
-        map.set(item.turnId, text.trim().replace(/\s+/g, " "));
-        break;
+      const payload = eventPayload(event);
+      if (isSchedulerEvent(event, payload)) scheduler = true;
+      const text = payload.text;
+      if (typeof text !== "string" || !text.trim()) continue;
+      if (fallbackText === undefined) fallbackText = text;
+      if (latestRevised === undefined && isRevisedMessageEvent(event, payload)) {
+        latestRevised = text;
+      } else if (latestBase === undefined && isHumanMessageEvent(event, payload)) {
+        hasHumanBase = true;
+        latestBase = text;
       }
     }
+    const chosen = latestRevised ?? latestBase ?? fallbackText;
+    if (chosen !== undefined) {
+      raw.set(item.turnId, chosen);
+      preview.set(item.turnId, chosen.trim().replace(/\s+/g, " "));
+    }
+    if (!scheduler && (hasHumanBase || latestRevised !== undefined)) {
+      editable.add(item.turnId);
+    }
   }
-  return map;
+  return { raw, preview, editable };
 });
 
 const queuedOrder = computed(() => {
@@ -89,11 +148,25 @@ function memberLabel(item: WorkItem): string | undefined {
 }
 
 function previewFor(item: WorkItem): string {
-  return previews.value.get(item.turnId) ?? labels.value.fallback;
+  return turnTextState.value.preview.get(item.turnId) ?? labels.value.fallback;
 }
 
 function isCancelling(id: string): boolean {
   return cancelling.value.includes(id);
+}
+
+function canEdit(item: WorkItem): boolean {
+  return props.allowEdit
+    && item.state === "queued"
+    && turnTextState.value.editable.has(item.turnId)
+    && !isCancelling(item.id);
+}
+
+function editItem(item: WorkItem): void {
+  if (!canEdit(item)) return;
+  const text = turnTextState.value.raw.get(item.turnId);
+  if (typeof text !== "string") return;
+  emit("edit", { queueItemId: item.id, turnId: item.turnId, text });
 }
 
 function cancelItem(id: string): void {
@@ -124,8 +197,10 @@ onBeforeUnmount(() => {
         v-for="item in items"
         :key="item.id"
         class="queue-strip-item"
+        :class="{ 'is-editing': editingId === item.id }"
         :data-test="`queue-item-${item.id}`"
         :data-queue-state="item.state"
+        :data-queue-editing="editingId === item.id ? 'true' : undefined"
       >
         <span
           v-if="queuedOrder.get(item.id)"
@@ -133,24 +208,45 @@ onBeforeUnmount(() => {
           data-test="queue-order"
           :title="labels.position(queuedOrder.get(item.id)!)"
         >#{{ queuedOrder.get(item.id) }}</span>
-        <span class="queue-state" :data-state="item.state">{{ stateLabel(item) }}</span>
+        <span class="queue-state-group">
+          <span class="queue-state" :data-state="item.state">{{ stateLabel(item) }}</span>
+          <span
+            v-if="editingId === item.id"
+            class="queue-editing-badge"
+            data-test="queue-editing-badge"
+          >{{ labels.editing }}</span>
+        </span>
         <span class="queue-preview" :title="previewFor(item)">{{ previewFor(item) }}</span>
         <span v-if="memberLabel(item)" class="queue-member" :title="memberLabel(item)">
           {{ memberLabel(item) }}
         </span>
-        <button
-          v-if="item.state !== 'running'"
-          type="button"
-          class="queue-cancel"
-          data-test="queue-cancel"
-          :aria-label="labels.cancel"
-          :title="labels.cancel"
-          :aria-busy="isCancelling(item.id)"
-          :disabled="isCancelling(item.id)"
-          @click="cancelItem(item.id)"
-        >
-          <X :size="14" />
-        </button>
+        <div v-if="item.state !== 'running'" class="queue-actions">
+          <button
+            v-if="canEdit(item)"
+            type="button"
+            class="queue-edit"
+            :class="{ 'is-active': editingId === item.id }"
+            data-test="queue-edit"
+            :aria-label="labels.edit"
+            :title="labels.edit"
+            :aria-pressed="editingId === item.id ? 'true' : 'false'"
+            @click="editItem(item)"
+          >
+            <Pencil :size="13" />
+          </button>
+          <button
+            type="button"
+            class="queue-cancel"
+            data-test="queue-cancel"
+            :aria-label="labels.cancel"
+            :title="labels.cancel"
+            :aria-busy="isCancelling(item.id)"
+            :disabled="isCancelling(item.id)"
+            @click="cancelItem(item.id)"
+          >
+            <X :size="14" />
+          </button>
+        </div>
       </li>
     </TransitionGroup>
   </section>
@@ -194,6 +290,11 @@ onBeforeUnmount(() => {
   background: var(--surface);
   padding: 0.25rem 0.375rem 0.25rem 0.5rem;
   font-size: 0.75rem;
+  transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+.queue-strip-item.is-editing {
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface));
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 .queue-order {
   grid-area: order;
@@ -208,10 +309,16 @@ onBeforeUnmount(() => {
   font-size: 0.5625rem;
   font-weight: 700;
 }
-.queue-state {
+.queue-state-group {
   grid-area: state;
-  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
   justify-self: start;
+}
+.queue-state {
+  flex: 0 0 auto;
   border-radius: 999px;
   background: var(--fill-strong);
   color: var(--fg-muted);
@@ -225,6 +332,15 @@ onBeforeUnmount(() => {
 }
 .queue-state[data-state="blocked"] {
   color: var(--warning);
+}
+.queue-editing-badge {
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  padding: 0.0625rem 0.375rem;
+  font-size: 0.625rem;
+  font-weight: 700;
 }
 .queue-preview {
   grid-area: preview;
@@ -245,8 +361,15 @@ onBeforeUnmount(() => {
   font-family: var(--font-mono);
   font-size: 0.625rem;
 }
-.queue-cancel {
+.queue-actions {
   grid-area: cancel;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.125rem;
+  justify-self: end;
+}
+.queue-edit,
+.queue-cancel {
   display: grid;
   place-items: center;
   width: 1.75rem;
@@ -257,14 +380,21 @@ onBeforeUnmount(() => {
   color: var(--fg-muted);
   cursor: pointer;
 }
+.queue-edit:hover:not(:disabled),
+.queue-edit.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
 .queue-cancel:hover:not(:disabled) {
   background: color-mix(in srgb, var(--danger) 12%, transparent);
   color: var(--danger);
 }
+.queue-edit:focus-visible,
 .queue-cancel:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
+.queue-edit:disabled,
 .queue-cancel:disabled {
   cursor: default;
   opacity: 0.55;
@@ -309,12 +439,14 @@ onBeforeUnmount(() => {
   .queue-member {
     max-width: 100%;
   }
+  .queue-edit,
   .queue-cancel {
     width: 2.75rem;
     height: 2.75rem;
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .queue-strip-item,
   .queue-enter-active,
   .queue-leave-active,
   .queue-move { transition: none; }

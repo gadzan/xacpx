@@ -446,6 +446,33 @@ export declare const CORE_RPCS: {
     } & {}>, Schema<{
         ok: true;
     } & {}>>;
+    readonly "turns.queue.edit": RpcDefinition<Schema<{
+        text: string;
+        threadId: string;
+        instanceId: string;
+        queueItemId: string;
+    } & {
+        requestId?: string | undefined;
+    }>, Schema<{
+        text: string;
+        revision: number;
+        turnId: string;
+        queueItemId: string;
+        ok: true;
+    } & {
+        event?: ({
+            id: string;
+            kind: "message" | "handoff" | "trace" | "route" | "switch" | "interaction" | "lifecycle";
+            seq: number;
+            createdAt: string;
+            threadId: string;
+            payload: import("./schema.js").JsonValue;
+        } & {
+            turnId?: string | undefined;
+            memberId?: string | undefined;
+            workItemId?: string | undefined;
+        }) | undefined;
+    }>>;
     readonly "turns.runs.list": RpcDefinition<Schema<{
         threadId: string;
         instanceId: string;
@@ -644,7 +671,7 @@ export declare const CORE_RPCS: {
         } & {
             workspaces?: string[] | undefined;
             configured?: boolean | undefined;
-            installed?: "builtin" | "yes" | "unknown" | undefined;
+            installed?: "unknown" | "builtin" | "yes" | undefined;
             modelCandidates?: string[] | undefined;
         })[];
     } & {}>>;

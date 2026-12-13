@@ -1015,6 +1015,13 @@ var turnsInput = {
   }), (value) => value.runId !== undefined || value.requestId !== undefined, "cancel requires runId or requestId"),
   "queue.list": threadScope,
   "queue.cancel": s.object({ instanceId: idSchema, threadId: idSchema, queueItemId: idSchema }),
+  "queue.edit": s.refine(s.object({
+    instanceId: idSchema,
+    threadId: idSchema,
+    queueItemId: idSchema,
+    text: s.string().min(1).max(1e5),
+    requestId: idSchema.optional()
+  }), (value) => value.text.trim().length > 0, "text cannot be blank"),
   "runs.list": s.object({
     instanceId: idSchema,
     threadId: idSchema,
@@ -1080,6 +1087,14 @@ var CORE_RPCS = {
   "turns.cancel": defineRpc("turns.cancel", "turns", turnsInput.cancel, s.object({ turn: turnSchema })),
   "turns.queue.list": defineRpc("turns.queue.list", "turns", turnsInput["queue.list"], s.object({ items: s.array(workItemSchema).max(200) })),
   "turns.queue.cancel": defineRpc("turns.queue.cancel", "turns", turnsInput["queue.cancel"], ok()),
+  "turns.queue.edit": defineRpc("turns.queue.edit", "turns", turnsInput["queue.edit"], s.object({
+    ok: s.literal(true),
+    turnId: idSchema,
+    queueItemId: idSchema,
+    text: s.string().min(1).max(1e5),
+    revision: revisionSchema,
+    event: threadEventSchema.optional()
+  })),
   "turns.runs.list": defineRpc("turns.runs.list", "turns", turnsInput["runs.list"], page(turnSchema)),
   "turns.runs.get": defineRpc("turns.runs.get", "turns", turnsInput["runs.get"], s.object({
     turn: turnSchema,

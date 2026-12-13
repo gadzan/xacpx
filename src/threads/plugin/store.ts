@@ -48,15 +48,30 @@ export function latestTurnEvent(db: DbSession, turnId: string, kind?: string): T
     : db.get<EventRow>("SELECT * FROM events WHERE turn_id = ? ORDER BY seq DESC LIMIT 1", [turnId]);
   return row ? eventFromRow(row) : undefined;
 }
+export function countTurnEvents(db: DbSession, turnId: string, kind: string): number {
+  const row = db.get<{ count: number }>("SELECT COUNT(*) AS count FROM events WHERE turn_id = ? AND kind = ?", [turnId, kind]);
+  return Number(row?.count ?? 0);
+}
+export function eventById(db: DbSession, id: number): ThreadEvent | undefined {
+  const row = db.get<EventRow>("SELECT * FROM events WHERE id = ?", [id]);
+  return row ? eventFromRow(row) : undefined;
+}
 export function messageEvent(db: DbSession, turnId: string): ThreadEvent | undefined {
   return latestTurnEvent(db, turnId, "message");
+}
+export function latestRevisedMessageEvent(db: DbSession, turnId: string): ThreadEvent | undefined {
+  return latestTurnEvent(db, turnId, "message.revised");
 }
 export function messageText(db: DbSession, turnId: string): string {
   const text = messagePayload(db, turnId).text;
   return typeof text === "string" ? text : "";
 }
 export function messagePayload(db: DbSession, turnId: string): Record<string, unknown> {
-  return recordValue(messageEvent(db, turnId)?.payload);
+  const base = recordValue(messageEvent(db, turnId)?.payload);
+  const revised = recordValue(latestRevisedMessageEvent(db, turnId)?.payload);
+  return typeof revised.text === "string" && revised.text.length > 0
+    ? { ...base, text: revised.text }
+    : base;
 }
 export function listThreadEvents(
   db: DbSession,

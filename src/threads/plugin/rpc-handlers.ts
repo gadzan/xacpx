@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { CORE_RPCS, RpcError, type CoreRpcInput, type CoreRpcName, type CoreRpcOutput, type JsonValue, type Policy, type SwitchTarget } from "@ganglion/xacpx-relay-protocol";
 import { getAgentTemplate } from "../../config/agent-templates";
 import type { AppConfig } from "../../config/types";
@@ -8,7 +9,7 @@ import { toThread, toTurn, type TurnRow } from "../rows";
 import { aggregateTurnStatus, assertTurnTransition, isTurnTerminal } from "../transitions";
 import { validateTurnAttachmentPaths } from "../attachment-guard";
 import type { Thread, ThreadService } from "../types";
-import { appendEvent, attempts, decodeTurnCursor, encodeTurnCursor, firstProfileId, interactionEvent, interactionEvents, latestEvent, listThreadEvents, listTraceEvents, memberProfileRows, messageEvent, profile, queueItems, turn, turnByRequest, workItems, members, recordValue, workspace } from "./store";
+import { appendEvent, attempts, countTurnEvents, decodeTurnCursor, encodeTurnCursor, eventById, firstProfileId, interactionEvent, interactionEvents, latestEvent, listThreadEvents, listTraceEvents, memberProfileRows, messageEvent, messageText, profile, queueItems, turn, turnByRequest, workItems, members, recordValue, workspace } from "./store";
 import { toRpcAttempt, toRpcEvent, toRpcInteraction, toRpcMember, toRpcPolicy, toRpcThread, toRpcTurn, toRpcWorkItem, threadInstance, type InteractionPayload } from "./protocol";
 import { emitInteractionUpdated, emitThreadEvent } from "./realtime";
 import { canonicalPermissionAnswer } from "./permission-answer";
@@ -41,6 +42,7 @@ export class ThreadRpcHandlers {
     this.register("turns.cancel", (input) => this.cancelTurn(input));
     this.register("turns.queue.list", (input) => this.turnsQueueList(input));
     this.register("turns.queue.cancel", (input) => this.cancelQueueItem(input));
+    this.register("turns.queue.edit", (input) => this.editQueueItem(input));
     this.register("turns.runs.list", (input) => this.listRuns(input));
     this.register("turns.runs.get", (input) => this.getRun(input));
     this.register("turns.trace.get", (input) => this.getTrace(input));
@@ -318,6 +320,133 @@ export class ThreadRpcHandlers {
       });
     });
     return { ok: true };
+  }
+  private editQueueItem(input: CoreRpcInput<"turns.queue.edit">): CoreRpcOutput<"turns.queue.edit"> {
+    const thread = this.requireThread(input.threadId, input.instanceId);
+    const outcome = this.deps.db.transaction((db) => {
+      const item = db.get<{ id: string; turn_id: string; status: string }>(
+        "SELECT id, turn_id, status FROM work_items WHERE id = ? AND thread_id = ?",
+        [input.queueItemId, thread.id],
+      );
+      if (!item) throw new RpcError("not-found", "queue item not found");
+      const foundTurn = turn(db, item.turn_id);
+      if (!foundTurn || foundTurn.threadId !== thread.id) throw new RpcError("not-found", "turn not found");
+      if (foundTurn.kind !== "prompt") {
+        throw new RpcError("conflict", "only prompt turns can be edited from the queue");
+      }
+      const baseMessage = messageEvent(db, item.turn_id);
+      if (!baseMessage || baseMessage.actor !== "human") {
+        throw new RpcError("conflict", "only human-authored queued messages can be edited");
+      }
+      const baseMeta = recordValue(recordValue(baseMessage.payload).metadata);
+      if (foundTurn.requestId?.startsWith("schedule:") || baseMeta.source === "scheduler") {
+        throw new RpcError("conflict", "scheduled turns cannot be edited from the queue");
+      }
+
+      const receiptScope = `queue.edit:${item.turn_id}`;
+      const fingerprint = input.requestId
+        ? createHash("sha256").update(`${item.turn_id}\0${input.text}`).digest("hex")
+        : undefined;
+      if (input.requestId) {
+        const existing = db.get<{ fingerprint: string; result_ref: string | null }>(
+          "SELECT fingerprint, result_ref FROM receipts WHERE scope = ? AND source = 'turns.queue.edit' AND request_id = ?",
+          [receiptScope, input.requestId],
+        );
+        if (existing) {
+          if (existing.fingerprint !== fingerprint) {
+            throw new RpcError("conflict", "request fingerprint conflict");
+          }
+          let revision = countTurnEvents(db, item.turn_id, "message.revised");
+          let replayEvent: ReturnType<typeof eventById> | undefined;
+          if (existing.result_ref) {
+            try {
+              const parsed = JSON.parse(existing.result_ref) as { revision?: number; eventId?: number };
+              if (typeof parsed.revision === "number") revision = parsed.revision;
+              if (typeof parsed.eventId === "number") replayEvent = eventById(db, parsed.eventId);
+            } catch { /* fallback to current revision */ }
+          }
+          return {
+            emitted: undefined,
+            response: {
+              ok: true as const,
+              turnId: item.turn_id,
+              queueItemId: item.id,
+              text: input.text,
+              revision,
+              ...(replayEvent ? { event: toRpcEvent(replayEvent) } : {}),
+            },
+          };
+        }
+      }
+
+      if (item.status !== "queued") {
+        throw new RpcError("conflict", "work has already started and cannot be edited");
+      }
+      const turnWorkItems = db.all<{ status: string }>("SELECT status FROM work_items WHERE turn_id = ?", [item.turn_id]);
+      if (turnWorkItems.some((row) => row.status !== "queued")) {
+        throw new RpcError("conflict", "work has already started and cannot be edited");
+      }
+      const turnAttempts = db.all<{ status: string }>(
+        "SELECT a.status FROM attempts a JOIN work_items w ON w.id = a.work_item_id WHERE w.turn_id = ?",
+        [item.turn_id],
+      );
+      if (turnAttempts.length === 0 || turnAttempts.some((row) => row.status !== "pending")) {
+        throw new RpcError("conflict", "work has already started and cannot be edited");
+      }
+
+      const currentRevision = countTurnEvents(db, item.turn_id, "message.revised");
+      const currentText = messageText(db, item.turn_id);
+      if (currentText === input.text) {
+        if (input.requestId && fingerprint) {
+          db.run(
+            "INSERT INTO receipts (scope, source, request_id, fingerprint, result_ref, created_at) VALUES (?, 'turns.queue.edit', ?, ?, ?, ?)",
+            [receiptScope, input.requestId, fingerprint, JSON.stringify({ revision: currentRevision }), now()],
+          );
+        }
+        return {
+          emitted: undefined,
+          response: {
+            ok: true as const,
+            turnId: item.turn_id,
+            queueItemId: item.id,
+            text: input.text,
+            revision: currentRevision,
+          },
+        };
+      }
+
+      const nextRevision = currentRevision + 1;
+      const revised = appendEvent(db, thread.id, {
+        turnId: item.turn_id,
+        workItemId: item.id,
+        kind: "message.revised",
+        actor: "human",
+        payload: {
+          text: input.text,
+          supersedes: String(baseMessage.id),
+          revision: nextRevision,
+        },
+      });
+      if (input.requestId && fingerprint) {
+        db.run(
+          "INSERT INTO receipts (scope, source, request_id, fingerprint, result_ref, created_at) VALUES (?, 'turns.queue.edit', ?, ?, ?, ?)",
+          [receiptScope, input.requestId, fingerprint, JSON.stringify({ revision: nextRevision, eventId: revised.id }), now()],
+        );
+      }
+      return {
+        emitted: revised,
+        response: {
+          ok: true as const,
+          turnId: item.turn_id,
+          queueItemId: item.id,
+          text: input.text,
+          revision: nextRevision,
+          event: toRpcEvent(revised),
+        },
+      };
+    }, "immediate");
+    if (outcome.emitted) this.emitEvent(thread, outcome.emitted);
+    return outcome.response;
   }
   private listRuns(input: CoreRpcInput<"turns.runs.list">): CoreRpcOutput<"turns.runs.list"> {
     this.requireThread(input.threadId, input.instanceId);

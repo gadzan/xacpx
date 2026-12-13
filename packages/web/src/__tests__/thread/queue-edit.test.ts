@@ -1,0 +1,326 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { nextTick } from "vue";
+import { flushPromises, mount } from "@vue/test-utils";
+import { createPinia, setActivePinia } from "pinia";
+import type { ThreadEvent, WorkItem } from "@ganglion/xacpx-relay-protocol";
+import QueueStrip from "../../components/QueueStrip.vue";
+import ThreadComposer from "../../components/ThreadComposer.vue";
+import ThreadTimeline from "../../thread/ThreadTimeline.vue";
+import { adapterFor } from "../../thread/kind-adapters";
+import { createThreadEngine } from "../../thread/store";
+import { ThreadRpcError } from "../../thread/transport";
+import { fakeClient, makeEvent, makeThread } from "./helpers";
+
+const scope = { instanceId: "i1", threadId: "t1" };
+
+function makeQueueItem(overrides: Partial<WorkItem> = {}): WorkItem {
+  return {
+    id: "wi_queued",
+    threadId: "t1",
+    turnId: "turn_queued",
+    kind: "member-turn",
+    state: "queued",
+    dependsOn: [],
+    attempt: 0,
+    revision: 1,
+    ...overrides,
+  };
+}
+
+function setupStore(handlers: Record<string, (input: unknown) => unknown> = {}) {
+  const fake = fakeClient({
+    "runtime.capabilities.get": () => ({
+      models: [],
+      efforts: {},
+      commands: {},
+    }),
+    ...handlers,
+  });
+  const store = createThreadEngine(fake.client);
+  return { fake, store };
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+  localStorage.clear();
+});
+
+describe("QueueStrip editing affordance", () => {
+  it("shows edit only on queued human turns, preserves multiline text, and reflects latest revision", async () => {
+    const items = [
+      makeQueueItem({ id: "wi_run", turnId: "turn_run", state: "running" }),
+      makeQueueItem({ id: "wi_q1", turnId: "turn_q1", state: "queued" }),
+      makeQueueItem({ id: "wi_sched", turnId: "turn_sched", state: "queued" }),
+      makeQueueItem({ id: "wi_blk", turnId: "turn_blk", state: "blocked" }),
+    ];
+    const events: ThreadEvent[] = [
+      makeEvent("t1", 1, { turnId: "turn_run", payload: { text: "Running turn", role: "user" } }),
+      makeEvent("t1", 2, { turnId: "turn_q1", payload: { text: "Original line 1\nOriginal line 2", role: "user" } }),
+      makeEvent("t1", 3, {
+        turnId: "turn_q1",
+        kind: "lifecycle",
+        payload: { action: "message.revised", text: "Revised line 1\nRevised line 2", revision: 1 },
+      }),
+      makeEvent("t1", 4, {
+        turnId: "turn_sched",
+        payload: { text: "Scheduled check", metadata: { source: "scheduler" } },
+      }),
+      makeEvent("t1", 5, { turnId: "turn_blk", payload: { text: "Blocked task", role: "user" } }),
+    ];
+
+    const wrapper = mount(QueueStrip, {
+      props: { items, events, allowEdit: true, editingId: "wi_q1", locale: "zh" },
+    });
+
+    expect(wrapper.find('[data-test="queue-item-wi_run"] [data-test="queue-edit"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="queue-item-wi_sched"] [data-test="queue-edit"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="queue-item-wi_blk"] [data-test="queue-edit"]').exists()).toBe(false);
+
+    const queuedRow = wrapper.get('[data-test="queue-item-wi_q1"]');
+    expect(queuedRow.classes()).toContain("is-editing");
+    expect(queuedRow.get('[data-test="queue-editing-badge"]').text()).toBe("编辑中");
+    expect(queuedRow.text()).toContain("Revised line 1 Revised line 2");
+
+    await queuedRow.get('[data-test="queue-edit"]').trigger("click");
+    expect(wrapper.emitted("edit")).toEqual([[{
+      queueItemId: "wi_q1",
+      turnId: "turn_q1",
+      text: "Revised line 1\nRevised line 2",
+    }]]);
+  });
+});
+
+describe("ThreadComposer queued message editing", () => {
+  it("stashes unsent draft, saves via turns.queue.edit without emitting send, and restores stashed draft", async () => {
+    const revisedEvent = makeEvent("t1", 3, {
+      turnId: "turn_q1",
+      kind: "lifecycle",
+      payload: { action: "message.revised", text: "Updated queued prompt", revision: 1 },
+    });
+    const { fake, store } = setupStore({
+      "turns.queue.edit": (input) => {
+        const req = input as { queueItemId: string; text: string };
+        return {
+          ok: true,
+          turnId: "turn_q1",
+          queueItemId: req.queueItemId,
+          text: req.text,
+          revision: 1,
+          event: revisedEvent,
+        };
+      },
+    });
+    const pane = store.ensurePane(scope);
+    pane.thread = makeThread({ id: "t1" });
+    pane.events = [
+      makeEvent("t1", 1, { turnId: "turn_run", payload: { text: "First running", role: "user" } }),
+      makeEvent("t1", 2, { turnId: "turn_q1", payload: { text: "Original queued prompt", role: "user" } }),
+    ];
+
+    const wrapper = mount(ThreadComposer, {
+      props: {
+        adapter: adapterFor("session"),
+        store,
+        scope,
+        thread: pane.thread,
+        draftKey: "i1:t1",
+        locale: "en",
+        queue: [
+          makeQueueItem({ id: "wi_run", turnId: "turn_run", state: "running" }),
+          makeQueueItem({ id: "wi_q1", turnId: "turn_q1", state: "queued" }),
+        ],
+        events: pane.events,
+      },
+    });
+
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    await textarea.setValue("My unsent draft");
+    await nextTick();
+
+    await wrapper.get('[data-test="queue-item-wi_q1"] [data-test="queue-edit"]').trigger("click");
+    await nextTick();
+
+    expect(wrapper.find('[data-test="composer-queue-edit-banner"]').exists()).toBe(true);
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("Original queued prompt");
+
+    await textarea.setValue("Updated queued prompt");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+
+    const editCalls = fake.calls.filter((call) => call.name === "turns.queue.edit");
+    expect(editCalls).toHaveLength(1);
+    expect(editCalls[0]!.input).toMatchObject({
+      instanceId: "i1",
+      threadId: "t1",
+      queueItemId: "wi_q1",
+      text: "Updated queued prompt",
+    });
+    expect(typeof (editCalls[0]!.input as { requestId?: string }).requestId).toBe("string");
+    expect(wrapper.emitted("send")).toBeUndefined();
+    expect(wrapper.find('[data-test="composer-queue-edit-banner"]').exists()).toBe(false);
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("My unsent draft");
+    expect(pane.events.some((event) => event.id === revisedEvent.id)).toBe(true);
+  });
+
+  it("treats unchanged submit and Escape cancel as no-ops that restore the stashed draft", async () => {
+    const { fake, store } = setupStore({
+      "turns.queue.edit": () => {
+        throw new Error("should not call RPC for unchanged edit");
+      },
+    });
+    const wrapper = mount(ThreadComposer, {
+      props: {
+        adapter: adapterFor("session"),
+        store,
+        scope,
+        draftKey: "i1:t1",
+        locale: "en",
+        queue: [makeQueueItem({ id: "wi_q1", turnId: "turn_q1", state: "queued" })],
+        events: [makeEvent("t1", 1, { turnId: "turn_q1", payload: { text: "Keep exact text", role: "user" } })],
+      },
+    });
+
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    await textarea.setValue("Draft before edit");
+    await wrapper.get('[data-test="queue-edit"]').trigger("click");
+    await nextTick();
+
+    // Unchanged submit -> no RPC, restores draft
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(fake.calls.filter((c) => c.name === "turns.queue.edit")).toHaveLength(0);
+    expect(wrapper.emitted("send")).toBeUndefined();
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("Draft before edit");
+
+    // Re-enter edit mode, modify, then press Escape -> restores draft
+    await wrapper.get('[data-test="queue-edit"]').trigger("click");
+    await nextTick();
+    await textarea.setValue("Temporary change");
+    await textarea.trigger("keydown", { key: "Escape" });
+    await nextTick();
+    expect(wrapper.find('[data-test="composer-queue-edit-banner"]').exists()).toBe(false);
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("Draft before edit");
+  });
+
+  it("fails closed on server conflict: keeps edited draft, reports error, and never re-sends", async () => {
+    const { store } = setupStore({
+      "turns.queue.edit": () => {
+        throw new ThreadRpcError("conflict", 409, "work has already started and cannot be edited");
+      },
+    });
+    const wrapper = mount(ThreadComposer, {
+      props: {
+        adapter: adapterFor("session"),
+        store,
+        scope,
+        draftKey: "i1:t1",
+        locale: "en",
+        queue: [makeQueueItem({ id: "wi_q1", turnId: "turn_q1", state: "queued" })],
+        events: [makeEvent("t1", 1, { turnId: "turn_q1", payload: { text: "Queued before start", role: "user" } })],
+      },
+    });
+
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    await wrapper.get('[data-test="queue-edit"]').trigger("click");
+    await nextTick();
+    await textarea.setValue("Carefully revised prompt");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+
+    expect(wrapper.emitted("send")).toBeUndefined();
+    expect(wrapper.find('[data-test="composer-queue-edit-banner"]').exists()).toBe(false);
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("Carefully revised prompt");
+    expect(wrapper.get('[data-test="composer-queue-error"]').text()).toContain("work has already started");
+  });
+
+  it("exits edit mode cleanly and restores draft when cancelling the item currently being edited", async () => {
+    const { fake, store } = setupStore({
+      "turns.queue.cancel": () => ({ ok: true }),
+    });
+    const wrapper = mount(ThreadComposer, {
+      props: {
+        adapter: adapterFor("session"),
+        store,
+        scope,
+        draftKey: "i1:t1",
+        locale: "en",
+        queue: [makeQueueItem({ id: "wi_q1", turnId: "turn_q1", state: "queued" })],
+        events: [makeEvent("t1", 1, { turnId: "turn_q1", payload: { text: "Queued to cancel", role: "user" } })],
+      },
+    });
+
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    await textarea.setValue("Unsent draft");
+    await wrapper.get('[data-test="queue-edit"]').trigger("click");
+    await nextTick();
+
+    await wrapper.get('[data-test="queue-cancel"]').trigger("click");
+    await flushPromises();
+
+    expect(fake.calls.some((c) => c.name === "turns.queue.cancel")).toBe(true);
+    expect(wrapper.find('[data-test="composer-queue-edit-banner"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="composer-queue-error"]').exists()).toBe(false);
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("Unsent draft");
+  });
+
+  it("keeps draft and alerts user if the queued item starts running mid-edit", async () => {
+    const { store } = setupStore();
+    const wrapper = mount(ThreadComposer, {
+      props: {
+        adapter: adapterFor("session"),
+        store,
+        scope,
+        draftKey: "i1:t1",
+        locale: "zh",
+        queue: [makeQueueItem({ id: "wi_q1", turnId: "turn_q1", state: "queued" })],
+        events: [makeEvent("t1", 1, { turnId: "turn_q1", payload: { text: "Original text", role: "user" } })],
+      },
+    });
+
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    await wrapper.get('[data-test="queue-edit"]').trigger("click");
+    await nextTick();
+    await textarea.setValue("Halfway edited text");
+
+    await wrapper.setProps({
+      queue: [makeQueueItem({ id: "wi_q1", turnId: "turn_q1", state: "running" })],
+    });
+    await nextTick();
+
+    expect(wrapper.find('[data-test="composer-queue-edit-banner"]').exists()).toBe(false);
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("Halfway edited text");
+    expect(wrapper.get('[data-test="composer-queue-error"]').text()).toContain("已开始执行");
+  });
+});
+
+describe("ThreadTimeline revised user message rendering", () => {
+  it("overlays latest message.revised text in place with an Edited badge and no duplicate row", () => {
+    const events: ThreadEvent[] = [
+      makeEvent("t1", 1, { turnId: "turn_1", payload: { text: "First draft prompt", role: "user" } }),
+      makeEvent("t1", 2, {
+        turnId: "turn_1",
+        kind: "lifecycle",
+        payload: { action: "message.revised", text: "Second revision", revision: 1 },
+      }),
+      makeEvent("t1", 3, {
+        turnId: "turn_1",
+        kind: "lifecycle",
+        payload: { action: "message.revised", text: "Final revised prompt", revision: 2 },
+      }),
+    ];
+
+    const wrapper = mount(ThreadTimeline, {
+      props: {
+        kind: "session",
+        events,
+        locale: "zh",
+      },
+    });
+
+    const userBubbles = wrapper.findAll('[data-test="timeline-user-bubble"]');
+    expect(userBubbles).toHaveLength(1);
+    expect(userBubbles[0]!.text()).toContain("Final revised prompt");
+    expect(userBubbles[0]!.text()).not.toContain("First draft prompt");
+    expect(wrapper.get('[data-test="timeline-message-edited"]').text()).toBe("已修改");
+  });
+});
