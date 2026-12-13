@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Activity, CalendarClock, Check, Copy, GitFork, TriangleAlert } from "lucide-vue-next";
+import { Activity, CalendarClock, Check, Copy, GitFork, RotateCw, TriangleAlert } from "lucide-vue-next";
 import type { Thread, ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import TranscriptRow from "../components/TranscriptRow.vue";
 import StreamMarkdown from "../components/StreamMarkdown.vue";
@@ -21,7 +21,8 @@ import { PLUGIN_UI_HOST_KEY, type PluginUIHost, type TimelineCardContext, type T
 import PluginSlot from "./PluginSlot.vue";
 import { modalLayers } from "../lib/mobile-back";
 import type { ThreadCommandNotice } from "./types";
-import type { ThreadScope, ThreadSwitchTarget } from "./store";
+import type { ThreadScope, ThreadSendDraft, ThreadSwitchTarget } from "./store";
+import { resolveFailedTurnRetryDraft } from "../lib/failed-turn-retry";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 import {
   shouldCollapseUserMessage,
@@ -54,13 +55,19 @@ const props = withDefaults(defineProps<{
    *  panel. The workbench pane passes true (it re-emits `open-scheduled`);
    *  standalone embeds leave it unset and the badge renders read-only. */
   canOpenScheduled?: boolean;
-}>(), { shortcutActive: undefined, settledInteractionId: undefined, canOpenScheduled: false });
+  /** One-click recovery for failed turns. Only the writable workbench pane
+   *  opts in; read-only/trace embeds keep the stock passive failure row. */
+  canRetry?: boolean;
+  /** Turn whose retry is in flight, so its button disables and relabels. */
+  retryingTurnId?: string | null;
+}>(), { shortcutActive: undefined, settledInteractionId: undefined, canOpenScheduled: false, canRetry: false, retryingTurnId: null });
 
 const emit = defineEmits<{
   loadOlder: [];
   fork: [boundary: { eventId: string; seq: number }];
   trace: [turnId: string];
   quote: [text: string];
+  retry: [payload: { turnId: string; draft: ThreadSendDraft }];
   "open-scheduled": [];
 }>();
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
@@ -100,6 +107,8 @@ interface TimelineRow {
   /** Verified closure facts for a `question-closed` row (id + outcome). */
   closed?: ClosedQuestion;
   own?: boolean;
+  /** Recoverable send draft for a failure row; absent means no retry. */
+  retryDraft?: ThreadSendDraft | null;
   /** True when the queued human prompt was edited via `turns.queue.edit`. */
   edited?: boolean;
   /** Own user rows past their visual-line threshold, computed once at
@@ -239,6 +248,23 @@ function isFailureEvent(event: ThreadEvent): boolean {
     || value.turnStatus === "failed"
     || (value.error !== undefined && value.error !== null && value.error !== false && value.error !== "");
 }
+/** Retry draft for a failure row, or null when the pane may not retry or the
+ *  failed turn has no recoverable own prompt. Computed per row build (like
+ *  `closed`/`collapsible`), never per render. */
+const retryDraftFor = (event: ThreadEvent): ThreadSendDraft | null =>
+  props.canRetry ? resolveFailedTurnRetryDraft(props.events, event) : null;
+
+function failureRetryBusy(event: ThreadEvent): boolean {
+  const turnId = turnIdForEvent(event);
+  return turnId !== undefined && props.retryingTurnId === turnId;
+}
+
+function retryFailedTurn(event: ThreadEvent, draft: ThreadSendDraft): void {
+  const turnId = turnIdForEvent(event);
+  if (!turnId) return;
+  emit("retry", { turnId, draft });
+}
+
 function failureText(event: ThreadEvent): string {
   const value = payload(event);
   const error = value.error;
@@ -439,7 +465,7 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
     }
     if (isFailureEvent(event)) {
       flush();
-      rows.push({ key: `event:${event.id}`, kind: event.kind, event, context, display: "failure", own: false });
+      rows.push({ key: `event:${event.id}`, kind: event.kind, event, context, display: "failure", own: false, retryDraft: retryDraftFor(event) });
       hasConversation = true;
       continue;
     }
@@ -1150,7 +1176,19 @@ onBeforeUnmount(() => {
             </div>
             <div v-else-if="row.display === 'failure'" class="thread-event-failure" data-test="thread-event-failed" role="alert">
               <TriangleAlert :size="15" class="shrink-0" aria-hidden="true" />
-              <span>{{ failureText(row.event) }}</span>
+              <span class="thread-event-failure-text">{{ failureText(row.event) }}</span>
+              <button
+                v-if="row.retryDraft"
+                type="button"
+                class="thread-event-retry"
+                data-test="thread-failed-retry"
+                :disabled="failureRetryBusy(row.event)"
+                :aria-label="failureRetryBusy(row.event) ? t('retryingTurn') : t('retryTurn')"
+                @click="retryFailedTurn(row.event, row.retryDraft)"
+              >
+                <RotateCw :size="14" class="shrink-0" aria-hidden="true" />
+                <span>{{ failureRetryBusy(row.event) ? t('retryingTurn') : t('retryTurn') }}</span>
+              </button>
             </div>
             <details v-else-if="row.display === 'summary'" class="thread-event" data-test="thread-event">
               <summary class="thread-event-summary">
@@ -1336,6 +1374,57 @@ onBeforeUnmount(() => {
   color: var(--danger);
   font-size: 0.8125rem;
   line-height: 1.5;
+}
+.thread-event-failure-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.thread-event-retry {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex: 0 0 auto;
+  min-height: 1.75rem;
+  padding: 0.125rem 0.5rem;
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border));
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--danger);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.thread-event-retry:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface));
+}
+.thread-event-retry:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.thread-event-retry:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+@media (pointer: coarse) {
+  .thread-event-retry {
+    min-height: 2.75rem;
+    padding: 0.375rem 0.75rem;
+  }
+}
+/* Narrow panes get the same 44px touch target without a coarse pointer:
+   the emulated touch viewport reports fine, so width alone must carry it. */
+@media (max-width: 640px) {
+  .thread-event-retry {
+    min-height: 2.75rem;
+    padding: 0.375rem 0.75rem;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .thread-event-retry { transition: none; }
 }
 .timeline-meta {
   min-height: 2rem;
