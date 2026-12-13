@@ -291,6 +291,114 @@ describe("ThreadComposer queued message editing", () => {
     expect((textarea.element as HTMLTextAreaElement).value).toBe("Halfway edited text");
     expect(wrapper.get('[data-test="composer-queue-error"]').text()).toContain("已开始执行");
   });
+
+  it("clears every queued item in order through the two-step confirm", async () => {
+    const { fake, store } = setupStore({
+      "turns.queue.cancel": () => ({ ok: true }),
+      "turns.queue.list": () => ({ items: [], paused: false }),
+    });
+    const wrapper = mount(ThreadComposer, {
+      props: {
+        adapter: adapterFor("session"),
+        store,
+        scope,
+        draftKey: "i1:t1",
+        locale: "en",
+        queue: [
+          makeQueueItem({ id: "wi_run", turnId: "turn_run", state: "running" }),
+          makeQueueItem({ id: "wi_a", turnId: "turn_a" }),
+          makeQueueItem({ id: "wi_b", turnId: "turn_b" }),
+          makeQueueItem({ id: "wi_c", turnId: "turn_c" }),
+        ],
+        events: [],
+      },
+    });
+    await wrapper.get('[data-test="queue-clear-all"]').trigger("click");
+    expect(fake.calls.filter((c) => c.name === "turns.queue.cancel")).toHaveLength(0);
+    await wrapper.get('[data-test="queue-clear-all-confirm"]').trigger("click");
+    await flushPromises();
+    const cancels = fake.calls.filter((c) => c.name === "turns.queue.cancel");
+    expect(cancels.map((c) => (c.input as { queueItemId: string }).queueItemId)).toEqual(["wi_a", "wi_b", "wi_c"]);
+    expect(wrapper.find('[data-test="composer-queue-error"]').exists()).toBe(false);
+    expect(fake.calls.some((c) => c.name === "turns.queue.list")).toBe(true);
+  });
+
+  it("keeps clearing past not-found/conflict races and reports only real failures", async () => {
+    const { fake, store } = setupStore({
+      "turns.queue.cancel": (input) => {
+        const id = (input as { queueItemId: string }).queueItemId;
+        if (id === "wi_b") throw new ThreadRpcError("not-found", 404, "queue item not found");
+        if (id === "wi_c") throw new ThreadRpcError("conflict", 409, "already running");
+        return { ok: true };
+      },
+      "turns.queue.list": () => ({ items: [], paused: false }),
+    });
+    const wrapper = mount(ThreadComposer, {
+      props: {
+        adapter: adapterFor("session"),
+        store,
+        scope,
+        draftKey: "i1:t1",
+        locale: "en",
+        queue: [
+          makeQueueItem({ id: "wi_a", turnId: "turn_a" }),
+          makeQueueItem({ id: "wi_b", turnId: "turn_b" }),
+          makeQueueItem({ id: "wi_c", turnId: "turn_c" }),
+        ],
+        events: [],
+      },
+    });
+    await wrapper.get('[data-test="queue-clear-all"]').trigger("click");
+    await wrapper.get('[data-test="queue-clear-all-confirm"]').trigger("click");
+    await flushPromises();
+    expect(fake.calls.filter((c) => c.name === "turns.queue.cancel").map((c) => (c.input as { queueItemId: string }).queueItemId))
+      .toEqual(["wi_a", "wi_b", "wi_c"]);
+    expect(wrapper.find('[data-test="composer-queue-error"]').exists()).toBe(false);
+  });
+
+  it("does not leak a stale clear lock or error across scopes", async () => {
+    let releaseFirst: ((value: { ok: boolean }) => { ok: boolean }) | null = null;
+    const gate = new Promise<{ ok: boolean }>((resolve) => {
+      releaseFirst = (value) => { resolve(value); return value; };
+    });
+    let firstCancel = true;
+    const { fake, store } = setupStore({
+      "turns.queue.cancel": () => {
+        if (firstCancel) { firstCancel = false; return gate; }
+        throw new ThreadRpcError("rpc-failed", 500, "boom");
+      },
+      "turns.queue.list": () => ({ items: [], paused: false }),
+    });
+    const wrapper = mount(ThreadComposer, {
+      props: {
+        adapter: adapterFor("session"),
+        store,
+        scope,
+        draftKey: "i1:t1",
+        locale: "en",
+        queue: [makeQueueItem({ id: "wi_a", turnId: "turn_a" }), makeQueueItem({ id: "wi_b", turnId: "turn_b" })],
+        events: [],
+      },
+    });
+    await wrapper.get('[data-test="queue-clear-all"]').trigger("click");
+    await wrapper.get('[data-test="queue-clear-all-confirm"]').trigger("click");
+    // First cancel is in flight; switching scope must reset the lock.
+    await wrapper.setProps({
+      scope: { instanceId: "i1", threadId: "t2" },
+      draftKey: "i1:t2",
+      queue: [makeQueueItem({ id: "wi_x", turnId: "turn_x", threadId: "t2" }), makeQueueItem({ id: "wi_y", turnId: "turn_y", threadId: "t2" })],
+    });
+    await nextTick();
+    const clearButton = wrapper.get('[data-test="queue-clear-all"]');
+    expect((clearButton.element as HTMLButtonElement).disabled).toBe(false);
+    releaseFirst!({ ok: true });
+    await flushPromises();
+    // Second item fails (real error) but belongs to the old scope: no leak.
+    expect(wrapper.find('[data-test="composer-queue-error"]').exists()).toBe(false);
+    const stalled = wrapper.get('[data-test="queue-clear-all"]');
+    expect((stalled.element as HTMLButtonElement).disabled).toBe(false);
+    expect(fake.calls.filter((c) => c.name === "turns.queue.cancel")).toHaveLength(2);
+  });
 });
 
 describe("ThreadTimeline revised user message rendering", () => {

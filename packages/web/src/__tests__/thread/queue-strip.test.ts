@@ -308,4 +308,74 @@ describe("QueueStrip", () => {
     expect(wrapper.get('[data-test="queue-paused-badge"]').text()).toBe("Queue paused");
     expect(wrapper.get('[data-test="queue-pause-toggle"]').text()).toContain("Resume");
   });
+
+  it("hides clear-all below two queued items (running never counts)", () => {
+    const one = mount(QueueStrip, { props: { items: [item()] } });
+    expect(one.find('[data-test="queue-clear-all"]').exists()).toBe(false);
+    const mixed = mount(QueueStrip, {
+      props: {
+        items: [
+          item({ id: "run-1", turnId: "turn-run", state: "running" }),
+          item({ id: "queue-1" }),
+        ],
+      },
+    });
+    expect(mixed.find('[data-test="queue-clear-all"]').exists()).toBe(false);
+  });
+
+  it("arms on first click without emitting, then emits queued ids head-to-tail on confirm", async () => {
+    const wrapper = mount(QueueStrip, {
+      props: {
+        items: [
+          item({ id: "run-1", turnId: "turn-run", state: "running" }),
+          item({ id: "queue-a", turnId: "turn-a" }),
+          item({ id: "queue-b", turnId: "turn-b" }),
+          item({ id: "queue-c", turnId: "turn-c" }),
+        ],
+      },
+    });
+    await wrapper.get('[data-test="queue-clear-all"]').trigger("click");
+    expect(wrapper.emitted("clearAll")).toBeUndefined();
+    expect(wrapper.get('[data-test="queue-clear-all-confirm"]').text()).toContain("Confirm clear (3)");
+    await wrapper.get('[data-test="queue-clear-all-confirm"]').trigger("click");
+    expect(wrapper.emitted("clearAll")?.[0]).toEqual([["queue-a", "queue-b", "queue-c"]]);
+    expect(wrapper.find('[data-test="queue-clear-all-confirm"]').exists()).toBe(false);
+  });
+
+  it("exits confirm on Escape, on the cancel button, and when the queued set changes", async () => {
+    const wrapper = mount(QueueStrip, {
+      props: { items: [item({ id: "a", turnId: "ta" }), item({ id: "b", turnId: "tb" })] },
+    });
+    await wrapper.get('[data-test="queue-clear-all"]').trigger("click");
+    expect(wrapper.find('[data-test="queue-clear-all-confirm"]').exists()).toBe(true);
+    await wrapper.get('[data-test="queue-clear-all-confirm"]').trigger("keydown", { key: "Escape" });
+    expect(wrapper.find('[data-test="queue-clear-all-confirm"]').exists()).toBe(false);
+
+    await wrapper.get('[data-test="queue-clear-all"]').trigger("click");
+    await wrapper.get('[data-test="queue-clear-all-cancel"]').trigger("click");
+    expect(wrapper.find('[data-test="queue-clear-all-confirm"]').exists()).toBe(false);
+    expect(wrapper.emitted("clearAll")).toBeUndefined();
+
+    await wrapper.get('[data-test="queue-clear-all"]').trigger("click");
+    expect(wrapper.find('[data-test="queue-clear-all-confirm"]').exists()).toBe(true);
+    await wrapper.setProps({
+      items: [item({ id: "a", turnId: "ta" }), item({ id: "b", turnId: "tb" }), item({ id: "c", turnId: "tc" })],
+    });
+    expect(wrapper.find('[data-test="queue-clear-all-confirm"]').exists()).toBe(false);
+  });
+
+  it("disables clear-all while clearing is pending and ignores clicks", async () => {
+    const wrapper = mount(QueueStrip, {
+      props: {
+        items: [item({ id: "a", turnId: "ta" }), item({ id: "b", turnId: "tb" })],
+        clearPending: true,
+      },
+    });
+    const button = wrapper.get('[data-test="queue-clear-all"]');
+    expect((button.element as HTMLButtonElement).disabled).toBe(true);
+    expect(button.text()).toContain("Clearing");
+    await button.trigger("click");
+    expect(wrapper.emitted("clearAll")).toBeUndefined();
+    expect(wrapper.find('[data-test="queue-clear-all-confirm"]').exists()).toBe(false);
+  });
 });

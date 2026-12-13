@@ -22,6 +22,7 @@ import ComposerPastedSnippets from "./ComposerPastedSnippets.vue";
 import AttachmentViewer from "./AttachmentViewer.vue";
 import type { ThreadEngine, ThreadScope, ThreadSwitchTarget } from "../thread/store";
 import type { UsageSnapshot } from "../lib/turn-parts";
+import { ThreadRpcError } from "../thread/client";
 import type { UsageSource } from "./usage-state";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../thread/plugin-ui";
 import {
@@ -511,11 +512,15 @@ interface EditingQueueState {
 
 const editingQueueItem = ref<EditingQueueState | null>(null);
 const editingSaving = ref(false);
+const queueClearing = ref(false);
+let queueClearToken: symbol | null = null;
 const stashedDraftBeforeEdit = ref<{ text: string; pasted: PastedTextSnippet[] } | null>(null);
 
 watch([namespace, () => props.draftKey], () => {
   editingQueueItem.value = null;
   editingSaving.value = false;
+  queueClearToken = null;
+  queueClearing.value = false;
   stashedDraftBeforeEdit.value = null;
   reloadHistory();
   quickActionChoices.value = readQuickActionChoices(namespace.value ?? "", props.draftKey);
@@ -1318,6 +1323,41 @@ function mergeQueued(queueItemIds: string[]): void {
     });
 }
 
+const queueClearRaces = new Set(["not-found", "conflict"]);
+async function clearQueuedItems(queueItemIds: string[]): Promise<void> {
+  const store = props.store;
+  const scopeAtClear = props.scope ? { ...props.scope } : null;
+  if (!store || !scopeAtClear || queueClearToken || queueItemIds.length === 0) return;
+  const token = Symbol("queue-clear");
+  queueClearToken = token;
+  queueClearing.value = true;
+  queueError.value = null;
+  let firstError: unknown = null;
+  try {
+    for (const queueItemId of queueItemIds) {
+      try {
+        await store.cancelQueue(scopeAtClear, queueItemId);
+      } catch (error) {
+        // The item may have been claimed or cancelled elsewhere between
+        // render and click; keep clearing the rest regardless.
+        if (error instanceof ThreadRpcError && queueClearRaces.has(error.code)) continue;
+        if (firstError === null) firstError = error;
+      }
+    }
+  } finally {
+    if (queueClearToken === token) {
+      queueClearToken = null;
+      queueClearing.value = false;
+    }
+  }
+  const stillCurrent = props.scope?.instanceId === scopeAtClear.instanceId
+    && props.scope?.threadId === scopeAtClear.threadId;
+  if (firstError !== null && stillCurrent) {
+    queueError.value = firstError instanceof Error ? firstError.message : t("queueCancelFailed");
+  }
+  void store.loadQueue(scopeAtClear).catch(() => undefined);
+}
+
 const pausingQueue = ref(false);
 function toggleQueuePause(paused: boolean): void {
   const store = props.store;
@@ -1477,10 +1517,12 @@ onBeforeUnmount(() => {
         :allow-edit="Boolean(store && scope)"
         :allow-move="Boolean(store && scope)"
         :allow-merge="Boolean(store && scope)"
+        :clear-pending="queueClearing"
         @edit="startEditQueued"
         @cancel="cancelQueued"
         @move="moveQueued"
         @merge="mergeQueued"
+        @clear-all="clearQueuedItems"
         @toggle-pause="toggleQueuePause"
       />
       <p v-if="queueError" class="thread-composer-error" role="alert" data-test="composer-queue-error">

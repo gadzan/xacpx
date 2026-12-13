@@ -15,6 +15,7 @@ const props = withDefaults(defineProps<{
   allowPause?: boolean;
   pausePending?: boolean;
   allowMerge?: boolean;
+  clearPending?: boolean;
 }>(), {
   events: () => [],
   members: () => [],
@@ -26,6 +27,7 @@ const props = withDefaults(defineProps<{
   allowPause: false,
   pausePending: false,
   allowMerge: false,
+  clearPending: false,
 });
 
 const emit = defineEmits<{
@@ -34,6 +36,7 @@ const emit = defineEmits<{
   move: [payload: { queueItemId: string; targetIndex: number }];
   togglePause: [paused: boolean];
   merge: [queueItemIds: string[]];
+  clearAll: [queueItemIds: string[]];
 }>();
 
 const labels = computed(() => props.locale === "zh"
@@ -50,6 +53,10 @@ const labels = computed(() => props.locale === "zh"
     pauseQueue: "暂停队列",
     resumeQueue: "继续发送",
     queuePaused: "队列已暂停",
+    clearAll: "清空",
+    clearAllConfirm: (count: number) => `确认清空 (${count})`,
+    clearAllCancel: "取消",
+    clearing: "清空中…",
     cancel: "取消排队消息",
     position: (index: number) => `排队位置 ${index}`,
     fallback: "排队消息",
@@ -67,6 +74,10 @@ const labels = computed(() => props.locale === "zh"
     pauseQueue: "Pause queue",
     resumeQueue: "Resume",
     queuePaused: "Queue paused",
+    clearAll: "Clear all",
+    clearAllConfirm: (count: number) => `Confirm clear (${count})`,
+    clearAllCancel: "Cancel",
+    clearing: "Clearing…",
     cancel: "Cancel queued message",
     position: (index: number) => `Queued position ${index}`,
     fallback: "Queued message",
@@ -303,6 +314,70 @@ function togglePause(): void {
   emit("togglePause", !props.paused);
 }
 
+// Clear-all is a two-step inline confirm: the first click arms, the second
+// emits every queued id head-to-tail. Arming auto-expires (4s), on Escape/
+// outside click, or whenever the queued set changes under it.
+const queuedItems = computed(() => props.items.filter((item) => item.state === "queued"));
+const clearConfirming = ref(false);
+let clearConfirmTimer: ReturnType<typeof setTimeout> | null = null;
+const clearableIds = computed(() => queuedItems.value.map((item) => item.id));
+const canClearAll = computed(() => queuedItems.value.length >= 2);
+
+function stopClearConfirmTimer(): void {
+  if (clearConfirmTimer) clearTimeout(clearConfirmTimer);
+  clearConfirmTimer = null;
+}
+function exitClearConfirm(): void {
+  clearConfirming.value = false;
+  stopClearConfirmTimer();
+}
+function armClearConfirm(): void {
+  clearConfirming.value = true;
+  stopClearConfirmTimer();
+  clearConfirmTimer = setTimeout(() => exitClearConfirm(), 4000);
+}
+function handleClearAllClick(): void {
+  if (props.clearPending) return;
+  if (!clearConfirming.value) {
+    armClearConfirm();
+    return;
+  }
+  const ids = [...clearableIds.value];
+  exitClearConfirm();
+  if (ids.length > 0) emit("clearAll", ids);
+}
+function onClearConfirmKeydown(event: KeyboardEvent): void {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    exitClearConfirm();
+  }
+}
+function onRootKeydown(event: KeyboardEvent): void {
+  if (clearConfirming.value) onClearConfirmKeydown(event);
+}
+function onDocumentPointerDown(event: PointerEvent): void {
+  if (!clearConfirming.value) return;
+  const target = event.target;
+  if (target instanceof Node && rootEl.value?.contains(target)) return;
+  exitClearConfirm();
+}
+const rootEl = ref<HTMLElement | null>(null);
+watch(() => [props.items, props.clearPending] as const, () => {
+  if (clearConfirming.value) exitClearConfirm();
+}, { deep: true });
+watch(clearConfirming, (active) => {
+  if (typeof document === "undefined") return;
+  if (active) {
+    document.addEventListener("pointerdown", onDocumentPointerDown, true);
+    document.addEventListener("keydown", onClearConfirmKeydown, true);
+  } else {
+    document.removeEventListener("pointerdown", onDocumentPointerDown, true);
+    document.removeEventListener("keydown", onClearConfirmKeydown, true);
+    stopClearConfirmTimer();
+  }
+});
+
 function cancelItem(id: string): void {
   if (isCancelling(id)) return;
   cancelling.value = [...cancelling.value, id];
@@ -315,6 +390,11 @@ function cancelItem(id: string): void {
 }
 
 onBeforeUnmount(() => {
+  stopClearConfirmTimer();
+  if (typeof document !== "undefined") {
+    document.removeEventListener("pointerdown", onDocumentPointerDown, true);
+    document.removeEventListener("keydown", onClearConfirmKeydown, true);
+  }
   for (const timer of cancelTimers.values()) clearTimeout(timer);
   cancelTimers.clear();
   for (const timer of moveTimers.values()) clearTimeout(timer);
@@ -325,7 +405,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section v-if="pendingCount > 0 || (paused && allowPause)" class="queue-strip" :class="{ 'is-paused': paused }" data-test="queue-strip" aria-live="polite">
+  <section v-if="pendingCount > 0 || (paused && allowPause)" ref="rootEl" class="queue-strip" :class="{ 'is-paused': paused }" data-test="queue-strip" aria-live="polite" @keydown="onRootKeydown">
     <header class="queue-strip-header">
       <span class="queue-strip-title">
         <Clock3 :size="13" aria-hidden="true" />
@@ -348,6 +428,37 @@ onBeforeUnmount(() => {
         <Pause v-else :size="13" />
         <span class="queue-pause-label">{{ paused ? labels.resumeQueue : labels.pauseQueue }}</span>
       </button>
+      <span v-if="canClearAll" class="queue-clear-group">
+        <button
+          v-if="clearConfirming"
+          type="button"
+          class="queue-clear-all is-confirm"
+          data-test="queue-clear-all-confirm"
+          :aria-label="labels.clearAllConfirm(clearableIds.length)"
+          :disabled="clearPending"
+          @click="handleClearAllClick"
+        >{{ labels.clearAllConfirm(clearableIds.length) }}</button>
+        <button
+          v-if="clearConfirming"
+          type="button"
+          class="queue-clear-cancel"
+          data-test="queue-clear-all-cancel"
+          :aria-label="labels.clearAllCancel"
+          :title="labels.clearAllCancel"
+          @click="exitClearConfirm"
+        >×</button>
+        <button
+          v-else
+          type="button"
+          class="queue-clear-all"
+          data-test="queue-clear-all"
+          :aria-label="labels.clearAll"
+          :title="labels.clearAll"
+          :aria-busy="clearPending ? 'true' : undefined"
+          :disabled="clearPending"
+          @click="handleClearAllClick"
+        >{{ clearPending ? labels.clearing : labels.clearAll }}</button>
+      </span>
     </header>
     <TransitionGroup tag="ul" name="queue" class="queue-strip-list">
       <li
@@ -522,6 +633,56 @@ onBeforeUnmount(() => {
   text-transform: none;
   letter-spacing: 0;
   white-space: nowrap;
+}
+.queue-clear-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.queue-clear-all {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.75rem;
+  padding: 0.1875rem 0.5625rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--fg-muted);
+  font: inherit;
+  cursor: pointer;
+}
+.queue-clear-all:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+}
+.queue-clear-all.is-confirm {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: #fff;
+  font-weight: 700;
+}
+.queue-clear-all:focus-visible,
+.queue-clear-cancel:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.queue-clear-all:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.queue-clear-cancel {
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  min-height: 1.75rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--fg-muted);
+  font: inherit;
+  cursor: pointer;
 }
 .queue-strip-list {
   display: grid;
@@ -711,6 +872,14 @@ onBeforeUnmount(() => {
   .queue-pause-toggle {
     min-height: 2.75rem;
     padding: 0.375rem 0.75rem;
+  }
+  .queue-clear-all {
+    min-height: 2.75rem;
+    padding: 0.375rem 0.75rem;
+  }
+  .queue-clear-cancel {
+    width: 2.75rem;
+    min-height: 2.75rem;
   }
   .queue-strip-header {
     flex-wrap: wrap;
