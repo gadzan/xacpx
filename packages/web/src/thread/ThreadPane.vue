@@ -1266,6 +1266,7 @@ function botRemoved(): void {
         :instance-name="(id) => store.instanceNameFor(id)"
         :can-open-scheduled="true"
         :can-retry="canRetryFailedTurn"
+        :can-quote="canRetryFailedTurn"
         :retrying-turn-id="retryingTurnId"
         @open-scheduled="emit('open-scheduled')"
         @retry="retryFailedTurn"
