@@ -57,6 +57,17 @@ export class SqliteDbService implements DbService {
     this.database.exec("PRAGMA busy_timeout = 5000");
     if (path !== ":memory:") this.database.exec("PRAGMA journal_mode = WAL");
     this.database.exec(THREAD_SCHEMA);
+    this.migrateWorkItemsQueueOrder();
+  }
+
+  /** Idempotent column add for databases created before queue_order existed. */
+  private migrateWorkItemsQueueOrder(): void {
+    const database = this.database;
+    if (!database) return;
+    const columns = database.prepare("PRAGMA table_info(work_items)").all() as Array<{ name: string }>;
+    if (columns.length > 0 && !columns.some((column) => column.name === "queue_order")) {
+      database.exec("ALTER TABLE work_items ADD COLUMN queue_order INTEGER NOT NULL DEFAULT 0");
+    }
   }
 
   transaction<T>(fn: (db: DbSession) => T, mode: "deferred" | "immediate" = "immediate"): T {

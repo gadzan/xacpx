@@ -320,8 +320,8 @@ export class SqliteThreadService implements ThreadService {
         timestamp,
         timestamp,
       ]);
-      db.run(`INSERT INTO work_items(id, turn_id, thread_id, member_id, status, created_at, updated_at)
-        VALUES (?, ?, ?, ?, 'queued', ?, ?)`, [workItemId, turnId, thread.id, member.id, timestamp, timestamp]);
+      db.run(`INSERT INTO work_items(id, turn_id, thread_id, member_id, status, queue_order, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)`, [workItemId, turnId, thread.id, member.id, this.nextQueueOrder(db, thread.id), timestamp, timestamp]);
       db.run(`INSERT INTO attempts(id, work_item_id, status, side_effect_class, result_json, created_at, updated_at)
         VALUES (?, ?, 'pending', ?, ?, ?, ?)`, [
         attemptId,
@@ -429,8 +429,8 @@ export class SqliteThreadService implements ThreadService {
         const prior = terminal.get(memberId) ?? [];
         if (prior.some((row) => row.status !== "failed")) throw new Error("cannot reroute member with terminal work");
         const workItemId = id("wi");
-        db.run(`INSERT INTO work_items(id, turn_id, thread_id, member_id, status, created_at, updated_at)
-          VALUES (?, ?, ?, ?, 'queued', ?, ?)`, [workItemId, turnId, thread.id, memberId, timestamp, timestamp]);
+        db.run(`INSERT INTO work_items(id, turn_id, thread_id, member_id, status, queue_order, created_at, updated_at)
+          VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)`, [workItemId, turnId, thread.id, memberId, this.nextQueueOrder(db, thread.id), timestamp, timestamp]);
         db.run(`INSERT INTO attempts(id, work_item_id, status, result_json, created_at, updated_at)
           VALUES (?, ?, 'pending', ?, ?, ?)`, [id("at"), workItemId, JSON.stringify({ origin: "router" }), timestamp, timestamp]);
         workItemIds.push(workItemId);
@@ -441,8 +441,8 @@ export class SqliteThreadService implements ThreadService {
           if (member.threadId !== thread.id) throw new Error("route member does not belong to thread");
           this.assertUsable(db, thread, member);
           const workItemId = id("wi");
-          db.run(`INSERT INTO work_items(id, turn_id, thread_id, member_id, status, round, created_at, updated_at)
-            VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)`, [workItemId, turnId, thread.id, memberId, round, timestamp, timestamp]);
+          db.run(`INSERT INTO work_items(id, turn_id, thread_id, member_id, status, round, queue_order, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?)`, [workItemId, turnId, thread.id, memberId, round, this.nextQueueOrder(db, thread.id), timestamp, timestamp]);
           db.run(`INSERT INTO attempts(id, work_item_id, status, result_json, created_at, updated_at)
             VALUES (?, ?, 'pending', ?, ?, ?)`, [id("at"), workItemId, JSON.stringify({ origin: "router", round }), timestamp, timestamp]);
           workItemIds.push(workItemId);
@@ -466,7 +466,7 @@ export class SqliteThreadService implements ThreadService {
         JOIN turns t ON t.id = w.turn_id
         WHERE a.status = 'pending' AND w.status = 'queued'
           AND t.status IN ('accepted', 'routing', 'running')
-        ORDER BY w.round, w.created_at, w.id, a.created_at, a.id`);
+        ORDER BY w.round, w.queue_order, w.created_at, w.id, a.created_at, a.id`);
       let selected: { row: AttemptRow; workItem: WorkItem; turn: Turn; thread: Thread; member: Member } | undefined;
       for (const row of rows) {
         const workItem = this.requireWorkItem(db, row.work_item_id);
@@ -1173,6 +1173,15 @@ export class SqliteThreadService implements ThreadService {
     const row = db.get<ThreadRow>("SELECT * FROM threads WHERE id = ?", [threadId]);
     if (!row) throw new Error(`thread not found: ${threadId}`);
     return toThread(row);
+  }
+
+  /** Next monotonic queue position for this thread (same-millisecond FIFO + user reorder). */
+  private nextQueueOrder(db: DbSession, threadId: string): number {
+    const row = db.get<{ next: number | null }>(
+      "SELECT COALESCE(MAX(queue_order), 0) + 1 AS next FROM work_items WHERE thread_id = ?",
+      [threadId],
+    );
+    return Number(row?.next ?? 1);
   }
 
   private requireProfile(db: DbSession, profileId: string): Profile {

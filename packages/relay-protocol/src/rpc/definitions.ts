@@ -159,6 +159,12 @@ const turnsInput = {
   }), (value) => value.runId !== undefined || value.requestId !== undefined, "cancel requires runId or requestId"),
   "queue.list": threadScope,
   "queue.cancel": s.object({ instanceId: idSchema, threadId: idSchema, queueItemId: idSchema }),
+  "queue.move": s.object({
+    instanceId: idSchema,
+    threadId: idSchema,
+    queueItemId: idSchema,
+    targetIndex: s.number().int().min(0).max(1_000_000),
+  }),
   "queue.edit": s.refine(s.object({
     instanceId: idSchema,
     threadId: idSchema,
@@ -242,6 +248,7 @@ export const CORE_RPCS = {
   "turns.cancel": defineRpc("turns.cancel", "turns", turnsInput.cancel, s.object({ turn: turnSchema })),
   "turns.queue.list": defineRpc("turns.queue.list", "turns", turnsInput["queue.list"], s.object({ items: s.array(workItemSchema).max(200) })),
   "turns.queue.cancel": defineRpc("turns.queue.cancel", "turns", turnsInput["queue.cancel"], ok()),
+  "turns.queue.move": defineRpc("turns.queue.move", "turns", turnsInput["queue.move"], s.object({ items: s.array(workItemSchema).max(200) })),
   "turns.queue.edit": defineRpc("turns.queue.edit", "turns", turnsInput["queue.edit"], s.object({
     ok: s.literal(true),
     turnId: idSchema,

@@ -43,6 +43,7 @@ export class ThreadRpcHandlers {
     this.register("turns.queue.list", (input) => this.turnsQueueList(input));
     this.register("turns.queue.cancel", (input) => this.cancelQueueItem(input));
     this.register("turns.queue.edit", (input) => this.editQueueItem(input));
+    this.register("turns.queue.move", (input) => this.moveQueueItem(input));
     this.register("turns.runs.list", (input) => this.listRuns(input));
     this.register("turns.runs.get", (input) => this.getRun(input));
     this.register("turns.trace.get", (input) => this.getTrace(input));
@@ -448,6 +449,61 @@ export class ThreadRpcHandlers {
     }, "immediate");
     if (outcome.emitted) this.emitEvent(thread, outcome.emitted);
     return outcome.response;
+  }
+  private moveQueueItem(input: CoreRpcInput<"turns.queue.move">): CoreRpcOutput<"turns.queue.move"> {
+    const thread = this.requireThread(input.threadId, input.instanceId);
+    const queueItemId = input.queueItemId;
+    const outcome = this.deps.db.transaction((db) => {
+      const item = db.get<{ id: string; turn_id: string; status: string; round: number }>(
+        "SELECT id, turn_id, status, round FROM work_items WHERE id = ? AND thread_id = ?",
+        [queueItemId, thread.id],
+      );
+      if (!item) throw new RpcError("not-found", "queue item not found");
+      if (item.status === "running") throw new RpcError("conflict", "running work cannot be moved");
+      if (item.status === "completed" || item.status === "failed" || item.status === "cancelled" || item.status === "indeterminate") {
+        throw new RpcError("conflict", "finished work cannot be moved");
+      }
+      if (item.status !== "queued" || item.round > 1) {
+        throw new RpcError("conflict", "only queued first-round work can be moved");
+      }
+      const movable = db.all<{ id: string }>(
+        `SELECT w.id FROM work_items w
+         WHERE w.thread_id = ? AND w.status = 'queued' AND w.round = 1
+           AND NOT EXISTS (
+             SELECT 1 FROM attempts a WHERE a.work_item_id = w.id AND a.status IN ('claimed', 'started')
+           )
+         ORDER BY w.queue_order, w.created_at, w.id`,
+        [thread.id],
+      );
+      const fromIndex = movable.findIndex((row) => row.id === item.id);
+      if (fromIndex < 0) throw new RpcError("conflict", "work has already started and cannot be moved");
+      const timestamp = now();
+      const clampedIndex = Math.min(Math.max(input.targetIndex, 0), movable.length - 1);
+      const [movedRow] = movable.splice(fromIndex, 1);
+      movable.splice(clampedIndex, 0, movedRow!);
+      // Renumber above every existing value in this thread so the new order
+      // is strictly determined even against still-queued running/blocked rows.
+      const base = db.get<{ maxOrder: number | null }>(
+        "SELECT COALESCE(MAX(queue_order), 0) AS maxOrder FROM work_items WHERE thread_id = ?",
+        [thread.id],
+      );
+      let nextOrder = Number(base?.maxOrder ?? 0) + 1;
+      for (const row of movable) {
+        db.run("UPDATE work_items SET queue_order = ?, updated_at = ? WHERE id = ?", [nextOrder, timestamp, row.id]);
+        nextOrder += 1;
+      }
+      const emitted = appendEvent(db, thread.id, {
+        turnId: item.turn_id,
+        workItemId: item.id,
+        kind: "lifecycle",
+        actor: "human",
+        payload: { action: "queue.reordered", queueItemId: item.id, fromIndex, toIndex: clampedIndex },
+      });
+      return { emitted };
+    }, "immediate");
+    const items = this.deps.db.transaction((db) => queueItems(db, thread.id), "deferred");
+    this.emitEvent(thread, outcome.emitted);
+    return { items: items.slice(0, 200).map((entry) => toRpcWorkItem(entry, entry.attemptGeneration)) };
   }
   private listRuns(input: CoreRpcInput<"turns.runs.list">): CoreRpcOutput<"turns.runs.list"> {
     this.requireThread(input.threadId, input.instanceId);

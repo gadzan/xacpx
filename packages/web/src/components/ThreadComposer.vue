@@ -1219,6 +1219,22 @@ function cancelQueued(queueItemId: string): void {
   });
 }
 
+const movingQueueItem = ref("");
+function moveQueued(payload: { queueItemId: string; targetIndex: number }): void {
+  const store = props.store;
+  const scope = props.scope;
+  if (!store || !scope || movingQueueItem.value) return;
+  movingQueueItem.value = payload.queueItemId;
+  queueError.value = null;
+  void store.moveQueuedMessage(scope, payload.queueItemId, payload.targetIndex)
+    .catch((error) => {
+      queueError.value = error instanceof Error ? error.message : t("queueMoveFailed");
+    })
+    .finally(() => {
+      if (movingQueueItem.value === payload.queueItemId) movingQueueItem.value = "";
+    });
+}
+
 function insertAtCaret(value: string): void {
   const element = textarea.value;
   const start = element?.selectionStart ?? text.value.length;
@@ -1357,8 +1373,10 @@ onBeforeUnmount(() => {
         :locale="locale === 'zh' ? 'zh' : 'en'"
         :editing-id="editingQueueItem?.queueItemId ?? null"
         :allow-edit="Boolean(store && scope)"
+        :allow-move="Boolean(store && scope)"
         @edit="startEditQueued"
         @cancel="cancelQueued"
+        @move="moveQueued"
       />
       <p v-if="queueError" class="thread-composer-error" role="alert" data-test="composer-queue-error">
         {{ queueError }}
