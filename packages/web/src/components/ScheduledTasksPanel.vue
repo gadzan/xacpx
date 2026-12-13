@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { CalendarClock, Plus, Trash2, X } from "lucide-vue-next";
+import { CalendarClock, LoaderCircle, Pencil, Play, Plus, Trash2, X } from "lucide-vue-next";
 import type { ThreadEngine } from "../thread/store";
 import PluginSlot from "../thread/PluginSlot.vue";
 import { isPluginUnavailable } from "../lib/bot-group-api";
@@ -99,10 +99,15 @@ const selectedInstanceId = ref(props.instanceId ?? "");
 const loading = ref(false);
 const busy = ref(false);
 const pendingToggleIds = ref(new Set<string>());
+const pendingRunIds = ref(new Set<string>());
+const runNotices = ref<Record<string, string>>({});
+const runNoticeTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const toggleErrors = ref<Record<string, string>>({});
 const error = ref("");
 const disabled = ref(false);
 const composerOpen = ref(false);
+const editingJob = ref<OwnedScheduledJob | null>(null);
+const editingTriggerKey = ref("");
 const threadId = ref("");
 const text = ref("");
 const name = ref("");
@@ -111,6 +116,70 @@ const searchTerm = ref("");
 const audienceFilter = ref<AudienceFilter>("all");
 const onceAt = ref("");
 const cron = ref("0 9 * * *");
+
+function toLocalDateTimeInput(iso: string): string {
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return "";
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function triggerFormKey(): string {
+  return `${creationPreset.value}|${onceAt.value}|${cron.value.trim()}`;
+}
+
+function resetForm(): void {
+  editingJob.value = null;
+  editingTriggerKey.value = "";
+  threadId.value = "";
+  text.value = "";
+  name.value = "";
+  creationPreset.value = "daily";
+  onceAt.value = "";
+  cron.value = "0 9 * * *";
+}
+
+function toggleCreateComposer(): void {
+  if (composerOpen.value && !editingJob.value) {
+    composerOpen.value = false;
+    return;
+  }
+  resetForm();
+  composerOpen.value = true;
+}
+
+function startEdit(job: OwnedScheduledJob): void {
+  if (busy.value || pendingToggleIds.value.has(job.id) || pendingRunIds.value.has(job.id)) return;
+  editingJob.value = job;
+  threadId.value = job.threadId;
+  name.value = job.name;
+  text.value = job.text;
+  if (job.trigger.type === "once") {
+    creationPreset.value = "once";
+    onceAt.value = toLocalDateTimeInput(job.trigger.at);
+    cron.value = "0 9 * * *";
+  } else if (job.trigger.type === "interval") {
+    creationPreset.value = "hourly";
+    onceAt.value = "";
+    cron.value = "0 9 * * *";
+  } else if (job.trigger.expression === "0 9 * * *") {
+    creationPreset.value = "daily";
+    onceAt.value = "";
+    cron.value = "0 9 * * *";
+  } else {
+    creationPreset.value = "cron";
+    onceAt.value = "";
+    cron.value = job.trigger.expression;
+  }
+  editingTriggerKey.value = triggerFormKey();
+  error.value = "";
+  composerOpen.value = true;
+}
+
+function cancelComposer(): void {
+  composerOpen.value = false;
+  resetForm();
+}
 
 const instanceOptions = computed(() => props.store.data.remoteInstances);
 const schedulerThreads = computed<SchedulerThread[]>(() => {
@@ -270,19 +339,69 @@ async function toggle(job: OwnedScheduledJob): Promise<void> {
   }
 }
 
+async function runNow(job: OwnedScheduledJob): Promise<void> {
+  if (pendingRunIds.value.has(job.id) || pendingToggleIds.value.has(job.id) || busy.value) return;
+  const instanceId = job.ownerInstanceId;
+  const epoch = loadEpoch;
+  pendingRunIds.value = new Set([...pendingRunIds.value, job.id]);
+  const nextErrors = { ...toggleErrors.value };
+  delete nextErrors[job.id];
+  toggleErrors.value = nextErrors;
+  error.value = "";
+  try {
+    const result = await props.store.rpc<{ job: ScheduledJob; turnId: string | null }>(
+      "plugin.scheduler.runNow",
+      { id: job.id },
+      { instanceId },
+    );
+    if (disposed || epoch !== loadEpoch) return;
+    const current = jobs.value.find((candidate) => candidate.id === job.id);
+    if (current) Object.assign(current, result.job, { ownerInstanceId: instanceId });
+    schedulerListRevision.value += 1;
+    runNotices.value = { ...runNotices.value, [job.id]: zh.value ? "已立即触发" : "Triggered" };
+    const existingTimer = runNoticeTimers.get(job.id);
+    if (existingTimer) clearTimeout(existingTimer);
+    runNoticeTimers.set(job.id, setTimeout(() => {
+      const nextNotices = { ...runNotices.value };
+      delete nextNotices[job.id];
+      runNotices.value = nextNotices;
+      runNoticeTimers.delete(job.id);
+    }, 3000));
+  } catch (cause) {
+    if (disposed || epoch !== loadEpoch) return;
+    if (schedulerUnavailable(cause)) {
+      disabled.value = true;
+    } else {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      const label = zh.value ? "立即运行失败。" : "Could not trigger task.";
+      toggleErrors.value = { ...toggleErrors.value, [job.id]: `${label} ${message}` };
+    }
+  } finally {
+    if (!disposed && epoch === loadEpoch) {
+      const nextPending = new Set(pendingRunIds.value);
+      nextPending.delete(job.id);
+      pendingRunIds.value = nextPending;
+    }
+  }
+}
+
 async function create(): Promise<void> {
   const instanceId = selectedInstanceId.value;
   const epoch = loadEpoch;
   if (!instanceId || !threadId.value || !text.value.trim() || busy.value) return;
-  let trigger: Trigger;
-  if (creationPreset.value === "daily") trigger = { type: "cron", expression: "0 9 * * *" };
-  else if (creationPreset.value === "hourly") trigger = { type: "interval", ms: 3_600_000 };
-  else if (creationPreset.value === "once") {
-    if (!onceAt.value) return;
-    trigger = { type: "once", at: new Date(onceAt.value).toISOString() };
-  } else {
-    if (!cron.value.trim()) return;
-    trigger = { type: "cron", expression: cron.value.trim() };
+  const editing = editingJob.value;
+  const triggerChanged = !editing || triggerFormKey() !== editingTriggerKey.value;
+  let trigger: Trigger | undefined;
+  if (triggerChanged) {
+    if (creationPreset.value === "daily") trigger = { type: "cron", expression: "0 9 * * *" };
+    else if (creationPreset.value === "hourly") trigger = { type: "interval", ms: 3_600_000 };
+    else if (creationPreset.value === "once") {
+      if (!onceAt.value) return;
+      trigger = { type: "once", at: new Date(onceAt.value).toISOString() };
+    } else {
+      if (!cron.value.trim()) return;
+      trigger = { type: "cron", expression: cron.value.trim() };
+    }
   }
   busy.value = true;
   error.value = "";
@@ -290,16 +409,24 @@ async function create(): Promise<void> {
     const createThreadId = threadId.value;
     const createText = text.value.trim();
     const createName = name.value.trim();
-    await props.store.rpc("plugin.scheduler.create", {
-      threadId: createThreadId,
-      text: createText,
-      trigger,
-      ...(createName ? { name: createName } : {}),
-    }, { instanceId });
+    if (editing) {
+      await props.store.rpc<{ job: ScheduledJob }>("plugin.scheduler.update", {
+        id: editing.id,
+        threadId: createThreadId,
+        text: createText,
+        name: createName,
+        ...(trigger ? { trigger } : {}),
+      }, { instanceId: editing.ownerInstanceId });
+    } else {
+      await props.store.rpc("plugin.scheduler.create", {
+        threadId: createThreadId,
+        text: createText,
+        trigger: trigger!,
+        ...(createName ? { name: createName } : {}),
+      }, { instanceId });
+    }
     if (!disposed) {
-      text.value = "";
-      name.value = "";
-      composerOpen.value = false;
+      cancelComposer();
     }
     if (!disposed && epoch === loadEpoch) {
       busy.value = false;
@@ -350,11 +477,14 @@ async function remove(job: OwnedScheduledJob): Promise<void> {
 
 watch(selectedInstanceId, () => {
   busy.value = false;
-  threadId.value = "";
   jobs.value = [];
-  composerOpen.value = false;
+  cancelComposer();
   searchTerm.value = "";
   pendingToggleIds.value = new Set();
+  pendingRunIds.value = new Set();
+  runNotices.value = {};
+  for (const timer of runNoticeTimers.values()) clearTimeout(timer);
+  runNoticeTimers.clear();
   toggleErrors.value = {};
   pendingRemovalId = "";
   void load();
@@ -382,6 +512,8 @@ onBeforeUnmount(() => {
   disposed = true;
   loadEpoch += 1;
   pendingRemovalId = "";
+  for (const timer of runNoticeTimers.values()) clearTimeout(timer);
+  runNoticeTimers.clear();
   unregisterLayer?.();
   unregisterLayer = null;
   document.removeEventListener("keydown", onKeydown);
@@ -401,7 +533,10 @@ const overrideContext = computed(() => ({
   filteredJobs: filteredJobs.value,
   query: searchTerm.value,
   pendingToggleIds: [...pendingToggleIds.value],
+  pendingRunIds: [...pendingRunIds.value],
   toggle,
+  runNow,
+  startEdit,
   close: requestClose,
   refresh: load,
   remove,
@@ -409,8 +544,8 @@ const overrideContext = computed(() => ({
   setInstance: (instanceId: string) => { selectedInstanceId.value = instanceId; },
   setQuery: (value: string) => { searchTerm.value = value; },
   setAudienceFilter: (value: AudienceFilter) => { audienceFilter.value = value; },
-  openCreate: () => { composerOpen.value = true; },
-  closeCreate: () => { composerOpen.value = false; },
+  openCreate: () => { resetForm(); composerOpen.value = true; },
+  closeCreate: () => { cancelComposer(); },
 }));
 function lastDispatchedLabel(at?: string | null): string {
   if (typeof at === "string" && at.trim()) {
@@ -458,7 +593,7 @@ const overrideContextKey = computed(() => [
       <template v-else>
         <div class="tasks-list-head">
         <span>{{ filteredJobs.length }} {{ zh ? "个任务" : "jobs" }}</span>
-          <button type="button" data-test="scheduled-create-toggle" @click="composerOpen = !composerOpen"><Plus :size="14" aria-hidden="true" />{{ zh ? "新建" : "New" }}</button>
+          <button type="button" data-test="scheduled-create-toggle" @click="toggleCreateComposer"><Plus :size="14" aria-hidden="true" />{{ zh ? "新建" : "New" }}</button>
         </div>
       <div class="tasks-filters">
         <label class="field tasks-search"><span>{{ zh ? "搜索" : "Search" }}</span><input v-model="searchTerm" data-test="scheduled-search" :placeholder="zh ? '按名称、伙伴或会话搜索' : 'Search name, Bot or session'" /></label>
@@ -468,7 +603,7 @@ const overrideContextKey = computed(() => [
       <p v-else-if="!jobs.length" class="tasks-empty" data-test="scheduled-empty">{{ zh ? "还没有定时任务" : "No scheduled tasks yet" }}</p>
       <p v-else-if="!filteredJobs.length" class="tasks-empty" data-test="scheduled-filter-empty">{{ zh ? "没有符合条件的任务" : "No matching tasks" }}</p>
         <ul v-else class="tasks-list">
-        <li v-for="job in filteredJobs" :key="job.id" class="task-row" data-test="scheduled-task">
+        <li v-for="job in filteredJobs" :key="job.id" class="task-row" :class="{ 'is-editing': editingJob?.id === job.id }" data-test="scheduled-task">
           <div class="task-main">
             <div class="task-identity">
               <BotAvatar v-if="ownerFor(job).kind === 'bot'" :avatar="ownerFor(job).avatar" :driver="ownerFor(job).driver" :name="ownerFor(job).name" :size="24" static />
@@ -479,24 +614,31 @@ const overrideContextKey = computed(() => [
                 <p>{{ job.text }}</p>
                 <small>{{ triggerLabel(job.trigger) }} · {{ job.enabled ? new Date(job.nextRunAt).toLocaleString(props.locale) : (zh ? "已暂停" : "Paused") }}</small>
                 <small data-test="scheduled-last-dispatched">{{ lastDispatchedLabel(job.lastDispatchedAt) }}</small>
+                <small v-if="runNotices[job.id]" class="task-run-notice" data-test="scheduled-run-notice">{{ runNotices[job.id] }}</small>
               </div>
             </div>
             <p v-if="toggleErrors[job.id]" class="tasks-error task-toggle-error" role="alert" data-test="scheduled-toggle-error">{{ toggleErrors[job.id] }}</p>
           </div>
           <div class="task-actions">
-            <UiSwitch :checked="job.enabled" :label="(zh ? '启用' : 'Enable') + ' ' + (job.name || job.text)" :busy="pendingToggleIds.has(job.id)" :disabled="pendingToggleIds.has(job.id) || busy" test-id="scheduled-toggle" @toggle="toggle(job)" />
-            <button type="button" :disabled="busy || pendingToggleIds.has(job.id)" :aria-label="zh ? '删除任务' : 'Delete task'" data-test="scheduled-delete" @click="remove(job)"><Trash2 :size="14" /></button>
+            <UiSwitch :checked="job.enabled" :label="(zh ? '启用' : 'Enable') + ' ' + (job.name || job.text)" :busy="pendingToggleIds.has(job.id)" :disabled="pendingToggleIds.has(job.id) || pendingRunIds.has(job.id) || busy" test-id="scheduled-toggle" @toggle="toggle(job)" />
+            <button type="button" class="task-action-neutral" :disabled="busy || pendingToggleIds.has(job.id) || pendingRunIds.has(job.id)" :aria-label="zh ? '立即运行任务' : 'Run task now'" :title="zh ? '立即运行' : 'Run now'" data-test="scheduled-run-now" @click="runNow(job)"><LoaderCircle v-if="pendingRunIds.has(job.id)" :size="14" class="animate-spin motion-reduce:animate-none" /><Play v-else :size="14" /></button>
+            <button type="button" class="task-action-neutral" :class="{ 'is-active': editingJob?.id === job.id }" :disabled="busy || pendingToggleIds.has(job.id) || pendingRunIds.has(job.id)" :aria-label="zh ? '编辑任务' : 'Edit task'" :title="zh ? '编辑任务' : 'Edit task'" data-test="scheduled-edit" @click="startEdit(job)"><Pencil :size="14" /></button>
+            <button type="button" class="task-action-danger" :disabled="busy || pendingToggleIds.has(job.id) || pendingRunIds.has(job.id)" :aria-label="zh ? '删除任务' : 'Delete task'" :title="zh ? '删除任务' : 'Delete task'" data-test="scheduled-delete" @click="remove(job)"><Trash2 :size="14" /></button>
             </div>
           </li>
         </ul>
         <form v-if="composerOpen" class="task-composer" data-test="scheduled-composer" @submit.prevent="create">
+          <p v-if="editingJob" class="task-composer-heading" data-test="scheduled-editing-heading">{{ zh ? "编辑定时任务" : "Edit scheduled task" }}</p>
           <label class="field"><span>{{ zh ? "会话" : "Thread" }}</span><select v-model="threadId" data-test="scheduled-thread"><option value="">—</option><option v-for="thread in threadOptions" :key="thread.id" :value="thread.id">{{ thread.title || thread.id }}</option></select></label>
           <label class="field"><span>{{ zh ? "名称" : "Name" }}</span><input v-model="name" data-test="scheduled-name" /></label>
           <label class="field"><span>{{ zh ? "内容" : "Prompt" }}</span><textarea v-model="text" rows="3" required data-test="scheduled-text" /></label>
           <label class="field"><span>{{ zh ? "常用预设" : "Preset" }}</span><select v-model="creationPreset" data-test="scheduled-trigger"><option value="daily">{{ zh ? "每天 09:00" : "Every day at 09:00" }}</option><option value="hourly">{{ zh ? "每小时" : "Every hour" }}</option><option value="once">{{ zh ? "一次性" : "Once" }}</option><option value="cron">{{ zh ? "自定义 Cron" : "Custom Cron" }}</option></select></label>
           <label v-if="creationPreset === 'once'" class="field"><span>{{ zh ? "时间" : "Time" }}</span><input v-model="onceAt" type="datetime-local" data-test="scheduled-once" /></label>
           <label v-else-if="creationPreset === 'cron'" class="field"><span>Cron</span><input v-model="cron" placeholder="0 9 * * *" data-test="scheduled-cron" /></label>
-          <button type="submit" class="primary" :disabled="busy || !threadId || !text.trim()" data-test="scheduled-create">{{ zh ? "创建任务" : "Create task" }}</button>
+          <div class="task-composer-actions">
+            <button v-if="editingJob" type="button" class="tasks-inline-button" data-test="scheduled-cancel-edit" :disabled="busy" @click="cancelComposer">{{ zh ? "取消" : "Cancel" }}</button>
+            <button type="submit" class="primary" :disabled="busy || !threadId || !text.trim()" :data-test="editingJob ? 'scheduled-save' : 'scheduled-create'">{{ editingJob ? (zh ? "保存修改" : "Save changes") : (zh ? "创建任务" : "Create task") }}</button>
+          </div>
         </form>
       </template>
       <p v-if="error" class="tasks-error" role="alert" data-test="scheduled-error">{{ error }} <button type="button" class="tasks-inline-button" data-test="scheduled-retry" @click="load">{{ zh ? "重试" : "Retry" }}</button></p>
@@ -523,6 +665,7 @@ const overrideContextKey = computed(() => [
 .tasks-filters .field { margin: 0; }
 .tasks-list { margin: 0; padding: 0; list-style: none; }
 .task-row { display: flex; min-width: 0; align-items: flex-start; justify-content: space-between; gap: 0.5rem; padding: 0.75rem; border: 1px solid var(--border); border-radius: 0.625rem; background: var(--bg); }
+.task-row.is-editing { border-color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 35%, var(--bg)); }
 .task-row + .task-row { margin-top: 0.5rem; }
 .task-main { min-width: 0; flex: 1; }
 .task-identity { display: flex; min-width: 0; align-items: flex-start; gap: 0.5rem; }
@@ -530,13 +673,26 @@ const overrideContextKey = computed(() => [
 .task-copy { min-width: 0; }
 .task-copy strong { display: block; overflow-wrap: anywhere; }
 .task-owner { display: block; margin-top: 0.125rem; color: var(--fg); }
+.task-run-notice { display: block; margin-top: 0.125rem; color: var(--accent); font-weight: 600; }
 .task-row strong { color: var(--fg); font-size: 0.8125rem; }
 .task-row p { margin: 0.25rem 0; color: var(--fg-muted); font-size: 0.75rem; white-space: pre-wrap; }
-.task-row small { color: var(--fg-muted); font-size: 0.6875rem; }
-.task-actions { display: flex; flex: none; align-items: center; }
-.task-actions button { display: inline-flex; width: 2.75rem; height: 2.75rem; justify-content: center; align-items: center; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg); color: var(--danger); cursor: pointer; }
+.task-row small { display: block; color: var(--fg-muted); font-size: 0.6875rem; }
+.task-actions { display: flex; flex: none; align-items: center; gap: 0.25rem; }
+.task-actions button { display: inline-flex; width: 2.75rem; height: 2.75rem; justify-content: center; align-items: center; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg); cursor: pointer; }
+.task-actions button.task-action-neutral { color: var(--fg-muted); }
+.task-actions button.task-action-neutral:hover:not(:disabled),
+.task-actions button.task-action-neutral.is-active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.task-actions button.task-action-danger { color: var(--danger); }
+.task-actions button.task-action-danger:hover:not(:disabled) { border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); background: color-mix(in srgb, var(--danger) 10%, var(--bg)); }
+.task-actions button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .task-actions button:disabled { cursor: not-allowed; opacity: 0.5; }
+.task-composer-heading { margin: 0 0 0.5rem; color: var(--fg); font-size: 0.8125rem; font-weight: 600; }
+.task-composer-actions { display: flex; align-items: center; justify-content: flex-end; gap: 0.5rem; }
 .task-toggle-error { margin-top: 0.375rem; }
+@media (max-width: 440px) {
+  .task-row { flex-direction: column; }
+  .task-actions { width: 100%; justify-content: flex-end; }
+}
 .tasks-error { color: var(--danger); font-size: 0.75rem; }
 @media (max-width: 639px) {
   .tasks-backdrop { background: color-mix(in srgb, var(--bg) 58%, transparent); backdrop-filter: blur(4px); }

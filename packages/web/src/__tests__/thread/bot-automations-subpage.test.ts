@@ -143,4 +143,43 @@ describe("BotAutomationsSubpage", () => {
     expect(lines[0]).toContain(new Date(dispatchedAt).toLocaleString("zh-CN"));
     expect(lines[1]).toBe("暂无派发记录");
   });
+
+  it("triggers an automation immediately via plugin.scheduler.runNow and edits via plugin.scheduler.update", async () => {
+    const triggeredAt = "2026-12-13T08:20:00.000Z";
+    let current = { ...job("a"), text: "Initial instruction" };
+    const rpc = vi.fn(async (method: string, input: unknown) => {
+      if (method === "plugin.scheduler.list") return { jobs: [current] };
+      if (method === "plugin.scheduler.runNow") {
+        current = { ...current, lastDispatchedAt: triggeredAt, lastDispatchedTurnId: "turn-bot-1" } as typeof current;
+        return { job: current, turnId: "turn-bot-1" };
+      }
+      if (method === "plugin.scheduler.update") {
+        const patch = input as { name?: string; text?: string };
+        current = { ...current, name: patch.name ?? current.name, text: patch.text ?? current.text };
+        return { job: current };
+      }
+      return {};
+    });
+    const wrapper = render(rpc);
+    await flushPromises();
+
+    await wrapper.get('[data-test="bot-automation-run-now"]').trigger("click");
+    await flushPromises();
+    expect(rpc).toHaveBeenCalledWith("plugin.scheduler.runNow", { id: "a" }, { instanceId: "i1" });
+    expect(wrapper.get('[data-test="bot-automation-last-dispatched"]').text()).toContain(new Date(triggeredAt).toLocaleString("zh-CN"));
+    expect(wrapper.get('[data-test="bot-automation-run-notice"]').text()).toBe("已触发");
+
+    await wrapper.get('[data-test="bot-automation-edit"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="bot-automations-name"]').setValue("Renamed automation");
+    await wrapper.get('[data-test="bot-automations-text"]').setValue("Refined instruction");
+    await wrapper.get('[data-test="bot-automations-form"]').trigger("submit");
+    await flushPromises();
+    expect(rpc).toHaveBeenCalledWith("plugin.scheduler.update", {
+      id: "a",
+      name: "Renamed automation",
+      text: "Refined instruction",
+    }, { instanceId: "i1" });
+    expect(wrapper.text()).toContain("Renamed automation");
+  });
 });

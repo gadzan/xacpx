@@ -261,4 +261,68 @@ describe("ScheduledTasksPanel", () => {
     expect(lines[2]).toBe("暂无派发记录");
     wrapper.unmount();
   });
+
+  it("triggers a job immediately via plugin.scheduler.runNow and updates last-dispatched metadata", async () => {
+    const triggeredAt = "2026-12-13T08:15:00.000Z";
+    const baseJob = job("job-run", "bot-1", "Morning digest");
+    const harness = schedulerStore([baseJob], {
+      "plugin.scheduler.runNow": () => ({
+        job: { ...baseJob, lastDispatchedAt: triggeredAt, lastDispatchedTurnId: "turn-manual-1" },
+        turnId: "turn-manual-1",
+      }),
+    });
+    const wrapper = mount(ScheduledTasksPanel, { props: { store: harness.store, instanceId: "i1", locale: "zh-CN" } });
+    await flushPromises();
+
+    await wrapper.get('[data-test="scheduled-run-now"]').trigger("click");
+    await flushPromises();
+
+    expect(harness.fake.calls.find((call) => call.name === "plugin.scheduler.runNow")).toMatchObject({
+      input: { id: "job-run" },
+      routing: { instanceId: "i1" },
+    });
+    expect(wrapper.get('[data-test="scheduled-last-dispatched"]').text()).toContain(new Date(triggeredAt).toLocaleString("zh-CN"));
+    expect(wrapper.get('[data-test="scheduled-run-notice"]').text()).toBe("已立即触发");
+    wrapper.unmount();
+  });
+
+  it("edits an existing job in place via plugin.scheduler.update without calling create", async () => {
+    let current = { ...job("job-edit", "session-1", "Old title"), text: "Old prompt", trigger: { type: "cron" as const, expression: "0 9 * * *" } };
+    const harness = schedulerStore([current], {
+      "plugin.scheduler.list": () => ({ jobs: [current] }),
+      "plugin.scheduler.update": (input: unknown) => {
+        const patch = input as { id: string; name?: string; text?: string; trigger?: { type: "cron"; expression: string } };
+        current = {
+          ...current,
+          name: patch.name ?? current.name,
+          text: patch.text ?? current.text,
+          trigger: patch.trigger ?? current.trigger,
+        };
+        return { job: current };
+      },
+    });
+    const wrapper = mount(ScheduledTasksPanel, { props: { store: harness.store, instanceId: "i1", locale: "en" } });
+    await flushPromises();
+
+    await wrapper.get('[data-test="scheduled-edit"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-test="scheduled-editing-heading"]').text()).toBe("Edit scheduled task");
+    expect((wrapper.get('[data-test="scheduled-name"]').element as HTMLInputElement).value).toBe("Old title");
+    expect((wrapper.get('[data-test="scheduled-text"]').element as HTMLTextAreaElement).value).toBe("Old prompt");
+
+    await wrapper.get('[data-test="scheduled-name"]').setValue("New title");
+    await wrapper.get('[data-test="scheduled-text"]').setValue("Updated prompt");
+    await wrapper.get('[data-test="scheduled-composer"]').trigger("submit");
+    await flushPromises();
+
+    expect(harness.fake.calls.some((call) => call.name === "plugin.scheduler.create")).toBe(false);
+    expect(harness.fake.calls.find((call) => call.name === "plugin.scheduler.update")).toMatchObject({
+      input: { id: "job-edit", threadId: "session-1", name: "New title", text: "Updated prompt" },
+      routing: { instanceId: "i1" },
+    });
+    expect(wrapper.find('[data-test="scheduled-composer"]').exists()).toBe(false);
+    expect(wrapper.text()).toContain("New title");
+    expect(wrapper.text()).toContain("Updated prompt");
+    wrapper.unmount();
+  });
 });
