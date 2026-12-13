@@ -1862,7 +1862,7 @@ onBeforeUnmount(() => {
       @close="inboxOpen = false"
       @open-scope="openScope($event)"
     />
-    <ScheduledTasksPanel v-if="tasksOpen" :store="store" :locale="activeLocale" :instance-id="activeScope?.instanceId" @close="tasksOpen = false" />
+    <ScheduledTasksPanel v-if="tasksOpen" :store="store" :locale="activeLocale" :instance-id="activeScope?.instanceId" @close="tasksOpen = false" @open-thread="openScope($event); tasksOpen = false" />
     <ManageInstanceDialog v-if="manageInstanceId" :store="store" :instance-id="manageInstanceId" :locale="activeLocale" :initial-tab="manageInitialTab" :relay-managed="canManageInstances" @close="manageInstanceId = null" @changed="instanceChanged" @removed="instanceRemoved" />
     <QuickSwitchSheet v-if="quickSwitchOpen" :store="store" :locale="activeLocale" :active-scope="activeScope" @close="quickSwitchOpen = false" @select-scope="openScope($event); quickSwitchOpen = false" />
     <MobileSheet

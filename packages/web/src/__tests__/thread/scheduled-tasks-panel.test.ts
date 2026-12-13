@@ -128,9 +128,82 @@ describe("ScheduledTasksPanel", () => {
     wrapper.unmount();
   });
 
+  it("releases toggle/create/remove busy state when a concurrent load bumps the epoch", async () => {
+    const toggleGate = deferred();
+    const createGate = deferred();
+    const deleteGate = deferred();
+    const baseJob = job("job-concurrent", "session-1", "Concurrent job");
+    let listJob = { ...baseJob };
+    const harness = schedulerStore([baseJob], {
+      "plugin.scheduler.list": () => ({ jobs: [listJob] }),
+      "plugin.scheduler.toggle": async (input: unknown) => {
+        await toggleGate.promise;
+        return { job: { ...listJob, enabled: (input as { enabled: boolean }).enabled } };
+      },
+      "plugin.scheduler.create": async () => {
+        await createGate.promise;
+        listJob = { ...listJob, id: "job-created-concurrent", name: "Created concurrent" };
+        return { job: listJob };
+      },
+      "plugin.scheduler.delete": async () => {
+        await deleteGate.promise;
+        return { ok: true };
+      },
+    });
+    const wrapper = mount(ScheduledTasksPanel, { props: { store: harness.store, instanceId: "i1", locale: "en" } });
+    await flushPromises();
+    await flushPromises();
+
+    // Toggle in flight; a concurrent refresh starts a newer epoch, then
+    // the toggle settles — the switch must not stay busy forever.
+    const refresh = async () => {
+      const slot = wrapper.findComponent({ name: "PluginSlot" });
+      const ctx = (slot.props() as { context?: { refresh?: () => Promise<void> } }).context;
+      await ctx?.refresh?.();
+    };
+    const toggleClick = wrapper.get('[data-test="scheduled-toggle"]').trigger("click");
+    await flushPromises();
+    await refresh();
+    await flushPromises();
+    toggleGate.release();
+    await toggleClick;
+    await flushPromises();
+    await flushPromises();
+    expect((wrapper.get('[data-test="scheduled-toggle"]').element as HTMLElement).getAttribute("aria-busy")).not.toBe("true");
+    expect((wrapper.get('[data-test="scheduled-edit"]').element as HTMLButtonElement).disabled).toBe(false);
+
+    // Create in flight during a refresh; busy must release via its token.
+    await wrapper.get('[data-test="scheduled-create-toggle"]').trigger("click");
+    await wrapper.get('[data-test="scheduled-thread"]').setValue("session-1");
+    await wrapper.get('[data-test="scheduled-name"]').setValue("Created concurrent");
+    await wrapper.get('[data-test="scheduled-text"]').setValue("Concurrent create");
+    const createSubmit = wrapper.get('[data-test="scheduled-composer"]').trigger("submit");
+    await flushPromises();
+    await refresh();
+    await flushPromises();
+    createGate.release();
+    await createSubmit;
+    await flushPromises();
+    await flushPromises();
+    expect((wrapper.get('[data-test="scheduled-edit"]').element as HTMLButtonElement).disabled).toBe(false);
+
+    // Remove in flight during a refresh; busy must release via its token.
+    await wrapper.get('[data-test="scheduled-delete"]').trigger("click");
+    await acceptConfirm(true);
+    await flushPromises();
+    await refresh();
+    await flushPromises();
+    deleteGate.release();
+    await flushPromises();
+    await flushPromises();
+    expect((wrapper.find('[data-test="scheduled-delete"]').exists() ? wrapper.get('[data-test="scheduled-delete"]').element as HTMLButtonElement : null)?.disabled ?? false).toBe(false);
+    wrapper.unmount();
+  });
+
   it.each([
     ["daily", { type: "cron", expression: "0 9 * * *" }],
     ["hourly", { type: "interval", ms: 3_600_000 }],
+    ["interval", { type: "interval", ms: 900_000 }],
     ["once", { type: "once", at: expect.any(String) }],
     ["cron", { type: "cron", expression: "15 10 * * 1" }],
   ] as const)("creates a strictly shaped %s preset", async (preset, trigger) => {
@@ -145,6 +218,10 @@ describe("ScheduledTasksPanel", () => {
     await wrapper.get('[data-test="scheduled-trigger"]').setValue(preset);
     if (preset === "once") await wrapper.get('[data-test="scheduled-once"]').setValue("2030-01-02T09:30");
     if (preset === "cron") await wrapper.get('[data-test="scheduled-cron"]').setValue("15 10 * * 1");
+    if (preset === "interval") {
+      expect((wrapper.get('[data-test="scheduled-interval-minutes"]').element as HTMLInputElement).value).toBe("15");
+      await wrapper.get('[data-test="scheduled-interval-minutes"]').setValue("15");
+    }
     await wrapper.get('[data-test="scheduled-composer"]').trigger("submit");
     await flushPromises();
 
@@ -156,6 +233,35 @@ describe("ScheduledTasksPanel", () => {
       trigger,
     });
   expect(Object.keys(created?.input as object).sort()).toEqual(["name", "text", "threadId", "trigger"]);
+    wrapper.unmount();
+  });
+
+  it.each(["0", "1441", "1.5", "", "-5", "1e2", "0xF"])("blocks invalid custom interval minutes %s without creating", async (minutes) => {
+    const { fake, store } = schedulerStore([]);
+    const wrapper = mount(ScheduledTasksPanel, { props: { store, instanceId: "i1", locale: "en" } });
+    await flushPromises();
+    await flushPromises();
+    await wrapper.get('[data-test="scheduled-create-toggle"]').trigger("click");
+    await wrapper.get('[data-test="scheduled-thread"]').setValue("session-1");
+    await wrapper.get('[data-test="scheduled-name"]').setValue("Bad interval");
+    await wrapper.get('[data-test="scheduled-text"]').setValue("Run the check");
+    await wrapper.get('[data-test="scheduled-trigger"]').setValue("interval");
+    await wrapper.get('[data-test="scheduled-interval-minutes"]').setValue(minutes);
+    await wrapper.get('[data-test="scheduled-composer"]').trigger("submit");
+    await flushPromises();
+    expect(fake.calls.some((call) => call.name === "plugin.scheduler.create")).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("emits open-thread with the owner instance and target thread", async () => {
+    const harness = schedulerStore([job("job-open", "session-1", "Open me")]);
+    const wrapper = mount(ScheduledTasksPanel, { props: { store: harness.store, instanceId: "i1", locale: "en" } });
+    await flushPromises();
+    const button = wrapper.get('[data-test="scheduled-open-thread"]');
+    expect(button.attributes("aria-label")).toBe("Open thread");
+    expect(button.attributes("title")).toBe("Open thread");
+    await button.trigger("click");
+    expect(wrapper.emitted("open-thread")).toEqual([[{ instanceId: "i1", threadId: "session-1" }]]);
     wrapper.unmount();
   });
 
@@ -345,13 +451,14 @@ describe("ScheduledTasksPanel", () => {
     const wrapper = mount(ScheduledTasksPanel, { props: { store: harness.store, instanceId: "i1", locale: "en" } });
     await flushPromises();
 
-    // Edit a 5-minute interval: the preset must say "keep current", not hourly.
+    // Edit a whole-minute interval: it opens as the editable interval preset
+    // backfilled with its exact minute count, never as hourly.
     await wrapper.get('[data-test="scheduled-edit"]').trigger("click");
     await flushPromises();
     await wrapper.vm.$nextTick();
     const presetSelect = wrapper.get('[data-test="scheduled-trigger"]').element as HTMLSelectElement;
-    expect(presetSelect.value).toBe("keep-interval");
-    expect(presetSelect.options[presetSelect.selectedIndex].text).toBe("Keep current (every 5 minutes)");
+    expect(presetSelect.value).toBe("interval");
+    expect((wrapper.get('[data-test="scheduled-interval-minutes"]').element as HTMLInputElement).value).toBe("5");
 
     // Rename only: no trigger is sent, so the 300_000 spacing survives.
     await wrapper.get('[data-test="scheduled-name"]').setValue("Renamed check");
@@ -362,6 +469,16 @@ describe("ScheduledTasksPanel", () => {
     expect((firstUpdate?.input as Record<string, unknown>).trigger).toBeUndefined();
     expect(current.trigger).toEqual({ type: "interval", ms: 300_000 });
 
+    // Changing the minutes sends the new exact spacing.
+    await wrapper.get('[data-test="scheduled-edit"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="scheduled-interval-minutes"]').setValue("15");
+    await wrapper.get('[data-test="scheduled-composer"]').trigger("submit");
+    await flushPromises();
+    const minuteUpdates = harness.fake.calls.filter((call) => call.name === "plugin.scheduler.update");
+    expect(minuteUpdates).toHaveLength(2);
+    expect(minuteUpdates[1]).toMatchObject({ input: { id: "job-interval", trigger: { type: "interval", ms: 900_000 } } });
+
     // Explicitly picking hourly now differs from the recorded initial key.
     await wrapper.get('[data-test="scheduled-edit"]').trigger("click");
     await flushPromises();
@@ -369,12 +486,11 @@ describe("ScheduledTasksPanel", () => {
     await wrapper.get('[data-test="scheduled-composer"]').trigger("submit");
     await flushPromises();
     const updates = harness.fake.calls.filter((call) => call.name === "plugin.scheduler.update");
-    expect(updates).toHaveLength(2);
-    expect(updates[1]).toMatchObject({ input: { id: "job-interval", trigger: { type: "interval", ms: 3_600_000 } } });
+    expect(updates).toHaveLength(3);
+    expect(updates[2]).toMatchObject({ input: { id: "job-interval", trigger: { type: "interval", ms: 3_600_000 } } });
 
-    // The keep-interval option must survive switching away and back: pick
-    // hourly, then keep-interval again — the form key returns to its
-    // initial value, so saving still sends no trigger.
+    // Returning to the original minutes restores the initial form key, so
+    // saving sends no trigger.
     let fiveMinute = { ...job("job-interval", "session-1", "Five minute check"), text: "Check things", trigger: { type: "interval" as const, ms: 300_000 } };
     const harness2 = schedulerStore([fiveMinute], {
       "plugin.scheduler.list": () => ({ jobs: [fiveMinute] }),
@@ -395,15 +511,50 @@ describe("ScheduledTasksPanel", () => {
     await flushPromises();
     await wrapper2.get('[data-test="scheduled-trigger"]').setValue("hourly");
     await flushPromises();
-    const stillThere = wrapper2.get('[data-test="scheduled-trigger"]').element as HTMLSelectElement;
-    expect([...stillThere.options].map((option) => option.value)).toContain("keep-interval");
-    await wrapper2.get('[data-test="scheduled-trigger"]').setValue("keep-interval");
+    await wrapper2.get('[data-test="scheduled-trigger"]').setValue("interval");
+    await wrapper2.get('[data-test="scheduled-interval-minutes"]').setValue("5");
     await wrapper2.get('[data-test="scheduled-composer"]').trigger("submit");
     await flushPromises();
     const backUpdate = harness2.fake.calls.find((call) => call.name === "plugin.scheduler.update");
     expect((backUpdate?.input as Record<string, unknown>).trigger).toBeUndefined();
     expect(fiveMinute.trigger).toEqual({ type: "interval", ms: 300_000 });
     wrapper2.unmount();
+    wrapper.unmount();
+  });
+
+  it("preserves a legacy sub-minute interval exactly in keep-current and never rounds it to 0 minutes", async () => {
+    let current = { ...job("job-subminute", "session-1", "Thirty second check"), text: "Check things", trigger: { type: "interval" as const, ms: 30_000 } };
+    const harness = schedulerStore([current], {
+      "plugin.scheduler.list": () => ({ jobs: [current] }),
+      "plugin.scheduler.update": (input: unknown) => {
+        const patch = input as { id: string; name?: string; text?: string; trigger?: { type: "interval"; ms: number } };
+        current = {
+          ...current,
+          name: patch.name ?? current.name,
+          text: patch.text ?? current.text,
+          trigger: patch.trigger ?? current.trigger,
+        };
+        return { job: current };
+      },
+    });
+    const wrapper = mount(ScheduledTasksPanel, { props: { store: harness.store, instanceId: "i1", locale: "en" } });
+    await flushPromises();
+    expect(wrapper.get('[data-test="scheduled-task"]').text()).toContain("30s");
+    expect(wrapper.get('[data-test="scheduled-task"]').text()).not.toContain("0 min");
+
+    await wrapper.get('[data-test="scheduled-edit"]').trigger("click");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    const presetSelect = wrapper.get('[data-test="scheduled-trigger"]').element as HTMLSelectElement;
+    expect(presetSelect.value).toBe("keep-interval");
+    expect(presetSelect.options[presetSelect.selectedIndex].text).toBe("Keep current (every 30s)");
+
+    await wrapper.get('[data-test="scheduled-name"]').setValue("Renamed legacy");
+    await wrapper.get('[data-test="scheduled-composer"]').trigger("submit");
+    await flushPromises();
+    const update = harness.fake.calls.find((call) => call.name === "plugin.scheduler.update");
+    expect((update?.input as Record<string, unknown>).trigger).toBeUndefined();
+    expect(current.trigger).toEqual({ type: "interval", ms: 30_000 });
     wrapper.unmount();
   });
 });
