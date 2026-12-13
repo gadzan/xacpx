@@ -376,6 +376,44 @@ describe("store.moveQueuedMessage", () => {
     expect(pauseCall?.input).toMatchObject({ instanceId: "i1", threadId: "t1", paused: true });
   });
 
+  it("mergeQueuedMessages applies the returned snapshot and passes ids through", async () => {
+    const mergedItems = [makeQueueItem({ id: "wi_a", turnId: "turn_a" })];
+    const { fake, store } = setupStore({
+      "turns.queue.merge": () => ({
+        keptQueueItemId: "wi_a",
+        keptTurnId: "turn_a",
+        text: "A\n\nB",
+        revision: 2,
+        items: mergedItems,
+      }),
+    });
+    await store.openPane(scope);
+    await flushPromises();
+
+    const result = await store.mergeQueuedMessages(scope, ["wi_a", "wi_b"]);
+    expect(result.text).toBe("A\n\nB");
+    expect(result.keptQueueItemId).toBe("wi_a");
+    expect(store.pane(scope)?.queue.map((item) => item.id)).toEqual(["wi_a"]);
+    const mergeCall = fake.calls.find((call) => call.name === "turns.queue.merge");
+    expect(mergeCall?.input).toMatchObject({ instanceId: "i1", threadId: "t1", queueItemIds: ["wi_a", "wi_b"] });
+  });
+
+  it("mergeQueuedMessages resyncs the queue and rethrows on conflict", async () => {
+    const fresh = [makeQueueItem({ id: "wi_a", turnId: "turn_a" })];
+    const { fake, store } = setupStore({
+      "turns.queue.merge": () => {
+        throw new ThreadRpcError("conflict", 409, "queued messages to merge must be adjacent in the queue");
+      },
+      "turns.queue.list": () => ({ items: fresh }),
+    });
+    await store.openPane(scope);
+    await flushPromises();
+
+    await expect(store.mergeQueuedMessages(scope, ["wi_a", "wi_c"])).rejects.toMatchObject({ code: "conflict" });
+    expect(store.pane(scope)?.queue.map((item) => item.id)).toEqual(["wi_a"]);
+    expect(fake.calls.filter((call) => call.name === "turns.queue.list")).toHaveLength(1);
+  });
+
   it("loadQueue mirrors the server paused flag", async () => {
     const { store } = setupStore({
       "turns.queue.list": () => ({ items: [makeQueueItem()], paused: true }),

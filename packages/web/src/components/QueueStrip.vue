@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { ArrowDown, ArrowUp, Clock3, Pause, Pencil, Play, X } from "lucide-vue-next";
+import { ArrowDown, ArrowUp, Clock3, Combine, Pause, Pencil, Play, X } from "lucide-vue-next";
 import type { ThreadEvent, WorkItem } from "@ganglion/xacpx-relay-protocol";
 
 const props = withDefaults(defineProps<{
@@ -14,6 +14,7 @@ const props = withDefaults(defineProps<{
   paused?: boolean;
   allowPause?: boolean;
   pausePending?: boolean;
+  allowMerge?: boolean;
 }>(), {
   events: () => [],
   members: () => [],
@@ -24,6 +25,7 @@ const props = withDefaults(defineProps<{
   paused: false,
   allowPause: false,
   pausePending: false,
+  allowMerge: false,
 });
 
 const emit = defineEmits<{
@@ -31,6 +33,7 @@ const emit = defineEmits<{
   edit: [payload: { queueItemId: string; turnId: string; text: string }];
   move: [payload: { queueItemId: string; targetIndex: number }];
   togglePause: [paused: boolean];
+  merge: [queueItemIds: string[]];
 }>();
 
 const labels = computed(() => props.locale === "zh"
@@ -43,6 +46,7 @@ const labels = computed(() => props.locale === "zh"
     edit: "编辑排队消息",
     moveUp: "上移排队消息",
     moveDown: "下移排队消息",
+    mergeWithPrevious: "与上一条排队消息合并",
     pauseQueue: "暂停队列",
     resumeQueue: "继续发送",
     queuePaused: "队列已暂停",
@@ -59,6 +63,7 @@ const labels = computed(() => props.locale === "zh"
     edit: "Edit queued message",
     moveUp: "Move queued message up",
     moveDown: "Move queued message down",
+    mergeWithPrevious: "Merge with previous queued message",
     pauseQueue: "Pause queue",
     resumeQueue: "Resume",
     queuePaused: "Queue paused",
@@ -97,10 +102,22 @@ function isRevisedMessageEvent(event: ThreadEvent, payload: Record<string, unkno
     || (event.kind as string) === "message.revised";
 }
 
+function payloadHasAttachments(payload: Record<string, unknown>): boolean {
+  const direct = payload.attachments;
+  if (Array.isArray(direct) && direct.length > 0) return true;
+  const metadata = payload.metadata;
+  if (metadata && typeof metadata === "object" && !Array.isArray(metadata)) {
+    const nested = (metadata as Record<string, unknown>).attachments;
+    if (Array.isArray(nested) && nested.length > 0) return true;
+  }
+  return false;
+}
+
 const turnTextState = computed(() => {
   const raw = new Map<string, string>();
   const preview = new Map<string, string>();
   const editable = new Set<string>();
+  const hasAttachments = new Set<string>();
   for (const item of props.items) {
     if (preview.has(item.turnId)) continue;
     let scheduler = false;
@@ -113,6 +130,9 @@ const turnTextState = computed(() => {
       if (event.turnId !== item.turnId) continue;
       const payload = eventPayload(event);
       if (isSchedulerEvent(event, payload)) scheduler = true;
+      // Only the originating message event carries attachments; later
+      // lifecycle payloads reference other turns and must not taint this one.
+      if (event.kind === "message" && payloadHasAttachments(payload)) hasAttachments.add(item.turnId);
       const text = payload.text;
       if (typeof text !== "string" || !text.trim()) continue;
       if (fallbackText === undefined) fallbackText = text;
@@ -132,7 +152,7 @@ const turnTextState = computed(() => {
       editable.add(item.turnId);
     }
   }
-  return { raw, preview, editable };
+  return { raw, preview, editable, hasAttachments };
 });
 
 const queuedOrder = computed(() => {
@@ -148,11 +168,18 @@ const pendingCount = computed(() => props.items.filter((item) => item.state !== 
 // Release the in-flight mark as soon as the parent applies the new order,
 // so a second click lands immediately; the 1.2s timer stays as fallback.
 watch(() => props.items, () => {
-  if (!movingId.value) return;
-  const pending = moveTimers.get(movingId.value);
-  if (pending) clearTimeout(pending);
-  moveTimers.delete(movingId.value);
-  movingId.value = "";
+  if (movingId.value) {
+    const pending = moveTimers.get(movingId.value);
+    if (pending) clearTimeout(pending);
+    moveTimers.delete(movingId.value);
+    movingId.value = "";
+  }
+  if (mergingId.value) {
+    const pending = mergeTimers.get(mergingId.value);
+    if (pending) clearTimeout(pending);
+    mergeTimers.delete(mergingId.value);
+    mergingId.value = "";
+  }
 });
 // Movable items are exactly the queued first-round ones; running/blocked
 // and roundtable (round > 1) rows never enter the target-index arithmetic
@@ -163,7 +190,7 @@ function movableIndex(id: string): number {
 }
 function canMove(item: WorkItem, direction: "up" | "down"): boolean {
   if (!props.allowMove || item.state !== "queued" || item.kind === "roundtable" || movableItems.value.length < 2) return false;
-  if (isCancelling(item.id) || movingId.value) return false;
+  if (isCancelling(item.id) || movingId.value || mergingId.value) return false;
   if (props.editingId === item.id) return false;
   const index = movableIndex(item.id);
   if (index < 0) return false;
@@ -192,8 +219,10 @@ const memberNames = computed(() => {
 
 const cancelling = ref<string[]>([]);
 const movingId = ref("");
+const mergingId = ref("");
 const cancelTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const moveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const mergeTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 function stateLabel(item: WorkItem): string {
   if (item.state === "blocked") return labels.value.blocked;
@@ -227,6 +256,48 @@ function editItem(item: WorkItem): void {
   emit("edit", { queueItemId: item.id, turnId: item.turnId, text });
 }
 
+// Merge mirrors edit eligibility on both neighbours and additionally
+// fails closed on attachments, exactly like the server guard.
+const turnItemCounts = computed(() => {
+  const counts = new Map<string, number>();
+  for (const item of props.items) counts.set(item.turnId, (counts.get(item.turnId) ?? 0) + 1);
+  return counts;
+});
+function isMergeable(item: WorkItem): boolean {
+  return props.allowMerge
+    && item.state === "queued"
+    && item.kind !== "roundtable"
+    && (turnItemCounts.value.get(item.turnId) ?? 0) === 1
+    && turnTextState.value.editable.has(item.turnId)
+    && !turnTextState.value.hasAttachments.has(item.turnId);
+}
+function mergePrevious(item: WorkItem): WorkItem | undefined {
+  if (!isMergeable(item)) return undefined;
+  const index = props.items.indexOf(item);
+  if (index <= 0) return undefined;
+  const previous = props.items[index - 1]!;
+  return isMergeable(previous) ? previous : undefined;
+}
+function canMerge(item: WorkItem): boolean {
+  if (!mergePrevious(item)) return false;
+  const previous = mergePrevious(item)!;
+  if (mergingId.value || movingId.value) return false;
+  if (isCancelling(item.id) || isCancelling(previous.id)) return false;
+  if (props.editingId === item.id || props.editingId === previous.id) return false;
+  return true;
+}
+function mergeItem(item: WorkItem): void {
+  if (!canMerge(item)) return;
+  const previous = mergePrevious(item)!;
+  mergingId.value = item.id;
+  emit("merge", [previous.id, item.id]);
+  const timer = setTimeout(() => {
+    if (mergingId.value === item.id) mergingId.value = "";
+    mergeTimers.delete(item.id);
+  }, 1200);
+  mergeTimers.set(item.id, timer);
+}
+
 function togglePause(): void {
   if (!props.allowPause || props.pausePending) return;
   emit("togglePause", !props.paused);
@@ -248,6 +319,8 @@ onBeforeUnmount(() => {
   cancelTimers.clear();
   for (const timer of moveTimers.values()) clearTimeout(timer);
   moveTimers.clear();
+  for (const timer of mergeTimers.values()) clearTimeout(timer);
+  mergeTimers.clear();
 });
 </script>
 
@@ -267,7 +340,6 @@ onBeforeUnmount(() => {
         data-test="queue-pause-toggle"
         :aria-label="paused ? labels.resumeQueue : labels.pauseQueue"
         :title="paused ? labels.resumeQueue : labels.pauseQueue"
-        :aria-pressed="paused ? 'true' : 'false'"
         :aria-busy="pausePending ? 'true' : undefined"
         :disabled="pausePending"
         @click="togglePause"
@@ -306,6 +378,19 @@ onBeforeUnmount(() => {
           {{ memberLabel(item) }}
         </span>
         <div v-if="item.state !== 'running'" class="queue-actions">
+          <button
+            v-if="mergePrevious(item)"
+            type="button"
+            class="queue-merge"
+            data-test="queue-merge"
+            :aria-label="labels.mergeWithPrevious"
+            :title="labels.mergeWithPrevious"
+            :aria-busy="mergingId === item.id ? 'true' : undefined"
+            :disabled="!canMerge(item)"
+            @click="mergeItem(item)"
+          >
+            <Combine :size="13" />
+          </button>
           <button
             v-if="props.allowMove && item.state === 'queued' && item.kind !== 'roundtable' && movableItems.length >= 2"
             type="button"
@@ -350,7 +435,7 @@ onBeforeUnmount(() => {
             :aria-label="labels.cancel"
             :title="labels.cancel"
             :aria-busy="isCancelling(item.id)"
-            :disabled="isCancelling(item.id)"
+            :disabled="isCancelling(item.id) || mergingId === item.id"
             @click="cancelItem(item.id)"
           >
             <X :size="14" />
@@ -370,6 +455,9 @@ onBeforeUnmount(() => {
   border-radius: 0.75rem;
   background: var(--surface-2);
   padding: 0.5rem 0.625rem;
+}
+.queue-strip.is-paused {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
 }
 .queue-strip-header {
   display: flex;
@@ -533,7 +621,8 @@ onBeforeUnmount(() => {
 }
 .queue-edit,
 .queue-cancel,
-.queue-move {
+.queue-move,
+.queue-merge {
   display: grid;
   place-items: center;
   width: 1.75rem;
@@ -553,19 +642,22 @@ onBeforeUnmount(() => {
   background: color-mix(in srgb, var(--danger) 12%, transparent);
   color: var(--danger);
 }
-.queue-move:hover:not(:disabled) {
+.queue-move:hover:not(:disabled),
+.queue-merge:hover:not(:disabled) {
   background: var(--accent-soft);
   color: var(--accent);
 }
 .queue-edit:focus-visible,
 .queue-cancel:focus-visible,
-.queue-move:focus-visible {
+.queue-move:focus-visible,
+.queue-merge:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 .queue-edit:disabled,
 .queue-cancel:disabled,
-.queue-move:disabled {
+.queue-move:disabled,
+.queue-merge:disabled {
   cursor: default;
   opacity: 0.55;
 }
@@ -611,7 +703,8 @@ onBeforeUnmount(() => {
   }
   .queue-edit,
   .queue-cancel,
-  .queue-move {
+  .queue-move,
+  .queue-merge {
     width: 2.75rem;
     height: 2.75rem;
   }
@@ -627,6 +720,7 @@ onBeforeUnmount(() => {
   .queue-strip-item,
   .queue-enter-active,
   .queue-leave-active,
-  .queue-move { transition: none; }
+  .queue-move,
+  .queue-merge { transition: none; }
 }
 </style>

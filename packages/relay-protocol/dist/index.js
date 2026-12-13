@@ -1026,6 +1026,11 @@ var turnsInput = {
     queueItemId: idSchema,
     targetIndex: s.number().int().min(0).max(1e6)
   }),
+  "queue.merge": s.object({
+    instanceId: idSchema,
+    threadId: idSchema,
+    queueItemIds: s.array(s.string().min(1)).min(2).max(20)
+  }),
   "queue.edit": s.refine(s.object({
     instanceId: idSchema,
     threadId: idSchema,
@@ -1100,6 +1105,13 @@ var CORE_RPCS = {
   "turns.queue.pause": defineRpc("turns.queue.pause", "turns", turnsInput["queue.pause"], s.object({ paused: s.boolean(), items: s.array(workItemSchema).max(200) })),
   "turns.queue.cancel": defineRpc("turns.queue.cancel", "turns", turnsInput["queue.cancel"], ok()),
   "turns.queue.move": defineRpc("turns.queue.move", "turns", turnsInput["queue.move"], s.object({ items: s.array(workItemSchema).max(200) })),
+  "turns.queue.merge": defineRpc("turns.queue.merge", "turns", turnsInput["queue.merge"], s.object({
+    keptQueueItemId: idSchema,
+    keptTurnId: idSchema,
+    text: s.string().max(2100000),
+    revision: revisionSchema,
+    items: s.array(workItemSchema).max(200)
+  })),
   "turns.queue.edit": defineRpc("turns.queue.edit", "turns", turnsInput["queue.edit"], s.object({
     ok: s.literal(true),
     turnId: idSchema,

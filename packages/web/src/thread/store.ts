@@ -1176,7 +1176,7 @@ export function createThreadEngine(client: ThreadClient) {
           p.nextSeq = Math.max(p.nextSeq ?? 0, event.seq);
           if (typeof clearEpoch === "number") p.clearEpoch = clearEpoch;
           void dropTailCache(recentNamespace, p.instanceId, p.threadId);
-        } else if (event.event.kind === "lifecycle" && ["queue.reordered", "queue.paused", "queue.resumed"].includes((event.event.payload as { action?: unknown } | null)?.action as string)) {
+        } else if (event.event.kind === "lifecycle" && ["queue.reordered", "queue.paused", "queue.resumed", "queue.merged"].includes((event.event.payload as { action?: unknown } | null)?.action as string)) {
           // Another client reordered/paused/resumed the queue: refresh from
           // the server so order, indices, movable set, and paused state
           // stay authoritative here too.
@@ -1772,6 +1772,24 @@ export function createThreadEngine(client: ThreadClient) {
       // The item may have started executing between render and click
       // (conflict): resync the authoritative queue so the strip reflects
       // reality instead of staying stuck on the stale order.
+      if (account === accountEpoch && error instanceof ThreadRpcError && error.code === "conflict") {
+        await loadQueue(scope).catch(() => undefined);
+      }
+      throw error;
+    }
+  }
+
+  async function mergeQueuedMessages(
+    scope: ThreadScope,
+    queueItemIds: string[],
+  ): Promise<CoreRpcOutput<"turns.queue.merge">> {
+    const p = ensurePane(scope);
+    const account = accountEpoch;
+    try {
+      const result = await client.rpc["turns.queue.merge"]({ ...scope, queueItemIds });
+      if (account === accountEpoch) p.queue = result.items;
+      return result;
+    } catch (error) {
       if (account === accountEpoch && error instanceof ThreadRpcError && error.code === "conflict") {
         await loadQueue(scope).catch(() => undefined);
       }
@@ -2467,6 +2485,7 @@ export function createThreadEngine(client: ThreadClient) {
     cancelQueue,
     setQueuePaused,
     moveQueuedMessage,
+    mergeQueuedMessages,
     editQueue,
     loadRuns,
     loadRun,

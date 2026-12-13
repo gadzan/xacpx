@@ -1236,6 +1236,22 @@ function moveQueued(payload: { queueItemId: string; targetIndex: number }): void
     });
 }
 
+const mergingQueueItems = ref<string[]>([]);
+function mergeQueued(queueItemIds: string[]): void {
+  const store = props.store;
+  const scope = props.scope;
+  if (!store || !scope || mergingQueueItems.value.length > 0) return;
+  mergingQueueItems.value = [...queueItemIds];
+  queueError.value = null;
+  void store.mergeQueuedMessages(scope, queueItemIds)
+    .catch((error) => {
+      queueError.value = error instanceof Error ? error.message : t("queueMergeFailed");
+    })
+    .finally(() => {
+      mergingQueueItems.value = [];
+    });
+}
+
 const pausingQueue = ref(false);
 function toggleQueuePause(paused: boolean): void {
   const store = props.store;
@@ -1394,9 +1410,11 @@ onBeforeUnmount(() => {
         :editing-id="editingQueueItem?.queueItemId ?? null"
         :allow-edit="Boolean(store && scope)"
         :allow-move="Boolean(store && scope)"
+        :allow-merge="Boolean(store && scope)"
         @edit="startEditQueued"
         @cancel="cancelQueued"
         @move="moveQueued"
+        @merge="mergeQueued"
         @toggle-pause="toggleQueuePause"
       />
       <p v-if="queueError" class="thread-composer-error" role="alert" data-test="composer-queue-error">

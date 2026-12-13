@@ -546,6 +546,27 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         memberId?: string | undefined;
     })[];
 } & {}>> | RpcDefinition<Schema<{
+    threadId: string;
+    instanceId: string;
+    queueItemIds: string[];
+} & {}>, Schema<{
+    text: string;
+    items: ({
+        id: string;
+        state: "running" | "terminal" | "queued" | "blocked";
+        kind: "roundtable" | "assignment" | "member-turn";
+        revision: number;
+        threadId: string;
+        turnId: string;
+        dependsOn: string[];
+        attempt: number;
+    } & {
+        memberId?: string | undefined;
+    })[];
+    revision: number;
+    keptQueueItemId: string;
+    keptTurnId: string;
+} & {}>> | RpcDefinition<Schema<{
     text: string;
     threadId: string;
     instanceId: string;

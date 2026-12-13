@@ -774,3 +774,184 @@ test("turns.queue.pause holds queued turns until resumed, auto-resets when the q
   await waitTerminal(kernel, threadId, after.turn.id);
   expect(received).toContain("after auto-reset");
 });
+
+test("turns.queue.merge combines adjacent queued human prompts atomically and guards scheduler/attachment/non-adjacent", async () => {
+  const received: string[] = [];
+  let releaseFirst: (() => void) | undefined;
+  let enteredFirst = false;
+  const engine = runtimeEngine({
+    prompt: async (input: EnginePromptInput) => {
+      received.push(input.text);
+      if (input.text === "merge running turn") {
+        enteredFirst = true;
+        await new Promise<void>((resolve) => { releaseFirst = resolve; });
+      }
+      return { text: `ok:${input.text}` };
+    },
+  });
+  const { kernel } = await setup(engine, { maxConcurrent: 1 });
+  const threadId = await createThread(kernel);
+  const otherThreadId = await createThread(kernel);
+
+  const first = await send(kernel, threadId, "merge running turn", "qmerge-1");
+  for (let i = 0; i < 200 && !enteredFirst; i += 1) await Bun.sleep(5);
+  expect(enteredFirst).toBe(true);
+  const a = await send(kernel, threadId, "merge A original", "qmerge-2");
+  const b = await send(kernel, threadId, "merge B body", "qmerge-3");
+  const c = await send(kernel, threadId, "merge C body", "qmerge-4");
+  const other = await send(kernel, otherThreadId, "other merge target", "qmerge-other");
+
+  const listQueue = async (tid: string) => await kernel.rpc.dispatch("turns.queue.list", { instanceId: "i1", threadId: tid }) as {
+    items: Array<{ id: string; turnId: string; state: string }>;
+    paused?: boolean;
+  };
+  const before = await listQueue(threadId);
+  const byTurn = (items: typeof before.items, turnId: string) => items.find((item) => item.turnId === turnId)!;
+  const firstItem = byTurn(before.items, first.turn.id);
+  const aItem = byTurn(before.items, a.turn.id);
+  const bItem = byTurn(before.items, b.turn.id);
+  const cItem = byTurn(before.items, c.turn.id);
+  const otherItem = byTurn((await listQueue(otherThreadId)).items, other.turn.id);
+  expect(firstItem.state).toBe("running");
+
+  // Guards: duplicates, missing, cross-thread, running member, non-adjacent.
+  await expect(kernel.rpc.dispatch("turns.queue.merge", {
+    instanceId: "i1", threadId, queueItemIds: [aItem.id, aItem.id],
+  })).rejects.toMatchObject({ code: "invalid-argument" });
+  await expect(kernel.rpc.dispatch("turns.queue.merge", {
+    instanceId: "i1", threadId, queueItemIds: [aItem.id, "wi_missing"],
+  })).rejects.toMatchObject({ code: "not-found" });
+  await expect(kernel.rpc.dispatch("turns.queue.merge", {
+    instanceId: "i1", threadId, queueItemIds: [aItem.id, otherItem.id],
+  })).rejects.toMatchObject({ code: "not-found" });
+  await expect(kernel.rpc.dispatch("turns.queue.merge", {
+    instanceId: "i1", threadId, queueItemIds: [firstItem.id, aItem.id],
+  })).rejects.toMatchObject({ code: "conflict" });
+  await expect(kernel.rpc.dispatch("turns.queue.merge", {
+    instanceId: "i1", threadId, queueItemIds: [aItem.id, cItem.id],
+  })).rejects.toMatchObject({ code: "conflict" });
+  await expect(kernel.rpc.dispatch("turns.queue.merge", {
+    instanceId: "nope", threadId, queueItemIds: [aItem.id, bItem.id],
+  })).rejects.toMatchObject({ code: "not-found" });
+
+  // A is revised first; merge must inherit the revised text.
+  await kernel.rpc.dispatch("turns.queue.edit", {
+    instanceId: "i1", threadId, queueItemId: aItem.id, text: "A_edited",
+  });
+  // Input order reversed on purpose: queue order wins.
+  const merged = await kernel.rpc.dispatch("turns.queue.merge", {
+    instanceId: "i1", threadId, queueItemIds: [bItem.id, aItem.id],
+  }) as {
+    keptQueueItemId: string; keptTurnId: string; text: string; revision: number;
+    items: Array<{ id: string; turnId: string; state: string }>;
+  };
+  expect(merged.keptQueueItemId).toBe(aItem.id);
+  expect(merged.keptTurnId).toBe(a.turn.id);
+  expect(merged.text).toBe("A_edited\n\nmerge B body");
+  expect(merged.revision).toBeGreaterThanOrEqual(2);
+  expect(merged.items.map((item) => item.turnId)).toEqual([first.turn.id, a.turn.id, c.turn.id]);
+  expect((await listQueue(threadId)).items.map((item) => item.turnId)).toEqual([first.turn.id, a.turn.id, c.turn.id]);
+
+  // Attachment-bearing queued turn fails closed.
+  const withAttachment = await send(kernel, threadId, "merge with attachment", "qmerge-5", {
+    attachments: [{ id: "att-m1", filename: "image.png", mimeType: "image/png", size: 4, kind: "image", filePath: join(process.cwd(), "AGENTS.md") }],
+  });
+  const attItem = byTurn((await listQueue(threadId)).items, withAttachment.turn.id);
+  await expect(kernel.rpc.dispatch("turns.queue.merge", {
+    instanceId: "i1", threadId, queueItemIds: [cItem.id, attItem.id],
+  })).rejects.toMatchObject({ code: "conflict" });
+
+  // Scheduler turn fails closed: tagged via schedule: request id.
+  const scheduled = await send(kernel, threadId, "scheduled body", "schedule:qmerge-6");
+  const schedItem = byTurn((await listQueue(threadId)).items, scheduled.turn.id);
+  await expect(kernel.rpc.dispatch("turns.queue.merge", {
+    instanceId: "i1", threadId, queueItemIds: [attItem.id, schedItem.id],
+  })).rejects.toMatchObject({ code: "conflict" });
+
+  // Release: execution order/text is exactly first, merged, C (attachment and
+  // scheduled turns sit behind C and may run after; filter to the trio).
+  releaseFirst!();
+  await waitTerminal(kernel, threadId, a.turn.id);
+  await waitTerminal(kernel, threadId, c.turn.id);
+  const trio = received.filter((text) => ["merge running turn", "A_edited\n\nmerge B body", "merge C body"].includes(text));
+  expect(trio).toEqual(["merge running turn", "A_edited\n\nmerge B body", "merge C body"]);
+  expect(received).not.toContain("merge B body");
+});
+
+test("threads.clear resets queue_paused so an emptied thread does not stay paused", async () => {
+  const engine = runtimeEngine();
+  const { kernel } = await setup(engine, { maxConcurrent: 1 });
+  const threadId = await createThread(kernel);
+  await kernel.rpc.dispatch("turns.queue.pause", { instanceId: "i1", threadId, paused: true });
+  expect((await kernel.rpc.dispatch("turns.queue.list", { instanceId: "i1", threadId }) as { paused?: boolean }).paused).toBe(true);
+  const cleared = await kernel.rpc.dispatch("threads.update", { instanceId: "i1", threadId, settings: { clear: true } }) as { thread: { queuePaused?: boolean } };
+  expect(cleared.thread.queuePaused).toBeFalsy();
+  expect((await kernel.rpc.dispatch("turns.queue.list", { instanceId: "i1", threadId }) as { paused?: boolean }).paused).toBe(false);
+});
+
+test("turns.queue.merge rejects multi-member fan-out turns sharing one turnId", async () => {
+  // Locks the single-work-item guard: a group prompt that fans out to two
+  // members produces two work_items under one turnId; merging either must
+  // conflict (deleting the turnWorkItems.length!==1 guard turns this red).
+  const received: string[] = [];
+  let releaseFirst: (() => void) | undefined;
+  const engine = runtimeEngine({
+    prompt: async (input: EnginePromptInput) => {
+      received.push(input.text);
+      if (input.text === "fanout gatekeeper") {
+        await new Promise<void>((resolve) => { releaseFirst = resolve; });
+      }
+      return { text: `ok:${input.text}` };
+    },
+  });
+  const { kernel } = await setup(engine, { maxConcurrent: 1 });
+  const created = await kernel.rpc.dispatch("threads.create", { instanceId: "i1", kind: "group", agent: "alpha" }) as { thread: { id: string } };
+  const threadId = created.thread.id;
+  await kernel.rpc.dispatch("participants.mutate", { instanceId: "i1", threadId, action: "add", botId: "beta" });
+  await kernel.rpc.dispatch("policies.update", { instanceId: "i1", threadId, collaboration: "roundtable" });
+  // Real fan-out needs 2 rounds materialized up front (same setup as the
+  // roundtable move guard): round 1 lands one work_item per member.
+  await kernel.rpc.dispatch("threads.update", { instanceId: "i1", threadId, settings: { rounds: 2 } });
+
+  const gate = await send(kernel, threadId, "fanout gatekeeper", "qmerge-fo-1");
+  for (let i = 0; i < 200 && !releaseFirst; i += 1) await Bun.sleep(5);
+  expect(releaseFirst).toBeDefined();
+
+  // Queued while the gatekeeper runs: fans out to two members, one turnId.
+  // Routing materializes asynchronously behind the blocked gatekeeper, so
+  // poll until both queued fan-out rows are visible.
+  const fan = await send(kernel, threadId, "fanout body", "qmerge-fo-2");
+  const listFan = async () => await kernel.rpc.dispatch("turns.queue.list", { instanceId: "i1", threadId }) as {
+    items: Array<{ id: string; turnId: string; state: string }>;
+  };
+  let fanItems: Awaited<ReturnType<typeof listFan>>["items"] = [];
+  for (let i = 0; i < 100; i += 1) {
+    fanItems = (await listFan()).items.filter((entry) => entry.turnId === fan.turn.id);
+    if (fanItems.length >= 2) break;
+    await Bun.sleep(10);
+  }
+  // 2 rounds x 2 members materialize under one turnId; the first two are
+  // the queued round-1 rows (queue.list is round-ascending).
+  expect(fanItems.length).toBeGreaterThanOrEqual(2);
+  expect(fanItems.every((entry) => entry.state === "queued")).toBe(true);
+  const fanRound1 = fanItems.slice(0, 2);
+
+  // Merging the two fan-out rows (adjacent, same turn) must conflict.
+  await expect(kernel.rpc.dispatch("turns.queue.merge", {
+    instanceId: "i1", threadId, queueItemIds: fanRound1.map((entry) => entry.id),
+  })).rejects.toMatchObject({ code: "conflict" });
+
+  // And merging a fan-out row with its preceding queued neighbour conflicts too.
+  const solo = await send(kernel, threadId, "fanout solo neighbour", "qmerge-fo-3");
+  const relisted = await kernel.rpc.dispatch("turns.queue.list", { instanceId: "i1", threadId }) as {
+    items: Array<{ id: string; turnId: string }>;
+  };
+  const soloItem = relisted.items.find((entry) => entry.turnId === solo.turn.id)!;
+  const firstFan = relisted.items.find((entry) => entry.turnId === fan.turn.id)!;
+  await expect(kernel.rpc.dispatch("turns.queue.merge", {
+    instanceId: "i1", threadId, queueItemIds: [soloItem.id, firstFan.id],
+  })).rejects.toMatchObject({ code: "conflict" });
+
+  releaseFirst!();
+  await Bun.sleep(120);
+});
