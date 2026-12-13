@@ -8,6 +8,7 @@ import BotAvatar from "../components/BotAvatar.vue";
 import TurnParts from "../components/TurnParts.vue";
 import AgentSwitchDivider from "../components/AgentSwitchDivider.vue";
 import TranscriptJumpLatest from "../components/TranscriptJumpLatest.vue";
+import PrevMessageJumpChip from "../components/PrevMessageJumpChip.vue";
 import SelectionQuoteButton from "../components/SelectionQuoteButton.vue";
 import FindInThreadBar from "../components/FindInThreadBar.vue";
 import PluginTimelineCard from "../components/PluginTimelineCard.vue";
@@ -26,6 +27,7 @@ import {
   shouldCollapseUserMessage,
   userMessageCollapseThreshold,
 } from "./user-message-collapse";
+import { firstNonEmptyLine, pickPreviousOwnRowKey } from "./prev-user-jump";
 
 const props = withDefaults(defineProps<{
   events: ThreadEvent[];
@@ -595,6 +597,7 @@ function onScroll(): void {
   atBottom.value = bottom;
   if (bottom) unread.value = 0;
   scheduleSave();
+  schedulePrevMeasure();
 }
 function isVisible(element: HTMLElement): boolean {
   if (element.getClientRects().length === 0) return false;
@@ -799,6 +802,60 @@ function jumpLatest(): void {
   scrollToBottom();
   scheduleSave();
 }
+
+/** Previous-own-message chip state: the pick above the viewport, or null. */
+const prevOwnPick = ref<{ key: string; preview: string } | null>(null);
+let prevRaf: number | null = null;
+function measurePrevOwn(): void {
+  prevRaf = null;
+  const scroller = scrollEl.value;
+  if (!scroller) { prevOwnPick.value = null; return; }
+  const list = scroller.querySelector<HTMLElement>(".thread-timeline-list");
+  if (!list) { prevOwnPick.value = null; return; }
+  const scrollerTop = scroller.getBoundingClientRect().top;
+  const entries: { key: string; top: number; text: string }[] = [];
+  rows.value.forEach((row, index) => {
+    if (!row.own || row.display !== "message") return;
+    const element = list.children.item(index) as HTMLElement | null;
+    if (!element) return;
+    entries.push({
+      key: row.key,
+      top: element.getBoundingClientRect().top - scrollerTop,
+      text: messageText(row.event),
+    });
+  });
+  prevOwnPick.value = pickPreviousOwnRowKey(entries);
+}
+function schedulePrevMeasure(): void {
+  if (prevRaf !== null) return;
+  prevRaf = requestAnimationFrame(measurePrevOwn);
+}
+const prevChipLabel = computed(() => {
+  const preview = prevOwnPick.value?.preview ?? "";
+  if (!preview) return t("prevMessageJump");
+  // Function replacer: a preview containing `$$`/`$&` must stay literal,
+  // not expand as replacement patterns.
+  return t("prevMessageJumpPreview").replace("{preview}", () => preview);
+});
+function clearPrevOwn(): void {
+  if (prevRaf !== null) { cancelAnimationFrame(prevRaf); prevRaf = null; }
+  prevOwnPick.value = null;
+}
+function jumpToPreviousOwn(): void {
+  const pick = prevOwnPick.value;
+  if (!pick) return;
+  const scroller = scrollEl.value;
+  const list = scroller?.querySelector<HTMLElement>(".thread-timeline-list");
+  if (!scroller || !list) return;
+  const index = rows.value.findIndex((row) => row.key === pick.key);
+  const element = list.children.item(index) as HTMLElement | null;
+  if (!element) return;
+  const reduced = typeof window.matchMedia === "function"
+    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  element.scrollIntoView?.({ block: "start", inline: "nearest", behavior: reduced ? "auto" : "smooth" });
+  scheduleSave();
+  schedulePrevMeasure();
+}
 function restorePosition(): void {
   const token = ++restoreToken;
   void nextTick(() => {
@@ -866,6 +923,7 @@ watch(
   () => [props.scope?.instanceId, props.scope?.threadId],
   (_next, previous) => {
     closeFind(false);
+    clearPrevOwn();
     if (saveTimer) {
       clearTimeout(saveTimer);
       saveTimer = null;
@@ -886,8 +944,10 @@ watch(
 );
 onMounted(() => {
   restorePosition();
+  schedulePrevMeasure();
   document.addEventListener("keydown", onTimelineKeydown);
 });
+watch(rows, () => schedulePrevMeasure());
 onBeforeUnmount(() => {
   closeFind(false);
   document.removeEventListener("keydown", onFindEscape, true);
@@ -896,6 +956,7 @@ onBeforeUnmount(() => {
   if (saveTimer) clearTimeout(saveTimer);
   if (copyTimer) clearTimeout(copyTimer);
   if (findScrollTimer) clearTimeout(findScrollTimer);
+  clearPrevOwn();
   savePosition();
 });
 </script>
@@ -1101,6 +1162,13 @@ onBeforeUnmount(() => {
       />
     </div>
     <SelectionQuoteButton :container="scrollEl" :locale="locale" @quote="emit('quote', $event)" />
+    <PrevMessageJumpChip
+      :visible="prevOwnPick !== null"
+      :jump-latest-visible="!atBottom || unread > 0"
+      :label="prevChipLabel"
+      :title="prevOwnPick?.preview || prevChipLabel"
+      @jump="jumpToPreviousOwn"
+    />
     <TranscriptJumpLatest :visible="!atBottom || unread > 0" :unread="unread" @jump="jumpLatest" />
   </div>
 </template>
