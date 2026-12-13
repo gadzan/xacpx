@@ -614,6 +614,8 @@ const overrideContextKey = computed(() => [
   transform: scale(0.97);
 }
 .thread-more-menu {
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
   position: fixed;
   z-index: 72;
   display: grid;

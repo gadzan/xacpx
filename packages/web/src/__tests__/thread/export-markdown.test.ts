@@ -3,13 +3,18 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
+import { nextTick } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { buildExportFilename, formatThreadMarkdown } from "../../thread/export-markdown";
 import ThreadHeader from "../../thread/ThreadHeader.vue";
-import { modalLayers } from "../../lib/mobile-back";
+import ThreadPane from "../../thread/ThreadPane.vue";
+import MobileSessionDetailsSheet from "../../components/MobileSessionDetailsSheet.vue";
+import { PLUGIN_UI_HOST_KEY, PluginUIHost } from "../../thread/plugin-ui";
 import { createThreadEngine } from "../../thread/store";
+import { KIND_ADAPTERS } from "../../thread/kind-adapters";
 import { adapterFor } from "../../thread/kind-adapters";
-import { fakeClient, makeEvent, makeMember, makeThread } from "./helpers";
+import { modalLayers } from "../../lib/mobile-back";
+import { fakeClient, makeEvent, makeThread } from "./helpers";
 import type { ThreadEvent } from "@ganglion/xacpx-relay-protocol";
 
 const wrappers: VueWrapper[] = [];
@@ -17,23 +22,33 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const readThread = (name: string) => readFileSync(join(HERE, "../../thread", name), "utf8");
 const AT = new Date("2026-12-13T10:00:00.000Z");
 
+// ------------------------------------------------------- real kernel shapes
+// kind:"message" is only the user question. Assistant replies settle as
+// kind:"lifecycle" { action:"turn.settled", result:{ text } } toRpcEvent-
+// mapped; streams arrive as kind:"trace" prompt.segment shards.
 function ev(seq: number, payload: Record<string, unknown>, extra: Record<string, unknown> = {}): ThreadEvent {
   return makeEvent("t1", seq, { id: `e${seq}`, payload: payload as never, ...extra }) as unknown as ThreadEvent;
 }
-const user = (seq: number, text: string, extraPayload: Record<string, unknown> = {}) =>
-  ev(seq, { text, role: "user", ...extraPayload });
-const agent = (seq: number, text: string, extraPayload: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) =>
-  ev(seq, { text, role: "assistant", ...extraPayload }, extra);
+const user = (seq: number, text: string, extraPayload: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) =>
+  ev(seq, { text, ...extraPayload }, { kind: "message", actor: "human", ...extra });
+const settled = (seq: number, text: string, extra: Record<string, unknown> = {}) =>
+  ev(seq, { action: "turn.settled", result: { text } }, { kind: "lifecycle", ...extra });
+const shard = (seq: number, text: string, extra: Record<string, unknown> = {}) =>
+  ev(seq, { stream: { type: "prompt.segment", text } }, { kind: "trace", ...extra });
+const commandExec = (seq: number, reply: string, extra: Record<string, unknown> = {}) =>
+  ev(seq, { action: "command.exec", command: "/status", reply }, { kind: "lifecycle", actor: "human", ...extra });
 
 // ---------------------------------------------------------------- pure model
 
 describe("formatThreadMarkdown", () => {
-  it("renders title, meta and ordered sections for a plain conversation", () => {
+  it("exports a real kernel-shaped Q&A: question, settled reply, no trace duplication", () => {
     const { markdown, messageCount } = formatThreadMarkdown({
       title: "Ship the release",
       events: [
-        user(1, "How do I cut a release?"),
-        agent(2, "Run `bun run build`:\n\n```sh\nbun run build\n```"),
+        user(1, "How do I cut a release?", {}, { turnId: "turn-1" }),
+        shard(2, "Run `bun run build`:", { turnId: "turn-1", workItemId: "wi-1" }),
+        shard(3, "\n\n```sh\nbun run build\n```", { turnId: "turn-1", workItemId: "wi-1" }),
+        settled(4, "Run `bun run build`:\n\n```sh\nbun run build\n```", { turnId: "turn-1", workItemId: "wi-1" }),
       ],
       locale: "en",
       exportedAt: AT,
@@ -43,9 +58,53 @@ describe("formatThreadMarkdown", () => {
     expect(markdown).toContain("Exported at 2026-12-13T10:00:00.000Z · 2 messages");
     expect(markdown).toContain("## You\n\nHow do I cut a release?");
     expect(markdown).toContain("## Assistant\n\nRun `bun run build`:");
-    // Fenced code survives verbatim.
     expect(markdown).toContain("```sh\nbun run build\n```");
+    // Settled text wins exactly once — shards are not re-exported.
+    expect(markdown.split("Run `bun run build`").length - 1).toBe(1);
     expect(markdown.indexOf("## You")).toBeLessThan(markdown.indexOf("## Assistant"));
+  });
+
+  it("assembles unsettled replies from trace shards", () => {
+    const { markdown, messageCount } = formatThreadMarkdown({
+      title: "T",
+      events: [
+        user(1, "Working?", {}, { turnId: "turn-9" }),
+        shard(2, "Still ", { turnId: "turn-9", workItemId: "wi-9" }),
+        shard(3, "thinking…", { turnId: "turn-9", workItemId: "wi-9" }),
+      ],
+      locale: "en",
+      exportedAt: AT,
+    });
+    expect(messageCount).toBe(2);
+    expect(markdown).toContain("## Assistant\n\nStill thinking…");
+  });
+
+  it("exports command.exec receipts", () => {
+    const { markdown, messageCount } = formatThreadMarkdown({
+      title: "T",
+      events: [user(1, "/status", {}, { turnId: "turn-2" }), commandExec(2, "Instance: local\nThread: t1")],
+      locale: "en",
+      exportedAt: AT,
+    });
+    expect(messageCount).toBe(2);
+    expect(markdown).toContain("## Assistant\n\nInstance: local\nThread: t1");
+  });
+
+  it("exports revised queued prompts but never rewrites assistant text", () => {
+    const { markdown, messageCount } = formatThreadMarkdown({
+      title: "T",
+      events: [
+        user(1, "original queued prompt", {}, { turnId: "turn-1" }),
+        settled(2, "settled answer", { turnId: "turn-1" }),
+        ev(3, { action: "message.revised", text: "edited final prompt" }, { kind: "lifecycle", turnId: "turn-1" }),
+      ],
+      locale: "en",
+      exportedAt: AT,
+    });
+    expect(messageCount).toBe(2);
+    expect(markdown).toContain("## You\n\nedited final prompt");
+    expect(markdown).not.toContain("original queued prompt");
+    expect(markdown).toContain("## Assistant\n\nsettled answer");
   });
 
   it("marks scheduler-dispatched user messages in both locales", () => {
@@ -56,49 +115,41 @@ describe("formatThreadMarkdown", () => {
       .toContain("## 我（定时任务）\n\nNightly summary");
   });
 
-  it("exports the final revised text for a queued message edited later", () => {
-    const { markdown, messageCount } = formatThreadMarkdown({
-      title: "T",
-      events: [
-        ev(1, { text: "original queued prompt", role: "user" }, { turnId: "turn-1" }),
-        ev(2, { action: "message.revised", text: "edited final prompt" }, { kind: "lifecycle", turnId: "turn-1" }),
-        agent(3, "Done."),
-      ],
-      locale: "en",
-      exportedAt: AT,
-    });
-    expect(messageCount).toBe(2);
-    expect(markdown).toContain("## You\n\nedited final prompt");
-    expect(markdown).not.toContain("original queued prompt");
-  });
-
   it("resolves agent member names by memberId, falling back to Assistant/助手", () => {
-    const named = agent(1, "Hello from Ada", { memberId: "m-ada" });
-    const unnamed = agent(2, "Hello anon");
+    const named = settled(1, "Hello from Ada", { turnId: "turn-1", memberId: "m-ada" });
+    const unnamed = settled(2, "Hello anon", { turnId: "turn-2" });
     const en = formatThreadMarkdown({ title: "T", events: [named, unnamed], members: [{ id: "m-ada", name: "Ada" }], locale: "en", exportedAt: AT });
     expect(en.markdown).toContain("## Ada\n\nHello from Ada");
     expect(en.markdown).toContain("## Assistant\n\nHello anon");
     const zh = formatThreadMarkdown({ title: "T", events: [unnamed], locale: "zh", exportedAt: AT });
     expect(zh.markdown).toContain("## 助手\n\nHello anon");
-    expect(zh.markdown).toContain("## 助手".replace("助手", "助手"));
   });
 
-  it("skips lifecycle, trace and empty messages", () => {
+  it("still exports non-own message rows (legacy shapes)", () => {
+    const legacy = ev(1, { text: "legacy assistant text", role: "assistant" }, { kind: "message" });
+    const { markdown, messageCount } = formatThreadMarkdown({ title: "T", events: [legacy], locale: "en", exportedAt: AT });
+    expect(messageCount).toBe(1);
+    expect(markdown).toContain("## Assistant\n\nlegacy assistant text");
+  });
+
+  it("skips lifecycle/trace noise, thoughts, tool events and empty bodies", () => {
     const { markdown, messageCount } = formatThreadMarkdown({
       title: "T",
       events: [
         ev(1, { action: "turn.started" }, { kind: "lifecycle" }),
-        ev(2, { text: "tool noise" }, { kind: "trace" }),
-        user(3, "   \n  "),
-        ev(4, {}, {}),
-        user(5, "Real question"),
+        ev(2, { stream: { type: "prompt.thought", text: "hidden reasoning" } }, { kind: "trace" }),
+        ev(3, { stream: { type: "prompt.tool_event", event: { title: "ran ls" } } }, { kind: "trace" }),
+        user(4, "   \n  "),
+        ev(5, {}, { kind: "message", actor: "human" }),
+        user(6, "Real question"),
       ],
       locale: "en",
       exportedAt: AT,
     });
     expect(messageCount).toBe(1);
     expect(markdown).toContain("## You\n\nReal question");
-    expect(markdown).not.toContain("tool noise");
+    expect(markdown).not.toContain("hidden reasoning");
+    expect(markdown).not.toContain("ran ls");
   });
 
   it("returns messageCount 0 with just a header for an empty thread", () => {
@@ -111,13 +162,14 @@ describe("formatThreadMarkdown", () => {
   it("uses Chinese headings and meta in zh", () => {
     const { markdown } = formatThreadMarkdown({
       title: "发布",
-      events: [user(1, "问题"), agent(2, "回答")],
+      events: [user(1, "问题"), settled(2, "回答", { turnId: "turn-1" })],
       locale: "zh",
       exportedAt: AT,
     });
     expect(markdown).toContain("# 发布");
     expect(markdown).toContain("导出于 2026-12-13T10:00:00.000Z · 共 2 条消息");
     expect(markdown).toContain("## 我\n\n问题");
+    expect(markdown).toContain("## 助手\n\n回答");
   });
 });
 
@@ -128,7 +180,7 @@ describe("buildExportFilename", () => {
     expect(buildExportFilename("trail...   ")).toBe("trail.md");
   });
 
-  it("truncates by code point without splitting emoji", () => {
+  it("truncates by code point without splitting emoji or leaving a dot tail", () => {
     const out = buildExportFilename("😀".repeat(100));
     const base = out.slice(0, -3);
     expect(Array.from(base)).toHaveLength(80);
@@ -137,6 +189,17 @@ describe("buildExportFilename", () => {
       if (code >= 0xd800 && code <= 0xdbff) expect(base.charCodeAt(i + 1)).toBeGreaterThanOrEqual(0xdc00);
       if (code >= 0xdc00 && code <= 0xdfff) expect(base.charCodeAt(i - 1)).toBeGreaterThanOrEqual(0xd800);
     }
+    const dotted = buildExportFilename(`${"a".repeat(79)}..xyz`);
+    expect(dotted.endsWith("..md")).toBe(false);
+    expect(dotted).toBe(`${"a".repeat(79)}.md`);
+  });
+
+  it("guards Windows reserved device names", () => {
+    expect(buildExportFilename("CON")).toBe("CON_.md");
+    expect(buildExportFilename("con.txt")).toBe("con.txt_.md");
+    expect(buildExportFilename("lpt1")).toBe("lpt1_.md");
+    expect(buildExportFilename("COM9")).toBe("COM9_.md");
+    expect(buildExportFilename("console")).toBe("console.md");
   });
 
   it("falls back to the id, then to conversation", () => {
@@ -194,27 +257,135 @@ describe("ThreadHeader export entry", () => {
     await wrapper.get('[data-test="thread-more-toggle"]').trigger("click");
     expect(document.querySelector('[data-test="thread-export-markdown"]')?.textContent).toContain("导出 Markdown");
   });
-});
 
-describe("ThreadPane export wiring", () => {
-  it("downloads a blob, revokes the URL and toasts honestly about loaded pages", () => {
-    const pane = readThread("ThreadPane.vue");
-    expect(pane).toContain('@export-markdown="exportMarkdown"');
-    expect(pane).toContain('new Blob([markdown], { type: "text/markdown;charset=utf-8" })');
-    expect(pane).toContain("URL.revokeObjectURL(url)");
-    expect(pane).toContain("anchor.download = filename");
-    expect(pane).toContain("current?.hasMore ? \"exportMarkdownLoadedDone\" : \"exportMarkdownDone\"");
-    expect(pane).toContain(".replace(\"{count}\", () => String(messageCount))");
-    expect(pane).toContain("pluginHost?.toast(t(\"exportMarkdownEmpty\"))");
-    expect(pane).toContain('case "export-markdown": exportMarkdown(); return;');
-    const sheet = readFileSync(join(HERE, "../../components/MobileSessionDetailsSheet.vue"), "utf8");
-    expect(sheet).toContain('"export-markdown"');
-    expect(sheet).toContain('testId: "thread-export-markdown"');
+  it("caps the menu height so coarse rows cannot push Delete off-screen", () => {
     const header = readThread("ThreadHeader.vue");
-    expect(header).toContain("@media (pointer: coarse)");
+    expect(header).toContain("max-height: calc(100dvh - 2rem);");
+    expect(header).toContain("overflow-y: auto;");
     expect(header).toContain(".thread-more-item { min-height: 2.75rem; }");
   });
 });
 
-// Keep makeMember referenced for parity with sibling suites' fixtures.
-void makeMember;
+describe("MobileSessionDetailsSheet export entry (runtime)", () => {
+  it("renders the export row and emits the conversation action on click", async () => {
+    const thread = makeThread({ id: "t1", title: "Ship", kind: "session" });
+    const fake = fakeClient({
+      "plugin.desktop_stream.status": () => ({ available: false }),
+    });
+    const store = createThreadEngine(fake.client);
+    store.ensurePane({ instanceId: "i1", threadId: "t1" }).thread = thread as never;
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const wrapper = track(mount(MobileSessionDetailsSheet, {
+      attachTo: host,
+      props: {
+        store,
+        scope: { instanceId: "i1", threadId: "t1" },
+        thread,
+        adapter: KIND_ADAPTERS.session,
+        driver: "codex",
+        members: [],
+        usage: null,
+        usageSource: "none",
+        inboxCount: 0,
+        locale: "en",
+      },
+    }));
+    await nextTick();
+    // The sheet teleports to <body>; query the document, not the wrapper tree.
+    const rowEl = document.querySelector<HTMLElement>('[data-test="thread-export-markdown"]');
+    expect(rowEl).not.toBeNull();
+    expect(rowEl!.textContent).toContain("Export Markdown");
+    rowEl!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await nextTick();
+    expect(wrapper.emitted("conversation")?.[0]).toEqual(["export-markdown"]);
+  });
+});
+
+describe("ThreadPane export runtime", () => {
+  function mountPaneWith(events: ThreadEvent[], hasMore: boolean) {
+    const thread = makeThread({ id: "t1", title: "Release notes", kind: "session" });
+    const fake = fakeClient({
+      "threads.get": () => ({ thread }),
+      "threads.timeline.get": () => ({ events, hasMore, clearEpoch: 0, revision: 1 }),
+      "remote.instances.list": () => ({ instances: [] }),
+      "plugin.persona_bot.presets": () => ({ presets: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    const scope = { instanceId: "i1", threadId: "t1" };
+    const paneState = store.ensurePane(scope);
+    paneState.thread = thread as never;
+    paneState.events = events;
+    paneState.hasMore = hasMore;
+    const toasts: string[] = [];
+    const hostObject = new PluginUIHost({ getState: () => ({}) } as never);
+    hostObject.toast = (message: string) => { toasts.push(message); };
+    const wrapper = track(mount(ThreadPane, {
+      attachTo: document.body,
+      props: { scope, store, autoLoad: false, locale: "en" },
+      global: { provide: { [PLUGIN_UI_HOST_KEY as symbol]: hostObject } },
+    }));
+    return { wrapper, toasts, store };
+  }
+
+  it("downloads via Blob + mounted anchor, revokes on a timeout, and toasts the count", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const createObjectURL = vi.fn(() => "blob:export-url");
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal("URL", { ...URL, createObjectURL, revokeObjectURL });
+    const clicks: string[] = [];
+    const originalCreate = document.createElement.bind(document);
+    vi.spyOn(document, "createElement").mockImplementation(((tag: string) => {
+      const el = originalCreate(tag);
+      if (tag === "a") el.click = () => { clicks.push((el as HTMLAnchorElement).download); };
+      return el;
+    }) as typeof document.createElement);
+    const events = [
+      user(1, "EXPORTPROBE question", {}, { turnId: "turn-1" }),
+      settled(2, "EXPORTPROBE answer", { turnId: "turn-1" }),
+    ];
+    const { wrapper, toasts } = mountPaneWith(events, false);
+    await flushPromises();
+    await nextTick();
+    await wrapper.get('[data-test="thread-more-toggle"]').trigger("click");
+    const item = document.querySelector<HTMLElement>('[data-test="thread-export-markdown"]');
+    expect(item).not.toBeNull();
+    item!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(clicks).toEqual(["Release notes.md"]);
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:export-url");
+    expect(toasts).toContain("Exported 2 messages");
+    vi.useRealTimers();
+  });
+
+  it("toasts the loaded-only wording when older history remains", async () => {
+    const createObjectURL = vi.fn(() => "blob:export-url");
+    vi.stubGlobal("URL", { ...URL, createObjectURL, revokeObjectURL: vi.fn() });
+    const originalCreate = document.createElement.bind(document);
+    vi.spyOn(document, "createElement").mockImplementation(((tag: string) => {
+      const el = originalCreate(tag);
+      if (tag === "a") el.click = () => undefined;
+      return el;
+    }) as typeof document.createElement);
+    const { wrapper, toasts } = mountPaneWith([user(1, "Only page question")], true);
+    await flushPromises();
+    await nextTick();
+    await wrapper.get('[data-test="thread-more-toggle"]').trigger("click");
+    document.querySelector<HTMLElement>('[data-test="thread-export-markdown"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(toasts).toContain("Exported 1 loaded messages");
+  });
+
+  it("toasts instead of downloading when there is nothing to export", async () => {
+    const createObjectURL = vi.fn(() => "blob:export-url");
+    vi.stubGlobal("URL", { ...URL, createObjectURL, revokeObjectURL: vi.fn() });
+    const { wrapper, toasts } = mountPaneWith([], false);
+    await flushPromises();
+    await nextTick();
+    await wrapper.get('[data-test="thread-more-toggle"]').trigger("click");
+    document.querySelector<HTMLElement>('[data-test="thread-export-markdown"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(toasts).toContain("No messages to export yet");
+  });
+});

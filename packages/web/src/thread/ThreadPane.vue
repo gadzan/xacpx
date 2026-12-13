@@ -809,7 +809,9 @@ function exportMarkdown(): void {
   const { markdown, messageCount } = formatThreadMarkdown({
     title: current?.thread?.title ?? "",
     events,
-    members: current?.members ?? [],
+    // composerMembers already resolved profileId -> display name via
+    // threadAvatarMembers; pane.members (RpcMember) carries no name.
+    members: composerMembers.value,
     locale: resolveThreadLocale(props.locale),
   });
   if (messageCount === 0) {
@@ -819,14 +821,15 @@ function exportMarkdown(): void {
   const filename = buildExportFilename(current?.thread?.title ?? "", current?.thread?.id);
   const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
   const url = URL.createObjectURL(blob);
-  try {
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = filename;
-    anchor.click();
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  // Mounted briefly so strict engines (Safari) dispatch the download;
+  // the object URL is released on the next tick, after the click.
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
   const key = current?.hasMore ? "exportMarkdownLoadedDone" : "exportMarkdownDone";
   pluginHost?.toast(t(key).replace("{count}", () => String(messageCount)));
 }
