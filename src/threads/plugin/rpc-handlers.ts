@@ -203,7 +203,7 @@ export class ThreadRpcHandlers {
       ...(input.afterSeq !== undefined ? { afterSeq: input.afterSeq } : {}),
     }), "deferred");
     const next = page.hasMore
-      ? input.beforeSeq !== undefined ? page.events[0]?.seq : page.events.at(-1)?.seq
+      ? input.afterSeq !== undefined ? page.events.at(-1)?.seq : page.events[0]?.seq
       : undefined;
     return {
       events: page.events.map(toRpcEvent),

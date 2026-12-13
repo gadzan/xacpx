@@ -392,3 +392,86 @@ test("all 24 core RPCs round-trip through Cordis blocks and clean up on unload",
   for (const name of CORE_RPCS) expect(kernel.rpc.has(name)).toBe(false);
   expect((threadsPlugin!.scheduler as unknown as { timer?: ReturnType<typeof setInterval> }).timer).toBeUndefined();
 });
+
+test("threads.timeline.get returns the latest page by default, pages backward with beforeSeq, and keeps afterSeq forward", async () => {
+  const runtime = {
+    prompts: [] as unknown[],
+    start: () => {},
+    dispose: async () => {},
+    ensureSession: async () => {},
+    prompt: async (input: unknown) => {
+      runtime.prompts.push(input);
+      return { text: "ok" };
+    },
+    cancel: async () => ({ cancelled: true, message: "cancelled" }),
+  };
+  const kernel = await createXacpxKernel({
+    runtime: { createEngine: () => runtime as never },
+    setup: async (ctx) => {
+      await ctx.plugin(DbPlugin);
+      await ctx.plugin(ThreadsPlugin, { instanceId: "i1", scheduler: { intervalMs: 5, leaseMs: 100, maxConcurrent: 2 } });
+      await ctx.plugin(DefaultRouterPlugin);
+    },
+  });
+  open.push(kernel);
+
+  const created = await kernel.rpc.dispatch("threads.create", {
+    instanceId: "i1",
+    kind: "direct",
+    agent: "alpha",
+    title: "Timeline Paging",
+  }) as { thread: { id: string } };
+  const threadId = created.thread.id;
+
+  for (let i = 1; i <= 4; i += 1) {
+    const sent = await kernel.rpc.dispatch("turns.send", {
+      instanceId: "i1",
+      threadId,
+      text: `msg-${i}`,
+      requestId: `paging-${i}`,
+    }) as { turn: { id: string } };
+    await waitForTerminal(kernel, threadId, sent.turn.id);
+  }
+
+  const all = await kernel.rpc.dispatch("threads.timeline.get", {
+    instanceId: "i1",
+    threadId,
+    afterSeq: 0,
+    limit: 200,
+  }) as { events: Array<{ seq: number }>; hasMore: boolean };
+  expect(all.hasMore).toBe(false);
+  expect(all.events.length).toBeGreaterThanOrEqual(8);
+  const allSeqs = all.events.map((event) => event.seq);
+
+  // Default tail read (neither beforeSeq nor afterSeq) returns the latest page in ASC order.
+  const tail = await kernel.rpc.dispatch("threads.timeline.get", {
+    instanceId: "i1",
+    threadId,
+    limit: 3,
+  }) as { events: Array<{ seq: number }>; hasMore: boolean; nextSeq?: number };
+  expect(tail.events.map((event) => event.seq)).toEqual(allSeqs.slice(-3));
+  expect(tail.hasMore).toBe(true);
+  expect(tail.nextSeq).toBe(tail.events[0]!.seq);
+
+  // Backward pagination from the oldest loaded seq returns the immediately older page.
+  const older = await kernel.rpc.dispatch("threads.timeline.get", {
+    instanceId: "i1",
+    threadId,
+    beforeSeq: tail.events[0]!.seq,
+    limit: 3,
+  }) as { events: Array<{ seq: number }>; hasMore: boolean; nextSeq?: number };
+  expect(older.events.map((event) => event.seq)).toEqual(allSeqs.slice(-6, -3));
+  expect(older.hasMore).toBe(true);
+  expect(older.nextSeq).toBe(older.events[0]!.seq);
+
+  // Explicit afterSeq stays forward-paginated in ASC order.
+  const forward = await kernel.rpc.dispatch("threads.timeline.get", {
+    instanceId: "i1",
+    threadId,
+    afterSeq: 0,
+    limit: 3,
+  }) as { events: Array<{ seq: number }>; hasMore: boolean; nextSeq?: number };
+  expect(forward.events.map((event) => event.seq)).toEqual(allSeqs.slice(0, 3));
+  expect(forward.hasMore).toBe(true);
+  expect(forward.nextSeq).toBe(forward.events.at(-1)!.seq);
+});
