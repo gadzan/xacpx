@@ -359,4 +359,30 @@ describe("store.moveQueuedMessage", () => {
     expect(store.pane(scope)?.queue.map((item) => item.id)).toEqual(["wi_a"]);
     expect(fake.calls.filter((call) => call.name === "turns.queue.list")).toHaveLength(1);
   });
+
+  it("setQueuePaused applies the returned snapshot and paused flag", async () => {
+    const remaining = [makeQueueItem({ id: "wi_b", turnId: "turn_b" })];
+    const { fake, store } = setupStore({
+      "turns.queue.pause": () => ({ paused: true, items: remaining }),
+      "turns.queue.list": () => ({ items: remaining, paused: true }),
+    });
+    await store.openPane(scope);
+    await flushPromises();
+    const result = await store.setQueuePaused(scope, true);
+    expect(result.paused).toBe(true);
+    expect(store.pane(scope)?.queuePaused).toBe(true);
+    expect(store.pane(scope)?.queue.map((item) => item.id)).toEqual(["wi_b"]);
+    const pauseCall = fake.calls.find((call) => call.name === "turns.queue.pause");
+    expect(pauseCall?.input).toMatchObject({ instanceId: "i1", threadId: "t1", paused: true });
+  });
+
+  it("loadQueue mirrors the server paused flag", async () => {
+    const { store } = setupStore({
+      "turns.queue.list": () => ({ items: [makeQueueItem()], paused: true }),
+    });
+    await store.openPane(scope);
+    await flushPromises();
+    await store.loadQueue(scope);
+    expect(store.pane(scope)?.queuePaused).toBe(true);
+  });
 });

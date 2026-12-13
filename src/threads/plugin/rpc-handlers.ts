@@ -44,6 +44,7 @@ export class ThreadRpcHandlers {
     this.register("turns.queue.cancel", (input) => this.cancelQueueItem(input));
     this.register("turns.queue.edit", (input) => this.editQueueItem(input));
     this.register("turns.queue.move", (input) => this.moveQueueItem(input));
+    this.register("turns.queue.pause", (input) => this.setQueuePaused(input));
     this.register("turns.runs.list", (input) => this.listRuns(input));
     this.register("turns.runs.get", (input) => this.getRun(input));
     this.register("turns.trace.get", (input) => this.getTrace(input));
@@ -285,7 +286,29 @@ export class ThreadRpcHandlers {
   private turnsQueueList(input: CoreRpcInput<"turns.queue.list">): CoreRpcOutput<"turns.queue.list"> {
     const thread = this.requireThread(input.threadId, input.instanceId);
     const items = this.deps.db.transaction((db) => queueItems(db, thread.id), "deferred");
-    return { items: items.slice(0, 200).map((item) => toRpcWorkItem(item, item.attemptGeneration)) };
+    return { items: items.slice(0, 200).map((item) => toRpcWorkItem(item, item.attemptGeneration)), paused: Boolean(thread.queuePaused) };
+  }
+  private setQueuePaused(input: CoreRpcInput<"turns.queue.pause">): CoreRpcOutput<"turns.queue.pause"> {
+    const thread = this.requireThread(input.threadId, input.instanceId);
+    const outcome = this.deps.db.transaction((db) => {
+      const timestamp = now();
+      db.run("UPDATE threads SET queue_paused = ?, updated_at = ? WHERE id = ?", [input.paused ? 1 : 0, timestamp, thread.id]);
+      const queued = db.get<{ turn_id: string | null }>(
+        "SELECT turn_id FROM work_items WHERE thread_id = ? AND status = 'queued' ORDER BY round, queue_order, created_at, id LIMIT 1",
+        [thread.id],
+      );
+      const emitted = appendEvent(db, thread.id, {
+        turnId: queued?.turn_id ?? undefined,
+        kind: "lifecycle",
+        actor: "human",
+        payload: { action: input.paused ? "queue.paused" : "queue.resumed", paused: input.paused },
+      });
+      return { emitted };
+    }, "immediate");
+    const items = this.deps.db.transaction((db) => queueItems(db, thread.id), "deferred");
+    this.emitEvent(thread, outcome.emitted);
+    if (!input.paused) this.deps.scheduler?.kick();
+    return { paused: input.paused, items: items.slice(0, 200).map((entry) => toRpcWorkItem(entry, entry.attemptGeneration)) };
   }
   private async cancelQueueItem(input: CoreRpcInput<"turns.queue.cancel">): Promise<CoreRpcOutput<"turns.queue.cancel">> {
     this.requireThread(input.threadId, input.instanceId);
@@ -320,6 +343,14 @@ export class ThreadRpcHandlers {
         actor: "human",
         payload: { workItemId: item.id },
       });
+      // Self-heal: an emptied queue must not stay silently paused.
+      const remaining = db.get<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM work_items WHERE thread_id = ? AND status = 'queued'",
+        [input.threadId],
+      );
+      if (!remaining || Number(remaining.count) === 0) {
+        db.run("UPDATE threads SET queue_paused = 0 WHERE id = ? AND queue_paused = 1", [input.threadId]);
+      }
     });
     return { ok: true };
   }

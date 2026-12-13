@@ -120,6 +120,7 @@ export interface ThreadPaneState {
   revision: number;
   turns: Turn[];
   queue: WorkItem[];
+  queuePaused: boolean;
   interactions: Interaction[];
   /** Unsent answer text for this pane's questions, keyed by interaction id.
    *  Memory only: a pane stays warm after it leaves the screen, so leaving a
@@ -307,6 +308,7 @@ function createPane(scope: ThreadScope): ThreadPaneState {
     revision: 0,
     turns: [],
     queue: [],
+    queuePaused: false,
     interactions: [],
     interactionDrafts: {},
     members: [],
@@ -1174,9 +1176,10 @@ export function createThreadEngine(client: ThreadClient) {
           p.nextSeq = Math.max(p.nextSeq ?? 0, event.seq);
           if (typeof clearEpoch === "number") p.clearEpoch = clearEpoch;
           void dropTailCache(recentNamespace, p.instanceId, p.threadId);
-        } else if (event.event.kind === "lifecycle" && (event.event.payload as { action?: unknown } | null)?.action === "queue.reordered") {
-          // Another client reordered the queue: refresh from the server so
-          // this pane's order, indices, and movable set stay authoritative.
+        } else if (event.event.kind === "lifecycle" && ["queue.reordered", "queue.paused", "queue.resumed"].includes((event.event.payload as { action?: unknown } | null)?.action as string)) {
+          // Another client reordered/paused/resumed the queue: refresh from
+          // the server so order, indices, movable set, and paused state
+          // stay authoritative here too.
           void loadQueue({ instanceId: p.instanceId, threadId: p.threadId }).catch(() => undefined);
         }
       }
@@ -1721,6 +1724,7 @@ export function createThreadEngine(client: ThreadClient) {
       const result = await client.rpc["turns.queue.list"]({ ...scope });
       if (p.epochs.queue === epoch && account === accountEpoch) {
         p.queue = result.items;
+        p.queuePaused = result.paused === true;
         if (data.activeTurns[p.key]?.turnId === observedTurnId) reconcileActiveFromPaneState(p, true, true);
       }
       return result.items;
@@ -1734,6 +1738,23 @@ export function createThreadEngine(client: ThreadClient) {
     const p = ensurePane(scope);
     await client.rpc["turns.queue.cancel"]({ ...scope, queueItemId });
     p.queue = p.queue.filter((item) => item.id !== queueItemId);
+    // The server self-heals pause state when the queue empties; mirror it
+    // locally for the empty case and let loadQueue correct any remainder.
+    if (!p.queue.some((item) => item.state === "queued")) p.queuePaused = false;
+  }
+
+  async function setQueuePaused(
+    scope: ThreadScope,
+    paused: boolean,
+  ): Promise<CoreRpcOutput<"turns.queue.pause">> {
+    const p = ensurePane(scope);
+    const account = accountEpoch;
+    const result = await client.rpc["turns.queue.pause"]({ ...scope, paused });
+    if (account === accountEpoch) {
+      p.queue = result.items;
+      p.queuePaused = result.paused === true;
+    }
+    return result;
   }
 
   async function moveQueuedMessage(
@@ -2444,6 +2465,7 @@ export function createThreadEngine(client: ThreadClient) {
     cancel,
     loadQueue,
     cancelQueue,
+    setQueuePaused,
     moveQueuedMessage,
     editQueue,
     loadRuns,

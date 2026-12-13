@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS threads (
   title TEXT NOT NULL,
   workspace_id TEXT NOT NULL REFERENCES workspaces(id),
   archived INTEGER NOT NULL DEFAULT 0,
+  queue_paused INTEGER NOT NULL DEFAULT 0,
   clear_epoch INTEGER NOT NULL DEFAULT 0,
   next_seq INTEGER NOT NULL DEFAULT 0,
   revision INTEGER NOT NULL DEFAULT 1,

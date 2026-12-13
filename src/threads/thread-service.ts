@@ -464,7 +464,9 @@ export class SqliteThreadService implements ThreadService {
       const rows = db.all<AttemptRow>(`SELECT a.* FROM attempts a
         JOIN work_items w ON w.id = a.work_item_id
         JOIN turns t ON t.id = w.turn_id
+        JOIN threads th ON th.id = w.thread_id
         WHERE a.status = 'pending' AND w.status = 'queued'
+          AND th.queue_paused = 0
           AND t.status IN ('accepted', 'routing', 'running')
         ORDER BY w.round, w.queue_order, w.created_at, w.id, a.created_at, a.id`);
       let selected: { row: AttemptRow; workItem: WorkItem; turn: Turn; thread: Thread; member: Member } | undefined;

@@ -23,6 +23,7 @@ export interface ThreadRow {
   title: string;
   workspace_id: string;
   archived: number;
+  queue_paused?: number;
   clear_epoch: number;
   next_seq: number;
   revision: number;
@@ -143,6 +144,7 @@ export function toThread(row: ThreadRow): Thread {
     title: row.title,
     workspaceId: row.workspace_id,
     archived: row.archived === 1,
+    ...(row.queue_paused === 1 ? { queuePaused: true } : {}),
     clearEpoch: row.clear_epoch,
     nextSeq: row.next_seq,
     revision: row.revision,

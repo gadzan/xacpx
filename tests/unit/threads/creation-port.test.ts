@@ -238,4 +238,43 @@ describe("atomic thread creation", () => {
       await rmTemp(dir);
     }
   });
+
+  test("migrates a legacy threads table without queue_paused idempotently", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "xacpx-queue-paused-migration-"));
+    const path = join(dir, "legacy.db");
+    try {
+      const legacy = new Database(path);
+      legacy.exec(`CREATE TABLE threads (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        parent_thread_id TEXT,
+        title TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`);
+      legacy.close();
+
+      const opened = new SqliteDbService();
+      opened.open(path);
+      try {
+        const columns = opened.transaction((session) => session.all<{ name: string }>("PRAGMA table_info(threads)"), "deferred");
+        expect(columns.map((column) => column.name)).toContain("queue_paused");
+        expect(columns.find((column) => column.name === "queue_paused")).toMatchObject({ type: "INTEGER", notnull: 1, dflt_value: "0" });
+      } finally {
+        opened.close();
+      }
+
+      const reopened = new SqliteDbService();
+      reopened.open(path);
+      try {
+        const columns = reopened.transaction((session) => session.all<{ name: string }>("PRAGMA table_info(threads)"), "deferred");
+        expect(columns.filter((column) => column.name === "queue_paused")).toHaveLength(1);
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      await rmTemp(dir);
+    }
+  });
 });
