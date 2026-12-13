@@ -45,6 +45,7 @@ export class ThreadRpcHandlers {
     this.register("turns.queue.edit", (input) => this.editQueueItem(input));
     this.register("turns.queue.move", (input) => this.moveQueueItem(input));
     this.register("turns.queue.pause", (input) => this.setQueuePaused(input));
+    this.register("turns.queue.merge", (input) => this.mergeQueueItems(input));
     this.register("turns.runs.list", (input) => this.listRuns(input));
     this.register("turns.runs.get", (input) => this.getRun(input));
     this.register("turns.trace.get", (input) => this.getTrace(input));
@@ -535,6 +536,140 @@ export class ThreadRpcHandlers {
     const items = this.deps.db.transaction((db) => queueItems(db, thread.id), "deferred");
     this.emitEvent(thread, outcome.emitted);
     return { items: items.slice(0, 200).map((entry) => toRpcWorkItem(entry, entry.attemptGeneration)) };
+  }
+  private mergeQueueItems(input: CoreRpcInput<"turns.queue.merge">): CoreRpcOutput<"turns.queue.merge"> {
+    const thread = this.requireThread(input.threadId, input.instanceId);
+    if (new Set(input.queueItemIds).size !== input.queueItemIds.length) {
+      throw new RpcError("invalid-argument", "queueItemIds must not contain duplicates");
+    }
+    const outcome = this.deps.db.transaction((db) => {
+      const rowsById = new Map<string, { id: string; turn_id: string; status: string; round: number }>();
+      for (const id of input.queueItemIds) {
+        const row = db.get<{ id: string; turn_id: string; status: string; round: number }>(
+          "SELECT id, turn_id, status, round FROM work_items WHERE id = ? AND thread_id = ?",
+          [id, thread.id],
+        );
+        if (!row) throw new RpcError("not-found", "queue item not found");
+        rowsById.set(id, row);
+      }
+      const movable = db.all<{ id: string }>(
+        `SELECT w.id FROM work_items w
+         WHERE w.thread_id = ? AND w.status = 'queued' AND w.round = 1
+           AND NOT EXISTS (
+             SELECT 1 FROM attempts a WHERE a.work_item_id = w.id AND a.status IN ('claimed', 'started')
+           )
+         ORDER BY w.queue_order, w.created_at, w.id`,
+        [thread.id],
+      );
+      const indexById = new Map(movable.map((row, index) => [row.id, index]));
+      const indices = input.queueItemIds.map((id) => indexById.get(id));
+      if (indices.some((index) => index === undefined)) {
+        throw new RpcError("conflict", "only queued first-round work that has not started can be merged");
+      }
+      const sortedIndices = [...indices].sort((a, b) => a! - b!);
+      for (let i = 1; i < sortedIndices.length; i += 1) {
+        if (sortedIndices[i] !== sortedIndices[0]! + i) {
+          throw new RpcError("conflict", "queued messages to merge must be adjacent in the queue");
+        }
+      }
+      // Merge in authoritative queue order, never in caller-supplied order.
+      const selected = movable.slice(sortedIndices[0], sortedIndices[sortedIndices.length - 1]! + 1)
+        .map((row) => rowsById.get(row.id)!);
+      const texts: string[] = [];
+      let keptBaseId: number | undefined;
+      for (const [position, item] of selected.entries()) {
+        const foundTurn = turn(db, item.turn_id);
+        if (!foundTurn || foundTurn.threadId !== thread.id) throw new RpcError("not-found", "turn not found");
+        if (foundTurn.kind !== "prompt") {
+          throw new RpcError("conflict", "only prompt turns can be merged from the queue");
+        }
+        const turnWorkItems = db.all<{ id: string; status: string }>("SELECT id, status FROM work_items WHERE turn_id = ?", [item.turn_id]);
+        if (turnWorkItems.length !== 1 || turnWorkItems[0]!.id !== item.id) {
+          throw new RpcError("conflict", "only single-work queued messages can be merged");
+        }
+        const turnAttempts = db.all<{ status: string }>(
+          "SELECT a.status FROM attempts a JOIN work_items w ON w.id = a.work_item_id WHERE w.turn_id = ?",
+          [item.turn_id],
+        );
+        if (turnAttempts.length === 0 || turnAttempts.some((row) => row.status !== "pending")) {
+          throw new RpcError("conflict", "work has already started and cannot be merged");
+        }
+        const baseMessage = messageEvent(db, item.turn_id);
+        if (!baseMessage || baseMessage.actor !== "human") {
+          throw new RpcError("conflict", "only human-authored queued messages can be merged");
+        }
+        const baseMeta = recordValue(recordValue(baseMessage.payload).metadata);
+        if (foundTurn.requestId?.startsWith("schedule:") || baseMeta.source === "scheduler") {
+          throw new RpcError("conflict", "scheduled turns cannot be merged from the queue");
+        }
+        const attachments = baseMeta.attachments;
+        if (Array.isArray(attachments) && attachments.length > 0) {
+          throw new RpcError("conflict", "queued messages with attachments cannot be merged");
+        }
+        if (position === 0) keptBaseId = baseMessage.id;
+        texts.push(messageText(db, item.turn_id));
+      }
+      const kept = selected[0]!;
+      const mergedText = texts.join("\n\n");
+      const nextRevision = countTurnEvents(db, kept.turn_id, "message.revised") + 1;
+      const revised = appendEvent(db, thread.id, {
+        turnId: kept.turn_id,
+        workItemId: kept.id,
+        kind: "message.revised",
+        actor: "human",
+        payload: {
+          text: mergedText,
+          supersedes: String(keptBaseId),
+          revision: nextRevision,
+          mergedFrom: selected.map((item) => item.id),
+        },
+      });
+      const timestamp = now();
+      for (const item of selected.slice(1)) {
+        db.run("UPDATE attempts SET status = 'cancelled', owner_id = NULL, lease_expires_at = NULL, updated_at = ? WHERE work_item_id = ? AND status IN ('pending', 'claimed')", [timestamp, item.id]);
+        db.run("UPDATE work_items SET status = 'cancelled', updated_at = ? WHERE id = ?", [timestamp, item.id]);
+        const statuses = db.all<{ status: Parameters<typeof aggregateTurnStatus>[0][number] }>(
+          "SELECT status FROM work_items WHERE turn_id = ?",
+          [item.turn_id],
+        ).map((row) => row.status);
+        const turnStatus = aggregateTurnStatus(statuses);
+        const foundTurn = turn(db, item.turn_id);
+        if (foundTurn && isTurnTerminal(turnStatus) && foundTurn.status !== turnStatus) {
+          assertTurnTransition(foundTurn.status, turnStatus);
+          db.run("UPDATE turns SET status = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND status = ?", [turnStatus, timestamp, foundTurn.id, foundTurn.status]);
+        }
+      }
+      const mergedEmit = appendEvent(db, thread.id, {
+        turnId: kept.turn_id,
+        workItemId: kept.id,
+        kind: "lifecycle",
+        actor: "human",
+        payload: {
+          action: "queue.merged",
+          keptQueueItemId: kept.id,
+          mergedQueueItemIds: selected.slice(1).map((item) => item.id),
+          queueItemIds: selected.map((item) => item.id),
+        },
+      });
+      return {
+        revised,
+        mergedEmit,
+        keptQueueItemId: kept.id,
+        keptTurnId: kept.turn_id,
+        text: mergedText,
+        revision: nextRevision,
+      };
+    }, "immediate");
+    const items = this.deps.db.transaction((db) => queueItems(db, thread.id), "deferred");
+    this.emitEvent(thread, outcome.revised);
+    this.emitEvent(thread, outcome.mergedEmit);
+    return {
+      keptQueueItemId: outcome.keptQueueItemId,
+      keptTurnId: outcome.keptTurnId,
+      text: outcome.text,
+      revision: outcome.revision,
+      items: items.slice(0, 200).map((entry) => toRpcWorkItem(entry, entry.attemptGeneration)),
+    };
   }
   private listRuns(input: CoreRpcInput<"turns.runs.list">): CoreRpcOutput<"turns.runs.list"> {
     this.requireThread(input.threadId, input.instanceId);

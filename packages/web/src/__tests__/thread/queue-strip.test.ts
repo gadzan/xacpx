@@ -143,7 +143,7 @@ describe("QueueStrip", () => {
     });
     const toggle = wrapper.get('[data-test="queue-pause-toggle"]');
     expect(toggle.text()).toContain("Pause queue");
-    expect(toggle.attributes("aria-pressed")).toBe("false");
+    expect(toggle.attributes("aria-pressed")).toBeUndefined();
     expect(wrapper.find('[data-test="queue-paused-badge"]').exists()).toBe(false);
     await toggle.trigger("click");
     expect(wrapper.emitted("togglePause")).toEqual([[true]]);
@@ -152,7 +152,7 @@ describe("QueueStrip", () => {
     expect(wrapper.get('[data-test="queue-paused-badge"]').text()).toBe("Queue paused");
     const resume = wrapper.get('[data-test="queue-pause-toggle"]');
     expect(resume.text()).toContain("Resume");
-    expect(resume.attributes("aria-pressed")).toBe("true");
+    expect(resume.attributes("aria-pressed")).toBeUndefined();
     await resume.trigger("click");
     expect(wrapper.emitted("togglePause")).toEqual([[true], [false]]);
 
@@ -162,6 +162,107 @@ describe("QueueStrip", () => {
     expect(pending.attributes("aria-busy")).toBe("true");
     await pending.trigger("click");
     expect(wrapper.emitted("togglePause")).toHaveLength(2);
+  });
+
+  it("shows merge only on a mergeable row directly after a mergeable row and blocks re-entry", async () => {
+    const wrapper = mount(QueueStrip, {
+      props: {
+        items: [
+          item({ id: "q-run", turnId: "turn-running", state: "running" }),
+          item({ id: "q-a", turnId: "turn-a" }),
+          item({ id: "q-b", turnId: "turn-b" }),
+          item({ id: "q-c", turnId: "turn-c" }),
+        ],
+        events: [
+          makeEvent("t1", 1, { turnId: "turn-running", payload: { text: "running", role: "user" } }),
+          makeEvent("t1", 2, { turnId: "turn-a", payload: { text: "A", role: "user" } }),
+          makeEvent("t1", 3, { turnId: "turn-b", payload: { text: "B", role: "user" } }),
+          makeEvent("t1", 4, { turnId: "turn-c", payload: { text: "C", role: "user" } }),
+        ],
+        allowMerge: true,
+      },
+    });
+    const row = (id: string) => wrapper.get(`[data-test="queue-item-${id}"]`);
+    // Running row, first queued row, and the row right after running never merge.
+    expect(row("q-run").findAll('[data-test="queue-merge"]')).toHaveLength(0);
+    expect(row("q-a").findAll('[data-test="queue-merge"]')).toHaveLength(0);
+    const mergeB = row("q-b").get('[data-test="queue-merge"]');
+    expect(mergeB.attributes("aria-label")).toBe("Merge with previous queued message");
+    expect(mergeB.attributes("title")).toBe("Merge with previous queued message");
+    expect(row("q-c").findAll('[data-test="queue-merge"]')).toHaveLength(1);
+    await mergeB.trigger("click");
+    expect(wrapper.emitted("merge")).toEqual([[["q-a", "q-b"]]]);
+    // While merging, the button is busy/disabled and a second click is a no-op.
+    expect((row("q-b").get('[data-test="queue-merge"]').element as HTMLButtonElement).disabled).toBe(true);
+    await row("q-b").get('[data-test="queue-merge"]').trigger("click");
+    expect(wrapper.emitted("merge")).toHaveLength(1);
+  });
+
+  it("hides merge beside scheduler, attachment-bearing, and roundtable rows", () => {
+    const events = [
+      makeEvent("t1", 0, { turnId: "turn-other", payload: { text: "noise", role: "user", metadata: { attachments: [{ id: "att-x" }] } } }),
+      makeEvent("t1", 1, { turnId: "turn-a", payload: { text: "A", role: "user" } }),
+      makeEvent("t1", 2, { turnId: "turn-sched", payload: { text: "S", role: "user", metadata: { source: "scheduler" } } }),
+      makeEvent("t1", 3, { turnId: "turn-b", payload: { text: "B", role: "user" } }),
+      makeEvent("t1", 4, { turnId: "turn-att", payload: { text: "ATT", role: "user", metadata: { attachments: [{ id: "att-1" }] } } }),
+      makeEvent("t1", 5, { turnId: "turn-c", payload: { text: "C", role: "user" } }),
+    ];
+    const wrapper = mount(QueueStrip, {
+      props: {
+        items: [
+          item({ id: "q-a", turnId: "turn-a" }),
+          item({ id: "q-sched", turnId: "turn-sched" }),
+          item({ id: "q-b", turnId: "turn-b" }),
+          item({ id: "q-att", turnId: "turn-att" }),
+          item({ id: "q-c", turnId: "turn-c" }),
+        ],
+        events,
+        allowMerge: true,
+      },
+    });
+    const row = (id: string) => wrapper.get(`[data-test="queue-item-${id}"]`);
+    // Scheduler row cannot merge into A; B cannot merge into the scheduler.
+    expect(row("q-sched").findAll('[data-test="queue-merge"]')).toHaveLength(0);
+    expect(row("q-b").findAll('[data-test="queue-merge"]')).toHaveLength(0);
+    // Attachment-bearing row fails closed, and C cannot merge into it.
+    expect(row("q-att").findAll('[data-test="queue-merge"]')).toHaveLength(0);
+    expect(row("q-c").findAll('[data-test="queue-merge"]')).toHaveLength(0);
+
+    const roundtablePrev = mount(QueueStrip, {
+      props: {
+        items: [
+          item({ id: "q-rt", turnId: "turn-a", kind: "roundtable" }),
+          item({ id: "q-b", turnId: "turn-b" }),
+        ],
+        events,
+        allowMerge: true,
+      },
+    });
+    expect(roundtablePrev.get('[data-test="queue-item-q-b"]').findAll('[data-test="queue-merge"]')).toHaveLength(0);
+    expect(roundtablePrev.get('[data-test="queue-item-q-rt"]').findAll('[data-test="queue-merge"]')).toHaveLength(0);
+
+    const disabled = mount(QueueStrip, {
+      props: {
+        items: [item({ id: "q-a", turnId: "turn-a" }), item({ id: "q-b", turnId: "turn-b" })],
+        events,
+      },
+    });
+    expect(disabled.findAll('[data-test="queue-merge"]')).toHaveLength(0);
+  });
+
+  it("localizes the merge label", () => {
+    const wrapper = mount(QueueStrip, {
+      props: {
+        items: [item({ id: "q-a", turnId: "turn-a" }), item({ id: "q-b", turnId: "turn-b" })],
+        events: [
+          makeEvent("t1", 1, { turnId: "turn-a", payload: { text: "A", role: "user" } }),
+          makeEvent("t1", 2, { turnId: "turn-b", payload: { text: "B", role: "user" } }),
+        ],
+        allowMerge: true,
+        locale: "zh",
+      },
+    });
+    expect(wrapper.get('[data-test="queue-merge"]').attributes("aria-label")).toBe("与上一条排队消息合并");
   });
 
   it("stays visible while paused even with no pending items", () => {
