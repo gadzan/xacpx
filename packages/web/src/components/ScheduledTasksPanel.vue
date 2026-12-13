@@ -23,6 +23,8 @@ interface ScheduledJob {
   trigger: Trigger;
   nextRunAt: number;
   enabled: boolean;
+  lastDispatchedAt?: string | null;
+  lastDispatchedTurnId?: string | null;
 }
 
 type OwnedScheduledJob = ScheduledJob & { ownerInstanceId: string };
@@ -410,6 +412,16 @@ const overrideContext = computed(() => ({
   openCreate: () => { composerOpen.value = true; },
   closeCreate: () => { composerOpen.value = false; },
 }));
+function lastDispatchedLabel(at?: string | null): string {
+  if (typeof at === "string" && at.trim()) {
+    const parsed = new Date(at);
+    if (Number.isFinite(parsed.getTime())) {
+      return zh.value ? `最近派发 · ${parsed.toLocaleString(props.locale)}` : `Last dispatched · ${parsed.toLocaleString(props.locale)}`;
+    }
+  }
+  return zh.value ? "暂无派发记录" : "No dispatch recorded";
+}
+
 const overrideContextKey = computed(() => [
   selectedInstanceId.value,
   searchTerm.value,
@@ -419,7 +431,7 @@ const overrideContextKey = computed(() => [
   disabled.value,
   error.value,
   composerOpen.value,
-  jobs.value.map((job) => `${job.id}:${job.enabled}:${job.nextRunAt}`).join(","),
+  jobs.value.map((job) => `${job.id}:${job.enabled}:${job.nextRunAt}:${job.lastDispatchedAt ?? ""}`).join(","),
   schedulerListRevision.value,
 ].join("|"));
 </script>
@@ -466,6 +478,7 @@ const overrideContextKey = computed(() => [
                 <small class="task-owner" data-test="scheduled-task-owner">{{ ownerFor(job).name }} · {{ ownerFor(job).kind === 'bot' ? (zh ? '伙伴' : 'Bot') : (zh ? '普通会话' : 'Session') }}</small>
                 <p>{{ job.text }}</p>
                 <small>{{ triggerLabel(job.trigger) }} · {{ job.enabled ? new Date(job.nextRunAt).toLocaleString(props.locale) : (zh ? "已暂停" : "Paused") }}</small>
+                <small data-test="scheduled-last-dispatched">{{ lastDispatchedLabel(job.lastDispatchedAt) }}</small>
               </div>
             </div>
             <p v-if="toggleErrors[job.id]" class="tasks-error task-toggle-error" role="alert" data-test="scheduled-toggle-error">{{ toggleErrors[job.id] }}</p>

@@ -23,6 +23,8 @@ export interface SchedulerJob {
   enabled: boolean;
   createdAt: string;
   updatedAt: string;
+  lastDispatchedAt: string | null;
+  lastDispatchedTurnId: string | null;
 }
 
 export interface SchedulerPluginOptions {
@@ -44,6 +46,8 @@ interface JobRow {
   enabled: number;
   created_at: string;
   updated_at: string;
+  last_dispatched_at?: string | null;
+  last_dispatched_turn_id?: string | null;
 }
 
 interface CronField {
@@ -75,6 +79,8 @@ const jobSchema = s.object({
   enabled: s.boolean(),
   createdAt: s.string(),
   updatedAt: s.string(),
+  lastDispatchedAt: s.string().nullable().optional(),
+  lastDispatchedTurnId: s.string().nullable().optional(),
 });
 
 const listRpc = defineRpc("plugin.scheduler.list", "scheduler", s.object({}), s.object({ jobs: s.array(jobSchema).max(500) }));
@@ -185,6 +191,8 @@ function toJob(row: JobRow): SchedulerJob {
     enabled: row.enabled === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    lastDispatchedAt: row.last_dispatched_at ?? null,
+    lastDispatchedTurnId: row.last_dispatched_turn_id ?? null,
   };
 }
 
@@ -193,17 +201,30 @@ export const schedulerPlugin: KernelPlugin<SchedulerPluginOptions> = (ctx, optio
   const db = ctx.db as unknown as DbService;
   const instanceId = (): string => options.getInstanceId?.() ?? options.instanceId ?? "local";
   const now = options.now ?? Date.now;
-  db.transaction((session) => session.exec(`CREATE TABLE IF NOT EXISTS scheduled_jobs (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    thread_id TEXT NOT NULL,
-    text TEXT NOT NULL,
-    trigger_json TEXT NOT NULL,
-    next_run_at INTEGER NOT NULL,
-    enabled INTEGER NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-  )`), "immediate");
+  db.transaction((session) => {
+    session.exec(`CREATE TABLE IF NOT EXISTS scheduled_jobs (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      thread_id TEXT NOT NULL,
+      text TEXT NOT NULL,
+      trigger_json TEXT NOT NULL,
+      next_run_at INTEGER NOT NULL,
+      enabled INTEGER NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      last_dispatched_at TEXT,
+      last_dispatched_turn_id TEXT
+    )`);
+    const columns = new Set(
+      session.all<{ name: string }>("PRAGMA table_info(scheduled_jobs)").map((column) => column.name),
+    );
+    if (!columns.has("last_dispatched_at")) {
+      session.exec("ALTER TABLE scheduled_jobs ADD COLUMN last_dispatched_at TEXT");
+    }
+    if (!columns.has("last_dispatched_turn_id")) {
+      session.exec("ALTER TABLE scheduled_jobs ADD COLUMN last_dispatched_turn_id TEXT");
+    }
+  }, "immediate");
 
   const requireJob = (id: string): JobRow => {
     const row = db.transaction((session) => session.get<JobRow>("SELECT * FROM scheduled_jobs WHERE id = ?", [id]), "deferred");
@@ -276,6 +297,8 @@ export const schedulerPlugin: KernelPlugin<SchedulerPluginOptions> = (ctx, optio
           job: toJob(row),
           requestId: `schedule:${row.id}:${row.next_run_at}`,
         };
+        let dispatchedAt: string | undefined;
+        let dispatchedTurnId: string | undefined;
         try {
           await ctx.kernelExtensions.validateSchedulerJob(execution);
           if (!stillRunnable(row)) continue;
@@ -284,12 +307,16 @@ export const schedulerPlugin: KernelPlugin<SchedulerPluginOptions> = (ctx, optio
           if (result.aborted) continue;
           if (!stillRunnable(row)) continue;
           if (!result.handled) {
-            await ctx.rpc.dispatch("turns.send", {
+            const sent = await ctx.rpc.dispatch("turns.send", {
               instanceId: execution.instanceId,
               threadId: row.thread_id,
               text: row.text,
               requestId: execution.requestId,
-            });
+            }) as { turn?: { id?: string } };
+            if (typeof sent?.turn?.id === "string" && sent.turn.id.length > 0) {
+              dispatchedTurnId = sent.turn.id;
+              dispatchedAt = new Date(now()).toISOString();
+            }
           }
         } catch (error) {
           ctx.logger.warn(error);
@@ -298,9 +325,14 @@ export const schedulerPlugin: KernelPlugin<SchedulerPluginOptions> = (ctx, optio
         const next = trigger.type === "once" ? 0
           : trigger.type === "interval" ? Math.max(row.next_run_at + trigger.ms, now() + trigger.ms)
             : nextCron(trigger.expression, now());
+        const updatedAt = new Date(now()).toISOString();
         db.transaction((session) => session.run(
-          "UPDATE scheduled_jobs SET enabled = ?, next_run_at = ?, updated_at = ? WHERE id = ? AND enabled = 1 AND next_run_at = ?",
-          [trigger.type === "once" ? 0 : 1, next, new Date(now()).toISOString(), row.id, row.next_run_at],
+          dispatchedTurnId !== undefined
+            ? "UPDATE scheduled_jobs SET enabled = ?, next_run_at = ?, updated_at = ?, last_dispatched_at = ?, last_dispatched_turn_id = ? WHERE id = ? AND enabled = 1 AND next_run_at = ?"
+            : "UPDATE scheduled_jobs SET enabled = ?, next_run_at = ?, updated_at = ? WHERE id = ? AND enabled = 1 AND next_run_at = ?",
+          dispatchedTurnId !== undefined
+            ? [trigger.type === "once" ? 0 : 1, next, updatedAt, dispatchedAt!, dispatchedTurnId, row.id, row.next_run_at]
+            : [trigger.type === "once" ? 0 : 1, next, updatedAt, row.id, row.next_run_at],
         ), "immediate");
       }
     } finally {
