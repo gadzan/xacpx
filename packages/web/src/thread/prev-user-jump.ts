@@ -10,8 +10,11 @@ export function firstNonEmptyLine(raw: string, maxChars = 60): string {
   for (const line of raw.split(/\r\n|\r|\n/)) {
     const collapsed = line.trim().replace(/\s+/g, " ");
     if (!collapsed) continue;
-    if (collapsed.length <= maxChars) return collapsed;
-    return `${collapsed.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
+    // Truncate by Unicode code point, never by UTF-16 unit: slicing can
+    // split a surrogate pair and leave a lone surrogate in the label.
+    const points = Array.from(collapsed);
+    if (points.length <= maxChars) return collapsed;
+    return `${points.slice(0, Math.max(0, maxChars - 1)).join("").trimEnd()}…`;
   }
   return "";
 }

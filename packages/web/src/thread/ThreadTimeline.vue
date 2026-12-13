@@ -833,7 +833,9 @@ function schedulePrevMeasure(): void {
 const prevChipLabel = computed(() => {
   const preview = prevOwnPick.value?.preview ?? "";
   if (!preview) return t("prevMessageJump");
-  return t("prevMessageJumpPreview").replace("{preview}", preview);
+  // Function replacer: a preview containing `$$`/`$&` must stay literal,
+  // not expand as replacement patterns.
+  return t("prevMessageJumpPreview").replace("{preview}", () => preview);
 });
 function clearPrevOwn(): void {
   if (prevRaf !== null) { cancelAnimationFrame(prevRaf); prevRaf = null; }
@@ -1162,6 +1164,7 @@ onBeforeUnmount(() => {
     <SelectionQuoteButton :container="scrollEl" :locale="locale" @quote="emit('quote', $event)" />
     <PrevMessageJumpChip
       :visible="prevOwnPick !== null"
+      :jump-latest-visible="!atBottom || unread > 0"
       :label="prevChipLabel"
       :title="prevOwnPick?.preview || prevChipLabel"
       @jump="jumpToPreviousOwn"

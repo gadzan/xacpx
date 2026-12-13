@@ -25,6 +25,18 @@ describe("firstNonEmptyLine", () => {
     expect(firstNonEmptyLine("y".repeat(10), 5)).toBe("yyyy…");
     expect(firstNonEmptyLine("short", 60)).toBe("short");
   });
+
+  it("never splits a surrogate pair when truncating emoji", () => {
+    const out = firstNonEmptyLine("😀".repeat(80));
+    // 59 whole emoji + ellipsis, counted in code points.
+    expect(Array.from(out)).toEqual([...Array.from("😀".repeat(59)), "…"]);
+    // No lone surrogates anywhere in the result.
+    for (let i = 0; i < out.length; i++) {
+      const code = out.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff) expect(out.charCodeAt(i + 1)).toBeGreaterThanOrEqual(0xdc00);
+      if (code >= 0xdc00 && code <= 0xdfff) expect(out.charCodeAt(i - 1)).toBeGreaterThanOrEqual(0xd800);
+    }
+  });
 });
 
 describe("pickPreviousOwnRowKey", () => {
