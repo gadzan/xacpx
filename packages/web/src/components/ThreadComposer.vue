@@ -45,6 +45,11 @@ import {
 } from "../lib/attachments";
 import { composerAutogrowCap } from "../lib/composer-prefs";
 import {
+  computeTextareaListBackspace,
+  computeTextareaListContinuation,
+  type TextareaListEdit,
+} from "../lib/composer-list";
+import {
   readQuickActionChoices,
   reconcileQuickActionChoices,
   writeQuickActionChoices,
@@ -1016,10 +1021,71 @@ function onKeydown(event: KeyboardEvent): void {
     historyDown();
     return;
   }
+  // Smart list/quote continuation: Shift+Enter continues or exits the
+  // current prefix; Backspace at an empty prefix clears it in one step.
+  // Plain Enter (submit) and Tab are left exactly as they were.
+  if (event.key === "Enter" && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    const element = textarea.value;
+    const edit = element
+      ? computeTextareaListContinuation(text.value, element.selectionStart, element.selectionEnd)
+      : null;
+    if (edit && applyListEdit(edit)) {
+      event.preventDefault();
+      return;
+    }
+  }
+  if (event.key === "Backspace" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    const element = textarea.value;
+    const edit = element
+      ? computeTextareaListBackspace(text.value, element.selectionStart, element.selectionEnd)
+      : null;
+    if (edit && applyListEdit(edit)) {
+      event.preventDefault();
+      return;
+    }
+  }
   if (isSubmitKey(event)) {
     event.preventDefault();
     submit();
   }
+}
+
+/**
+ * Apply a list continuation edit, preferring the native editing path so
+ * the browser keeps it in the Ctrl/Cmd+Z undo stack. Falls back to a
+ * direct model write (v-model sync, autogrow and draft persistence all
+ * react to `text`) when the native command is unavailable or diverges.
+ */
+function applyListEdit(edit: TextareaListEdit): boolean {
+  const element = textarea.value;
+  if (!element) return false;
+  element.setSelectionRange(edit.rangeStart, edit.rangeEnd);
+  try {
+    const applied = document.execCommand?.("insertText", false, edit.insertText);
+    if (applied && element.value === edit.value) {
+      text.value = edit.value;
+      element.setSelectionRange(edit.caret, edit.caret);
+      return true;
+    }
+  } catch {
+    // Fall through to the direct write below.
+  }
+  // Fallback: execCommand was unavailable or left the DOM diverged (a
+  // partial write). Restore DOM, caret and model synchronously so all
+  // three agree before Vue's v-model patch runs.
+  element.value = edit.value;
+  element.setSelectionRange(edit.caret, edit.caret);
+  text.value = edit.value;
+  void nextTick(() => {
+    const el = textarea.value;
+    // Only re-assert the caret when the user has not moved on: still
+    // focused on this textarea and the value is exactly the edit's.
+    if (el && document.activeElement === el && el.value === edit.value) {
+      el.setSelectionRange(edit.caret, edit.caret);
+    }
+    applyHeight();
+  });
+  return true;
 }
 
 function onTextInput(): void {
