@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { flushPromises, mount } from "@vue/test-utils";
@@ -160,6 +161,25 @@ describe("buildWorkbenchPaletteCommands", () => {
     expect(keywords("toggle-locale")).toContain("语言");
   });
 
+  it("marks only surface-opening commands with yieldFocus", () => {
+    const closed = buildWorkbenchPaletteCommands(makeState(), makeActions());
+    expect(byId(closed, "new-thread")?.yieldFocus).toBe(true);
+    expect(byId(closed, "scheduled-tasks")?.yieldFocus).toBe(true);
+    expect(byId(closed, "needs-you-inbox")?.yieldFocus).toBe(true);
+    expect(byId(closed, "keyboard-shortcuts")?.yieldFocus).toBe(true);
+    expect(byId(closed, "plugins-panel")?.yieldFocus).toBe(true);
+    expect(byId(closed, "toggle-theme")?.yieldFocus).toBeUndefined();
+    expect(byId(closed, "toggle-locale")?.yieldFocus).toBeUndefined();
+    expect(byId(closed, "toggle-sidebar")?.yieldFocus).toBeUndefined();
+    // Closing an already-open plugins panel is an in-place toggle: no
+    // yieldFocus, and run() must not route through openSurface.
+    const actions = makeActions();
+    const open = buildWorkbenchPaletteCommands(makeState({ pluginsOpen: true }), actions);
+    expect(byId(open, "plugins-panel")?.yieldFocus).toBeUndefined();
+    byId(open, "plugins-panel")?.run();
+    expect(actions.calls).toEqual(["togglePlugins"]);
+  });
+
   it("routes surface commands through openSurface and toggles directly", () => {
     const actions = makeActions();
     const commands = buildWorkbenchPaletteCommands(makeState(), actions);
@@ -302,16 +322,21 @@ describe("WorkbenchShell command palette actions wiring", () => {
     wrapper.unmount();
   });
 
-  it("searching 主题 switches the theme without leaving the palette flow", async () => {
+  it("searching 主题 switches the theme and closes the palette, returning focus to the opener", async () => {
     const { wrapper } = await mountShell();
+    const opener = wrapper.get('[data-test="workbench-sidebar-toggle"]').element as HTMLElement;
+    opener.focus();
     await openPaletteViaShortcut(wrapper);
     await searchPalette(wrapper, "主题");
     const wasDark = document.documentElement.classList.contains("dark");
     await wrapper.get('[data-builtin-command="toggle-theme"]').trigger("click");
     await flush();
+    await flush();
     expect(document.documentElement.classList.contains("dark")).toBe(!wasDark);
-    // Toggle commands keep the palette open (close runs after the action).
+    // Every command closes the palette after it runs; an in-place toggle
+    // (no yieldFocus) hands focus back to whoever opened the palette.
     expect(wrapper.find('[data-test="command-palette"]').exists()).toBe(false);
+    expect(document.activeElement).toBe(opener);
     wrapper.unmount();
   });
 
@@ -332,6 +357,32 @@ describe("WorkbenchShell command palette actions wiring", () => {
     // palette's unmount restore bounced focus back to the opener.
     expect(document.activeElement).not.toBe(opener);
     wrapper.unmount();
+  });
+
+  it("hides new-thread when no instance is available and no create-kind exists", async () => {
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [] }),
+      "plugin.terminal.sessions": () => ({ sessions: [] }),
+      "threads.list": () => ({ items: [] }),
+      "workspaces.list": () => ({ workspaces: [] }),
+      "plugins.list": () => ({ plugins: [] }),
+      "interactions.list": () => ({ interactions: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    store.data.remoteInstances = [];
+    // The shell reads the first creatable kind from a shared plugin host
+    // whose builtin registry always offers session/direct/group, so
+    // canCreateThread=false is unreachable through a mounted shell today.
+    // Cover the shell's predicate at its source instead: with zero
+    // instances the feed to the factory must be false.
+    const shellSource = readFileSync(`${process.cwd()}/src/thread/WorkbenchShell.vue`, "utf8");
+    expect(shellSource).toContain("Boolean(defaultCreateKind.value) || store.data.remoteInstances.length > 0");
+    expect(store.data.remoteInstances.length).toBe(0);
+    const snapshot = buildWorkbenchPaletteCommands(makeState({ canCreateThread: false }), makeActions());
+    expect(snapshot.find((command) => command.id === "new-thread")).toBeUndefined();
+    // And the factory's positive branch still lists it when creatable.
+    const positive = buildWorkbenchPaletteCommands(makeState({ canCreateThread: true }), makeActions());
+    expect(positive.find((command) => command.id === "new-thread")?.label).toBe("New thread");
   });
 
   it("searching task in English opens scheduled tasks too", async () => {

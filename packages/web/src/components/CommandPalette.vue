@@ -19,6 +19,9 @@ interface BuiltinCommand {
   description?: string;
   shortcut?: string;
   keywords?: string[];
+  /** True when this command opens a new surface that should own the focus
+   *  after the palette closes (see `yieldFocusOnUnmount` below). */
+  yieldFocus?: boolean;
   run: () => void;
 }
 
@@ -32,8 +35,9 @@ const input = ref<HTMLInputElement | null>(null);
 const list = ref<HTMLElement | null>(null);
 const loading = ref(false);
 let previouslyFocused: HTMLElement | null = null;
-/** A builtin that opens a surface owns the focus after choose(): the
- *  unmount restore below must not bounce it back to the opener. */
+/** A builtin that opens a surface (`yieldFocus`) owns the focus after
+ *  choose(): the unmount restore below must not bounce it back to the
+ *  opener. In-place toggles leave it unset so focus returns to the opener. */
 let yieldFocusOnUnmount = false;
 let loadEpoch = 0;
 
@@ -224,7 +228,7 @@ function openScope(scope: ThreadScope): void {
 
 function choose(row: Row): void {
   if (row.builtin) {
-    yieldFocusOnUnmount = true;
+    if (row.builtin.yieldFocus) yieldFocusOnUnmount = true;
     row.builtin.run();
   }
   else if (row.command && host) void host.runCommand(row.command, { state: host.getState() });

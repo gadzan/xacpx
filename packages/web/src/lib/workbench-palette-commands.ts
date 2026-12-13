@@ -5,9 +5,12 @@
  * passes one snapshot per render; this module only decides which commands
  * genuinely apply right now and what they read (dynamic labels describe the
  * *next* state, e.g. "Switch to dark theme" while light is active). Every
- * action closes the palette first and then runs — see the shell's
- * `runPaletteAction` — except `toggle-theme`/`toggle-locale`, which keep
- * the palette open so the user can keep working through it.
+ * command closes the palette after it runs (the palette emits `close` on
+ * choose). Commands that open a new surface also set `yieldFocus` and run
+ * through `openSurface`, so the palette's close does not steal the new
+ * surface's focus back to its opener; in-place toggles (theme, locale,
+ * sidebar, closing the plugins panel) leave `yieldFocus` unset so focus
+ * reliably returns to the opener.
  */
 import type { ThreadLocale } from "../thread/text";
 
@@ -17,6 +20,9 @@ export interface WorkbenchPaletteCommand {
   description?: string;
   shortcut?: string;
   keywords?: string[];
+  /** True when this command opens a new surface (dialog/drawer) that
+   *  should own the focus after the palette closes. */
+  yieldFocus?: boolean;
   run: () => void;
 }
 
@@ -65,6 +71,7 @@ export function buildWorkbenchPaletteCommands(
       label: zh ? "新建会话" : "New thread",
       description: zh ? "创建新的会话、伙伴、群聊或话题" : "Create a new session, bot, group or topic",
       keywords: ["new", "create", "thread", "session", "bot", "group", "topic", "新建", "创建", "会话", "伙伴", "群聊", "话题"],
+      yieldFocus: true,
       run: () => actions.openSurface(actions.openCreateThread),
     });
   }
@@ -74,6 +81,7 @@ export function buildWorkbenchPaletteCommands(
       label: zh ? "定时任务" : "Scheduled tasks",
       description: zh ? "查看和管理定时任务" : "View and manage scheduled tasks",
       keywords: ["scheduled", "tasks", "schedule", "cron", "timer", "automation", "定时", "任务", "计划"],
+      yieldFocus: true,
       run: () => actions.openSurface(actions.openScheduledTasks),
     },
     {
@@ -83,6 +91,7 @@ export function buildWorkbenchPaletteCommands(
         ? (zh ? `${state.inboxCount} 项待处理` : `${state.inboxCount} pending`)
         : (zh ? "当前没有待处理事项" : "Nothing waiting on you"),
       keywords: ["needs", "you", "inbox", "pending", "待处理", "待你", "收件箱", "处理"],
+      yieldFocus: true,
       run: () => actions.openSurface(actions.openInbox),
     },
     {
@@ -90,7 +99,10 @@ export function buildWorkbenchPaletteCommands(
       label: zh ? (state.pluginsOpen ? "关闭插件面板" : "插件与能力") : (state.pluginsOpen ? "Close plugins panel" : "Plugins"),
       description: zh ? "查看已安装插件与能力" : "View installed plugins and capabilities",
       keywords: ["plugins", "plugin", "capabilities", "extensions", "插件", "能力", "关闭插件"],
-      run: () => actions.openSurface(actions.togglePlugins),
+      // Opening the panel yields focus to it; closing it is an in-place
+      // toggle from the user's perspective, so focus returns to the opener.
+      ...(state.pluginsOpen ? {} : { yieldFocus: true }),
+      run: () => state.pluginsOpen ? actions.togglePlugins() : actions.openSurface(actions.togglePlugins),
     },
     {
       id: "toggle-sidebar",
@@ -121,6 +133,7 @@ export function buildWorkbenchPaletteCommands(
       description: zh ? "查看全部键盘快捷键" : "See all keyboard shortcuts",
       shortcut: state.isApplePlatform ? "⌘/" : "Ctrl+/",
       keywords: ["keyboard", "shortcuts", "help", "快捷键", "帮助"],
+      yieldFocus: true,
       run: () => actions.openSurface(actions.openShortcuts),
     },
   );
