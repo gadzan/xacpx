@@ -9,6 +9,7 @@ import BotEditPanel from "../components/BotEditPanel.vue";
 import ThreadHeader from "../thread/ThreadHeader.vue";
 import { fakeClient, makeThread, deferred } from "./thread/helpers";
 import { settleConfirm, useConfirmState } from "../lib/use-confirm";
+import { i18n } from "../i18n";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 
 const scope = { instanceId: "i1", threadId: "t-self" };
@@ -611,6 +612,111 @@ describe("CollabHubDrawer collaboration modes", () => {
     expect(document.querySelector('[data-test="collab-hub-notice"]')).toBeNull();
     expect(document.querySelector('[data-test="collab-hub-error"]')).toBeNull();
     void wrapper;
+  });
+
+  // A failed Activity row whose envelope never recorded a target turn is
+  // the dispatch-catch shape (collab-bus-plugin settles failed before
+  // setTargetTurn can write one, including when the turn already started
+  // but the bookkeeping write failed): delivery is unproven, so after a
+  // reopen the row must say the send result is not confirmed and to check
+  // the conversation before resending, not a plain Failed. A failed row
+  // WITH a recorded target turn ran and failed downstream, so it keeps
+  // the existing Failed status and gets no such hint.
+  it("marks a failed record without a target turn as unconfirmed, and keeps Failed when one is recorded", async () => {
+    const { fake, store } = makeCollabStore({
+      "plugin.collab.list": () => ({
+        envelopes: [
+          {
+            id: "r-unconfirmed", mode: "delegate", sourceThreadId: "t-self", sourceTitle: "Me",
+            targetThreadId: "t-session", targetTitle: "Ship the release", status: "failed",
+            summary: "Ship to both", replyText: "setTargetTurn failed",
+            correlationId: "c-unc", depth: 0, autoReturn: true,
+            createdAt: "2026-12-04T00:04:00.000Z", updatedAt: "2026-12-04T00:04:00.000Z",
+          },
+          {
+            id: "r-handled", mode: "delegate", sourceThreadId: "t-self", sourceTitle: "Me",
+            targetThreadId: "t-bot", targetTitle: "Ada the Bot", status: "failed",
+            summary: "Ship to both", replyText: "turn exploded",
+            targetTurnId: "turn-1",
+            correlationId: "c-handled", depth: 0, autoReturn: true,
+            createdAt: "2026-12-04T00:03:00.000Z", updatedAt: "2026-12-04T00:03:00.000Z",
+          },
+        ],
+      }),
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    const unconfirmed = byTest("collab-record-r-unconfirmed");
+    expect(unconfirmed.querySelector('[data-test="collab-record-status"]')?.textContent).toContain("not confirmed");
+    expect(unconfirmed.querySelector('[data-test="collab-record-unconfirmed-hint"]')?.textContent).toContain("may already have arrived");
+    const handled = byTest("collab-record-r-handled");
+    expect(handled.querySelector('[data-test="collab-record-status"]')?.textContent).toContain("Failed");
+    expect(handled.querySelector('[data-test="collab-record-unconfirmed-hint"]')).toBeNull();
+
+    // Display only: reopening Activity selects nobody and sends nothing.
+    expect((byTest("collab-target-t-session") as HTMLInputElement).checked).toBe(false);
+    expect(fake.calls.filter((entry) => entry.name === "plugin.collab.delegate" || entry.name === "plugin.collab.send")).toHaveLength(0);
+    void wrapper;
+  });
+
+  // direction:'all' also renders inbound rows: on those the reader is the
+  // recipient and the peer button leads back to the sender, so a resend
+  // hint would point the wrong way. The unconfirmed status still shows
+  // (it is provable from the envelope), but no hint, and its pill does not
+  // borrow the red is-failed class reserved for actual execution failure.
+  it("keeps an inbound failed record without a target turn unconfirmed but hint-free and unreddened", async () => {
+    const { store } = makeCollabStore({
+      "plugin.collab.list": () => ({
+        envelopes: [{
+          id: "r-inbound", mode: "delegate", sourceThreadId: "t-session", sourceTitle: "Ship the release",
+          targetThreadId: "t-self", targetTitle: "Me", status: "failed",
+          summary: "Please ship it", replyText: "setTargetTurn failed",
+          correlationId: "c-in", depth: 0, autoReturn: true,
+          createdAt: "2026-12-04T00:04:00.000Z", updatedAt: "2026-12-04T00:04:00.000Z",
+        }],
+      }),
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    const row = byTest("collab-record-r-inbound");
+    const pill = row.querySelector('[data-test="collab-record-status"]');
+    expect(pill?.textContent).toContain("not confirmed");
+    expect(pill?.classList.contains("is-failed")).toBe(false);
+    expect(row.querySelector('[data-test="collab-record-unconfirmed-hint"]')).toBeNull();
+    void wrapper;
+  });
+
+  it("shows the Chinese unconfirmed wording on a reopened failed record", async () => {
+    const { store } = makeCollabStore({
+      "plugin.collab.list": () => ({
+        envelopes: [{
+          id: "r-unconfirmed", mode: "delegate", sourceThreadId: "t-self", sourceTitle: "Me",
+          targetThreadId: "t-session", targetTitle: "Ship the release", status: "failed",
+          summary: "Ship to both",
+          correlationId: "c-unc", depth: 0, autoReturn: true,
+          createdAt: "2026-12-04T00:04:00.000Z", updatedAt: "2026-12-04T00:04:00.000Z",
+        }],
+      }),
+    });
+    // The drawer reads the global i18n locale; the locale prop only formats times.
+    const previousLocale = i18n.global.locale.value;
+    i18n.global.locale.value = "zh-CN";
+    try {
+      const wrapper = mountDrawer(store, "zh-CN");
+      await flushPromises();
+      await flushPromises();
+
+      const row = byTest("collab-record-r-unconfirmed");
+      expect(row.querySelector('[data-test="collab-record-status"]')?.textContent).toContain("发送结果未确认");
+      expect(row.querySelector('[data-test="collab-record-unconfirmed-hint"]')?.textContent).toContain("重发前");
+      void wrapper;
+    } finally {
+      i18n.global.locale.value = previousLocale;
+    }
   });
 
   it("names the failed peer, keeps the task text for a retry, and resends only to that peer", async () => {

@@ -22,6 +22,8 @@ interface CollabEnvelope {
   status: RecordStatus;
   summary: string;
   replyText?: string;
+  /** Recorded only once the target turn started; absent on dispatch-catch failures. */
+  targetTurnId?: string;
   correlationId?: string;
   parentEnvelopeId?: string;
   round?: number;
@@ -40,6 +42,7 @@ interface CollabRecord {
   status: RecordStatus;
   summary?: string;
   resultPreview?: string;
+  targetTurnId?: string;
   createdAt?: string | number;
   /** Raw envelope mode, kept so review verdicts only appear on review requests. */
   envelopeMode: CollabEnvelope["mode"];
@@ -230,6 +233,7 @@ function toRecord(envelope: CollabEnvelope): CollabRecord {
     status: envelope.status,
     summary: envelope.summary,
     resultPreview: envelope.replyText,
+    targetTurnId: envelope.targetTurnId?.trim() ? envelope.targetTurnId : undefined,
     createdAt: envelope.createdAt,
     envelopeMode: envelope.mode,
     correlationId: envelope.correlationId,
@@ -518,6 +522,13 @@ function statusLabel(status: RecordStatus): string {
   return t(`collab.status.${status}`);
 }
 
+/** A failed envelope with no recorded target turn never got past the
+ *  dispatch/bookkeeping catch, so delivery is unproven — unlike a failed
+ *  envelope whose turn did start (targetTurnId recorded) and fail. */
+function isUnconfirmedRecord(record: CollabRecord): boolean {
+  return record.status === "failed" && !record.targetTurnId;
+}
+
 function recordTime(value: CollabRecord["createdAt"]): string {
   if (value === undefined) return "";
   const date = typeof value === "number" ? new Date(value) : new Date(value);
@@ -717,7 +728,7 @@ onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; s
                     {{ record.direction === "inbound" ? t("collab.inbound") : t("collab.outbound") }}
                   </span>
                   <span class="collab-mode-tag">{{ modeLabel(record.mode) }}</span>
-                  <span class="collab-status" :class="`is-${record.status}`" data-test="collab-record-status">{{ statusLabel(record.status) }}</span>
+                  <span class="collab-status" :class="isUnconfirmedRecord(record) ? 'is-cancelled' : `is-${record.status}`" data-test="collab-record-status">{{ isUnconfirmedRecord(record) ? t("collab.recordUnconfirmed") : statusLabel(record.status) }}</span>
                   <time v-if="recordTime(record.createdAt)" class="collab-record-time">{{ recordTime(record.createdAt) }}</time>
                 </div>
                 <button
@@ -730,6 +741,7 @@ onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; s
                 </button>
                 <p v-if="record.summary" class="collab-record-summary">{{ record.summary }}</p>
                 <p v-if="record.resultPreview" class="collab-record-result">{{ record.resultPreview }}</p>
+                <p v-if="isUnconfirmedRecord(record) && record.direction === 'outbound'" class="collab-record-result" data-test="collab-record-unconfirmed-hint">{{ t("collab.recordUnconfirmedHint") }}</p>
                 <div v-if="isReviewRequest(record)" class="collab-review-actions" data-test="collab-review-actions">
                   <p v-if="isFinalReviewRound(record)" class="collab-review-final" data-test="collab-review-final">{{ t("collab.review.finalRound") }}</p>
                   <label class="collab-review-note">

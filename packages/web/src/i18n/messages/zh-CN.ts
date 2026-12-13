@@ -1918,6 +1918,8 @@ export default {
     partialRetryHint: "文本已保留，仅上方未送达的对话仍被选中——再点发送即可只重发给它们。",
     partialUnconfirmed: "无法确认：",
     partialUnconfirmedHint: "它们可能已经送达——重发前先看下方的动态列表。",
+    recordUnconfirmed: "发送结果未确认",
+    recordUnconfirmedHint: "它可能已经送达——重发前先到对方会话核对。",
     partialSentHint: "上一条消息的结果如上。你的下一条消息保持原样——发送前先确认上方的收件人。",
     review: {
       approve: "通过",
