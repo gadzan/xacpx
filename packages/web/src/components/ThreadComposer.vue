@@ -1070,9 +1070,19 @@ function applyListEdit(edit: TextareaListEdit): boolean {
   } catch {
     // Fall through to the direct write below.
   }
+  // Fallback: execCommand was unavailable or left the DOM diverged (a
+  // partial write). Restore DOM, caret and model synchronously so all
+  // three agree before Vue's v-model patch runs.
+  element.value = edit.value;
+  element.setSelectionRange(edit.caret, edit.caret);
   text.value = edit.value;
   void nextTick(() => {
-    textarea.value?.setSelectionRange(edit.caret, edit.caret);
+    const el = textarea.value;
+    // Only re-assert the caret when the user has not moved on: still
+    // focused on this textarea and the value is exactly the edit's.
+    if (el && document.activeElement === el && el.value === edit.value) {
+      el.setSelectionRange(edit.caret, edit.caret);
+    }
     applyHeight();
   });
   return true;

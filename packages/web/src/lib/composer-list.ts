@@ -26,7 +26,9 @@ export interface TextareaListEdit {
 }
 
 const CHECKBOX_RE = /^(\s*)([-+*])(\s+)\[[ xX]\](\s+|$)/;
-const BULLET_RE = /^(\s*)([-+*•])(\s+)/;
+// `(?![\[\]])`-style guard via lookahead: a bare `[]` after the marker is
+// literal text, not a list continuation trigger.
+const BULLET_RE = /^(\s*)([-+*•])(\s+)(?!\[\])/;
 const ORDERED_RE = /^(\s*)(\d{1,9})([.)])(\s+)/;
 const ORDERED_CJK_RE = /^(\s*)(\d{1,2})(、)(\s*)/;
 const QUOTE_RE = /^(\s*)(>)(\s+)/;
@@ -79,7 +81,10 @@ export function computeListContinuation(
 /**
  * True when the caret sits inside a fenced code block: scan the lines
  * before the caret's line, pairing fences by character and requiring the
- * closing run to be at least as long as the opening one.
+ * closing run to be at least as long as the opening one. CommonMark rules:
+ * a closing fence may be followed only by whitespace (so an example line
+ * like ```ts inside a block never closes it), and a backtick fence's info
+ * string may not contain backticks (so inline ```code``` never opens one).
  */
 export function isInsideFencedCodeBlock(value: string, caret: number): boolean {
   const lineStart = value.lastIndexOf("\n", caret - 1) + 1;
@@ -91,10 +96,12 @@ export function isInsideFencedCodeBlock(value: string, caret: number): boolean {
     if (!fence) continue;
     const run = fence[1]!;
     const ch = run[0]!;
+    const rest = line.slice(fence[0].length);
     if (openChar === null) {
+      if (ch === "`" && rest.includes("`")) continue;
       openChar = ch;
       openLen = run.length;
-    } else if (ch === openChar && run.length >= openLen) {
+    } else if (ch === openChar && run.length >= openLen && !/\S/.test(rest)) {
       openChar = null;
       openLen = 0;
     }
