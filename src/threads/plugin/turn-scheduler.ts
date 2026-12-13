@@ -230,7 +230,9 @@ export class TurnScheduler {
   private sessionBusy(claim: Claim): boolean {
     const key = this.sessionKey(claim);
     return !key ? false : [...this.claims.values()].some((entry) => this.sessionKey(entry) === key)
-      || [...this.contexts.values()].some((entry) => entry.input.logicalSessionId === key);
+      || [...this.contexts.values()].some((entry) =>
+        `${entry.workItem.threadId}:${entry.workItem.memberId}` === key
+        || entry.input.logicalSessionId === key);
   }
   private sessionKey(claim: Claim): string | undefined {
     return this.options.db.transaction((db) => {

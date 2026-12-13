@@ -389,3 +389,52 @@ test("disposing ThreadsPlugin cancels an in-flight runtime prompt and unregister
   const status = plugin.db.transaction((db) => db.get<{ status: string }>("SELECT status FROM turns WHERE id = ?", [sent.turn.id])!.status, "deferred");
   expect(status).toBe("cancelled");
 });
+
+test("scheduler serializes same-member turns even when before-turn annotates logicalSessionId, without blocking another thread", async () => {
+  const started: string[] = [];
+  let releaseA: (() => void) | undefined;
+  const engine = runtimeEngine({
+    prompt: async (input: EnginePromptInput) => {
+      started.push(input.text);
+      if (input.text === "turn-A") {
+        await new Promise<void>((resolve) => { releaseA = resolve; });
+      }
+      return { text: `done:${input.text}` };
+    },
+  });
+  const { kernel } = await setup(engine, { maxConcurrent: 2 });
+  // Match wave20-seamless-switch: stamp an engine-suffixed logicalSessionId on every turn.
+  kernel.on("thread/turn.before", (event) => {
+    event.annotations.logicalSessionId = `${event.threadId}:${event.memberId}:engine:alpha`;
+  });
+
+  const threadA = await createThread(kernel);
+  const threadB = await createThread(kernel);
+
+  const turnA = await send(kernel, threadA, "turn-A", "ser-a");
+  for (let i = 0; i < 200 && !releaseA; i += 1) await Bun.sleep(5);
+  expect(releaseA).toBeDefined();
+
+  // Send a second turn on threadA while turnA is in flight, plus a turn on threadB.
+  const turnB = await send(kernel, threadA, "turn-B", "ser-b");
+  const turnC = await send(kernel, threadB, "turn-C", "ser-c");
+
+  // threadB must not be blocked by threadA.
+  await waitTerminal(kernel, threadB, turnC.turn.id);
+  expect(started).toContain("turn-C");
+
+  // Give the scheduler several ticks: turn-B must stay queued while turn-A runs.
+  await Bun.sleep(40);
+  expect(started).not.toContain("turn-B");
+  const queue = await kernel.rpc.dispatch("turns.queue.list", { instanceId: "i1", threadId: threadA }) as {
+    items: Array<{ turnId: string; state: string }>;
+  };
+  expect(queue.items.find((item) => item.turnId === turnA.turn.id)?.state).toBe("running");
+  expect(queue.items.find((item) => item.turnId === turnB.turn.id)?.state).toBe("queued");
+
+  // Once turn-A finishes, turn-B runs and completes cleanly.
+  releaseA!();
+  await waitTerminal(kernel, threadA, turnA.turn.id);
+  await waitTerminal(kernel, threadA, turnB.turn.id);
+  expect(started).toEqual(["turn-A", "turn-C", "turn-B"]);
+});

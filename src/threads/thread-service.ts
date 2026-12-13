@@ -482,6 +482,15 @@ export class SqliteThreadService implements ThreadService {
         const thread = this.requireThread(db, turn.threadId);
         if (this.routingTurns.has(turn.id)) continue;
         if (turn.clearEpoch !== thread.clearEpoch) continue;
+        const memberBusy = db.get<{ id: string }>(
+          `SELECT a.id FROM attempts a
+           JOIN work_items w ON w.id = a.work_item_id
+           WHERE w.thread_id = ? AND w.member_id = ?
+             AND a.status IN ('claimed', 'started')
+           LIMIT 1`,
+          [workItem.threadId, workItem.memberId],
+        );
+        if (memberBusy) continue;
         const member = this.requireMember(db, workItem.memberId);
         try {
           this.assertUsable(db, thread, member);
