@@ -62,18 +62,23 @@ export function listThreadEvents(
   db: DbSession,
   input: { threadId: string; beforeSeq?: number; afterSeq?: number; limit: number },
 ): { events: ThreadEvent[]; hasMore: boolean } {
-  const rows = input.beforeSeq !== undefined
+  const rows = input.afterSeq !== undefined
     ? db.all<EventRow>(
-      "SELECT * FROM events WHERE thread_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?",
-      [input.threadId, input.beforeSeq, input.limit + 1],
-    )
-    : db.all<EventRow>(
       "SELECT * FROM events WHERE thread_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?",
-      [input.threadId, input.afterSeq ?? 0, input.limit + 1],
-    );
+      [input.threadId, input.afterSeq, input.limit + 1],
+    )
+    : input.beforeSeq !== undefined
+      ? db.all<EventRow>(
+        "SELECT * FROM events WHERE thread_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?",
+        [input.threadId, input.beforeSeq, input.limit + 1],
+      )
+      : db.all<EventRow>(
+        "SELECT * FROM events WHERE thread_id = ? ORDER BY seq DESC LIMIT ?",
+        [input.threadId, input.limit + 1],
+      );
   const hasMore = rows.length > input.limit;
   const page = rows.slice(0, input.limit);
-  if (input.beforeSeq !== undefined) page.reverse();
+  if (input.afterSeq === undefined) page.reverse();
   return { events: page.map(eventFromRow), hasMore };
 }
 export function listTraceEvents(
