@@ -2274,4 +2274,110 @@ describe("CollabHubDrawer returned-round receipt across close/reopen", () => {
     expect(document.querySelector('[data-test="collab-hub-last-receipt"]')).toBeNull();
     paneA.unmount();
   });
+
+  // The stored snapshot is the returned round's verdict, frozen at return
+  // time — later edits to the *current* retryable state (toggling a failed
+  // target off, switching mode) must not rewrite history. Toggling only
+  // narrows what a resend would target; it never changes what happened.
+  it("keeps the original three-target buckets after toggling a failed target off without sending", async () => {
+    const { store } = makeCollabStore(mixedHandlers());
+    const pane = mountCollabPane(store, scope);
+    await flushPromises();
+    await openDrawerFromPane(pane);
+    await click(byTest("collab-mode-delegate"));
+    await setChecked(byTest("collab-target-t-bot") as HTMLInputElement, true);
+    await setChecked(byTest("collab-target-t-session") as HTMLInputElement, true);
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "Ship it");
+    await click(byTest("collab-hub-send"));
+    await flushPromises();
+    await flushPromises();
+    expect(byTest("collab-hub-partial").textContent).toContain("None of the 2");
+
+    // Manually toggle a failed target off (no send): the live partial
+    // narrows, but the stored history must keep both buckets and total 2
+    // (sent count 0), never reclassifying the toggled peer as sent.
+    await setChecked(byTest("collab-target-t-session") as HTMLInputElement, false);
+    await flushPromises();
+    const live = document.querySelector('[data-test="collab-hub-partial"]');
+    expect(live?.textContent ?? "").not.toContain("Ship the release");
+
+    await click(byTest("collab-hub-close"));
+    await flushPromises();
+    await openDrawerFromPane(pane);
+    const row = byTest("collab-hub-last-receipt");
+    expect(row.textContent).toContain("None of the 2");
+    expect(row.textContent).toContain("Not delivered:");
+    expect(row.textContent).toContain("Ship the release");
+    expect(row.textContent).toContain("Couldn't confirm:");
+    expect(row.textContent).toContain("Ada the Bot");
+    pane.unmount();
+  });
+
+  it("keeps the stored receipt after switching mode without sending", async () => {
+    const { store } = makeCollabStore(mixedHandlers());
+    const pane = mountCollabPane(store, scope);
+    await flushPromises();
+    await openDrawerFromPane(pane);
+    await click(byTest("collab-mode-delegate"));
+    await setChecked(byTest("collab-target-t-bot") as HTMLInputElement, true);
+    await setChecked(byTest("collab-target-t-session") as HTMLInputElement, true);
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "Ship it");
+    await click(byTest("collab-hub-send"));
+    await flushPromises();
+    await flushPromises();
+
+    // Mode switch only resets the live retry UI; the returned round's
+    // history stays stored for the next reopen.
+    await click(byTest("collab-mode-handoff"));
+    await flushPromises();
+    expect(document.querySelector('[data-test="collab-hub-partial"]')).toBeNull();
+
+    await click(byTest("collab-hub-close"));
+    await flushPromises();
+    await openDrawerFromPane(pane);
+    const row = byTest("collab-hub-last-receipt");
+    expect(row.textContent).toContain("None of the 2");
+    expect(row.textContent).toContain("Ship the release");
+    expect(row.textContent).toContain("Ada the Bot");
+    pane.unmount();
+  });
+
+  // A round still in flight when the account switches must not re-hang the
+  // old account's receipt afterwards: the store resets the warm pane
+  // (thread=null) and the drawer's dispose/epoch guards drop the late
+  // result. Verification only — no extra defensive layer.
+  it("does not re-hang a late round's receipt after an account switch during flight", async () => {
+    const gate = deferred<{ ok: true }>();
+    let failFirst = true;
+    const { fake, store } = makeCollabStore({
+      "plugin.collab.delegate": (input: unknown) => {
+        const target = (input as { targetThreadId?: string }).targetThreadId;
+        if (target === "t-bot") {
+          if (failFirst) { failFirst = false; return gate.promise.then(() => { throw Object.assign(new Error("gone"), { code: "not-found" }); }); }
+          return { ok: true };
+        }
+        return gate.promise;
+      },
+      "plugin.collab.list": () => ({ envelopes: [] }),
+    });
+    const pane = mountCollabPane(store, scope);
+    await flushPromises();
+    await openDrawerFromPane(pane);
+    await click(byTest("collab-mode-delegate"));
+    await setChecked(byTest("collab-target-t-bot") as HTMLInputElement, true);
+    await setChecked(byTest("collab-target-t-session") as HTMLInputElement, true);
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "Ship it");
+    await click(byTest("collab-hub-send"));
+
+    store.setRecentNamespace("acct-2");
+    await flushPromises();
+    expect(store.pane(scope)?.thread).toBeNull();
+
+    gate.resolve({ ok: true });
+    await flushPromises();
+    await flushPromises();
+    expect(document.querySelector('[data-test="collab-hub-last-receipt"]')).toBeNull();
+    expect(fake.calls.filter((c) => c.name === "plugin.collab.delegate")).toHaveLength(2);
+    pane.unmount();
+  });
 });

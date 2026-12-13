@@ -160,7 +160,7 @@ function mergeFanOutFailure(
   });
   if (provenIds.length === 0 && unconfirmedIds.length === 0) {
     partialFailure.value = null;
-    emitReceipt();
+    emit("receipt", null);
     // Success clearing is judged on the raw text: a fully sent round
     // clears only the exact text it started from, never an edit typed
     // meanwhile — whitespace-only edits included.
@@ -182,20 +182,12 @@ function mergeFanOutFailure(
     || selectedIds.value.size !== sent.targets.length
     || sent.targets.some((id) => !selectedIds.value.has(id));
   partialFailure.value = { ids: provenIds, unconfirmedIds, total: peerThreadIds.length, ...(startedNextMessage ? { nextMessage: true } : {}) };
-  emitReceipt();
+  // Freeze the returned verdict into the pane-stored snapshot exactly once,
+  // from this round's own classification — before any live-UI narrowing
+  // below or later toggles can touch it.
+  emit("receipt", { provenIds: [...provenIds], unconfirmedIds: [...unconfirmedIds], total: peerThreadIds.length });
   if (!startedNextMessage) selectedIds.value = new Set(provenIds);
   notice.value = "";
-}
-
-/** Report the returned round's receipt to the owning pane, which keeps it
- *  for a read-only view after the drawer closes and reopens. Emitted only
- *  at classification points (round returned, target toggled, new send
- *  started) — never on mount/reset, so a fresh drawer cannot clear it. */
-function emitReceipt(): void {
-  const current = partialFailure.value;
-  emit("receipt", current
-    ? { provenIds: [...current.ids], unconfirmedIds: [...current.unconfirmedIds], total: current.total }
-    : null);
 }
 
 let closed = false;
@@ -345,7 +337,10 @@ function toggleTarget(id: string): void {
     const ids = partialFailure.value.ids.filter((entry) => entry !== id);
     const unconfirmedIds = partialFailure.value.unconfirmedIds.filter((entry) => entry !== id);
     partialFailure.value = ids.length || unconfirmedIds.length ? { ...partialFailure.value, ids, unconfirmedIds } : null;
-    emitReceipt();
+    // The stored snapshot is NOT re-emitted here: toggling only narrows the
+    // live retry list. Re-emitting would rewrite the returned round's
+    // history (and, via total − buckets, fake a send) — history is frozen
+    // at return time in mergeFanOutFailure.
   }
 }
 
@@ -353,8 +348,9 @@ function selectMode(next: Mode): void {
   mode.value = next;
   error.value = "";
   notice.value = "";
+  // Mode switch resets only the live retry UI; the stored returned-round
+  // receipt is history and is cleared at the next send start instead.
   partialFailure.value = null;
-  emitReceipt();
 }
 
 const modeTabRefs = ref<(HTMLElement | null)[]>([]);
