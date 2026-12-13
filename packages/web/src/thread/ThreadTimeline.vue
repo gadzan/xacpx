@@ -24,6 +24,7 @@ import type { ThreadCommandNotice } from "./types";
 import type { ThreadScope, ThreadSendDraft, ThreadSwitchTarget } from "./store";
 import { resolveFailedTurnRetryDraft } from "../lib/failed-turn-retry";
 import { buildRowQuoteText } from "../lib/timeline-quote";
+import { computeDayDividers, formatFullTimestamp } from "../lib/timeline-dates";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 import {
   shouldCollapseUserMessage,
@@ -576,8 +577,6 @@ function failPlugin(eventId: string): void {
 }
 watch(() => pluginHost?.revision.value, () => { failedPluginCards.value = new Set(); });
 
-const copiedKey = ref<string | null>(null);
-let copyTimer: ReturnType<typeof setTimeout> | null = null;
 function copyText(row: TimelineRow): string {
   const partsText = row.parts?.flatMap((part) => part.type === "markdown"
     ? [part.text]
@@ -598,6 +597,15 @@ function dateTime(event: ThreadEvent): string | undefined {
   const date = new Date(event.createdAt);
   return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }
+function fullTimestamp(event: ThreadEvent): string | undefined {
+  return formatFullTimestamp(event.createdAt, resolveThreadLocale(props.locale));
+}
+/** Day dividers over the built rows (index-keyed; rows themselves are
+ *  never re-shaped, so find/scroll indices cannot drift). */
+const dayDividers = computed(() => computeDayDividers(
+  rows.value.map((row) => ({ createdAt: row.event.createdAt })),
+  resolveThreadLocale(props.locale),
+));
 /** Quote source for a row: own messages are excluded from `copyText`
  *  (copy is for agent text), so an own row quotes its (possibly revised)
  *  message text directly; other rows quote the same text Copy would send. */
@@ -612,17 +620,6 @@ function quoteText(row: TimelineRow): string {
 function quoteRow(row: TimelineRow): void {
   const quoted = buildRowQuoteText(quoteText(row));
   if (quoted) emit("quote", `${quoted.split("\n").map((line) => `> ${line}`).join("\n")}\n\n`);
-}
-
-function copyRow(row: TimelineRow): void {
-  const text = copyText(row);
-  if (!text) return;
-  const done = (): void => {
-    copiedKey.value = row.key;
-    if (copyTimer) clearTimeout(copyTimer);
-    copyTimer = setTimeout(() => { copiedKey.value = null; copyTimer = null; }, 1600);
-  };
-  void navigator.clipboard?.writeText(text).then(done).catch(() => undefined);
 }
 
 function distanceFromBottom(element: HTMLElement): number {
@@ -1011,7 +1008,6 @@ onBeforeUnmount(() => {
   document.removeEventListener("focusin", onFindFocusIn, true);
   document.removeEventListener("keydown", onTimelineKeydown);
   if (saveTimer) clearTimeout(saveTimer);
-  if (copyTimer) clearTimeout(copyTimer);
   if (findScrollTimer) clearTimeout(findScrollTimer);
   clearPrevOwn();
   savePosition();
@@ -1041,7 +1037,7 @@ onBeforeUnmount(() => {
 
       <ol v-if="rows.length > 0" class="thread-timeline-list">
         <li
-          v-for="row in rows"
+          v-for="(row, index) in rows"
           :key="row.key"
           :data-event-id="row.event.id"
           :data-event-seq="row.event.seq"
@@ -1049,6 +1045,13 @@ onBeforeUnmount(() => {
           :data-find-active="findActiveRowKey === row.key ? 'true' : undefined"
           :class="{ 'find-match': findMatchedRowKeys.has(row.key), 'find-active': findActiveRowKey === row.key }"
         >
+          <div
+            v-if="dayDividers.get(index)"
+            class="timeline-day-divider"
+            data-test="timeline-day-divider"
+            role="separator"
+            :aria-label="dayDividers.get(index)"
+          ><span>{{ dayDividers.get(index) }}</span></div>
           <PluginTimelineCard
             v-if="row.card"
             :host="pluginHost!"
@@ -1134,6 +1137,7 @@ onBeforeUnmount(() => {
                     data-test="timeline-meta-time"
                     class="shrink-0 whitespace-nowrap font-mono text-xs tabular-nums"
                     :datetime="dateTime(row.event)"
+                    :title="fullTimestamp(row.event)"
                   >{{ timeLabel(row.event) }}</time>
                   <span
                     v-if="row.edited"
@@ -1164,6 +1168,9 @@ onBeforeUnmount(() => {
                       :aria-label="t('forkFromHere')"
                       @click="emit('fork', { eventId: row.event.id, seq: row.event.seq })"
                     ><GitFork :size="14" /></button>
+                    <!-- No @click here on purpose: TranscriptRow captures this
+                         button's click at the row root and performs the copy
+                         with its own clipboard fallback + feedback state. -->
                     <button
                       v-if="copyText(row)"
                       type="button"
@@ -1171,8 +1178,7 @@ onBeforeUnmount(() => {
                       data-test="timeline-copy"
                       :title="t('copySelection')"
                       :aria-label="t('copySelection')"
-                      @click="copyRow(row)"
-                    ><Check v-if="copiedKey === row.key" :size="14" /><Copy v-else :size="14" /></button>
+                    ><Copy :size="14" /></button>
                     <button
                       v-if="canQuote && buildRowQuoteText(quoteText(row))"
                       type="button"
@@ -1544,6 +1550,36 @@ button.timeline-scheduler-origin:focus-visible { outline: none; box-shadow: 0 0 
 }
 @media (prefers-reduced-motion: reduce) {
   button.timeline-scheduler-origin { transition: none; }
+}
+.timeline-day-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  margin: 0 0 0.625rem;
+  user-select: none;
+  -webkit-user-select: none;
+  color: var(--fg-muted);
+  font-size: 0.625rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.timeline-day-divider::before,
+.timeline-day-divider::after {
+  content: "";
+  flex: 1;
+  min-width: 0;
+  border-top: 1px solid var(--hairline);
+}
+.timeline-day-divider span {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: var(--surface);
+  padding: 0.125rem 0.5rem;
 }
 .timeline-user-body.is-collapsed {
   max-height: 9.75rem;

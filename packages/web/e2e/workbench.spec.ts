@@ -409,7 +409,11 @@ test("mobile bar floats with symmetric conversation chrome and thumb-sized rows"
   await expect(timeline.getByText("Scroll sample 30", { exact: true })).toBeAttached();
   await timeline.evaluate((el) => { el.scrollTop = 0; });
   await expect.poll(async () => (await firstMessage.boundingBox())!.y).toBeGreaterThanOrEqual(barBottom);
-  await timeline.evaluate((el) => { el.scrollTop = 32; });
+  // 96px, not 32: the fixture day (2026-12-04) is not "today", so a day
+  // divider capsule precedes the first message and 32px no longer
+  // carries it under the floating bar. The assertion below still proves
+  // the first message can scroll up beneath the bar.
+  await timeline.evaluate((el) => { el.scrollTop = 96; });
   await expect.poll(() => timeline.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
   await expect.poll(async () => (await firstMessage.boundingBox())!.y).toBeLessThan(barBottom);
 
