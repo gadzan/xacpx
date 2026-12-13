@@ -28,7 +28,7 @@ function queuedItem(threadId: string): WorkItem {
 }
 
 function setupThreads() {
-  localStorage.setItem("xacpx-sidebar-read-sequences", JSON.stringify({ "i1:unread-session": 0, "i1:topic-thread": 0 }));
+  localStorage.setItem("xacpx-sidebar-read-sequences", JSON.stringify({ "i1:unread-session": 0, "i1:topic-thread": 0, "i1:disabled-direct": 0 }));
   const quietSession = makeThread({ id: "quiet-session", title: "Quiet session", kind: "session", workspaceId: "w1", executionDriver: "codex", updatedAt: "2026-12-02T00:00:00.000Z", nextSeq: 1 });
   const runningSession = makeThread({ id: "running-session", title: "Running session", kind: "session", workspaceId: "w1", executionDriver: "codex", updatedAt: "2026-12-03T00:00:00.000Z", nextSeq: 1 });
   const needsSession = makeThread({ id: "needs-session", title: "Needs session", kind: "session", workspaceId: "w1", executionDriver: "codex", updatedAt: "2026-12-04T00:00:00.000Z", nextSeq: 1 });
@@ -37,6 +37,8 @@ function setupThreads() {
   const archivedSession = makeThread({ id: "archived-session", title: "Archived session", kind: "session", workspaceId: "w1", executionDriver: "codex", status: "archived", updatedAt: "2026-12-01T00:00:00.000Z", nextSeq: 1 });
   const direct = makeThread({ id: "direct-thread", title: "Helper Bot", kind: "direct", workspaceId: "w1", updatedAt: "2026-12-05T00:00:00.000Z", nextSeq: 1 });
   const quietDirect = makeThread({ id: "quiet-direct", title: "Quiet Bot", kind: "direct", workspaceId: "w1", updatedAt: "2026-12-04T00:00:00.000Z", nextSeq: 1 });
+  const disabledDirect = makeThread({ id: "disabled-direct", title: "Disabled Bot", kind: "direct", workspaceId: "w1", updatedAt: "2026-12-04T00:00:00.000Z", nextSeq: 2 });
+  Object.assign(disabledDirect, { settings: { disabled: true } });
   const group = makeThread({ id: "group-thread", title: "Review crew", kind: "group", workspaceId: "w1", updatedAt: "2026-12-03T00:00:00.000Z", nextSeq: 1 });
   const topic = makeThread({ id: "topic-thread", title: "Release plan", kind: "topic", parentThreadId: "group-thread", workspaceId: "w1", updatedAt: "2026-12-06T00:00:00.000Z", nextSeq: 2 });
   const sessions = [quietSession, runningSession, needsSession, queuedSession, unreadSession, archivedSession];
@@ -45,7 +47,7 @@ function setupThreads() {
     "threads.list": (input) => {
       const query = input as { kind?: string };
       if (query.kind === "session") return { items: sessions };
-      if (query.kind === "direct") return { items: [direct, quietDirect] };
+      if (query.kind === "direct") return { items: [direct, quietDirect, disabledDirect] };
       if (query.kind === "group") return { items: [group] };
       if (query.kind === "topic") return { items: [topic] };
       return { items: [] };
@@ -150,13 +152,39 @@ describe("ThreadSidebar attention filter", () => {
     expect(wrapper.find('[data-test="thread-row-quiet-direct"]').exists()).toBe(false);
   });
 
+  it("excludes disabled bots from the badge and drops it to zero under an unmatched search", async () => {
+    const { wrapper } = await mountSidebar();
+    // 4 session signals + unread topic = 5; the disabled bot's unread signal
+    // must not inflate the badge beyond what the filter actually shows.
+    expect(wrapper.get('[data-test="sidebar-filter-attention-count"]').text()).toBe("5");
+    await wrapper.get('[data-test="thread-sidebar-search"]').setValue("Disabled Bot");
+    await flushPromises();
+    expect(wrapper.find('[data-test="sidebar-filter-attention-count"]').exists()).toBe(false);
+    await wrapper.get('[data-test="thread-sidebar-search"]').setValue("no-such-thread");
+    await flushPromises();
+    expect(wrapper.find('[data-test="sidebar-filter-attention-count"]').exists()).toBe(false);
+    await wrapper.get('[data-test="thread-sidebar-search"]').setValue("");
+    await flushPromises();
+    expect(wrapper.get('[data-test="sidebar-filter-attention-count"]').text()).toBe("5");
+  });
+
+  it("keeps a queued-only session visible in a folded group preview", async () => {
+    const { wrapper } = await mountSidebar();
+    await wrapper.get('[data-test="session-group-toggle"][data-group-key="w1:codex"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-row-queued-session"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-row-quiet-session"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-row-running-session"]').exists()).toBe(true);
+  });
+
   it("shows an empty state with a one-click reset back to all threads", async () => {
     const { wrapper } = await mountSidebar("zh");
     await wrapper.get('[data-test="sidebar-filter-attention"]').trigger("click");
     await wrapper.get('[data-test="thread-sidebar-search"]').setValue("quiet");
     await flushPromises();
     expect(wrapper.find('[data-test="sidebar-filter-attention-empty"]').exists()).toBe(true);
-    expect(wrapper.get('[data-test="sidebar-filter-attention-empty"]').text()).toContain("当前没有待处理会话");
+    expect(wrapper.get('[data-test="sidebar-filter-attention-empty"]').text()).toContain("当前搜索下没有待处理会话");
+    expect(wrapper.get('[data-test="sidebar-filter-attention-reset"]').text()).toBe("关闭待处理筛选");
     await wrapper.get('[data-test="sidebar-filter-attention-reset"]').trigger("click");
     expect(wrapper.get('[data-test="sidebar-filter-attention"]').attributes("aria-pressed")).toBe("false");
     expect(wrapper.find('[data-test="thread-row-quiet-session"]').exists()).toBe(true);

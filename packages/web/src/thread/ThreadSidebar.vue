@@ -13,7 +13,7 @@ import { avatarForThread, threadAvatarMembers, threadSettings } from "../lib/bot
 import { botDisabled, setBotDisabled } from "../lib/bot-group-api";
 import { loadBotsViewMode, loadPinnedThreads, loadReadSequences, saveBotsViewMode, savePinnedThreads, saveReadSequences, threadPinKey, THREAD_BOTS_VIEW_STORAGE_KEY, THREAD_PINS_STORAGE_KEY, THREAD_READ_SEQUENCES_STORAGE_KEY, type SidebarBotViewMode } from "../lib/sidebar-prefs";
 import ThreadSidebarRow from "../components/ThreadSidebarRow.vue";
-import { countAttention, needsAttention, type SidebarAttentionSignals } from "../lib/sidebar-filter";
+import { needsAttention, type SidebarAttentionSignals } from "../lib/sidebar-filter";
 import BrandLogo from "../components/BrandLogo.vue";
 import type { AvatarMember } from "../components/GroupAvatarStack.vue";
 import BotRemovalDialog from "../components/BotRemovalDialog.vue";
@@ -195,21 +195,7 @@ function matchesAttention(instanceId: string, thread: Thread): boolean {
 function matchesVisible(instanceId: string, thread: Thread): boolean {
   if (!matchesSearch(instanceId, thread)) return false;
   if (!attentionOnly.value) return true;
-  if (thread.status === "archived" && !matchesAttention(instanceId, thread)) return false;
-  return matchesAttention(instanceId, thread) || isBotKind(thread.kind);
-}
-
-function ancestorAttentionVisible(instanceId: string, thread: Thread): boolean {
-  let parentId = thread.parentThreadId;
-  const seen = new Set<string>([thread.id]);
-  while (parentId && !seen.has(parentId)) {
-    seen.add(parentId);
-    const parent = store.threadsForKinds(instanceId, SIDEBAR_KINDS).find((candidate) => candidate.id === parentId);
-    if (!parent || !matchesSearch(instanceId, parent)) return false;
-    if (matchesAttention(instanceId, parent)) return true;
-    parentId = parent.parentThreadId;
-  }
-  return false;
+  return matchesAttention(instanceId, thread);
 }
 
 function botMatchesVisible(instanceId: string, thread: Thread): boolean {
@@ -221,6 +207,33 @@ function botMatchesVisible(instanceId: string, thread: Thread): boolean {
 function hasAttentionDescendant(instanceId: string, thread: Thread): boolean {
   const children = store.threadsForKinds(instanceId, SIDEBAR_KINDS).filter((candidate) => candidate.parentThreadId === thread.id && isBotKind(candidate.kind));
   return children.some((child) => (matchesSearch(instanceId, child) && matchesAttention(instanceId, child)) || hasAttentionDescendant(instanceId, child));
+}
+
+/** Effective disabled state mirrors botEntries inheritance: a bot is
+ *  disabled when it or any ancestor bot is disabled. */
+function isEffectivelyDisabledBot(instanceId: string, thread: Thread): boolean {
+  let current: Thread | undefined = thread;
+  const seen = new Set<string>();
+  while (current && !seen.has(current.id)) {
+    seen.add(current.id);
+    if (current.kind !== "topic" && botDisabled(current, threadEvents(instanceId, current))) return true;
+    current = current.parentThreadId
+      ? store.threadsForKinds(instanceId, SIDEBAR_KINDS).find((candidate) => candidate.id === current?.parentThreadId)
+      : undefined;
+  }
+  return false;
+}
+
+/** Badge count must always agree with what the attention filter shows:
+ *  search-matching, signal-matching threads, excluding disabled bots
+ *  (unless the disabled bot is the active chain kept visible). */
+function countsTowardAttentionBadge(entry: { instanceId: string; thread: Thread }): boolean {
+  if (!matchesSearch(entry.instanceId, entry.thread)) return false;
+  if (!matchesAttention(entry.instanceId, entry.thread)) return false;
+  if (isBotKind(entry.thread.kind)
+    && isEffectivelyDisabledBot(entry.instanceId, entry.thread)
+    && !activeBotChain(entry.instanceId).has(entry.thread.id)) return false;
+  return true;
 }
 
 function visibleThreads(instanceId: string): Thread[] {
@@ -476,12 +489,10 @@ function hasQueuedTurn(instanceId: string, thread: Thread): boolean {
   return queue.some((item) => item.state === "queued" || item.state === "blocked");
 }
 
-/** Rows a folded group keeps visible: work in flight, a reply waiting on you,
- *  or history you have not read yet. Everything else folds away. */
+/** Rows a folded group keeps visible: exactly the threads that need
+ *  attention (running, waiting on you, queued, or unread). */
 function attentionThreads(instanceId: string, group: SessionGroup): Thread[] {
-  return group.active.filter((thread) => isRunning(instanceId, thread)
-    || needsYouCount(instanceId, thread) > 0
-    || unreadCount(instanceId, thread) > 0);
+  return group.active.filter((thread) => matchesAttention(instanceId, thread));
 }
 
 function groupRows(instanceId: string, group: SessionGroup): Thread[] {
@@ -543,8 +554,8 @@ const botInstanceIds = computed(() => instanceIds.value.filter((instanceId) => b
 const sessionInstanceIds = computed(() => instanceIds.value.filter((instanceId) => sessionCountFor(instanceId) > 0));
 const hasSearchQuery = computed(() => search.value.trim().length > 0);
 const noSearchResults = computed(() => hasSearchQuery.value && visibleBotThreads.value.length === 0 && visibleSessionThreads.value.length === 0);
-const attentionSessionCount = computed(() => countAttention(sessionThreads.value, (entry) => attentionSignals(entry.instanceId, entry.thread)));
-const attentionBotCount = computed(() => countAttention(botThreads.value, (entry) => attentionSignals(entry.instanceId, entry.thread)));
+const attentionSessionCount = computed(() => sessionThreads.value.filter((entry) => countsTowardAttentionBadge(entry)).length);
+const attentionBotCount = computed(() => botThreads.value.filter((entry) => countsTowardAttentionBadge(entry)).length);
 const attentionCount = computed(() => attentionSessionCount.value + attentionBotCount.value);
 const noAttentionResults = computed(() => attentionOnly.value && visibleBotThreads.value.length === 0 && visibleSessionThreads.value.length === 0);
 const attentionLabel = computed(() => resolveThreadLocale(props.locale) === "zh" ? "待处理" : "Attention");
@@ -826,8 +837,8 @@ defineExpose({ refresh });
 
       <div class="thread-sidebar-scroll">
         <div v-if="noAttentionResults" class="thread-sidebar-empty thread-sidebar-attention-empty" data-test="sidebar-filter-attention-empty">
-          <span>{{ resolveThreadLocale(locale) === 'zh' ? '当前没有待处理会话' : 'No threads need attention right now' }}</span>
-          <button type="button" data-test="sidebar-filter-attention-reset" @click="attentionOnly = false">{{ resolveThreadLocale(locale) === 'zh' ? '显示全部' : 'Show all' }}</button>
+          <span>{{ hasSearchQuery ? (resolveThreadLocale(locale) === 'zh' ? '当前搜索下没有待处理会话' : 'No matching threads need attention') : (resolveThreadLocale(locale) === 'zh' ? '当前没有待处理会话' : 'No threads need attention right now') }}</span>
+          <button type="button" data-test="sidebar-filter-attention-reset" @click="attentionOnly = false">{{ hasSearchQuery ? (resolveThreadLocale(locale) === 'zh' ? '关闭待处理筛选' : 'Turn off attention filter') : (resolveThreadLocale(locale) === 'zh' ? '显示全部' : 'Show all') }}</button>
         </div>
         <p v-else-if="noSearchResults" class="thread-sidebar-empty" data-test="thread-sidebar-no-results">{{ t('noSearchResults') }}</p>
         <div v-if="!noSearchResults && quietEmptyBotInstanceIds.length && (directCreateEntry || groupCreateEntry)" class="thread-sidebar-quick-create" data-sidebar-quick-create>
