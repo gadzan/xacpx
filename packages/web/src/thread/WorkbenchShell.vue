@@ -1727,6 +1727,7 @@ onBeforeUnmount(() => {
                   :mobile-details-open="index === focused && mobileDetailsOpen"
                   :inbox-count="inbox.entries.value.length"
                   :can-create="Boolean(defaultCreateKind)"
+                  @open-scheduled="tasksOpen = true"
                   @close-mobile-details="mobileDetailsOpen = false"
                   @mobile-workbench="handleMobileWorkbenchAction"
                   @open="openScope($event)"
