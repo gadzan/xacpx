@@ -698,9 +698,45 @@ async function archive(archived: boolean): Promise<void> {
   }
 }
 
+function isInteractionClosed(error: unknown): boolean {
+  return error instanceof ThreadRpcError && error.code === "interaction-closed";
+}
+
+/**
+ * The kernel already settled this question elsewhere (typed
+ * interaction-closed): the local card is stale, not a failed own answer.
+ * Re-read the instance's interactions once through `loadInstanceInteractions`
+ * — the same authorized list+merge that `loadInteractions` wraps, without
+ * writing a load failure into this pane's `error`. The store merge then flips
+ * the item out of `open` and the normal openInteraction/#924 path takes over —
+ * no resend, no receipt claiming this pane answered. If the re-read fails or
+ * still shows the id open, the typed closed fact alone retires the local card
+ * via the form's local `gone` outcome — but only while this pane still shows
+ * that question (a merge that did land flips it out of `open`, so the same
+ * check retires the need for a snapshot), so the fallback never fires into a
+ * pane that has moved on.
+ * Scoped to the pane that started the submit: a pane switch abandons the local
+ * fallback so another conversation is never touched.
+ */
+async function handleInteractionClosed(interactionId: string, scopeAtSubmit: ThreadScope): Promise<void> {
+  const stillThisPane = (): boolean => paneRoot.value !== null
+    && scopeKey(props.scope) === scopeKey(scopeAtSubmit)
+    && openInteraction.value?.id === interactionId;
+  if (!stillThisPane()) return;
+  try {
+    await store.loadInstanceInteractions(scopeAtSubmit.instanceId);
+  } catch {
+    // Local explanation only: the typed closed fact already retires the card.
+  }
+  await nextTick();
+  if (!stillThisPane()) return;
+  interactionForm.value?.finish("gone", interactionId);
+}
+
 async function respond(answer: string | Record<string, JsonValue>): Promise<void> {
   const interaction = openInteraction.value;
   if (!interaction) return;
+  const scopeAtSubmit = { ...props.scope };
   try {
     const settled = await store.respondInteraction(props.scope, interaction.id, answer);
     // The store merge flips the item out of `open` before this await resumes,
@@ -714,6 +750,10 @@ async function respond(answer: string | Record<string, JsonValue>): Promise<void
     }
     interactionForm.value?.finish("accepted", interaction.id);
   } catch (error) {
+    if (isInteractionClosed(error) && interaction.kind === "question") {
+      await handleInteractionClosed(interaction.id, scopeAtSubmit);
+      return;
+    }
     const message = error instanceof Error ? error.message : String(error);
     if (openInteraction.value?.id === interaction.id) {
       interactionForm.value?.fail(message, interaction.id);
@@ -725,6 +765,7 @@ async function respond(answer: string | Record<string, JsonValue>): Promise<void
 async function declineInteraction(action: "decline" | "cancel"): Promise<void> {
   const interaction = openInteraction.value;
   if (!interaction) return;
+  const scopeAtSubmit = { ...props.scope };
   try {
     const settled = await store.respondInteraction(props.scope, interaction.id, { action });
     if (settled.threadId === props.scope.threadId && settled.instanceId === props.scope.instanceId) {
@@ -732,6 +773,10 @@ async function declineInteraction(action: "decline" | "cancel"): Promise<void> {
     }
     interactionForm.value?.finish(action === "decline" ? "declined" : "cancelled", interaction.id);
   } catch (error) {
+    if (isInteractionClosed(error) && interaction.kind === "question") {
+      await handleInteractionClosed(interaction.id, scopeAtSubmit);
+      return;
+    }
     const message = error instanceof Error ? error.message : String(error);
     if (openInteraction.value?.id === interaction.id) {
       interactionForm.value?.fail(message, interaction.id);
