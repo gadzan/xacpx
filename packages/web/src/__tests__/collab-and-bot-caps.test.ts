@@ -2327,10 +2327,15 @@ describe("CollabHubDrawer returned-round receipt across close/reopen", () => {
     await flushPromises();
 
     // Mode switch only resets the live retry UI; the returned round's
-    // history stays stored for the next reopen.
+    // history stays stored for the next reopen — and while still open it
+    // belongs to the Activity/records area, never the compose feedback
+    // slot the current round's error/notice/receipt live in.
     await click(byTest("collab-mode-handoff"));
     await flushPromises();
     expect(document.querySelector('[data-test="collab-hub-partial"]')).toBeNull();
+    const stillOpen = document.querySelector('[data-test="collab-hub-last-receipt"]');
+    expect(stillOpen).not.toBeNull();
+    expect(stillOpen!.closest('[data-test="collab-hub-records"]')).not.toBeNull();
 
     await click(byTest("collab-hub-close"));
     await flushPromises();

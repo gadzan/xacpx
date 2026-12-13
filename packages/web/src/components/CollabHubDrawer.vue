@@ -742,16 +742,19 @@ onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; s
             <p v-else-if="partialFailure.ids.length" class="collab-partial-hint">{{ t("collab.partialRetryHint") }}</p>
             <p v-if="partialFailure.unconfirmedIds.length" class="collab-partial-hint">{{ t("collab.partialUnconfirmedHint") }}</p>
           </div>
-          <div v-if="!partialFailure && !busy && lastReceipt" class="collab-partial" data-test="collab-hub-last-receipt" role="status">
-            <p v-if="lastReceipt.provenIds.length + lastReceipt.unconfirmedIds.length >= lastReceipt.total" class="collab-partial-summary">{{ t("collab.partialAll", { total: lastReceipt.total }) }}</p>
-            <p v-else class="collab-partial-summary">{{ t("collab.partialFailure", { count: lastReceipt.provenIds.length + lastReceipt.unconfirmedIds.length, total: lastReceipt.total, sent: lastReceipt.total - lastReceipt.provenIds.length - lastReceipt.unconfirmedIds.length }) }}</p>
-            <p v-if="lastReceipt.provenIds.length" class="collab-partial-names">{{ t("collab.partialTargets") }} {{ lastReceiptProvenNames.join("、") }}</p>
-            <p v-if="lastReceipt.unconfirmedIds.length" class="collab-partial-names">{{ t("collab.partialUnconfirmed") }} {{ lastReceiptUnconfirmedNames.join("、") }}</p>
-          </div>
           <p v-if="notice" class="collab-notice" role="status" data-test="collab-hub-notice">{{ notice }}</p>
 
           <section class="collab-records" data-test="collab-hub-records" :aria-label="t('collab.records')">
             <h3>{{ t("collab.records") }}</h3>
+            <!-- The returned round's frozen receipt lives with the records,
+                 never in the compose feedback slot: switching mode clears
+                 the live partial, and this block must not take its place. -->
+            <div v-if="!partialFailure && !busy && lastReceipt" class="collab-partial" data-test="collab-hub-last-receipt" role="status">
+              <p v-if="lastReceipt.provenIds.length + lastReceipt.unconfirmedIds.length >= lastReceipt.total" class="collab-partial-summary">{{ t("collab.partialAll", { total: lastReceipt.total }) }}</p>
+              <p v-else class="collab-partial-summary">{{ t("collab.partialFailure", { count: lastReceipt.provenIds.length + lastReceipt.unconfirmedIds.length, total: lastReceipt.total, sent: lastReceipt.total - lastReceipt.provenIds.length - lastReceipt.unconfirmedIds.length }) }}</p>
+              <p v-if="lastReceipt.provenIds.length" class="collab-partial-names">{{ t("collab.partialTargets") }} {{ lastReceiptProvenNames.join("、") }}</p>
+              <p v-if="lastReceipt.unconfirmedIds.length" class="collab-partial-names">{{ t("collab.partialUnconfirmed") }} {{ lastReceiptUnconfirmedNames.join("、") }}</p>
+            </div>
             <p v-if="loading && !records.length" class="collab-empty" data-test="collab-hub-loading">{{ t("common.loading") }}</p>
             <p v-else-if="!records.length" class="collab-empty" data-test="collab-hub-empty">{{ t("collab.noRecords") }}</p>
             <ul v-else class="collab-record-list">
