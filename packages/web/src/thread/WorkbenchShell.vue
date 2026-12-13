@@ -41,6 +41,7 @@ import {
   type CenterTabDisplay,
 } from "../lib/center-tabs";
 import { confirm } from "../lib/use-confirm";
+import { buildWorkbenchPaletteCommands } from "../lib/workbench-palette-commands";
 import { i18n } from "../i18n";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 import { createXacpxClient } from "../sdk/xacpx-client";
@@ -230,19 +231,47 @@ const isApplePlatform = computed(() => {
   if (typeof navigator === "undefined") return false;
   return /mac|iphone|ipad|ipod/i.test(`${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`);
 });
-const paletteBuiltinCommands = computed(() => [
+/** Opening a surface from the palette hands the focus to that surface:
+ *  the palette's close must not bounce focus back to its opener over the
+ *  new panel's own auto-focus (dialogs, drawers). The flag is consumed by
+ *  the next closePalette call; a plain open/close cycle never sets it. */
+const paletteYieldFocus = ref(false);
+function runPaletteSurface(action: () => void): void {
+  paletteYieldFocus.value = true;
+  closePalette();
+  action();
+}
+/** Desktop sidebar toggle matches the topbar's PanelLeft buttons; on the
+ *  mobile surface the same command opens/closes the sidebar drawer. */
+function togglePaletteSidebar(): void {
+  if (isMobile.value) mobileSidebarOpen.value = !mobileSidebarOpen.value;
+  else sidebarCollapsed.value = !sidebarCollapsed.value;
+}
+const paletteBuiltinCommands = computed(() => buildWorkbenchPaletteCommands(
   {
-    id: "keyboard-shortcuts",
-    label: activeLocale.value === "zh" ? "快捷键速查" : "Keyboard shortcuts",
-    description: activeLocale.value === "zh" ? "查看全部键盘快捷键" : "See all keyboard shortcuts",
-    shortcut: isApplePlatform.value ? "⌘/" : "Ctrl+/",
-    keywords: ["keyboard", "shortcuts", "help", "快捷键", "帮助"],
-    run: () => {
-      closePalette();
-      shortcutsOpen.value = true;
-    },
+    locale: activeLocale.value,
+    canCreateThread: Boolean(defaultCreateKind.value) || store.data.remoteInstances.length > 0,
+    inboxCount: inboxCount.value,
+    pluginsOpen: pluginsOpen.value,
+    sidebarCollapsed: sidebarCollapsed.value,
+    mobileSidebarOpen: mobileSidebarOpen.value,
+    isMobile: isMobile.value,
+    dark: dark.value,
+    isApplePlatform: isApplePlatform.value,
   },
-]);
+  {
+    closePalette,
+    openSurface: runPaletteSurface,
+    openCreateThread: () => openCreate(),
+    openScheduledTasks: () => { tasksOpen.value = true; },
+    openInbox: () => { inboxOpen.value = true; },
+    togglePlugins: () => { pluginsOpen.value = !pluginsOpen.value; },
+    toggleSidebar: togglePaletteSidebar,
+    toggleTheme,
+    toggleLocale,
+    openShortcuts: () => { shortcutsOpen.value = true; },
+  },
+));
 const inboxOpen = ref(false);
 const tasksOpen = ref(false);
 /** The topbar's ··· menu: every tool that is not needed right now lives here. */
@@ -1032,6 +1061,14 @@ function closePalette(): void {
   const wasOpen = paletteOpen.value;
   paletteOpen.value = false;
   if (!wasOpen) return;
+  const yieldFocus = paletteYieldFocus.value;
+  paletteYieldFocus.value = false;
+  // A command that opened a surface owns the focus now: never bounce it
+  // back to the palette's opener over the new panel's auto-focus.
+  if (yieldFocus) {
+    paletteOpener.value = null;
+    return;
+  }
   // Return focus to whoever actually opened the palette (Jump capsule, an
   // editor, the keyboard) rather than always bouncing to the ··· toggle.
   // The CommandPalette's own a11y unmount restore would otherwise hand it to
@@ -1070,6 +1107,7 @@ function onGlobalKeydown(event: KeyboardEvent): void {
       closeShortcuts();
       openPalette();
     } else if (paletteOpen.value) {
+      paletteYieldFocus.value = false;
       paletteOpen.value = false;
     } else {
       openPalette();
