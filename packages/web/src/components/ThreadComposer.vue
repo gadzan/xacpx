@@ -16,6 +16,7 @@ import CompletionMenu from "./CompletionMenu.vue";
 import QueueStrip from "./QueueStrip.vue";
 import ComposerQuickActions from "./ComposerQuickActions.vue";
 import ComposerAttachments from "./ComposerAttachments.vue";
+import ComposerPastedSnippets from "./ComposerPastedSnippets.vue";
 import AttachmentViewer from "./AttachmentViewer.vue";
 import type { ThreadEngine, ThreadScope, ThreadSwitchTarget } from "../thread/store";
 import type { UsageSnapshot } from "../lib/turn-parts";
@@ -54,6 +55,14 @@ import {
   readComposerHistory,
   writeComposerHistory,
 } from "../lib/composer-history";
+import {
+  composeTextWithPastedSnippets,
+  createPastedTextSnippet,
+  isLongPasteText,
+  parsePastedDraft,
+  serializePastedDraft,
+  type PastedTextSnippet,
+} from "../lib/pasted-text";
 import { useIsMobile } from "../lib/use-dropdown";
 
 const props = defineProps<{
@@ -90,6 +99,8 @@ const emit = defineEmits<{
 }>();
 
 const text = ref("");
+const pastedSnippets = ref<PastedTextSnippet[]>([]);
+const PASTED_DRAFT_PREFIX = "xacpx.thread.pasted:";
 const textarea = ref<HTMLTextAreaElement | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
 const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
@@ -486,6 +497,7 @@ watch([namespace, () => props.draftKey], () => {
   quickActionChoices.value = readQuickActionChoices(namespace.value ?? "", props.draftKey);
   applyingHistory = true;
   text.value = readDraft();
+  pastedSnippets.value = readPastedDraft();
   void nextTick(() => { applyingHistory = false; });
 }, { immediate: true });
 
@@ -678,7 +690,7 @@ const sentAttachments = computed(() =>
 const canSend = computed(() =>
   !props.disabled
   && !uploading.value
-  && (text.value.trim().length > 0 || readyAttachments.value.length > 0),
+  && (text.value.trim().length > 0 || pastedSnippets.value.length > 0 || readyAttachments.value.length > 0),
 );
 
 const surfaceExpanded = computed(() =>
@@ -687,6 +699,7 @@ const surfaceExpanded = computed(() =>
   || engaged.value
   || dragOver.value
   || text.value.length > 0
+  || pastedSnippets.value.length > 0
   || attachments.value.length > 0
   || props.streaming === true
   || completionOpen.value,
@@ -782,11 +795,38 @@ function chooseFiles(event: Event): void {
 }
 
 function onPaste(event: ClipboardEvent): void {
-  if (!canAttach.value) return;
   const files = [...(event.clipboardData?.files ?? [])];
-  if (!files.length) return;
+  if (files.length) {
+    if (!canAttach.value) return;
+    event.preventDefault();
+    addFiles(files);
+    return;
+  }
+  if (props.disabled) return;
+  const plain = event.clipboardData?.getData("text/plain") ?? "";
+  if (!plain || !isLongPasteText(plain)) return;
+  if (text.value.trimStart().startsWith("/") && !plain.includes("\n") && !plain.includes("\r")) return;
   event.preventDefault();
-  addFiles(files);
+  pastedSnippets.value = [...pastedSnippets.value, createPastedTextSnippet(plain)];
+  void nextTick(() => {
+    applyHeight();
+    textarea.value?.focus();
+  });
+}
+
+function removePastedSnippet(id: string): void {
+  pastedSnippets.value = pastedSnippets.value.filter((entry) => entry.id !== id);
+  void nextTick(() => {
+    applyHeight();
+    textarea.value?.focus();
+  });
+}
+
+function inlinePastedSnippet(id: string): void {
+  const entry = pastedSnippets.value.find((item) => item.id === id);
+  if (!entry) return;
+  pastedSnippets.value = pastedSnippets.value.filter((item) => item.id !== id);
+  insertAtCaret(entry.text);
 }
 
 function onDrop(event: DragEvent): void {
@@ -804,15 +844,20 @@ function onDragOver(event: DragEvent): void {
 
 function submit(): void {
   if (!canSend.value) return;
-  const value = text.value;
+  const value = composeTextWithPastedSnippets(text.value, pastedSnippets.value);
   const sending = readyAttachments.value;
   text.value = "";
+  pastedSnippets.value = [];
   void nextTick(applyHeight);
   clearAttachments();
   attachmentError.value = null;
   const key = draftStorageKey();
   if (key) {
     try { localStorage.removeItem(key); } catch { /* storage may be blocked */ }
+  }
+  const pastedKey = pastedStorageKey();
+  if (pastedKey) {
+    try { localStorage.removeItem(pastedKey); } catch { /* storage may be blocked */ }
   }
   history.value = appendComposerHistory(history.value, value);
   writeComposerHistory(namespace.value, props.draftKey, history.value);
@@ -959,10 +1004,21 @@ function draftStorageKey(): string | undefined {
   return `${DRAFT_PREFIX}${encodeURIComponent(namespace.value)}.${props.draftKey}`;
 }
 
+function pastedStorageKey(): string | undefined {
+  if (!namespace.value || !props.draftKey) return undefined;
+  return `${PASTED_DRAFT_PREFIX}${encodeURIComponent(namespace.value)}.${props.draftKey}`;
+}
+
 function readDraft(): string {
   const key = draftStorageKey();
   if (!key) return "";
   try { return localStorage.getItem(key) ?? ""; } catch { return ""; }
+}
+
+function readPastedDraft(): PastedTextSnippet[] {
+  const key = pastedStorageKey();
+  if (!key) return [];
+  try { return parsePastedDraft(localStorage.getItem(key)); } catch { return []; }
 }
 
 watch(text, (value) => {
@@ -976,6 +1032,18 @@ watch(text, (value) => {
     else localStorage.removeItem(key);
   } catch {
     // Private-mode/quota failures must never block typing or sending.
+  }
+});
+
+watch(pastedSnippets, (list) => {
+  const key = pastedStorageKey();
+  if (!key) return;
+  try {
+    const serialized = serializePastedDraft(list);
+    if (serialized) localStorage.setItem(key, serialized);
+    else localStorage.removeItem(key);
+  } catch {
+    // Private-mode/quota failures must never block pasting or sending.
   }
 });
 
@@ -1190,12 +1258,21 @@ onBeforeUnmount(() => {
           @select="chooseCompletion"
           @hover="activeCompletion = $event"
         />
-        <div v-if="attachments.length" class="thread-composer-attachment-shelf">
+        <div v-if="attachments.length || pastedSnippets.length" class="thread-composer-attachment-shelf">
           <ComposerAttachments
+            v-if="attachments.length"
             :attachments="attachments"
             :disabled="disabled"
             :labels="{ remove: t('removeAttachment'), uploading: t('attachmentUploading') }"
             @remove="removeAttachment"
+          />
+          <ComposerPastedSnippets
+            v-if="pastedSnippets.length"
+            :snippets="pastedSnippets"
+            :disabled="disabled"
+            :locale="typeof locale === 'string' ? locale : undefined"
+            @inline="inlinePastedSnippet"
+            @remove="removePastedSnippet"
           />
         </div>
 
