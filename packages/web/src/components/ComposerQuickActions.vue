@@ -23,6 +23,14 @@ const props = defineProps<{
   /** Live implementations per contested action; absent means nothing to choose. */
   providers?: Readonly<Record<string, readonly QuickActionEntry[]>>;
   choices?: Readonly<Record<string, QuickActionChoice>>;
+  /**
+   * Host-computed hint overrides per action id. A chip's own description
+   * belongs to whoever registered it, but its insert text can resolve to a
+   * different handler for this conversation; the host owns that fact, so it
+   * may replace the visible/announced promise without touching the label,
+   * the insert, or the chooser.
+   */
+  hints?: Readonly<Record<string, string>>;
   locale?: string;
   disabled?: boolean;
 }>();
@@ -36,6 +44,11 @@ const zh = computed(() => props.locale === "zh");
 const heading = computed(() => (zh.value ? "推荐指令" : "Suggested"));
 
 function hint(action: QuickActionEntry): string {
+  // Own keys only: a chip id is any non-empty string, and `constructor` or
+  // `toString` are ordinary names that would otherwise read an inherited
+  // function off the override map and print it as this chip's promise.
+  const override = props.hints && Object.hasOwn(props.hints, action.id) ? props.hints[action.id] : undefined;
+  if (override) return `${action.label} — ${override}`;
   return action.description ? `${action.label} — ${action.description}` : action.label;
 }
 

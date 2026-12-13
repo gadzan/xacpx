@@ -104,6 +104,18 @@ const completionRegistry = props.completionRegistry
  *  through the same `ui.registerQuickAction` contract. */
 const STATUS_DISCOVERY_ACTION_ID = "core:status";
 
+/**
+ * The one description a conversation pinned to the official handler may read
+ * on the /status surfaces: the thread's exact server preference plus the
+ * instance's `executor: "instance"` marker are both required, and neither
+ * surface belongs to the replacement then. Absent for every other
+ * conversation, and for a daemon that does not publish the marker.
+ */
+const officialStatusCopy = computed<string | undefined>(() => pinsOfficialStatus(props.thread)
+  && (props.commands ?? []).some((command) => isStatusCommandName(command.name) && command.executor === "instance")
+  ? t("statusRunsOfficial")
+  : undefined);
+
 const allCommands = computed<CompletionCommand[]>(() => {
   const merged = new Map<string, CompletionCommand>();
   const add = (command: ThreadCommandSummary) => {
@@ -157,10 +169,7 @@ const allCommands = computed<CompletionCommand[]>(() => {
   // both confirmed facts hold (the thread's exact preference and the canonical
   // row's `executor`), the row says what this conversation will actually run.
   // Only the description changes: text, aliases and the send path stay.
-  const officialCopy = pinsOfficialStatus(props.thread)
-    && (props.commands ?? []).some((command) => isStatusCommandName(command.name) && command.executor === "instance")
-    ? t("statusRunsOfficial")
-    : undefined;
+  const officialCopy = officialStatusCopy.value;
   // Command discovery, scoped to the one public action this slice covers:
   // the current effective `core:status` winner. When its text still names
   // the `/status` command, that single menu row carries the winner's own
@@ -227,6 +236,26 @@ const quickActions = computed<QuickActionEntry[]>(() => {
   // Reading the revision keeps the row live through enable, replace and undo.
   void registry.revision.value;
   return registry.list(pluginHost.getState(), quickActionChoices.value);
+});
+
+/**
+ * Hint overrides for the chip row. A chip's own copy belongs to whoever
+ * registered it, but its insert can resolve to a different handler in a
+ * conversation that pinned the official one. The pinned sentence is used only
+ * when the chip's insert really is the `/status` command (same first-token
+ * rule the slash menu uses), so a chip that inserts something else keeps its
+ * own promise.
+ */
+const quickActionHints = computed<Record<string, string>>(() => {
+  const hints: Record<string, string> = {};
+  const copy = officialStatusCopy.value;
+  if (!copy) return hints;
+  const winner = quickActions.value.find((action) => action.id === STATUS_DISCOVERY_ACTION_ID);
+  if (!winner) return hints;
+  const firstToken = winner.text.trim().split(/\s+/, 1)[0]?.toLowerCase();
+  if (firstToken !== "/status") return hints;
+  hints[STATUS_DISCOVERY_ACTION_ID] = copy;
+  return hints;
 });
 
 /** Only actions with more than one live implementation get a chooser. */
@@ -1111,6 +1140,7 @@ onBeforeUnmount(() => {
         :actions="quickActions"
         :providers="quickActionProviders"
         :choices="quickActionChoices"
+        :hints="quickActionHints"
         :locale="locale"
         :disabled="disabled"
         @pick="pickQuickAction"
