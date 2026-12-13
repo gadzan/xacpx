@@ -508,32 +508,38 @@ test("scheduler records lastDispatchedAt and lastDispatchedTurnId only on accept
 test("scheduler migrates a legacy scheduled_jobs table without dispatch columns cleanly", async () => {
   const root = tempRoot();
   const dbPath = join(root, "xacpx.sqlite");
-  const { DatabaseSync } = await import("node:sqlite");
-  const legacy = new DatabaseSync(dbPath);
-  legacy.exec(`CREATE TABLE scheduled_jobs (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    thread_id TEXT NOT NULL,
-    text TEXT NOT NULL,
-    trigger_json TEXT NOT NULL,
-    next_run_at INTEGER NOT NULL,
-    enabled INTEGER NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-  )`);
+  const { SqliteDbService } = await import("../../../src/threads/db");
+  const legacy = new SqliteDbService();
+  legacy.open(dbPath);
   const nowIso = new Date().toISOString();
-  legacy.prepare(`INSERT INTO scheduled_jobs (id, name, thread_id, text, trigger_json, next_run_at, enabled, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-    "legacy-job-1",
-    "Legacy Job",
-    "th-legacy",
-    "hi",
-    JSON.stringify({ type: "cron", expression: "0 9 * * *" }),
-    Date.now() + 60_000,
-    0,
-    nowIso,
-    nowIso,
-  );
+  legacy.transaction((db) => {
+    db.exec(`CREATE TABLE scheduled_jobs (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      thread_id TEXT NOT NULL,
+      text TEXT NOT NULL,
+      trigger_json TEXT NOT NULL,
+      next_run_at INTEGER NOT NULL,
+      enabled INTEGER NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`);
+    db.run(
+      `INSERT INTO scheduled_jobs (id, name, thread_id, text, trigger_json, next_run_at, enabled, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        "legacy-job-1",
+        "Legacy Job",
+        "th-legacy",
+        "hi",
+        JSON.stringify({ type: "cron", expression: "0 9 * * *" }),
+        Date.now() + 60_000,
+        0,
+        nowIso,
+        nowIso,
+      ],
+    );
+  });
   legacy.close();
 
   const { boot } = await start(root);
