@@ -49,6 +49,8 @@ const groups = computed<ShortcutGroup[]>(() => [
       id: "navigation",
       rows: [
         { id: "palette", label: zh.value ? "快速跳转" : "Quick jump", combos: [[modifier.value, "K"]] },
+        { id: "toggle-sidebar", label: zh.value ? "切换侧边栏" : "Toggle sidebar", combos: [[modifier.value, "B"]] },
+        { id: "new-thread", label: zh.value ? "新建会话" : "New thread", combos: [[modifier.value, "Shift", "O"]] },
         {
           id: "cheatsheet",
           label: zh.value ? "打开快捷键速查" : "Open keyboard shortcuts",

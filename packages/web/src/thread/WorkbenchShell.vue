@@ -216,6 +216,7 @@ const dialogInstanceId = ref("");
 const connection = useConnectionState(store);
 const inbox = useNeedsYou(store);
 const paletteOpen = ref(false);
+const paletteRef = ref<{ yieldFocus: () => void } | null>(null);
 /** Who opened the palette, so closing can hand focus back to the real invoker. */
 const paletteOpener = ref<HTMLElement | null>(null);
 function rememberPaletteOpener(): void {
@@ -1142,6 +1143,56 @@ function onGlobalKeydown(event: KeyboardEvent): void {
     event.preventDefault();
     navigateBack();
   }
+  const mod = event.metaKey || event.ctrlKey;
+  const key = event.key.toLowerCase();
+  const CLEAR_ALL_BLOCKING_LAYERS = new Set(["manage-instance", "thread-dialog", "scheduled-tasks", "needs-you", "command-palette", "shortcut-cheatsheet-dialog"]);
+  const hasBlockingLayer = (allowed: ReadonlySet<string>) =>
+    modalLayers.value.some((layer) => !allowed.has(layer.id));
+  if (mod && !event.shiftKey && !event.altKey && key === "b") {
+    if (event.defaultPrevented || event.isComposing || event.repeat) return;
+    // Any modal/dialog/drawer layer blocks the toggle (even behind manage-
+    // instance); only non-modal bench state may ride along free.
+    const allowed = new Set(["workbench-more", "mobile-sidebar", "plugins-panel", "files-panel", "mobile-actions"]);
+    if (hasBlockingLayer(allowed)) return;
+    if (shortcutsOpen.value || paletteOpen.value) return;
+    if (isContentEditable(event.target)) return;
+    event.preventDefault();
+    closeMore(true);
+    togglePaletteSidebar();
+    return;
+  }
+  if (mod && event.shiftKey && !event.altKey && key === "o") {
+    if (event.defaultPrevented || event.isComposing || event.repeat) return;
+    const canCreateThread = Boolean(defaultCreateKind.value) || store.data.remoteInstances.length > 0;
+    if (!canCreateThread) return;
+    if (dialogOpen.value) return;
+    // Only the palette / cheat sheet / more menu (and non-modal side
+    // panels) yield; manage-instance, thread-dialog, scheduled-tasks,
+    // needs-you or any other strict layer blocks without stacking.
+    const allowed = new Set(["command-palette", "shortcut-cheatsheet-dialog", "workbench-more", "mobile-sidebar", "plugins-panel", "files-panel", "mobile-actions"]);
+    if (hasBlockingLayer(allowed)) return;
+    event.preventDefault();
+    closeMore(true);
+    if (paletteOpen.value) {
+      paletteRef.value?.yieldFocus();
+      paletteYieldFocus.value = true;
+      closePalette();
+    }
+    if (shortcutsOpen.value) shortcutsOpen.value = false;
+    openCreate();
+    return;
+  }
+}
+
+function isContentEditable(target: EventTarget | null): boolean {
+  const candidates = [target instanceof Element ? target : null, document.activeElement]
+    .filter((el): el is Element => el !== null);
+  return candidates.some((el) =>
+    el.closest("[contenteditable]:not([contenteditable='false'])") !== null
+      || (el as HTMLElement).isContentEditable === true
+      || (el as HTMLElement).contentEditable === "true"
+      || (el as HTMLElement).contentEditable === "",
+  );
 }
 
 function isTypingSurface(target: EventTarget | null): boolean {
@@ -1887,7 +1938,7 @@ onBeforeUnmount(() => {
       @close="dialogOpen = false"
       @created="created"
     />
-    <CommandPalette v-if="paletteOpen" :store="store" :locale="activeLocale" :commands="paletteBuiltinCommands" @close="closePalette" @select-scope="openPaletteScope" />
+    <CommandPalette v-if="paletteOpen" ref="paletteRef" :store="store" :locale="activeLocale" :commands="paletteBuiltinCommands" @close="closePalette" @select-scope="openPaletteScope" />
     <ShortcutCheatSheetDialog :open="shortcutsOpen" :locale="activeLocale" @close="closeShortcuts" />
     <NeedsYouInbox
       v-if="inboxOpen"

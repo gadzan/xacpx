@@ -304,6 +304,12 @@ onBeforeUnmount(() => {
   loadEpoch += 1;
   if (!yieldFocusOnUnmount) previouslyFocused?.focus();
 });
+// The shell closes the palette synchronously (e.g. Ctrl+Shift+O opening a
+// dialog over it), so the yield must land before unmount — a prop change
+// would arrive too late. Synchronous by design.
+defineExpose({
+  yieldFocus: () => { yieldFocusOnUnmount = true; },
+});
 </script>
 
 <template>

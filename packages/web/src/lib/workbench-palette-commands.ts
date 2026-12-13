@@ -71,6 +71,7 @@ export function buildWorkbenchPaletteCommands(
       label: zh ? "新建会话" : "New thread",
       description: zh ? "创建新的会话、伙伴、群聊或话题" : "Create a new session, bot, group or topic",
       keywords: ["new", "create", "thread", "session", "bot", "group", "topic", "新建", "创建", "会话", "伙伴", "群聊", "话题"],
+      shortcut: state.isApplePlatform ? "⌘⇧O" : "Ctrl+Shift+O",
       yieldFocus: true,
       run: () => actions.openSurface(actions.openCreateThread),
     });
@@ -111,6 +112,7 @@ export function buildWorkbenchPaletteCommands(
         : (state.sidebarCollapsed ? (zh ? "展开侧边栏" : "Show sidebar") : (zh ? "收起侧边栏" : "Hide sidebar")),
       description: zh ? "切换工作台侧边栏" : "Toggle the workbench sidebar",
       keywords: ["sidebar", "side", "panel", "toggle", "collapse", "expand", "侧边栏", "收起", "展开", "关闭", "打开"],
+      shortcut: state.isApplePlatform ? "⌘B" : "Ctrl+B",
       run: () => actions.toggleSidebar(),
     },
     {
