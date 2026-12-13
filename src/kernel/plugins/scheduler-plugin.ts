@@ -96,6 +96,19 @@ const toggleRpc = defineRpc("plugin.scheduler.toggle", "scheduler", s.object({
   id: s.string().min(1).max(200),
   enabled: s.boolean(),
 }), s.object({ job: jobSchema }));
+const updateRpc = defineRpc("plugin.scheduler.update", "scheduler", s.object({
+  id: s.string().min(1).max(200),
+  threadId: s.string().min(1).max(200).optional(),
+  text: s.string().min(1).max(100_000).optional(),
+  trigger: triggerSchema.optional(),
+  name: s.string().max(200).optional(),
+}), s.object({ job: jobSchema }));
+const runNowRpc = defineRpc("plugin.scheduler.runNow", "scheduler", s.object({
+  id: s.string().min(1).max(200),
+}), s.object({
+  job: jobSchema,
+  turnId: s.string().nullable(),
+}));
 
 function parseField(value: string, min: number, max: number): CronField {
   const values = new Set<number>();
@@ -231,6 +244,15 @@ export const schedulerPlugin: KernelPlugin<SchedulerPluginOptions> = (ctx, optio
     if (!row) throw new RpcError("not-found", `scheduled job not found: ${id}`);
     return row;
   };
+  const jobExists = (id: string): boolean => db.transaction(
+    (session) => Boolean(session.get<{ id: string }>("SELECT id FROM scheduled_jobs WHERE id = ?", [id])),
+    "deferred",
+  );
+  const validateTrigger = (trigger: ScheduleTrigger): void => {
+    if (trigger.type === "interval" && (!Number.isInteger(trigger.ms) || trigger.ms < 10 || trigger.ms > 86_400_000)) {
+      throw new RpcError("invalid-schedule", "interval must be an integer between 10 and 86400000 ms");
+    }
+  };
   const create = async (input: {
     threadId: string;
     text: string;
@@ -238,9 +260,7 @@ export const schedulerPlugin: KernelPlugin<SchedulerPluginOptions> = (ctx, optio
     name?: string;
     enabled?: boolean;
   }) => {
-    if (input.trigger.type === "interval" && (!Number.isInteger(input.trigger.ms) || input.trigger.ms < 10 || input.trigger.ms > 86_400_000)) {
-      throw new RpcError("invalid-schedule", "interval must be an integer between 10 and 86400000 ms");
-    }
+    validateTrigger(input.trigger);
     await ctx.rpc.dispatch("threads.get", { instanceId: instanceId(), threadId: input.threadId });
     const timestamp = new Date(now()).toISOString();
     const id = randomUUID();
@@ -252,11 +272,114 @@ export const schedulerPlugin: KernelPlugin<SchedulerPluginOptions> = (ctx, optio
     ), "immediate");
     return toJob(requireJob(id));
   };
+  const update = async (input: {
+    id: string;
+    threadId?: string;
+    text?: string;
+    trigger?: ScheduleTrigger;
+    name?: string;
+  }) => {
+    if (input.threadId === undefined && input.text === undefined && input.trigger === undefined && input.name === undefined) {
+      throw new RpcError("invalid-schedule", "at least one field must be updated");
+    }
+    if (input.text !== undefined && !input.text.trim()) {
+      throw new RpcError("invalid-schedule", "scheduled text must not be empty");
+    }
+    const existing = requireJob(input.id);
+    if (input.trigger !== undefined) validateTrigger(input.trigger);
+    const nextThreadId = input.threadId ?? existing.thread_id;
+    if (nextThreadId !== existing.thread_id) {
+      await ctx.rpc.dispatch("threads.get", { instanceId: instanceId(), threadId: nextThreadId });
+    }
+    const nextTrigger = input.trigger ?? (JSON.parse(existing.trigger_json) as ScheduleTrigger);
+    const recalculatedNextRun = input.trigger !== undefined ? nextRun(nextTrigger, now()) : undefined;
+    const timestamp = new Date(now()).toISOString();
+    db.transaction((session) => {
+      const current = session.get<JobRow>("SELECT * FROM scheduled_jobs WHERE id = ?", [input.id]);
+      if (!current) throw new RpcError("not-found", `scheduled job not found: ${input.id}`);
+      const nextName = input.name !== undefined ? (input.name.trim() || current.id) : current.name;
+      const nextText = input.text !== undefined ? input.text : current.text;
+      const nextTriggerJson = input.trigger !== undefined ? JSON.stringify(input.trigger) : current.trigger_json;
+      const nextRunAt = recalculatedNextRun !== undefined ? recalculatedNextRun : current.next_run_at;
+      session.run(
+        "UPDATE scheduled_jobs SET name = ?, thread_id = ?, text = ?, trigger_json = ?, next_run_at = ?, updated_at = ? WHERE id = ?",
+        [nextName, nextThreadId, nextText, nextTriggerJson, nextRunAt, timestamp, current.id],
+      );
+    }, "immediate");
+    return toJob(requireJob(input.id));
+  };
+
+  let ticking = false;
+  let disposed = false;
+
+  const runNow = async (id: string): Promise<{ job: SchedulerJob; turnId: string | null }> => {
+    if (disposed) throw new RpcError("unavailable", "scheduler plugin is shutting down");
+    const row = requireJob(id);
+    const execution = {
+      instanceId: instanceId(),
+      job: toJob(row),
+      requestId: `schedule:manual:${row.id}:${randomUUID()}`,
+    };
+    await ctx.kernelExtensions.validateSchedulerJob(execution);
+    if (disposed) throw new RpcError("unavailable", "scheduler plugin is shutting down");
+    if (!jobExists(row.id)) throw new RpcError("not-found", `scheduled job not found: ${row.id}`);
+    const extResult = await ctx.kernelExtensions.executeSchedulerJob(execution, () => !disposed && jobExists(row.id));
+    if (disposed) throw new RpcError("unavailable", "scheduler plugin is shutting down");
+    if (extResult.aborted) throw new RpcError("aborted", "scheduled job execution was aborted");
+    let dispatchedTurnId: string | null = null;
+    if (!extResult.handled) {
+      // Like tick()'s stillRunnable re-check: the job may have been deleted
+      // while extensions ran, and a manual run must not orphan a turn into
+      // a thread for a job that no longer exists.
+      if (!jobExists(row.id)) throw new RpcError("not-found", `scheduled job not found: ${row.id}`);
+      await ctx.rpc.dispatch("threads.get", { instanceId: execution.instanceId, threadId: row.thread_id });
+      if (disposed) throw new RpcError("unavailable", "scheduler plugin is shutting down");
+      const sent = await ctx.rpc.dispatch("turns.send", {
+        instanceId: execution.instanceId,
+        threadId: row.thread_id,
+        text: row.text,
+        requestId: execution.requestId,
+      }) as { turn?: { id?: string } };
+      if (typeof sent?.turn?.id === "string" && sent.turn.id.length > 0) {
+        dispatchedTurnId = sent.turn.id;
+      }
+    }
+    const dispatchedAt = new Date(now()).toISOString();
+    db.transaction((session) => {
+      if (dispatchedTurnId !== null) {
+        session.run(
+          "UPDATE scheduled_jobs SET updated_at = ?, last_dispatched_at = ?, last_dispatched_turn_id = ? WHERE id = ?",
+          [dispatchedAt, dispatchedAt, dispatchedTurnId, row.id],
+        );
+      } else {
+        // An extension handled the execution without producing a turn:
+        // like tick(), leave last_dispatched_* untouched so the previous
+        // dispatch record is not overwritten with a timestamp that
+        // points at an older turn.
+        session.run(
+          "UPDATE scheduled_jobs SET updated_at = ? WHERE id = ?",
+          [dispatchedAt, row.id],
+        );
+      }
+    }, "immediate");
+    const updatedRow = db.transaction((session) => session.get<JobRow>("SELECT * FROM scheduled_jobs WHERE id = ?", [row.id]), "deferred");
+    const job = updatedRow
+      ? toJob(updatedRow)
+      : {
+        ...execution.job,
+        updatedAt: dispatchedAt,
+        lastDispatchedAt: dispatchedTurnId !== null ? dispatchedAt : execution.job.lastDispatchedAt,
+        lastDispatchedTurnId: dispatchedTurnId ?? execution.job.lastDispatchedTurnId,
+      };
+    return { job, turnId: dispatchedTurnId };
+  };
 
   ctx.rpc.register(listRpc, () => ({ jobs: db.transaction((session) => session.all<JobRow>(
     "SELECT * FROM scheduled_jobs ORDER BY next_run_at, id LIMIT 500",
   ).map(toJob), "deferred") }));
   ctx.rpc.register(createRpc, async (input) => ({ job: await create(input) }));
+  ctx.rpc.register(updateRpc, async (input) => ({ job: await update(input) }));
+  ctx.rpc.register(runNowRpc, async (input) => await runNow(input.id));
   ctx.rpc.register(deleteRpc, (input) => {
     db.transaction((session) => session.run("DELETE FROM scheduled_jobs WHERE id = ?", [input.id]), "immediate");
     return { ok: true as const };
@@ -270,9 +393,6 @@ export const schedulerPlugin: KernelPlugin<SchedulerPluginOptions> = (ctx, optio
     ), "immediate");
     return { job: toJob(requireJob(input.id)) };
   });
-
-  let ticking = false;
-  let disposed = false;
   const stillCurrent = (row: JobRow): boolean => {
     const current = db.transaction((session) => session.get<JobRow>(
       "SELECT * FROM scheduled_jobs WHERE id = ?",
@@ -349,13 +469,14 @@ export const schedulerPlugin: KernelPlugin<SchedulerPluginOptions> = (ctx, optio
 
   const commands = ctx.get("commands", false) as CommandsPlugin | undefined;
   if (options.commands !== false && commands) {
-    commands.register({ name: "/schedule", description: "Manage durable scheduled turns", usage: "/schedule <list|once|every|cron|delete|toggle>" }, (command) => scheduleCommand(command, create, db, now));
+    commands.register({ name: "/schedule", description: "Manage durable scheduled turns", usage: "/schedule <list|once|every|cron|run|delete|toggle>" }, (command) => scheduleCommand(command, create, runNow, db, now));
   }
 };
 
 async function scheduleCommand(
   command: CommandExecutionContext,
   create: (input: { threadId: string; text: string; trigger: ScheduleTrigger; name?: string }) => Promise<ReturnType<typeof toJob>>,
+  runNow: (id: string) => Promise<{ job: SchedulerJob; turnId: string | null }>,
   db: DbService,
   now: () => number,
 ): Promise<string> {
@@ -363,6 +484,11 @@ async function scheduleCommand(
   if (action === "list") {
     const jobs = db.transaction((session) => session.all<JobRow>("SELECT * FROM scheduled_jobs ORDER BY next_run_at, id LIMIT 100").map(toJob), "deferred");
     return jobs.length > 0 ? jobs.map((job) => `${job.id}  ${job.enabled ? "on" : "off"}  ${job.trigger.type}  ${job.name}`).join("\n") : "No scheduled jobs.";
+  }
+  if (action === "run") {
+    if (!command.args[1]) throw new RpcError("command-usage", "Usage: /schedule run <id>");
+    const { job, turnId } = await runNow(command.args[1]!);
+    return turnId ? `Triggered schedule ${job.id} (turn ${turnId}).` : `Triggered schedule ${job.id}.`;
   }
   if (action === "delete") {
     if (!command.args[1]) throw new RpcError("command-usage", "Usage: /schedule delete <id>");

@@ -124,6 +124,8 @@ test("scheduler is a default-enabled official plugin with its RPCs and command",
   expect(plugin!.rpcs.map((rpc) => rpc.name)).toEqual(expect.arrayContaining([
     "plugin.scheduler.list",
     "plugin.scheduler.create",
+    "plugin.scheduler.update",
+    "plugin.scheduler.runNow",
     "plugin.scheduler.delete",
     "plugin.scheduler.toggle",
   ]));
@@ -548,4 +550,219 @@ test("scheduler migrates a legacy scheduled_jobs table without dispatch columns 
   expect(migrated).toBeDefined();
   expect(migrated!.lastDispatchedAt).toBeNull();
   expect(migrated!.lastDispatchedTurnId).toBeNull();
+});
+
+test("plugin.scheduler.runNow dispatches immediately without altering enabled or nextRunAt, and /schedule run uses it", async () => {
+  const root = tempRoot();
+  const { boot, prompts } = await start(root, { schedulerPlugin: { tickMs: 60_000 } });
+  const threadId = await createThread(boot);
+  const created = await boot.rpc.dispatch("plugin.scheduler.create", {
+    threadId,
+    name: "Manual test job",
+    text: "Run manual check now",
+    trigger: { type: "cron", expression: "0 9 * * *" },
+    enabled: false,
+  }) as { job: SchedulerJob };
+  const originalNextRunAt = created.job.nextRunAt;
+
+  // Missing job -> not-found
+  await expect(boot.rpc.dispatch("plugin.scheduler.runNow", { id: "missing-job-id" })).rejects.toMatchObject({ code: "not-found" });
+
+  // Run now on a paused job: dispatches turn, stamps lastDispatched*, keeps enabled=false and nextRunAt unchanged
+  const triggered = await boot.rpc.dispatch("plugin.scheduler.runNow", { id: created.job.id }) as {
+    job: SchedulerJob;
+    turnId: string | null;
+  };
+  expect(triggered.turnId).toBeTruthy();
+  expect(triggered.job.enabled).toBe(false);
+  expect(triggered.job.nextRunAt).toBe(originalNextRunAt);
+  expect(triggered.job.lastDispatchedTurnId).toBe(triggered.turnId);
+  expect(typeof triggered.job.lastDispatchedAt).toBe("string");
+
+  await waitFor(() => prompts.find((entry) => entry.text.includes("Run manual check now")), "first manual run prompt");
+
+  // Slash command `/schedule run <id>` triggers a second independent turn
+  const cmdResult = await boot.rpc.dispatch("plugin.commands.exec", {
+    instanceId: "i1",
+    threadId,
+    text: `/schedule run ${created.job.id}`,
+  }) as { handled: boolean; reply?: string };
+  expect(cmdResult.handled).toBe(true);
+  expect(cmdResult.reply).toContain(`Triggered schedule ${created.job.id}`);
+  await waitFor(() => (prompts.filter((entry) => entry.text.includes("Run manual check now")).length >= 2 ? true : undefined), "second manual run prompt");
+});
+
+test("plugin.scheduler.runNow honors scheduler extension validation and fails closed without mutating dispatch metadata", async () => {
+  const root = tempRoot();
+  const guardPlugin = Object.assign((ctx: Context) => {
+    ctx.kernelExtensions.registerSchedulerJobGuard({
+      id: "acme:manual-run-guard",
+      validate(input: SchedulerExecutionInput) {
+        if (input.job.text.includes("forbidden")) {
+          throw new RpcError("policy-denied", "blocked by validator");
+        }
+      },
+    });
+  }, { inject: ["kernelExtensions"] as const });
+
+  const { boot, prompts } = await start(root, {
+    schedulerPlugin: { tickMs: 60_000 },
+    plugins: [{ id: "guard-test", name: "Guard Test", version: "1.0.0", component: guardPlugin }],
+  });
+  await boot.plugins.set("guard-test", true);
+  const threadId = await createThread(boot);
+  const created = await boot.rpc.dispatch("plugin.scheduler.create", {
+    threadId,
+    name: "Blocked job",
+    text: "forbidden payload",
+    trigger: { type: "cron", expression: "0 9 * * *" },
+    enabled: false,
+  }) as { job: SchedulerJob };
+
+  await expect(boot.rpc.dispatch("plugin.scheduler.runNow", { id: created.job.id })).rejects.toMatchObject({ code: "policy-denied" });
+  const listed = await boot.rpc.dispatch("plugin.scheduler.list", {}) as { jobs: SchedulerJob[] };
+  const after = listed.jobs.find((item) => item.id === created.job.id)!;
+  expect(after.lastDispatchedAt).toBeNull();
+  expect(after.lastDispatchedTurnId).toBeNull();
+  expect(prompts).toHaveLength(0);
+});
+
+test("plugin.scheduler.runNow handled by an extension does not overwrite the previous dispatch record", async () => {
+  const root = tempRoot();
+  const handlerPlugin = Object.assign((ctx: Context) => {
+    ctx.kernelExtensions.registerSchedulerExecutionHandler({
+      id: "acme:handle-manual-run",
+      execute(input: SchedulerExecutionInput) {
+        return input.job.text === "handled-job";
+      },
+    });
+  }, { inject: ["kernelExtensions"] as const });
+
+  const { boot, prompts } = await start(root, {
+    schedulerPlugin: { tickMs: 60_000 },
+    plugins: [{ id: "handler-test", name: "Handler Test", version: "1.0.0", component: handlerPlugin }],
+  });
+  await boot.plugins.set("handler-test", true);
+  const threadId = await createThread(boot);
+  const created = await boot.rpc.dispatch("plugin.scheduler.create", {
+    threadId,
+    name: "Recorded job",
+    text: "Run manual check now",
+    trigger: { type: "cron", expression: "0 9 * * *" },
+    enabled: false,
+  }) as { job: SchedulerJob };
+
+  // A default runNow records the dispatch pointer...
+  const first = await boot.rpc.dispatch("plugin.scheduler.runNow", { id: created.job.id }) as { job: SchedulerJob; turnId: string | null };
+  expect(first.turnId).toBeTruthy();
+  expect(first.job.lastDispatchedAt).toBeTruthy();
+  expect(first.job.lastDispatchedTurnId).toBe(first.turnId);
+  await waitFor(() => (prompts.length >= 1 ? true : undefined), "first manual run prompt");
+
+  // ...then retarget the text so the extension handles the next manual run.
+  await boot.rpc.dispatch("plugin.scheduler.update", { id: created.job.id, text: "handled-job" });
+  const handledRun = await boot.rpc.dispatch("plugin.scheduler.runNow", { id: created.job.id }) as { job: SchedulerJob; turnId: string | null };
+  expect(handledRun.turnId).toBeNull();
+  // Like tick(): a handled run produced no turn, so the previous dispatch
+  // record must survive verbatim instead of pointing at a stale turn.
+  expect(handledRun.job.lastDispatchedAt).toBe(first.job.lastDispatchedAt);
+  expect(handledRun.job.lastDispatchedTurnId).toBe(first.job.lastDispatchedTurnId);
+  expect(prompts).toHaveLength(1);
+
+  const listed = await boot.rpc.dispatch("plugin.scheduler.list", {}) as { jobs: SchedulerJob[] };
+  const after = listed.jobs.find((item) => item.id === created.job.id)!;
+  expect(after.lastDispatchedAt).toBe(first.job.lastDispatchedAt);
+  expect(after.lastDispatchedTurnId).toBe(first.job.lastDispatchedTurnId);
+});
+
+test("plugin.scheduler.runNow refuses a job deleted while extensions ran instead of dispatching an orphan turn", async () => {
+  const root = tempRoot();
+  let entered!: () => void;
+  let release!: () => void;
+  const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const slowPlugin = Object.assign((ctx: Context) => {
+    ctx.kernelExtensions.registerSchedulerExecutionHandler({
+      id: "acme:slow-manual-handler",
+      async execute(input: SchedulerExecutionInput) {
+        if (input.job.text.includes("slow-delete")) {
+          entered();
+          await gate;
+        }
+        return false;
+      },
+    });
+  }, { inject: ["kernelExtensions"] as const });
+
+  const { boot, prompts } = await start(root, {
+    schedulerPlugin: { tickMs: 60_000 },
+    plugins: [{ id: "slow-handler-test", name: "Slow Handler Test", version: "1.0.0", component: slowPlugin }],
+  });
+  await boot.plugins.set("slow-handler-test", true);
+  const threadId = await createThread(boot);
+  const created = await boot.rpc.dispatch("plugin.scheduler.create", {
+    threadId,
+    name: "Doomed job",
+    text: "slow-delete payload",
+    trigger: { type: "cron", expression: "0 9 * * *" },
+    enabled: false,
+  }) as { job: SchedulerJob };
+
+  const pending = boot.rpc.dispatch("plugin.scheduler.runNow", { id: created.job.id });
+  await enteredPromise;
+  await boot.rpc.dispatch("plugin.scheduler.delete", { id: created.job.id });
+  release();
+
+  await expect(pending).rejects.toMatchObject({ code: "not-found" });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(prompts).toHaveLength(0);
+});
+
+test("plugin.scheduler.update edits name, text, trigger, and threadId while preserving dispatch history and validating inputs", async () => {
+  const root = tempRoot();
+  const { boot } = await start(root, { schedulerPlugin: { tickMs: 60_000 } });
+  const threadA = await createThread(boot);
+  const threadB = await createThread(boot);
+  const created = await boot.rpc.dispatch("plugin.scheduler.create", {
+    threadId: threadA,
+    name: "Original Name",
+    text: "Original Prompt",
+    trigger: { type: "cron", expression: "0 9 * * *" },
+    enabled: true,
+  }) as { job: SchedulerJob };
+
+  // Record a dispatch first so we prove update preserves dispatch history
+  const manual = await boot.rpc.dispatch("plugin.scheduler.runNow", { id: created.job.id }) as { job: SchedulerJob; turnId: string | null };
+  expect(manual.job.lastDispatchedTurnId).toBeTruthy();
+
+  // Reject empty patch, blank text, invalid cron, missing thread, missing job
+  await expect(boot.rpc.dispatch("plugin.scheduler.update", { id: created.job.id })).rejects.toMatchObject({ code: "invalid-schedule" });
+  await expect(boot.rpc.dispatch("plugin.scheduler.update", { id: created.job.id, text: "   " })).rejects.toMatchObject({ code: "invalid-schedule" });
+  await expect(boot.rpc.dispatch("plugin.scheduler.update", { id: created.job.id, trigger: { type: "cron", expression: "bad cron" } })).rejects.toMatchObject({ code: "invalid-cron" });
+  await expect(boot.rpc.dispatch("plugin.scheduler.update", { id: created.job.id, threadId: "th-does-not-exist" })).rejects.toThrow();
+  await expect(boot.rpc.dispatch("plugin.scheduler.update", { id: "no-such-job", name: "X" })).rejects.toMatchObject({ code: "not-found" });
+
+  // Update name + text only -> nextRunAt unchanged
+  const updatedText = await boot.rpc.dispatch("plugin.scheduler.update", {
+    id: created.job.id,
+    name: "Renamed Job",
+    text: "Updated Prompt",
+  }) as { job: SchedulerJob };
+  expect(updatedText.job.name).toBe("Renamed Job");
+  expect(updatedText.job.text).toBe("Updated Prompt");
+  expect(updatedText.job.nextRunAt).toBe(created.job.nextRunAt);
+  expect(updatedText.job.enabled).toBe(true);
+  expect(updatedText.job.lastDispatchedAt).toBe(manual.job.lastDispatchedAt);
+  expect(updatedText.job.lastDispatchedTurnId).toBe(manual.job.lastDispatchedTurnId);
+
+  // Update trigger + threadId -> recalculates nextRunAt and retargets thread
+  const updatedTrigger = await boot.rpc.dispatch("plugin.scheduler.update", {
+    id: created.job.id,
+    threadId: threadB,
+    trigger: { type: "interval", ms: 3_600_000 },
+  }) as { job: SchedulerJob };
+  expect(updatedTrigger.job.threadId).toBe(threadB);
+  expect(updatedTrigger.job.trigger).toEqual({ type: "interval", ms: 3_600_000 });
+  expect(updatedTrigger.job.nextRunAt).not.toBe(created.job.nextRunAt);
+  expect(updatedTrigger.job.lastDispatchedTurnId).toBe(manual.job.lastDispatchedTurnId);
 });

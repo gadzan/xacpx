@@ -167,6 +167,8 @@ test("bootstrap assembles all 45 RPCs, threads, plugins, channels, and a clean s
     expect(names).toEqual(expect.arrayContaining([
       "plugin.scheduler.list",
       "plugin.scheduler.create",
+      "plugin.scheduler.update",
+      "plugin.scheduler.runNow",
       "plugin.scheduler.delete",
       "plugin.scheduler.toggle",
       "plugin.mcp.list",
