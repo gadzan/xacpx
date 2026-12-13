@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { ArrowDown, ArrowUp, Clock3, Pencil, X } from "lucide-vue-next";
 import type { ThreadEvent, WorkItem } from "@ganglion/xacpx-relay-protocol";
 
@@ -132,14 +132,24 @@ const queuedOrder = computed(() => {
 });
 
 const pendingCount = computed(() => props.items.filter((item) => item.state !== "running").length);
-// Movable items are exactly the queued ones; running/blocked rows never
-// enter the target-index arithmetic.
-const movableItems = computed(() => props.items.filter((item) => item.state === "queued"));
+// Release the in-flight mark as soon as the parent applies the new order,
+// so a second click lands immediately; the 1.2s timer stays as fallback.
+watch(() => props.items, () => {
+  if (!movingId.value) return;
+  const pending = moveTimers.get(movingId.value);
+  if (pending) clearTimeout(pending);
+  moveTimers.delete(movingId.value);
+  movingId.value = "";
+});
+// Movable items are exactly the queued first-round ones; running/blocked
+// and roundtable (round > 1) rows never enter the target-index arithmetic
+// (the server rejects round > 1 moves with conflict).
+const movableItems = computed(() => props.items.filter((item) => item.state === "queued" && item.kind !== "roundtable"));
 function movableIndex(id: string): number {
   return movableItems.value.findIndex((item) => item.id === id);
 }
 function canMove(item: WorkItem, direction: "up" | "down"): boolean {
-  if (!props.allowMove || item.state !== "queued" || movableItems.value.length < 2) return false;
+  if (!props.allowMove || item.state !== "queued" || item.kind === "roundtable" || movableItems.value.length < 2) return false;
   if (isCancelling(item.id) || movingId.value) return false;
   if (props.editingId === item.id) return false;
   const index = movableIndex(item.id);
@@ -259,7 +269,7 @@ onBeforeUnmount(() => {
         </span>
         <div v-if="item.state !== 'running'" class="queue-actions">
           <button
-            v-if="props.allowMove && item.state === 'queued' && movableItems.length >= 2"
+            v-if="props.allowMove && item.state === 'queued' && item.kind !== 'roundtable' && movableItems.length >= 2"
             type="button"
             class="queue-move"
             data-test="queue-move-up"
@@ -271,7 +281,7 @@ onBeforeUnmount(() => {
             <ArrowUp :size="13" />
           </button>
           <button
-            v-if="props.allowMove && item.state === 'queued' && movableItems.length >= 2"
+            v-if="props.allowMove && item.state === 'queued' && item.kind !== 'roundtable' && movableItems.length >= 2"
             type="button"
             class="queue-move"
             data-test="queue-move-down"

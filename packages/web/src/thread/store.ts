@@ -1159,7 +1159,8 @@ export function createThreadEngine(client: ThreadClient) {
         p.events = mergeThreadEvent(p.events, event.event);
         p.nextSeq = Math.max(p.nextSeq ?? 0, event.seq);
         if (p.thread) p.thread = { ...p.thread, nextSeq: Math.max(p.thread.nextSeq, event.seq) };
-        if (event.event.kind === "lifecycle" && (event.event.payload as { action?: unknown } | null)?.action === "thread.cleared") {          // The epoch changed server-side: the old timeline and its cached tail
+        if (event.event.kind === "lifecycle" && (event.event.payload as { action?: unknown } | null)?.action === "thread.cleared") {
+          // The epoch changed server-side: the old timeline and its cached tail
           // belong to the previous epoch. Cancel any page still in flight so it
           // cannot paint those events back.
           const clearEpoch = (event.event.payload as { clearEpoch?: unknown } | null)?.clearEpoch;

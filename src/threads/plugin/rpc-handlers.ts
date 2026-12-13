@@ -451,8 +451,8 @@ export class ThreadRpcHandlers {
     return outcome.response;
   }
   private moveQueueItem(input: CoreRpcInput<"turns.queue.move">): CoreRpcOutput<"turns.queue.move"> {
-    const thread = this.requireThread(input.threadId, this.normalizeInstance(input.instanceId) ?? this.currentInstanceId());
-    const queueItemId = input.queueItemId as string;
+    const thread = this.requireThread(input.threadId, input.instanceId);
+    const queueItemId = input.queueItemId;
     const outcome = this.deps.db.transaction((db) => {
       const item = db.get<{ id: string; turn_id: string; status: string; round: number }>(
         "SELECT id, turn_id, status, round FROM work_items WHERE id = ? AND thread_id = ?",
@@ -503,7 +503,7 @@ export class ThreadRpcHandlers {
     }, "immediate");
     const items = this.deps.db.transaction((db) => queueItems(db, thread.id), "deferred");
     this.emitEvent(thread, outcome.emitted);
-    return { items: items.slice(0, 500).map((entry) => toRpcWorkItem(entry, entry.attemptGeneration)) };
+    return { items: items.slice(0, 200).map((entry) => toRpcWorkItem(entry, entry.attemptGeneration)) };
   }
   private listRuns(input: CoreRpcInput<"turns.runs.list">): CoreRpcOutput<"turns.runs.list"> {
     this.requireThread(input.threadId, input.instanceId);

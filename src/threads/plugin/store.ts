@@ -174,7 +174,7 @@ export function queueItems(db: DbSession, threadId: string): Array<WorkItem & { 
     `SELECT w.*, a.generation FROM work_items w
      LEFT JOIN attempts a ON a.work_item_id = w.id AND a.status IN ('pending', 'claimed', 'started')
      WHERE w.thread_id = ? AND w.status NOT IN ('completed', 'failed', 'cancelled', 'indeterminate')
-     ORDER BY w.queue_order, w.created_at, w.id`,
+     ORDER BY w.round, w.queue_order, w.created_at, w.id`,
     [threadId],
   ).map((row) => ({ ...toWorkItem(row), attemptGeneration: row.generation ?? 0 }));
 }

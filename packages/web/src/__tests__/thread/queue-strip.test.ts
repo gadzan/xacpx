@@ -53,7 +53,8 @@ describe("QueueStrip", () => {
     expect(wrapper.find('[data-test="queue-strip"]').exists()).toBe(false);
   });
 
-  it("shows a readable member name and omits the raw internal member id", () => {    const wrapper = mount(QueueStrip, {
+  it("shows a readable member name and omits the raw internal member id", () => {
+    const wrapper = mount(QueueStrip, {
       props: {
         items: [item(), item({ id: "queue-2", turnId: "turn-running", state: "running", memberId: "mb_ffdebfe" })],
         members: [{ id: "mb_ffdebfe", name: "Reviewer" }, { id: "mb_unused" }],
@@ -115,5 +116,24 @@ describe("QueueStrip", () => {
     expect((row("q-b").get('[data-test="queue-move-down"]').element as HTMLButtonElement).disabled).toBe(true);
     await row("q-b").get('[data-test="queue-move-down"]').trigger("click");
     expect(wrapper.emitted("move")).toHaveLength(1);
+  });
+
+  it("keeps roundtable rows out of move buttons and target indexes", async () => {
+    const wrapper = mount(QueueStrip, {
+      props: {
+        items: [
+          item({ id: "q-a", turnId: "turn-a" }),
+          item({ id: "q-rt", turnId: "turn-rt", kind: "roundtable" }),
+          item({ id: "q-b", turnId: "turn-b" }),
+        ],
+        allowMove: true,
+      },
+    });
+    const row = (id: string) => wrapper.get(`[data-test="queue-item-${id}"]`);
+    // Roundtable row renders no move affordance...
+    expect(row("q-rt").findAll('[data-test^="queue-move"]')).toHaveLength(0);
+    // ...and does not consume a movable slot: B is movable index 1, not 2.
+    await row("q-b").get('[data-test="queue-move-up"]').trigger("click");
+    expect(wrapper.emitted("move")).toEqual([[{ queueItemId: "q-b", targetIndex: 0 }]]);
   });
 });
