@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { AlertTriangle, Check, ChevronRight, Circle, FileText, Globe, Loader2, Move, Pencil, Search, Terminal, Trash2, Wrench } from "lucide-vue-next";
 import type { ToolStepView } from "../lib/turn-parts";
@@ -9,7 +9,8 @@ import ToolStepDetail from "./ToolStepDetail.vue";
 const LIVE_PREVIEW_LIMIT = 5;
 
 const props = defineProps<{ steps: ToolStepView[] }>();
-const { t } = useI18n();
+const { t, locale } = useI18n();
+const zh = computed(() => String(locale.value).toLowerCase().startsWith("zh"));
 /** null = the component's own default; a boolean is the user's remembered choice. */
 const chosenOpen = ref<boolean | null>(null);
 const expanded = ref<Set<string>>(new Set());
@@ -40,6 +41,34 @@ const bodyVisible = computed(() => running.value || open.value);
 const visibleSteps = computed(() => running.value && !open.value
   ? props.steps.slice(-LIVE_PREVIEW_LIMIT)
   : props.steps);
+const failedOnly = ref(false);
+// Failed-only filters the FULL step list, not just the live preview tail,
+// so an early failure outside the last five stays reachable while running.
+const displayedSteps = computed(() => failedOnly.value
+  ? props.steps.filter((step) => step.status === "error")
+  : visibleSteps.value);
+watch(failed, (count) => { if (count === 0) failedOnly.value = false; });
+const canShowFailedOnly = computed(() => bodyVisible.value && failed.value > 0 && failed.value < props.steps.length);
+const canShowExpandAll = computed(() => bodyVisible.value && displayedSteps.value.length >= 2);
+const toolbarVisible = computed(() => canShowFailedOnly.value || canShowExpandAll.value);
+const allExpanded = computed(() => displayedSteps.value.length > 0
+  && displayedSteps.value.every((step) => expanded.value.has(step.toolCallId)));
+function toggleFailedOnly(): void {
+  failedOnly.value = !failedOnly.value;
+  if (failedOnly.value) chosenOpen.value = true;
+}
+function toggleExpandAll(): void {
+  if (!allExpanded.value) {
+    chosenOpen.value = true;
+    const next = new Set(expanded.value);
+    for (const step of displayedSteps.value) next.add(step.toolCallId);
+    expanded.value = next;
+  } else {
+    const next = new Set(expanded.value);
+    for (const step of displayedSteps.value) next.delete(step.toolCallId);
+    expanded.value = next;
+  }
+}
 
 function formatDuration(ms: number): string {
   if (ms < 1000) return `${Math.round(ms)}ms`;
@@ -94,9 +123,26 @@ function toggleRow(id: string): void {
         />
       </span>
     </button>
+    <div v-if="toolbarVisible" class="tool-panel-toolbar">
+      <button
+        v-if="canShowExpandAll"
+        type="button"
+        data-test="tool-call-expand-all"
+        class="tool-panel-toolbar-button"
+        @click="toggleExpandAll"
+      >{{ allExpanded ? (zh ? "全部收起" : "Collapse all") : (zh ? "全部展开" : "Expand all") }}</button>
+      <button
+        v-if="canShowFailedOnly"
+        type="button"
+        data-test="tool-call-failed-only"
+        class="tool-panel-toolbar-button"
+        :aria-pressed="failedOnly"
+        @click="toggleFailedOnly"
+      >{{ zh ? `仅看失败 (${failed})` : `Failed only (${failed})` }}</button>
+    </div>
     <Transition name="work-fold">
       <ul v-if="bodyVisible" class="work-body my-1 ml-2 min-w-0 space-y-0.5 border-l-2 border-hairline py-0.5 pl-3">
-        <li v-for="step in visibleSteps" :key="step.toolCallId" class="min-w-0">
+        <li v-for="step in displayedSteps" :key="step.toolCallId" class="min-w-0">
           <button
             type="button"
             data-test="tool-row"
@@ -166,6 +212,38 @@ function toggleRow(id: string): void {
 .tool-status-label {
   white-space: nowrap;
 }
+.tool-panel-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .375rem;
+  margin: .25rem 0 .125rem .5rem;
+}
+.tool-panel-toolbar-button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.75rem;
+  padding: .125rem .5rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--fg-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.tool-panel-toolbar-button:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.tool-panel-toolbar-button[aria-pressed="true"] {
+  background: rgb(var(--c-danger) / .12);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.tool-panel-toolbar-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
 .work-fold-enter-active,
 .work-fold-leave-active {
   transition: opacity var(--dur-base, 180ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1)), transform var(--dur-base, 180ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1));
@@ -174,6 +252,15 @@ function toggleRow(id: string): void {
 .work-fold-leave-to {
   opacity: 0;
   transform: translateY(-0.125rem);
+}
+@media (max-width: 480px), (pointer: coarse) {
+  .tool-panel-toolbar-button {
+    min-height: 2.75rem;
+    padding: .375rem .75rem;
+  }
+  .tool-panel-toolbar {
+    margin-left: .25rem;
+  }
 }
 @media (max-width: 639px) {
   .tool-status-label {
@@ -202,7 +289,8 @@ function toggleRow(id: string): void {
   .work-chevron,
   .row-chevron,
   .work-fold-enter-active,
-  .work-fold-leave-active {
+  .work-fold-leave-active,
+  .tool-panel-toolbar-button {
     transition: none;
   }
 }
