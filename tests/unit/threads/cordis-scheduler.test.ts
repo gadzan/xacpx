@@ -642,38 +642,41 @@ test("turns.queue.move rejects round>1 work and round-1 moves keep list order ro
   const threadId = created.thread.id;
   await kernel.rpc.dispatch("participants.mutate", { instanceId: "i1", threadId, action: "add", botId: "beta" });
   await kernel.rpc.dispatch("policies.update", { instanceId: "i1", threadId, collaboration: "roundtable" });
+  // Real 2-round routing: policy.settings.rounds is read by the thread
+  // route when collaboration is roundtable (threads-plugin route()).
+  await kernel.rpc.dispatch("threads.update", { instanceId: "i1", threadId, settings: { rounds: 2 } });
   const sent = await send(kernel, threadId, "roundtable turn", "qm-rt-1");
   for (let i = 0; i < 200 && !releaseRound1; i += 1) await Bun.sleep(5);
   expect(releaseRound1).toBeDefined();
 
-  // Round-2 work is materialized by routing after round 1 settles, so while
-  // blocked the router has not created it yet: the move must still conflict
-  // for any round>1 id, probed via the runs detail once released below.
+  // With rounds=2 configured, routing materializes round-1 and round-2
+  // work up front for every selected member.
   const listed = await kernel.rpc.dispatch("turns.queue.list", { instanceId: "i1", threadId }) as {
     items: Array<{ id: string; kind: string; state: string }>;
   };
-  expect(listed.items.find((item) => item.kind === "roundtable")).toBeUndefined();
+  const round2 = listed.items.find((item) => item.kind === "roundtable")!;
+  expect(round2).toBeDefined();
+  expect(round2.state).toBe("queued");
+  await expect(kernel.rpc.dispatch("turns.queue.move", {
+    instanceId: "i1", threadId, queueItemId: round2.id, targetIndex: 0,
+  })).rejects.toMatchObject({ code: "conflict" });
 
   // A second prompt turn queues its round-1 items behind the roundtable;
-  // moving one of them must never surface it ahead of later-round items.
+  // moving one of them must never surface it ahead of the round-2 items.
   const queued = await send(kernel, threadId, "queued after roundtable", "qm-rt-2");
   const before = await kernel.rpc.dispatch("turns.queue.list", { instanceId: "i1", threadId }) as {
-    items: Array<{ id: string; turnId: string; kind: string }[]>;
+    items: Array<{ id: string; turnId: string; kind: string }>;
   };
   const movable = before.items.find((item) => item.turnId === queued.turn.id)!;
   const moved = await kernel.rpc.dispatch("turns.queue.move", {
     instanceId: "i1", threadId, queueItemId: movable.id, targetIndex: 0,
   }) as { items: Array<{ turnId: string; kind: string }> };
   expect(moved.items[0]!.kind).toBe("member-turn");
+  // Every round-1 item still precedes every round-2 item after the move.
+  const kinds = moved.items.map((item) => item.kind);
+  const lastRound1 = kinds.lastIndexOf("member-turn");
+  const firstRound2 = kinds.indexOf("roundtable");
+  expect(firstRound2).toBeGreaterThan(lastRound1);
   releaseRound1!();
   await Bun.sleep(120);
-  const detail = await kernel.rpc.dispatch("turns.runs.get", { instanceId: "i1", threadId, runId: sent.turn.id }) as {
-    workItems: Array<{ id: string; kind: string }>;
-  };
-  const round2 = detail.workItems.find((item) => item.kind === "roundtable");
-  if (round2) {
-    await expect(kernel.rpc.dispatch("turns.queue.move", {
-      instanceId: "i1", threadId, queueItemId: round2.id, targetIndex: 0,
-    })).rejects.toMatchObject({ code: "conflict" });
-  }
 });

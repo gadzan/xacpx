@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "bun:sqlite";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -201,7 +201,7 @@ describe("atomic thread creation", () => {
     const path = join(dir, "legacy.db");
     try {
       // A pre-queue_order database: work_items exists without the column.
-      const legacy = new DatabaseSync(path);
+      const legacy = new Database(path);
       legacy.exec(`CREATE TABLE work_items (
         id TEXT PRIMARY KEY,
         turn_id TEXT NOT NULL,
