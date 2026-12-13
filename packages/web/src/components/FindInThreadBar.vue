@@ -8,14 +8,19 @@ const props = withDefaults(defineProps<{
   query: string;
   matchCount: number;
   activeIndex: number;
+  /** True while earlier pages remain unloaded (same scope as the pane). */
+  hasMore?: boolean;
+  /** Existing older-page load is in flight; entry stays visible but disabled. */
+  loadingOlder?: boolean;
   locale?: ThreadLocale | string;
-}>(), { activeIndex: 0 });
+}>(), { activeIndex: 0, hasMore: false, loadingOlder: false });
 
 const emit = defineEmits<{
   "update:query": [value: string];
   previous: [];
   next: [];
   close: [];
+  loadOlder: [];
 }>();
 
 const { locale: i18nLocale } = useI18n();
@@ -33,6 +38,8 @@ let composedValue: string | null = null;
 
 const hasQuery = computed(() => props.query.trim().length > 0);
 const hasMatches = computed(() => props.matchCount > 0);
+const showLoadEarlier = computed(() => hasQuery.value && !hasMatches.value && props.hasMore);
+const loadEarlierLabel = computed(() => copy("Load earlier messages", "载入更早消息"));
 const countTone = computed(() => !hasQuery.value ? "muted" : hasMatches.value ? "matches" : "danger");
 const countLabel = computed(() => {
   if (!hasQuery.value) return "0 / 0";
@@ -139,6 +146,16 @@ onMounted(focusInput);
       @click="emit('next')"
     ><ChevronDown :size="15" aria-hidden="true" /></button>
     <button
+      v-if="showLoadEarlier"
+      type="button"
+      class="find-in-thread-load-earlier"
+      data-test="find-in-thread-load-earlier"
+      :aria-label="loadEarlierLabel"
+      :title="loadEarlierLabel"
+      :disabled="loadingOlder"
+      @click="emit('loadOlder')"
+    >{{ loadEarlierLabel }}</button>
+    <button
       type="button"
       class="find-in-thread-button find-in-thread-close"
       data-test="find-in-thread-close"
@@ -219,6 +236,21 @@ onMounted(focusInput);
   color: var(--danger);
 }
 
+.find-in-thread-load-earlier {
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--accent);
+  padding: 0.25rem 0.5rem;
+  font: inherit;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.find-in-thread-load-earlier:hover:not(:disabled) { background: var(--fill-hover); }
+.find-in-thread-load-earlier:disabled { opacity: 0.45; cursor: not-allowed; }
 .find-in-thread-button {
   display: inline-grid;
   flex: none;

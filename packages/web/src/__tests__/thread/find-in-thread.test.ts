@@ -231,6 +231,148 @@ describe("find in thread", () => {
     expect(need(document.body, '[data-test="find-in-thread-count"]').getAttribute("data-tone")).toBe("muted");
   });
 
+  it("offers loading earlier messages only with a query, no loaded match, and more pages", async () => {
+    const { wrapper } = makeTimeline([event("a1", 5, "alpha")]);
+    await wrapper.setProps({ hasMore: true });
+    await rendered();
+    ctrlF(document);
+    await rendered();
+    // No query yet: no load-earlier affordance.
+    expect(document.body.querySelector('[data-test="find-in-thread-load-earlier"]')).toBeNull();
+    type("zebraquill-4815");
+    await rendered();
+    expect(count(document.body)).toBe("0 / 0");
+    const loadBtn = need<HTMLButtonElement>(document.body, '[data-test="find-in-thread-load-earlier"]');
+    expect(loadBtn.disabled).toBe(false);
+    loadBtn.click();
+    await rendered();
+    expect(wrapper.emitted("loadOlder")).toHaveLength(1);
+    // A match in the loaded window hides the entry again (existing navigation stays).
+    type("alpha");
+    await rendered();
+    expect(count(document.body)).toBe("1 / 1");
+    expect(document.body.querySelector('[data-test="find-in-thread-load-earlier"]')).toBeNull();
+  });
+
+  it("after one load-earlier click, an async page landing past the find debounce auto-jumps to the unique hit without retyping", async () => {
+    const loaded = [event("a1", 5, "alpha")];
+    const { wrapper } = makeTimeline(loaded);
+    await wrapper.setProps({ hasMore: true });
+    await rendered();
+    ctrlF(document);
+    await rendered();
+    type("zebraquill-4815");
+    await rendered();
+    expect(count(document.body)).toBe("0 / 0");
+    const scrolledRows: Array<string | null> = [];
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+      scrolledRows.push(this.getAttribute("data-event-id"));
+    };
+    try {
+      need<HTMLButtonElement>(document.body, '[data-test="find-in-thread-load-earlier"]').click();
+      await rendered();
+      expect(wrapper.emitted("loadOlder")).toHaveLength(1);
+      // Parent page fetch resolves well past scheduleFindScroll's 120ms debounce:
+      // prepend the older page carrying the unique phrase, without retyping.
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      await wrapper.setProps({ events: [event("a0", 1, "early zebraquill-4815 here"), ...loaded] });
+      await rendered();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await rendered();
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
+    expect(count(document.body)).toBe("1 / 1");
+    const active = need(document.body, '[data-find-active="true"]');
+    expect(active.getAttribute("data-event-id")).toBe("a0");
+    expect(document.body.querySelectorAll('[data-find-active="true"]')).toHaveLength(1);
+    expect(scrolledRows).toContain("a0");
+  });
+
+  it("an ordinary top load-earlier keeps the prepend anchor and does not steal the view to a loaded hit", async () => {
+    const loaded = [event("a1", 5, "alpha zebraquill-4815")];
+    const { wrapper, scroller } = makeTimeline(loaded);
+    await wrapper.setProps({ hasMore: true });
+    await rendered();
+    ctrlF(document);
+    await rendered();
+    type("zebraquill-4815");
+    await rendered();
+    expect(count(document.body)).toBe("1 / 1");
+    // Settle the pending 120ms find debounce first (explicit next-match
+    // navigation consumes it), so its later firing cannot be mistaken for
+    // the ordinary pagination's scroll below.
+    press(input(bar(document.body)!), { key: "Enter" });
+    await rendered();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await rendered();
+    const scrolledRows: Array<string | null> = [];
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+      scrolledRows.push(this.getAttribute("data-event-id"));
+    };
+    try {
+      // Ordinary top-of-timeline entry (not the find-bar click).
+      const topBtn = document.querySelector<HTMLButtonElement>('[data-test="thread-timeline-older"]');
+      if (!topBtn) throw new Error("top load-earlier button not found");
+      (topBtn as HTMLButtonElement).click();
+      await rendered();
+      expect(wrapper.emitted("loadOlder")).toHaveLength(1);
+      await wrapper.setProps({ events: [event("a0", 1, "older zebraquill-4815 page"), ...loaded] });
+      await rendered();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await rendered();
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
+    // Anchor kept: no find-locate scroll was issued for the newly loaded hit.
+    expect(scrolledRows).not.toContain("a0");
+    // findActive is an ordinal index the prepend does not renumber: the
+    // original hit was 1st of 1, so it stays displayed as 1st of 2.
+    expect(count(document.body)).toBe("1 / 2");
+  });
+
+  it("a failed find-bar load leaves no intent behind for the next ordinary top load", async () => {
+    const loaded = [event("a1", 5, "alpha")];
+    const { wrapper } = makeTimeline(loaded);
+    await wrapper.setProps({ hasMore: true });
+    await rendered();
+    ctrlF(document);
+    await rendered();
+    type("zebraquill-4815");
+    await rendered();
+    expect(count(document.body)).toBe("0 / 0");
+    // Find-bar click: intent armed, but this page fetch never lands (no prepend).
+    need<HTMLButtonElement>(document.body, '[data-test="find-in-thread-load-earlier"]').click();
+    await rendered();
+    expect(wrapper.emitted("loadOlder")).toHaveLength(1);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await rendered();
+    const scrolledRows: Array<string | null> = [];
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+      scrolledRows.push(this.getAttribute("data-event-id"));
+    };
+    try {
+      // Ordinary top entry now starts its own load: it must clear the stale
+      // find intent at entry so this landing cannot steal the scroll.
+      const topBtn = document.querySelector<HTMLButtonElement>('[data-test="thread-timeline-older"]');
+      if (!topBtn) throw new Error("top load-earlier button not found");
+      (topBtn as HTMLButtonElement).click();
+      await rendered();
+      expect(wrapper.emitted("loadOlder")).toHaveLength(2);
+      await wrapper.setProps({ events: [event("a0", 1, "older zebraquill-4815 page"), ...loaded] });
+      await rendered();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await rendered();
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
+    expect(scrolledRows).not.toContain("a0");
+    expect(count(document.body)).toBe("1 / 1");
+  });
+
   it("ignores composition input and IME Enter until the composition ends", async () => {
     makeTimeline([event("a1", 1, "alpha"), event("a2", 2, "beta")]);
     ctrlF(document);
