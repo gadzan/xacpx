@@ -182,4 +182,58 @@ describe("BotAutomationsSubpage", () => {
     }, { instanceId: "i1" });
     expect(wrapper.text()).toContain("Renamed automation");
   });
+
+  it("keeps a non-hourly interval untouched when editing only name and text, and sends hourly when explicitly picked", async () => {
+    let current = { ...job("a"), text: "Initial instruction", trigger: { type: "interval" as const, ms: 300_000 } };
+    const rpc = vi.fn(async (method: string, input: unknown) => {
+      if (method === "plugin.scheduler.list") return { jobs: [current] };
+      if (method === "plugin.scheduler.update") {
+        const patch = input as { name?: string; text?: string; trigger?: { type: "interval"; ms: number } };
+        current = {
+          ...current,
+          name: patch.name ?? current.name,
+          text: patch.text ?? current.text,
+          trigger: patch.trigger ?? current.trigger,
+        };
+        return { job: current };
+      }
+      return {};
+    });
+    const wrapper = render(rpc);
+    await flushPromises();
+
+    await wrapper.get('[data-test="bot-automation-edit"]').trigger("click");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    // The row itself must not claim "hourly" for a 5-minute interval...
+    expect(wrapper.get('[data-test="bot-automation-row"]').text()).toContain("每 5 分钟");
+    // ...and the edit preset must offer keep-current as the initial choice.
+    const presetSelect = wrapper.get('[data-test="bot-automations-preset"]').element as HTMLSelectElement;
+    expect(presetSelect.value).toBe("keep-interval");
+    // jsdom freezes dynamically inserted option text at insertion time, so
+    // assert the option exists for the exact spacing instead of its minutes:
+    // the value-level guarantees below (no trigger sent / hourly sent) are
+    // the behavioral contract; real browsers re-render the text correctly.
+    expect([...presetSelect.options].map((option) => option.value)).toContain("keep-interval");
+
+    await wrapper.get('[data-test="bot-automations-name"]').setValue("Renamed automation");
+    await wrapper.get('[data-test="bot-automations-form"]').trigger("submit");
+    await flushPromises();
+    expect(rpc).toHaveBeenCalledWith("plugin.scheduler.update", {
+      id: "a",
+      name: "Renamed automation",
+      text: "Initial instruction",
+    }, { instanceId: "i1" });
+    expect(current.trigger).toEqual({ type: "interval", ms: 300_000 });
+    rpc.mockClear();
+
+    await wrapper.get('[data-test="bot-automation-edit"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="bot-automations-preset"]').setValue("hourly");
+    await wrapper.get('[data-test="bot-automations-form"]').trigger("submit");
+    await flushPromises();
+    expect(rpc).toHaveBeenCalledWith("plugin.scheduler.update", expect.objectContaining({
+      trigger: { type: "interval", ms: 3_600_000 },
+    }), { instanceId: "i1" });
+  });
 });

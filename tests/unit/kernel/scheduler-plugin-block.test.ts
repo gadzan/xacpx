@@ -675,6 +675,49 @@ test("plugin.scheduler.runNow handled by an extension does not overwrite the pre
   expect(after.lastDispatchedTurnId).toBe(first.job.lastDispatchedTurnId);
 });
 
+test("plugin.scheduler.runNow refuses a job deleted while extensions ran instead of dispatching an orphan turn", async () => {
+  const root = tempRoot();
+  let entered!: () => void;
+  let release!: () => void;
+  const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const slowPlugin = Object.assign((ctx: Context) => {
+    ctx.kernelExtensions.registerSchedulerExecutionHandler({
+      id: "acme:slow-manual-handler",
+      async execute(input: SchedulerExecutionInput) {
+        if (input.job.text.includes("slow-delete")) {
+          entered();
+          await gate;
+        }
+        return false;
+      },
+    });
+  }, { inject: ["kernelExtensions"] as const });
+
+  const { boot, prompts } = await start(root, {
+    schedulerPlugin: { tickMs: 60_000 },
+    plugins: [{ id: "slow-handler-test", name: "Slow Handler Test", version: "1.0.0", component: slowPlugin }],
+  });
+  await boot.plugins.set("slow-handler-test", true);
+  const threadId = await createThread(boot);
+  const created = await boot.rpc.dispatch("plugin.scheduler.create", {
+    threadId,
+    name: "Doomed job",
+    text: "slow-delete payload",
+    trigger: { type: "cron", expression: "0 9 * * *" },
+    enabled: false,
+  }) as { job: SchedulerJob };
+
+  const pending = boot.rpc.dispatch("plugin.scheduler.runNow", { id: created.job.id });
+  await enteredPromise;
+  await boot.rpc.dispatch("plugin.scheduler.delete", { id: created.job.id });
+  release();
+
+  await expect(pending).rejects.toMatchObject({ code: "not-found" });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(prompts).toHaveLength(0);
+});
+
 test("plugin.scheduler.update edits name, text, trigger, and threadId while preserving dispatch history and validating inputs", async () => {
   const root = tempRoot();
   const { boot } = await start(root, { schedulerPlugin: { tickMs: 60_000 } });

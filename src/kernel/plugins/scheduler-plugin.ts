@@ -328,6 +328,10 @@ export const schedulerPlugin: KernelPlugin<SchedulerPluginOptions> = (ctx, optio
     if (extResult.aborted) throw new RpcError("aborted", "scheduled job execution was aborted");
     let dispatchedTurnId: string | null = null;
     if (!extResult.handled) {
+      // Like tick()'s stillRunnable re-check: the job may have been deleted
+      // while extensions ran, and a manual run must not orphan a turn into
+      // a thread for a job that no longer exists.
+      if (!jobExists(row.id)) throw new RpcError("not-found", `scheduled job not found: ${row.id}`);
       await ctx.rpc.dispatch("threads.get", { instanceId: execution.instanceId, threadId: row.thread_id });
       if (disposed) throw new RpcError("unavailable", "scheduler plugin is shutting down");
       const sent = await ctx.rpc.dispatch("turns.send", {

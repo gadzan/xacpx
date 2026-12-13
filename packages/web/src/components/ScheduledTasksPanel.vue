@@ -42,7 +42,7 @@ interface SchedulerThread {
 }
 
 type AudienceFilter = "all" | "bot" | "session";
-type CreationPreset = "daily" | "hourly" | "once" | "cron";
+type CreationPreset = "daily" | "hourly" | "once" | "cron" | "keep-interval";
 
 interface TaskOwner {
   name: string;
@@ -108,6 +108,7 @@ const disabled = ref(false);
 const composerOpen = ref(false);
 const editingJob = ref<OwnedScheduledJob | null>(null);
 const editingTriggerKey = ref("");
+const editingIntervalMs = ref<number | null>(null);
 const threadId = ref("");
 const text = ref("");
 const name = ref("");
@@ -125,12 +126,14 @@ function toLocalDateTimeInput(iso: string): string {
 }
 
 function triggerFormKey(): string {
-  return `${creationPreset.value}|${onceAt.value}|${cron.value.trim()}`;
+  const intervalPart = editingJob.value?.trigger.type === "interval" ? editingJob.value.trigger.ms : "";
+  return `${creationPreset.value}|${onceAt.value}|${cron.value.trim()}|${intervalPart}`;
 }
 
 function resetForm(): void {
   editingJob.value = null;
   editingTriggerKey.value = "";
+  editingIntervalMs.value = null;
   threadId.value = "";
   text.value = "";
   name.value = "";
@@ -159,7 +162,11 @@ function startEdit(job: OwnedScheduledJob): void {
     onceAt.value = toLocalDateTimeInput(job.trigger.at);
     cron.value = "0 9 * * *";
   } else if (job.trigger.type === "interval") {
-    creationPreset.value = "hourly";
+    // A non-hourly interval must not be mislabelled as the hourly preset:
+    // keep-interval records the exact original spacing so leaving the
+    // preset untouched sends no trigger at all.
+    creationPreset.value = job.trigger.ms === 3_600_000 ? "hourly" : "keep-interval";
+    editingIntervalMs.value = job.trigger.ms;
     onceAt.value = "";
     cron.value = "0 9 * * *";
   } else if (job.trigger.expression === "0 9 * * *") {
@@ -377,7 +384,10 @@ async function runNow(job: OwnedScheduledJob): Promise<void> {
       toggleErrors.value = { ...toggleErrors.value, [job.id]: `${label} ${message}` };
     }
   } finally {
-    if (!disposed && epoch === loadEpoch) {
+    // Always release this row's pending mark: a load() triggered by another
+    // row bumps loadEpoch, and gating on it would strand this spinner.
+    // Switching instances clears the whole set in the watcher.
+    if (!disposed) {
       const nextPending = new Set(pendingRunIds.value);
       nextPending.delete(job.id);
       pendingRunIds.value = nextPending;
@@ -395,6 +405,7 @@ async function create(): Promise<void> {
   if (triggerChanged) {
     if (creationPreset.value === "daily") trigger = { type: "cron", expression: "0 9 * * *" };
     else if (creationPreset.value === "hourly") trigger = { type: "interval", ms: 3_600_000 };
+    else if (creationPreset.value === "keep-interval") trigger = { type: "interval", ms: editingIntervalMs.value ?? 3_600_000 };
     else if (creationPreset.value === "once") {
       if (!onceAt.value) return;
       trigger = { type: "once", at: new Date(onceAt.value).toISOString() };
@@ -632,7 +643,7 @@ const overrideContextKey = computed(() => [
           <label class="field"><span>{{ zh ? "会话" : "Thread" }}</span><select v-model="threadId" data-test="scheduled-thread"><option value="">—</option><option v-for="thread in threadOptions" :key="thread.id" :value="thread.id">{{ thread.title || thread.id }}</option></select></label>
           <label class="field"><span>{{ zh ? "名称" : "Name" }}</span><input v-model="name" data-test="scheduled-name" /></label>
           <label class="field"><span>{{ zh ? "内容" : "Prompt" }}</span><textarea v-model="text" rows="3" required data-test="scheduled-text" /></label>
-          <label class="field"><span>{{ zh ? "常用预设" : "Preset" }}</span><select v-model="creationPreset" data-test="scheduled-trigger"><option value="daily">{{ zh ? "每天 09:00" : "Every day at 09:00" }}</option><option value="hourly">{{ zh ? "每小时" : "Every hour" }}</option><option value="once">{{ zh ? "一次性" : "Once" }}</option><option value="cron">{{ zh ? "自定义 Cron" : "Custom Cron" }}</option></select></label>
+          <label class="field"><span>{{ zh ? "常用预设" : "Preset" }}</span><select v-model="creationPreset" data-test="scheduled-trigger"><option value="daily">{{ zh ? "每天 09:00" : "Every day at 09:00" }}</option><option value="hourly">{{ zh ? "每小时" : "Every hour" }}</option><option v-if="creationPreset === 'keep-interval'" value="keep-interval">{{ zh ? `保持当前（每 ${Math.round((editingIntervalMs ?? 0) / 60_000)} 分钟）` : `Keep current (every ${Math.round((editingIntervalMs ?? 0) / 60_000)} minutes)` }}</option><option value="once">{{ zh ? "一次性" : "Once" }}</option><option value="cron">{{ zh ? "自定义 Cron" : "Custom Cron" }}</option></select></label>
           <label v-if="creationPreset === 'once'" class="field"><span>{{ zh ? "时间" : "Time" }}</span><input v-model="onceAt" type="datetime-local" data-test="scheduled-once" /></label>
           <label v-else-if="creationPreset === 'cron'" class="field"><span>Cron</span><input v-model="cron" placeholder="0 9 * * *" data-test="scheduled-cron" /></label>
           <div class="task-composer-actions">
