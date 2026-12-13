@@ -888,3 +888,70 @@ test("threads.clear resets queue_paused so an emptied thread does not stay pause
   expect(cleared.thread.queuePaused).toBeFalsy();
   expect((await kernel.rpc.dispatch("turns.queue.list", { instanceId: "i1", threadId }) as { paused?: boolean }).paused).toBe(false);
 });
+
+test("turns.queue.merge rejects multi-member fan-out turns sharing one turnId", async () => {
+  // Locks the single-work-item guard: a group prompt that fans out to two
+  // members produces two work_items under one turnId; merging either must
+  // conflict (deleting the turnWorkItems.length!==1 guard turns this red).
+  const received: string[] = [];
+  let releaseFirst: (() => void) | undefined;
+  const engine = runtimeEngine({
+    prompt: async (input: EnginePromptInput) => {
+      received.push(input.text);
+      if (input.text === "fanout gatekeeper") {
+        await new Promise<void>((resolve) => { releaseFirst = resolve; });
+      }
+      return { text: `ok:${input.text}` };
+    },
+  });
+  const { kernel } = await setup(engine, { maxConcurrent: 1 });
+  const created = await kernel.rpc.dispatch("threads.create", { instanceId: "i1", kind: "group", agent: "alpha" }) as { thread: { id: string } };
+  const threadId = created.thread.id;
+  await kernel.rpc.dispatch("participants.mutate", { instanceId: "i1", threadId, action: "add", botId: "beta" });
+  await kernel.rpc.dispatch("policies.update", { instanceId: "i1", threadId, collaboration: "roundtable" });
+  // Real fan-out needs 2 rounds materialized up front (same setup as the
+  // roundtable move guard): round 1 lands one work_item per member.
+  await kernel.rpc.dispatch("threads.update", { instanceId: "i1", threadId, settings: { rounds: 2 } });
+
+  const gate = await send(kernel, threadId, "fanout gatekeeper", "qmerge-fo-1");
+  for (let i = 0; i < 200 && !releaseFirst; i += 1) await Bun.sleep(5);
+  expect(releaseFirst).toBeDefined();
+
+  // Queued while the gatekeeper runs: fans out to two members, one turnId.
+  // Routing materializes asynchronously behind the blocked gatekeeper, so
+  // poll until both queued fan-out rows are visible.
+  const fan = await send(kernel, threadId, "fanout body", "qmerge-fo-2");
+  const listFan = async () => await kernel.rpc.dispatch("turns.queue.list", { instanceId: "i1", threadId }) as {
+    items: Array<{ id: string; turnId: string; state: string }>;
+  };
+  let fanItems: Awaited<ReturnType<typeof listFan>>["items"] = [];
+  for (let i = 0; i < 100; i += 1) {
+    fanItems = (await listFan()).items.filter((entry) => entry.turnId === fan.turn.id);
+    if (fanItems.length >= 2) break;
+    await Bun.sleep(10);
+  }
+  // 2 rounds x 2 members materialize under one turnId; the first two are
+  // the queued round-1 rows (queue.list is round-ascending).
+  expect(fanItems.length).toBeGreaterThanOrEqual(2);
+  expect(fanItems.every((entry) => entry.state === "queued")).toBe(true);
+  const fanRound1 = fanItems.slice(0, 2);
+
+  // Merging the two fan-out rows (adjacent, same turn) must conflict.
+  await expect(kernel.rpc.dispatch("turns.queue.merge", {
+    instanceId: "i1", threadId, queueItemIds: fanRound1.map((entry) => entry.id),
+  })).rejects.toMatchObject({ code: "conflict" });
+
+  // And merging a fan-out row with its preceding queued neighbour conflicts too.
+  const solo = await send(kernel, threadId, "fanout solo neighbour", "qmerge-fo-3");
+  const relisted = await kernel.rpc.dispatch("turns.queue.list", { instanceId: "i1", threadId }) as {
+    items: Array<{ id: string; turnId: string }>;
+  };
+  const soloItem = relisted.items.find((entry) => entry.turnId === solo.turn.id)!;
+  const firstFan = relisted.items.find((entry) => entry.turnId === fan.turn.id)!;
+  await expect(kernel.rpc.dispatch("turns.queue.merge", {
+    instanceId: "i1", threadId, queueItemIds: [soloItem.id, firstFan.id],
+  })).rejects.toMatchObject({ code: "conflict" });
+
+  releaseFirst!();
+  await Bun.sleep(120);
+});

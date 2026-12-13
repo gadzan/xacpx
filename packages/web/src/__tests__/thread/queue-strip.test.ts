@@ -250,6 +250,43 @@ describe("QueueStrip", () => {
     expect(disabled.findAll('[data-test="queue-merge"]')).toHaveLength(0);
   });
 
+  it("hides merge for a multi-member fan-out turn shared by adjacent rows", () => {
+    // Two queued rows can share one turnId when a group prompt fans out to
+    // multiple members; the server rejects merging either row, so neither
+    // may render the button (single work_item per turn only).
+    const wrapper = mount(QueueStrip, {
+      props: {
+        items: [
+          item({ id: "q-a", turnId: "turn-shared", memberId: "member-1" }),
+          item({ id: "q-b", turnId: "turn-shared", memberId: "member-2" }),
+        ],
+        events: [
+          makeEvent("t1", 1, { turnId: "turn-shared", payload: { text: "shared prompt", role: "user" } }),
+        ],
+        allowMerge: true,
+      },
+    });
+    expect(wrapper.findAll('[data-test="queue-merge"]')).toHaveLength(0);
+
+    // A single-item turn beside the fan-out still merges normally, proving
+    // the count guard targets fan-out only.
+    const mixed = mount(QueueStrip, {
+      props: {
+        items: [
+          item({ id: "q-solo", turnId: "turn-solo" }),
+          item({ id: "q-a", turnId: "turn-shared", memberId: "member-1" }),
+          item({ id: "q-b", turnId: "turn-shared", memberId: "member-2" }),
+        ],
+        events: [
+          makeEvent("t1", 1, { turnId: "turn-solo", payload: { text: "solo", role: "user" } }),
+          makeEvent("t1", 2, { turnId: "turn-shared", payload: { text: "shared prompt", role: "user" } }),
+        ],
+        allowMerge: true,
+      },
+    });
+    expect(mixed.findAll('[data-test="queue-merge"]')).toHaveLength(0);
+  });
+
   it("localizes the merge label", () => {
     const wrapper = mount(QueueStrip, {
       props: {

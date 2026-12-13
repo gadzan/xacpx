@@ -258,10 +258,16 @@ function editItem(item: WorkItem): void {
 
 // Merge mirrors edit eligibility on both neighbours and additionally
 // fails closed on attachments, exactly like the server guard.
+const turnItemCounts = computed(() => {
+  const counts = new Map<string, number>();
+  for (const item of props.items) counts.set(item.turnId, (counts.get(item.turnId) ?? 0) + 1);
+  return counts;
+});
 function isMergeable(item: WorkItem): boolean {
   return props.allowMerge
     && item.state === "queued"
     && item.kind !== "roundtable"
+    && (turnItemCounts.value.get(item.turnId) ?? 0) === 1
     && turnTextState.value.editable.has(item.turnId)
     && !turnTextState.value.hasAttachments.has(item.turnId);
 }
