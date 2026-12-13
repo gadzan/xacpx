@@ -271,6 +271,69 @@ describe("wave17 collab bus", () => {
     }
   });
 
+  test("settles the autoReturn child as failed when the archived source cannot receive the reply", async () => {
+    await stop();
+    root = tempRoot("xacpx-wave17-return-archive-");
+    prompts = [];
+    let releaseDelegate!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseDelegate = resolve; });
+    let gated = false;
+    instance = await boot(root, () => engine(async (input: EnginePromptInput) => {
+      prompts.push(input.text);
+      if (!gated && input.text.includes("[COLLAB DELEGATE]")) {
+        gated = true;
+        await gate;
+      }
+      return { text: "DELEGATE-RESULT" };
+    }));
+    try {
+      const source = await thread("direct", "Archive source", "archive-source");
+      const target = await thread("direct", "Archive target", "archive-target");
+      const delegated = (await collab("plugin.collab.delegate", {
+        sourceThreadId: source,
+        targetThreadId: target,
+        task: "do the thing",
+        autoReturn: true,
+        correlationId: "corr-return-archive",
+      })).envelope as Envelope;
+      expect(delegated.status).toBe("running");
+
+      // Archive the source while the delegated turn is still in flight: the
+      // archive does not interrupt the running turn, but the return leg's
+      // turns.send to the archived source cannot be accepted.
+      const srcBefore = (await instance.rpc.dispatch("threads.get", {
+        instanceId: INSTANCE, threadId: source,
+      })) as { thread: { revision: number } };
+      await instance.rpc.dispatch("threads.archive", {
+        instanceId: INSTANCE, threadId: source, archived: true, expectedRevision: srcBefore.thread.revision,
+      });
+
+      releaseDelegate();
+      const parent = await settle(delegated.id, target);
+      expect(parent.status).toBe("completed");
+      expect(parent.replyText).toBe("DELEGATE-RESULT");
+
+      let child: Envelope | undefined;
+      for (let attempt = 0; attempt < 200 && !child; attempt += 1) {
+        const all = (await collab("plugin.collab.list", {
+          correlationId: "corr-return-archive",
+          limit: 20,
+        })).envelopes as Envelope[];
+        child = all.find((e) => e.parentEnvelopeId === delegated.id);
+        if (!child) await Bun.sleep(10);
+      }
+      if (!child) throw new Error("return envelope was not created");
+      // The child was inserted before its dispatch failed; it must settle to
+      // failed instead of hanging on the insert-time "sent" status forever.
+      // The parent result above stays untouched, and nothing is retried.
+      expect(child.status).toBe("failed");
+      expect(child.targetTurnId).toBeUndefined();
+      expect(child.settledAt).toBeDefined();
+    } finally {
+      await stop();
+    }
+  });
+
   test("delegates Bot to Session with autoReturn reply delivered to the source", async () => {
     const bot = await thread("direct", "Worker bot", "worker-bot");
     const session = await thread("direct", "Review session", "reviewer-bot");
