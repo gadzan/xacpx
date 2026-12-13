@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Activity, Check, Copy, GitFork, TriangleAlert } from "lucide-vue-next";
+import { Activity, CalendarClock, Check, Copy, GitFork, TriangleAlert } from "lucide-vue-next";
 import type { Thread, ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import TranscriptRow from "../components/TranscriptRow.vue";
 import StreamMarkdown from "../components/StreamMarkdown.vue";
@@ -50,13 +50,18 @@ const props = withDefaults(defineProps<{
    *  stands down for that one id, so a closure is never shown twice. A pane
    *  holds one receipt at a time, so this is a single id, not a set. */
   settledInteractionId?: string | null;
-}>(), { shortcutActive: undefined, settledInteractionId: undefined });
+  /** Whether clicking a scheduler-origin badge can open the scheduled-tasks
+   *  panel. The workbench pane passes true (it re-emits `open-scheduled`);
+   *  standalone embeds leave it unset and the badge renders read-only. */
+  canOpenScheduled?: boolean;
+}>(), { shortcutActive: undefined, settledInteractionId: undefined, canOpenScheduled: false });
 
 const emit = defineEmits<{
   loadOlder: [];
   fork: [boundary: { eventId: string; seq: number }];
   trace: [turnId: string];
   quote: [text: string];
+  "open-scheduled": [];
 }>();
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const adapter = computed(() => pluginHost?.adapterFor(props.kind) ?? adapterFor(props.kind));
@@ -100,6 +105,9 @@ interface TimelineRow {
   /** Own user rows past their visual-line threshold, computed once at
    *  row-build time so renders never rescan the text. */
   collapsible?: boolean;
+  /** Own rows dispatched by the scheduler (metadata.source), computed once
+   *  at row-build time like `collapsible`; drives the origin badge. */
+  schedulerSourced?: boolean;
 }
 
 function memberForEvent(event: ThreadEvent): AvatarMember | undefined {
@@ -119,11 +127,12 @@ function messageSpeaker(event: ThreadEvent): string | undefined {
   const value = payload(event).speaker ?? payload(event).author;
   return typeof value === "string" && value ? value : undefined;
 }
-/** Scheduler-sourced user messages collapse at the tighter threshold.
- *  Identification mirrors QueueStrip: an explicit scheduler actor, or
- *  `payload.metadata.source === "scheduler"`. Nothing else is invented. */
+/** Scheduler-sourced user messages collapse at the tighter threshold and
+ *  carry the origin badge. The kernel stamps
+ *  `payload.metadata.source === "scheduler"` on scheduler dispatches
+ *  (turns.send); nothing else is invented — the protocol never carries an
+ *  actor, so an actor-only event is never treated as scheduler-sourced. */
 function messageSchedulerSourced(event: ThreadEvent): boolean {
-  if ((event as { actor?: unknown }).actor === "scheduler") return true;
   const metadata = payload(event).metadata;
   if (metadata && typeof metadata === "object" && !Array.isArray(metadata)) {
     return (metadata as Record<string, unknown>).source === "scheduler";
@@ -383,6 +392,7 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
           display: "message",
           own,
           collapsible: collapsibleFor(effectiveEvent),
+          schedulerSourced: messageSchedulerSourced(effectiveEvent),
           ...(revisedText !== undefined ? { edited: true } : {}),
         });
         hasConversation = true;
@@ -1019,6 +1029,23 @@ onBeforeUnmount(() => {
                 class="timeline-user-bubble min-w-0 max-w-full rounded-2xl rounded-br-[4px] border border-accent/20 bg-accent-soft px-3.5 py-2 text-sm leading-relaxed text-fg shadow-press"
                 data-test="timeline-user-bubble"
               >
+                <template v-if="row.own && row.schedulerSourced === true">
+                  <button
+                    v-if="canOpenScheduled"
+                    type="button"
+                    class="timeline-scheduler-origin"
+                    data-test="timeline-scheduler-origin"
+                    :aria-label="t('schedulerOriginOpen')"
+                    :title="t('schedulerOriginOpen')"
+                    @click.stop="emit('open-scheduled')"
+                  ><CalendarClock :size="12" aria-hidden="true" />{{ t('schedulerOrigin') }}</button>
+                  <span
+                    v-else
+                    class="timeline-scheduler-origin"
+                    data-test="timeline-scheduler-origin"
+                    :title="t('schedulerOriginTitle')"
+                  ><CalendarClock :size="12" aria-hidden="true" />{{ t('schedulerOrigin') }}</span>
+                </template>
                 <div class="timeline-user-body" data-test="timeline-user-body" :class="{ 'is-collapsed': userRowCollapsed(row) }">
                   <StreamMarkdown :text="messageText(row.event)" :streaming="streaming(row.event, events.indexOf(row.event))" />
                 </div>
@@ -1366,6 +1393,38 @@ onBeforeUnmount(() => {
   white-space: pre-wrap;
   word-break: break-word;
   font-size: 0.75rem;
+}
+.timeline-scheduler-origin {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  max-width: 100%;
+  margin-bottom: 0.375rem;
+  padding: 0.125rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill, 999px);
+  background: var(--surface);
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+button.timeline-scheduler-origin {
+  font: inherit;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+button.timeline-scheduler-origin:hover { color: var(--accent); border-color: var(--accent); }
+button.timeline-scheduler-origin:active { background-color: var(--fill-hover); }
+button.timeline-scheduler-origin:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
+@media (pointer: coarse) {
+  button.timeline-scheduler-origin { min-height: 2.75rem; padding: 0.25rem 0.75rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  button.timeline-scheduler-origin { transition: none; }
 }
 .timeline-user-body.is-collapsed {
   max-height: 9.75rem;
