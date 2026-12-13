@@ -264,7 +264,8 @@ async function saveForm(): Promise<void> {
     else if (preset.value === "hourly") trigger = { type: "interval", ms: 3_600_000 };
     else if (preset.value === "keep-interval") trigger = { type: "interval", ms: editingIntervalMs.value ?? 3_600_000 };
     else if (preset.value === "interval") {
-      const minutes = Number(intervalMinutes.value);
+      const rawMinutes = String(intervalMinutes.value).trim();
+      const minutes = /^\d+$/.test(rawMinutes) ? Number(rawMinutes) : NaN;
       if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) { error.value = textLabel("automationsInvalidInterval"); return; }
       trigger = { type: "interval", ms: minutes * 60_000 };
     }
@@ -357,10 +358,10 @@ defineExpose({ flush, canLeave: flush, reload: load });
         <label class="bot-settings-field"><span>{{ textLabel("automationsName") }}</span><input v-model="name" data-test="bot-automations-name" maxlength="200" /></label>
         <label class="bot-settings-field"><span>{{ textLabel("automationsPrompt") }}</span><textarea v-model="instruction" data-test="bot-automations-text" rows="4" /></label>
         <label class="bot-settings-field"><span>{{ editingJob ? textLabel("automationsEdit") : textLabel("automationsNew") }}</span><select v-model="preset" data-test="bot-automations-preset"><option value="daily">{{ textLabel("automationsDaily") }}</option><option value="hourly">{{ textLabel("automationsHourly") }}</option><option value="interval">{{ textLabel("automationsCustomInterval") }}</option><option v-if="editingIntervalMs !== null" value="keep-interval">{{ keepIntervalLabel(editingIntervalMs ?? 0) }}</option><option value="once">{{ textLabel("automationsOnce") }}</option><option value="cron">{{ textLabel("automationsCustom") }}</option></select></label>
-        <label v-if="preset === 'interval'" class="bot-settings-field"><span>{{ textLabel("automationsIntervalMinutes") }}</span><input v-model="intervalMinutes" type="number" min="1" max="1440" step="1" inputmode="numeric" data-test="bot-automations-interval-minutes" /></label>
+        <label v-if="preset === 'interval'" class="bot-settings-field"><span>{{ textLabel("automationsIntervalMinutes") }}</span><input v-model="intervalMinutes" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" data-test="bot-automations-interval-minutes" /></label>
         <label v-if="preset === 'once'" class="bot-settings-field"><span>{{ textLabel("automationsTime") }}</span><input v-model="onceAt" type="datetime-local" data-test="bot-automations-once" /></label>
         <label v-if="preset === 'cron'" class="bot-settings-field"><span>{{ textLabel("automationsCron") }}</span><input v-model="cron" data-test="bot-automations-cron" placeholder="0 9 * * *" /></label>
-        <div class="bot-automations-form-actions"><button type="button" class="bot-settings-button" data-test="bot-automations-cancel" @click="closeComposer">{{ textLabel("automationsCancel") }}</button><button type="submit" class="bot-settings-button is-primary" :data-test="editingJob ? 'bot-automations-save' : 'bot-automations-create'" :disabled="!!busyId || (preset === 'interval' && (!Number.isInteger(Number(intervalMinutes)) || Number(intervalMinutes) < 1 || Number(intervalMinutes) > 1440))">{{ editingJob ? textLabel("automationsSave") : textLabel("automationsCreate") }}</button></div>
+        <div class="bot-automations-form-actions"><button type="button" class="bot-settings-button" data-test="bot-automations-cancel" @click="closeComposer">{{ textLabel("automationsCancel") }}</button><button type="submit" class="bot-settings-button is-primary" :data-test="editingJob ? 'bot-automations-save' : 'bot-automations-create'" :disabled="!!busyId || (preset === 'interval' && (!/^\d+$/.test(String(intervalMinutes).trim()) || Number(intervalMinutes) < 1 || Number(intervalMinutes) > 1440))">{{ editingJob ? textLabel("automationsSave") : textLabel("automationsCreate") }}</button></div>
       </form>
     </template>
   </div>

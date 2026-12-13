@@ -94,6 +94,7 @@ const jobs = ref<OwnedScheduledJob[]>([]);
 let loadEpoch = 0;
 let disposed = false;
 let pendingRemovalId = "";
+let busyOwner: symbol | null = null;
 const schedulerListRevision = ref(0);
 const selectedInstanceId = ref(props.instanceId ?? "");
 const loading = ref(false);
@@ -367,7 +368,10 @@ async function toggle(job: OwnedScheduledJob): Promise<void> {
     const label = zh.value ? "无法更新任务。" : "Could not update task.";
     toggleErrors.value = { ...toggleErrors.value, [job.id]: `${label} ${message}` };
   } finally {
-    if (!disposed && epoch === loadEpoch) {
+    // Always release this row's toggle mark: a concurrent load() bumps
+    // loadEpoch, and gating on it would strand the switch. Switching
+    // instances already cleared the whole set, so delete is a safe no-op.
+    if (!disposed) {
       const nextPending = new Set(pendingToggleIds.value);
       nextPending.delete(job.id);
       pendingToggleIds.value = nextPending;
@@ -436,7 +440,8 @@ async function create(): Promise<void> {
     else if (creationPreset.value === "hourly") trigger = { type: "interval", ms: 3_600_000 };
     else if (creationPreset.value === "keep-interval") trigger = { type: "interval", ms: editingIntervalMs.value ?? 3_600_000 };
     else if (creationPreset.value === "interval") {
-      const minutes = Number(intervalMinutes.value);
+      const rawMinutes = String(intervalMinutes.value).trim();
+      const minutes = /^\d+$/.test(rawMinutes) ? Number(rawMinutes) : NaN;
       if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
         error.value = zh.value ? "请输入 1 到 1440 之间的整数分钟数。" : "Enter a whole number of minutes from 1 to 1440.";
         return;
@@ -451,6 +456,8 @@ async function create(): Promise<void> {
       trigger = { type: "cron", expression: cron.value.trim() };
     }
   }
+  const op = Symbol("scheduler-create");
+  busyOwner = op;
   busy.value = true;
   error.value = "";
   try {
@@ -477,7 +484,6 @@ async function create(): Promise<void> {
       cancelComposer();
     }
     if (!disposed && epoch === loadEpoch) {
-      busy.value = false;
       await load();
     }
   } catch (cause) {
@@ -486,7 +492,10 @@ async function create(): Promise<void> {
     if (schedulerUnavailable(cause)) disabled.value = true;
     else error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    if (!disposed && epoch === loadEpoch) busy.value = false;
+    if (!disposed && busyOwner === op) {
+      busyOwner = null;
+      busy.value = false;
+    }
   }
 }
 
@@ -504,6 +513,8 @@ async function remove(job: OwnedScheduledJob): Promise<void> {
   const epoch = loadEpoch;
   if (pendingRemovalId === job.id) return;
   pendingRemovalId = job.id;
+  const op = Symbol("scheduler-remove");
+  busyOwner = op;
   busy.value = true;
   error.value = "";
   try {
@@ -519,7 +530,8 @@ async function remove(job: OwnedScheduledJob): Promise<void> {
     // may bump loadEpoch, and gating cleanup on it would strand the delete
     // action. Instance switches clear the marker in their watcher.
     if (pendingRemovalId === job.id) pendingRemovalId = "";
-    if (!disposed && epoch === loadEpoch) {
+    if (!disposed && busyOwner === op) {
+      busyOwner = null;
       busy.value = false;
       if (instanceId === selectedInstanceId.value) await load();
     }
@@ -527,6 +539,7 @@ async function remove(job: OwnedScheduledJob): Promise<void> {
 }
 
 watch(selectedInstanceId, () => {
+  busyOwner = null;
   busy.value = false;
   jobs.value = [];
   cancelComposer();
@@ -686,12 +699,12 @@ const overrideContextKey = computed(() => [
           <label class="field"><span>{{ zh ? "名称" : "Name" }}</span><input v-model="name" data-test="scheduled-name" /></label>
           <label class="field"><span>{{ zh ? "内容" : "Prompt" }}</span><textarea v-model="text" rows="3" required data-test="scheduled-text" /></label>
           <label class="field"><span>{{ zh ? "常用预设" : "Preset" }}</span><select v-model="creationPreset" data-test="scheduled-trigger"><option value="daily">{{ zh ? "每天 09:00" : "Every day at 09:00" }}</option><option value="hourly">{{ zh ? "每小时" : "Every hour" }}</option><option value="interval">{{ zh ? "自定义间隔（分钟）" : "Custom interval (minutes)" }}</option><option v-if="editingIntervalMs !== null" value="keep-interval">{{ zh ? `保持当前（每 ${formatIntervalDuration(editingIntervalMs ?? 0)}）` : `Keep current (every ${formatIntervalDuration(editingIntervalMs ?? 0)})` }}</option><option value="once">{{ zh ? "一次性" : "Once" }}</option><option value="cron">{{ zh ? "自定义 Cron" : "Custom Cron" }}</option></select></label>
-          <label v-if="creationPreset === 'interval'" class="field"><span>{{ zh ? "间隔（分钟）" : "Interval (minutes)" }}</span><input v-model="intervalMinutes" type="number" min="1" max="1440" step="1" inputmode="numeric" data-test="scheduled-interval-minutes" /></label>
+          <label v-if="creationPreset === 'interval'" class="field"><span>{{ zh ? "间隔（分钟）" : "Interval (minutes)" }}</span><input v-model="intervalMinutes" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" data-test="scheduled-interval-minutes" /></label>
           <label v-if="creationPreset === 'once'" class="field"><span>{{ zh ? "时间" : "Time" }}</span><input v-model="onceAt" type="datetime-local" data-test="scheduled-once" /></label>
           <label v-else-if="creationPreset === 'cron'" class="field"><span>Cron</span><input v-model="cron" placeholder="0 9 * * *" data-test="scheduled-cron" /></label>
           <div class="task-composer-actions">
             <button v-if="editingJob" type="button" class="tasks-inline-button" data-test="scheduled-cancel-edit" :disabled="busy" @click="cancelComposer">{{ zh ? "取消" : "Cancel" }}</button>
-            <button type="submit" class="primary" :disabled="busy || !threadId || !text.trim() || (creationPreset === 'interval' && (!Number.isInteger(Number(intervalMinutes)) || Number(intervalMinutes) < 1 || Number(intervalMinutes) > 1440))" :data-test="editingJob ? 'scheduled-save' : 'scheduled-create'">{{ editingJob ? (zh ? "保存修改" : "Save changes") : (zh ? "创建任务" : "Create task") }}</button>
+            <button type="submit" class="primary" :disabled="busy || !threadId || !text.trim() || (creationPreset === 'interval' && (!/^\d+$/.test(String(intervalMinutes).trim()) || Number(intervalMinutes) < 1 || Number(intervalMinutes) > 1440))" :data-test="editingJob ? 'scheduled-save' : 'scheduled-create'">{{ editingJob ? (zh ? "保存修改" : "Save changes") : (zh ? "创建任务" : "Create task") }}</button>
           </div>
         </form>
       </template>

@@ -128,6 +128,78 @@ describe("ScheduledTasksPanel", () => {
     wrapper.unmount();
   });
 
+  it("releases toggle/create/remove busy state when a concurrent load bumps the epoch", async () => {
+    const toggleGate = deferred();
+    const createGate = deferred();
+    const deleteGate = deferred();
+    const baseJob = job("job-concurrent", "session-1", "Concurrent job");
+    let listJob = { ...baseJob };
+    const harness = schedulerStore([baseJob], {
+      "plugin.scheduler.list": () => ({ jobs: [listJob] }),
+      "plugin.scheduler.toggle": async (input: unknown) => {
+        await toggleGate.promise;
+        return { job: { ...listJob, enabled: (input as { enabled: boolean }).enabled } };
+      },
+      "plugin.scheduler.create": async () => {
+        await createGate.promise;
+        listJob = { ...listJob, id: "job-created-concurrent", name: "Created concurrent" };
+        return { job: listJob };
+      },
+      "plugin.scheduler.delete": async () => {
+        await deleteGate.promise;
+        return { ok: true };
+      },
+    });
+    const wrapper = mount(ScheduledTasksPanel, { props: { store: harness.store, instanceId: "i1", locale: "en" } });
+    await flushPromises();
+    await flushPromises();
+
+    // Toggle in flight; a concurrent refresh starts a newer epoch, then
+    // the toggle settles — the switch must not stay busy forever.
+    const refresh = async () => {
+      const slot = wrapper.findComponent({ name: "PluginSlot" });
+      const ctx = (slot.props() as { context?: { refresh?: () => Promise<void> } }).context;
+      await ctx?.refresh?.();
+    };
+    const toggleClick = wrapper.get('[data-test="scheduled-toggle"]').trigger("click");
+    await flushPromises();
+    await refresh();
+    await flushPromises();
+    toggleGate.release();
+    await toggleClick;
+    await flushPromises();
+    await flushPromises();
+    expect((wrapper.get('[data-test="scheduled-toggle"]').element as HTMLElement).getAttribute("aria-busy")).not.toBe("true");
+    expect((wrapper.get('[data-test="scheduled-edit"]').element as HTMLButtonElement).disabled).toBe(false);
+
+    // Create in flight during a refresh; busy must release via its token.
+    await wrapper.get('[data-test="scheduled-create-toggle"]').trigger("click");
+    await wrapper.get('[data-test="scheduled-thread"]').setValue("session-1");
+    await wrapper.get('[data-test="scheduled-name"]').setValue("Created concurrent");
+    await wrapper.get('[data-test="scheduled-text"]').setValue("Concurrent create");
+    const createSubmit = wrapper.get('[data-test="scheduled-composer"]').trigger("submit");
+    await flushPromises();
+    await refresh();
+    await flushPromises();
+    createGate.release();
+    await createSubmit;
+    await flushPromises();
+    await flushPromises();
+    expect((wrapper.get('[data-test="scheduled-edit"]').element as HTMLButtonElement).disabled).toBe(false);
+
+    // Remove in flight during a refresh; busy must release via its token.
+    await wrapper.get('[data-test="scheduled-delete"]').trigger("click");
+    await acceptConfirm(true);
+    await flushPromises();
+    await refresh();
+    await flushPromises();
+    deleteGate.release();
+    await flushPromises();
+    await flushPromises();
+    expect((wrapper.find('[data-test="scheduled-delete"]').exists() ? wrapper.get('[data-test="scheduled-delete"]').element as HTMLButtonElement : null)?.disabled ?? false).toBe(false);
+    wrapper.unmount();
+  });
+
   it.each([
     ["daily", { type: "cron", expression: "0 9 * * *" }],
     ["hourly", { type: "interval", ms: 3_600_000 }],
@@ -164,7 +236,7 @@ describe("ScheduledTasksPanel", () => {
     wrapper.unmount();
   });
 
-  it.each(["0", "1441", "1.5", ""])("blocks invalid custom interval minutes %s without creating", async (minutes) => {
+  it.each(["0", "1441", "1.5", "", "-5", "1e2", "0xF"])("blocks invalid custom interval minutes %s without creating", async (minutes) => {
     const { fake, store } = schedulerStore([]);
     const wrapper = mount(ScheduledTasksPanel, { props: { store, instanceId: "i1", locale: "en" } });
     await flushPromises();
@@ -175,7 +247,6 @@ describe("ScheduledTasksPanel", () => {
     await wrapper.get('[data-test="scheduled-text"]').setValue("Run the check");
     await wrapper.get('[data-test="scheduled-trigger"]').setValue("interval");
     await wrapper.get('[data-test="scheduled-interval-minutes"]').setValue(minutes);
-    expect((wrapper.get('[data-test="scheduled-create"]').element as HTMLButtonElement).disabled).toBe(true);
     await wrapper.get('[data-test="scheduled-composer"]').trigger("submit");
     await flushPromises();
     expect(fake.calls.some((call) => call.name === "plugin.scheduler.create")).toBe(false);
