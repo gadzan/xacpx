@@ -132,6 +132,9 @@ function createBrowserPeer(): ViewerPeer {
 }
 
 const phase = ref<"idle" | "opening" | "live" | "degraded" | "error">("idle");
+/** True while a live peer reports `disconnected` but may still recover on
+ *  the same track. Purely presentational: no reopen, no timer. */
+const reconnecting = ref(false);
 const transport = ref<ViewerTransport | null>(null);
 const profile = ref<DesktopStreamProfile | null>(null);
 const capability = ref<DesktopStreamStatus | null>(null);
@@ -156,6 +159,7 @@ let peer: ViewerPeer | null = null;
 const tr = (en: string, zh: string): string => resolveThreadLocale(props.locale) === "zh" ? zh : en;
 
 const transportLabel = computed(() => {
+  if (reconnecting.value) return tr("Reconnecting…", "正在重新连接…");
   if (transport.value === "webrtc") return tr("Peer-to-peer video", "点对点视频");
   if (transport.value === "direct") return tr("Direct", "直连");
   if (transport.value === "relay") return tr("Relay", "中继");
@@ -179,6 +183,10 @@ function closePeer(): void {
   // that transition is ours, not a live picture dying under the reader.
   const connection = peer;
   peer = null;
+  // A closed peer can never recover on its own track: clear any flap note
+  // here, the single lifecycle point every teardown (switch, close,
+  // unmount, failure cleanup) already passes through.
+  reconnecting.value = false;
   try { connection?.close(); } catch { /* already closed */ }
 }
 
@@ -187,12 +195,15 @@ function closePeer(): void {
  * (`failed`, or `closed` from a connection we did not close) means it cannot
  * resume on its own: say so on the surface the panel already has and keep the
  * Retry entry, which re-opens over the same transport preference. A brief
- * `disconnected` is ignored: the browser escalates it to `failed` only when the
- * link never comes back, and a temporary flap resumes the same track.
+ * `disconnected` only softens the transport slot to a reconnecting note:
+ * the browser escalates it to `failed` only when the link never comes
+ * back, and a temporary flap resumes the same track (note clears itself).
  */
 function watchPeer(connection: ViewerPeer, epoch: number): void {
   connection.onConnectionState?.((state) => {
     if (epoch !== instanceEpoch || peer !== connection || phase.value !== "live") return;
+    if (state === "disconnected") { reconnecting.value = true; return; }
+    if (state === "connected") { reconnecting.value = false; return; }
     if (state !== "failed" && state !== "closed") return;
     // Stop advertising a transport the reader can no longer watch.
     transport.value = null;
@@ -539,6 +550,7 @@ onBeforeUnmount(() => {
         class="desktop-stream-chip"
         data-test="desktop-stream-transport"
         :data-transport="transport"
+        role="status"
       >{{ transportLabel }}</span>
       <span v-if="profileLabel" class="desktop-stream-caps" data-test="desktop-stream-profile">{{ profileLabel }}</span>
       <span v-if="framesSeen" class="desktop-stream-counters" data-test="desktop-stream-counters">
