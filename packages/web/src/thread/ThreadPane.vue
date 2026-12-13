@@ -71,6 +71,11 @@ const interactionForm = ref<InstanceType<typeof ThreadInteractionForm> | null>(n
 const groupSettingsView = ref<"members" | "policy" | "roundtable" | null>(null);
 const showPersona = ref(false);
 const showCollab = ref(false);
+/** Last returned collab round's classified verdict (ids + total only),
+ *  kept by this pane — which outlives the drawer's v-if — so reopening the
+ *  drawer can show it read-only. Component state only: unmount, a scope
+ *  change, or an account switch drops it; nothing is persisted. */
+const lastCollabReceipt = ref<{ provenIds: string[]; unconfirmedIds: string[]; total: number } | null>(null);
 const showWorktree = ref(false);
 const showTrace = ref(false);
 const showRemoval = ref(false);
@@ -621,9 +626,17 @@ watch(
     statusExecutorError.value = null;
     statusExecutorEpoch += 1;
     statusExecutorBusy.value = false;
+    lastCollabReceipt.value = null;
     void refresh();
     void resolveParentKind();
   },
+);
+
+// A mounted pane stays warm across an account switch (see store), so the
+// previous account's collab receipt must not survive into the new one.
+watch(
+  () => store.recentNamespace(),
+  () => { lastCollabReceipt.value = null; },
 );
 
 let unsubscribeEvents: (() => void) | null = null;
@@ -1285,8 +1298,10 @@ function botRemoved(): void {
       :store="store"
       :thread="pane.thread"
       :locale="locale"
+      :last-receipt="lastCollabReceipt"
       @close="showCollab = false"
       @open="leaveCollabForPeer"
+      @receipt="lastCollabReceipt = $event"
     />
 
     <BotRemovalDialog

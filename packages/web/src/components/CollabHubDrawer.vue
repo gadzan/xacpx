@@ -52,15 +52,28 @@ interface CollabRecord {
   maxRounds?: number;
 }
 
+/** The last returned round's classified verdict, kept by the owning pane
+ *  across drawer close/reopen. Ids + total only — never the draft text. */
+interface CollabReceiptSnapshot {
+  provenIds: string[];
+  unconfirmedIds: string[];
+  total: number;
+}
+
 const props = defineProps<{
   scope: ThreadScope;
   store: ThreadEngine;
   /** Kept optional for existing host wiring; the drawer works from scope alone. */
   thread?: Thread | null;
   locale?: string;
+  lastReceipt?: CollabReceiptSnapshot | null;
 }>();
 
-const emit = defineEmits<{ close: []; open: [scope: ThreadScope] }>();
+const emit = defineEmits<{
+  close: [];
+  open: [scope: ThreadScope];
+  receipt: [snapshot: CollabReceiptSnapshot | null];
+}>();
 
 const { t } = useI18n();
 
@@ -147,6 +160,7 @@ function mergeFanOutFailure(
   });
   if (provenIds.length === 0 && unconfirmedIds.length === 0) {
     partialFailure.value = null;
+    emit("receipt", null);
     // Success clearing is judged on the raw text: a fully sent round
     // clears only the exact text it started from, never an edit typed
     // meanwhile — whitespace-only edits included.
@@ -168,6 +182,10 @@ function mergeFanOutFailure(
     || selectedIds.value.size !== sent.targets.length
     || sent.targets.some((id) => !selectedIds.value.has(id));
   partialFailure.value = { ids: provenIds, unconfirmedIds, total: peerThreadIds.length, ...(startedNextMessage ? { nextMessage: true } : {}) };
+  // Freeze the returned verdict into the pane-stored snapshot exactly once,
+  // from this round's own classification — before any live-UI narrowing
+  // below or later toggles can touch it.
+  emit("receipt", { provenIds: [...provenIds], unconfirmedIds: [...unconfirmedIds], total: peerThreadIds.length });
   if (!startedNextMessage) selectedIds.value = new Set(provenIds);
   notice.value = "";
 }
@@ -191,6 +209,8 @@ function partialNameFor(id: string): string {
 }
 const partialNames = computed(() => (partialFailure.value?.ids ?? []).map(partialNameFor));
 const unconfirmedNames = computed(() => (partialFailure.value?.unconfirmedIds ?? []).map(partialNameFor));
+const lastReceiptProvenNames = computed(() => (props.lastReceipt?.provenIds ?? []).map(partialNameFor));
+const lastReceiptUnconfirmedNames = computed(() => (props.lastReceipt?.unconfirmedIds ?? []).map(partialNameFor));
 
 function close(): void {
   if (closed) return;
@@ -317,6 +337,10 @@ function toggleTarget(id: string): void {
     const ids = partialFailure.value.ids.filter((entry) => entry !== id);
     const unconfirmedIds = partialFailure.value.unconfirmedIds.filter((entry) => entry !== id);
     partialFailure.value = ids.length || unconfirmedIds.length ? { ...partialFailure.value, ids, unconfirmedIds } : null;
+    // The stored snapshot is NOT re-emitted here: toggling only narrows the
+    // live retry list. Re-emitting would rewrite the returned round's
+    // history (and, via total − buckets, fake a send) — history is frozen
+    // at return time in mergeFanOutFailure.
   }
 }
 
@@ -324,6 +348,8 @@ function selectMode(next: Mode): void {
   mode.value = next;
   error.value = "";
   notice.value = "";
+  // Mode switch resets only the live retry UI; the stored returned-round
+  // receipt is history and is cleared at the next send start instead.
   partialFailure.value = null;
 }
 
@@ -415,6 +441,9 @@ async function submit(): Promise<void> {
   busy.value = true;
   error.value = "";
   notice.value = "";
+  // A new round supersedes the stored receipt at once, so the previous
+  // round's verdict can never be mistaken for this round's result.
+  emit("receipt", null);
   const peerThreadIds = [...selectedIds.value];
   // Capture the raw text at click time: success clearing compares
   // against it verbatim, while the RPC payload is its trimmed form.
@@ -717,6 +746,15 @@ onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; s
 
           <section class="collab-records" data-test="collab-hub-records" :aria-label="t('collab.records')">
             <h3>{{ t("collab.records") }}</h3>
+            <!-- The returned round's frozen receipt lives with the records,
+                 never in the compose feedback slot: switching mode clears
+                 the live partial, and this block must not take its place. -->
+            <div v-if="!partialFailure && !busy && lastReceipt" class="collab-partial" data-test="collab-hub-last-receipt" role="status">
+              <p v-if="lastReceipt.provenIds.length + lastReceipt.unconfirmedIds.length >= lastReceipt.total" class="collab-partial-summary">{{ t("collab.partialAll", { total: lastReceipt.total }) }}</p>
+              <p v-else class="collab-partial-summary">{{ t("collab.partialFailure", { count: lastReceipt.provenIds.length + lastReceipt.unconfirmedIds.length, total: lastReceipt.total, sent: lastReceipt.total - lastReceipt.provenIds.length - lastReceipt.unconfirmedIds.length }) }}</p>
+              <p v-if="lastReceipt.provenIds.length" class="collab-partial-names">{{ t("collab.partialTargets") }} {{ lastReceiptProvenNames.join("、") }}</p>
+              <p v-if="lastReceipt.unconfirmedIds.length" class="collab-partial-names">{{ t("collab.partialUnconfirmed") }} {{ lastReceiptUnconfirmedNames.join("、") }}</p>
+            </div>
             <p v-if="loading && !records.length" class="collab-empty" data-test="collab-hub-loading">{{ t("common.loading") }}</p>
             <p v-else-if="!records.length" class="collab-empty" data-test="collab-hub-empty">{{ t("collab.noRecords") }}</p>
             <ul v-else class="collab-record-list">
