@@ -9,6 +9,7 @@ import {
   AUTOMATION_USER_MESSAGE_VISUAL_LINE_THRESHOLD,
   LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD,
   mayExceedVisualLineThreshold,
+  measuredUserMessageCharacters,
   readMeasuredUserMessage,
   rememberMeasuredUserMessage,
   resetMeasuredUserMessages,
@@ -77,6 +78,21 @@ describe("measured collapse estimates", () => {
         }
       }
     }
+  });
+
+  it("charges and refunds the same characters when the budget evicts", () => {
+    resetMeasuredUserMessages();
+    const body = "x".repeat(65_000);
+    const texts = Array.from({ length: 20 }, (_, index) => `${body}${index}`);
+    for (const text of texts) rememberMeasuredUserMessage(text, 14, 800, true);
+    // Over 1 MB entered, so eviction ran. The budget must equal what is still
+    // held, never a negative number from refunding the key's threshold prefix.
+    expect(measuredUserMessageCharacters()).toBeGreaterThan(0);
+    expect(measuredUserMessageCharacters()).toBeLessThanOrEqual(1_000_000);
+    const retained = texts
+      .filter((text) => readMeasuredUserMessage(text, 14, 800) !== undefined)
+      .reduce((sum, text) => sum + text.length, 0);
+    expect(measuredUserMessageCharacters()).toBe(retained);
   });
 
   it("remembers an answer for one width only and forgets it on reset", () => {

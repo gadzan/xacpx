@@ -91,10 +91,16 @@ export interface MeasuredCollapse {
   collapsed: boolean;
 }
 
+/** What the cache stores per entry, including the exact characters it charges
+ *  the budget so eviction can hand back the same amount it took. */
+interface MeasuredEntry extends MeasuredCollapse {
+  chars: number;
+}
+
 const MEASURED_LIMIT = 500;
 const MEASURED_MAX_CHARACTERS = 1_000_000;
 const MEASURED_MAX_ENTRY_CHARACTERS = 64 * 1024;
-const measured = new Map<string, MeasuredCollapse>();
+const measured = new Map<string, MeasuredEntry>();
 let measuredCharacters = 0;
 
 function measurementKey(text: string, threshold: number): string {
@@ -124,15 +130,24 @@ export function rememberMeasuredUserMessage(
 ): void {
   if (text.length > MEASURED_MAX_ENTRY_CHARACTERS) return;
   const key = measurementKey(text, threshold);
+  // Charge exactly `chars` on the way in and give exactly that back on the way
+  // out: the key carries a threshold prefix, so subtracting the key length
+  // would over-refund and walk the budget negative until the cap stopped
+  // evicting at all.
+  const chars = text.length;
   const previous = measured.get(key);
-  if (previous) measured.delete(key);
-  else measuredCharacters += text.length;
-  measured.set(key, { width, collapsed });
+  if (previous) {
+    measured.delete(key);
+    measuredCharacters -= previous.chars;
+  }
+  measuredCharacters += chars;
+  measured.set(key, { width, collapsed, chars });
   while (measured.size > MEASURED_LIMIT || measuredCharacters > MEASURED_MAX_CHARACTERS) {
-    const oldest = measured.keys().next().value;
-    if (oldest === undefined) break;
-    measured.delete(oldest);
-    measuredCharacters -= oldest.length;
+    const oldestKey = measured.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = measured.get(oldestKey);
+    measured.delete(oldestKey);
+    if (oldest) measuredCharacters -= oldest.chars;
   }
 }
 
@@ -140,4 +155,9 @@ export function rememberMeasuredUserMessage(
 export function resetMeasuredUserMessages(): void {
   measured.clear();
   measuredCharacters = 0;
+}
+
+/** Test seam: the characters currently charged against the cache budget. */
+export function measuredUserMessageCharacters(): number {
+  return measuredCharacters;
 }
