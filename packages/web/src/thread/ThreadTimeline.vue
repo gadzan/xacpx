@@ -658,6 +658,7 @@ function onScroll(): void {
   const bottom = distanceFromBottom(element) <= 48;
   atBottom.value = bottom;
   if (bottom) unread.value = 0;
+  maybeAutoLoadOlder(element);
   scheduleSave();
   schedulePrevMeasure();
 }
@@ -861,13 +862,31 @@ function onTimelineKeydown(event: KeyboardEvent): void {
   }
   jumpLatest();
 }
-function onLoadOlder(): void {
+function onLoadOlder(fromAutoLoad = false): void {
   // The ordinary top entry starts a pagination of its own: any find-bar
   // intent still awaiting a landing must not hijack this load's scroll.
-  findLoadAwaitingQuery = null;
+  // The automatic top edge never steals that intent either — it fires while
+  // the reader is scrolling, not while the find bar asked for another page.
+  if (!fromAutoLoad) findLoadAwaitingQuery = null;
   const element = scrollEl.value;
   olderAnchor = element ? { height: element.scrollHeight, top: element.scrollTop } : null;
   emit("loadOlder");
+}
+
+/** How close to the top edge starts pulling the next round. */
+const AUTO_LOAD_TOP_PX = 240;
+/** Chained automatic loads allowed before the reader has to gesture again. */
+const AUTO_LOAD_MAX_CHAIN = 3;
+let autoLoadChain = 0;
+/** A real gesture re-arms the chain; a prepend that anchors the viewport
+ *  further down would otherwise disable auto-load until the next page turn. */
+function armAutoLoad(): void { autoLoadChain = 0; }
+function maybeAutoLoadOlder(element: HTMLElement): void {
+  if (!props.hasMore || props.loadingOlder || props.loading) return;
+  if (autoLoadChain >= AUTO_LOAD_MAX_CHAIN) return;
+  if (element.scrollTop > AUTO_LOAD_TOP_PX) return;
+  autoLoadChain += 1;
+  onLoadOlder(true);
 }
 function jumpLatest(): void {
   scrollToBottom();
@@ -1033,17 +1052,20 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="thread-timeline-shell">
-    <section ref="scrollEl" class="thread-timeline" data-test="thread-timeline" aria-live="polite" @scroll="onScroll">
+    <section ref="scrollEl" class="thread-timeline" data-test="thread-timeline" aria-live="polite" @scroll="onScroll"
+      @wheel.passive="armAutoLoad" @touchstart.passive="armAutoLoad" @pointerdown="armAutoLoad" @keydown="armAutoLoad">
       <div v-if="findOpen" class="find-in-thread-spacer" aria-hidden="true" />
       <PluginSlot name="timeline.before" :context="{ scope, thread, threadId: events[0]?.threadId }" />
-      <button
-        v-if="hasMore || loadingOlder"
-        type="button"
-        class="thread-timeline-older"
-        data-test="thread-timeline-older"
-        :disabled="loadingOlder"
-        @click="onLoadOlder"
-      >{{ loadingOlder ? t('loading') : t('loadEarlier') }}</button>
+      <div v-if="hasMore || loadingOlder" class="thread-timeline-older-row" data-test="thread-timeline-older-row">
+        <button
+          type="button"
+          class="thread-timeline-older"
+          data-test="thread-timeline-older"
+          :disabled="loadingOlder"
+          :aria-busy="loadingOlder"
+          @click="onLoadOlder()"
+        >{{ loadingOlder ? t('loading') : t('loadEarlier') }}</button>
+      </div>
 
       <div v-if="loading && events.length === 0" class="thread-timeline-empty" data-test="thread-timeline-loading">
         {{ t('loading') }}
@@ -1346,15 +1368,28 @@ onBeforeUnmount(() => {
 @media (prefers-reduced-motion: reduce) {
   .thread-timeline-list > li { transition: none; }
 }
+.thread-timeline-older-row {
+  display: flex;
+  justify-content: center;
+  padding: 0.125rem 0 0.25rem;
+}
 .thread-timeline-older {
-  justify-self: center;
-  border: 1px solid var(--border);
-  border-radius: 999px;
+  border: 0;
+  border-radius: 0.375rem;
   background: transparent;
   color: var(--fg-muted);
-  padding: 0.25rem 0.75rem;
+  padding: 0.125rem 0.5rem;
   font: inherit;
+  font-size: 0.75rem;
+  line-height: 1.25rem;
   cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+.thread-timeline-older:hover { color: var(--fg); background: var(--fill-hover); }
+.thread-timeline-older:disabled { cursor: default; opacity: 0.65; }
+.thread-timeline-older:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 .thread-timeline-empty {
   color: var(--fg-muted);
@@ -1626,6 +1661,12 @@ button.timeline-scheduler-origin:focus-visible { outline: none; box-shadow: 0 0 
 .timeline-user-toggle:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
 @media (max-width: 1023px), (pointer: coarse) {
   .timeline-user-toggle { min-height: 2.75rem; padding: 0.5rem 0.75rem; }
+}
+@media (max-width: 1023px), (pointer: coarse) {
+  .thread-timeline-older { min-height: 2.25rem; padding: 0.25rem 0.75rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .thread-timeline-older { transition: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .timeline-user-toggle { transition: none; }
