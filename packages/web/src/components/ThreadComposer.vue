@@ -59,6 +59,7 @@ import {
 } from "../lib/quick-actions";
 import { isStatusCommandName, pinsOfficialStatus } from "../lib/status-executor";
 import { computePasteUrlLinkEdit } from "../lib/composer-paste-link";
+import { computeSurroundSelectionEdit, computeToggleInlineCodeEdit } from "../lib/composer-surround";
 import {
   appendComposerHistory,
   readComposerHistory,
@@ -1035,6 +1036,26 @@ function onKeydown(event: KeyboardEvent): void {
     historyDown();
     return;
   }
+  // Surround a selection with a paired character (` ( [ { "), and the
+  // Cmd/Ctrl+E inline-code toggle. Both keep the wrapped text selected
+  // and ride the native undo stack through applyTextareaEdit.
+  if (!props.disabled && !completionOpen.value && !event.ctrlKey && !event.metaKey && !event.altKey
+    && (event.key === "`" || event.key === "(" || event.key === "[" || event.key === "{" || event.key === '"')) {
+    const element = textarea.value;
+    const sel = element ? computeSurroundSelectionEdit(text.value, element.selectionStart ?? 0, element.selectionEnd ?? 0, event.key) : null;
+    if (sel && applyTextareaEdit(sel)) {
+      event.preventDefault();
+      return;
+    }
+  }
+  if (!props.disabled && !completionOpen.value && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "e") {
+    const element = textarea.value;
+    const sel = element ? computeToggleInlineCodeEdit(text.value, element.selectionStart ?? 0, element.selectionEnd ?? 0) : null;
+    if (sel && applyTextareaEdit(sel)) {
+      event.preventDefault();
+      return;
+    }
+  }
   // Smart list/quote continuation: Shift+Enter continues or exits the
   // current prefix; Backspace at an empty prefix clears it in one step.
   // Plain Enter (submit) and Tab are left exactly as they were.
@@ -1071,14 +1092,36 @@ function onKeydown(event: KeyboardEvent): void {
  * react to `text`) when the native command is unavailable or diverges.
  */
 function applyListEdit(edit: TextareaListEdit): boolean {
+  return applyTextareaEdit(edit);
+}
+
+/**
+ * Apply a textarea edit, preferring the native editing path so the
+ * browser keeps it in the Ctrl/Cmd+Z undo stack. Falls back to a direct
+ * model write (v-model sync, autogrow and draft persistence all react to
+ * `text`) when the native command is unavailable or diverges. Surround
+ * edits carry an explicit selection to restore; caret edits collapse to
+ * their caret.
+ */
+function applyTextareaEdit(edit: TextareaListEdit | {
+  value: string;
+  rangeStart: number;
+  rangeEnd: number;
+  insertText: string;
+  caret?: number;
+  selectionStart?: number;
+  selectionEnd?: number;
+}): boolean {
   const element = textarea.value;
   if (!element) return false;
+  const from = "selectionStart" in edit && typeof edit.selectionStart === "number" ? edit.selectionStart : (edit.caret ?? edit.rangeStart);
+  const to = "selectionEnd" in edit && typeof edit.selectionEnd === "number" ? edit.selectionEnd : (edit.caret ?? edit.rangeStart);
   element.setSelectionRange(edit.rangeStart, edit.rangeEnd);
   try {
     const applied = document.execCommand?.("insertText", false, edit.insertText);
     if (applied && element.value === edit.value) {
       text.value = edit.value;
-      element.setSelectionRange(edit.caret, edit.caret);
+      element.setSelectionRange(from, to);
       return true;
     }
   } catch {
@@ -1088,14 +1131,14 @@ function applyListEdit(edit: TextareaListEdit): boolean {
   // partial write). Restore DOM, caret and model synchronously so all
   // three agree before Vue's v-model patch runs.
   element.value = edit.value;
-  element.setSelectionRange(edit.caret, edit.caret);
+  element.setSelectionRange(from, to);
   text.value = edit.value;
   void nextTick(() => {
     const el = textarea.value;
     // Only re-assert the caret when the user has not moved on: still
     // focused on this textarea and the value is exactly the edit's.
     if (el && document.activeElement === el && el.value === edit.value) {
-      el.setSelectionRange(edit.caret, edit.caret);
+      el.setSelectionRange(from, to);
     }
     applyHeight();
   });
