@@ -90,6 +90,7 @@ let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let restoreToken = 0;
 const findOpen = ref(false);
 const findQuery = ref("");
+const findCaseSensitive = ref(false);
 const findActive = ref(0);
 const findBarShell = ref<HTMLElement | null>(null);
 let findReturnFocus: HTMLElement | null = null;
@@ -543,16 +544,23 @@ interface FindMatch {
   rowKey: string;
 }
 
+/** Single normalization for every find consumer (counts, row highlights,
+ *  long-message auto-expand): lowercase only in insensitive mode. */
+function normalizedFindQuery(): string {
+  const query = findQuery.value.trim();
+  return findCaseSensitive.value ? query : query.toLowerCase();
+}
+
 /** Counted against the loaded conversation only; every occurrence is a hit, and
  *  hits inside the same message share that row's highlight. */
 const findMatches = computed<FindMatch[]>(() => {
-  const query = findQuery.value.trim().toLowerCase();
+  const query = normalizedFindQuery();
   if (!query) return [];
   const matches: FindMatch[] = [];
   rows.value.forEach((row, rowIndex) => {
     const text = searchableRowText(row);
     if (!text) return;
-    const haystack = text.toLowerCase();
+    const haystack = findCaseSensitive.value ? text : text.toLowerCase();
     let from = 0;
     while (from <= haystack.length - query.length) {
       const at = haystack.indexOf(query, from);
@@ -707,12 +715,20 @@ function updateFindQuery(value: string): void {
   scheduleFindScroll();
 }
 
+function updateFindCaseSensitive(value: boolean): void {
+  if (findCaseSensitive.value === value) return;
+  findCaseSensitive.value = value;
+  findActive.value = 0;
+  findLoadAwaitingQuery = null;
+  scheduleFindScroll();
+}
+
 /** One click loads one earlier page through the existing pane path. The
  *  query stays applied; when the page lands, the prepend watcher reuses the
  *  normal find locate. No repeated scanning is implied. */
 function loadOlderForFind(): void {
   if (props.loadingOlder || !props.hasMore) return;
-  findLoadAwaitingQuery = findQuery.value.trim().toLowerCase();
+  findLoadAwaitingQuery = normalizedFindQuery();
   emit("loadOlder");
 }
 
@@ -755,6 +771,7 @@ function closeFind(restoreFocus = true): void {
   findOpen.value = false;
   findLoadAwaitingQuery = null;
   findQuery.value = "";
+  findCaseSensitive.value = false;
   findActive.value = 0;
   if (findScrollTimer) {
     clearTimeout(findScrollTimer);
@@ -941,7 +958,7 @@ watch(
         // directly (instant) so Chromium's scroll anchoring on a newly
         // prepended page cannot overshoot a smooth scroll off-viewport.
         const locateFindHit = findOpen.value && findLoadAwaitingQuery !== null
-          && findLoadAwaitingQuery === findQuery.value.trim().toLowerCase()
+          && findLoadAwaitingQuery === normalizedFindQuery()
           && findMatches.value.length > 0;
         findLoadAwaitingQuery = null;
         if (locateFindHit) {
@@ -1250,12 +1267,14 @@ onBeforeUnmount(() => {
     <div v-if="findOpen" ref="findBarShell" class="find-in-thread-slot">
       <FindInThreadBar
         :query="findQuery"
+        :case-sensitive="findCaseSensitive"
         :match-count="findMatches.length"
         :active-index="findActiveIndex"
         :has-more="hasMore"
         :loading-older="loadingOlder"
         :locale="locale"
         @update:query="updateFindQuery"
+        @update:case-sensitive="updateFindCaseSensitive"
         @previous="moveFind(-1)"
         @next="moveFind(1)"
         @load-older="loadOlderForFind"
