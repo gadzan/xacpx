@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Activity, CalendarClock, Check, Copy, GitFork, Quote, RotateCw, TriangleAlert } from "lucide-vue-next";
+import { Activity, CalendarClock, Check, ChevronDown, ChevronUp, Copy, GitFork, Quote, RotateCw, TriangleAlert } from "lucide-vue-next";
 import type { Thread, ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import TranscriptRow from "../components/TranscriptRow.vue";
 import StreamMarkdown from "../components/StreamMarkdown.vue";
@@ -27,6 +27,10 @@ import { buildRowQuoteText } from "../lib/timeline-quote";
 import { computeDayDividers, formatFullTimestamp } from "../lib/timeline-dates";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 import {
+  collapsedVisualLines,
+  mayExceedVisualLineThreshold,
+  readMeasuredUserMessage,
+  rememberMeasuredUserMessage,
   shouldCollapseUserMessage,
   userMessageCollapseThreshold,
 } from "./user-message-collapse";
@@ -121,6 +125,10 @@ interface TimelineRow {
   /** Own user rows past their visual-line threshold, computed once at
    *  row-build time so renders never rescan the text. */
   collapsible?: boolean;
+  /** Set only while that row's real height is still unknown: the text and
+   *  threshold a hidden mirror should measure. Cleared once the ruler has
+   *  answered, so the estimate never outlives a measurement. */
+  collapseMeasure?: { text: string; threshold: number };
   /** Own rows dispatched by the scheduler (metadata.source), computed once
    *  at row-build time like `collapsible`; drives the origin badge. */
   schedulerSourced?: boolean;
@@ -164,13 +172,39 @@ function userRowKey(row: TimelineRow): string {
   const scopePart = props.scope ? transcriptScrollKey(props.scope.instanceId, props.scope.threadId) : "";
   return `${scopePart}\0${row.key}`;
 }
-/** Computed once per row at build time (rowsFor), never per render:
- *  own user text past its threshold. Agent rows are never collapsible. */
+/** Bumped whenever a measurement lands, so the row computed rebuilds and the
+ *  measured answer replaces the estimate. */
+const measuredRevision = ref(0);
+/**
+ * Whether a message needs the collapsible affordance. The cheap estimate
+ * decides whether measuring is worth it at all; once the hidden mirror has
+ * reported the real line count at this width, that answer wins — the estimate
+ * miscounts wrapped code, wide glyphs and proportional fonts.
+ */
+function collapseThresholdFor(event: ThreadEvent): number {
+  return userMessageCollapseThreshold(messageSchedulerSourced(event));
+}
+function collapseMeasurementFor(event: ThreadEvent): { text: string; threshold: number } | null {
+  const text = messageText(event);
+  const threshold = collapseThresholdFor(event);
+  if (!mayExceedVisualLineThreshold(text, threshold)) return null;
+  return { text, threshold };
+}
 function collapsibleFor(event: ThreadEvent): boolean {
-  return shouldCollapseUserMessage(
-    messageText(event),
-    userMessageCollapseThreshold(messageSchedulerSourced(event)),
-  );
+  const measure = collapseMeasurementFor(event);
+  if (!measure) return false;
+  const width = scrollEl.value?.clientWidth ?? 0;
+  const cached = width > 0 ? readMeasuredUserMessage(measure.text, measure.threshold, width) : undefined;
+  return cached ?? shouldCollapseUserMessage(measure.text, measure.threshold);
+}
+/** A row still waiting on its ruler: estimated long, never measured at this
+ *  width. */
+function needsMeasurementFor(event: ThreadEvent): boolean {
+  const measure = collapseMeasurementFor(event);
+  if (!measure) return false;
+  const width = scrollEl.value?.clientWidth ?? 0;
+  if (width <= 0) return false;
+  return readMeasuredUserMessage(measure.text, measure.threshold, width) === undefined;
 }
 function userRowCollapsed(row: TimelineRow): boolean {
   return row.collapsible === true && !expandedUserRows.value.has(userRowKey(row));
@@ -417,6 +451,10 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
           ? { ...event, payload: { ...payload(event), text: revisedText } }
           : event;
         const effectiveContext = revisedText !== undefined ? contextFor(effectiveEvent) : context;
+        const collapsible = collapsibleFor(effectiveEvent);
+        const measure = collapsible && needsMeasurementFor(effectiveEvent)
+          ? collapseMeasurementFor(effectiveEvent)
+          : null;
         rows.push({
           key: `event:${event.id}`,
           kind: "message",
@@ -424,7 +462,8 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
           context: effectiveContext,
           display: "message",
           own,
-          collapsible: collapsibleFor(effectiveEvent),
+          collapsible,
+          ...(measure ? { collapseMeasure: measure } : {}),
           schedulerSourced: messageSchedulerSourced(effectiveEvent),
           ...(revisedText !== undefined ? { edited: true } : {}),
         });
@@ -517,8 +556,43 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
 }
 const rows = computed(() => {
   void pluginHost?.revision.value;
+  // A landed measurement must rebuild the rows so the ruler's answer replaces
+  // the estimate for that message.
+  void measuredRevision.value;
   return rowsFor(props.events);
 });
+
+/**
+ * Measure the rows that only have an estimate so far.
+ *
+ * Each waiting row renders a hidden mirror carrying the same text and the
+ * bubble's own typography; `scrollHeight` over `lineHeight` is the real line
+ * count at this width. Layout-free contexts (jsdom, a display:none pane) report
+ * zero and are skipped, which keeps the estimate in place instead of asserting
+ * a message is short because nothing was laid out.
+ */
+function measureCollapseMirrors(): void {
+  const element = scrollEl.value;
+  const list = element?.querySelector<HTMLElement>(".thread-timeline-list");
+  if (!element || !list) return;
+  const width = element.clientWidth;
+  if (width <= 0) return;
+  let measured = false;
+  rows.value.forEach((row, index) => {
+    const pending = row.collapseMeasure;
+    if (!pending) return;
+    const mirror = (list.children.item(index) as HTMLElement | null)
+      ?.querySelector<HTMLElement>("[data-collapse-measure]");
+    if (!mirror) return;
+    const lineHeight = Number.parseFloat(getComputedStyle(mirror).lineHeight) || 0;
+    const height = mirror.scrollHeight;
+    if (!lineHeight || height <= 0) return;
+    const lines = Math.round(height / lineHeight);
+    rememberMeasuredUserMessage(pending.text, pending.threshold, width, lines > pending.threshold);
+    measured = true;
+  });
+  if (measured) measuredRevision.value += 1;
+}
 
 // Pruning lives in a watcher, never inside the computed: a revision (or
 // any rebuild) can make a manually expanded row short again; drop its
@@ -1032,14 +1106,46 @@ watch(
     restorePosition();
   },
 );
+let collapseRaf: number | null = null;
+function scheduleCollapseMeasure(): void {
+  if (collapseRaf !== null) return;
+  collapseRaf = requestAnimationFrame(() => {
+    collapseRaf = null;
+    measureCollapseMirrors();
+  });
+}
+/** Re-wrapping at another width can change a message's line count, so a width
+ *  change re-asks every row. */
+let widthObserver: ResizeObserver | null = null;
+let observedWidth = 0;
+function observeWidth(): void {
+  const element = scrollEl.value;
+  if (!element || typeof ResizeObserver === "undefined") return;
+  observedWidth = element.clientWidth;
+  widthObserver?.disconnect();
+  widthObserver = new ResizeObserver(() => {
+    const width = scrollEl.value?.clientWidth ?? 0;
+    if (width === observedWidth) return;
+    observedWidth = width;
+    measuredRevision.value += 1;
+    scheduleCollapseMeasure();
+  });
+  widthObserver.observe(element);
+}
+
 onMounted(() => {
   restorePosition();
   schedulePrevMeasure();
+  scheduleCollapseMeasure();
+  observeWidth();
   document.addEventListener("keydown", onTimelineKeydown);
 });
-watch(rows, () => schedulePrevMeasure());
+watch(rows, () => { schedulePrevMeasure(); scheduleCollapseMeasure(); });
 onBeforeUnmount(() => {
   closeFind(false);
+  widthObserver?.disconnect();
+  widthObserver = null;
+  if (collapseRaf !== null) { cancelAnimationFrame(collapseRaf); collapseRaf = null; }
   document.removeEventListener("keydown", onFindEscape, true);
   document.removeEventListener("focusin", onFindFocusIn, true);
   document.removeEventListener("keydown", onTimelineKeydown);
@@ -1115,7 +1221,7 @@ onBeforeUnmount(() => {
               </template>
               <div
                 v-if="row.own"
-                class="timeline-user-bubble min-w-0 max-w-full rounded-2xl rounded-br-[4px] border border-accent/20 bg-accent-soft px-3.5 py-2 text-sm leading-relaxed text-fg shadow-press"
+                class="timeline-user-bubble relative min-w-0 max-w-full rounded-2xl rounded-br-[4px] border border-accent/20 bg-accent-soft px-3.5 py-2 text-sm leading-relaxed text-fg shadow-press"
                 data-test="timeline-user-bubble"
               >
                 <template v-if="row.own && row.schedulerSourced === true">
@@ -1135,7 +1241,18 @@ onBeforeUnmount(() => {
                     :title="t('schedulerOriginTitle')"
                   ><CalendarClock :size="12" aria-hidden="true" />{{ t('schedulerOrigin') }}</span>
                 </template>
-                <div class="timeline-user-body" data-test="timeline-user-body" :class="{ 'is-collapsed': userRowCollapsed(row) }">
+                <div
+                  v-if="row.collapseMeasure"
+                  class="timeline-user-measure"
+                  data-collapse-measure
+                  aria-hidden="true"
+                >{{ row.collapseMeasure.text }}</div>
+                <div
+                  class="timeline-user-body"
+                  data-test="timeline-user-body"
+                  :class="{ 'is-collapsed': userRowCollapsed(row) }"
+                  :style="userRowCollapsed(row) ? { '--timeline-user-clamp': String(collapsedVisualLines(row.schedulerSourced === true)) } : undefined"
+                >
                   <StreamMarkdown :text="messageText(row.event)" :streaming="streaming(row.event, events.indexOf(row.event))" />
                 </div>
                 <button
@@ -1145,7 +1262,11 @@ onBeforeUnmount(() => {
                   data-test="timeline-user-collapse-toggle"
                   :aria-expanded="!userRowCollapsed(row)"
                   @click.stop="toggleUserRow(row)"
-                >{{ userRowCollapsed(row) ? t('showMoreMessage') : t('showLessMessage') }}</button>
+                >
+                  <span>{{ userRowCollapsed(row) ? t('showMoreMessage') : t('showLessMessage') }}</span>
+                  <ChevronDown v-if="userRowCollapsed(row)" :size="13" aria-hidden="true" />
+                  <ChevronUp v-else :size="13" aria-hidden="true" />
+                </button>
               </div>
               <TurnParts v-if="!row.own && row.display === 'parts'" :parts="row.parts ?? []" />
               <StreamMarkdown v-else-if="!row.own && row.display === 'message'" :text="messageText(row.event)" :streaming="streaming(row.event, events.indexOf(row.event))" />
@@ -1635,32 +1756,53 @@ button.timeline-scheduler-origin:focus-visible { outline: none; box-shadow: 0 0 
   background: var(--surface);
   padding: 0.125rem 0.5rem;
 }
+/* Collapsed messages clamp to a fixed number of visual lines (10 for a typed
+   message, 3 for a scheduler automation), the same shape Cindy clamps to: the
+   cut is a clean line, not a fade over a fixed pixel height. */
 .timeline-user-body.is-collapsed {
-  max-height: 9.75rem;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--timeline-user-clamp, 10);
+  line-clamp: var(--timeline-user-clamp, 10);
   overflow: hidden;
-  -webkit-mask-image: linear-gradient(to bottom, black 62%, transparent 98%);
-  mask-image: linear-gradient(to bottom, black 62%, transparent 98%);
+}
+/* The hidden ruler: the message's own text at the bubble's width and
+   typography, with its height collapsed so it never affects layout. */
+.timeline-user-measure {
+  position: absolute;
+  inset-inline: 0.875rem;
+  top: 0;
+  max-height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  line-height: inherit;
 }
 .timeline-user-toggle {
   display: inline-flex;
   align-items: center;
-  margin-top: 0.25rem;
-  min-height: 1.75rem;
-  padding: 0.125rem 0.5rem;
+  gap: 0.25rem;
+  margin-top: 0.375rem;
+  min-height: 1.5rem;
+  padding: 0.0625rem 0.25rem;
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: var(--accent);
+  color: var(--fg-muted);
   font: inherit;
   font-size: 0.75rem;
-  font-weight: 600;
+  font-weight: 500;
+  line-height: 1.25rem;
   cursor: pointer;
-  transition: background-color var(--dur-micro, 100ms) var(--ease, cubic-bezier(0.25, 1, 0.5, 1));
+  transition: color var(--dur-micro, 100ms) var(--ease, cubic-bezier(0.25, 1, 0.5, 1));
 }
-.timeline-user-toggle:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.timeline-user-toggle:hover { color: var(--fg); }
 .timeline-user-toggle:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
 @media (max-width: 1023px), (pointer: coarse) {
-  .timeline-user-toggle { min-height: 2.75rem; padding: 0.5rem 0.75rem; }
+  .timeline-user-toggle { min-height: 2.75rem; padding: 0.5rem 0.75rem; gap: 0.375rem; }
 }
 @media (max-width: 1023px), (pointer: coarse) {
   .thread-timeline-older { min-height: 2.25rem; padding: 0.25rem 0.75rem; }

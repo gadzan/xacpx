@@ -55,3 +55,89 @@ export function userMessageCollapseThreshold(isSchedulerSourced: boolean): numbe
     ? AUTOMATION_USER_MESSAGE_VISUAL_LINE_THRESHOLD
     : LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD;
 }
+
+/**
+ * Collapsed height, in visual lines. These are the two numbers the collapsed
+ * bubble clamps to: an ordinary long message shows ten lines, a scheduler
+ * automation shows three (it is usually a machine-written paragraph the reader
+ * did not type and rarely needs in full).
+ */
+export const COLLAPSED_VISUAL_LINES = 10;
+export const AUTOMATION_COLLAPSED_VISUAL_LINES = 3;
+
+export function collapsedVisualLines(isSchedulerSourced: boolean): number {
+  return isSchedulerSourced ? AUTOMATION_COLLAPSED_VISUAL_LINES : COLLAPSED_VISUAL_LINES;
+}
+
+/** Cheapest possible "could this possibly be long?" test, used to decide
+ *  whether a message is worth measuring at all. Every line can wrap to at
+ *  least MIN_UNITS_PER_LINE half-width units, so this never says no about a
+ *  message the ruler below would call long. */
+const MIN_HALF_WIDTH_UNITS_PER_VISUAL_LINE = 24;
+
+export function mayExceedVisualLineThreshold(
+  text: string,
+  threshold: number = LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD,
+): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  const logicalLines = trimmed.split(LINE_BREAK_RE).length;
+  return logicalLines + (trimmed.length * 2) / MIN_HALF_WIDTH_UNITS_PER_VISUAL_LINE > threshold;
+}
+
+/** What the DOM actually laid out for one message at one width. */
+export interface MeasuredCollapse {
+  width: number;
+  collapsed: boolean;
+}
+
+const MEASURED_LIMIT = 500;
+const MEASURED_MAX_CHARACTERS = 1_000_000;
+const MEASURED_MAX_ENTRY_CHARACTERS = 64 * 1024;
+const measured = new Map<string, MeasuredCollapse>();
+let measuredCharacters = 0;
+
+function measurementKey(text: string, threshold: number): string {
+  return `${threshold}\u0000${text}`;
+}
+
+/**
+ * The ruler is the bubble itself, so a remembered answer is only reused for the
+ * same content at the same width: re-wrapping at another width can change how
+ * many lines a message takes.
+ */
+export function readMeasuredUserMessage(
+  text: string,
+  threshold: number,
+  width: number,
+): boolean | undefined {
+  const entry = measured.get(measurementKey(text, threshold));
+  if (!entry || entry.width !== width) return undefined;
+  return entry.collapsed;
+}
+
+export function rememberMeasuredUserMessage(
+  text: string,
+  threshold: number,
+  width: number,
+  collapsed: boolean,
+): void {
+  if (text.length > MEASURED_MAX_ENTRY_CHARACTERS) return;
+  const key = measurementKey(text, threshold);
+  const previous = measured.get(key);
+  if (previous) measured.delete(key);
+  else measuredCharacters += text.length;
+  measured.set(key, { width, collapsed });
+  while (measured.size > MEASURED_LIMIT || measuredCharacters > MEASURED_MAX_CHARACTERS) {
+    const oldest = measured.keys().next().value;
+    if (oldest === undefined) break;
+    measured.delete(oldest);
+    measuredCharacters -= oldest.length;
+  }
+}
+
+/** Test seam: forget every remembered measurement. */
+export function resetMeasuredUserMessages(): void {
+  measured.clear();
+  measuredCharacters = 0;
+}
