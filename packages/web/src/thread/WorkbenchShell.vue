@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, useSlots, watch } from "vue";
-import { Blocks, CalendarClock, FolderTree, Inbox, Keyboard, Languages, Monitor, Moon, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, ServerCog, Settings, Sun, TerminalSquare, X } from "lucide-vue-next";
+import { Blocks, CalendarClock, FolderTree, Inbox, Keyboard, Languages, Monitor, Moon, MoreHorizontal, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, RefreshCw, Search, ServerCog, Settings, Sun, TerminalSquare, X } from "lucide-vue-next";
 import type { ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadScope, ThreadEngine } from "./store";
 import { scopeKey, useThreadStore } from "./store";
@@ -18,6 +18,23 @@ import { applyHostMetadata } from "./host-metadata";
 import ThreadTerminal from "./ThreadTerminal.vue";
 import ThreadDesktop from "./ThreadDesktop.vue";
 import FilesPanel from "../components/FilesPanel.vue";
+import {
+  RightSidebarShell,
+  EMPTY_SCOPE_KEY,
+  activateRightSidebarTab,
+  addOrFocusSingletonTab,
+  addRightSidebarTab,
+  closeAllRightSidebarTabs,
+  closeOtherRightSidebarTabs,
+  closeRightSidebarTab,
+  reorderRightSidebarTabs,
+  rightSidebarSession,
+  setRightSidebarMaximized,
+  setRightSidebarOpen,
+  setRightSidebarWidth,
+  type RightSidebarTabKind,
+  type RightSidebarTabState,
+} from "./right-sidebar";
 import CenterTabStrip from "../components/CenterTabStrip.vue";
 import FileViewer from "../components/FileViewer.vue";
 import { basename } from "../lib/file-icons";
@@ -329,19 +346,242 @@ function closeTerminalTab(scope: ThreadScope): void {
   // this only swaps `v-show` — no reopen). Nothing left: stay put.
   if (wasActive && terminalScopes.value[0]) focusScope(terminalScopes.value[0]);
 }
+/** Right sidebar: scope-owned tabs (files now; reviews/collab in later waves)
+ *  live in the per-conversation store. Terminals are live processes, so they
+ *  form a global tab group that survives switching conversations — a running
+ *  shell is never torn down because the reader looked at another chat. Every
+ *  tab body stays mounted (`v-show`) until its tab is closed. */
+const rsbKey = computed(() => (activeScope.value ? scopeKey(activeScope.value) : EMPTY_SCOPE_KEY));
+const rsbSession = computed(() => rightSidebarSession(rsbKey.value));
+const scopeTabs = computed(() => rsbSession.value.tabs);
+const activeTerminalId = ref<string | null>(null);
+const terminalTabs = computed<RightSidebarTabState[]>(() => terminalScopes.value.map((scope) => {
+  const key = scopeKey(scope);
+  return {
+    id: `terminal:${key}`,
+    kind: "terminal" as const,
+    title: store.pane(scope)?.thread?.title ?? scope.threadId,
+    state: { scopeKey: key, instanceId: scope.instanceId, threadId: scope.threadId },
+  };
+}));
+const rsbTabs = computed<RightSidebarTabState[]>(() => [...scopeTabs.value, ...terminalTabs.value]);
+const rsbActiveTabId = computed(() => {
+  const active = activeTerminalId.value;
+  if (active && terminalTabs.value.some((tab) => tab.id === active)) return active;
+  return rsbSession.value.activeTabId;
+});
+const rsbOpen = computed(() => !isMobile.value && rsbSession.value.open && rsbTabs.value.length > 0);
+const rsbMaximized = computed(() => rsbOpen.value && rsbSession.value.maximized);
+const rsbWidth = computed(() => rsbSession.value.width);
+const filesTabOpen = computed(() => rsbOpen.value && scopeTabs.value.some((tab) => tab.kind === "file-browser"));
+const terminalTabOpen = computed(() => {
+  if (isMobile.value) return tool.value === "terminal";
+  const scope = activeScope.value;
+  return Boolean(scope && rsbOpen.value && activeTerminalId.value === `terminal:${scopeKey(scope)}`);
+});
+
+function terminalScopeForTab(tab: RightSidebarTabState): ThreadScope | null {
+  const key = typeof tab.state.scopeKey === "string" ? tab.state.scopeKey : "";
+  return terminalScopes.value.find((scope) => scopeKey(scope) === key) ?? null;
+}
+
+/** Open (or focus) this conversation's terminal without disturbing the chat. */
+function openTerminalFor(scope: ThreadScope): void {
+  const key = scopeKey(scope);
+  if (!terminalScopes.value.some((item) => scopeKey(item) === key)) {
+    terminalScopes.value = [...terminalScopes.value, { instanceId: scope.instanceId, threadId: scope.threadId }];
+  }
+  activeTerminalId.value = `terminal:${key}`;
+  setRightSidebarOpen(rsbKey.value, true);
+}
+
+/** Closing one terminal tab releases only that scope: its `ThreadTerminal`
+ *  unmounts (and closes its backend) while the others keep running. */
+function closeTerminalTabById(tabId: string): void {
+  const key = tabId.startsWith("terminal:") ? tabId.slice("terminal:".length) : "";
+  terminalScopes.value = terminalScopes.value.filter((scope) => scopeKey(scope) !== key);
+  if (activeTerminalId.value === tabId) {
+    const next = terminalScopes.value[0];
+    activeTerminalId.value = next ? `terminal:${scopeKey(next)}` : null;
+  }
+  if (!rsbTabs.value.length) setRightSidebarOpen(rsbKey.value, false);
+}
+
+/** Topbar terminal: desktop opens a sidebar tab beside the chat; mobile keeps
+ *  the full-height drawer it has always had. */
+function toggleTerminal(): void {
+  if (isMobile.value) {
+    openTool("terminal");
+    return;
+  }
+  const scope = activeScope.value;
+  if (!scope) return;
+  const id = `terminal:${scopeKey(scope)}`;
+  const open = terminalScopes.value.some((item) => scopeKey(item) === scopeKey(scope));
+  if (open && rsbOpen.value && activeTerminalId.value === id) {
+    closeTerminalTabById(id);
+    return;
+  }
+  if (open) {
+    activeTerminalId.value = id;
+    setRightSidebarOpen(rsbKey.value, true);
+    return;
+  }
+  openTerminalFor(scope);
+}
+
+/** Topbar files: desktop focuses the sidebar's file tab; mobile keeps the drawer. */
+function toggleFiles(): void {
+  if (isMobile.value) {
+    filesOpen.value = !filesOpen.value;
+    return;
+  }
+  const tab = rsbTabs.value.find((candidate) => candidate.kind === "file-browser");
+  if (tab && rsbOpen.value && rsbActiveTabId.value === tab.id) {
+    onRsbClose(tab.id);
+    return;
+  }
+  // Focusing a scope-owned tab takes the highlight off whichever terminal tab
+  // was showing: one active tab at a time, always the one just asked for.
+  activeTerminalId.value = null;
+  addOrFocusSingletonTab(rsbKey.value, "file-browser");
+  setRightSidebarOpen(rsbKey.value, true);
+}
+
+function toggleRightSidebar(): void {
+  if (isMobile.value) {
+    filesOpen.value = !filesOpen.value;
+    return;
+  }
+  if (rsbOpen.value) {
+    setRightSidebarOpen(rsbKey.value, false);
+    return;
+  }
+  activeTerminalId.value = null;
+  addOrFocusSingletonTab(rsbKey.value, "file-browser");
+  setRightSidebarOpen(rsbKey.value, true);
+}
+
+function onRsbActivate(tabId: string): void {
+  if (tabId.startsWith("terminal:")) {
+    activeTerminalId.value = tabId;
+    setRightSidebarOpen(rsbKey.value, true);
+    return;
+  }
+  activeTerminalId.value = null;
+  activateRightSidebarTab(rsbKey.value, tabId);
+}
+
+function onRsbClose(tabId: string): void {
+  if (tabId.startsWith("terminal:")) {
+    closeTerminalTabById(tabId);
+    return;
+  }
+  closeRightSidebarTab(rsbKey.value, tabId);
+  if (!rsbTabs.value.length) setRightSidebarOpen(rsbKey.value, false);
+}
+
+function onRsbCloseOthers(tabId: string): void {
+  if (tabId.startsWith("terminal:")) {
+    const kept = terminalScopes.value.find((scope) => `terminal:${scopeKey(scope)}` === tabId);
+    terminalScopes.value = kept ? [kept] : [];
+    activeTerminalId.value = kept ? tabId : null;
+    closeAllRightSidebarTabs(rsbKey.value);
+  } else {
+    closeOtherRightSidebarTabs(rsbKey.value, tabId);
+    terminalScopes.value = [];
+    activeTerminalId.value = null;
+  }
+  if (!rsbTabs.value.length) setRightSidebarOpen(rsbKey.value, false);
+}
+
+function onRsbCloseAll(): void {
+  closeAllRightSidebarTabs(rsbKey.value);
+  terminalScopes.value = [];
+  activeTerminalId.value = null;
+  setRightSidebarOpen(rsbKey.value, false);
+}
+
+/** Reorders inside a group: scope tabs keep their store order, terminals keep
+ *  the live order. Dragging across the two groups is a no-op, never a jump. */
+function onRsbReorder(payload: { from: number; to: number }): void {
+  const tabs = rsbTabs.value;
+  const from = tabs[payload.from];
+  const to = tabs[payload.to];
+  if (!from || !to) return;
+  const fromTerminal = from.id.startsWith("terminal:");
+  if (fromTerminal !== to.id.startsWith("terminal:")) return;
+  if (!fromTerminal) {
+    reorderRightSidebarTabs(rsbKey.value, payload.from, payload.to);
+    return;
+  }
+  const ordered = [...terminalScopes.value];
+  const offset = scopeTabs.value.length;
+  const [moved] = ordered.splice(payload.from - offset, 1);
+  if (!moved) return;
+  ordered.splice(payload.to - offset, 0, moved);
+  terminalScopes.value = ordered;
+}
+
+function onRsbAdd(kind: RightSidebarTabKind): void {
+  if (kind === "file-browser") {
+    activeTerminalId.value = null;
+    addOrFocusSingletonTab(rsbKey.value, kind);
+    setRightSidebarOpen(rsbKey.value, true);
+    return;
+  }
+  if (kind === "terminal") {
+    const scope = activeScope.value;
+    if (scope) openTerminalFor(scope);
+    else setRightSidebarOpen(rsbKey.value, true);
+    return;
+  }
+  addRightSidebarTab(rsbKey.value, kind);
+  setRightSidebarOpen(rsbKey.value, true);
+}
+
+function onRsbResize(width: number): void {
+  setRightSidebarWidth(rsbKey.value, width, window.innerWidth);
+}
+
+function onRsbToggleMaximize(): void {
+  setRightSidebarMaximized(rsbKey.value, !rsbSession.value.maximized);
+}
+
+/** Mobile keeps the drawer's own live list: leaving the drawer releases it. */
 watch(
-  () => (tool.value === "terminal" && activeScope.value ? scopeKey(activeScope.value) : null),
-  (key) => {
-    if (!key) {
+  () => [isMobile.value, tool.value === "terminal", activeScope.value ? scopeKey(activeScope.value) : null] as const,
+  ([mobile, live, key]) => {
+    if (!mobile) return;
+    if (!live) {
       terminalScopes.value = [];
       return;
     }
+    if (!key) return;
     const scope = activeScope.value;
     if (scope && !terminalScopes.value.some((candidate) => scopeKey(candidate) === key)) {
       terminalScopes.value = [...terminalScopes.value, { instanceId: scope.instanceId, threadId: scope.threadId }];
     }
   },
   { immediate: true },
+);
+
+/** While a terminal is up, switching conversation gives the new chat its own
+ *  terminal tab (keeping the previous ones running) — no retyping, no reopen. */
+watch(
+  () => (isMobile.value ? null : activeScope.value ? scopeKey(activeScope.value) : null),
+  (key) => {
+    if (!key || !terminalScopes.value.length) return;
+    if (terminalScopes.value.some((scope) => scopeKey(scope) === key)) {
+      activeTerminalId.value = `terminal:${key}`;
+      return;
+    }
+    const scope = activeScope.value;
+    if (!scope) return;
+    terminalScopes.value = [...terminalScopes.value, { instanceId: scope.instanceId, threadId: scope.threadId }];
+    activeTerminalId.value = `terminal:${key}`;
+    setRightSidebarOpen(rsbKey.value, true);
+  },
 );
 const slots = useSlots();
 /** Whether this instance can actually produce a desktop picture right now. */
@@ -1408,7 +1648,7 @@ onBeforeUnmount(() => {
       />
     </Transition>
     <Transition name="ui-drawer-left">
-      <aside v-if="filesOpen" class="workbench-files" :tabindex="isMobile ? -1 : undefined" data-test="workbench-files">
+      <aside v-if="filesOpen && isMobile" class="workbench-files" :tabindex="isMobile ? -1 : undefined" data-test="workbench-files">
         <FilesPanel
           :store="store"
           :scope="activeScope"
@@ -1503,23 +1743,23 @@ onBeforeUnmount(() => {
             v-if="activeScope"
             type="button"
             class="workbench-capsule"
-            :class="{ active: filesOpen }"
+            :class="{ active: isMobile ? filesOpen : filesTabOpen }"
             data-test="workbench-files-toggle"
-            :title="filesOpen ? t('hideFiles') : t('showFiles')"
-            :aria-label="filesOpen ? t('hideFiles') : t('showFiles')"
-            :aria-pressed="filesOpen"
-            @click="filesOpen = !filesOpen"
+            :title="(isMobile ? filesOpen : filesTabOpen) ? t('hideFiles') : t('showFiles')"
+            :aria-label="(isMobile ? filesOpen : filesTabOpen) ? t('hideFiles') : t('showFiles')"
+            :aria-pressed="isMobile ? filesOpen : filesTabOpen"
+            @click="toggleFiles"
           ><FolderTree :size="14" /><span class="workbench-capsule-label">{{ ui('文件', 'Files') }}</span></button>
           <button
             v-if="activeScope || $slots.terminal"
             type="button"
             class="workbench-capsule"
-            :class="{ active: tool === 'terminal' }"
+            :class="{ active: isMobile ? tool === 'terminal' : terminalTabOpen }"
             data-test="workbench-tool-terminal"
             :title="t('toggleTerminal')"
             :aria-label="t('toggleTerminal')"
-            :aria-pressed="tool === 'terminal'"
-            @click="openTool('terminal')"
+            :aria-pressed="isMobile ? tool === 'terminal' : terminalTabOpen"
+            @click="toggleTerminal"
           ><TerminalSquare :size="14" /><span class="workbench-capsule-label">{{ ui('终端', 'Terminal') }}</span></button>
           <!-- Desktop stays in the menu until it is open; then it lights up here
                and one more press takes it back down. -->
@@ -1533,6 +1773,23 @@ onBeforeUnmount(() => {
             aria-pressed="true"
             @click="openTool('desktop')"
           ><Monitor :size="14" /><span class="workbench-capsule-label">{{ ui('桌面', 'Desktop') }}</span></button>
+          <!-- One control for the docked panel that holds files, terminals and
+               (later waves) reviews beside the conversation. -->
+          <button
+            v-if="!isMobile"
+            type="button"
+            class="workbench-capsule"
+            :class="{ active: rsbOpen }"
+            data-test="workbench-right-sidebar-toggle"
+            :title="rsbOpen ? ui('收起右侧栏', 'Collapse right sidebar') : ui('展开右侧栏', 'Expand right sidebar')"
+            :aria-label="rsbOpen ? ui('收起右侧栏', 'Collapse right sidebar') : ui('展开右侧栏', 'Expand right sidebar')"
+            :aria-pressed="rsbOpen"
+            @click="toggleRightSidebar"
+          >
+            <PanelRightClose v-if="rsbOpen" :size="14" />
+            <PanelRightOpen v-else :size="14" />
+            <span class="workbench-capsule-label">{{ ui('侧栏', 'Panel') }}</span>
+          </button>
 
           <div ref="moreWrap" class="workbench-more">
             <button
@@ -1757,6 +2014,8 @@ onBeforeUnmount(() => {
             />
           </PluginSlot>
 
+          <div class="workbench-split">
+          <div v-show="!rsbMaximized" class="workbench-conversation">
           <div v-if="pluginHost.activeView.value" ref="viewHost" class="workbench-plugin-view" data-test="plugin-view-surface" />
           <FileViewer
             v-else-if="centerFileVisible && !tool"
@@ -1828,7 +2087,7 @@ onBeforeUnmount(() => {
             </div>
 
             <Transition name="ui-drawer-right">
-              <section v-if="tool" class="workbench-tool-panel" :tabindex="isMobile ? -1 : undefined" :data-test="`workbench-tool-panel-${tool}`">
+              <section v-if="tool && (isMobile || tool === 'desktop')" class="workbench-tool-panel" :tabindex="isMobile ? -1 : undefined" :data-test="`workbench-tool-panel-${tool}`">
                 <header class="workbench-tool-panel-header">
                   <strong>{{ tool === 'terminal' ? t('terminal') : t('desktop') }}</strong>
                   <button type="button" class="workbench-icon" :data-test="isMobile ? `workbench-tool-${tool}` : undefined" :aria-label="t('closeTool')" @click="tool = null"><X :size="14" /></button>
@@ -1883,6 +2142,52 @@ onBeforeUnmount(() => {
               </section>
             </Transition>
           </template>
+          </div>
+          <RightSidebarShell
+            v-if="rsbOpen"
+            :tabs="rsbTabs"
+            :active-tab-id="rsbActiveTabId"
+            :width="rsbWidth"
+            :maximized="rsbMaximized"
+            :locale="activeLocale"
+            @activate="onRsbActivate"
+            @close="onRsbClose"
+            @close-others="onRsbCloseOthers"
+            @close-all="onRsbCloseAll"
+            @reorder="onRsbReorder"
+            @add="onRsbAdd"
+            @toggle-maximize="onRsbToggleMaximize"
+            @collapse="setRightSidebarOpen(rsbKey, false)"
+            @resize="onRsbResize"
+          >
+            <template #body="{ tab }">
+              <div v-if="tab.kind === 'file-browser'" class="workbench-files is-docked" data-test="workbench-files">
+                <FilesPanel
+                  :store="store"
+                  :scope="activeScope"
+                  :locale="activeLocale"
+                  @open-file="openPanelFile"
+                  @open-diff="openPanelDiff"
+                  @close="onRsbClose(tab.id)"
+                  @renamed-path="renameCenterPath(centerKey, $event.from, $event.to)"
+                  @deleted-path="removeCenterPaths(centerKey, $event)"
+                />
+              </div>
+              <div v-else-if="tab.kind === 'terminal'" class="workbench-tool-panel" data-test="workbench-tool-panel-terminal">
+                <div class="workbench-tool-panel-body">
+                  <template v-for="scope in [terminalScopeForTab(tab)]" :key="tab.id">
+                    <slot v-if="$slots.terminal && scope" name="terminal" :scope="scope" />
+                    <ThreadTerminal v-else-if="scope" :store="store" :scope="scope" :locale="activeLocale" />
+                    <p v-else class="workbench-tool-panel-note">{{ ui('该会话的终端已关闭。', 'This conversation’s terminal is closed.') }}</p>
+                  </template>
+                </div>
+              </div>
+              <div v-else class="workbench-tool-panel" data-test="right-sidebar-placeholder">
+                <p class="workbench-tool-panel-note">{{ ui('这个标签页尚未接入。', 'This tab is not wired up yet.') }}</p>
+              </div>
+            </template>
+          </RightSidebarShell>
+          </div>
           <PluginSlot name="panel.bottom" :context="workbenchContext" />
         </div>
       </PluginSlot>
@@ -2560,6 +2865,36 @@ onBeforeUnmount(() => {
   min-height: 0;
   flex-direction: column;
   background: var(--raised);
+}
+/* Conversation on the left, the docked right sidebar beside it. */
+.workbench-split {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  flex-direction: row;
+}
+.workbench-conversation {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  flex-direction: column;
+}
+/* The file tree keeps its identity and data-test, but fills the panel it is
+   docked into instead of being a left-hand drawer. */
+.workbench-files.is-docked {
+  width: 100%;
+  min-width: 0;
+  flex: 1;
+  border-right: 0;
+}
+.workbench-tool-panel-note {
+  margin: 0;
+  padding: 0.75rem;
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+  line-height: 1.5;
 }
 .workbench-panes {
   display: flex;

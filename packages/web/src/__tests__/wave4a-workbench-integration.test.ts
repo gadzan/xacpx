@@ -1,9 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, afterEach } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import WorkbenchShell from "../thread/WorkbenchShell.vue";
 import { createThreadEngine } from "../thread/store";
 import { fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./thread/helpers";
 import { clearAllCenterTabs } from "../lib/center-tabs";
+import { resetRightSidebarStore } from "../thread/right-sidebar";
+
+afterEach(() => {
+  clearAllCenterTabs();
+  localStorage.removeItem("xacpx.rightSidebar.v1");
+  resetRightSidebarStore();
+});
 
 function manifest(id: string, name: string) {
   return { id, name, version: "1.0.0", enabled: true, revision: 1, rpcs: [] };

@@ -1,0 +1,286 @@
+import { reactive } from "vue";
+import { getTabKind } from "./registry";
+import type { RightSidebarTabKind, RightSidebarTabState } from "./types";
+
+export const RIGHT_SIDEBAR_DEFAULT_WIDTH = 420;
+export const RIGHT_SIDEBAR_MIN_WIDTH = 280;
+/** The panel never eats more than this share of the window. */
+export const RIGHT_SIDEBAR_MAX_RATIO = 0.72;
+const STORAGE_KEY = "xacpx.rightSidebar.v1";
+/** Scope-less sidebar (home, or a shell with no pane yet). */
+export const EMPTY_SCOPE_KEY = "__none__";
+
+export interface RightSidebarSession {
+  tabs: RightSidebarTabState[];
+  activeTabId: string | null;
+  open: boolean;
+  width: number;
+  maximized: boolean;
+}
+
+const sessions = reactive<Record<string, RightSidebarSession>>({});
+let hydrated = false;
+// Resizing one conversation's sidebar is a habit, not a per-thread fact: a
+// conversation that has never been sized opens at the width last chosen.
+let lastWidth = RIGHT_SIDEBAR_DEFAULT_WIDTH;
+let tabSeq = 0;
+
+function storage(): Storage | null {
+  try {
+    return typeof window === "undefined" ? null : window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** Terminals are live processes: a restored tab would point at a session that
+ *  no longer exists, so they stay session-scoped and are never persisted. */
+function persistable(tab: RightSidebarTabState): boolean {
+  return tab.kind !== "terminal";
+}
+
+function isKind(value: unknown): value is RightSidebarTabKind {
+  return typeof value === "string" && value.length > 0;
+}
+
+function readTab(raw: unknown): RightSidebarTabState | null {
+  if (!raw || typeof raw !== "object") return null;
+  const candidate = raw as Partial<RightSidebarTabState>;
+  if (typeof candidate.id !== "string" || !candidate.id || !isKind(candidate.kind)) return null;
+  return {
+    id: candidate.id,
+    kind: candidate.kind,
+    ...(typeof candidate.title === "string" ? { title: candidate.title } : {}),
+    state: candidate.state && typeof candidate.state === "object" ? candidate.state as Record<string, unknown> : {},
+  };
+}
+
+function hydrate(): void {
+  if (hydrated) return;
+  hydrated = true;
+  const store = storage();
+  if (!store) return;
+  try {
+    const raw = store.getItem(STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as { version?: number; width?: number; sessions?: Record<string, unknown> };
+    if (parsed.version !== 1) return;
+    if (typeof parsed.width === "number" && Number.isFinite(parsed.width)) lastWidth = parsed.width;
+    const stored = parsed.sessions;
+    if (!stored || typeof stored !== "object") return;
+    for (const [key, value] of Object.entries(stored)) {
+      if (!value || typeof value !== "object") continue;
+      const entry = value as Partial<RightSidebarSession>;
+      const tabs = Array.isArray(entry.tabs)
+        ? entry.tabs.map(readTab).filter((tab): tab is RightSidebarTabState => tab !== null && persistable(tab))
+        : [];
+      sessions[key] = {
+        tabs,
+        activeTabId: typeof entry.activeTabId === "string" && tabs.some((tab) => tab.id === entry.activeTabId)
+          ? entry.activeTabId
+          : tabs[0]?.id ?? null,
+        open: entry.open === true,
+        width: typeof entry.width === "number" && Number.isFinite(entry.width) ? entry.width : lastWidth,
+        maximized: entry.maximized === true,
+      };
+    }
+  } catch {
+    // Corrupt or disabled storage: start clean in memory rather than crash boot.
+  }
+}
+
+function persist(): void {
+  const store = storage();
+  if (!store) return;
+  try {
+    store.setItem(STORAGE_KEY, JSON.stringify({
+      version: 1,
+      width: lastWidth,
+      sessions: Object.fromEntries(
+        Object.entries(sessions).map(([key, session]) => [key, { ...session, tabs: session.tabs.filter(persistable) }]),
+      ),
+    }));
+  } catch {
+    // Quota or private mode: the sidebar keeps working for this session.
+  }
+}
+
+export function rightSidebarWidthBounds(viewportWidth?: number): { min: number; max: number } {
+  const viewport = viewportWidth && viewportWidth > 0
+    ? viewportWidth
+    : (typeof window === "undefined" ? 1440 : window.innerWidth);
+  const max = Math.max(RIGHT_SIDEBAR_MIN_WIDTH, Math.round(viewport * RIGHT_SIDEBAR_MAX_RATIO));
+  return { min: RIGHT_SIDEBAR_MIN_WIDTH, max };
+}
+
+export function clampRightSidebarWidth(width: number, viewportWidth?: number): number {
+  const { min, max } = rightSidebarWidthBounds(viewportWidth);
+  if (!Number.isFinite(width)) return min;
+  return Math.min(max, Math.max(min, Math.round(width)));
+}
+
+export function rightSidebarSession(scopeKey: string): RightSidebarSession {
+  hydrate();
+  const key = scopeKey || EMPTY_SCOPE_KEY;
+  if (!sessions[key]) {
+    sessions[key] = { tabs: [], activeTabId: null, open: false, width: lastWidth, maximized: false };
+  }
+  // Always hand out the reactive proxy: mutating a raw object would change the
+  // data without telling any computed/watcher, leaving the panel frozen.
+  return sessions[key]!;
+}
+
+function sortActive(session: RightSidebarSession): void {
+  if (session.activeTabId && session.tabs.some((tab) => tab.id === session.activeTabId)) return;
+  session.activeTabId = session.tabs[0]?.id ?? null;
+}
+
+export function setRightSidebarOpen(scopeKey: string, open: boolean): void {
+  const session = rightSidebarSession(scopeKey);
+  session.open = open;
+  if (open && !session.tabs.length) session.maximized = false;
+  persist();
+}
+
+export function setRightSidebarWidth(scopeKey: string, width: number, viewportWidth?: number): void {
+  const session = rightSidebarSession(scopeKey);
+  session.width = clampRightSidebarWidth(width, viewportWidth);
+  lastWidth = session.width;
+  persist();
+}
+
+export function setRightSidebarMaximized(scopeKey: string, maximized: boolean): void {
+  const session = rightSidebarSession(scopeKey);
+  session.maximized = maximized;
+  persist();
+}
+
+export function addRightSidebarTab(
+  scopeKey: string,
+  kind: RightSidebarTabKind,
+  options: { title?: string; state?: Record<string, unknown>; activate?: boolean } = {},
+): RightSidebarTabState {
+  const session = rightSidebarSession(scopeKey);
+  const meta = getTabKind(kind);
+  tabSeq += 1;
+  const tab: RightSidebarTabState = {
+    id: `${kind}-${Date.now().toString(36)}-${tabSeq}`,
+    kind,
+    ...(options.title ? { title: options.title } : {}),
+    state: options.state ?? meta?.defaultState() ?? {},
+  };
+  session.tabs.push(tab);
+  if (options.activate !== false) session.activeTabId = tab.id;
+  session.open = true;
+  session.maximized = false;
+  persist();
+  return tab;
+}
+
+/** Singleton kinds keep one tab: an existing one is focused, never duplicated. */
+export function addOrFocusSingletonTab(scopeKey: string, kind: RightSidebarTabKind): RightSidebarTabState {
+  const session = rightSidebarSession(scopeKey);
+  const existing = session.tabs.find((tab) => tab.kind === kind);
+  if (existing) {
+    session.activeTabId = existing.id;
+    session.open = true;
+    persist();
+    return existing;
+  }
+  return addRightSidebarTab(scopeKey, kind);
+}
+
+export function activateRightSidebarTab(scopeKey: string, tabId: string): void {
+  const session = rightSidebarSession(scopeKey);
+  if (!session.tabs.some((tab) => tab.id === tabId)) return;
+  session.activeTabId = tabId;
+  session.open = true;
+  persist();
+}
+
+export function closeRightSidebarTab(scopeKey: string, tabId: string): RightSidebarTabState | null {
+  const session = rightSidebarSession(scopeKey);
+  const index = session.tabs.findIndex((tab) => tab.id === tabId);
+  if (index < 0) return null;
+  const wasActive = session.activeTabId === tabId;
+  const [removed] = session.tabs.splice(index, 1);
+  if (wasActive) {
+    // Closing the tab on screen keeps the reader in place: the tab that slid
+    // into its slot takes over, falling back to the previous one at the end.
+    const next = session.tabs[index] ?? session.tabs[index - 1] ?? null;
+    session.activeTabId = next?.id ?? null;
+  } else {
+    sortActive(session);
+  }
+  persist();
+  return removed ?? null;
+}
+
+export function closeOtherRightSidebarTabs(scopeKey: string, tabId: string): RightSidebarTabState[] {
+  const session = rightSidebarSession(scopeKey);
+  const kept = session.tabs.find((tab) => tab.id === tabId);
+  if (!kept) return [];
+  const removed = session.tabs.filter((tab) => tab.id !== tabId);
+  session.tabs = [kept];
+  session.activeTabId = kept.id;
+  persist();
+  return removed;
+}
+
+export function closeAllRightSidebarTabs(scopeKey: string): RightSidebarTabState[] {
+  const session = rightSidebarSession(scopeKey);
+  const removed = [...session.tabs];
+  session.tabs = [];
+  session.activeTabId = null;
+  persist();
+  return removed;
+}
+
+export function reorderRightSidebarTabs(scopeKey: string, from: number, to: number): void {
+  const session = rightSidebarSession(scopeKey);
+  if (from === to) return;
+  if (from < 0 || to < 0 || from >= session.tabs.length || to >= session.tabs.length) return;
+  const [moved] = session.tabs.splice(from, 1);
+  if (!moved) return;
+  session.tabs.splice(to, 0, moved);
+  persist();
+}
+
+export function patchRightSidebarTabState(
+  scopeKey: string,
+  tabId: string,
+  patch: Record<string, unknown>,
+): void {
+  const session = rightSidebarSession(scopeKey);
+  const tab = session.tabs.find((candidate) => candidate.id === tabId);
+  if (!tab) return;
+  tab.state = { ...tab.state, ...patch };
+  persist();
+}
+
+export function setRightSidebarTabTitle(scopeKey: string, tabId: string, title: string): void {
+  const session = rightSidebarSession(scopeKey);
+  const tab = session.tabs.find((candidate) => candidate.id === tabId);
+  if (!tab) return;
+  tab.title = title;
+  persist();
+}
+
+/** The tab whose body renders `scope`'s terminal, if this sidebar has one. */
+export function rightSidebarTabForScope(
+  scopeKey: string,
+  kind: RightSidebarTabKind,
+  targetKey: string,
+): RightSidebarTabState | undefined {
+  return rightSidebarSession(scopeKey).tabs.find(
+    (tab) => tab.kind === kind && tab.state.scopeKey === targetKey,
+  );
+}
+
+/** Test seam: forget every in-memory session (localStorage is left to the test). */
+export function resetRightSidebarStore(): void {
+  for (const key of Object.keys(sessions)) delete sessions[key];
+  lastWidth = RIGHT_SIDEBAR_DEFAULT_WIDTH;
+  hydrated = false;
+  tabSeq = 0;
+}
