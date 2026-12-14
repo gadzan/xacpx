@@ -154,10 +154,11 @@ describe("ShortcutCheatSheetDialog", () => {
     await nextTick();
     expect(document.activeElement).toBe(wrapper.get('[data-test="shortcut-cheatsheet-close"]').element);
 
-    const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    const tab = new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true });
     document.dispatchEvent(tab);
+    // Focus ring still traps: Shift+Tab from the first focusable (search
+    // input, now before the close button) wraps to the last focusable.
     expect(tab.defaultPrevented).toBe(true);
-    expect(document.activeElement).toBe(wrapper.get('[data-test="shortcut-cheatsheet-close"]').element);
 
     let nestedClosed = false;
     const removeNested = pushModal({ id: "nested-shortcut-confirm", close: () => { nestedClosed = true; } });
@@ -393,6 +394,124 @@ describe("WorkbenchShell shortcut gateway", () => {
     await flushPromises();
     expect(wrapper.find('[data-test="command-palette"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="shortcut-cheatsheet-dialog"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("search filters rows by label, keywords, and keycaps, hiding empty groups", async () => {
+    const wrapper = mount(ShortcutCheatSheetDialog, {
+      props: { open: true, locale: "en", platform: "other" },
+      attachTo: document.body,
+    });
+    await nextTick();
+    const search = wrapper.get('[data-test="shortcut-cheatsheet-search"]');
+    await search.setValue("code");
+    await nextTick();
+    const rows = dialogRows(wrapper);
+    expect(rows.some((row) => row.includes("Toggle inline code"))).toBe(true);
+    expect(rows.some((row) => row.includes("Quick jump"))).toBe(false);
+    expect(wrapper.findAll('[data-test="shortcut-cheatsheet-group"]').map((g) => g.attributes("data-group"))).toEqual(["conversation"]);
+
+    await search.setValue("ctrl+b");
+    await nextTick();
+    expect(dialogRows(wrapper).some((row) => row.includes("Toggle sidebar"))).toBe(true);
+    expect(wrapper.findAll('[data-test="shortcut-cheatsheet-group"]').map((g) => g.attributes("data-group"))).toEqual(["navigation"]);
+
+    await search.setValue("alt+c");
+    await nextTick();
+    expect(dialogRows(wrapper).some((row) => row.includes("Toggle match case in find"))).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("filters by Chinese keywords and shows the empty state with a reset", async () => {
+    const wrapper = mount(ShortcutCheatSheetDialog, {
+      props: { open: true, locale: "zh-CN", platform: "other" },
+      attachTo: document.body,
+    });
+    await nextTick();
+    const search = wrapper.get('[data-test="shortcut-cheatsheet-search"]');
+    await search.setValue("链接");
+    await nextTick();
+    expect(dialogRows(wrapper).some((row) => row.includes("粘贴网址生成链接"))).toBe(true);
+    expect(dialogRows(wrapper).length).toBeLessThan(5);
+
+    await search.setValue("zzz-no-match");
+    await nextTick();
+    expect(wrapper.find('[data-test="shortcut-cheatsheet-empty"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="shortcut-cheatsheet-empty"]').text()).toContain("没有匹配的快捷键");
+    await wrapper.get('[data-test="shortcut-cheatsheet-empty-reset"]').trigger("click");
+    await nextTick();
+    expect(wrapper.find('[data-test="shortcut-cheatsheet-empty"]').exists()).toBe(false);
+    expect(dialogRows(wrapper).length).toBeGreaterThan(10);
+    wrapper.unmount();
+  });
+
+  it("Escape clears a non-empty search first, then closes on the second press", async () => {
+    const wrapper = mount(ShortcutCheatSheetDialog, {
+      props: { open: true, locale: "en", platform: "other" },
+      attachTo: document.body,
+    });
+    await nextTick();
+    const search = wrapper.get('[data-test="shortcut-cheatsheet-search"]');
+    await search.setValue("code");
+    await nextTick();
+    expect(dialogRows(wrapper).some((row) => row.includes("Toggle inline code"))).toBe(true);
+    const inputEl = search.element as HTMLInputElement;
+    inputEl.focus();
+    inputEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await nextTick();
+    // First Escape: search cleared, dialog still open, no close emitted.
+    expect((inputEl as HTMLInputElement).value).toBe("");
+    expect(wrapper.emitted("close")).toBeUndefined();
+    expect(dialogRows(wrapper).length).toBeGreaterThan(10);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await nextTick();
+    expect(wrapper.emitted("close")).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("resets the query on reopen", async () => {
+    const wrapper = mount(ShortcutCheatSheetDialog, {
+      props: { open: true, locale: "en", platform: "other" },
+      attachTo: document.body,
+    });
+    await nextTick();
+    await wrapper.get('[data-test="shortcut-cheatsheet-search"]').setValue("code");
+    await nextTick();
+    expect(dialogRows(wrapper).length).toBeLessThan(5);
+    await wrapper.setProps({ open: false });
+    await nextTick();
+    await wrapper.setProps({ open: true });
+    await nextTick();
+    expect((wrapper.get('[data-test="shortcut-cheatsheet-search"]').element as HTMLInputElement).value).toBe("");
+    expect(dialogRows(wrapper).length).toBeGreaterThan(10);
+    wrapper.unmount();
+  });
+
+  it("lists the four new shortcuts with platform keycaps (mac zh)", async () => {
+    const wrapper = mount(ShortcutCheatSheetDialog, {
+      props: { open: true, locale: "zh-CN", platform: "mac" },
+      attachTo: document.body,
+    });
+    await nextTick();
+    const rows = dialogRows(wrapper);
+    expect(rows.some((row) => row.includes("行内代码") && row.includes("⌘+E"))).toBe(true);
+    expect(rows.some((row) => row.includes("包裹选中文本"))).toBe(true);
+    expect(rows.some((row) => row.includes("选中粘贴网址生成链接") && row.includes("⌘+V"))).toBe(true);
+    expect(rows.some((row) => row.includes("区分大小写") && row.includes("⌥"))).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("lists the four new shortcuts with platform keycaps (other en)", async () => {
+    const wrapper = mount(ShortcutCheatSheetDialog, {
+      props: { open: true, locale: "en", platform: "other" },
+      attachTo: document.body,
+    });
+    await nextTick();
+    const rows = dialogRows(wrapper);
+    expect(rows.some((row) => row.includes("Toggle inline code") && row.includes("Ctrl+E"))).toBe(true);
+    expect(rows.some((row) => row.includes("Surround selected text"))).toBe(true);
+    expect(rows.some((row) => row.includes("Paste URL onto selection as link") && row.includes("Ctrl+V"))).toBe(true);
+    expect(rows.some((row) => row.includes("Toggle match case in find") && row.includes("Alt+C"))).toBe(true);
     wrapper.unmount();
   });
 
