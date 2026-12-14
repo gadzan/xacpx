@@ -95,7 +95,8 @@ function toggleCase(): void {
 
 function onKeydown(event: KeyboardEvent): void {
   if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
-    && event.key.toLowerCase() === "c" && !event.isComposing && event.keyCode !== 229) {
+    && (event.code === "KeyC" || event.key.toLowerCase() === "c")
+    && !event.isComposing && event.keyCode !== 229) {
     event.preventDefault();
     toggleCase();
     return;

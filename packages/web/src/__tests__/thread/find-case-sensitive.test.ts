@@ -163,6 +163,17 @@ describe("find in thread case sensitivity and clear", () => {
     expect(count(document.body)).toBe("1 / 2");
   });
 
+  it("toggles on macOS Option+C where the key reads ç but the code is KeyC", async () => {
+    makeTimeline([event("a1", 1, "Error case"), event("a2", 2, "error case")]);
+    await openAndType("Error");
+    expect(count(document.body)).toBe("1 / 2");
+
+    press(input(bar(document.body)!), { key: "ç", code: "KeyC", altKey: true });
+    await rendered();
+    expect(caseButton(document.body).getAttribute("aria-pressed")).toBe("true");
+    expect(count(document.body)).toBe("1 / 1");
+  });
+
   it("expands only the collapsed message whose case matches exactly", async () => {
     const filler = Array.from({ length: 20 }, () => "filler").join("\n");
     makeTimeline([
@@ -182,6 +193,51 @@ describe("find in thread case sensitivity and clear", () => {
     const matchedIds = [...document.body.querySelectorAll('[data-find-match="true"]')]
       .map((el) => el.getAttribute("data-event-id"));
     expect(matchedIds).toEqual(["u1", "a3"]);
+  });
+
+  it("load-earlier lands on the exact-case hit only while Aa is on", async () => {
+    const loaded = [event("a1", 5, "the error was logged")];
+    const { wrapper } = makeTimeline(loaded);
+    await wrapper.setProps({ hasMore: true });
+    await rendered();
+    await openAndType("Error");
+    // Insensitive first: the loaded lowercase hit matches, no affordance.
+    expect(count(document.body)).toBe("1 / 1");
+    expect(document.body.querySelector('[data-test="find-in-thread-load-earlier"]')).toBeNull();
+
+    caseButton(document.body).click();
+    await rendered();
+    // Sensitive now: loaded window has no exact hit, affordance appears.
+    expect(count(document.body)).toBe("0 / 0");
+    const scrolledRows: Array<string | null> = [];
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+      scrolledRows.push(this.getAttribute("data-event-id"));
+    };
+    try {
+      need<HTMLButtonElement>(document.body, '[data-test="find-in-thread-load-earlier"]').click();
+      await rendered();
+      expect(wrapper.emitted("loadOlder")).toHaveLength(1);
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      await wrapper.setProps({
+        events: [
+          event("a0lower", 1, "an error in the older page"),
+          event("a0exact", 2, "an Error in the older page"),
+          ...loaded,
+        ],
+      });
+      await rendered();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await rendered();
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
+    expect(count(document.body)).toBe("1 / 1");
+    const active = need(document.body, '[data-find-active="true"]');
+    expect(active.getAttribute("data-event-id")).toBe("a0exact");
+    expect(document.body.querySelectorAll('[data-find-active="true"]')).toHaveLength(1);
+    expect(scrolledRows).toContain("a0exact");
+    expect(scrolledRows).not.toContain("a0lower");
   });
 
   it("clears the query with the clear button, drops highlights and refocuses the input", async () => {
