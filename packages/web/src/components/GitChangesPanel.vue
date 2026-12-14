@@ -82,6 +82,19 @@ const collapsed = ref<Record<string, boolean>>({});
 const selected = ref("");
 const pluginLoading = ref(true);
 const query = ref("");
+const searchInput = ref<HTMLInputElement | null>(null);
+function clearSearch(): void {
+  query.value = "";
+  searchInput.value?.focus();
+}
+function onSearchEscape(event: KeyboardEvent): void {
+  // First Escape (with text) clears only the filter; an empty box lets the
+  // event bubble so the surrounding drawer/panel can close as before.
+  if (!query.value || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  event.stopPropagation();
+  query.value = "";
+}
 const loadFailed = ref(false);
 
 // Single routing rule: confirmed relay reads only its own cell
@@ -537,9 +550,24 @@ onBeforeUnmount(() => { disposed = true; });
 
       <label v-if="totalChanges" class="git-search">
         <Search :size="14" aria-hidden="true" />
-        <input v-model="query" type="search" data-test="git-search"
-               :aria-label="localized('Filter changed files', '筛选变更文件')"
-               :placeholder="localized('Filter changed files', '筛选变更文件')" />
+        <input
+          ref="searchInput"
+          v-model="query"
+          type="search"
+          data-test="git-search"
+          :aria-label="localized('Filter changed files', '筛选变更文件')"
+          :placeholder="localized('Filter changed files', '筛选变更文件')"
+          @keydown.escape="onSearchEscape"
+        />
+        <button
+          v-if="query"
+          type="button"
+          class="git-search-clear"
+          data-test="git-search-clear"
+          :aria-label="localized('Clear search', '清空搜索')"
+          :title="localized('Clear search', '清空搜索')"
+          @click="clearSearch"
+        ><X :size="14" aria-hidden="true" /></button>
       </label>
 
       <div class="git-groups">
@@ -562,6 +590,30 @@ onBeforeUnmount(() => { disposed = true; });
               :disabled="Boolean(operation)"
               @click="stage(group.paths)"
             >{{ t("files.git.stageAll") }}</button>
+            <button
+              v-else-if="group.key === 'staged' && !search"
+              type="button"
+              class="git-group-action"
+              data-test="git-unstage-all"
+              :disabled="Boolean(operation)"
+              @click="unstage(group.paths)"
+            >{{ t("files.git.unstageAll") }}</button>
+            <button
+              v-else-if="group.stageable && search && group.matches.length"
+              type="button"
+              class="git-group-action"
+              data-test="git-stage-matching"
+              :disabled="Boolean(operation)"
+              @click="stage(group.matches)"
+            >{{ t("files.git.stageMatching", { n: group.matches.length }) }}</button>
+            <button
+              v-else-if="group.key === 'staged' && search && group.matches.length"
+              type="button"
+              class="git-group-action"
+              data-test="git-unstage-matching"
+              :disabled="Boolean(operation)"
+              @click="unstage(group.matches)"
+            >{{ t("files.git.unstageMatching", { n: group.matches.length }) }}</button>
           </div>
           <ul v-show="search || !collapsed[group.key]" class="git-file-list">
             <li v-for="path in group.matches" :key="path" class="git-file-row">
@@ -621,7 +673,7 @@ onBeforeUnmount(() => { disposed = true; });
         </div>
         <div v-if="search && totalChanges && !visibleGroups.length" class="git-empty compact" data-test="git-no-matches">
           <span>{{ localized("No matching files", "没有匹配的文件") }}</span>
-          <button type="button" class="git-group-action" data-test="git-clear-search" @click="query = ''">
+          <button type="button" class="git-group-action" data-test="git-clear-search" @click="clearSearch">
             {{ localized("Clear search", "清空搜索") }}
           </button>
         </div>
@@ -838,6 +890,26 @@ onBeforeUnmount(() => { disposed = true; });
   outline-offset: -1px;
 }
 .git-search input:focus { outline: none; }
+.git-search-clear {
+  display: grid;
+  width: 1.5rem;
+  height: 1.5rem;
+  flex: none;
+  place-items: center;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+.git-search-clear:hover {
+  background: color-mix(in srgb, var(--fg) 8%, var(--surface));
+  color: var(--fg);
+}
+.git-search-clear:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
 .git-groups {
   flex: 1;
   min-height: 0;
