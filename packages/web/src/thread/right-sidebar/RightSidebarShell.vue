@@ -5,13 +5,19 @@ import type { RightSidebarTabKind, RightSidebarTabState } from "./types";
 import TabBar from "./TabBar.vue";
 import EmptyState from "./EmptyState.vue";
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   tabs: RightSidebarTabState[];
   activeTabId: string | null;
   width: number;
   maximized: boolean;
   locale?: string;
-}>();
+  /** False while no conversation is open: scope-bound kinds leave the add entries. */
+  hasScope?: boolean;
+}>(), { hasScope: true });
+
+/** Kinds the add entries may offer right now. Global kinds (files, terminals)
+ *  always stay; the rest need a host conversation to act on. */
+const availableKinds = computed(() => listTabKinds().filter((meta) => !meta.requiresScope || props.hasScope));
 
 const emit = defineEmits<{
   activate: [tabId: string];
@@ -95,6 +101,7 @@ function changeTitleFor(tabId: string, title: string): void {
       :tabs="tabs"
       :active-tab-id="activeTabId"
       :locale="locale"
+      :kinds="availableKinds"
       :maximized="maximized"
       @activate="emit('activate', $event)"
       @close="emit('close', $event)"
@@ -106,7 +113,7 @@ function changeTitleFor(tabId: string, title: string): void {
       @collapse="emit('collapse')"
     />
     <div class="rsb-body">
-      <EmptyState v-if="!tabs.length" :kinds="listTabKinds()" :locale="locale" @pick="emit('add', $event)" />
+      <EmptyState v-if="!tabs.length" :kinds="availableKinds" :locale="locale" @pick="emit('add', $event)" />
       <template v-else>
         <!-- Every tab body stays mounted: switching tabs only swaps v-show, so a
              live terminal, a scroll position or a file tree keeps its state.

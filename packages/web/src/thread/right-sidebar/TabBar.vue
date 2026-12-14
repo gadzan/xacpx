@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Maximize2, Minimize2, PanelRightClose, Plus } from "lucide-vue-next";
 import { getTabKind, listTabKinds } from "./registry";
-import type { RightSidebarTabKind, RightSidebarTabState } from "./types";
+import type { RightSidebarTabKind, RightSidebarTabKindMeta, RightSidebarTabState } from "./types";
 import AddTabDropdown from "./AddTabDropdown.vue";
 
 const props = defineProps<{
@@ -10,6 +10,8 @@ const props = defineProps<{
   activeTabId: string | null;
   locale?: string;
   maximized: boolean;
+  /** Add-menu kinds the host allows right now (defaults to every enabled kind). */
+  kinds?: RightSidebarTabKindMeta[];
 }>();
 
 const emit = defineEmits<{
@@ -24,6 +26,7 @@ const emit = defineEmits<{
 }>();
 
 const zh = computed(() => (props.locale ?? "en").startsWith("zh"));
+const menuKinds = computed(() => props.kinds ?? listTabKinds());
 const ui = (cn: string, en: string): string => (zh.value ? cn : en);
 const labels = computed(() => ({
   add: ui("打开标签页", "Open a tab"),
@@ -232,7 +235,7 @@ onBeforeUnmount(() => {
       ><Plus :size="14" aria-hidden="true" /></button>
       <AddTabDropdown
         v-if="addOpen"
-        :kinds="listTabKinds()"
+        :kinds="menuKinds"
         :open-kinds="tabs.map((tab) => tab.kind)"
         :locale="locale"
         @pick="pick"

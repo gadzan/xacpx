@@ -128,21 +128,29 @@ describe("thread chrome", () => {
   });
 
   it("only exposes the pane bar once the workbench is actually split", async () => {
-    const { store } = shellSetup();
-    const wrapper = mount(WorkbenchShell, {
-      props: { store, initialPanes: [{ instanceId: "i1", threadId: "t1" }], autoLoad: false },
+    const lone = shellSetup();
+    const single = mount(WorkbenchShell, {
+      props: { store: lone.store, initialPanes: [{ instanceId: "i1", threadId: "t1" }], autoLoad: false },
     });
     await flushPromises();
     await flushPromises();
 
     // A lone pane has no reorder/close chrome: the bar would repeat the header.
-    const lone = wrapper.get(".workbench-pane-bar");
-    expect((lone.element as HTMLElement).style.display).toBe("none");
+    const loneBar = single.get(".workbench-pane-bar");
+    expect((loneBar.element as HTMLElement).style.display).toBe("none");
+    single.unmount();
 
-    await wrapper.get('[data-test="thread-row-t2"] [data-test="thread-row-menu"]').trigger("click");
-    await wrapper.get('[data-test="thread-row-t2"] [data-test="thread-split"]').trigger("click");
+    // Actually split (two panes side by side): every pane gets the bar.
+    const split = shellSetup();
+    const wrapper = mount(WorkbenchShell, {
+      props: {
+        store: split.store,
+        initialPanes: [{ instanceId: "i1", threadId: "t1" }, { instanceId: "i1", threadId: "t2" }],
+        autoLoad: false,
+      },
+    });
     await flushPromises();
-    await nextTick();
+    await flushPromises();
 
     expect(wrapper.findAll(".workbench-pane")).toHaveLength(2);
     // jsdom caches computed styles, so read the v-show inline display instead of isVisible().

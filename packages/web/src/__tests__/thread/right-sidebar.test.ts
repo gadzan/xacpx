@@ -356,6 +356,25 @@ describe("right sidebar shell", () => {
     wrapper.unmount();
   });
 
+  it("keeps only the global kinds in add entries while no conversation is open", async () => {
+    const wrapper = mount(RightSidebarShell, {
+      props: { tabs: [], activeTabId: null, width: 420, maximized: false, locale: "en", hasScope: false },
+    });
+    expect(wrapper.find('[data-test="right-sidebar-empty-file-browser"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="right-sidebar-empty-terminal"]').exists()).toBe(true);
+    for (const kind of ["review", "background-tasks", "side-chat", "collab", "split-thread"]) {
+      expect(wrapper.find(`[data-test="right-sidebar-empty-${kind}"]`).exists()).toBe(false);
+    }
+    const tab = { id: "f1", kind: "file-browser" as const, state: {} };
+    await wrapper.setProps({ tabs: [tab], activeTabId: "f1" });
+    await wrapper.get('[data-test="right-sidebar-add"]').trigger("click");
+    const menu = wrapper.get('[data-test="right-sidebar-add-menu"]');
+    expect(menu.find('[data-test="right-sidebar-add-terminal"]').exists()).toBe(true);
+    expect(menu.find('[data-test="right-sidebar-add-review"]').exists()).toBe(false);
+    expect(menu.find('[data-test="right-sidebar-add-collab"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it("reports a drag on the left edge as a pixel width", async () => {
     const wrapper = mount(RightSidebarShell, {
       attachTo: document.body,

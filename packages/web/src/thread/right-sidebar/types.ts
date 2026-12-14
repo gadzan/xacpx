@@ -51,5 +51,7 @@ export interface RightSidebarTabKindMeta {
   order: number;
   singleton: boolean;
   enabled: boolean;
+  /** Needs a host conversation (`scope`): hidden from add entries while none is open. */
+  requiresScope?: boolean;
   defaultState: () => Record<string, unknown>;
 }

@@ -66,6 +66,7 @@ const cancelling = ref<Record<string, boolean>>({});
 let loadEpoch = 0;
 let disposed = false;
 
+const hasScope = computed(() => Boolean(props.scope));
 const instanceId = computed(() => props.scope?.instanceId ?? "");
 const scopedPlugins = computed(() => instanceId.value && props.store.isConfirmedRelay()
   ? props.store.pluginsForInstance(instanceId.value)
@@ -88,6 +89,9 @@ const panes = computed(() => Object.values(props.store.data.panes)
 
 const turnRows = computed<BackgroundRow[]>(() => {
   const rows: BackgroundRow[] = [];
+  // No active conversation: never borrow another conversation's panes. A
+  // stale tab restored at an empty scope must not list or cancel anyone else.
+  if (!props.scope) return rows;
   for (const pane of panes.value) {
     const scope: ThreadScope = { instanceId: pane.instanceId, threadId: pane.threadId };
     const title = pane.thread?.title?.trim() || titles.value[pane.threadId] || pane.threadId;
@@ -225,6 +229,15 @@ async function loadSchedules(epoch: number): Promise<void> {
 async function refresh(): Promise<void> {
   const epoch = ++loadEpoch;
   error.value = "";
+  if (!props.scope) {
+    collabEnvelopes.value = [];
+    scheduledJobs.value = [];
+    collabAvailable.value = false;
+    scheduleAvailable.value = false;
+    collabLoading.value = false;
+    scheduleLoading.value = false;
+    return;
+  }
   await Promise.all([loadCollab(epoch), loadSchedules(epoch)]);
 }
 
@@ -299,6 +312,12 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="rsb-tasks" :data-tab-id="props.tabId">
+    <div v-if="!hasScope" class="rsb-tasks-empty" data-test="background-tasks-unavailable">
+      <Info :size="16" aria-hidden="true" />
+      <p class="rsb-tasks-empty-title">{{ localized("Select a conversation", "先选择一个会话") }}</p>
+      <p class="rsb-tasks-empty-body">{{ localized("Background tasks belong to a conversation. Open one to see its running, queued and scheduled work.", "后台任务属于某个会话。打开一个会话，就能看到它正在运行、排队和定时的任务。") }}</p>
+    </div>
+    <template v-else>
     <header class="rsb-tasks-head">
       <div class="rsb-tasks-filters" role="tablist" :aria-label="localized('Background task filters', '后台任务筛选')">
         <button
@@ -397,6 +416,7 @@ onBeforeUnmount(() => {
     >
       {{ localized("Collaboration and scheduled plugins are off for this instance.", "该实例的协作与定时插件未启用。") }}
     </p>
+    </template>
   </div>
 </template>
 

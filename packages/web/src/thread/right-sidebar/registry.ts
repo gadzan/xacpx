@@ -41,6 +41,7 @@ registerTabKind({
   order: 20,
   singleton: true,
   enabled: true,
+  requiresScope: true,
   defaultState: () => ({}),
 });
 
@@ -64,6 +65,7 @@ registerTabKind({
   order: 40,
   singleton: true,
   enabled: true,
+  requiresScope: true,
   defaultState: () => ({}),
 });
 
@@ -75,6 +77,7 @@ registerTabKind({
   order: 50,
   singleton: false,
   enabled: true,
+  requiresScope: true,
   defaultState: () => ({}),
 });
 
@@ -86,6 +89,7 @@ registerTabKind({
   order: 60,
   singleton: true,
   enabled: true,
+  requiresScope: true,
   defaultState: () => ({}),
 });
 
@@ -98,5 +102,6 @@ registerTabKind({
   // Each split tab binds its own conversation.
   singleton: false,
   enabled: true,
+  requiresScope: true,
   defaultState: () => ({}),
 });

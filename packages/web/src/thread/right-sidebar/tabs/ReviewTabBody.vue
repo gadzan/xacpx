@@ -81,6 +81,10 @@ const scopedPlugins = computed(() => props.scope && props.store.isConfirmedRelay
   : props.store.data.plugins);
 const gitEnabled = computed(() => scopedPlugins.value.find((plugin) => plugin.id === "plugin-git")?.enabled !== false);
 const notGitRepo = computed(() => errorCode.value === "not-a-git-repo");
+/** The machine (or its plugin build) has no git review RPC at all. */
+const gitUnavailable = computed(() => errorCode.value === "unknown-rpc");
+/** No workspace resolves for this conversation (or none is open yet). */
+const noWorkspace = ref(false);
 
 const groups = computed(() => reviewGroups(status.value));
 const visibleGroups = computed(() => filterGroups(groups.value, query.value));
@@ -149,8 +153,13 @@ async function load(): Promise<void> {
   if (!current || !gitEnabled.value) {
     status.value = null;
     loading.value = false;
+    noWorkspace.value = !current;
+    loadFailed.value = false;
+    error.value = "";
+    errorCode.value = "";
     return;
   }
+  noWorkspace.value = false;
   loading.value = true;
   error.value = "";
   errorCode.value = "";
@@ -286,6 +295,8 @@ watch(() => props.scope, () => {
   diff.value = null;
   selectedPath.value = "";
   selectedGroup.value = null;
+  noWorkspace.value = false;
+  errorCode.value = "";
   if (props.active) void load();
 });
 
@@ -389,6 +400,20 @@ onBeforeUnmount(() => {
       <p class="rsb-review-empty-title">{{ localized("This workspace is not a Git repository", "当前工作区不是 Git 仓库") }}</p>
       <p class="rsb-review-empty-body">
         {{ localized("Initialize a repository to see staged, unstaged and untracked files.", "初始化仓库后，这里会显示已暂存、未暂存和未跟踪的文件。") }}
+      </p>
+    </div>
+
+    <div v-else-if="gitUnavailable" class="rsb-review-empty" data-test="review-unavailable">
+      <p class="rsb-review-empty-title">{{ localized("Review isn't available on this machine", "这台机器暂不支持审查") }}</p>
+      <p class="rsb-review-empty-body">
+        {{ localized("The Git plugin didn't answer here. Update the machine or check Settings → Plugins.", "这台机器没有响应 Git 插件。请更新它，或在「设置 → 插件」里检查。") }}
+      </p>
+    </div>
+
+    <div v-else-if="noWorkspace" class="rsb-review-empty" data-test="review-no-workspace">
+      <p class="rsb-review-empty-title">{{ localized("No workspace in this conversation", "这个会话还没有工作区") }}</p>
+      <p class="rsb-review-empty-body">
+        {{ localized("Open or add a workspace to review its changes here.", "打开或添加工作区后，就能在这里查看变更。") }}
       </p>
     </div>
 

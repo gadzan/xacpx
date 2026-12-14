@@ -175,7 +175,7 @@ test("creates a Group from the visual Bot picker with the recommended defaults",
   });
 });
 
-test("switches machine, agent and model without disturbing the split pane", async ({ page, hub }) => {
+test("switches machine, agent and model without disturbing the split tab", async ({ page, hub }) => {
   test.skip(isMobile(), "the split workbench is a desktop interaction");
   await boot(page);
   await openThread(page, "t1");
@@ -184,7 +184,10 @@ test("switches machine, agent and model without disturbing the split pane", asyn
   await secondRow.hover();
   await secondRow.getByTestId("thread-row-menu").click();
   await secondRow.getByTestId("thread-row-menu-panel").getByTestId("thread-split").click();
-  await expect(page.getByTestId("workbench-pane-1")).toBeVisible();
+  // Desktop "open beside" binds the conversation into its own right-sidebar tab.
+  const splitTab = page.getByTestId("right-sidebar-split-thread");
+  await expect(splitTab).toBeVisible();
+  await expect(splitTab).toContainText("Review the diff");
 
   await page.getByTestId("workbench-pane-0").getByTestId("thread-switch-trigger").click();
   await expect(page.getByTestId("thread-switch-panel")).toBeVisible();
@@ -204,8 +207,8 @@ test("switches machine, agent and model without disturbing the split pane", asyn
     threadId: "t1",
     target: { agent: "claude", model: "fast", effort: "high", executionInstanceId: "remote-1" },
   });
-  await expect(page.getByTestId("workbench-pane-1")).toContainText("Review the diff");
-  await expect(page.getByTestId("workbench-pane-1").getByTestId("thread-switch-trigger")).not.toContainText("claude");
+  await expect(splitTab).toContainText("Review the diff");
+  await expect(splitTab.getByTestId("thread-switch-trigger")).not.toContainText("claude");
 });
 
 test("answers a permission with the canonical ACP decision", async ({ page, hub }) => {

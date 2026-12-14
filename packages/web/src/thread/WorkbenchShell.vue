@@ -13,6 +13,7 @@ import ThreadSidebar from "./ThreadSidebar.vue";
 import ThreadDialog from "./ThreadDialog.vue";
 import PluginsPanel from "./PluginsPanel.vue";
 import PluginSlot from "./PluginSlot.vue";
+import { COLLAB_HOST_KEY } from "./collab-host";
 import { PluginUIHost, PLUGIN_UI_HOST_KEY, ensureSharedPluginUIHost, type WorkbenchState } from "./plugin-ui";
 import { applyHostMetadata } from "./host-metadata";
 import ThreadTerminal from "./ThreadTerminal.vue";
@@ -575,6 +576,14 @@ function openReviewDiff(payload: { path: string; staged?: boolean }): void {
   openPanelDiff(payload);
 }
 
+/** The sidebar row's "open beside" is the same split intent as the pane's:
+ *  desktop binds the target into a right-sidebar split tab, mobile splits the
+ *  centre panes. A plain open still swaps the focused pane. */
+function openFromSidebar(payload: { scope: ThreadScope; split: boolean }): void {
+  if (payload.split) openSplitThread(payload.scope);
+  else openScope(payload.scope);
+}
+
 /** Desktop split entry: bind the conversation into its own split tab instead
  *  of squeezing another pane into the centre. Mobile keeps the pane split. */
 function openSplitThread(scope: ThreadScope): void {
@@ -590,12 +599,44 @@ function openSplitThread(scope: ThreadScope): void {
     activateRightSidebarTab(key, existing.id);
   } else {
     addRightSidebarTab(key, "split-thread", {
-      title: store.pane(scope)?.thread?.title ?? scope.threadId,
+      title: store.pane(scope)?.thread?.title
+        ?? store.threadsFor(scope.instanceId).find((thread) => thread.id === scope.threadId)?.title
+        ?? scope.threadId,
       state: { instanceId: scope.instanceId, threadId: scope.threadId },
     });
   }
   openRightSidebarPanel();
 }
+
+/** Collaboration compose state outlives its tab: closing the collab tab (or
+ *  leaving the conversation) and opening it again from the header restores
+ *  the same draft and returned-round receipt. Keyed per conversation so one
+ *  scope's recipients or text never surface in another. */
+const collabStash = new Map<string, { draft?: unknown; lastReceipt?: unknown }>();
+
+/** Desktop header entry: the conversation's one collaboration workspace lives
+ *  in its own right-sidebar tab instead of a free-floating drawer. Mobile and
+ *  panes embedded outside the workbench panes keep their existing drawer. */
+function openCollabTab(scope: ThreadScope): boolean {
+  if (isMobile.value) return false;
+  if (!panes.value.some((pane) => sameScope(pane, scope))) return false;
+  const key = scopeKey(scope);
+  if (!activeScope.value || scopeKey(activeScope.value) !== key) openScope(scope);
+  const existing = rightSidebarSession(key).tabs.find((tab) => tab.kind === "collab");
+  activeTerminalId.value = null;
+  if (existing) {
+    activateRightSidebarTab(key, existing.id);
+  } else {
+    const stash = collabStash.get(key);
+    const state: Record<string, unknown> = {};
+    if (stash?.draft) state.draft = stash.draft;
+    if (stash?.lastReceipt) state.lastReceipt = stash.lastReceipt;
+    addRightSidebarTab(key, "collab", { state });
+  }
+  openRightSidebarPanel();
+  return true;
+}
+provide(COLLAB_HOST_KEY, openCollabTab);
 
 function onRsbResize(width: number): void {
   // Streaming a drag: update memory only, one storage write per drag.
@@ -607,6 +648,15 @@ function onRsbResizeEnd(): void {
 }
 
 function onRsbPatchState(tabId: string, patch: Record<string, unknown>): void {
+  // The collab body forgets nothing on its own: mirror the compose state it
+  // reports so a closed tab can be reopened with the same draft and receipt.
+  if (rsbTabs.value.find((tab) => tab.id === tabId)?.kind === "collab") {
+    const key = rsbKey.value;
+    const stash = collabStash.get(key) ?? {};
+    if (Object.prototype.hasOwnProperty.call(patch, "draft")) stash.draft = patch.draft;
+    if (Object.prototype.hasOwnProperty.call(patch, "lastReceipt")) stash.lastReceipt = patch.lastReceipt;
+    collabStash.set(key, stash);
+  }
   patchRightSidebarTabState(rsbKey.value, tabId, patch);
 }
 
@@ -1720,7 +1770,7 @@ onBeforeUnmount(() => {
         :active-scope="activeScope"
         :locale="activeLocale"
         :home="mobileHomeList"
-        @open="openScope($event.scope, $event.split)"
+        @open="openFromSidebar($event)"
         @create="openCreate($event.kind, $event.instanceId)"
         @removed="threadRemoved"
       />
@@ -2238,6 +2288,7 @@ onBeforeUnmount(() => {
             :width="rsbWidth"
             :maximized="rsbMaximized"
             :locale="activeLocale"
+            :has-scope="Boolean(activeScope)"
             @activate="onRsbActivate"
             @close="onRsbClose"
             @close-others="onRsbCloseOthers"
@@ -2340,6 +2391,8 @@ onBeforeUnmount(() => {
                   @patch-state="patchState"
                   @title-change="changeTitle"
                   @open-scope="openScope($event)"
+                  @split="openSplitThread($event)"
+                  @open-scheduled="tasksOpen = true"
                 />
               </div>
               <div v-else class="workbench-tool-panel" data-test="right-sidebar-placeholder">
