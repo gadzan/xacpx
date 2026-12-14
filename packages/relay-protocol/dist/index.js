@@ -945,7 +945,6 @@ var threadsInput = {
   create: s.object({
     instanceId: idSchema,
     kind: threadKindSchema,
-    usage: threadUsageSchema.optional(),
     parentThreadId: idSchema.optional(),
     agent: idSchema.optional(),
     botId: idSchema.optional(),

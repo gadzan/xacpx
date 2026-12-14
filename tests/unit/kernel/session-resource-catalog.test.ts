@@ -119,6 +119,70 @@ test("kernel catalog reflects real threads and workspace lifecycle", async () =>
   unsubscribe();
 });
 
+test("internal team execution threads stay out of relay catalog list, resolve and snapshot", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-catalog-internal-"));
+  const kernel = await boot(root);
+  resources.push({ boot: kernel, dir: root });
+
+  const lead = await kernel.rpc.dispatch("threads.create", {
+    instanceId: "paired-instance",
+    kind: "group",
+    agent: "codex",
+    workspace: "ws",
+    title: "Lead",
+  }) as { thread: { id: string } };
+  const goal = await kernel.rpc.dispatch("plugin.team.goal.ensure", {
+    instanceId: "paired-instance",
+    leadThreadId: lead.thread.id,
+    goalKey: "catalog-internal",
+    title: "Shared title",
+    roles: [{ key: "owner", title: "Shared title" }],
+  }) as { goal: { roles: Array<{ executionThreadId?: string }> } };
+  const internalId = goal.goal.roles[0]!.executionThreadId!;
+  expect(internalId).toBeDefined();
+
+  const normal = await kernel.rpc.dispatch("threads.create", {
+    instanceId: "paired-instance",
+    kind: "direct",
+    workspace: "ws",
+    title: "Shared title",
+  }) as { thread: { id: string } };
+
+  const listed = await kernel.sessionResources.list("relay");
+  expect(listed.map((item) => item.logicalSessionId)).toEqual(expect.arrayContaining([lead.thread.id, normal.thread.id]));
+  expect(listed.some((item) => item.logicalSessionId === internalId)).toBe(false);
+
+  // Same display title: the visible thread resolves, the hidden internal id never does.
+  expect(await kernel.sessionResources.resolve("relay:chat", "Shared title")).toMatchObject({
+    logicalSessionId: normal.thread.id,
+  });
+  expect(await kernel.sessionResources.resolve("relay:chat", internalId)).toBeNull();
+  expect(await kernel.sessionResources.resolve("relay:chat", normal.thread.id)).toMatchObject({
+    logicalSessionId: normal.thread.id,
+  });
+
+  // The lifecycle snapshot also excludes the internal thread.
+  const unsubscribe = kernel.sessionResources.subscribe(() => {});
+  const snapshot = (kernel.sessionResources as unknown as { snapshot: Map<string, { logicalSessionId: string }> }).snapshot;
+  expect(snapshot.has(internalId)).toBe(false);
+  expect(snapshot.has(normal.thread.id)).toBe(true);
+  unsubscribe();
+
+  // Public threads.create cannot request the internal usage; the query projection can still filter it.
+  await expect(kernel.rpc.dispatch("threads.create", {
+    instanceId: "paired-instance",
+    kind: "direct",
+    workspace: "ws",
+    title: "Sneaky internal",
+    usage: "team-internal",
+  })).rejects.toThrow(/unknown key/);
+  const internal = await kernel.rpc.dispatch("threads.list", {
+    instanceId: "paired-instance",
+    usage: "team-internal",
+  }) as { items: Array<{ id: string }> };
+  expect(internal.items.map((item) => item.id)).toContain(internalId);
+});
+
 test("catalog resolves an explicit thread id before the current chat binding", async () => {
   const root = mkdtempSync(join(tmpdir(), "xacpx-catalog-explicit-"));
   const kernel = await boot(root);

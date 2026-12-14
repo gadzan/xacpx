@@ -65,7 +65,6 @@ export declare const CORE_RPCS: {
         workspace?: string | undefined;
         title?: string | undefined;
         executionInstanceId?: string | undefined;
-        usage?: "chat" | "team-internal" | undefined;
         parentThreadId?: string | undefined;
         groupId?: string | undefined;
     }>, Schema<{

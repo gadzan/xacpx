@@ -362,6 +362,23 @@ describe("team mode kernel plugin", () => {
     expect(listed.goals).toEqual([]);
     expect(await listThreads({ usage: "team-internal" })).toHaveLength(0);
 
+    // The rejected key is not poisoned: binding an explicit qualified member works and adds no internal session.
+    const member = await addMember(leadThreadId, "bot-manual");
+    const manual = await ensure({
+      leadThreadId,
+      goalKey: "dedicated-auto",
+      roles: [{ key: "owner", title: "Owner", memberId: member }],
+    });
+    expect(manual.created).toBe(true);
+    expect(manual.goal.roles).toHaveLength(1);
+    expect(manual.goal.roles[0]).toMatchObject({ key: "owner", memberId: member });
+    expect(manual.goal.roles[0]!.executionThreadId).toBeUndefined();
+    expect(await listThreads({ usage: "team-internal" })).toHaveLength(0);
+    const afterManual = await kernel.rpc.dispatch("plugin.team.goal.list", {
+      instanceId: INSTANCE, leadThreadId,
+    }) as { goals: TeamGoal[] };
+    expect(afterManual.goals.map((entry) => entry.id)).toEqual([manual.goal.id]);
+
     // No division still works: a simple goal creates no execution session and needs no workspace write.
     const simple = await ensure({ leadThreadId, goalKey: "dedicated-simple", title: "Update a label" });
     expect(simple.created).toBe(true);

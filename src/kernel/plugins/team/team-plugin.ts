@@ -217,8 +217,8 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
 
     // Fail before any team record exists when an auto-filled role cannot get an
     // execution session under the same permission boundary as a normal thread.
-    for (const spec of specs) {
-      if (spec.memberId) continue;
+    // All auto roles live in the lead workspace, so the session preflight runs once.
+    if (specs.some((spec) => !spec.memberId)) {
       threads.assertThreadCreatable({ kind: "session", workspaceId: lead.workspaceId });
     }
 

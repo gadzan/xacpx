@@ -46,7 +46,7 @@ export class KernelSessionResourceCatalog implements SessionResourceCatalog {
 
   constructor(private readonly options: KernelSessionResourceCatalogOptions) {
     this.threadRows = () => options.db.transaction((session) => session.all<ThreadRow>(
-      "SELECT * FROM threads ORDER BY updated_at DESC",
+      "SELECT * FROM threads WHERE COALESCE(usage, 'chat') = 'chat' ORDER BY updated_at DESC",
     ), "deferred");
     this.bindings = () => options.db.transaction((session) => session.all<ThreadBinding>(
       "SELECT channel_id, account_id, chat_key, thread_id FROM channel_threads",
