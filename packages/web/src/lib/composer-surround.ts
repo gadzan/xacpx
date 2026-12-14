@@ -118,10 +118,22 @@ export function computeSurroundSelectionEdit(
   return buildEdit(value, selectionStart, selectionEnd, insertText, innerStart, innerStart + selected.length);
 }
 
+function adjacentBacktickRun(value: string, from: number, direction: 1 | -1): number {
+  let length = 0;
+  let index = from;
+  while (index >= 0 && index < value.length && value[index] === "`") {
+    length += 1;
+    index += direction;
+  }
+  return length;
+}
+
 /**
- * `Cmd/Ctrl+E` toggle: if the selection is already hugged by a single
- * backtick pair, unwrap it; otherwise wrap with the backtick logic
- * (inline code for one line, a fenced block for several).
+ * `Cmd/Ctrl+E` toggle: if the selection is hugged by an equal-length
+ * backtick run on both sides (optionally with one symmetric space of
+ * padding inside, the CommonMark form our own wrap produces), unwrap
+ * that whole pair; otherwise wrap with the backtick logic. Equal lengths
+ * only — mismatched runs are never half-unwrapped.
  */
 export function computeToggleInlineCodeEdit(
   value: string,
@@ -131,15 +143,25 @@ export function computeToggleInlineCodeEdit(
   if (!validRange(value, selectionStart, selectionEnd)) return null;
   if (isInsideFencedCodeBlock(value, selectionStart)) return null;
   const selected = value.slice(selectionStart, selectionEnd);
-  if (!selected.includes("\n")
-    && value[selectionStart - 1] === "`"
-    && value[selectionEnd] === "`") {
-    // A doubled backtick on either side means the hug is really a longer
-    // run (e.g. `` ``code`` ``), not a single pair — leave it to wrap logic.
-    const beforeSingle = value[selectionStart - 2] !== "`";
-    const afterSingle = value[selectionEnd + 1] !== "`";
-    if (beforeSingle && afterSingle) {
-      return buildEdit(value, selectionStart - 1, selectionEnd + 1, selected, selectionStart - 1, selectionEnd - 1);
+  if (!selected.includes("\n")) {
+    // Direct hug: `` `foo` `` / `` ``foo`` ``.
+    const directLeft = adjacentBacktickRun(value, selectionStart - 1, -1);
+    const directRight = adjacentBacktickRun(value, selectionEnd, 1);
+    if (directLeft >= 1 && directLeft === directRight) {
+      const rangeStart = selectionStart - directLeft;
+      const rangeEnd = selectionEnd + directRight;
+      return buildEdit(value, rangeStart, rangeEnd, selected, rangeStart, rangeStart + selected.length);
+    }
+    // Padded hug: `` `` foo `` `` — one space inside each run, skipped
+    // symmetrically only when both sides carry it.
+    if (value[selectionStart - 1] === " " && value[selectionEnd] === " ") {
+      const left = adjacentBacktickRun(value, selectionStart - 2, -1);
+      const right = adjacentBacktickRun(value, selectionEnd + 1, 1);
+      if (left >= 1 && left === right) {
+        const rangeStart = selectionStart - 1 - left;
+        const rangeEnd = selectionEnd + 1 + right;
+        return buildEdit(value, rangeStart, rangeEnd, selected, rangeStart, rangeStart + selected.length);
+      }
     }
   }
   return backtickWrap(value, selectionStart, selectionEnd);

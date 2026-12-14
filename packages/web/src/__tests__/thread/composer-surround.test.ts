@@ -91,6 +91,34 @@ describe("computeToggleInlineCodeEdit", () => {
     expect(edit?.value).toBe("a ```\nline1\nline2\n``` b");
   });
 
+  it("unwraps an equal-length double-backtick hug (P2)", () => {
+    const value = "a ``foo`` b";
+    const { start, end } = sel(value, "foo");
+    const edit = computeToggleInlineCodeEdit(value, start, end);
+    expect(edit?.value).toBe("a foo b");
+    expect(edit?.value.slice(edit.selectionStart, edit.selectionEnd)).toBe("foo");
+  });
+
+  it("round-trips losslessly for backtick-bearing text (wrap, then unwrap)", () => {
+    const original = "see a `b` end";
+    const { start, end } = sel(original, "a `b`");
+    const wrapped = computeToggleInlineCodeEdit(original, start, end);
+    expect(wrapped?.value).toBe("see `` a `b` `` end");
+    const inner = sel(wrapped!.value, "a `b`");
+    const unwrapped = computeToggleInlineCodeEdit(wrapped!.value, inner.start, inner.end);
+    expect(unwrapped?.value).toBe(original);
+    expect(unwrapped?.value.slice(unwrapped.selectionStart, unwrapped.selectionEnd)).toBe("a `b`");
+  });
+
+  it("does not half-unwrap mismatched runs", () => {
+    const value = "a ``foo` b";
+    const { start, end } = sel(value, "foo");
+    const edit = computeToggleInlineCodeEdit(value, start, end);
+    // Mismatched hug: falls back to wrapping, never a partial unwrap.
+    expect(edit?.value).not.toBe("a `foo b");
+    expect(edit?.value).toContain("``foo`");
+  });
+
   it("returns null for empty selections and inside fences", () => {
     expect(computeToggleInlineCodeEdit("abc", 1, 1)).toBeNull();
     const value = "```\ncode\n```";
