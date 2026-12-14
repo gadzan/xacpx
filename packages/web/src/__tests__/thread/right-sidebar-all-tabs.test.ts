@@ -715,4 +715,109 @@ describe("right sidebar all-tab wiring", () => {
     }
     wrapper.unmount();
   });
+
+  it("reopens the active collab tab with its draft through the panel toggle, not Files", async () => {
+    const { wrapper } = await mountShell({ attachTo: document.body });
+    await openHeaderCollab(wrapper);
+    const textarea = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
+    (textarea.element as HTMLTextAreaElement).value = "Keep the follow-up draft";
+    await textarea.trigger("input");
+    await flushPromises();
+
+    await wrapper.get('[data-test="workbench-right-sidebar-toggle"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-test="workbench-right-sidebar-toggle"]').attributes("aria-pressed")).toBe("false");
+    await wrapper.get('[data-test="workbench-right-sidebar-toggle"]').trigger("click");
+    await flushPromises();
+
+    expect(rightSidebarSession("i1:t1").tabs.map((tab) => tab.kind)).toEqual(["collab"]);
+    expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="collab"]').attributes("aria-selected")).toBe("true");
+    expect((wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]').element as HTMLTextAreaElement).value).toBe("Keep the follow-up draft");
+    wrapper.unmount();
+  });
+
+  it("restores the active side-chat tab and keeps drafts and main-composer focus; Files stays explicit", async () => {
+    const { wrapper } = await mountShell({ attachTo: document.body });
+    await openPanel(wrapper);
+    await addViaMenu(wrapper, "side-chat");
+    const sideInput = wrapper.get('[data-test="sidechat-input"]');
+    await sideInput.setValue("Follow-up draft");
+    await flushPromises();
+    const composer = wrapper.get('[data-test="thread-composer-text"]');
+    await composer.setValue("Main draft stays here");
+    (composer.element as HTMLTextAreaElement).focus();
+    const composerEl = composer.element as HTMLTextAreaElement;
+    expect(document.activeElement).toBe(composerEl);
+
+    await wrapper.get('[data-test="workbench-right-sidebar-toggle"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="workbench-right-sidebar-toggle"]').trigger("click");
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="side-chat"]').attributes("aria-selected")).toBe("true");
+    expect((wrapper.get('[data-test="sidechat-input"]').element as HTMLTextAreaElement).value).toBe("Follow-up draft");
+    expect(composerEl.value).toBe("Main draft stays here");
+    expect(document.activeElement).toBe(composerEl);
+
+    // Only the explicit Files entry redirects to the file-browser tab.
+    await wrapper.get('[data-test="workbench-files-toggle"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="file-browser"]').attributes("aria-selected")).toBe("true");
+    expect((wrapper.get('[data-test="sidechat-input"]').element as HTMLTextAreaElement).value).toBe("Follow-up draft");
+    await wrapper.get('[data-test="right-sidebar-tab"][data-kind="side-chat"]').trigger("click");
+    await flushPromises();
+    expect((wrapper.get('[data-test="sidechat-input"]').element as HTMLTextAreaElement).value).toBe("Follow-up draft");
+    wrapper.unmount();
+  });
+
+  it("reopens the active terminal tab without restarting it or replacing it with Files", async () => {
+    const { fake, wrapper } = await mountShell();
+    const opens = () => fake.calls.filter((call) => call.name === "terminal.open").length;
+    const closes = () => fake.calls.filter((call) => call.name === "terminal.close").length;
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(opens()).toBe(1);
+    expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="terminal"]').attributes("aria-selected")).toBe("true");
+
+    await wrapper.get('[data-test="workbench-right-sidebar-toggle"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-terminal"]').exists()).toBe(true);
+    await wrapper.get('[data-test="workbench-right-sidebar-toggle"]').trigger("click");
+    await flushPromises();
+
+    expect(rightSidebarSession("i1:t1").tabs.some((tab) => tab.kind === "file-browser")).toBe(false);
+    expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="terminal"]').attributes("aria-selected")).toBe("true");
+    expect(wrapper.get('[data-test="thread-terminal"]').isVisible()).toBe(true);
+    expect(opens()).toBe(1);
+    expect(closes()).toBe(0);
+    wrapper.unmount();
+  });
+
+  it("does not carry a collapsed conversation's tab into another conversation or resurrect a closed tab", async () => {
+    const { wrapper } = await mountShell({ attachTo: document.body });
+    await openHeaderCollab(wrapper);
+    await wrapper.get('[data-test="workbench-right-sidebar-toggle"]').trigger("click");
+    await flushPromises();
+
+    await wrapper.get('[data-test="thread-row-t2"] .thread-row-main').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    await wrapper.get('[data-test="workbench-right-sidebar-toggle"]').trigger("click");
+    await flushPromises();
+    expect(rightSidebarSession("i1:t2").tabs.map((tab) => tab.kind)).toEqual(["file-browser"]);
+    expect(wrapper.find('[data-test="right-sidebar-collab"]').exists()).toBe(false);
+
+    await wrapper.get('[data-test="thread-row-t1"] .thread-row-main').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="collab"]').attributes("aria-selected")).toBe("true");
+
+    await wrapper.get('[data-test="right-sidebar-tab"][data-kind="collab"] [data-test="right-sidebar-tab-close"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="workbench-right-sidebar-toggle"]').trigger("click");
+    await flushPromises();
+    expect(rightSidebarSession("i1:t1").tabs.some((tab) => tab.kind === "collab")).toBe(false);
+    expect(rightSidebarSession("i1:t1").tabs.map((tab) => tab.kind)).toEqual(["file-browser"]);
+    wrapper.unmount();
+  });
 });
