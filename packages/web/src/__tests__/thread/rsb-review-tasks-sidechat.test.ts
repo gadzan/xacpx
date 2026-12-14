@@ -527,7 +527,6 @@ describe("side chat tab", () => {
     expect(calls("threads.create")[0]?.input).toEqual({
       instanceId: "i1",
       kind: "session",
-      parentThreadId: "t1",
       workspace: "w1",
       agent: "codex",
       title: "Side chat · Main thread",

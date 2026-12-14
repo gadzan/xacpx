@@ -12,7 +12,7 @@
  * A settled text replaces the streamed shards for the same turn, so a
  * reconnecting reader never sees the whole answer twice.
  */
-import type { ThreadEvent } from "@ganglion/xacpx-relay-protocol";
+import type { CoreRpcInput, ThreadEvent } from "@ganglion/xacpx-relay-protocol";
 
 export interface SideChatRow {
   id: string;
@@ -103,6 +103,27 @@ export function sideChatRows(events: readonly ThreadEvent[]): SideChatRow[] {
   }
 
   return rows.filter((row) => row.text.trim().length > 0);
+}
+
+/**
+ * Request shape for a side conversation: an ordinary independent session
+ * (never a `parentThreadId` child, so parent archive/delete cannot disable or
+ * cascade-delete it). It keeps the main thread's instance, workspace and
+ * agent while owning its own lifecycle, history and sidebar/session identity.
+ */
+export function sideChatCreateRequest(input: {
+  instanceId: string;
+  workspaceId?: string;
+  agent?: string;
+  title: string;
+}): CoreRpcInput<"threads.create"> {
+  return {
+    instanceId: input.instanceId,
+    kind: "session",
+    ...(input.workspaceId ? { workspace: input.workspaceId } : {}),
+    ...(input.agent ? { agent: input.agent } : {}),
+    title: input.title,
+  };
 }
 
 /** Composer enter/shift-enter split, kept pure so the component test can

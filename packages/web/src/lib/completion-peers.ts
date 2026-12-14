@@ -7,17 +7,15 @@ import type { CompletionPeer } from "./completion-registry";
 export const COMPLETION_PEER_KINDS = ["direct", "group", "session", "topic"] as const;
 
 /** Threads the `@` menu may offer: never the conversation being typed in,
- *  never an archived one, never a disabled Bot, and never a side-chat session
- *  nested under its parent. Shared by the pane (which adds the avatar and
- *  driver it resolves) and by a standalone composer, so the two cannot drift
- *  apart. */
+ *  never an archived one, never a disabled Bot. Shared by the pane (which adds
+ *  the avatar and driver it resolves) and by a standalone composer, so the two
+ *  cannot drift apart. */
 export function peerThreadsFor(
   threads: readonly Thread[],
   currentThreadId: string,
 ): Thread[] {
   return threads.filter((thread) => thread.id !== currentThreadId
     && thread.status !== "archived"
-    && !(thread.kind === "session" && thread.parentThreadId)
     && !botDisabled(thread));
 }
 

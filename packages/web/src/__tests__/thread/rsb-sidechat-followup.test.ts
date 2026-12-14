@@ -62,6 +62,10 @@ function sideHandlers(options: { send?: (input: unknown, call: number) => unknow
   const sessions: Thread[] = [
     mainThread(),
     makeThread({ id: "s2", title: "Other session", kind: "session", workspaceId: "w1" }),
+    makeThread({ id: "nested-1", title: "Nested session", kind: "session", parentThreadId: "s2", workspaceId: "w1" }),
+  ];
+  const bots: Thread[] = [
+    makeThread({ id: "bot-1", title: "Original Bot", kind: "direct", profileId: "codex", workspaceId: "w1" }),
   ];
   let creates = 0;
   let sends = 0;
@@ -71,15 +75,15 @@ function sideHandlers(options: { send?: (input: unknown, call: number) => unknow
     "threads.list": (input) => {
       const query = input as { kind?: string };
       if (query.kind === "session") return { items: [...sessions] };
+      if (query.kind === "direct") return { items: [...bots] };
       return { items: [] };
     },
     "threads.create": (input) => {
       creates += 1;
-      const request = input as { kind: "session"; parentThreadId?: string; title?: string; workspace?: string };
+      const request = input as { kind: "session"; title?: string; workspace?: string };
       const created = makeThread({
         id: `side-${creates}`,
         kind: request.kind,
-        ...(request.parentThreadId ? { parentThreadId: request.parentThreadId } : {}),
         title: request.title ?? "Side chat · Main thread",
         ...(request.workspace ? { workspaceId: request.workspace } : {}),
       });
@@ -108,11 +112,12 @@ function sideHandlers(options: { send?: (input: unknown, call: number) => unknow
 }
 
 describe("side chat follow-up fixes", () => {
-  it("creates a nested session instead of a Bot and leaves it out of the partner grid and @ peers", async () => {
+  it("creates an independent session (no parentThreadId) that stays out of the partner grid", async () => {
     const { handlers } = sideHandlers();
     const { wrapper, store, fake } = mountSideChat({ handlers });
     store.ensurePane(scope).thread = mainThread();
     await store.loadThreads({ instanceId: "i1", kind: "session" });
+    await store.loadThreads({ instanceId: "i1", kind: "direct" });
     await settle();
 
     await wrapper.get('[data-test="sidechat-input"]').setValue("why did that fail?");
@@ -122,18 +127,18 @@ describe("side chat follow-up fixes", () => {
     expect(fake.calls.find((call) => call.name === "threads.create")?.input).toEqual({
       instanceId: "i1",
       kind: "session",
-      parentThreadId: "t1",
       workspace: "w1",
       agent: "codex",
       title: "Side chat · Main thread",
     });
 
-    // Partner grid is driven by the Bot kinds; a side conversation is not one.
-    expect(store.threadsForKinds("i1", ["direct", "group", "topic"]).map((thread) => thread.id)).toEqual([]);
-    // @ completion must not offer a side conversation as a peer, while a real sibling session stays available.
+    // Partner grid is driven by the Bot kinds; the original Bot stays there,
+    // and the side conversation never becomes a Bot.
+    expect(store.threadsForKinds("i1", ["direct", "group", "topic"]).map((thread) => thread.id)).toEqual(["bot-1"]);
+    // Keep normal accessible session identity: the side conversation and a
+    // normal nested session are both offered as @ peers (no blanket filter).
     const peers = peerThreadsFor(store.threadsForKinds("i1", [...COMPLETION_PEER_KINDS]), "t1");
-    expect(peers.map((thread) => thread.id)).toContain("s2");
-    expect(peers.map((thread) => thread.id)).not.toContain("side-1");
+    expect(peers.map((thread) => thread.id)).toEqual(expect.arrayContaining(["bot-1", "s2", "nested-1", "side-1"]));
 
     const sidebar = mount(ThreadSidebar, {
       props: { store, activeScope: scope, locale: "en" },
@@ -141,8 +146,11 @@ describe("side chat follow-up fixes", () => {
     wrappers.push(sidebar);
     await settle();
     await settle();
+    expect(sidebar.find('[data-sidebar-section="bots"] [data-test="thread-row-bot-1"]').exists()).toBe(true);
     expect(sidebar.find('[data-sidebar-section="bots"] [data-test="thread-row-side-1"]').exists()).toBe(false);
-    expect(sidebar.find('[data-test="thread-row-side-1"]').exists()).toBe(true);
+    expect(sidebar.find('[data-sidebar-section="sessions"] [data-test="thread-row-side-1"]').exists()).toBe(true);
+    expect(sidebar.find('[data-sidebar-section="sessions"] [data-test="thread-row-nested-1"]').exists()).toBe(true);
+    expect(sidebar.get('[data-test="thread-row-side-1"]').text()).toContain("Side chat · Main thread");
   });
 
   it("keeps the draft and reuses the same created side conversation when retrying a failed send", async () => {
@@ -176,6 +184,50 @@ describe("side chat follow-up fixes", () => {
     expect(wrapper.find('[data-test="sidechat-error"]').exists()).toBe(false);
     expect((input.element as HTMLTextAreaElement).value).toBe("");
     expect(wrapper.emitted("patchState")).toEqual([[{ sideThreadId: "side-1", sideInstanceId: "i1" }]]);
+  });
+
+  it("reuses the tab's persisted conversation on collapse/reopen but a new tab starts fresh and leaves old history recoverable", async () => {
+    const { handlers, sessions } = sideHandlers();
+    sessions.push(makeThread({
+      id: "old-side", kind: "session", title: "Side chat · Main thread", workspaceId: "w1",
+    }));
+
+    // Collapse/reopen keeps the same tab state, so the conversation is reused.
+    const reopened = mountSideChat({ handlers, state: { sideThreadId: "old-side", sideInstanceId: "i1" } });
+    reopened.store.ensurePane(scope).thread = mainThread();
+    await settle();
+    await reopened.wrapper.get('[data-test="sidechat-input"]').setValue("continue");
+    await reopened.wrapper.get('[data-test="sidechat-send"]').trigger("click");
+    await settle();
+    expect(reopened.fake.calls.filter((call) => call.name === "threads.create")).toHaveLength(0);
+    expect(reopened.fake.calls.filter((call) => call.name === "turns.send")[0]?.input).toMatchObject({
+      threadId: "old-side", text: "continue",
+    });
+    reopened.wrapper.unmount();
+
+    // Explicitly adding a new side-chat tab starts with empty state. Same-name
+    // history must not be bound to it; the old conversation stays recoverable
+    // as a normal session with its title.
+    const fresh = mountSideChat({ handlers, state: {} });
+    fresh.store.ensurePane(scope).thread = mainThread();
+    await fresh.store.loadThreads({ instanceId: "i1", kind: "session" });
+    await settle();
+    await fresh.wrapper.get('[data-test="sidechat-input"]').setValue("new topic");
+    await fresh.wrapper.get('[data-test="sidechat-send"]').trigger("click");
+    await settle();
+    expect(fresh.fake.calls.filter((call) => call.name === "threads.create")).toHaveLength(1);
+    expect(fresh.fake.calls.filter((call) => call.name === "turns.send")[0]?.input).toMatchObject({
+      instanceId: "i1", threadId: "side-1", text: "new topic",
+    });
+    expect(sessions.some((entry) => entry.id === "old-side")).toBe(true);
+
+    const sidebar = mount(ThreadSidebar, { props: { store: fresh.store, activeScope: scope, locale: "en" } });
+    wrappers.push(sidebar);
+    await settle();
+    await settle();
+    expect(sidebar.find('[data-test="thread-row-old-side"]').exists()).toBe(true);
+    expect(sidebar.find('[data-test="thread-row-side-1"]').exists()).toBe(true);
+    expect(sidebar.get('[data-test="thread-row-old-side"]').text()).toContain("Side chat · Main thread");
   });
 
   it("never reuses a persisted side conversation from another instance", async () => {
