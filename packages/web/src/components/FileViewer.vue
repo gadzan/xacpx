@@ -357,6 +357,7 @@ function cancelEditing(): void {
 }
 
 function fallbackCopyPath(value: string): boolean {
+  const active = document.activeElement as HTMLElement | null;
   const field = document.createElement("textarea");
   field.value = value;
   field.setAttribute("readonly", "");
@@ -369,8 +370,10 @@ function fallbackCopyPath(value: string): boolean {
   field.select();
   field.setSelectionRange(0, value.length);
   let copiedNow = false;
-  try { copiedNow = typeof document.execCommand === "function" && document.execCommand("copy"); } catch { /* clipboard rejected the copy */ }
-  field.remove();
+  try { copiedNow = typeof document.execCommand === "function" && document.execCommand("copy"); } catch { /* clipboard rejected the copy */ } finally {
+    field.remove();
+    active?.focus?.({ preventScroll: true });
+  }
   return copiedNow;
 }
 

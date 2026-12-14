@@ -137,10 +137,15 @@ describe("FileViewer one-click copy content", () => {
     const exec = vi.fn(() => true);
     Object.defineProperty(document, "execCommand", { configurable: true, value: exec });
     const { wrapper } = await mountViewer();
-    await wrapper.get('[data-test="file-viewer-copy-content"]').trigger("click");
+    document.body.appendChild(wrapper.element as HTMLElement);
+    const button = wrapper.get('[data-test="file-viewer-copy-content"]');
+    (button.element as HTMLElement).focus();
+    expect(document.activeElement).toBe(button.element);
+    await button.trigger("click");
     await flushPromises();
     expect(exec).toHaveBeenCalledWith("copy");
     expect(document.querySelector('[data-copy-fallback]')).toBeNull();
+    expect(document.activeElement).toBe(button.element);
     expect(wrapper.find('[data-test="file-viewer-content-copied"]').exists()).toBe(true);
   });
 
