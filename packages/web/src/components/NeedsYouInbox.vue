@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import {
   ArrowUpRight,
   Check,
@@ -68,6 +68,7 @@ const COPY = {
     sending: "Sending…",
     answerPlaceholder: "Type an answer…",
     close: "Close",
+    keyboardHint: "↑↓ Navigate · Enter Open/Focus · Esc Clear/Close",
     justNow: "Just now",
     unknownTime: "Unknown time",
     respondFailed: "Couldn’t send. Your draft is safe.",
@@ -104,6 +105,7 @@ const COPY = {
     sending: "发送中…",
     answerPlaceholder: "输入回答…",
     close: "关闭",
+    keyboardHint: "↑↓ 选择 · Enter 定位 · Esc 清除/关闭",
     justNow: "刚刚",
     unknownTime: "时间未知",
     respondFailed: "发送失败，草稿已保留。",
@@ -120,6 +122,7 @@ const errors = reactive<Record<string, string>>({});
 const composing = reactive<Record<string, boolean>>({});
 const dialog = ref<HTMLElement | null>(null);
 const searchInput = ref<HTMLInputElement | null>(null);
+const activeKey = ref<string | null>(null);
 
 const counts = computed(() => needsYouCounts(props.entries));
 const openLabel = computed(() => copy.value.open.replace("{n}", String(counts.value.all)));
@@ -153,6 +156,32 @@ const showNoResults = computed(() => hasEntries.value && !props.loading && visib
 function entryKey(entry: NeedsYouEntry): string {
   return `${entry.instanceId}:${entry.interaction.id}`;
 }
+
+/** DOM id for a card, referenced by the search input's aria-activedescendant. */
+function articleId(entry: NeedsYouEntry): string {
+  return `needs-you-entry-${entry.instanceId}-${entry.interaction.id}`;
+}
+
+const activeIndex = computed(() => visibleEntries.value.findIndex((entry) => entryKey(entry) === activeKey.value));
+const activeEntry = computed(() => (activeIndex.value >= 0 ? visibleEntries.value[activeIndex.value] : undefined));
+const activeEntryId = computed(() => activeEntry.value ? articleId(activeEntry.value) : null);
+
+// Self-heal the highlight: an entry that leaves the visible list (answered,
+// filtered out, settled elsewhere) clamps to the same position — or the
+// last item when the list shrank past it — so triage never loses its place.
+// An empty list clears the highlight; null stays null until navigation.
+watch(visibleEntries, (next, previous) => {
+  const current = activeKey.value;
+  if (current === null) return;
+  if (next.some((entry) => entryKey(entry) === current)) return;
+  if (!next.length) {
+    activeKey.value = null;
+    return;
+  }
+  const oldIndex = (previous ?? []).findIndex((entry) => entryKey(entry) === current);
+  const clamped = oldIndex < 0 ? 0 : Math.min(oldIndex, next.length - 1);
+  activeKey.value = entryKey(next[clamped]!);
+});
 
 function isBusy(entry: NeedsYouEntry): boolean {
   return Boolean(busy[entryKey(entry)]);
@@ -283,6 +312,75 @@ function openScope(entry: NeedsYouEntry): void {
   emit("open-scope", { instanceId: entry.instanceId, threadId: entry.interaction.threadId });
 }
 
+function articleFor(entry: NeedsYouEntry): HTMLElement | null {
+  return document.getElementById(articleId(entry));
+}
+
+function focusAnswerInput(entry: NeedsYouEntry): void {
+  void nextTick(() => {
+    const input = dialog.value?.querySelector<HTMLInputElement>(`[data-test="needs-you-answer-${entry.interaction.id}"]`);
+    input?.focus({ preventScroll: true });
+    input?.select();
+  });
+}
+
+/** Arrow navigation guard: never hijack arrows while typing in an answer
+ *  field, a textarea/select, or editable content, and never with modifiers
+ *  or during IME composition. The search box keeps its own focus. */
+function onEntryKeydown(event: KeyboardEvent): void {
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+  const items = visibleEntries.value;
+  const active = document.activeElement;
+  const inAnswerField = active instanceof HTMLElement && Boolean(
+    active.closest(".inbox-answer-input")
+    || active.closest("textarea")
+    || active.closest("select")
+    || active.closest("[contenteditable]")
+  );
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    if (inAnswerField || !items.length) return;
+    event.preventDefault();
+    // Baseline is the card holding focus when there is one (its focusin
+    // already synced activeKey in real browsers); otherwise the tracked
+    // highlight. Focus never lingers on the previous card's buttons.
+    const focusedCard = active instanceof HTMLElement ? active.closest<HTMLElement>(".inbox-entry") : null;
+    const focusedIndex = focusedCard?.id ? items.findIndex((entry) => articleId(entry) === focusedCard.id) : -1;
+    const current = focusedIndex >= 0 ? focusedIndex : activeIndex.value;
+    const nextIndex = event.key === "ArrowDown"
+      ? (current < 0 ? 0 : (current + 1) % items.length)
+      : (current < 0 ? items.length - 1 : (current - 1 + items.length) % items.length);
+    const target = items[nextIndex]!;
+    activeKey.value = entryKey(target);
+    const card = articleFor(target);
+    card?.scrollIntoView?.({ block: "nearest" });
+    // Focus safety: from the search box the focus stays for filtering;
+    // from anywhere else (including a stale action button) it moves to
+    // the newly highlighted card so it never lingers on a dangerous
+    // button of the previous card.
+    if (active !== searchInput.value) card?.focus?.({ preventScroll: true });
+    return;
+  }
+  if (event.key !== "Enter" || event.defaultPrevented) return;
+  const focusedCard = active instanceof HTMLElement ? active.closest<HTMLElement>(".inbox-entry") : null;
+  const entry = (focusedCard?.id ? items.find((candidate) => articleId(candidate) === focusedCard.id) : undefined) ?? activeEntry.value;
+  if (!entry) return;
+  // Enter only acts from the search box or the highlighted card itself.
+  // On a real button/link the native activation (or the answer field's
+  // own handler) owns the key — never intercepted here.
+  const onCardItself = active instanceof HTMLElement && active.id === articleId(entry);
+  if (active !== searchInput.value && !onCardItself) return;
+  event.preventDefault();
+  if (entry.interaction.kind === "question") {
+    if (isBusy(entry)) openScope(entry);
+    else focusAnswerInput(entry);
+  } else {
+    // Permissions/approvals open the thread for context — Enter here must
+    // never approve or reject on the user's behalf.
+    openScope(entry);
+  }
+}
+
 function close(): void {
   emit("close");
 }
@@ -317,6 +415,14 @@ function onDocumentKeydown(event: KeyboardEvent): void {
   // dialog on top owns Escape; otherwise close this drawer in place.
   const top = modalLayers.value[modalLayers.value.length - 1];
   if (top && top.id !== "needs-you") return;
+  // Two-step Escape from a non-empty search box: clear the query first
+  // (focus stays for the next search), close only on the second press.
+  if (document.activeElement === searchInput.value && query.value) {
+    event.preventDefault();
+    event.stopPropagation();
+    query.value = "";
+    return;
+  }
   event.preventDefault();
   event.stopPropagation();
   close();
@@ -386,6 +492,7 @@ const overrideContextKey = computed(() => [
       :aria-label="copy.title"
       tabindex="-1"
       @keydown="onPanelKeydown"
+      @keydown.capture="onEntryKeydown"
     >
       <div class="inbox-grabber" aria-hidden="true" />
       <header class="inbox-header">
@@ -409,9 +516,11 @@ const overrideContextKey = computed(() => [
             data-test="needs-you-search"
             :placeholder="copy.search"
             :aria-label="copy.search"
+            :aria-activedescendant="activeEntryId || undefined"
           />
-          <button v-if="query" type="button" class="inbox-search-clear" data-test="needs-you-search-clear" :aria-label="copy.clearSearch" @click="query = ''"><X :size="12" /></button>
+          <button v-if="query" type="button" class="inbox-search-clear" data-test="needs-you-search-clear" :aria-label="copy.clearSearch" @click="query = ''; searchInput?.focus()"><X :size="12" /></button>
         </label>
+        <p class="inbox-keyboard-hint" aria-hidden="true">{{ copy.keyboardHint }}</p>
         <div class="inbox-filters" role="group" :aria-label="copy.filterGroup">
           <button
             v-for="option in filterOptions"
@@ -450,11 +559,15 @@ const overrideContextKey = computed(() => [
 
         <article
           v-for="entry in visibleEntries"
+          :id="articleId(entry)"
           :key="entryKey(entry)"
+          tabindex="-1"
           class="inbox-entry"
-          :class="[`is-${needsYouCategory(entry.interaction)}`, { 'is-busy': isBusy(entry) }]"
+          :class="[`is-${needsYouCategory(entry.interaction)}`, { 'is-busy': isBusy(entry), 'is-active': activeKey === entryKey(entry) }]"
           :data-test="`needs-you-entry`"
+          :data-active="activeKey === entryKey(entry) ? 'true' : undefined"
           :aria-busy="isBusy(entry)"
+          @focusin="activeKey = entryKey(entry)"
         >
           <header class="inbox-entry-head">
             <span class="inbox-kind-icon" aria-hidden="true">
@@ -660,6 +773,8 @@ const overrideContextKey = computed(() => [
 }
 .inbox-entry.is-question { box-shadow: inset 2px 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
 .inbox-entry.is-busy { border-color: color-mix(in srgb, var(--accent) 30%, var(--hairline)); }
+.inbox-entry.is-active { border-color: color-mix(in srgb, var(--accent) 55%, var(--hairline)); background: color-mix(in srgb, var(--accent) 6%, var(--surface)); outline: none; }
+.inbox-keyboard-hint { margin: 0; color: var(--fg-subtle); font-size: 0.625rem; letter-spacing: 0.01em; }
 .inbox-entry-head { display: flex; min-width: 0; align-items: center; gap: 0.5rem; }
 .inbox-kind-icon { display: grid; width: 1.75rem; height: 1.75rem; flex: none; place-items: center; border-radius: 0.5rem; background: color-mix(in srgb, var(--warning) 12%, transparent); color: var(--warning); }
 .inbox-entry.is-question .inbox-kind-icon { background: color-mix(in srgb, var(--accent) 11%, transparent); color: var(--accent); }
@@ -733,6 +848,10 @@ const overrideContextKey = computed(() => [
   .inbox-permission-actions { margin-left: 0; flex: 1 1 100%; }
   .inbox-approve, .inbox-deny { flex: 1; }
   .inbox-clear-filters { min-height: 2.75rem; }
+  .inbox-keyboard-hint { display: none; }
+}
+@media (pointer: coarse) {
+  .inbox-keyboard-hint { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .inbox-layer, .inbox-drawer { animation: none; }
