@@ -108,7 +108,11 @@ describe("ThreadSidebar attention filter", () => {
     const { wrapper } = await mountSidebar();
     const toggle = wrapper.get('[data-test="sidebar-filter-attention"]');
     expect(toggle.attributes("aria-pressed")).toBe("false");
-    expect(wrapper.get('[data-test="sidebar-filter-attention-count"]').text()).toBe("5");
+    // The header bell is icon-only: the count lives in its accessible label /
+    // tooltip text, never in a visible badge or the word "Attention".
+    expect(toggle.attributes("aria-label")).toBe("Show only threads needing attention (5)");
+    expect(toggle.text()).toBe("");
+    expect(wrapper.find('[data-test="sidebar-filter-attention-count"]').exists()).toBe(false);
     for (const id of ["quiet-session", "running-session", "needs-session", "queued-session", "unread-session", "group-thread", "topic-thread", "direct-thread", "quiet-direct"]) {
       expect(wrapper.find(`[data-test="thread-row-${id}"]`).exists()).toBe(true);
     }
@@ -144,6 +148,7 @@ describe("ThreadSidebar attention filter", () => {
 
   it("keeps a direct parent visible in grid view when only its topic needs attention", async () => {
     const { wrapper } = await mountSidebar();
+    await wrapper.get('[data-test="sidebar-bots-view-trigger"]').trigger("click");
     await wrapper.get('[data-test="sidebar-bots-view-grid"]').trigger("click");
     await wrapper.get('[data-test="sidebar-filter-attention"]').trigger("click");
     expect(wrapper.find('[data-test="thread-row-group-thread"]').exists()).toBe(true);
@@ -152,20 +157,20 @@ describe("ThreadSidebar attention filter", () => {
     expect(wrapper.find('[data-test="thread-row-quiet-direct"]').exists()).toBe(false);
   });
 
-  it("excludes disabled bots from the badge and drops it to zero under an unmatched search", async () => {
+  it("excludes disabled bots from the bell count and drops it to zero under an unmatched search", async () => {
     const { wrapper } = await mountSidebar();
     // 4 session signals + unread topic = 5; the disabled bot's unread signal
-    // must not inflate the badge beyond what the filter actually shows.
-    expect(wrapper.get('[data-test="sidebar-filter-attention-count"]').text()).toBe("5");
+    // must not inflate the count beyond what the filter actually shows.
+    expect(wrapper.get('[data-test="sidebar-filter-attention"]').attributes("aria-label")).toBe("Show only threads needing attention (5)");
     await wrapper.get('[data-test="thread-sidebar-search"]').setValue("Disabled Bot");
     await flushPromises();
-    expect(wrapper.find('[data-test="sidebar-filter-attention-count"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="sidebar-filter-attention"]').attributes("aria-label")).toBe("Show only threads needing attention");
     await wrapper.get('[data-test="thread-sidebar-search"]').setValue("no-such-thread");
     await flushPromises();
-    expect(wrapper.find('[data-test="sidebar-filter-attention-count"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="sidebar-filter-attention"]').attributes("aria-label")).toBe("Show only threads needing attention");
     await wrapper.get('[data-test="thread-sidebar-search"]').setValue("");
     await flushPromises();
-    expect(wrapper.get('[data-test="sidebar-filter-attention-count"]').text()).toBe("5");
+    expect(wrapper.get('[data-test="sidebar-filter-attention"]').attributes("aria-label")).toBe("Show only threads needing attention (5)");
   });
 
   it("keeps a queued-only session visible in a folded group preview", async () => {

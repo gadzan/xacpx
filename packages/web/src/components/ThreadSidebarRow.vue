@@ -110,13 +110,6 @@ const liveStageLabel = computed(() => {
   if (liveStatus.value === "interrupted") return zh ? "已中断" : "Interrupted";
   return t("running");
 });
-const statusLabel = computed(() => {
-  if (status.value === "running") return t("running");
-  if (status.value === "needs") return needsYouLabel.value;
-  if (status.value === "queued") return queuedLabel.value;
-  if (status.value === "unread") return `${t("unreadEvents")}: ${props.unread}`;
-  return "";
-});
 const vFocus: Directive<HTMLInputElement> = {
   mounted(el) {
     el.focus();
@@ -304,6 +297,8 @@ const actionsKey = computed(() => [
       v-if="grid"
       type="button"
       class="thread-row-grid-main"
+      :aria-label="thread.title || thread.id"
+      :title="thread.title || thread.id"
       @click="onGridOpen"
       @auxclick="onGridAuxClick"
       @mousedown="onGridPointerDown"
@@ -312,16 +307,6 @@ const actionsKey = computed(() => [
       <span class="thread-row-grid-avatar">
         <BotAvatar v-if="thread.kind === 'direct'" :avatar="avatar" :driver="driver" :name="thread.title || thread.profileId" :size="40" static />
         <GroupAvatarStack v-else :bots="members ?? []" :size="40" :name="thread.title || kindLabel" :total-count="members?.length ?? 0" :disabled-count="disabledMembers" decorative />
-        <span
-          v-if="status"
-          class="thread-row-grid-status"
-          :class="`thread-row-grid-status-${status}`"
-          :data-status="status"
-          data-test="teammate-status-dot"
-          role="img"
-          :aria-label="statusLabel"
-          :title="statusLabel"
-        />
       </span>
       <input
         v-if="renaming"
@@ -336,9 +321,6 @@ const actionsKey = computed(() => [
         @keydown.esc.prevent="emit('renameCancel')"
         @blur="emit('renameCommit')"
       />
-      <span v-else class="thread-row-grid-name" :title="thread.title || thread.id">
-        {{ thread.title || thread.id }}
-      </span>
     </button>
 
     <button v-else type="button" class="thread-row-main" @click="emit('open', false)" @keydown="onContextKeydown">
@@ -381,11 +363,7 @@ const actionsKey = computed(() => [
         </span>
       </span>
     </button>
-    <Pin v-if="grid && pinned" :size="11" class="thread-row-grid-pin" :aria-label="t('pinned')" data-test="thread-grid-pinned" />
-    <div v-if="grid" class="thread-row-grid-plugin-badges" data-test="thread-row-grid-badges">
-      <PluginSlot :key="badgeKey" :context-key="badgeKey" name="sidebar.row.badges" :context="slotContext" />
-    </div>
-    <div v-else class="thread-row-badges" data-test="thread-row-badges">
+    <div v-if="!grid" class="thread-row-badges" data-test="thread-row-badges">
       <PluginSlot :key="badgeKey" :context-key="badgeKey" name="sidebar.row.badges" :context="slotContext">
         <Pin v-if="pinned" :size="11" class="thread-row-pin" :aria-label="t('pinned')" data-test="thread-pinned" />
         <span v-if="trailingStatus === 'running'" class="thread-row-spinner" role="img" :aria-label="t('running')" :title="t('running')" data-test="thread-status-running">
@@ -418,7 +396,7 @@ const actionsKey = computed(() => [
         >{{ unread }}</span>
       </PluginSlot>
     </div>
-    <div class="thread-row-actions">
+    <div v-if="!grid" class="thread-row-actions">
       <PluginSlot :key="actionsKey" :context-key="actionsKey" name="sidebar.row.actions" :context="slotContext">
         <template v-if="disabled && thread.kind !== 'topic'">
           <button
@@ -442,53 +420,53 @@ const actionsKey = computed(() => [
             :aria-expanded="menuOpen"
             @click.stop="toggleMenu"
           ><MoreHorizontal :size="14" /></button>
-          <div
-            v-if="menuOpen"
-            ref="menuPanel"
-            class="thread-row-menu-panel"
-            data-test="thread-row-menu-panel"
-            role="menu"
-            :aria-label="menuLabel"
-            :style="{ top: menuPosition.top, left: menuPosition.left }"
-            @click.stop="onMenuAction"
-          >
-            <button v-if="unread > 0" type="button" role="menuitem" data-test="thread-row-mark-read" @click.stop="startAction(() => emit('markRead'))">
-              <CheckCheck :size="13" />
-              {{ markAsReadLabel }}
-            </button>
-            <button type="button" role="menuitem" :data-test="`thread-pin-${thread.id}`" @click.stop="startAction(() => emit('pin'))">
-              <PinOff v-if="pinned" :size="13" />
-              <Pin v-else :size="13" />
-              {{ t(pinned ? 'unpinThread' : 'pinThread') }}
-            </button>
-            <button type="button" role="menuitem" data-test="thread-rename" @click.stop="startAction(() => emit('rename'))">
-              <Pencil :size="13" />
-              {{ t('rename') }}
-            </button>
-            <button type="button" role="menuitem" data-test="thread-split" @click.stop="startAction(() => emit('open', true))">
-              <SplitSquareHorizontal :size="13" />
-              {{ t('openInSplit') }}
-            </button>
-            <button type="button" role="menuitem" data-test="thread-archive" @click.stop="startAction(() => emit('archive'))">
-              <Archive :size="13" />
-              {{ t(thread.status === 'archived' ? 'unarchiveThread' : 'archiveThread') }}
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              class="danger"
-              data-test="thread-delete"
-              @click.stop="requestDelete"
-            >
-              <Trash2 :size="13" />
-              {{ t(deleteConfirm ? 'confirmDeleteThread' : 'deleteThread') }}
-            </button>
-            <PluginSlot name="sidebar.thread-actions" :context="{ scope: { instanceId, threadId: thread.id }, thread }" />
-          </div>
-          <div v-if="menuOpen" class="thread-row-menu-backdrop" data-test="thread-row-menu-backdrop" @click.stop="closeMenu()" @contextmenu.prevent.stop />
         </template>
       </PluginSlot>
     </div>
+    <div
+      v-if="menuOpen"
+      ref="menuPanel"
+      class="thread-row-menu-panel"
+      data-test="thread-row-menu-panel"
+      role="menu"
+      :aria-label="menuLabel"
+      :style="{ top: menuPosition.top, left: menuPosition.left }"
+      @click.stop="onMenuAction"
+    >
+      <button v-if="unread > 0" type="button" role="menuitem" data-test="thread-row-mark-read" @click.stop="startAction(() => emit('markRead'))">
+        <CheckCheck :size="13" />
+        {{ markAsReadLabel }}
+      </button>
+      <button type="button" role="menuitem" :data-test="`thread-pin-${thread.id}`" @click.stop="startAction(() => emit('pin'))">
+        <PinOff v-if="pinned" :size="13" />
+        <Pin v-else :size="13" />
+        {{ t(pinned ? 'unpinThread' : 'pinThread') }}
+      </button>
+      <button type="button" role="menuitem" data-test="thread-rename" @click.stop="startAction(() => emit('rename'))">
+        <Pencil :size="13" />
+        {{ t('rename') }}
+      </button>
+      <button type="button" role="menuitem" data-test="thread-split" @click.stop="startAction(() => emit('open', true))">
+        <SplitSquareHorizontal :size="13" />
+        {{ t('openInSplit') }}
+      </button>
+      <button type="button" role="menuitem" data-test="thread-archive" @click.stop="startAction(() => emit('archive'))">
+        <Archive :size="13" />
+        {{ t(thread.status === 'archived' ? 'unarchiveThread' : 'archiveThread') }}
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        class="danger"
+        data-test="thread-delete"
+        @click.stop="requestDelete"
+      >
+        <Trash2 :size="13" />
+        {{ t(deleteConfirm ? 'confirmDeleteThread' : 'deleteThread') }}
+      </button>
+      <PluginSlot name="sidebar.thread-actions" :context="{ scope: { instanceId, threadId: thread.id }, thread }" />
+    </div>
+    <div v-if="menuOpen" class="thread-row-menu-backdrop" data-test="thread-row-menu-backdrop" @click.stop="closeMenu()" @contextmenu.prevent.stop />
   </li>
 </template>
 
@@ -504,13 +482,14 @@ const actionsKey = computed(() => [
   transition: background-color 120ms ease, box-shadow 120ms ease;
 }
 .thread-row:hover { background: var(--fill-hover); }
-/* Selection paints inside the row: an inset ring plus the shared raised
-   surface, never a real border, so selecting or clearing a row keeps every
-   pixel of its height and its neighbours' offset identical. */
+/* Cindy-style selection: a soft neutral fill only — no border, no shadow,
+   so the selected row reads at a glance without looking like a card. */
 .thread-row.active {
-  background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong), var(--shadow-select);
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+  box-shadow: none;
+  border-radius: 8px;
 }
+.thread-row.active .thread-row-title { font-weight: 500; color: var(--fg); }
 .thread-row.archived .thread-row-title { color: var(--fg-muted); }
 .thread-row.disabled .thread-row-title { color: var(--fg-muted); }
 .thread-row-disabled { border-radius: 999px; background: color-mix(in srgb, var(--fg) 8%, transparent); color: var(--fg-muted); padding: 0.0625rem 0.3125rem; font-size: 0.5625rem; font-weight: 600; }
@@ -535,13 +514,13 @@ const actionsKey = computed(() => [
   --avatar-ring: rgb(var(--c-bg));
 }
 .thread-row:hover .thread-row-avatar { --avatar-ring: rgb(var(--c-surface-2)); }
-.thread-row.active .thread-row-avatar { --avatar-ring: rgb(var(--c-raised)); }
+.thread-row.active .thread-row-avatar { --avatar-ring: color-mix(in srgb, var(--fg) 8%, var(--bg)); }
 .thread-row-session-glyph {
   border-radius: 0.5rem;
   background: var(--surface);
   color: var(--fg-muted);
 }
-.thread-row.active .thread-row-session-glyph { background: var(--surface-2); color: var(--fg); }
+.thread-row.active .thread-row-session-glyph { background: color-mix(in srgb, var(--fg) 10%, var(--surface)); color: var(--fg); }
 .thread-row-main {
   position: relative;
   display: flex;
@@ -620,15 +599,15 @@ const actionsKey = computed(() => [
   flex-direction: column;
   align-items: stretch;
   min-width: 0;
-  min-height: 5.25rem;
+  min-height: 3.25rem;
   border-radius: 12px;
   padding: 0;
   animation: thread-grid-in var(--dur-overlay-in) var(--ease);
 }
 .thread-row-grid:hover { background: var(--fill-hover); }
 .thread-row-grid.active {
-  background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong), var(--shadow-select);
+  background: transparent;
+  box-shadow: none;
 }
 .thread-row-grid-main {
   display: flex;
@@ -636,14 +615,14 @@ const actionsKey = computed(() => [
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 0.375rem;
+  gap: 0;
   width: 100%;
   min-width: 0;
   border: 0;
   border-radius: 12px;
   background: transparent;
   color: var(--fg);
-  padding: 0.5rem 0.25rem;
+  padding: 0.375rem 0.25rem;
   font: inherit;
   font-size: 0.75rem;
   cursor: pointer;
@@ -661,75 +640,8 @@ const actionsKey = computed(() => [
   height: 2.5rem;
   --avatar-ring: rgb(var(--c-bg));
 }
-.thread-row-grid:hover .thread-row-grid-avatar,
-.thread-row-grid.active .thread-row-grid-avatar { --avatar-ring: rgb(var(--c-raised)); }
-.thread-row-grid-name {
-  width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: center;
-}
+.thread-row-grid:hover .thread-row-grid-avatar { --avatar-ring: rgb(var(--c-raised)); }
 .thread-row-grid.disabled .thread-row-grid-main { opacity: 0.55; }
-.thread-row-grid.disabled .thread-row-grid-name { color: var(--fg-muted); }
-.thread-row-grid-pin {
-  position: absolute;
-  top: 0.25rem;
-  left: 0.25rem;
-  color: var(--accent);
-  pointer-events: none;
-}
-.thread-row-grid-plugin-badges {
-  position: absolute;
-  top: 0.25rem;
-  left: 0.25rem;
-  z-index: 1;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.125rem;
-}
-.thread-row-grid-plugin-badges:empty { display: none; }
-.thread-row-grid-status {
-  position: absolute;
-  right: -0.0625rem;
-  bottom: 0.0625rem;
-  width: 0.5rem;
-  height: 0.5rem;
-  border-radius: 999px;
-  box-shadow: 0 0 0 2px var(--avatar-ring);
-  transition: background-color 180ms ease, box-shadow 180ms ease;
-}
-.thread-row-grid-status-running {
-  background: var(--warning);
-  animation: thread-grid-breathe 2s ease-in-out infinite;
-}
-.thread-row-grid-status-needs { background: var(--danger); }
-.thread-row-grid-status-queued { background: var(--fg-muted); }
-.thread-row-grid-status-unread { background: var(--accent); }
-.thread-row-grid .thread-row-actions {
-  position: absolute;
-  top: 0.125rem;
-  right: 0.125rem;
-  display: flex;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 120ms ease;
-}
-.thread-row-grid:hover .thread-row-actions,
-.thread-row-grid:focus-within .thread-row-actions,
-.thread-row-grid.menu-open .thread-row-actions {
-  opacity: 1;
-  pointer-events: auto;
-}
-.thread-row-grid .thread-row-default-action {
-  position: static;
-  width: 1.5rem;
-  height: 1.5rem;
-  border-radius: 0.375rem;
-  background: color-mix(in srgb, var(--bg) 76%, transparent);
-  transform: none;
-}
-.thread-row-grid .thread-row-default-action:hover { background: var(--surface); }
 .thread-grid-rename { width: 100%; font-size: 0.75rem; }
 .thread-row-badges {
   display: flex;
@@ -868,10 +780,6 @@ const actionsKey = computed(() => [
 @keyframes thread-row-spin {
   to { transform: rotate(360deg); }
 }
-@keyframes thread-grid-breathe {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.55; transform: scale(0.82); }
-}
 @keyframes thread-grid-in {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -903,21 +811,8 @@ const actionsKey = computed(() => [
     min-height: 2.75rem;
     font-size: 0.8125rem;
   }
-  .thread-row-grid { min-height: 5.75rem; padding: 0; }
-  .thread-row-grid-main { padding: 0.5rem 0.25rem; }
-  .thread-row-grid .thread-row-default-action {
-    width: 1.75rem;
-    height: 1.75rem;
-    background: transparent;
-    color: var(--fg-muted);
-    opacity: 0.55;
-  }
-  .thread-row-grid .thread-row-default-action:hover,
-  .thread-row-grid .thread-row-default-action:focus-visible {
-    background: var(--surface);
-    color: var(--fg);
-    opacity: 1;
-  }
+  .thread-row-grid { min-height: 3.25rem; padding: 0; }
+  .thread-row-grid-main { padding: 0.375rem 0.25rem; }
 }
 @media (hover: none) {
   /* Wide touch screens have no hover to reveal the row menu, so keep the
@@ -926,16 +821,11 @@ const actionsKey = computed(() => [
     display: flex;
     opacity: 1;
   }
-  .thread-row-grid .thread-row-actions {
-    opacity: 1;
-    pointer-events: auto;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   .thread-row-menu-panel { animation: none; }
   .thread-row-spinner svg { animation: none; }
   .thread-row-grid { animation: none; }
-  .thread-row-grid-status-running { animation: none; }
   .thread-row-subtitle :deep(.live-turn-pulse) { animation: none; }
 }
 </style>

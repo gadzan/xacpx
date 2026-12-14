@@ -27,6 +27,18 @@ async function showSidebar(page: Page): Promise<void> {
   await expect(sidebar).toHaveClass(/is-open/);
 }
 
+/** The bots section head carries a small `+` that opens the create menu when the
+ *  workbench talks to one machine; with several machines each instance header
+ *  owns that same `+`, so accept whichever one this host renders. */
+async function openCreateMenu(page: Page): Promise<void> {
+  const sectionTrigger = page.getByTestId("sidebar-bots-create-trigger");
+  const trigger = (await sectionTrigger.count())
+    ? sectionTrigger.first()
+    : page.locator('[data-test^="sidebar-bots-create-trigger-"]').first();
+  await trigger.click();
+  await expect(page.getByTestId("sidebar-bots-menu-panel")).toBeVisible();
+}
+
 async function revealThread(page: Page, id: string): Promise<void> {
   await showSidebar(page);
   const row = page.getByTestId(`thread-row-${id}`);
@@ -112,6 +124,7 @@ test("creates a session from the unified dialog", async ({ page, hub }) => {
 test("creates a Bot with its own dedicated workspace instead of picking one", async ({ page, hub }) => {
   await boot(page);
   await showSidebar(page);
+  await openCreateMenu(page);
   await page.getByTestId("thread-create-direct").filter({ hasText: "New Bot", hasNotText: "·" }).first().click();
   await expect(page.getByTestId("thread-dialog")).toBeVisible();
 
@@ -142,6 +155,7 @@ test("creates a Group from the visual Bot picker with the recommended defaults",
   await expect(page.getByTestId("thread-row-t1")).toBeAttached();
 
   await showSidebar(page);
+  await openCreateMenu(page);
   await page.getByTestId("thread-create-group").filter({ hasText: "New Group", hasNotText: "·" }).first().click();
   await expect(page.getByTestId("thread-dialog")).toBeVisible();
 

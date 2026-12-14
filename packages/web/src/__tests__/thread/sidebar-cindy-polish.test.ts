@@ -162,11 +162,21 @@ describe("ThreadSidebarRow motion and geometry", () => {
     expect(rowSource).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\.thread-row-spinner svg \{ animation: none; \}/);
   });
 
-  it("selects with an inset ring so the row never changes size", () => {
+  it("selects with a soft fill and no border or shadow, so the row never changes size", () => {
     const active = rowSource.match(/\.thread-row\.active \{([^}]*)\}/)?.[1] ?? "";
-    expect(active).toContain("box-shadow: inset 0 0 0 1px var(--hairline-strong)");
-    expect(active).toContain("background: var(--raised)");
-    for (const property of ["border", "padding", "margin"]) expect(active).not.toContain(property);
+    expect(active).toContain("box-shadow: none;");
+    expect(active).toContain("background: color-mix(in srgb, var(--fg) 8%, transparent)");
+    expect(active).toContain("border-radius: 8px;");
+    expect(active).not.toContain("--hairline-strong");
+    expect(active).not.toContain("--shadow-select");
+    expect(active).not.toContain("border:");
+    const title = rowSource.match(/\.thread-row\.active \.thread-row-title \{([^}]*)\}/)?.[1] ?? "";
+    expect(title).toContain("font-weight: 500;");
+    expect(title).toContain("color: var(--fg);");
+    const gridActive = rowSource.match(/\.thread-row-grid\.active \{([^}]*)\}/)?.[1] ?? "";
+    expect(gridActive).toContain("background: transparent;");
+    expect(gridActive).toContain("box-shadow: none;");
+    expect(rowSource).not.toContain("min-height: 5.25rem");
 
     const base = rowSource.match(/\.thread-row \{([^}]*)\}/)?.[1] ?? "";
     expect(base).toContain("border: 0;");

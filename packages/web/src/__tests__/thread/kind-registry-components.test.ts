@@ -81,11 +81,20 @@ describe("Thread kind component wiring", () => {
     expect(wrapper.get('[data-test="thread-kind-unknown-thread"]').text()).toBe("Thread");
 
     expect(wrapper.find('[data-test="thread-sidebar-new-i1"]').exists()).toBe(false);
+    // Create lives behind the section-head `+` menu now; the plugin label
+    // shows on the menu item once opened.
+    expect(wrapper.find('[data-test="thread-create-direct"]').exists()).toBe(false);
+    await wrapper.get('[data-test="sidebar-bots-create-trigger"]').trigger("click");
+    await nextTick();
     expect(wrapper.get('[data-test="thread-create-direct"]').text()).toContain("New bot");
     expect(wrapper.find('[data-test="thread-create-session"]').exists()).toBe(false);
+    await wrapper.get('[data-test="sidebar-bots-create-trigger"]').trigger("click");
+    await nextTick();
 
     await host.sync([]);
     await flushPromises();
+    await wrapper.get('[data-test="sidebar-bots-create-trigger"]').trigger("click");
+    await nextTick();
     expect(wrapper.get('[data-test="thread-create-direct"]').text()).toContain("New Bot");
     expect(wrapper.find('[data-test="thread-sidebar-new-i1"]').exists()).toBe(true);
     host.dispose();
@@ -115,6 +124,7 @@ describe("Thread kind component wiring", () => {
 
     await host.sync([]);
     await flushPromises();
+    await wrapper.get('[data-test="sidebar-bots-create-trigger"]').trigger("click");
     expect(wrapper.find('[data-test="thread-create-direct"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="thread-create-group"]').exists()).toBe(true);
     host.dispose();

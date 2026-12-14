@@ -82,20 +82,43 @@ async function mountSidebar(setup: Fixture = fixture()): Promise<{ wrapper: VueW
   return { wrapper, setup };
 }
 
+async function openViewMenu(wrapper: VueWrapper): Promise<void> {
+  if (wrapper.find('[data-test="sidebar-bots-view-grid"]').exists()) return;
+  await wrapper.get('[data-test="sidebar-bots-view-trigger"]').trigger("click");
+  await nextTick();
+}
+
 async function useGrid(wrapper: VueWrapper): Promise<void> {
+  await openViewMenu(wrapper);
   await wrapper.get('[data-test="sidebar-bots-view-grid"]').trigger("click");
   await nextTick();
 }
 
+async function useList(wrapper: VueWrapper): Promise<void> {
+  await openViewMenu(wrapper);
+  await wrapper.get('[data-test="sidebar-bots-view-list"]').trigger("click");
+  await nextTick();
+}
+
 describe("ThreadSidebar teammate view", () => {
-  it("switches between list and grid, persists the choice, and boots in list by default", async () => {
+  it("switches between list and grid through the section-head menu, persists the choice, and boots in list by default", async () => {
     const first = await mountSidebar();
 
-    expect(first.wrapper.get('[data-test="sidebar-bots-view-list"]').attributes("aria-pressed")).toBe("true");
+    expect(first.wrapper.find('[data-test="sidebar-bots-view-toggle"]').exists()).toBe(false);
+    expect(first.wrapper.get('[data-test="sidebar-bots-view-trigger"]').attributes("aria-expanded")).toBe("false");
     expect(first.wrapper.find('[data-test="bots-grid"]').exists()).toBe(false);
     expect(first.wrapper.get('[data-test="thread-row-bot-direct"]').classes()).not.toContain("thread-row-grid");
 
+    await first.wrapper.get('[data-test="sidebar-bots-view-trigger"]').trigger("click");
+    expect(first.wrapper.get('[data-test="sidebar-bots-view-trigger"]').attributes("aria-expanded")).toBe("true");
+    expect(first.wrapper.get('[data-test="sidebar-bots-view-list"]').attributes("aria-checked")).toBe("true");
+    expect(first.wrapper.get('[data-test="sidebar-bots-view-grid"]').attributes("aria-checked")).toBe("false");
+    expect(first.wrapper.get('[data-test="sidebar-bots-view-list"]').text()).toContain("List view");
+    expect(first.wrapper.get('[data-test="sidebar-bots-view-grid"]').text()).toContain("Grid view");
+
     await useGrid(first.wrapper);
+    expect(first.wrapper.get('[data-test="sidebar-bots-view-trigger"]').attributes("aria-expanded")).toBe("false");
+    expect(first.wrapper.find('[data-test="sidebar-bots-view-list"]').exists()).toBe(false);
     expect(first.wrapper.get('[data-test="thread-row-bot-direct"]').classes()).toContain("thread-row-grid");
     expect(first.wrapper.get('[data-test="thread-row-bot-direct"]').attributes("data-layout")).toBe("grid");
     expect(localStorage.getItem(THREAD_BOTS_VIEW_STORAGE_KEY)).toBe("grid");
@@ -103,8 +126,11 @@ describe("ThreadSidebar teammate view", () => {
     first.wrapper.unmount();
 
     const second = await mountSidebar();
-    expect(second.wrapper.get('[data-test="sidebar-bots-view-grid"]').attributes("aria-pressed")).toBe("true");
     expect(second.wrapper.find('[data-test="bots-grid"]').exists()).toBe(true);
+    await second.wrapper.get('[data-test="sidebar-bots-view-trigger"]').trigger("click");
+    expect(second.wrapper.get('[data-test="sidebar-bots-view-grid"]').attributes("aria-checked")).toBe("true");
+    await useList(second.wrapper);
+    expect(second.wrapper.get('[data-test="thread-row-bot-direct"]').classes()).not.toContain("thread-row-grid");
   });
 
   it("renders only teammates in the grid, keeps search and split activation, and hides topics", async () => {
@@ -201,7 +227,7 @@ describe("ThreadSidebar teammate view", () => {
 });
 
 describe("ThreadSidebar teammate status dots", () => {
-  it("keeps one avatar dot with the highest-priority realtime state", async () => {
+  it("renders grid teammates as bare avatars: no name, status dot, pin, plugin badge or ... menu", async () => {
     const threads = [
       bot("bot-running", "Running Bot"),
       bot("bot-needs", "Needs Bot"),
@@ -257,20 +283,27 @@ describe("ThreadSidebar teammate status dots", () => {
     });
     await nextTick();
 
-    const dot = (id: string) => wrapper.get(`[data-test="thread-row-${id}"] [data-test="teammate-status-dot"]`);
-    expect(dot("bot-running").attributes("data-status")).toBe("running");
-    expect(dot("bot-running").attributes("aria-label")).toBe("Running");
-    expect(dot("bot-needs").attributes("data-status")).toBe("needs");
-    expect(dot("bot-needs").attributes("aria-label")).toBe("Needs You: 1");
-    expect(dot("bot-queued").attributes("data-status")).toBe("queued");
-    expect(dot("bot-queued").attributes("aria-label")).toBe("Queued");
-    expect(dot("bot-unread").attributes("data-status")).toBe("unread");
-    expect(dot("bot-unread").attributes("aria-label")).toBe("Unread events: 5");
+    const card = (id: string) => wrapper.get(`[data-test="thread-row-${id}"]`);
+    expect(card("bot-running").find('[data-test="teammate-status-dot"]').exists()).toBe(false);
+    expect(card("bot-needs").find('[data-test="teammate-status-dot"]').exists()).toBe(false);
+    expect(card("bot-queued").find('[data-test="teammate-status-dot"]').exists()).toBe(false);
+    expect(card("bot-unread").find('[data-test="teammate-status-dot"]').exists()).toBe(false);
+    for (const id of ["bot-running", "bot-needs", "bot-queued", "bot-unread"]) {
+      expect(card(id).find('.thread-row-grid-name').exists()).toBe(false);
+      expect(card(id).find('[data-test="thread-grid-pinned"]').exists()).toBe(false);
+      expect(card(id).find('[data-test="thread-row-grid-badges"]').exists()).toBe(false);
+      expect(card(id).find('[data-test="thread-row-menu"]').exists()).toBe(false);
+      expect(card(id).find('.thread-row-actions').exists()).toBe(false);
+      // The name survives only as the avatar button's accessible name/title.
+      const main = card(id).get('.thread-row-grid-main');
+      expect(main.attributes("title")).toBeTruthy();
+      expect(main.attributes("aria-label")).toBe(main.attributes("title"));
+    }
     expect(wrapper.find('[data-test="thread-row-bot-running"] [data-test="thread-row-badges"]').exists()).toBe(false);
-    expect(wrapper.find('[data-test="thread-row-bot-running"] [data-test="thread-row-grid-badges"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-row-bot-running"] [data-test="thread-row-grid-badges"]').exists()).toBe(false);
   });
 
-  it("keeps sidebar.row.badges plugin extensions rendered in both list and grid views", async () => {
+  it("keeps sidebar.row.badges plugin extensions rendered in list view and drops them from the bare grid avatar", async () => {
     saveBotsViewMode("list");
     const bot = makeThread({ id: "bot-ext", kind: "direct", title: "Ext Bot", profileId: "pf-ext" });
     const fake = fakeClient({
@@ -313,9 +346,7 @@ describe("ThreadSidebar teammate status dots", () => {
     await useGrid(wrapper);
     await flushPromises();
     expect(wrapper.find('[data-test="thread-row-bot-ext"][data-layout="grid"]').exists()).toBe(true);
-    const gridBadge = wrapper.get('[data-test="custom-plugin-badge"]');
-    await gridBadge.trigger("click");
-    expect(clicked).toHaveBeenCalledTimes(1);
+    expect(wrapper.find('[data-test="custom-plugin-badge"]').exists()).toBe(false);
     wrapper.unmount();
   });
 });

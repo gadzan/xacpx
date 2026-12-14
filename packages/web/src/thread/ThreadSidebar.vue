@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Archive, Bell, CheckCheck, ChevronRight, FolderTree, LayoutGrid, LayoutList, Plus, RefreshCw, Search } from "lucide-vue-next";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { Archive, Bell, Check, CheckCheck, ChevronRight, FolderTree, LayoutGrid, LayoutList, Plus, RefreshCw, Search } from "lucide-vue-next";
 import type { Thread, ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope } from "./store";
 import { useThreadStore } from "./store";
@@ -13,6 +13,7 @@ import { avatarForThread, threadAvatarMembers, threadSettings } from "../lib/bot
 import { botDisabled, setBotDisabled } from "../lib/bot-group-api";
 import { loadBotsViewMode, loadPinnedThreads, loadReadSequences, saveBotsViewMode, savePinnedThreads, saveReadSequences, threadPinKey, THREAD_BOTS_VIEW_STORAGE_KEY, THREAD_PINS_STORAGE_KEY, THREAD_READ_SEQUENCES_STORAGE_KEY, type SidebarBotViewMode } from "../lib/sidebar-prefs";
 import ThreadSidebarRow from "../components/ThreadSidebarRow.vue";
+import Tooltip from "../components/Tooltip.vue";
 import { needsAttention, type SidebarAttentionSignals } from "../lib/sidebar-filter";
 import BrandLogo from "../components/BrandLogo.vue";
 import type { AvatarMember } from "../components/GroupAvatarStack.vue";
@@ -397,10 +398,78 @@ function chooseBotView(mode: SidebarBotViewMode): void {
   saveBotsViewMode(mode);
 }
 
-function botViewLabel(mode: SidebarBotViewMode): string {
-  if (resolveThreadLocale(props.locale) === "zh") return mode === "grid" ? "切换为网格排列" : "切换为列表排列";
-  return mode === "grid" ? "Switch to grid layout" : "Switch to list layout";
+const isZh = () => resolveThreadLocale(props.locale) === "zh";
+const offlineLabel = computed(() => isZh() ? "已离线" : "Offline");
+
+type BotsMenuState = { kind: "view" } | { kind: "create"; instanceId: string } | null;
+const botsMenu = ref<BotsMenuState>(null);
+const botsMenuPanel = ref<HTMLElement | null>(null);
+const botsMenuPosition = ref({ top: "0px", left: "0px" });
+let botsMenuTrigger: HTMLElement | null = null;
+
+function sameBotsMenu(a: BotsMenuState, b: BotsMenuState): boolean {
+  if (!a || !b) return a === b;
+  return a.kind === b.kind && (a.kind !== "create" || (b.kind === "create" && a.instanceId === b.instanceId));
 }
+function closeBotsMenu(focusTrigger = false): void {
+  if (!botsMenu.value) return;
+  botsMenu.value = null;
+  if (focusTrigger) void nextTick(() => botsMenuTrigger?.focus());
+}
+function placeBotsMenu(): void {
+  const trigger = botsMenuTrigger;
+  if (!trigger) return;
+  const width = botsMenuPanel.value?.offsetWidth || 176;
+  const height = botsMenuPanel.value?.offsetHeight || 120;
+  const margin = 8;
+  const rect = trigger.getBoundingClientRect();
+  const vw = window.innerWidth || 0;
+  const vh = window.innerHeight || 0;
+  let left = rect.right - width;
+  if (vw) left = Math.min(Math.max(margin, left), Math.max(margin, vw - width - margin));
+  let top = rect.bottom + 4;
+  if (vh && top + height > vh - margin) top = Math.max(margin, rect.top - height - 4);
+  botsMenuPosition.value = { top: `${top}px`, left: `${left}px` };
+}
+function toggleBotsMenu(next: NonNullable<BotsMenuState>, event: MouseEvent): void {
+  botsMenuTrigger = event.currentTarget as HTMLElement;
+  if (sameBotsMenu(botsMenu.value, next)) { closeBotsMenu(); return; }
+  botsMenu.value = next;
+  void nextTick(placeBotsMenu);
+}
+function chooseBotViewFromMenu(mode: SidebarBotViewMode): void {
+  chooseBotView(mode);
+  closeBotsMenu();
+}
+function chooseCreateFromMenu(instanceId: string, kind: ThreadKind): void {
+  closeBotsMenu();
+  chooseCreate(instanceId, kind);
+}
+function onBotsMenuKeydown(event: KeyboardEvent): void {
+  if (event.key !== "Escape" || !botsMenu.value) return;
+  event.preventDefault();
+  event.stopPropagation();
+  closeBotsMenu(true);
+}
+function onBotsMenuPointerDown(event: PointerEvent): void {
+  if (!botsMenu.value) return;
+  if ((event.target as Element | null)?.closest("[data-sidebar-bots-menu-root]")) return;
+  closeBotsMenu();
+}
+function onBotsMenuScroll(): void { closeBotsMenu(); }
+watch(botsMenu, (open) => {
+  if (open) {
+    document.addEventListener("keydown", onBotsMenuKeydown, true);
+    document.addEventListener("pointerdown", onBotsMenuPointerDown, true);
+    window.addEventListener("resize", placeBotsMenu);
+    window.addEventListener("scroll", onBotsMenuScroll, true);
+    return;
+  }
+  document.removeEventListener("keydown", onBotsMenuKeydown, true);
+  document.removeEventListener("pointerdown", onBotsMenuPointerDown, true);
+  window.removeEventListener("resize", placeBotsMenu);
+  window.removeEventListener("scroll", onBotsMenuScroll, true);
+});
 
 function botSubtitle(instanceId: string, thread: Thread): string | undefined {
   if (thread.kind !== "direct") return undefined;
@@ -559,6 +628,11 @@ const attentionBotCount = computed(() => botThreads.value.filter((entry) => coun
 const attentionCount = computed(() => attentionSessionCount.value + attentionBotCount.value);
 const noAttentionResults = computed(() => attentionOnly.value && visibleBotThreads.value.length === 0 && visibleSessionThreads.value.length === 0);
 const attentionLabel = computed(() => resolveThreadLocale(props.locale) === "zh" ? "待处理" : "Attention");
+const attentionTooltip = computed(() => {
+  if (attentionOnly.value) return isZh() ? "显示全部会话" : "Show all threads";
+  const suffix = attentionCount.value > 0 ? ` (${attentionCount.value})` : "";
+  return isZh() ? `仅看待处理会话${suffix}` : `Show only threads needing attention${suffix}`;
+});
 const markAllReadLabel = computed(() => resolveThreadLocale(props.locale) === "zh" ? "全部已读" : "Mark all read");
 /** Threads that can still be marked read: unread and not effectively
  *  disabled (same exclusion as the attention badge, so a disabled bot's
@@ -589,6 +663,10 @@ function markAllRead(): void {
 // gated on this; per-instance section headers only render for instances
 // with a visible bot match, so their create buttons follow automatically.
 const quietEmptyBotInstanceIds = computed(() => hasSearchQuery.value ? [] : emptyBotInstanceIds.value);
+/** The single instance the section-head `+` menu points at, when exactly one
+ *  candidate owns the section head; otherwise each instance head carries its
+ *  own `+` menu instead of duplicating the section-head one. */
+const sectionCreateInstanceId = computed(() => instanceIds.value.length === 1 ? instanceIds.value[0]! : null);
 // Actual (unfiltered) bot presence per instance: bare create entries are for
 // machines that truly have no bots, never for machines whose bots a search
 // merely filtered out.
@@ -780,6 +858,10 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   window.removeEventListener("storage", onStorage);
+  document.removeEventListener("keydown", onBotsMenuKeydown, true);
+  document.removeEventListener("pointerdown", onBotsMenuPointerDown, true);
+  window.removeEventListener("resize", placeBotsMenu);
+  window.removeEventListener("scroll", onBotsMenuScroll, true);
 });
 // The mobile home bar keeps the refresh affordance in its quick actions because
 // the sidebar header (which normally carries it) is hidden there.
@@ -794,14 +876,28 @@ defineExpose({ refresh });
         <BrandLogo :size="18" />
         <span class="thread-sidebar-title">{{ t('threads') }}</span>
       </div>
-      <button
-        type="button"
-        class="thread-sidebar-icon"
-        data-test="thread-sidebar-refresh"
-        :aria-label="t('refreshThreads')"
-        :disabled="loading"
-        @click="refresh"
-      ><RefreshCw :size="15" :class="{ spinning: loading }" /></button>
+      <div class="thread-sidebar-header-actions">
+        <Tooltip :text="t('refreshThreads')" placement="bottom">
+          <button
+            type="button"
+            class="thread-sidebar-icon"
+            data-test="thread-sidebar-refresh"
+            :aria-label="t('refreshThreads')"
+            :disabled="loading"
+            @click="refresh"
+          ><RefreshCw :size="15" :class="{ spinning: loading }" /></button>
+        </Tooltip>
+        <Tooltip :text="attentionTooltip" placement="bottom">
+          <button
+            type="button"
+            class="thread-sidebar-icon thread-sidebar-attention-btn"
+            data-test="sidebar-filter-attention"
+            :aria-pressed="attentionOnly"
+            :aria-label="attentionTooltip"
+            @click="attentionOnly = !attentionOnly"
+          ><Bell :size="15" /></button>
+        </Tooltip>
+      </div>
     </header>
 
     <PluginSlot name="sidebar.top" :context="{ scope: activeScope ?? undefined }" />
@@ -818,8 +914,9 @@ defineExpose({ refresh });
         />
       </label>
 
-      <div class="thread-sidebar-filter-row">
+      <div v-if="home || unreadThreads.length > 0" class="thread-sidebar-filter-row">
         <button
+          v-if="home"
           type="button"
           class="thread-sidebar-attention-filter"
           data-test="sidebar-filter-attention"
@@ -847,27 +944,6 @@ defineExpose({ refresh });
       <PluginSlot name="sidebar.tabs" :context="sidebarContext" :context-key="sidebarContextKey" />
 
       <p v-if="error" class="thread-sidebar-error" role="alert">{{ error }}</p>
-      <div v-if="visibleBotThreads.length" class="thread-sidebar-view-controls" data-test="sidebar-bots-view-toggle" :aria-label="t('sidebarBotsGroups')">
-        <button
-          type="button"
-          data-test="sidebar-bots-view-list"
-          :class="{ active: botViewMode === 'list' }"
-          :aria-pressed="botViewMode === 'list'"
-          :aria-label="botViewLabel('list')"
-          :title="botViewLabel('list')"
-          @click="chooseBotView('list')"
-        ><LayoutList :size="13" /></button>
-        <button
-          type="button"
-          data-test="sidebar-bots-view-grid"
-          :class="{ active: botViewMode === 'grid' }"
-          :aria-pressed="botViewMode === 'grid'"
-          :aria-label="botViewLabel('grid')"
-          :title="botViewLabel('grid')"
-          @click="chooseBotView('grid')"
-        ><LayoutGrid :size="13" /></button>
-      </div>
-
       <div v-if="instanceIds.length === 0 && !loading" class="thread-sidebar-empty" data-test="thread-sidebar-empty">
         {{ t('noInstances') }}
       </div>
@@ -878,26 +954,59 @@ defineExpose({ refresh });
           <button type="button" data-test="sidebar-filter-attention-reset" @click="attentionOnly = false">{{ hasSearchQuery ? (resolveThreadLocale(locale) === 'zh' ? '关闭待处理筛选' : 'Turn off attention filter') : (resolveThreadLocale(locale) === 'zh' ? '显示全部' : 'Show all') }}</button>
         </div>
         <p v-else-if="noSearchResults" class="thread-sidebar-empty" data-test="thread-sidebar-no-results">{{ t('noSearchResults') }}</p>
-        <div v-if="!noSearchResults && quietEmptyBotInstanceIds.length && (directCreateEntry || groupCreateEntry)" class="thread-sidebar-quick-create" data-sidebar-quick-create>
-          <template v-for="instanceId in quietEmptyBotInstanceIds" :key="instanceId">
-            <button v-if="directCreateEntry" type="button" data-test="thread-create-direct" :data-instance-id="instanceId" :title="`${createActionLabel(directCreateEntry, 'newBot')} · ${displayInstanceName(store, instanceId)}`" @click="chooseCreate(instanceId, 'direct')">{{ createActionLabel(directCreateEntry, 'newBot') }} · {{ displayInstanceName(store, instanceId) }}</button>
-            <button v-if="groupCreateEntry" type="button" data-test="thread-create-group" :data-instance-id="instanceId" :title="`${createActionLabel(groupCreateEntry, 'newGroup')} · ${displayInstanceName(store, instanceId)}`" @click="chooseCreate(instanceId, 'group')">{{ createActionLabel(groupCreateEntry, 'newGroup') }} · {{ displayInstanceName(store, instanceId) }}</button>
-          </template>
-        </div>
-        <template v-if="visibleBotThreads.length">
-          <h3 class="thread-sidebar-section-title" data-test="sidebar-bots-title">{{ t('sidebarListBots') }}<span class="thread-instance-count" data-test="bots-tab-count">{{ visibleBotThreads.length }}</span></h3>
+        <template v-if="visibleBotThreads.length || quietEmptyBotInstanceIds.length">
+          <div class="thread-sidebar-section-head">
+            <h3 class="thread-sidebar-section-title" data-test="sidebar-bots-title">{{ t('sidebarListBots') }}<span class="thread-instance-count" data-test="bots-tab-count">{{ visibleBotThreads.length }}</span></h3>
+            <div class="thread-sidebar-section-actions">
+              <span v-if="visibleBotThreads.length" class="thread-sidebar-menu-root" data-sidebar-bots-menu-root>
+                <Tooltip :text="isZh() ? '切换视图' : 'Switch view'" placement="bottom">
+                  <button
+                    type="button"
+                    class="thread-sidebar-icon thread-sidebar-menu-trigger"
+                    data-test="sidebar-bots-view-trigger"
+                    aria-haspopup="menu"
+                    :aria-expanded="botsMenu?.kind === 'view'"
+                    :aria-label="isZh() ? '切换视图' : 'Switch view'"
+                    @click="toggleBotsMenu({ kind: 'view' }, $event)"
+                  ><LayoutGrid v-if="botViewMode === 'grid'" :size="15" /><LayoutList v-else :size="15" /></button>
+                </Tooltip>
+              </span>
+              <span v-if="sectionCreateInstanceId && (directCreateEntry || groupCreateEntry)" class="thread-sidebar-menu-root" data-sidebar-bots-menu-root>
+                <Tooltip :text="isZh() ? '新建' : 'New'" placement="bottom">
+                  <button
+                    type="button"
+                    class="thread-sidebar-icon thread-sidebar-menu-trigger"
+                    data-test="sidebar-bots-create-trigger"
+                    aria-haspopup="menu"
+                    :aria-expanded="botsMenu?.kind === 'create' && botsMenu.instanceId === sectionCreateInstanceId"
+                    :aria-label="isZh() ? '新建' : 'New'"
+                    @click="toggleBotsMenu({ kind: 'create', instanceId: sectionCreateInstanceId }, $event)"
+                  ><Plus :size="15" /></button>
+                </Tooltip>
+              </span>
+            </div>
+          </div>
           <section v-for="instanceId in botInstanceIds" :key="`bots:${instanceId}`" class="thread-instance" :data-instance-id="instanceId" data-sidebar-section="bots">
             <div class="thread-instance-header">
               <button type="button" class="thread-instance-toggle" @click="toggleInstance(`bots:${instanceId}`)">
                 <ChevronRight :size="13" class="thread-instance-chevron" :class="{ open: isExpanded(`bots:${instanceId}`) }" />
-                <span class="thread-instance-dot" :class="{ online: onlineIds.has(instanceId) }" aria-hidden="true" />
+                <span v-if="!onlineIds.has(instanceId)" class="thread-instance-dot" role="img" :title="offlineLabel" :aria-label="offlineLabel" />
                 <span class="thread-instance-name" :title="instanceId">{{ displayInstanceName(store, instanceId) }}</span>
                 <span class="thread-instance-count">{{ botCountFor(instanceId) }}</span>
               </button>
-              <div v-if="directCreateEntry || groupCreateEntry" class="thread-sidebar-quick-create">
-                <button v-if="directCreateEntry" type="button" data-test="thread-create-direct" :data-instance-id="instanceId" @click="chooseCreate(instanceId, 'direct')">{{ createActionLabel(directCreateEntry, 'newBot') }}</button>
-                <button v-if="groupCreateEntry" type="button" data-test="thread-create-group" :data-instance-id="instanceId" @click="chooseCreate(instanceId, 'group')">{{ createActionLabel(groupCreateEntry, 'newGroup') }}</button>
-              </div>
+              <span v-if="(directCreateEntry || groupCreateEntry) && sectionCreateInstanceId !== instanceId" class="thread-sidebar-menu-root" data-sidebar-bots-menu-root>
+                <Tooltip :text="isZh() ? '新建' : 'New'" placement="bottom">
+                  <button
+                    type="button"
+                    class="thread-sidebar-icon thread-sidebar-menu-trigger"
+                    :data-test="`sidebar-bots-create-trigger-${instanceId}`"
+                    aria-haspopup="menu"
+                    :aria-expanded="botsMenu?.kind === 'create' && botsMenu.instanceId === instanceId"
+                    :aria-label="isZh() ? '新建' : 'New'"
+                    @click="toggleBotsMenu({ kind: 'create', instanceId }, $event)"
+                  ><Plus :size="15" /></button>
+                </Tooltip>
+              </span>
             </div>
 
             <template v-if="isExpanded(`bots:${instanceId}`)">
@@ -990,6 +1099,29 @@ defineExpose({ refresh });
               >{{ t('loadMore') }}</button>
             </template>
           </section>
+          <div
+            v-for="instanceId in quietEmptyBotInstanceIds"
+            :key="`empty-bots:${instanceId}`"
+            class="thread-sidebar-empty-bot"
+            :data-instance-id="instanceId"
+            data-sidebar-empty-bots
+          >
+            <span v-if="!onlineIds.has(instanceId)" class="thread-instance-dot" role="img" :title="offlineLabel" :aria-label="offlineLabel" />
+            <span class="thread-instance-name" :title="instanceId">{{ displayInstanceName(store, instanceId) }}</span>
+            <span v-if="(directCreateEntry || groupCreateEntry) && sectionCreateInstanceId !== instanceId" class="thread-sidebar-menu-root" data-sidebar-bots-menu-root>
+              <Tooltip :text="isZh() ? '新建' : 'New'" placement="bottom">
+                <button
+                  type="button"
+                  class="thread-sidebar-icon thread-sidebar-menu-trigger"
+                  :data-test="`sidebar-bots-create-trigger-${instanceId}`"
+                  aria-haspopup="menu"
+                  :aria-expanded="botsMenu?.kind === 'create' && botsMenu.instanceId === instanceId"
+                  :aria-label="isZh() ? '新建' : 'New'"
+                  @click="toggleBotsMenu({ kind: 'create', instanceId }, $event)"
+                ><Plus :size="15" /></button>
+              </Tooltip>
+            </span>
+          </div>
         </template>
 
         <template v-if="visibleSessionThreads.length">
@@ -998,7 +1130,7 @@ defineExpose({ refresh });
             <div class="thread-instance-header">
               <button type="button" class="thread-instance-toggle" @click="toggleInstance(`sessions:${instanceId}`)">
                 <ChevronRight :size="13" class="thread-instance-chevron" :class="{ open: isExpanded(`sessions:${instanceId}`) }" />
-                <span class="thread-instance-dot" :class="{ online: onlineIds.has(instanceId) }" aria-hidden="true" />
+                <span v-if="!onlineIds.has(instanceId)" class="thread-instance-dot" role="img" :title="offlineLabel" :aria-label="offlineLabel" />
                 <span class="thread-instance-name" :title="instanceId">{{ displayInstanceName(store, instanceId) }}</span>
                 <span class="thread-instance-count">{{ sessionCountFor(instanceId) }}</span>
               </button>
@@ -1150,6 +1282,33 @@ defineExpose({ refresh });
     </PluginSlot>
     <PluginSlot name="sidebar.bottom" :context="{ scope: activeScope ?? undefined }" />
     </PluginSlot>
+    <div
+      v-if="botsMenu"
+      ref="botsMenuPanel"
+      class="thread-sidebar-menu-panel"
+      data-sidebar-bots-menu-root
+      data-test="sidebar-bots-menu-panel"
+      role="menu"
+      :aria-label="botsMenu.kind === 'view' ? (isZh() ? '切换视图' : 'Switch view') : (isZh() ? '新建' : 'New')"
+      :style="{ top: botsMenuPosition.top, left: botsMenuPosition.left }"
+    >
+      <template v-if="botsMenu.kind === 'view'">
+        <button type="button" role="menuitemradio" data-test="sidebar-bots-view-list" :aria-checked="botViewMode === 'list'" @click="chooseBotViewFromMenu('list')">
+          <LayoutList :size="14" />
+          <span>{{ isZh() ? '列表展示' : 'List view' }}</span>
+          <Check v-if="botViewMode === 'list'" :size="14" class="thread-sidebar-menu-check" aria-hidden="true" />
+        </button>
+        <button type="button" role="menuitemradio" data-test="sidebar-bots-view-grid" :aria-checked="botViewMode === 'grid'" @click="chooseBotViewFromMenu('grid')">
+          <LayoutGrid :size="14" />
+          <span>{{ isZh() ? '网格展示' : 'Grid view' }}</span>
+          <Check v-if="botViewMode === 'grid'" :size="14" class="thread-sidebar-menu-check" aria-hidden="true" />
+        </button>
+      </template>
+      <template v-else>
+        <button v-if="directCreateEntry" type="button" role="menuitem" data-test="thread-create-direct" :data-instance-id="botsMenu.instanceId" :title="`${createActionLabel(directCreateEntry, 'newBot')} · ${displayInstanceName(store, botsMenu.instanceId)}`" @click="chooseCreateFromMenu(botsMenu.instanceId, 'direct')">{{ createActionLabel(directCreateEntry, 'newBot') }}</button>
+        <button v-if="groupCreateEntry" type="button" role="menuitem" data-test="thread-create-group" :data-instance-id="botsMenu.instanceId" :title="`${createActionLabel(groupCreateEntry, 'newGroup')} · ${displayInstanceName(store, botsMenu.instanceId)}`" @click="chooseCreateFromMenu(botsMenu.instanceId, 'group')">{{ createActionLabel(groupCreateEntry, 'newGroup') }}</button>
+      </template>
+    </div>
     <BotRemovalDialog
       v-if="removalFor && removalFor.thread.kind === 'direct'"
       :scope="{ instanceId: removalFor.instanceId, threadId: removalFor.thread.id }"
@@ -1224,6 +1383,16 @@ defineExpose({ refresh });
 }
 .thread-sidebar-icon:hover { background: var(--fill-hover); color: var(--fg); }
 .thread-sidebar-icon:disabled { cursor: wait; opacity: 0.6; }
+.thread-sidebar-header-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.125rem;
+}
+.thread-sidebar-attention-btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
 .thread-sidebar-search {
   display: flex;
   align-items: center;
@@ -1347,34 +1516,65 @@ defineExpose({ refresh });
   text-transform: uppercase;
   white-space: nowrap;
 }
-.thread-sidebar-view-controls {
+.thread-sidebar-section-head {
   display: flex;
-  align-self: flex-end;
-  gap: 0.0625rem;
-  margin: -0.25rem 0.5rem 0.25rem;
-  border: 0;
-  border-radius: 999px;
-  background: var(--surface-2);
-  padding: 0.125rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin: 0.625rem 0.375rem 0.25rem;
 }
-.thread-sidebar-view-controls button {
-  display: inline-grid;
-  place-items: center;
-  width: 1.5rem;
-  height: 1.375rem;
+.thread-sidebar-section-head .thread-sidebar-section-title { margin: 0; }
+.thread-sidebar-section-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.125rem;
+}
+.thread-sidebar-menu-root { display: inline-flex; position: relative; }
+.thread-sidebar-menu-panel {
+  position: fixed;
+  z-index: 60;
+  display: grid;
+  width: 11rem;
+  max-width: calc(100vw - 1rem);
+  padding: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  animation: thread-sidebar-menu-in var(--dur-overlay-in) var(--ease);
+}
+.thread-sidebar-menu-panel button {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 1.75rem;
   border: 0;
-  border-radius: 999px;
+  border-radius: 0.375rem;
   background: transparent;
-  color: var(--fg-muted);
-  padding: 0;
-  cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
-}
-.thread-sidebar-view-controls button:hover { color: var(--fg); }
-.thread-sidebar-view-controls button.active {
-  background: var(--raised);
   color: var(--fg);
-  box-shadow: var(--shadow-select);
+  padding: 0 0.5rem;
+  font: inherit;
+  font-size: 0.75rem;
+  text-align: left;
+  cursor: pointer;
+}
+.thread-sidebar-menu-panel button:hover { background: var(--bg); }
+.thread-sidebar-menu-check { margin-left: auto; color: var(--accent); flex: none; }
+.thread-sidebar-empty-bot {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.3125rem 0.375rem;
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+  font-weight: 600;
+}
+.thread-sidebar-empty-bot .thread-instance-name { flex: 1; }
+@keyframes thread-sidebar-menu-in {
+  from { opacity: 0; transform: translateY(-3px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 .thread-instance-count {
   flex: none;
@@ -1435,35 +1635,19 @@ defineExpose({ refresh });
 .thread-instance-chevron { flex: none; transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1); }
 .thread-instance-chevron.open { transform: rotate(90deg); }
 .thread-instance-dot {
+  flex: none;
   width: 0.4375rem;
   height: 0.4375rem;
   border-radius: 999px;
-  background: var(--fg-muted);
+  background: var(--danger);
+  opacity: 0.85;
 }
-.thread-instance-dot.online { background: var(--success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 14%, transparent); }
 .thread-instance-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.thread-sidebar-quick-create {
-  display: flex;
-  align-items: center;
-  gap: 0.1875rem;
-}
-.thread-sidebar-quick-create button {
-  border: 0;
-  border-radius: 999px;
-  background: var(--surface-2);
-  color: var(--fg-muted);
-  padding: 0.25rem 0.4375rem;
-  font: inherit;
-  font-size: 0.625rem;
-  cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
-}
-.thread-sidebar-quick-create button:hover { color: var(--fg); background: var(--fill-hover); }
 .thread-session-group { margin: 0.0625rem 0 0.3125rem; }
 .thread-session-group-toggle {
   display: flex;
@@ -1596,11 +1780,6 @@ defineExpose({ refresh });
     min-height: 2.5rem;
     padding: 0.5rem 0.75rem;
   }
-  .thread-sidebar-view-controls { margin-top: -0.25rem; }
-  .thread-sidebar-view-controls button {
-    width: 2rem;
-    height: 1.875rem;
-  }
   .thread-bot-grid { grid-template-columns: repeat(auto-fill, minmax(4.75rem, 1fr)); }
   .thread-instance-toggle {
     min-height: 2.5rem;
@@ -1622,12 +1801,12 @@ defineExpose({ refresh });
   .thread-instance-toggle, .thread-session-group-toggle, .thread-archive-toggle, .thread-disabled-toggle {
     min-height: 44px;
   }
-  .thread-sidebar-quick-create button { min-height: 44px; padding: 0.375rem 0.625rem; }
   .thread-row-main { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .thread-sidebar-attention-filter, .thread-sidebar-mark-all-read, .thread-sidebar-attention-empty button { transition: none; }
-  .thread-instance-chevron, .thread-sidebar-view-controls button, .thread-session-group-toggle, .thread-archive-toggle, .thread-disabled-toggle, .thread-load-more, .thread-sidebar-quick-create button { transition: none; }
+  .thread-instance-chevron, .thread-sidebar-menu-trigger, .thread-sidebar-menu-panel, .thread-session-group-toggle, .thread-archive-toggle, .thread-disabled-toggle, .thread-load-more { transition: none; }
+  .thread-sidebar-menu-panel { animation: none; }
   .spinning { animation: none; }
 }
 </style>
