@@ -236,6 +236,197 @@ describe("NeedsYouInbox", () => {
     expect(approve.attributes("disabled")).toBeUndefined();
   });
 
+  it("navigates with arrows from null through a wrap, syncing activedescendant and data-active", async () => {
+    const wrapper = mountInbox({
+      entries: [
+        entry("LEGION", "t1", { id: "p1", kind: "permission", prompt: "Allow npm install" }),
+        entry("LEGION", "t2", { id: "q1", kind: "question", prompt: "Which branch?" }),
+        entry("LEGION", "t3", { id: "p2", kind: "permission", prompt: "Allow git push" }),
+      ],
+    });
+    await flushPromises();
+    const search = wrapper.get('[data-test="needs-you-search"]').element as HTMLInputElement;
+    const drawer = wrapper.get('[data-test="needs-you-inbox"]').element as HTMLElement;
+    const activeId = () => wrapper.find('[data-active="true"]').attributes("id");
+
+    expect(wrapper.find('[data-active="true"]').exists()).toBe(false);
+    expect(search.getAttribute("aria-activedescendant")).toBeNull();
+
+    await wrapper.get('[data-test="needs-you-search"]').trigger("keydown", { key: "ArrowDown" });
+    expect(activeId()).toBe("needs-you-entry-i1-p1");
+    expect(search.getAttribute("aria-activedescendant")).toBe("needs-you-entry-i1-p1");
+    expect(document.activeElement).toBe(search);
+
+    await wrapper.get('[data-test="needs-you-search"]').trigger("keydown", { key: "ArrowDown" });
+    expect(activeId()).toBe("needs-you-entry-i1-q1");
+    await wrapper.get('[data-test="needs-you-search"]').trigger("keydown", { key: "ArrowUp" });
+    expect(activeId()).toBe("needs-you-entry-i1-p1");
+    await wrapper.get('[data-test="needs-you-search"]').trigger("keydown", { key: "ArrowUp" });
+    expect(activeId()).toBe("needs-you-entry-i1-p2");
+    await wrapper.get('[data-test="needs-you-search"]').trigger("keydown", { key: "ArrowDown" });
+    expect(activeId()).toBe("needs-you-entry-i1-p1");
+    expect(drawer).toBeTruthy();
+  });
+
+  it("Enter in the search box focuses a question answer and opens a permission without responding", async () => {
+    const respond = vi.fn<(entry: NeedsYouEntry, answer: unknown) => Promise<void>>(async () => {});
+    const wrapper = mountInbox({
+      entries: [
+        entry("LEGION", "t1", { id: "p1", kind: "permission", prompt: "Allow npm install" }),
+        entry("LEGION", "t2", { id: "q1", kind: "question", prompt: "Which branch?" }),
+      ],
+      respond,
+    });
+    await flushPromises();
+    const searchVm = wrapper.get('[data-test="needs-you-search"]');
+
+    await searchVm.trigger("keydown", { key: "ArrowDown" });
+    await searchVm.trigger("keydown", { key: "Enter" });
+    expect(wrapper.emitted("open-scope")?.at(-1)).toEqual([{ instanceId: "i1", threadId: "t1" }]);
+    expect(respond).not.toHaveBeenCalled();
+
+    await searchVm.trigger("keydown", { key: "ArrowDown" });
+    await searchVm.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    const answerInput = wrapper.get('[data-test="needs-you-answer-q1"]').element as HTMLInputElement;
+    expect(document.activeElement).toBe(answerInput);
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it("moves focus off a stale card button on ArrowDown, then Enter acts on the new card", async () => {
+    const respond = vi.fn<(entry: NeedsYouEntry, answer: unknown) => Promise<void>>(async () => {});
+    const wrapper = mountInbox({
+      entries: [
+        entry("LEGION", "t1", { id: "p1", kind: "permission", prompt: "Allow npm install" }),
+        entry("LEGION", "t2", { id: "q1", kind: "question", prompt: "Which branch?" }),
+      ],
+      respond,
+    });
+    await flushPromises();
+    const approve = wrapper.get('[data-test="needs-you-approve"]').element as HTMLElement;
+    approve.focus();
+    expect(document.activeElement).toBe(approve);
+    await flushPromises();
+    // Focus entering the card already synced the highlight to p1.
+    expect(wrapper.find('[data-active="true"]').attributes("id")).toBe("needs-you-entry-i1-p1");
+
+    await wrapper.get('[data-test="needs-you-inbox"]').trigger("keydown", { key: "ArrowDown" });
+    const active = wrapper.get('[data-active="true"]').element as HTMLElement;
+    expect(active.id).toBe("needs-you-entry-i1-q1");
+    expect(document.activeElement).toBe(active);
+    expect(document.activeElement).not.toBe(approve);
+
+    await wrapper.get('[data-test="needs-you-inbox"]').trigger("keydown", { key: "Enter" });
+    // Focus is on the question card itself: Enter moves into its answer
+    // field — the stale approve button never fires.
+    await flushPromises();
+    expect(wrapper.emitted("open-scope")).toBeUndefined();
+    expect(document.activeElement).toBe(wrapper.get('[data-test="needs-you-answer-q1"]').element);
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it("clamps the highlight when the active entry leaves, and clears it when the list empties", async () => {
+    const all = [
+      entry("LEGION", "t1", { id: "p1", kind: "permission", prompt: "One" }),
+      entry("LEGION", "t2", { id: "p2", kind: "permission", prompt: "Two" }),
+      entry("LEGION", "t3", { id: "p3", kind: "permission", prompt: "Three" }),
+    ];
+    const wrapper = mountInbox({ entries: all });
+    await flushPromises();
+    const searchVm = wrapper.get('[data-test="needs-you-search"]');
+    await searchVm.trigger("keydown", { key: "ArrowDown" });
+    await searchVm.trigger("keydown", { key: "ArrowDown" });
+    expect(wrapper.find('[data-active="true"]').attributes("id")).toBe("needs-you-entry-i1-p2");
+
+    // Active (index 1) removed: clamp keeps position 1, now the third item.
+    await wrapper.setProps({ entries: [all[0]!, all[2]!] });
+    await flushPromises();
+    expect(wrapper.find('[data-active="true"]').attributes("id")).toBe("needs-you-entry-i1-p3");
+
+    // Active was the last item and the list shrinks past it: last item wins.
+    await wrapper.setProps({ entries: [all[0]!] });
+    await flushPromises();
+    expect(wrapper.find('[data-active="true"]').attributes("id")).toBe("needs-you-entry-i1-p1");
+
+    // Filtering the visible list to empty clears the highlight (and the
+    // search box's activedescendant) while the controls stay mounted.
+    await wrapper.get('[data-test="needs-you-search"]').setValue("no-match-zz");
+    await flushPromises();
+    expect(wrapper.find('[data-active="true"]').exists()).toBe(false);
+    expect((wrapper.get('[data-test="needs-you-search"]').element as HTMLInputElement).getAttribute("aria-activedescendant")).toBeNull();
+
+    await wrapper.setProps({ entries: [] });
+    await flushPromises();
+    expect(wrapper.find('[data-active="true"]').exists()).toBe(false);
+  });
+
+  it("does not hijack arrows or Enter inside an answer input or during IME composition", async () => {
+    const respond = vi.fn<(entry: NeedsYouEntry, answer: unknown) => Promise<void>>(async () => {});
+    const wrapper = mountInbox({
+      entries: [
+        entry("LEGION", "t1", { id: "q1", kind: "question", prompt: "Which branch?" }),
+        entry("LEGION", "t2", { id: "p1", kind: "permission", prompt: "Allow npm install" }),
+      ],
+      respond,
+    });
+    await flushPromises();
+    const answerInput = wrapper.get('[data-test="needs-you-answer-q1"]');
+    (answerInput.element as HTMLElement).focus();
+    await flushPromises();
+    // Entering the field syncs the highlight to this card; the arrow
+    // guard below keys off the field itself and must never move it.
+    const highlighted = wrapper.find('[data-active="true"]').attributes("id");
+    expect(highlighted).toBe("needs-you-entry-i1-q1");
+
+    await answerInput.trigger("keydown", { key: "ArrowDown" });
+    expect(wrapper.find('[data-active="true"]').attributes("id")).toBe(highlighted);
+    expect(document.activeElement).toBe(answerInput.element);
+
+    await answerInput.trigger("keydown", { key: "ArrowDown", isComposing: true });
+    expect(wrapper.find('[data-active="true"]').attributes("id")).toBe(highlighted);
+
+    await answerInput.trigger("keydown", { key: "Enter" });
+    expect(respond).not.toHaveBeenCalled();
+    expect(wrapper.emitted("open-scope")).toBeUndefined();
+  });
+
+  it("clears the search on first Escape from the box and closes on the second", async () => {
+    const removeLayer = pushModal({ id: "needs-you", close: () => {} });
+    try {
+      const wrapper = mountInbox({ entries: [entry("LEGION", "t1", { id: "p1", kind: "permission" })] });
+      await flushPromises();
+      const search = wrapper.get('[data-test="needs-you-search"]');
+      await search.setValue("npm");
+      expect((search.element as HTMLInputElement).value).toBe("npm");
+      // setValue re-renders the input node; refocus the live node.
+      const liveSearch = wrapper.get('[data-test="needs-you-search"]').element as HTMLElement;
+      liveSearch.focus();
+      expect(document.activeElement).toBe(liveSearch);
+
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await flushPromises();
+      expect(wrapper.emitted("close")).toBeUndefined();
+      expect((wrapper.get('[data-test="needs-you-search"]').element as HTMLInputElement).value).toBe("");
+      expect(document.activeElement).toBe(wrapper.get('[data-test="needs-you-search"]').element);
+
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      expect(wrapper.emitted("close")).toHaveLength(1);
+    } finally {
+      removeLayer();
+    }
+  });
+
+  it("refocuses the search box after clicking its clear button", async () => {
+    const wrapper = mountInbox({ entries: [entry("LEGION", "t1", { id: "p1", kind: "permission" })] });
+    await flushPromises();
+    const search = wrapper.get('[data-test="needs-you-search"]');
+    await search.setValue("npm");
+    await wrapper.get('[data-test="needs-you-search-clear"]').trigger("click");
+    await flushPromises();
+    expect((search.element as HTMLInputElement).value).toBe("");
+    expect(document.activeElement).toBe(search.element);
+  });
+
   it("renders Chinese copy and relative times", async () => {
     const wrapper = mountInbox({
       locale: "zh-CN",
