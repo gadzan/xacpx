@@ -189,7 +189,15 @@ watch(() => auth?.account, (account) => {
   if (props.authenticate) authReady.value = true;
 });
 watch(() => auth?.account?.username, () => clearAllCenterTabs());
-watch(() => store.recentNamespace(), () => clearAllCenterTabs());
+/** Collaboration compose state outlives its tab: closing the collab tab (or
+ *  leaving the conversation) and opening it again restores the same draft and
+ *  returned-round receipt. Keyed per conversation and cleared with the
+ *  account namespace so one account's text never resurfaces in the next. */
+const collabStash = new Map<string, { draft?: unknown; lastReceipt?: unknown }>();
+watch(() => store.recentNamespace(), () => {
+  clearAllCenterTabs();
+  collabStash.clear();
+});
 
 onMounted(async () => {
   if (!auth || !runtime) return;
@@ -557,6 +565,9 @@ function onRsbAdd(kind: RightSidebarTabKind): void {
     else openRightSidebarPanel();
     return;
   }
+  // The + menu and the thread header share one collab path: one seeding rule,
+  // one tab per conversation, no second draft source.
+  if (kind === "collab" && activeScope.value && openCollabTab(activeScope.value)) return;
   // Singleton kinds focus the tab they already own; the rest stack.
   activeTerminalId.value = null;
   if (getTabKind(kind)?.singleton) addOrFocusSingletonTab(rsbKey.value, kind);
@@ -607,12 +618,6 @@ function openSplitThread(scope: ThreadScope): void {
   }
   openRightSidebarPanel();
 }
-
-/** Collaboration compose state outlives its tab: closing the collab tab (or
- *  leaving the conversation) and opening it again from the header restores
- *  the same draft and returned-round receipt. Keyed per conversation so one
- *  scope's recipients or text never surface in another. */
-const collabStash = new Map<string, { draft?: unknown; lastReceipt?: unknown }>();
 
 /** Desktop header entry: the conversation's one collaboration workspace lives
  *  in its own right-sidebar tab instead of a free-floating drawer. Mobile and

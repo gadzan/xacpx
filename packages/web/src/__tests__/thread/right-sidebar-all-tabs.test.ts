@@ -89,6 +89,16 @@ async function openPanel(wrapper: Awaited<ReturnType<typeof mountShell>>["wrappe
   await flushPromises();
 }
 
+async function openCollabFromAddMenu(
+  wrapper: Awaited<ReturnType<typeof mountShell>>["wrapper"],
+): Promise<void> {
+  if (!wrapper.find('[data-test="right-sidebar-add"]').exists()) {
+    await wrapper.get('[data-test="workbench-right-sidebar-toggle"]').trigger("click");
+    await flushPromises();
+  }
+  await addViaMenu(wrapper, "collab");
+}
+
 async function splitFromSidebar(
   wrapper: Awaited<ReturnType<typeof mountShell>>["wrapper"],
   threadId: string,
@@ -486,6 +496,120 @@ describe("right sidebar all-tab wiring", () => {
     for (const kind of ["review", "background-tasks", "side-chat", "collab", "split-thread"]) {
       expect(menu.find(`[data-test="right-sidebar-add-${kind}"]`).exists()).toBe(false);
     }
+    wrapper.unmount();
+  });
+
+  it("reuses the same collab path for + and header: draft and recipients survive both ways", async () => {
+    const { wrapper, fake } = await mountShell({ attachTo: document.body });
+    await openHeaderCollab(wrapper);
+    let textarea = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
+    (textarea.element as HTMLTextAreaElement).value = "Only for Ada";
+    await textarea.trigger("input");
+    await wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t2"]').setValue(true);
+    await flushPromises();
+
+    await wrapper.get('[data-test="right-sidebar-tab"][data-kind="collab"] [data-test="right-sidebar-tab-close"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    await openCollabFromAddMenu(wrapper);
+    textarea = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("Only for Ada");
+    expect((wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t2"]').element as HTMLInputElement).checked).toBe(true);
+
+    (textarea.element as HTMLTextAreaElement).value = "Edited for Ada";
+    await textarea.trigger("input");
+    await wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t3"]').setValue(true);
+    await flushPromises();
+    await wrapper.get('[data-test="right-sidebar-tab"][data-kind="collab"] [data-test="right-sidebar-tab-close"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    await openHeaderCollab(wrapper);
+    textarea = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("Edited for Ada");
+    expect((wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t2"]').element as HTMLInputElement).checked).toBe(true);
+    expect((wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t3"]').element as HTMLInputElement).checked).toBe(true);
+    expect(rightSidebarSession("i1:t1").tabs.filter((tab) => tab.kind === "collab")).toHaveLength(1);
+    // Reopening restores the compose state but never sends anything.
+    const sent = fake.calls.filter((call) => /^plugin\.collab\.(send|delegate|handoff|reviewLoop|cancel)$/.test(call.name));
+    expect(sent).toHaveLength(0);
+    wrapper.unmount();
+  });
+
+  it("keeps A→B→A isolated across both entries with zero mis-sent calls", async () => {
+    const { wrapper, fake } = await mountShell({ attachTo: document.body });
+    await openCollabFromAddMenu(wrapper);
+    let textarea = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
+    (textarea.element as HTMLTextAreaElement).value = "t1 draft";
+    await textarea.trigger("input");
+    await wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t2"]').setValue(true);
+    await flushPromises();
+    await wrapper.get('[data-test="right-sidebar-tab"][data-kind="collab"] [data-test="right-sidebar-tab-close"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+
+    await wrapper.get('[data-test="thread-row-t2"] .thread-row-main').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(rightSidebarSession("i1:t2").tabs.some((tab) => tab.kind === "collab")).toBe(false);
+    await openHeaderCollab(wrapper);
+    textarea = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("");
+    expect((wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t3"]').element as HTMLInputElement).checked).toBe(false);
+
+    (textarea.element as HTMLTextAreaElement).value = "t2 draft";
+    await textarea.trigger("input");
+    await wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t3"]').setValue(true);
+    await flushPromises();
+    await wrapper.get('[data-test="right-sidebar-tab"][data-kind="collab"] [data-test="right-sidebar-tab-close"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+
+    await wrapper.get('[data-test="thread-row-t1"] .thread-row-main').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    await openCollabFromAddMenu(wrapper);
+    textarea = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("t1 draft");
+    expect((wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t2"]').element as HTMLInputElement).checked).toBe(true);
+    expect((wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t3"]').element as HTMLInputElement).checked).toBe(false);
+
+    // Reopening B too: its own draft and recipient come back, with nothing from A.
+    await wrapper.get('[data-test="thread-row-t2"] .thread-row-main').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    await openHeaderCollab(wrapper);
+    textarea = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("t2 draft");
+    expect((wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t3"]').element as HTMLInputElement).checked).toBe(true);
+    const sent = fake.calls.filter((call) => /^plugin\.collab\.(send|delegate|handoff|reviewLoop|cancel)$/.test(call.name));
+    expect(sent).toHaveLength(0);
+    wrapper.unmount();
+  });
+
+  it("forgets the collab stash on a real namespace switch so another account never restores it", async () => {
+    const { store, wrapper } = await mountShell({ attachTo: document.body });
+    store.setRecentNamespace("relay:alice");
+    store.ensurePane({ instanceId: "i1", threadId: "t1" }).thread = makeThread({ id: "t1", title: "Ship" });
+    await flushPromises();
+    await openHeaderCollab(wrapper);
+    const textarea = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
+    (textarea.element as HTMLTextAreaElement).value = "alice only";
+    await textarea.trigger("input");
+    await wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t2"]').setValue(true);
+    await flushPromises();
+    await wrapper.get('[data-test="right-sidebar-tab"][data-kind="collab"] [data-test="right-sidebar-tab-close"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+
+    store.setRecentNamespace("relay:bob");
+    await flushPromises();
+    // The account switch resets pane threads; the conversation is reopened under the new account.
+    store.ensurePane({ instanceId: "i1", threadId: "t1" }).thread = makeThread({ id: "t1", title: "Ship" });
+    await flushPromises();
+    await openHeaderCollab(wrapper);
+    const again = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
+    expect((again.element as HTMLTextAreaElement).value).toBe("");
+    expect((wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t2"]').element as HTMLInputElement).checked).toBe(false);
     wrapper.unmount();
   });
 
