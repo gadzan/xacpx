@@ -96,6 +96,9 @@ const diffResult = ref<DiffResult | null>(null);
 const downloadedBusy = ref(false);
 const copied = ref(false);
 let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+const contentCopied = ref(false);
+let contentCopyTimer: ReturnType<typeof setTimeout> | undefined;
+let contentCopyEpoch = 0;
 let loadEpoch = 0;
 let saveEpoch = 0;
 let disposed = false;
@@ -104,6 +107,8 @@ const isZh = computed(() => (props.locale ?? locale.value).toLowerCase().startsW
 const copyLabel = computed(() => t("files.menu.copyPath"));
 const copiedLabel = computed(() => isZh.value ? "已复制" : "Copied");
 const copyFailedLabel = computed(() => isZh.value ? "无法复制路径。" : "Couldn't copy the path.");
+const copyContentLabel = computed(() => isDiff.value ? (isZh.value ? "复制差异" : "Copy diff") : (isZh.value ? "复制内容" : "Copy content"));
+const copyContentFailedLabel = computed(() => isDiff.value ? (isZh.value ? "无法复制差异内容。" : "Couldn't copy the diff.") : (isZh.value ? "无法复制文件内容。" : "Couldn't copy the file contents."));
 const pathSegments = computed(() => title.value.split(/[\\/]+/).filter(Boolean));
 const saveStatus = computed(() => saving.value ? t("files.saving") : dirty.value ? t("files.unsaved") : "");
 
@@ -120,6 +125,16 @@ const canEdit = computed(() => Boolean(props.path && !binary.value && content.va
 const sizeLabel = computed(() => metadata.value ? formatBytes(metadata.value.size) : "");
 const lineCount = computed(() => content.value ? content.value.split("\n").length : 0);
 const parsedDiff = computed<ParsedDiff | null>(() => diffResult.value ? parseUnifiedDiff(diffResult.value.diff) : null);
+// What the one-click copy button sends to the clipboard: the raw diff in
+// diff mode, otherwise the live buffer (content holds the unsaved draft
+// while editing). Empty while loading, for binary files, and for empty
+// files — those states hide the button entirely.
+const copyableBody = computed(() => {
+  if (loading.value) return "";
+  if (isDiff.value) return diffResult.value?.diff ?? "";
+  if (binary.value) return "";
+  return content.value;
+});
 const diffLabel = computed(() => props.diffPath ? props.diffPath : "");
 const title = computed(() => props.path ?? props.diffPath ?? "");
 const context = computed(() => ({
@@ -152,7 +167,15 @@ function errorLabel(code: string, fallback: string): string {
   return known[code] ?? fallback ?? code;
 }
 
+function resetContentCopy(): void {
+  contentCopyEpoch += 1;
+  if (contentCopyTimer) clearTimeout(contentCopyTimer);
+  contentCopyTimer = undefined;
+  contentCopied.value = false;
+}
+
 function resetView(): void {
+  resetContentCopy();
   saveEpoch += 1;
   saving.value = false;
   loading.value = false;
@@ -334,6 +357,7 @@ function cancelEditing(): void {
 }
 
 function fallbackCopyPath(value: string): boolean {
+  const active = document.activeElement as HTMLElement | null;
   const field = document.createElement("textarea");
   field.value = value;
   field.setAttribute("readonly", "");
@@ -346,22 +370,29 @@ function fallbackCopyPath(value: string): boolean {
   field.select();
   field.setSelectionRange(0, value.length);
   let copiedNow = false;
-  try { copiedNow = typeof document.execCommand === "function" && document.execCommand("copy"); } catch { /* clipboard rejected the copy */ }
-  field.remove();
+  try { copiedNow = typeof document.execCommand === "function" && document.execCommand("copy"); } catch { /* clipboard rejected the copy */ } finally {
+    field.remove();
+    active?.focus?.({ preventScroll: true });
+  }
   return copiedNow;
+}
+
+// Shared dual-path clipboard write: async Clipboard API first, then the
+// hidden-textarea execCommand fallback (LAN HTTP has no Clipboard API).
+async function writeClipboardText(value: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(value);
+      return true;
+    }
+  } catch { /* fall through to the document copy command */ }
+  return fallbackCopyPath(value);
 }
 
 async function copyPath(): Promise<void> {
   const value = absolutePath.value || title.value;
   if (!value) return;
-  let copiedNow = false;
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(value);
-      copiedNow = true;
-    }
-  } catch { /* fall back to the document copy command */ }
-  if (!copiedNow) copiedNow = fallbackCopyPath(value);
+  const copiedNow = await writeClipboardText(value);
   if (disposed) return;
   if (!copiedNow) {
     errorCode.value = "copy-failed";
@@ -373,6 +404,25 @@ async function copyPath(): Promise<void> {
   copiedTimer = setTimeout(() => {
     copiedTimer = undefined;
     if (!disposed) copied.value = false;
+  }, 1600);
+}
+
+async function copyContent(): Promise<void> {
+  const value = copyableBody.value;
+  if (!value) return;
+  const epoch = ++contentCopyEpoch;
+  const copiedNow = await writeClipboardText(value);
+  if (disposed || epoch !== contentCopyEpoch) return;
+  if (!copiedNow) {
+    errorCode.value = "copy-content-failed";
+    error.value = copyContentFailedLabel.value;
+    return;
+  }
+  contentCopied.value = true;
+  if (contentCopyTimer) clearTimeout(contentCopyTimer);
+  contentCopyTimer = setTimeout(() => {
+    contentCopyTimer = undefined;
+    if (!disposed && epoch === contentCopyEpoch) contentCopied.value = false;
   }, 1600);
 }
 
@@ -439,6 +489,7 @@ onBeforeUnmount(() => {
   disposed = true;
   loadEpoch += 1;
   saveEpoch += 1;
+  resetContentCopy();
   if (copiedTimer) clearTimeout(copiedTimer);
   copiedTimer = undefined;
   const sessionKey = props.scope ? `${props.scope.instanceId}::${props.scope.threadId}` : "";
@@ -492,6 +543,19 @@ defineExpose({ openSearch, save, reload, get codeEditor() { return editor.value;
         >
           <Check v-if="copied" :size="14" /><Copy v-else :size="14" />
           <span v-if="copied" class="file-viewer-copy-label" data-test="file-viewer-copied">{{ copiedLabel }}</span>
+        </button>
+        <button
+          v-if="copyableBody.length > 0"
+          type="button"
+          class="file-viewer-btn file-viewer-copy"
+          data-test="file-viewer-copy-content"
+          :title="contentCopied ? copiedLabel : copyContentLabel"
+          :aria-label="contentCopied ? copiedLabel : copyContentLabel"
+          aria-live="polite"
+          @click="copyContent"
+        >
+          <Check v-if="contentCopied" :size="14" /><FileText v-else :size="14" />
+          <span v-if="contentCopied" class="file-viewer-copy-label" data-test="file-viewer-content-copied">{{ copiedLabel }}</span>
         </button>
         <button
           v-if="!isDiff && !binary"
