@@ -24,6 +24,7 @@ import {
   rightSidebarSession,
   setRightSidebarMaximized,
   setRightSidebarOpen,
+  setRightSidebarViewport,
   setRightSidebarWidth,
 } from "../../thread/right-sidebar";
 import type { RightSidebarTabState } from "../../thread/right-sidebar";
@@ -49,6 +50,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  Object.defineProperty(window, "innerWidth", { value: 1024, configurable: true });
   localStorage.removeItem(STORAGE_KEY);
   resetRightSidebarStore();
   clearAllCenterTabs();
@@ -253,7 +255,46 @@ describe("right sidebar tab bar", () => {
     expect(wrapper.get('[data-test="right-sidebar-menu-close-all"]').text()).toContain("关闭全部");
     wrapper.unmount();
   });
+  it("closes the tab menu with Escape", async () => {
+    const wrapper = mountBar();
+    await wrapper.findAll('[data-test="right-sidebar-tab"]')[0]!.trigger("contextmenu", { clientX: 40, clientY: 12 });
+    expect(wrapper.find('[data-test="right-sidebar-tab-menu"]').exists()).toBe(true);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await flushPromises();
+    expect(wrapper.find('[data-test="right-sidebar-tab-menu"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("closes the tab menu on an outside pointerdown but keeps it on an inside press", async () => {
+    const wrapper = mountBar();
+    await wrapper.findAll('[data-test="right-sidebar-tab"]')[0]!.trigger("contextmenu", { clientX: 40, clientY: 12 });
+    const menu = wrapper.get('[data-test="right-sidebar-tab-menu"]').element as HTMLElement;
+    menu.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    await flushPromises();
+    expect(wrapper.find('[data-test="right-sidebar-tab-menu"]').exists()).toBe(true);
+
+    document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    await flushPromises();
+    expect(wrapper.find('[data-test="right-sidebar-tab-menu"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("clamps the tab menu inside the strip instead of letting it overflow", async () => {
+    const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({
+      left: 0, top: 0, right: 200, bottom: 36, width: 200, height: 36, x: 0, y: 0, toJSON: () => ({}),
+    } as DOMRect);
+    const wrapper = mountBar();
+    await wrapper.findAll('[data-test="right-sidebar-tab"]')[1]!.trigger("contextmenu", { clientX: 900, clientY: 12 });
+    rect.mockRestore();
+    const menu = wrapper.get('[data-test="right-sidebar-tab-menu"]').element as HTMLElement;
+    expect(Number.parseFloat(menu.style.left)).toBeLessThanOrEqual(68);
+    expect(Number.parseFloat(menu.style.left)).toBeGreaterThanOrEqual(4);
+    wrapper.unmount();
+  });
+
 });
+
+
 
 describe("right sidebar shell", () => {
   it("keeps every tab body mounted and only hides the inactive ones", async () => {
@@ -431,7 +472,8 @@ describe("WorkbenchShell right sidebar integration", () => {
 
     await wrapper.get('[data-test="right-sidebar-collapse"]').trigger("click");
     await flushPromises();
-    expect(wrapper.find('[data-test="right-sidebar"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="right-sidebar"]').element as HTMLElement).toBeTruthy();
+    expect((wrapper.get('[data-test="right-sidebar"]').element as HTMLElement).style.display).toBe("none");
     // The tab survives the collapse: reopening returns to the same file tree.
     await wrapper.get('[data-test="workbench-right-sidebar-toggle"]').trigger("click");
     await flushPromises();
@@ -456,4 +498,139 @@ describe("WorkbenchShell right sidebar integration", () => {
     expect(wrapper.findAll('[data-test="right-sidebar-tab"][data-kind="file-browser"]')).toHaveLength(1);
     wrapper.unmount();
   });
+
+  it("keeps a live terminal running while the panel is collapsed", async () => {
+    const { fake, wrapper } = await mountShell();
+    const opens = () => fake.calls.filter((call) => call.name === "terminal.open").length;
+    const closes = () => fake.calls.filter((call) => call.name === "terminal.close").length;
+
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-terminal"]').exists()).toBe(true);
+
+    await wrapper.get('[data-test="right-sidebar-collapse"]').trigger("click");
+    await flushPromises();
+    // Collapsed means hidden, never torn down: the shell and its terminal stay.
+    expect((wrapper.get('[data-test="right-sidebar"]').element as HTMLElement).style.display).toBe("none");
+    expect(wrapper.find('[data-test="thread-terminal"]').exists()).toBe(true);
+    expect(closes()).toBe(0);
+
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    expect((wrapper.get('[data-test="right-sidebar"]').element as HTMLElement).style.display).toBe("");
+    expect(wrapper.find('[data-test="thread-terminal"]').exists()).toBe(true);
+    expect(opens()).toBe(1);
+    expect(closes()).toBe(0);
+    wrapper.unmount();
+  });
+
+  it("stays collapsed when switching conversations after a collapse", async () => {
+    const { fake, wrapper } = await mountShell();
+    const opensFor = (threadId: string) => fake.calls.filter(
+      (call) => call.name === "terminal.open" && (call.input as { threadId?: string }).threadId === threadId,
+    ).length;
+
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    expect(opensFor("t1")).toBe(1);
+    await wrapper.get('[data-test="right-sidebar-collapse"]').trigger("click");
+    await flushPromises();
+
+    await wrapper.get('[data-test="thread-row-t2"] .thread-row-main').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    // A collapse is the reader's choice: switching chats must not pop the panel
+    // back open, and must not silently start a terminal for the new chat.
+    expect(rightSidebarSession("i1:t2").open).toBe(false);
+    expect((wrapper.get('[data-test="right-sidebar"]').element as HTMLElement).style.display).toBe("none");
+    expect(opensFor("t2")).toBe(0);
+    wrapper.unmount();
+  });
+
+  it("falls back to the terminal tab when the active file tab is closed", async () => {
+    const { wrapper } = await mountShell();
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="workbench-files-toggle"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-test="workbench-files"]').isVisible()).toBe(true);
+
+    await wrapper.get('[data-test="right-sidebar-tab"][data-kind="file-browser"]')
+      .get('[data-test="right-sidebar-tab-close"]').trigger("click");
+    await flushPromises();
+
+    // One tab left, so exactly one body is visible and it is the terminal.
+    const visiblePanes = wrapper.findAll('[data-test="right-sidebar-pane"]').filter((pane) => {
+      let node: HTMLElement | null = pane.element as HTMLElement;
+      while (node && node !== (wrapper.element as HTMLElement)) {
+        if (node.style?.display === "none") return false;
+        node = node.parentElement;
+      }
+      return true;
+    });
+    expect(visiblePanes).toHaveLength(1);
+    expect(visiblePanes[0]!.attributes("data-kind")).toBe("terminal");
+    expect(wrapper.get('[data-test="thread-terminal"]').isVisible()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("clamps an oversized stored width to the viewport on hydrate and on window resize", async () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      version: 1,
+      width: 1600,
+      sessions: {
+        "i1:t1": {
+          tabs: [{ id: "file-1", kind: "file-browser", state: {} }],
+          activeTabId: "file-1",
+          open: true,
+          width: 1600,
+          maximized: false,
+        },
+      },
+    }));
+    resetRightSidebarStore();
+    Object.defineProperty(window, "innerWidth", { value: 1400, configurable: true });
+    setRightSidebarViewport(1400);
+
+    const { wrapper } = await mountShell();
+    const wide = Math.round(1400 * 0.72);
+    expect(rightSidebarSession("i1:t1").width).toBeLessThanOrEqual(wide);
+    const rendered = Number.parseFloat((wrapper.get('[data-test="right-sidebar"]').element as HTMLElement).style.width);
+    expect(rendered).toBeLessThanOrEqual(wide);
+
+    // Shrinking the window must re-clamp the rendered panel, not push the chat
+    // column to zero.
+    Object.defineProperty(window, "innerWidth", { value: 1100, configurable: true });
+    window.dispatchEvent(new Event("resize"));
+    await flushPromises();
+    const narrowed = Number.parseFloat((wrapper.get('[data-test="right-sidebar"]').element as HTMLElement).style.width);
+    expect(narrowed).toBeLessThanOrEqual(Math.round(1100 * 0.72));
+    expect(narrowed).toBeLessThan(rendered);
+    wrapper.unmount();
+  });
+  it("writes the dragged width to storage once, on pointer up", async () => {
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      right: 1440, left: 1020, top: 0, bottom: 800, width: 420, height: 800, x: 1020, y: 0, toJSON: () => ({}),
+    } as DOMRect);
+    const { wrapper } = await mountShell();
+    await wrapper.get('[data-test="workbench-files-toggle"]').trigger("click");
+    await flushPromises();
+
+    const writes: string[] = [];
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === STORAGE_KEY) writes.push(value);
+    });
+    const handle = wrapper.get('[data-test="right-sidebar-resize"]');
+    await handle.trigger("pointerdown", { clientX: 1020, pointerId: 1 });
+    await handle.trigger("pointermove", { clientX: 980, pointerId: 1 });
+    await handle.trigger("pointermove", { clientX: 940, pointerId: 1 });
+    expect(writes).toHaveLength(0);
+    await handle.trigger("pointerup", { pointerId: 1 });
+    rect.mockRestore();
+    setItem.mockRestore();
+    expect(writes).toHaveLength(1);
+    expect(JSON.parse(writes[0]!).sessions["i1:t1"].width).toBe(500);
+    wrapper.unmount();
+  });
+
 });

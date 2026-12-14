@@ -26,11 +26,16 @@ import {
   addRightSidebarTab,
   closeAllRightSidebarTabs,
   closeOtherRightSidebarTabs,
+  clampRightSidebarWidth,
   closeRightSidebarTab,
+  patchRightSidebarTabState,
   reorderRightSidebarTabs,
   rightSidebarSession,
+  rightSidebarViewport,
   setRightSidebarMaximized,
   setRightSidebarOpen,
+  setRightSidebarTabTitle,
+  setRightSidebarViewport,
   setRightSidebarWidth,
   type RightSidebarTabKind,
   type RightSidebarTabState,
@@ -368,11 +373,26 @@ const rsbTabs = computed<RightSidebarTabState[]>(() => [...scopeTabs.value, ...t
 const rsbActiveTabId = computed(() => {
   const active = activeTerminalId.value;
   if (active && terminalTabs.value.some((tab) => tab.id === active)) return active;
-  return rsbSession.value.activeTabId;
+  const scopeActive = rsbSession.value.activeTabId;
+  if (scopeActive && scopeTabs.value.some((tab) => tab.id === scopeActive)) return scopeActive;
+  // Closing the last scope tab must reveal the terminal tabs that remain: the
+  // panel never sits there with every body hidden.
+  return terminalTabs.value[0]?.id ?? null;
 });
 const rsbOpen = computed(() => !isMobile.value && rsbSession.value.open && rsbTabs.value.length > 0);
 const rsbMaximized = computed(() => rsbOpen.value && rsbSession.value.maximized);
-const rsbWidth = computed(() => rsbSession.value.width);
+const rsbWidth = computed(() => clampRightSidebarWidth(rsbSession.value.width, rightSidebarViewport.value));
+/** The reader's own choice, set only by explicit open/collapse actions. A
+ *  conversation switch carries it; nothing else may override a collapse. */
+const rsbWantedOpen = ref(false);
+function openRightSidebarPanel(): void {
+  rsbWantedOpen.value = true;
+  setRightSidebarOpen(rsbKey.value, true);
+}
+function collapseRightSidebarPanel(): void {
+  rsbWantedOpen.value = false;
+  setRightSidebarOpen(rsbKey.value, false);
+}
 const filesTabOpen = computed(() => rsbOpen.value && scopeTabs.value.some((tab) => tab.kind === "file-browser"));
 const terminalTabOpen = computed(() => {
   if (isMobile.value) return tool.value === "terminal";
@@ -392,7 +412,7 @@ function openTerminalFor(scope: ThreadScope): void {
     terminalScopes.value = [...terminalScopes.value, { instanceId: scope.instanceId, threadId: scope.threadId }];
   }
   activeTerminalId.value = `terminal:${key}`;
-  setRightSidebarOpen(rsbKey.value, true);
+  openRightSidebarPanel();
 }
 
 /** Closing one terminal tab releases only that scope: its `ThreadTerminal`
@@ -404,7 +424,7 @@ function closeTerminalTabById(tabId: string): void {
     const next = terminalScopes.value[0];
     activeTerminalId.value = next ? `terminal:${scopeKey(next)}` : null;
   }
-  if (!rsbTabs.value.length) setRightSidebarOpen(rsbKey.value, false);
+  if (!rsbTabs.value.length) collapseRightSidebarPanel();
 }
 
 /** Topbar terminal: desktop opens a sidebar tab beside the chat; mobile keeps
@@ -424,7 +444,7 @@ function toggleTerminal(): void {
   }
   if (open) {
     activeTerminalId.value = id;
-    setRightSidebarOpen(rsbKey.value, true);
+    openRightSidebarPanel();
     return;
   }
   openTerminalFor(scope);
@@ -445,7 +465,7 @@ function toggleFiles(): void {
   // was showing: one active tab at a time, always the one just asked for.
   activeTerminalId.value = null;
   addOrFocusSingletonTab(rsbKey.value, "file-browser");
-  setRightSidebarOpen(rsbKey.value, true);
+  openRightSidebarPanel();
 }
 
 function toggleRightSidebar(): void {
@@ -454,18 +474,18 @@ function toggleRightSidebar(): void {
     return;
   }
   if (rsbOpen.value) {
-    setRightSidebarOpen(rsbKey.value, false);
+    collapseRightSidebarPanel();
     return;
   }
   activeTerminalId.value = null;
   addOrFocusSingletonTab(rsbKey.value, "file-browser");
-  setRightSidebarOpen(rsbKey.value, true);
+  openRightSidebarPanel();
 }
 
 function onRsbActivate(tabId: string): void {
   if (tabId.startsWith("terminal:")) {
     activeTerminalId.value = tabId;
-    setRightSidebarOpen(rsbKey.value, true);
+    openRightSidebarPanel();
     return;
   }
   activeTerminalId.value = null;
@@ -478,7 +498,7 @@ function onRsbClose(tabId: string): void {
     return;
   }
   closeRightSidebarTab(rsbKey.value, tabId);
-  if (!rsbTabs.value.length) setRightSidebarOpen(rsbKey.value, false);
+  if (!rsbTabs.value.length) collapseRightSidebarPanel();
 }
 
 function onRsbCloseOthers(tabId: string): void {
@@ -492,14 +512,14 @@ function onRsbCloseOthers(tabId: string): void {
     terminalScopes.value = [];
     activeTerminalId.value = null;
   }
-  if (!rsbTabs.value.length) setRightSidebarOpen(rsbKey.value, false);
+  if (!rsbTabs.value.length) collapseRightSidebarPanel();
 }
 
 function onRsbCloseAll(): void {
   closeAllRightSidebarTabs(rsbKey.value);
   terminalScopes.value = [];
   activeTerminalId.value = null;
-  setRightSidebarOpen(rsbKey.value, false);
+  collapseRightSidebarPanel();
 }
 
 /** Reorders inside a group: scope tabs keep their store order, terminals keep
@@ -527,21 +547,38 @@ function onRsbAdd(kind: RightSidebarTabKind): void {
   if (kind === "file-browser") {
     activeTerminalId.value = null;
     addOrFocusSingletonTab(rsbKey.value, kind);
-    setRightSidebarOpen(rsbKey.value, true);
+    openRightSidebarPanel();
     return;
   }
   if (kind === "terminal") {
     const scope = activeScope.value;
     if (scope) openTerminalFor(scope);
-    else setRightSidebarOpen(rsbKey.value, true);
+    else openRightSidebarPanel();
     return;
   }
   addRightSidebarTab(rsbKey.value, kind);
-  setRightSidebarOpen(rsbKey.value, true);
+  openRightSidebarPanel();
 }
 
 function onRsbResize(width: number): void {
-  setRightSidebarWidth(rsbKey.value, width, window.innerWidth);
+  // Streaming a drag: update memory only, one storage write per drag.
+  setRightSidebarWidth(rsbKey.value, width, window.innerWidth, { persist: false });
+}
+
+function onRsbResizeEnd(): void {
+  setRightSidebarWidth(rsbKey.value, rsbSession.value.width, window.innerWidth);
+}
+
+function onRsbPatchState(tabId: string, patch: Record<string, unknown>): void {
+  patchRightSidebarTabState(rsbKey.value, tabId, patch);
+}
+
+function onRsbTitleChange(tabId: string, title: string): void {
+  setRightSidebarTabTitle(rsbKey.value, tabId, title);
+}
+
+function onRightSidebarViewportResize(): void {
+  setRightSidebarViewport(window.innerWidth);
 }
 
 function onRsbToggleMaximize(): void {
@@ -566,21 +603,28 @@ watch(
   { immediate: true },
 );
 
-/** While a terminal is up, switching conversation gives the new chat its own
- *  terminal tab (keeping the previous ones running) — no retyping, no reopen. */
+/** While a terminal is up and the panel is open, switching conversation gives
+ *  the new chat its own terminal tab (keeping the previous ones running). A
+ *  collapsed panel is the reader's choice: it stays collapsed, starts nothing,
+ *  and only an explicit Files/Terminal/Panel press brings it back. */
 watch(
   () => (isMobile.value ? null : activeScope.value ? scopeKey(activeScope.value) : null),
-  (key) => {
-    if (!key || !terminalScopes.value.length) return;
-    if (terminalScopes.value.some((scope) => scopeKey(scope) === key)) {
-      activeTerminalId.value = `terminal:${key}`;
+  (key, previous) => {
+    if (!key) return;
+    if (previous === undefined) {
+      // First run: adopt whatever this conversation had persisted.
+      rsbWantedOpen.value = rsbSession.value.open;
       return;
     }
-    const scope = activeScope.value;
-    if (!scope) return;
-    terminalScopes.value = [...terminalScopes.value, { instanceId: scope.instanceId, threadId: scope.threadId }];
+    if (!rsbWantedOpen.value) return;
+    setRightSidebarOpen(key, true);
+    if (!terminalScopes.value.length) return;
+    if (!terminalScopes.value.some((scope) => scopeKey(scope) === key)) {
+      const scope = activeScope.value;
+      if (!scope) return;
+      terminalScopes.value = [...terminalScopes.value, { instanceId: scope.instanceId, threadId: scope.threadId }];
+    }
     activeTerminalId.value = `terminal:${key}`;
-    setRightSidebarOpen(rsbKey.value, true);
   },
 );
 const slots = useSlots();
@@ -1256,6 +1300,12 @@ watch([detailsDrawer, detailsDrawerOpen, isMobile], async ([drawer, open, mobile
   drawerFocusObserver.observe(panel, { childList: true, subtree: true });
 }, { flush: "post" });
 onBeforeUnmount(() => drawerFocusObserver?.disconnect());
+
+onMounted(() => {
+  onRightSidebarViewportResize();
+  window.addEventListener("resize", onRightSidebarViewportResize);
+});
+onBeforeUnmount(() => window.removeEventListener("resize", onRightSidebarViewportResize));
 
 function handleMobileWorkbenchAction(action: MobileWorkbenchAction): void {
   // Trace uses MobileSheet and owns its focus handoff; these shell drawers do not.
@@ -2144,7 +2194,8 @@ onBeforeUnmount(() => {
           </template>
           </div>
           <RightSidebarShell
-            v-if="rsbOpen"
+            v-if="!isMobile && rsbTabs.length > 0"
+            v-show="rsbOpen"
             :tabs="rsbTabs"
             :active-tab-id="rsbActiveTabId"
             :width="rsbWidth"
@@ -2157,8 +2208,11 @@ onBeforeUnmount(() => {
             @reorder="onRsbReorder"
             @add="onRsbAdd"
             @toggle-maximize="onRsbToggleMaximize"
-            @collapse="setRightSidebarOpen(rsbKey, false)"
+            @collapse="collapseRightSidebarPanel"
             @resize="onRsbResize"
+            @resize-end="onRsbResizeEnd"
+            @tab-patch-state="onRsbPatchState"
+            @tab-title-change="onRsbTitleChange"
           >
             <template #body="{ tab }">
               <div v-if="tab.kind === 'file-browser'" class="workbench-files is-docked" data-test="workbench-files">

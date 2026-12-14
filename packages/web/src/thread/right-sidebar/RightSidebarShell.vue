@@ -23,6 +23,9 @@ const emit = defineEmits<{
   "toggle-maximize": [];
   collapse: [];
   resize: [width: number];
+  "resize-end": [];
+  "tab-patch-state": [tabId: string, patch: Record<string, unknown>];
+  "tab-title-change": [tabId: string, title: string];
 }>();
 
 const root = ref<HTMLElement | null>(null);
@@ -51,6 +54,17 @@ function endResize(event: PointerEvent): void {
   if (!resizing.value) return;
   resizing.value = false;
   (event.target as HTMLElement).releasePointerCapture?.(event.pointerId);
+  // One durable value per drag: the host writes storage here, not per move.
+  emit("resize-end");
+}
+
+/** Tab bodies (Wave 2/3) patch their own state and title through these. */
+function patchStateFor(tabId: string, patch: Record<string, unknown>): void {
+  emit("tab-patch-state", tabId, patch);
+}
+
+function changeTitleFor(tabId: string, title: string): void {
+  emit("tab-title-change", tabId, title);
 }
 </script>
 
@@ -106,7 +120,13 @@ function endResize(event: PointerEvent): void {
           :data-kind="tab.kind"
           :data-tab-id="tab.id"
         >
-          <slot name="body" :tab="tab" :active="tab.id === activeTabId" />
+          <slot
+            name="body"
+            :tab="tab"
+            :active="tab.id === activeTabId"
+            :patch-state="(patch: Record<string, unknown>) => patchStateFor(tab.id, patch)"
+            :change-title="(title: string) => changeTitleFor(tab.id, title)"
+          />
         </div>
       </template>
     </div>

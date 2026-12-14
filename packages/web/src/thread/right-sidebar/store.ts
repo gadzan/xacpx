@@ -1,4 +1,4 @@
-import { reactive } from "vue";
+import { reactive, ref } from "vue";
 import { getTabKind } from "./registry";
 import type { RightSidebarTabKind, RightSidebarTabState } from "./types";
 
@@ -19,6 +19,11 @@ export interface RightSidebarSession {
 }
 
 const sessions = reactive<Record<string, RightSidebarSession>>({});
+/** Live window width: the panel must re-clamp when the window shrinks, not
+ *  only while its edge is being dragged. */
+export const rightSidebarViewport = ref(
+  typeof window === "undefined" ? 1440 : window.innerWidth,
+);
 let hydrated = false;
 // Resizing one conversation's sidebar is a habit, not a per-thread fact: a
 // conversation that has never been sized opens at the width last chosen.
@@ -66,6 +71,7 @@ function hydrate(): void {
     const parsed = JSON.parse(raw) as { version?: number; width?: number; sessions?: Record<string, unknown> };
     if (parsed.version !== 1) return;
     if (typeof parsed.width === "number" && Number.isFinite(parsed.width)) lastWidth = parsed.width;
+    lastWidth = clampRightSidebarWidth(lastWidth, rightSidebarViewport.value);
     const stored = parsed.sessions;
     if (!stored || typeof stored !== "object") return;
     for (const [key, value] of Object.entries(stored)) {
@@ -80,7 +86,10 @@ function hydrate(): void {
           ? entry.activeTabId
           : tabs[0]?.id ?? null,
         open: entry.open === true,
-        width: typeof entry.width === "number" && Number.isFinite(entry.width) ? entry.width : lastWidth,
+        width: clampRightSidebarWidth(
+          typeof entry.width === "number" && Number.isFinite(entry.width) ? entry.width : lastWidth,
+          rightSidebarViewport.value,
+        ),
         maximized: entry.maximized === true,
       };
     }
@@ -142,11 +151,29 @@ export function setRightSidebarOpen(scopeKey: string, open: boolean): void {
   persist();
 }
 
-export function setRightSidebarWidth(scopeKey: string, width: number, viewportWidth?: number): void {
+export function setRightSidebarWidth(
+  scopeKey: string,
+  width: number,
+  viewportWidth?: number,
+  options: { persist?: boolean } = {},
+): void {
   const session = rightSidebarSession(scopeKey);
-  session.width = clampRightSidebarWidth(width, viewportWidth);
+  session.width = clampRightSidebarWidth(width, viewportWidth ?? rightSidebarViewport.value);
   lastWidth = session.width;
-  persist();
+  // A drag streams dozens of widths: write storage once, on pointerup.
+  if (options.persist !== false) persist();
+}
+
+/** Re-clamp every open conversation after the window changes size. */
+export function setRightSidebarViewport(width: number): void {
+  if (!Number.isFinite(width) || width <= 0) return;
+  rightSidebarViewport.value = width;
+  hydrate();
+  lastWidth = clampRightSidebarWidth(lastWidth, width);
+  for (const session of Object.values(sessions)) {
+    const clamped = clampRightSidebarWidth(session.width, width);
+    if (clamped !== session.width) session.width = clamped;
+  }
 }
 
 export function setRightSidebarMaximized(scopeKey: string, maximized: boolean): void {
