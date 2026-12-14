@@ -29,9 +29,12 @@ import type {
   TurnStatus,
   WorkItem,
 } from "../types";
+import { MAX_HOOK_INPUT_CHARS } from "./limits";
 import { ThreadRpcHandlers } from "./rpc-handlers";
 import { memberProfile, messagePayload, recordValue } from "./store";
 import { TurnScheduler, type SchedulerRuntime, type TurnSchedulerConfig } from "./turn-scheduler";
+
+export { MAX_HOOK_INPUT_CHARS };
 
 export interface ThreadsPluginConfig {
   instanceId?: string;
@@ -42,9 +45,6 @@ export interface ThreadsPluginConfig {
   dedicatedWorkspaceRoot?: string;
   scheduler?: boolean | TurnSchedulerConfig;
 }
-
-/** A hook may rewrite the provider input, never beyond this many characters. */
-export const MAX_HOOK_INPUT_CHARS = 200_000;
 
 const TERMINAL_TURN_STATUSES: readonly TurnStatus[] = ["completed", "failed", "cancelled", "indeterminate"];
 
