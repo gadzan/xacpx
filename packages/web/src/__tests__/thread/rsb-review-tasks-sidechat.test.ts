@@ -366,6 +366,31 @@ describe("background tasks tab", () => {
     expect(calls("turns.cancel")[0]?.input).toEqual({ instanceId: "i1", threadId: "t1", runId: "turn-1" });
   });
 
+  it("sends exactly one cancel request when the button is double-clicked", async () => {
+    let releaseCancel: ((value: unknown) => void) | undefined;
+    const pendingCancel = new Promise((resolve) => { releaseCancel = resolve; });
+    const { wrapper, store, calls } = mountWith(BackgroundTasksTabBody, {
+      handlers: pluginHandlers({
+        "plugin.collab.list": () => ({ envelopes: [] }),
+        "plugin.scheduler.list": () => ({ jobs: [] }),
+        "turns.queue.cancel": () => pendingCancel,
+      }),
+    });
+    await store.listPlugins();
+    const pane = store.ensurePane(scope);
+    pane.thread = makeThread({ id: "t1", title: "Main thread" });
+    pane.queue = [{ id: "q-item-1", threadId: "t1", turnId: "turn-2", kind: "member-turn", state: "queued", dependsOn: [], attempt: 0, revision: 1 }];
+    await settle();
+
+    const button = wrapper.get('[data-test="tasks-cancel-queue"]');
+    await button.trigger("click");
+    await button.trigger("click");
+    await settle();
+    expect(calls("turns.queue.cancel")).toHaveLength(1);
+    releaseCancel?.({ ok: true });
+    await settle();
+  });
+
   it("collects collaboration envelopes and enabled schedules into one ordered list", async () => {
     const now = Date.now();
     const { wrapper, store } = mountWith(BackgroundTasksTabBody, {
@@ -659,6 +684,61 @@ describe("side chat tab", () => {
     await settle();
     await wrapper.get('[data-test="sidechat-promote"]').trigger("click");
     expect(wrapper.emitted("openScope")).toEqual([[{ instanceId: "i1", threadId: "side-1" }]]);
+  });
+
+  it("drops the old conversation's draft and side thread when the host switches scope", async () => {
+    const aScope: ThreadScope = { instanceId: "i1", threadId: "t1" };
+    const bScope: ThreadScope = { instanceId: "i1", threadId: "t2" };
+    const { wrapper, store, calls } = mountWith(SideChatTabBody, {
+      state: { sideThreadId: "side-A", sideInstanceId: "i1" },
+      handlers: sideChatHandlers(),
+    });
+    store.ensurePane(aScope).thread = makeThread({ id: "t1", title: "Session A", workspaceId: "w1" });
+    store.ensurePane({ instanceId: "i1", threadId: "side-A" }).timelineLoaded = true;
+    await settle();
+
+    await wrapper.get('[data-test="sidechat-input"]').setValue("draft typed in A");
+    await wrapper.setProps({ scope: bScope, state: {} });
+    await settle();
+    expect((wrapper.get('[data-test="sidechat-input"]').element as HTMLTextAreaElement).value).toBe("");
+
+    await wrapper.get('[data-test="sidechat-input"]').setValue("question B");
+    await wrapper.get('[data-test="sidechat-send"]').trigger("click");
+    await settle();
+
+    expect(calls("threads.create")).toHaveLength(1);
+    expect(calls("turns.send")[0]?.input).toMatchObject({ threadId: "side-1", text: "question B" });
+    const patches = JSON.stringify(wrapper.emitted("patchState") ?? []);
+    expect(patches).not.toContain("side-A");
+    expect(wrapper.emitted("patchState")?.at(-1)?.[0]).toEqual({ sideThreadId: "side-1", sideInstanceId: "i1" });
+  });
+
+  it("never writes a side thread created under the previous scope into the new tab", async () => {
+    const aScope: ThreadScope = { instanceId: "i1", threadId: "t1" };
+    const bScope: ThreadScope = { instanceId: "i1", threadId: "t2" };
+    let releaseCreate: ((value: unknown) => void) | undefined;
+    const pendingCreate = new Promise((resolve) => { releaseCreate = resolve; });
+    const { wrapper, store, calls } = mountWith(SideChatTabBody, {
+      handlers: sideChatHandlers({ "threads.create": () => pendingCreate }),
+    });
+    store.ensurePane(aScope).thread = makeThread({ id: "t1", title: "Session A", workspaceId: "w1" });
+    await settle();
+
+    const input = wrapper.get('[data-test="sidechat-input"]');
+    await input.setValue("question sent from A");
+    await input.trigger("keydown", { key: "Enter" });
+    await settle();
+    expect(calls("threads.create")).toHaveLength(1);
+
+    await wrapper.setProps({ scope: bScope, state: {} });
+    await settle();
+    releaseCreate?.({ thread: makeThread({ id: "side-from-A", kind: "direct", title: "Side chat · Session A" }) });
+    await settle();
+
+    expect(calls("turns.send")).toHaveLength(0);
+    expect(JSON.stringify(wrapper.emitted("patchState") ?? [])).not.toContain("side-from-A");
+    expect(wrapper.find('[data-test="sidechat-error"]').exists()).toBe(false);
+    expect((wrapper.get('[data-test="sidechat-input"]').element as HTMLTextAreaElement).value).toBe("");
   });
 
   it("explains what to do when no conversation is open", async () => {

@@ -45,6 +45,12 @@ const messageList = ref<HTMLElement | null>(null);
 
 let disposed = false;
 let loadEpoch = 0;
+/** Bumped whenever the host points this tab at another conversation, so work
+ *  started under the previous conversation can never write its side-thread id
+ *  or a draft into the new one. */
+let sessionEpoch = 0;
+
+const scopeIdentity = computed(() => (props.scope ? `${props.scope.instanceId}\u0000${props.scope.threadId}` : ""));
 
 const mainPane = computed(() => (props.scope ? props.store.pane(props.scope) : null));
 const mainThread = computed(() => mainPane.value?.thread ?? null);
@@ -106,11 +112,12 @@ async function ensureTimeline(): Promise<void> {
   const scope = sideScope.value;
   if (!scope || !props.active) return;
   const epoch = ++loadEpoch;
+  const session = sessionEpoch;
   if (sidePane.value?.timelineLoaded) return;
   try {
     await props.store.loadTimeline(scope);
   } catch {
-    if (disposed || epoch !== loadEpoch) return;
+    if (disposed || epoch !== loadEpoch || session !== sessionEpoch) return;
     // The pane keeps the failure in `timelineError`; the banner below reads it.
   }
 }
@@ -120,6 +127,13 @@ async function send(): Promise<void> {
   if (!scope || !instanceId.value || sending.value || running.value) return;
   const text = draft.value.trim();
   if (!text) return;
+  // Everything below runs against the conversation that was current when the
+  // reader pressed Enter. If the host switches conversations mid-flight, the
+  // result belongs to the old one and must not touch the new tab's state.
+  const originEpoch = sessionEpoch;
+  const originIdentity = scopeIdentity.value;
+  const originInstance = instanceId.value;
+  const sameSession = () => !disposed && sessionEpoch === originEpoch && scopeIdentity.value === originIdentity;
   sending.value = true;
   error.value = "";
   let createdId: string | null = null;
@@ -127,28 +141,29 @@ async function send(): Promise<void> {
     let threadId = sideThreadId.value;
     if (!threadId) {
       const created = await props.store.createThread({
-        instanceId: instanceId.value,
+        instanceId: originInstance,
         kind: "direct",
         ...(mainThread.value?.workspaceId ? { workspace: mainThread.value.workspaceId } : {}),
         ...(sendTarget.value?.agent ? { agent: sendTarget.value.agent } : {}),
         title: sideTitle.value,
       });
+      if (!sameSession()) return;
       threadId = created.id;
       createdId = created.id;
       sideThreadId.value = created.id;
-      sideInstanceId.value = instanceId.value;
-      persistSide(created.id, instanceId.value);
+      sideInstanceId.value = originInstance;
+      persistSide(created.id, originInstance);
     }
     const target = sendTarget.value;
     await props.store.send(
-      { instanceId: sideInstanceId.value ?? instanceId.value, threadId },
+      { instanceId: sideInstanceId.value ?? originInstance, threadId },
       { text, ...(target ? { target } : {}) },
     );
-    if (disposed) return;
+    if (!sameSession()) return;
     draft.value = "";
     void scrollToEnd();
   } catch (cause) {
-    if (disposed) return;
+    if (!sameSession()) return;
     // Never lose the draft: if a just-created thread failed to send, drop the
     // id again so the next attempt retries cleanly instead of writing into a
     // conversation the reader has never seen.
@@ -172,10 +187,11 @@ async function stop(): Promise<void> {
   if (!scope || !turn || stopping.value) return;
   stopping.value = true;
   error.value = "";
+  const session = sessionEpoch;
   try {
     await props.store.cancel(scope, { runId: turn.turnId });
   } catch (cause) {
-    if (disposed) return;
+    if (disposed || session !== sessionEpoch) return;
     error.value = rpcMessage(cause) || localized("Could not stop this reply", "无法停止这次回复");
   } finally {
     if (!disposed) stopping.value = false;
@@ -214,6 +230,24 @@ function onKeydown(event: KeyboardEvent): void {
   if (activeTurn.value) return;
   void send();
 }
+
+watch(scopeIdentity, (next, previous) => {
+  // The first assignment is the mount path, already handled by `restoreState`.
+  if (!previous || next === previous) return;
+  sessionEpoch += 1;
+  loadEpoch += 1;
+  sending.value = false;
+  stopping.value = false;
+  draft.value = "";
+  error.value = "";
+  sideThreadId.value = null;
+  sideInstanceId.value = null;
+  restoreState();
+  if (props.active) {
+    void ensureTimeline();
+    void scrollToEnd();
+  }
+});
 
 watch(() => [props.active, sideThreadId.value, sideInstanceId.value, instanceId.value], () => {
   const scope = sideScope.value;

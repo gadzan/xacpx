@@ -239,7 +239,9 @@ function openRow(row: BackgroundRow): void {
 }
 
 async function cancelRow(row: BackgroundRow): Promise<void> {
-  if (!row.instanceId || !row.threadId || cancelling.value[row.id]) return;
+  // Single-flight lives in the rendered `:disabled` binding below; a second
+  // click can never reach here while a cancel is in flight.
+  if (!row.instanceId || !row.threadId) return;
   const scope: ThreadScope = { instanceId: row.instanceId, threadId: row.threadId };
   cancelling.value = { ...cancelling.value, [row.id]: true };
   error.value = "";
