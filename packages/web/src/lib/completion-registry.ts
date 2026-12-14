@@ -16,6 +16,21 @@ export interface CompletionMember {
   enabled?: boolean;
 }
 
+/** Another conversation on the same instance that this composer can address
+ *  with `@`. A peer is not a member: it names a Bot, a Group, or another
+ *  active Session/Topic rather than a participant of the current Thread. */
+export interface CompletionPeer {
+  id: string;
+  kind: "direct" | "group" | "session" | "topic";
+  title?: string;
+  handle?: string;
+  profileId?: string;
+  avatar?: BotAvatarConfig;
+  driver?: string | null;
+  workspace?: string;
+  enabled?: boolean;
+}
+
 export interface CompletionContext {
   instanceId?: string;
   threadId?: string;
@@ -27,6 +42,8 @@ export interface CompletionContext {
   /** Commands already known for this runtime, including their command/skill kind. */
   commands?: readonly CompletionCommand[];
   members?: readonly CompletionMember[];
+  /** Addressable conversations on this instance, offered after group members. */
+  peers?: readonly CompletionPeer[];
   [key: string]: unknown;
 }
 
@@ -125,6 +142,40 @@ function trimTrigger(value: string, trigger: CompletionTrigger): string {
   return value.startsWith(trigger) ? value.slice(trigger.length) : value;
 }
 
+/** Category order for an empty `@` query: a Bot first, then a Group, then any
+ *  other conversation. Ranking is by category, never by title, so the list
+ *  reads the same way every time the menu opens. */
+const PEER_KIND_RANK: Record<CompletionPeer["kind"], number> = {
+  direct: 0,
+  group: 1,
+  session: 2,
+  topic: 2,
+};
+
+const PEER_BADGES = {
+  zh: { direct: "伙伴", group: "群聊", session: "会话", topic: "话题" },
+  en: { direct: "Bot", group: "Group", session: "Session", topic: "Topic" },
+} as const;
+
+/** The token inserted after `@`. A single-token display name (a Chinese name,
+ *  for example) is kept verbatim; a display name with whitespace can never
+ *  survive the composer's `@([^\s@]+)` mention parser, so such a peer falls
+ *  back to its profile id — or, with none, to a hyphenated form of the title
+ *  that still reads like the conversation it names. */
+export function completionPeerHandle(peer: CompletionPeer): string {
+  const clean = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+  const handle = clean(peer.handle);
+  if (handle && !/[\s@]/.test(handle)) return handle;
+  const title = clean(peer.title);
+  if (title && !/[\s@]/.test(title)) return title;
+  const profile = clean(peer.profileId);
+  if (profile && !/[\s@]/.test(profile)) return profile;
+  const slug = title.replace(/[\s@\u0000-\u001f\u007f]+/g, "-").replace(/^-+|-+$/g, "");
+  if (slug) return slug;
+  const fallback = clean(peer.profileId).replace(/[\s@\u0000-\u001f\u007f]+/g, "-");
+  return fallback || peer.id;
+}
+
 /**
  * One completion registry per workbench. Built-in `/` and `@` providers use the
  * same path as third-party providers, so a plugin can add prefixes, replace the
@@ -195,6 +246,76 @@ export class CompletionRegistry {
             description: member.role,
             detail: duplicateNames.has(name) ? (member.profileId ?? member.id) : member.profileId,
             member,
+            trailingSpace: true,
+          };
+        });
+      },
+    });
+    // Peers sit below the group members (priority -10): inside a Group or Topic
+    // the participants the `@` actually routes to must stay on top, while every
+    // other conversation is still reachable one scroll down.
+    this.register(BUILTIN_OWNER, {
+      id: "peers",
+      trigger: "@",
+      priority: -10,
+      provide: (query, context) => {
+        const peers = context.peers ?? [];
+        if (!peers.length) return [];
+        const zh = typeof context.locale === "string" && context.locale.toLowerCase().startsWith("zh");
+        const badges = zh ? PEER_BADGES.zh : PEER_BADGES.en;
+        const needle = trimTrigger(query.query, "@").trim().toLowerCase();
+        // A peer already present as a member of this Thread would be a second
+        // row for the same participant, so members win and the peer is dropped.
+        const memberIds = new Set<string>();
+        const memberProfiles = new Set<string>();
+        for (const member of context.members ?? []) {
+          if (member.id) memberIds.add(member.id);
+          if (member.profileId) memberProfiles.add(member.profileId);
+        }
+        const scored: Array<{ peer: CompletionPeer; rank: number; score: number }> = [];
+        for (const peer of peers) {
+          if (!peer || typeof peer.id !== "string" || !peer.id) continue;
+          if (peer.enabled === false) continue;
+          // Never offer the conversation being typed in.
+          if (context.threadId && peer.id === context.threadId) continue;
+          if (memberIds.has(peer.id)) continue;
+          if (peer.profileId && memberProfiles.has(peer.profileId)) continue;
+          const label = (peer.title ?? peer.handle ?? peer.profileId ?? peer.id).trim();
+          let score = 0;
+          if (needle) {
+            let prefix = false;
+            let contains = false;
+            for (const field of [label, peer.handle, peer.profileId, peer.id]) {
+              if (typeof field !== "string" || !field) continue;
+              const lower = field.toLowerCase();
+              if (lower.startsWith(needle)) prefix = true;
+              else if (lower.includes(needle)) contains = true;
+            }
+            if (!prefix && !contains) continue;
+            score = prefix ? 0 : 1;
+          }
+          scored.push({ peer, rank: PEER_KIND_RANK[peer.kind] ?? 3, score });
+        }
+        scored.sort((left, right) => left.score - right.score
+          || left.rank - right.rank
+          || (left.peer.title ?? "").localeCompare(right.peer.title ?? ""));
+        return scored.slice(0, 24).map(({ peer }) => {
+          const name = (peer.title ?? peer.handle ?? peer.profileId ?? peer.id).trim();
+          return {
+            id: `peer:${peer.id}`,
+            label: `@${name}`,
+            insert: `@${completionPeerHandle(peer)}`,
+            kind: "member" as const,
+            badge: badges[peer.kind],
+            ...(peer.workspace ? { description: peer.workspace } : {}),
+            ...(peer.profileId ? { detail: peer.profileId } : {}),
+            member: {
+              id: peer.id,
+              name,
+              ...(peer.profileId ? { profileId: peer.profileId } : {}),
+              ...(peer.avatar ? { avatar: peer.avatar } : {}),
+              driver: peer.driver ?? null,
+            },
             trailingSpace: true,
           };
         });
