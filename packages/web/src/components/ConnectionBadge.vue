@@ -3,28 +3,28 @@ import { computed } from "vue";
 import type { ConnectionStatus } from "./connection-state";
 
 const props = withDefaults(defineProps<{ status: ConnectionStatus; locale?: string }>(), { locale: "en" });
-const copy = computed(() => {
+/** Only a non-healthy connection has copy: "online" is the silent, normal case. */
+const copy = computed<Partial<Record<ConnectionStatus, { label: string; hint: string }>>>(() => {
   const zh = props.locale.startsWith("zh");
   return zh
     ? {
-      online: { label: "在线", hint: "工作台已连接" },
       connecting: { label: "连接中", hint: "正在建立与工作台的连接" },
       reconnecting: { label: "重连中", hint: "连接中断，正在自动重连" },
       offline: { label: "离线", hint: "网络恢复后会自动重连" },
     }
     : {
-      online: { label: "Online", hint: "The workbench is connected" },
       connecting: { label: "Connecting", hint: "Opening a connection to the workbench" },
       reconnecting: { label: "Reconnecting", hint: "Connection lost — retrying automatically" },
       offline: { label: "Offline", hint: "Reconnects automatically when the network returns" },
     };
 });
-const label = computed(() => copy.value[props.status].label);
-const hint = computed(() => copy.value[props.status].hint);
+const label = computed(() => copy.value[props.status]?.label ?? "");
+const hint = computed(() => copy.value[props.status]?.hint ?? "");
 </script>
 
 <template>
   <div
+    v-if="status !== 'online'"
     class="connection-badge"
     :class="`is-${status}`"
     data-test="connection-badge"
@@ -54,11 +54,6 @@ const hint = computed(() => copy.value[props.status].hint);
   white-space: nowrap;
   transition: color var(--dur-base) var(--ease), background-color var(--dur-base) var(--ease), border-color var(--dur-base) var(--ease);
 }
-.connection-badge.is-online {
-  color: var(--success);
-  background: color-mix(in srgb, var(--success) 7%, transparent);
-  border-color: color-mix(in srgb, var(--success) 16%, transparent);
-}
 .connection-badge.is-connecting {
   color: rgb(var(--c-accent-text));
   background: color-mix(in srgb, var(--accent) 7%, transparent);
@@ -81,7 +76,6 @@ const hint = computed(() => copy.value[props.status].hint);
   border-radius: 999px;
   background: currentColor;
 }
-.connection-badge.is-online .connection-dot { background: var(--success); }
 .connection-badge.is-connecting .connection-dot,
 .connection-badge.is-reconnecting .connection-dot { background: var(--accent); }
 .connection-badge.is-offline .connection-dot { background: var(--danger); }

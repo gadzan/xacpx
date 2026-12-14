@@ -90,10 +90,15 @@ describe("group live status", () => {
     ];
     const wrapper = mount(PeerChipGroup, { props: { members, leadId: "lead", runningIds: ["speaker"], onlineIds: ["lead", "speaker"], locale: "en" } });
     expect(wrapper.get('[data-test="peer-chip-group"]').attributes("aria-live")).toBe("polite");
-    expect(wrapper.get('[data-test="peer-chip-lead"]').attributes("aria-label")).toContain("Lead · Lead · Online");
+    // Idle and reachable is the normal case: no dot and no "Online" in the label.
+    expect(wrapper.get('[data-test="peer-chip-lead"]').attributes("aria-label")).toBe("Lead · Lead");
+    expect(wrapper.find('[data-test="peer-chip-lead"] .peer-chip-dot').exists()).toBe(false);
     expect(wrapper.get('[data-test="peer-chip-speaker"]').attributes("aria-label")).toContain("Speaking");
+    expect(wrapper.get('[data-test="peer-chip-speaker"] .peer-chip-dot').classes()).toContain("running");
     expect(wrapper.get('[data-test="peer-chip-remote"]').attributes("data-state")).toBe("offline");
+    expect(wrapper.get('[data-test="peer-chip-remote"] .peer-chip-dot').classes()).toContain("offline");
     expect(wrapper.get('[data-test="peer-chip-disabled"]').attributes("data-state")).toBe("disabled");
+    expect(wrapper.get('[data-test="peer-chip-disabled"] .peer-chip-dot').classes()).toContain("disabled");
     expect(wrapper.get('[data-test="peer-chip-speaker"] .peer-chip-name').classes()).toContain("peer-chip-name");
     await wrapper.get('[data-test="peer-chip-speaker"]').trigger("click");
     expect(wrapper.emitted("mention")?.[0]?.[0]).toMatchObject({ id: "speaker" });

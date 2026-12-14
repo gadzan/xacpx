@@ -808,6 +808,7 @@ onBeforeUnmount(() => {
         <TerminalSquare :size="14" class="thread-terminal-icon" aria-hidden="true" />
         <span class="thread-terminal-title" :title="`${scope.instanceId} / ${scope.threadId}`">{{ scope.threadId }}</span>
         <span
+          v-if="displayStatus !== 'open'"
           class="thread-terminal-status"
           data-test="thread-terminal-status"
           :data-status="displayStatus"
@@ -1001,12 +1002,12 @@ onBeforeUnmount(() => {
   border-radius: 50%;
   background: var(--fg-muted);
 }
-.thread-terminal-status[data-status="open"] { color: var(--success, var(--accent)); }
-.thread-terminal-status[data-status="open"] .thread-terminal-status-dot { background: var(--success, var(--accent)); }
 .thread-terminal-status[data-status="connecting"] { color: var(--accent); }
 .thread-terminal-status[data-status="connecting"] .thread-terminal-status-dot { background: var(--accent); }
 .thread-terminal-status[data-status="error"] { color: var(--danger); }
 .thread-terminal-status[data-status="error"] .thread-terminal-status-dot { background: var(--danger); }
+.thread-terminal-status[data-status="closed"] { color: var(--danger); }
+.thread-terminal-status[data-status="closed"] .thread-terminal-status-dot { background: var(--danger); }
 .thread-terminal-role,
 .thread-terminal-viewers {
   flex: 0 0 auto;

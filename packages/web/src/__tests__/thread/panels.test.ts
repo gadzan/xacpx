@@ -156,7 +156,8 @@ describe("ThreadDesktop", () => {
     expect(input.security).toBe("ard");
     input.hooks.onConnect();
     await flushPromises();
-    expect(wrapper.get('[data-test="thread-desktop-status"]').text()).toBe("Connected");
+    // A healthy stream keeps the bar quiet; no green "Connected" dot.
+    expect(wrapper.find('[data-test="thread-desktop-status"]').exists()).toBe(false);
 
     wrapper.unmount();
     await flushPromises();

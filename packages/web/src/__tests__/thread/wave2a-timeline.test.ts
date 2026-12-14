@@ -301,7 +301,9 @@ describe("Wave 2A member, usage and switch surfaces", () => {
     ];
     const wrapper = mount(PeerChipGroup, { props: { members, leadId: "lead", runningIds: ["worker"], onlineIds: ["lead"] } });
     expect(wrapper.get('[data-test="peer-chip-lead"]').attributes("data-state")).toBe("online");
+    expect(wrapper.find('[data-test="peer-chip-lead"] .peer-chip-dot').exists()).toBe(false);
     expect(wrapper.get('[data-test="peer-chip-worker"]').attributes("data-state")).toBe("running");
+    expect(wrapper.find('[data-test="peer-chip-worker"] .peer-chip-dot').exists()).toBe(true);
     await wrapper.get('[data-test="peer-chip-worker"]').trigger("click");
     expect(wrapper.emitted("mention")?.[0]?.[0]).toMatchObject({ id: "worker" });
     await wrapper.get('[data-test="peer-chip-worker"]').trigger("contextmenu");

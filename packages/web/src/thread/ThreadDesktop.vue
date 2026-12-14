@@ -693,6 +693,7 @@ onBeforeUnmount(() => {
         <Monitor :size="14" class="thread-desktop-icon" aria-hidden="true" />
         <span class="thread-desktop-title" :title="scope.instanceId">{{ scope.instanceId }}</span>
         <span
+          v-if="displayStatus !== 'open'"
           class="thread-desktop-status"
           data-test="thread-desktop-status"
           :data-status="displayStatus"
@@ -968,12 +969,6 @@ onBeforeUnmount(() => {
   border-radius: 50%;
   background: var(--fg-muted);
 }
-.thread-desktop-status[data-status="open"] {
-  color: var(--success, var(--accent));
-}
-.thread-desktop-status[data-status="open"] .thread-desktop-status-dot {
-  background: var(--success, var(--accent));
-}
 .thread-desktop-status[data-status="opening"],
 .thread-desktop-status[data-status="connecting"],
 .thread-desktop-status[data-status="auth"] {
@@ -989,6 +984,12 @@ onBeforeUnmount(() => {
 }
 .thread-desktop-status[data-status="error"] .thread-desktop-status-dot {
   background: var(--danger);
+}
+.thread-desktop-status[data-status="closed"] .thread-desktop-status-dot {
+  background: var(--danger);
+}
+.thread-desktop-status[data-status="idle"] .thread-desktop-status-dot {
+  background: var(--fg-muted);
 }
 .thread-desktop-actions {
   display: flex;

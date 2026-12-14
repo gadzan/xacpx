@@ -72,10 +72,10 @@ function state(member: AvatarMember): "running" | "online" | "offline" | "disabl
 function statusLabel(member: AvatarMember): string {
   const status = state(member);
   const role = member.id === props.leadId ? (zh.value ? "主持伙伴" : "Lead") : (zh.value ? "伙伴" : "Member");
+  if (status === "online") return `${name(member)} · ${role}`;
   const activity = status === "running" ? (zh.value ? "发言中" : "Speaking")
     : status === "offline" ? (zh.value ? "离线" : "Offline")
-      : status === "disabled" ? (zh.value ? "已停用" : "Disabled")
-        : (zh.value ? "在线" : "Online");
+      : (zh.value ? "已停用" : "Disabled");
   return `${name(member)} · ${role} · ${activity}`;
 }
 
@@ -120,7 +120,7 @@ const hiddenTitle = computed(() => {
       <BotAvatar :avatar="member.avatar" :driver="member.driver" :name="name(member)" :size="16" static />
       <span class="peer-chip-name">{{ name(member) }}</span>
       <Crown v-if="member.id === leadId" :size="10" class="peer-chip-lead" aria-hidden="true" />
-      <span class="peer-chip-dot" :class="state(member)" aria-hidden="true" />
+      <span v-if="state(member) !== 'online'" class="peer-chip-dot" :class="state(member)" aria-hidden="true" />
     </button>
     <span
       v-if="hidden > 0"
@@ -146,7 +146,7 @@ const hiddenTitle = computed(() => {
 .peer-chip[data-state="disabled"] { cursor: default; }
 .peer-chip-name { min-width: 0; max-width: 7rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--fg); }
 .peer-chip-lead { flex: none; color: var(--warn); }
-.peer-chip-dot { width: .375rem; height: .375rem; flex: none; border-radius: 999px; background: var(--run); }
+.peer-chip-dot { width: .375rem; height: .375rem; flex: none; border-radius: 999px; background: var(--fg-muted); }
 .peer-chip-dot.running { background: var(--accent); animation: peer-pulse 1.6s ease-in-out infinite; }
 .peer-chip-dot.offline { background: var(--fg-muted); opacity: .45; }
 .peer-chip-dot.disabled { background: var(--fg-muted); opacity: .35; }

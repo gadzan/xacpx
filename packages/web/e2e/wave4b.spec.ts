@@ -82,7 +82,8 @@ test("drives the terminal from the touch keybar", async ({ page, hub }) => {
   await openThread(page, "t1");
   await openMobileActions(page);
   await page.getByTestId("workbench-tool-terminal").click();
-  await expect(page.getByTestId("thread-terminal").getByText("Connected")).toBeVisible({ timeout: 20_000 });
+  // A connected shell is the normal case: the status pill only appears for transitions and failures.
+  await expect(page.getByTestId("thread-terminal-status")).toHaveCount(0, { timeout: 20_000 });
 
   const keybar = page.getByTestId("keybar");
   if (!(await keybar.isVisible().catch(() => false))) {

@@ -354,7 +354,7 @@ describe("Wave 4B terminal viewer", () => {
 
     second.resolve({ terminalId: "term-i2", generation: "g2", cols: 80, rows: 24 });
     await flushPromises();
-    expect(wrapper.get('[data-test="thread-terminal-status"]').attributes("data-status")).toBe("open");
+    expect(wrapper.find('[data-test="thread-terminal-status"]').exists()).toBe(false);
     const closes = fake.calls.filter((entry) => entry.name === "terminal.close");
     expect(closes).toHaveLength(1);
     expect(closes[0]?.input).toMatchObject({ instanceId: "i1" });

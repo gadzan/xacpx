@@ -53,15 +53,14 @@ function diagnostics(detail = "not configured") {
 }
 
 describe("ManageInstanceDialog instance header", () => {
-  it("shows an online pill with the machine metadata", async () => {
+  it("keeps a healthy machine quiet instead of painting an online dot", async () => {
     const store = onlineStore(true);
     await store.loadRemoteInstances(true);
     const wrapper = mount(ManageInstanceDialog, { props: { store, instanceId: "i1" } });
     await flushPromises();
 
-    const pill = wrapper.get('[data-test="manage-instance-status"]');
-    expect(pill.attributes("data-state")).toBe("online");
-    expect(pill.text()).toContain("Online");
+    expect(wrapper.find('[data-test="manage-instance-status"]').exists()).toBe(false);
+    expect(wrapper.find('.manage-status-dot').exists()).toBe(false);
     expect(wrapper.text()).toContain("Gadzan-LEGION");
     expect(wrapper.text()).toContain("i1");
     expect(wrapper.text()).toContain("codex");
@@ -78,6 +77,7 @@ describe("ManageInstanceDialog instance header", () => {
     const unknown = mount(ManageInstanceDialog, { props: { store, instanceId: "ghost" } });
     await flushPromises();
     expect(unknown.get('[data-test="manage-instance-status"]').attributes("data-state")).toBe("unknown");
+    expect(unknown.get('[data-test="manage-instance-status"]').text()).toContain("Status unknown");
   });
 });
 
