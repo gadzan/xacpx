@@ -18,13 +18,14 @@ import { LockKeyhole, PencilLine } from "lucide-vue-next";
 import { editorTheme, githubHighlight } from "../lib/cm-theme";
 import { resolveThreadLocale } from "../thread/text";
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   modelValue: string;
   filename?: string;
   editable?: boolean;
+  wrap?: boolean;
   line?: number;
   lineRev?: number;
-}>();
+}>(), { wrap: false });
 
 const emit = defineEmits<{
   "update:modelValue": [value: string];
@@ -36,6 +37,7 @@ const shell = ref<HTMLElement | null>(null);
 let view: EditorView | null = null;
 let flashTimer: ReturnType<typeof setTimeout> | undefined;
 const editableCompartment = new Compartment();
+const wrapCompartment = new Compartment();
 
 const zh = () => resolveThreadLocale() === "zh";
 
@@ -78,6 +80,10 @@ function languageFor(extension: string): Extension[] {
 
 function editableExtension(on: boolean): Extension {
   return [EditorView.editable.of(on), EditorState.readOnly.of(!on)];
+}
+
+function wrapExtension(on: boolean): Extension {
+  return on ? EditorView.lineWrapping : [];
 }
 
 const flashEffect = StateEffect.define<number | null>();
@@ -156,6 +162,7 @@ onMounted(() => {
         compositionGuard,
         ...languageFor(extension.value),
         editableCompartment.of(editableExtension(props.editable === true)),
+        wrapCompartment.of(wrapExtension(props.wrap === true)),
         keymap.of([{
           key: "Mod-s",
           preventDefault: true,
@@ -197,6 +204,12 @@ watch(() => props.editable, (editable) => {
   });
 });
 
+watch(() => props.wrap, (on) => {
+  // Compartment reconfigure only: the EditorView (draft, caret, undo
+  // stack, search panel) is never rebuilt when wrapping toggles.
+  view?.dispatch({ effects: wrapCompartment.reconfigure(wrapExtension(on === true)) });
+});
+
 watch(() => props.lineRev, () => {
   if (props.line != null) scrollToLine(props.line);
 });
@@ -221,7 +234,7 @@ defineExpose({ openSearch, focus, scrollToLine, get view() { return view; } });
 </script>
 
 <template>
-  <div ref="shell" class="editor-shell" data-test="code-editor-shell" tabindex="-1">
+  <div ref="shell" class="editor-shell" data-test="code-editor-shell" :data-wrap="props.wrap ? 'true' : 'false'" tabindex="-1">
     <div ref="host" class="code-editor" data-test="code-editor" />
     <div class="editor-status" data-test="code-editor-status">
       <span class="editor-chip is-mode" :data-mode="editable ? 'edit' : 'read'" data-test="code-editor-mode">
