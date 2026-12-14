@@ -145,6 +145,40 @@ describe("timeline round paging", () => {
     expect(store.pane(scope)!.hasMore).toBe(false);
   });
 
+  it("offers the dropped partial round when the server says there is no more", async () => {
+    // The newest page already carries three anchors, so the pager stops at one
+    // request and trims the tail of the round above them. The server's own
+    // `hasMore: false` describes the page, not that dropped tail: the pane must
+    // still offer it, and one more gesture must fetch it.
+    const newest = [
+      makeEvent("t1", 1, { payload: { text: "tail of an older round", role: "assistant" } }),
+      makeEvent("t1", 2, { payload: { text: "q1", role: "user" } }),
+      makeEvent("t1", 3, { payload: { text: "a1", role: "assistant" } }),
+      makeEvent("t1", 4, { payload: { text: "q2", role: "user" } }),
+      makeEvent("t1", 5, { payload: { text: "a2", role: "assistant" } }),
+      makeEvent("t1", 6, { payload: { text: "q3", role: "user" } }),
+      makeEvent("t1", 7, { payload: { text: "a3", role: "assistant" } }),
+    ];
+    const fake = fakeClient({
+      "threads.get": () => ({ thread: makeThread({ id: "t1" }) }),
+      "threads.timeline.get": (input) => {
+        const before = (input as { beforeSeq?: number }).beforeSeq;
+        return before === undefined
+          ? { events: newest, hasMore: false, clearEpoch: 0, revision: 1 }
+          : { events: [newest[0]!], hasMore: false, clearEpoch: 0, revision: 1 };
+      },
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadTimeline(scope);
+
+    expect(store.pane(scope)?.events.map((event) => event.seq)).toEqual([2, 3, 4, 5, 6, 7]);
+    expect(store.pane(scope)?.hasMore).toBe(true);
+
+    await store.loadOlder(scope);
+    expect(store.pane(scope)?.events.map((event) => event.seq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(store.pane(scope)?.hasMore).toBe(false);
+  });
+
   it("keeps a short history in one request", async () => {
     const calls: unknown[] = [];
     const fake = fakeClient({
