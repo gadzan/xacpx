@@ -39,6 +39,7 @@ import {
   reorderRightSidebarTabs,
   rightSidebarSession,
   rightSidebarViewport,
+  setRightSidebarAccount,
   setRightSidebarMaximized,
   setRightSidebarOpen,
   setRightSidebarTabTitle,
@@ -375,6 +376,16 @@ const rsbKey = computed(() => (activeScope.value ? scopeKey(activeScope.value) :
 const rsbSession = computed(() => rightSidebarSession(rsbKey.value));
 const scopeTabs = computed(() => rsbSession.value.tabs);
 const activeTerminalId = ref<string | null>(null);
+/** The sidebar's persisted tabs and live terminals belong to the signed-in
+ *  account: follow the same namespace the rest of the workbench switches on.
+ *  A real switch drops the outgoing memory tabs (saved in its own bucket) and
+ *  the terminal tabs, which point at the previous account's conversations. */
+setRightSidebarAccount(store.recentNamespace());
+watch(() => store.recentNamespace(), (namespace) => {
+  setRightSidebarAccount(namespace);
+  terminalScopes.value = [];
+  activeTerminalId.value = null;
+});
 const terminalTabs = computed<RightSidebarTabState[]>(() => terminalScopes.value.map((scope) => {
   const key = scopeKey(scope);
   return {

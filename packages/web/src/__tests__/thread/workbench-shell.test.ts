@@ -106,7 +106,9 @@ async function openMore(wrapper: Awaited<ReturnType<typeof mountShell>>["wrapper
 afterEach(() => {
   i18n.global.locale.value = "en";
   localStorage.removeItem("relay-locale");
-  localStorage.removeItem("xacpx.rightSidebar.v1");
+  for (const key of Object.keys(localStorage)) {
+    if (key === "xacpx.rightSidebar.v1" || key.startsWith("xacpx.rightSidebar.v1.")) localStorage.removeItem(key);
+  }
   resetRightSidebarStore();
   document.documentElement.lang = "en";
   window.innerWidth = 1280;

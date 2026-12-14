@@ -8,7 +8,9 @@ import { resetRightSidebarStore } from "../thread/right-sidebar";
 
 afterEach(() => {
   clearAllCenterTabs();
-  localStorage.removeItem("xacpx.rightSidebar.v1");
+  for (const key of Object.keys(localStorage)) {
+    if (key === "xacpx.rightSidebar.v1" || key.startsWith("xacpx.rightSidebar.v1.")) localStorage.removeItem(key);
+  }
   resetRightSidebarStore();
 });
 

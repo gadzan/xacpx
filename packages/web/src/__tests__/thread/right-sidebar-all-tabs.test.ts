@@ -24,6 +24,11 @@ vi.mock("../../lib/terminal-adapter", () => ({
 }));
 
 const STORAGE_KEY = "xacpx.rightSidebar.v1";
+function clearSidebarStorage(): void {
+  for (const key of Object.keys(localStorage)) {
+    if (key === STORAGE_KEY || key.startsWith(`${STORAGE_KEY}.`)) localStorage.removeItem(key);
+  }
+}
 const ALL_KINDS = ["file-browser", "review", "terminal", "background-tasks", "side-chat", "collab", "split-thread"];
 
 function setup() {
@@ -135,13 +140,13 @@ async function addViaMenu(
 }
 
 beforeEach(() => {
-  localStorage.removeItem(STORAGE_KEY);
+  clearSidebarStorage();
   resetRightSidebarStore();
   clearAllCenterTabs();
 });
 
 afterEach(() => {
-  localStorage.removeItem(STORAGE_KEY);
+  clearSidebarStorage();
   resetRightSidebarStore();
   clearAllCenterTabs();
   i18n.global.locale.value = "en";
@@ -611,6 +616,75 @@ describe("right sidebar all-tab wiring", () => {
     expect((again.element as HTMLTextAreaElement).value).toBe("");
     expect((wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t2"]').element as HTMLInputElement).checked).toBe(false);
     wrapper.unmount();
+  });
+
+  it("drops an open tab's collab draft and targets when another account signs in", async () => {
+    const { store, wrapper } = await mountShell({ attachTo: document.body });
+    store.setRecentNamespace("relay:alice");
+    store.ensurePane({ instanceId: "i1", threadId: "t1" }).thread = makeThread({ id: "t1", title: "Ship" });
+    await flushPromises();
+    await openHeaderCollab(wrapper);
+    const textarea = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
+    (textarea.element as HTMLTextAreaElement).value = "alice secret";
+    await textarea.trigger("input");
+    await wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t2"]').setValue(true);
+    await flushPromises();
+
+    store.setRecentNamespace("relay:bob");
+    store.ensurePane({ instanceId: "i1", threadId: "t1" }).thread = makeThread({ id: "t1", title: "Ship" });
+    await flushPromises();
+    await flushPromises();
+
+    // The same conversation under another account starts without alice's tab.
+    expect(rightSidebarSession("i1:t1").tabs.some((tab) => tab.kind === "collab")).toBe(false);
+    expect(wrapper.find('[data-test="right-sidebar-collab"]').exists()).toBe(false);
+
+    await openHeaderCollab(wrapper);
+    const fresh = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
+    expect((fresh.element as HTMLTextAreaElement).value).toBe("");
+    expect((wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t2"]').element as HTMLInputElement).checked).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("never restores another account's persisted collab tab, while the same account still reloads its own", async () => {
+    const first = await mountShell({ attachTo: document.body });
+    first.store.setRecentNamespace("relay:alice");
+    first.store.ensurePane({ instanceId: "i1", threadId: "t1" }).thread = makeThread({ id: "t1", title: "Ship" });
+    await flushPromises();
+    await openHeaderCollab(first.wrapper);
+    const textarea = first.wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
+    (textarea.element as HTMLTextAreaElement).value = "alice only";
+    await textarea.trigger("input");
+    await first.wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t2"]').setValue(true);
+    await flushPromises();
+    first.wrapper.unmount();
+
+    // Reload under another account: only this account's own sidebar may load.
+    resetRightSidebarStore();
+    const second = await mountShell({ attachTo: document.body });
+    second.store.setRecentNamespace("relay:bob");
+    second.store.ensurePane({ instanceId: "i1", threadId: "t1" }).thread = makeThread({ id: "t1", title: "Ship" });
+    await flushPromises();
+    await flushPromises();
+    expect(rightSidebarSession("i1:t1").tabs.some((tab) => tab.kind === "collab")).toBe(false);
+    await openHeaderCollab(second.wrapper);
+    const empty = second.wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
+    expect((empty.element as HTMLTextAreaElement).value).toBe("");
+    expect((second.wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t2"]').element as HTMLInputElement).checked).toBe(false);
+    second.wrapper.unmount();
+
+    // Same account reloading again gets its own draft back.
+    resetRightSidebarStore();
+    const third = await mountShell({ attachTo: document.body });
+    third.store.setRecentNamespace("relay:alice");
+    third.store.ensurePane({ instanceId: "i1", threadId: "t1" }).thread = makeThread({ id: "t1", title: "Ship" });
+    await flushPromises();
+    await flushPromises();
+    await openHeaderCollab(third.wrapper);
+    const restored = third.wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
+    expect((restored.element as HTMLTextAreaElement).value).toBe("alice only");
+    expect((third.wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t2"]').element as HTMLInputElement).checked).toBe(true);
+    third.wrapper.unmount();
   });
 
   it("keeps the existing mobile entry: narrow screen opens the drawer, not a right-sidebar tab", async () => {
