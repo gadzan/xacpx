@@ -58,6 +58,8 @@ import {
   type QuickActionEntry,
 } from "../lib/quick-actions";
 import { isStatusCommandName, pinsOfficialStatus } from "../lib/status-executor";
+import { completionPeerHandle, type CompletionPeer } from "../lib/completion-registry";
+import { COMPLETION_PEER_KINDS, peerOfThread, peerThreadsFor } from "../lib/completion-peers";
 import { computePasteUrlLinkEdit } from "../lib/composer-paste-link";
 import { computeSurroundSelectionEdit, computeToggleInlineCodeEdit } from "../lib/composer-surround";
 import {
@@ -91,6 +93,9 @@ const props = defineProps<{
   locale?: ThreadLocale | string;
   store?: ThreadEngine;
   members?: readonly CompletionMember[];
+  /** Addressable conversations for `@`. The pane passes them explicitly; a
+   *  standalone mount derives them from the store when a scope is given. */
+  peers?: readonly CompletionPeer[];
   queue?: readonly WorkItem[];
   queuePaused?: boolean;
   events?: readonly ThreadEvent[];
@@ -250,6 +255,37 @@ const completionMembers = computed<CompletionMember[]>(() =>
   props.adapter.composer.showMentions ? [...(props.members ?? [])] : [],
 );
 
+/** Conversations offered after the group members. An explicit prop wins; a
+ *  standalone composer falls back to the instance's own thread lists. */
+const completionPeers = computed<CompletionPeer[]>(() => {
+  if (props.peers) return [...props.peers];
+  const store = props.store;
+  const scope = props.scope;
+  if (!store || !scope) return [];
+  return peerThreadsFor(store.threadsForKinds(scope.instanceId, [...COMPLETION_PEER_KINDS]), scope.threadId)
+    .map(peerOfThread);
+});
+
+/** One lightweight warm-up per instance/kind, asked only when `@` actually
+ *  opens: the sidebar loads an unfiltered page, so the per-kind lists
+ *  `threadsForKinds` reads may not exist yet. A fetched (even empty) list is
+ *  never re-requested, while a failed one is retried the next time. */
+const peerWarmups = new Set<string>();
+function warmPeerLists(): void {
+  const store = props.store;
+  const scope = props.scope;
+  if (!store || !scope) return;
+  if (completionPeers.value.length > 0) return;
+  for (const kind of COMPLETION_PEER_KINDS) {
+    if (store.threadsForKinds(scope.instanceId, [kind]).length > 0) continue;
+    const key = `${scope.instanceId}\u0000${kind}`;
+    if (peerWarmups.has(key)) continue;
+    peerWarmups.add(key);
+    void store.loadThreads({ instanceId: scope.instanceId, kind, limit: 200 })
+      .catch(() => { peerWarmups.delete(key); });
+  }
+}
+
 const quickActionChoices = ref<Record<string, QuickActionChoice>>({});
 
 /** Official and plugin chips share one registry; this thread's choice pins one. */
@@ -367,6 +403,7 @@ const completionContext = computed<CompletionContext>(() => {
     ...(typeof props.locale === "string" ? { locale: props.locale } : {}),
     commands: allCommands.value,
     members: completionMembers.value,
+    peers: completionPeers.value,
   };
 });
 
@@ -403,6 +440,9 @@ async function syncCompletion(): Promise<void> {
     completionDismissed.value = false;
     return;
   }
+  // Opening `@` is the moment peers become useful; fetch the per-kind lists
+  // once if the workbench has not loaded them yet.
+  if (query.trigger === "@") warmPeerLists();
   const key = completionKey(query);
   if (!completion.value || completionKey(completion.value.query) !== key) {
     completionDismissed.value = false;
@@ -467,7 +507,7 @@ function chooseCompletion(index: number): void {
 }
 
 watch(() => completionRegistry.revision.value, () => { if (completion.value) scheduleCompletion(); });
-watch([allCommands, completionMembers], () => { if (completion.value) scheduleCompletion(); });
+watch([allCommands, completionMembers, completionPeers], () => { if (completion.value) scheduleCompletion(); });
 
 // Commands can arrive after the first `/`; ask once, then use the Agent's
 // advertised skills as soon as the runtime probes succeed.
@@ -1220,14 +1260,51 @@ watch(attachmentIdentity, () => {
   clearAttachments();
 }, { flush: "sync" });
 
-/** ASCII handles only: the server owns real membership validation. */
+/** `turns.send` accepts at most 32 mentions; a longer list would be refused by
+ *  the protocol after the draft was already cleared. */
+const MAX_MENTIONS = 32;
+
+/** Handles this composer may mention without the adapter promoting mentions:
+ *  the Thread's own members plus every offered peer. Any other `@` text in a
+ *  pasted document (`@scope/pkg`, log tags) is ordinary text, not a mention. */
+function knownMentionHandles(): Set<string> {
+  const known = new Set<string>();
+  const add = (value: unknown): void => {
+    if (typeof value !== "string") return;
+    const trimmed = value.trim().toLowerCase();
+    if (trimmed) known.add(trimmed);
+  };
+  for (const member of props.members ?? []) {
+    add(member.name);
+    add(member.profileId);
+    add(member.id);
+  }
+  for (const peer of completionPeers.value) {
+    add(peer.title);
+    add(peer.handle);
+    add(peer.profileId);
+    add(peer.id);
+    add(completionPeerHandle(peer));
+  }
+  return known;
+}
+
+/** Mentions the router can read: any `@` run without a space, capped at the
+ *  protocol limit. The server owns real membership validation. */
 function mentionsFromText(value: string): ThreadMentionDraft[] | undefined {
-  if (!props.adapter.composer.showMentions) return undefined;
+  // Group and Topic mention whatever the reader types; every other kind mentions
+  // only the members and peers it actually offers, so pasted text cannot turn
+  // into a payload of meaningless handles.
+  const known = props.adapter.composer.showMentions ? null : knownMentionHandles();
+  if (known && known.size === 0) return undefined;
   const mentions: ThreadMentionDraft[] = [];
-  for (const match of value.matchAll(/@([a-zA-Z0-9][a-zA-Z0-9_.-]*)/g)) {
+  for (const match of value.matchAll(/@([^\s@]+)/g)) {
+    if (mentions.length >= MAX_MENTIONS) break;
     const start = match.index;
     if (start === undefined) continue;
-    mentions.push({ range: [start, start + match[0].length], handle: match[1]! });
+    const handle = match[1]!;
+    if (known && !known.has(handle.toLowerCase())) continue;
+    mentions.push({ range: [start, start + match[0].length], handle });
   }
   return mentions.length ? mentions : undefined;
 }
