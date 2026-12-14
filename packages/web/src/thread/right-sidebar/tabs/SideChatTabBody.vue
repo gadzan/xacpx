@@ -4,16 +4,22 @@
  * off the main thread's instance and workspace without touching the main
  * timeline.
  *
- * The side conversation is a separate `direct` thread created on the first
- * send, inheriting the main thread's workspace, agent, model and effort
- * (`turns.send.target`). Its id is persisted through `patchState`, so the
- * tab reopens onto the same conversation.
+ * The side conversation is an independent `session` thread created on the
+ * first send, inheriting the main thread's workspace, agent, model and effort
+ * (`turns.send.target`) without binding its lifecycle to the main thread (no
+ * `parentThreadId`): archiving or deleting the main conversation neither
+ * disables nor cascade-deletes it. It is a normal session, not a Bot, so it
+ * stays out of the partner grid and remains reachable in the session list.
+ * Its real thread id is persisted in this tab's state through `patchState`:
+ * collapsing and reopening the panel keeps the same tab and conversation,
+ * while clicking + to add another side-chat tab starts with empty state and
+ * never binds old same-name history to the new conversation.
  */
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { ArrowRight, Eraser, Loader2, Send, Square } from "lucide-vue-next";
 import type { ThreadEngine, ThreadScope } from "../../store";
 import { rpcCode, rpcMessage, workspaceTargetFor } from "../../../lib/workspace-files";
-import { sideChatRows, sideChatSubmitIntent, type SideChatRow } from "./side-chat-rows";
+import { sideChatCreateRequest, sideChatRows, sideChatSubmitIntent, type SideChatRow } from "./side-chat-rows";
 
 const props = defineProps<{
   store: ThreadEngine;
@@ -93,9 +99,14 @@ const sideTitle = computed(() => {
 
 function restoreState(): void {
   const threadId = props.state?.sideThreadId;
-  const instance = props.state?.sideInstanceId;
-  if (typeof threadId === "string" && threadId) sideThreadId.value = threadId;
-  if (typeof instance === "string" && instance) sideInstanceId.value = instance;
+  const instance = typeof props.state?.sideInstanceId === "string" ? props.state.sideInstanceId : "";
+  if (typeof threadId !== "string" || !threadId) return;
+  const scopeInstance = props.scope?.instanceId ?? "";
+  // A side thread belongs to the main conversation's instance. Never reuse
+  // a persisted id that points at another instance/account on hydration.
+  if (instance && scopeInstance && instance !== scopeInstance) return;
+  sideThreadId.value = threadId;
+  sideInstanceId.value = instance || scopeInstance || null;
 }
 
 function persistSide(threadId: string | null, instance: string | null): void {
@@ -136,20 +147,17 @@ async function send(): Promise<void> {
   const sameSession = () => !disposed && sessionEpoch === originEpoch && scopeIdentity.value === originIdentity;
   sending.value = true;
   error.value = "";
-  let createdId: string | null = null;
   try {
     let threadId = sideThreadId.value;
     if (!threadId) {
-      const created = await props.store.createThread({
+      const created = await props.store.createThread(sideChatCreateRequest({
         instanceId: originInstance,
-        kind: "direct",
-        ...(mainThread.value?.workspaceId ? { workspace: mainThread.value.workspaceId } : {}),
+        ...(mainThread.value?.workspaceId ? { workspaceId: mainThread.value.workspaceId } : {}),
         ...(sendTarget.value?.agent ? { agent: sendTarget.value.agent } : {}),
         title: sideTitle.value,
-      });
+      }));
       if (!sameSession()) return;
       threadId = created.id;
-      createdId = created.id;
       sideThreadId.value = created.id;
       sideInstanceId.value = originInstance;
       persistSide(created.id, originInstance);
@@ -164,14 +172,8 @@ async function send(): Promise<void> {
     void scrollToEnd();
   } catch (cause) {
     if (!sameSession()) return;
-    // Never lose the draft: if a just-created thread failed to send, drop the
-    // id again so the next attempt retries cleanly instead of writing into a
-    // conversation the reader has never seen.
-    if (createdId && sideThreadId.value === createdId) {
-      sideThreadId.value = null;
-      sideInstanceId.value = null;
-      persistSide(null, null);
-    }
+    // Keep the draft and the thread created above: retrying the same send must
+    // reuse that conversation rather than creating a duplicate side thread.
     const code = rpcCode(cause);
     error.value = code === "not-found" || code === "unknown-rpc"
       ? localized("This conversation is no longer available.", "这个会话已不可用。")
@@ -208,8 +210,8 @@ async function reset(): Promise<void> {
   persistSide(null, null);
   if (!scope || !threadId) return;
   try {
-    // Keep the old conversation reachable in the sidebar instead of deleting
-    // it: the reader asked to start over, not to lose what was said.
+    // Keep the old conversation recoverable in the session list instead of
+    // deleting it: the reader asked to start over, not to lose what was said.
     await props.store.archiveThread(scope, true);
   } catch {
     // Archiving is best-effort; the tab already stopped pointing at it.

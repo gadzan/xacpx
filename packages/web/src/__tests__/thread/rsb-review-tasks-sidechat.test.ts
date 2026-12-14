@@ -527,7 +527,7 @@ describe("side chat tab", () => {
 
     expect(calls("threads.create")[0]?.input).toEqual({
       instanceId: "i1",
-      kind: "direct",
+      kind: "session",
       workspace: "w1",
       agent: "codex",
       title: "Side chat · Main thread",
@@ -578,7 +578,7 @@ describe("side chat tab", () => {
     expect(calls("turns.send")).toHaveLength(1);
   });
 
-  it("keeps the draft and forgets a half-created thread when the send fails", async () => {
+  it("keeps the draft and the half-created thread when the send fails", async () => {
     const { wrapper, store } = mountWith(SideChatTabBody, {
       handlers: sideChatHandlers({
         "turns.send": () => {
@@ -595,7 +595,6 @@ describe("side chat tab", () => {
     expect((wrapper.get('[data-test="sidechat-input"]').element as HTMLTextAreaElement).value).toBe("keep me");
     expect(wrapper.emitted("patchState")).toEqual([
       [{ sideThreadId: "side-1", sideInstanceId: "i1" }],
-      [{ sideThreadId: null, sideInstanceId: null }],
     ]);
   });
 
