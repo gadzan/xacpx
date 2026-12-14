@@ -208,7 +208,13 @@ export class CollabStore {
     return chain;
   }
 
-  byTargetTurn(turnId: string): CollabEnvelope[] {
+  byTargetTurn(turnId: string, instanceId?: string): CollabEnvelope[] {
+    if (instanceId) {
+      return this.db.all<EnvelopeRow>(
+        "SELECT * FROM collab_envelopes WHERE instance_id = ? AND target_turn_id = ? ORDER BY created_at, id",
+        [instanceId, turnId],
+      ).map(toEnvelope);
+    }
     return this.db.all<EnvelopeRow>(
       "SELECT * FROM collab_envelopes WHERE target_turn_id = ? ORDER BY created_at, id",
       [turnId],

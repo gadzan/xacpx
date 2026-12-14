@@ -181,6 +181,24 @@ export const collabBusPlugin: KernelPlugin<CollabBusPluginOptions> = (ctx, optio
   if (!ctx.storage) throw new RpcError("plugin-storage-unavailable", "collab bus requires plugin storage");
   const store = new CollabStore(ctx.storage.openSqlite("collab"));
   const pendingTurns = new Map<string, string>();
+  const TERMINAL_ENVELOPE_STATUSES = new Set<CollabEnvelope["status"]>(["completed", "failed", "cancelled"]);
+
+  /**
+   * `pendingTurns` is a volatile fast path: a normal kernel unload drops it,
+   * while the envelope still carries `target_turn_id` in SQLite. Recover that
+   * durable link only for this instance and the same target thread, and never
+   * return a settled envelope to a late turn hook.
+   */
+  const envelopeForTurn = (turnId: string, threadId: string): CollabEnvelope | undefined => {
+    const instanceId = local();
+    const pendingId = pendingTurns.get(turnId);
+    if (pendingId) {
+      const pending = store.get(instanceId, pendingId);
+      if (pending && pending.targetTurnId === turnId && pending.targetThreadId === threadId) return pending;
+    }
+    return store.byTargetTurn(turnId, instanceId).find((envelope) =>
+      envelope.targetThreadId === threadId && !TERMINAL_ENVELOPE_STATUSES.has(envelope.status));
+  };
 
   const readThread = (instanceId: string, threadId: string): Thread => {
     assertLocalInstance(instanceId, local());
@@ -500,10 +518,8 @@ export const collabBusPlugin: KernelPlugin<CollabBusPluginOptions> = (ctx, optio
   });
 
   ctx.on("thread/turn.before", (event) => {
-    const envelopeId = pendingTurns.get(event.turnId);
-    if (!envelopeId) return;
-    const envelope = store.get(local(), envelopeId);
-    if (!envelope) return;
+    const envelope = envelopeForTurn(event.turnId, event.threadId);
+    if (!envelope || TERMINAL_ENVELOPE_STATUSES.has(envelope.status)) return;
     const block = [
       "[COLLAB CONTEXT]",
       `from: ${envelope.sourceTitle} (${envelope.sourceThreadId})`,
@@ -523,11 +539,9 @@ export const collabBusPlugin: KernelPlugin<CollabBusPluginOptions> = (ctx, optio
   });
 
   ctx.on("thread/after-turn", async (event) => {
-    const envelopeId = pendingTurns.get(event.turnId);
-    if (!envelopeId) return;
+    const envelope = envelopeForTurn(event.turnId, event.threadId);
     pendingTurns.delete(event.turnId);
-    const envelope = store.get(local(), envelopeId);
-    if (!envelope) return;
+    if (!envelope || TERMINAL_ENVELOPE_STATUSES.has(envelope.status)) return;
     const status: CollabEnvelope["status"] = event.status === "completed"
       ? "completed"
       : event.status === "cancelled"
