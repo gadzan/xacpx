@@ -18,6 +18,11 @@ import { applyHostMetadata } from "./host-metadata";
 import ThreadTerminal from "./ThreadTerminal.vue";
 import ThreadDesktop from "./ThreadDesktop.vue";
 import FilesPanel from "../components/FilesPanel.vue";
+import ReviewTabBody from "./right-sidebar/tabs/ReviewTabBody.vue";
+import BackgroundTasksTabBody from "./right-sidebar/tabs/BackgroundTasksTabBody.vue";
+import SideChatTabBody from "./right-sidebar/tabs/SideChatTabBody.vue";
+import CollabTabBody from "./right-sidebar/tabs/CollabTabBody.vue";
+import SplitThreadTabBody from "./right-sidebar/tabs/SplitThreadTabBody.vue";
 import {
   RightSidebarShell,
   EMPTY_SCOPE_KEY,
@@ -28,6 +33,7 @@ import {
   closeOtherRightSidebarTabs,
   clampRightSidebarWidth,
   closeRightSidebarTab,
+  getTabKind,
   patchRightSidebarTabState,
   reorderRightSidebarTabs,
   rightSidebarSession,
@@ -544,19 +550,50 @@ function onRsbReorder(payload: { from: number; to: number }): void {
 }
 
 function onRsbAdd(kind: RightSidebarTabKind): void {
-  if (kind === "file-browser") {
-    activeTerminalId.value = null;
-    addOrFocusSingletonTab(rsbKey.value, kind);
-    openRightSidebarPanel();
-    return;
-  }
   if (kind === "terminal") {
     const scope = activeScope.value;
     if (scope) openTerminalFor(scope);
     else openRightSidebarPanel();
     return;
   }
-  addRightSidebarTab(rsbKey.value, kind);
+  // Singleton kinds focus the tab they already own; the rest stack.
+  activeTerminalId.value = null;
+  if (getTabKind(kind)?.singleton) addOrFocusSingletonTab(rsbKey.value, kind);
+  else addRightSidebarTab(rsbKey.value, kind);
+  openRightSidebarPanel();
+}
+
+/** Review's file and diff intents land in the workbench centre; an open panel
+ *  must step aside or the reader would click and see nothing. */
+function openReviewFile(payload: { path: string; line?: number }): void {
+  if (rsbSession.value.maximized) setRightSidebarMaximized(rsbKey.value, false);
+  openPanelFile(payload);
+}
+
+function openReviewDiff(payload: { path: string; staged?: boolean }): void {
+  if (rsbSession.value.maximized) setRightSidebarMaximized(rsbKey.value, false);
+  openPanelDiff(payload);
+}
+
+/** Desktop split entry: bind the conversation into its own split tab instead
+ *  of squeezing another pane into the centre. Mobile keeps the pane split. */
+function openSplitThread(scope: ThreadScope): void {
+  if (isMobile.value) {
+    openScope(scope, true);
+    return;
+  }
+  const key = rsbKey.value;
+  const existing = rsbTabs.value.find((tab) => tab.kind === "split-thread"
+    && tab.state.instanceId === scope.instanceId && tab.state.threadId === scope.threadId);
+  activeTerminalId.value = null;
+  if (existing) {
+    activateRightSidebarTab(key, existing.id);
+  } else {
+    addRightSidebarTab(key, "split-thread", {
+      title: store.pane(scope)?.thread?.title ?? scope.threadId,
+      state: { instanceId: scope.instanceId, threadId: scope.threadId },
+    });
+  }
   openRightSidebarPanel();
 }
 
@@ -2130,7 +2167,7 @@ onBeforeUnmount(() => {
                   @mobile-workbench="handleMobileWorkbenchAction"
                   @open="openScope($event)"
                   @removed="threadRemoved"
-                  @split="openScope($event, true)"
+                  @split="openSplitThread($event)"
                   @deleted="closeScope"
                 />
               </section>
@@ -2214,7 +2251,7 @@ onBeforeUnmount(() => {
             @tab-patch-state="onRsbPatchState"
             @tab-title-change="onRsbTitleChange"
           >
-            <template #body="{ tab }">
+            <template #body="{ tab, patchState, changeTitle }">
               <div v-if="tab.kind === 'file-browser'" class="workbench-files is-docked" data-test="workbench-files">
                 <FilesPanel
                   :store="store"
@@ -2235,6 +2272,75 @@ onBeforeUnmount(() => {
                     <p v-else class="workbench-tool-panel-note">{{ ui('该会话的终端已关闭。', 'This conversation’s terminal is closed.') }}</p>
                   </template>
                 </div>
+              </div>
+              <div v-else-if="tab.kind === 'review'" class="rsb-tab-body" data-test="right-sidebar-review">
+                <ReviewTabBody
+                  :store="store"
+                  :scope="activeScope"
+                  :tab-id="tab.id"
+                  :active="tab.id === rsbActiveTabId"
+                  :locale="activeLocale"
+                  :state="tab.state"
+                  @patch-state="patchState"
+                  @title-change="changeTitle"
+                  @open-scope="openScope($event)"
+                  @open-file="openReviewFile"
+                  @open-diff="openReviewDiff"
+                />
+              </div>
+              <div v-else-if="tab.kind === 'background-tasks'" class="rsb-tab-body" data-test="right-sidebar-background-tasks">
+                <BackgroundTasksTabBody
+                  :store="store"
+                  :scope="activeScope"
+                  :tab-id="tab.id"
+                  :active="tab.id === rsbActiveTabId"
+                  :locale="activeLocale"
+                  :state="tab.state"
+                  @patch-state="patchState"
+                  @title-change="changeTitle"
+                  @open-scope="openScope($event)"
+                  @open-file="openReviewFile"
+                  @open-diff="openReviewDiff"
+                />
+              </div>
+              <div v-else-if="tab.kind === 'side-chat'" class="rsb-tab-body" data-test="right-sidebar-side-chat">
+                <SideChatTabBody
+                  :store="store"
+                  :scope="activeScope"
+                  :tab-id="tab.id"
+                  :active="tab.id === rsbActiveTabId"
+                  :locale="activeLocale"
+                  :state="tab.state"
+                  @patch-state="patchState"
+                  @title-change="changeTitle"
+                  @open-scope="openScope($event)"
+                />
+              </div>
+              <div v-else-if="tab.kind === 'collab'" class="rsb-tab-body" data-test="right-sidebar-collab">
+                <CollabTabBody
+                  :store="store"
+                  :scope="activeScope"
+                  :tab-id="tab.id"
+                  :active="tab.id === rsbActiveTabId"
+                  :locale="activeLocale"
+                  :state="tab.state"
+                  @patch-state="patchState"
+                  @title-change="changeTitle"
+                  @open-scope="openScope($event)"
+                />
+              </div>
+              <div v-else-if="tab.kind === 'split-thread'" class="rsb-tab-body" data-test="right-sidebar-split-thread">
+                <SplitThreadTabBody
+                  :store="store"
+                  :scope="activeScope"
+                  :tab-id="tab.id"
+                  :active="tab.id === rsbActiveTabId"
+                  :locale="activeLocale"
+                  :state="tab.state"
+                  @patch-state="patchState"
+                  @title-change="changeTitle"
+                  @open-scope="openScope($event)"
+                />
               </div>
               <div v-else class="workbench-tool-panel" data-test="right-sidebar-placeholder">
                 <p class="workbench-tool-panel-note">{{ ui('这个标签页尚未接入。', 'This tab is not wired up yet.') }}</p>
@@ -2559,8 +2665,8 @@ onBeforeUnmount(() => {
   /* Narrow desktop docks the files panel below the topbar (see below); the
      leave rule must keep that docked top, or the panel jumps 52px mid-exit. */
   @media (max-width: 1439px) {
-    .workbench-files.ui-drawer-left-leave-active { top: calc(3.25rem + var(--remote-control-notice-height, 0px)); }
-    .workbench-shell.sidebar-collapsed .workbench-files.ui-drawer-left-leave-active { top: calc(3.25rem + var(--remote-control-notice-height, 0px)); }
+    .workbench-files.ui-drawer-left-leave-active:not(.is-docked) { top: calc(3.25rem + var(--remote-control-notice-height, 0px)); }
+    .workbench-shell.sidebar-collapsed .workbench-files.ui-drawer-left-leave-active:not(.is-docked) { top: calc(3.25rem + var(--remote-control-notice-height, 0px)); }
   }
 }
 /* Narrow desktop: both side panels would leave the conversation no room at
@@ -2571,8 +2677,11 @@ onBeforeUnmount(() => {
    stays visible and clickable. The plugins panel has the same treatment with
    its own rule below. Wider windows keep the three-column workbench. */
 @media (max-width: 1439px) and (min-width: 1024px) {
-  .workbench-files { position: fixed; top: calc(3.25rem + var(--remote-control-notice-height, 0px)); bottom: 0; left: 14.5rem; z-index: 34; height: auto; border-left: 1px solid var(--hairline); }
-  .workbench-shell.sidebar-collapsed .workbench-files { left: 0; }
+  /* The docked copy inside the right sidebar is already in flow: docking it to
+     the window edge here would turn it into a full-height overlay that covers
+     the tab bar and swallows every click in the panel. */
+  .workbench-files:not(.is-docked) { position: fixed; top: calc(3.25rem + var(--remote-control-notice-height, 0px)); bottom: 0; left: 14.5rem; z-index: 34; height: auto; border-left: 1px solid var(--hairline); }
+  .workbench-shell.sidebar-collapsed .workbench-files:not(.is-docked) { left: 0; }
 }
 .workbench-main {
   display: flex;
@@ -2942,6 +3051,13 @@ onBeforeUnmount(() => {
   min-width: 0;
   flex: 1;
   border-right: 0;
+}
+.rsb-tab-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  flex-direction: column;
 }
 .workbench-tool-panel-note {
   margin: 0;

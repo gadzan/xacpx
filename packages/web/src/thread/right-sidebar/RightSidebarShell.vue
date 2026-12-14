@@ -147,6 +147,10 @@ function changeTitleFor(tabId: string, title: string): void {
 .rsb.is-maximized { flex: 1 1 auto; width: auto !important; }
 .rsb.is-resizing { user-select: none; }
 .rsb-body {
+  /* One stacking context for every tab body, kept under the tab bar so menus
+     that open from the bar stay on top. */
+  position: relative;
+  z-index: 1;
   display: flex;
   flex: 1;
   min-height: 0;

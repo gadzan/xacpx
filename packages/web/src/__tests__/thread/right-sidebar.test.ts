@@ -59,13 +59,35 @@ afterEach(() => {
 });
 
 describe("right sidebar registry", () => {
-  it("ships files (singleton) and terminal (many) and leaves the rest for later waves", () => {
+  it("registers all seven kinds in menu order with the right singleton rules", () => {
     const kinds = listTabKinds();
-    expect(kinds.map((meta) => meta.kind)).toEqual(["file-browser", "terminal"]);
-    expect(getTabKind("file-browser")?.singleton).toBe(true);
-    expect(getTabKind("terminal")?.singleton).toBe(false);
-    expect(getTabKind("collab")).toBeUndefined();
-    expect(getTabKind("review")).toBeUndefined();
+    expect(kinds.map((meta) => meta.kind)).toEqual([
+      "file-browser",
+      "review",
+      "terminal",
+      "background-tasks",
+      "side-chat",
+      "collab",
+      "split-thread",
+    ]);
+    expect(kinds.map((meta) => meta.order)).toEqual([10, 20, 30, 40, 50, 60, 70]);
+    expect(kinds.filter((meta) => meta.singleton).map((meta) => meta.kind)).toEqual([
+      "file-browser",
+      "review",
+      "background-tasks",
+      "collab",
+    ]);
+    for (const meta of kinds) {
+      expect(meta.labelEn.length).toBeGreaterThan(0);
+      expect(meta.labelZh.length).toBeGreaterThan(0);
+      expect(meta.icon).toBeTruthy();
+      expect(meta.enabled).toBe(true);
+    }
+    expect(getTabKind("review")?.labelEn).toBe("Review");
+    expect(getTabKind("background-tasks")?.labelEn).toBe("Tasks");
+    expect(getTabKind("side-chat")?.labelEn).toBe("Side chat");
+    expect(getTabKind("collab")?.labelEn).toBe("Collab");
+    expect(getTabKind("split-thread")?.labelEn).toBe("Split thread");
   });
 });
 
