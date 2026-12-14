@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Save,
   Search,
+  WrapText,
   X,
 } from "lucide-vue-next";
 import type { ThreadEngine, ThreadScope } from "../thread/store";
@@ -109,6 +110,18 @@ const copiedLabel = computed(() => isZh.value ? "已复制" : "Copied");
 const copyFailedLabel = computed(() => isZh.value ? "无法复制路径。" : "Couldn't copy the path.");
 const copyContentLabel = computed(() => isDiff.value ? (isZh.value ? "复制差异" : "Copy diff") : (isZh.value ? "复制内容" : "Copy content"));
 const copyContentFailedLabel = computed(() => isDiff.value ? (isZh.value ? "无法复制差异内容。" : "Couldn't copy the diff.") : (isZh.value ? "无法复制文件内容。" : "Couldn't copy the file contents."));
+const WORD_WRAP_STORAGE_KEY = "xacpx.files.wordWrap";
+function readWrapPreference(): boolean {
+  try { return localStorage.getItem(WORD_WRAP_STORAGE_KEY) === "1"; }
+  catch { return false; }
+}
+const wrapLines = ref(readWrapPreference());
+const wrapLabel = computed(() => isZh.value ? "切换自动换行 (Alt+Z)" : "Toggle word wrap (Alt+Z)");
+function setWrapLines(on: boolean): void {
+  wrapLines.value = on;
+  try { localStorage.setItem(WORD_WRAP_STORAGE_KEY, on ? "1" : "0"); }
+  catch { /* storage disabled: the toggle still applies for this view */ }
+}
 const pathSegments = computed(() => title.value.split(/[\\/]+/).filter(Boolean));
 const saveStatus = computed(() => saving.value ? t("files.saving") : dirty.value ? t("files.unsaved") : "");
 
@@ -454,6 +467,17 @@ function openSearch(): void {
   editor.value?.openSearch();
 }
 
+function onRootKeydown(event: KeyboardEvent): void {
+  if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.defaultPrevented
+    && (event.code === "KeyZ" || event.key.toLowerCase() === "z")
+    && !event.isComposing && event.keyCode !== 229) {
+    if (isDiff.value || !binary.value) {
+      event.preventDefault();
+      setWrapLines(!wrapLines.value);
+    }
+  }
+}
+
 function onKeydown(event: KeyboardEvent): void {
   const modifier = event.metaKey || event.ctrlKey;
   const target = event.target as HTMLElement | null;
@@ -503,7 +527,7 @@ defineExpose({ openSearch, save, reload, get codeEditor() { return editor.value;
 </script>
 
 <template>
-  <section ref="root" class="file-viewer" data-test="file-viewer" :data-path="title">
+  <section ref="root" class="file-viewer" data-test="file-viewer" :data-path="title" @keydown="onRootKeydown">
     <header class="file-viewer-head">
       <FileDiff v-if="isDiff" :size="14" class="file-viewer-icon diff" />
       <FileText v-else :size="14" class="file-viewer-icon" />
@@ -557,6 +581,17 @@ defineExpose({ openSearch, save, reload, get codeEditor() { return editor.value;
           <Check v-if="contentCopied" :size="14" /><FileText v-else :size="14" />
           <span v-if="contentCopied" class="file-viewer-copy-label" data-test="file-viewer-content-copied">{{ copiedLabel }}</span>
         </button>
+        <button
+          v-if="isDiff || !binary"
+          type="button"
+          class="file-viewer-btn"
+          data-test="file-viewer-wrap"
+          :aria-pressed="wrapLines"
+          :class="{ 'is-active': wrapLines }"
+          :title="wrapLabel"
+          :aria-label="wrapLabel"
+          @click="setWrapLines(!wrapLines)"
+        ><WrapText :size="14" /></button>
         <button
           v-if="!isDiff && !binary"
           type="button"
@@ -619,7 +654,7 @@ defineExpose({ openSearch, save, reload, get codeEditor() { return editor.value;
       <div v-if="loading" class="file-viewer-loading" data-test="file-viewer-loading">
         <Loader2 :size="16" class="spin" />{{ t("files.loading") }}
       </div>
-      <div v-else-if="isDiff" class="file-viewer-diff" data-test="file-viewer-diff">
+      <div v-else-if="isDiff" class="file-viewer-diff" :class="{ 'is-wrapped': wrapLines }" :data-wrap="wrapLines ? 'true' : 'false'" data-test="file-viewer-diff">
         <div v-if="parsedDiff && parsedDiff.rows.length" class="diff-rows">
           <div
             v-for="(row, index) in parsedDiff.rows"
@@ -646,6 +681,7 @@ defineExpose({ openSearch, save, reload, get codeEditor() { return editor.value;
           ref="editor"
           v-model="content"
           :filename="path"
+          :wrap="wrapLines"
           :editable="editing && !saving"
           :line="line"
           :line-rev="lineRev"
@@ -933,6 +969,18 @@ defineExpose({ openSearch, save, reload, get codeEditor() { return editor.value;
   min-width: 0;
   padding-right: 12px;
   white-space: pre;
+}
+.file-viewer-diff.is-wrapped .diff-rows {
+  min-width: 0;
+}
+.file-viewer-diff.is-wrapped .diff-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.file-viewer-btn.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 .spin {
   animation: file-spin .9s linear infinite;
