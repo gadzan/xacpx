@@ -467,7 +467,7 @@ function openSearch(): void {
   editor.value?.openSearch();
 }
 
-function onKeydown(event: KeyboardEvent): void {
+function onRootKeydown(event: KeyboardEvent): void {
   if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.defaultPrevented
     && (event.code === "KeyZ" || event.key.toLowerCase() === "z")
     && !event.isComposing && event.keyCode !== 229) {
@@ -475,8 +475,10 @@ function onKeydown(event: KeyboardEvent): void {
       event.preventDefault();
       setWrapLines(!wrapLines.value);
     }
-    return;
   }
+}
+
+function onKeydown(event: KeyboardEvent): void {
   const modifier = event.metaKey || event.ctrlKey;
   const target = event.target as HTMLElement | null;
   const inFormField = Boolean(target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
@@ -525,7 +527,7 @@ defineExpose({ openSearch, save, reload, get codeEditor() { return editor.value;
 </script>
 
 <template>
-  <section ref="root" class="file-viewer" data-test="file-viewer" :data-path="title" @keydown="onKeydown">
+  <section ref="root" class="file-viewer" data-test="file-viewer" :data-path="title" @keydown="onRootKeydown">
     <header class="file-viewer-head">
       <FileDiff v-if="isDiff" :size="14" class="file-viewer-icon diff" />
       <FileText v-else :size="14" class="file-viewer-icon" />

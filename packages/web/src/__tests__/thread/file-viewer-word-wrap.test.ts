@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { EditorView } from "@codemirror/view";
+import { openSearchPanel } from "@codemirror/search";
+
+vi.mock("@codemirror/search", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@codemirror/search")>();
+  const { vi: vitest } = await import("vitest");
+  return { ...actual, openSearchPanel: vitest.fn(actual.openSearchPanel) };
+});
 import FileViewer from "../../components/FileViewer.vue";
 import CodeEditor from "../../components/CodeEditor.vue";
 import { createThreadEngine } from "../../thread/store";
@@ -23,6 +30,7 @@ async function mountViewer(options: {
   content?: string;
   diff?: string;
   binaryMeta?: boolean;
+  attachToBody?: boolean;
 } = {}, props: Record<string, unknown> = {}) {
   const fake = fakeClient({
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
@@ -60,6 +68,7 @@ async function mountViewer(options: {
   await store.loadWorkspaces(scope);
   const wrapper = mount(FileViewer, {
     props: { store, scope, path: "src/a.ts", tabId: "file:src/a.ts", ...props },
+    ...(options.attachToBody ? { attachTo: document.body } : {}),
   });
   wrappers.push(wrapper);
   await flushPromises();
@@ -166,5 +175,42 @@ describe("FileViewer word wrap toggle", () => {
     expect(pressed()).toBe("false");
     await pressAltZ(wrapper, { keyCode: 229 });
     expect(pressed()).toBe("false");
+  });
+
+  it("Alt+Z dispatched outside FileViewer does not toggle wrap or write localStorage", async () => {
+    const { wrapper } = await mountViewer({ attachToBody: true });
+    const pressed = () => wrapper.get('[data-test="file-viewer-wrap"]').attributes("aria-pressed");
+    expect(pressed()).toBe("false");
+
+    const outside = document.createElement("div");
+    document.body.appendChild(outside);
+    try {
+      outside.dispatchEvent(new KeyboardEvent("keydown", { key: "z", altKey: true, bubbles: true, cancelable: true }));
+      await flushPromises();
+      expect(pressed()).toBe("false");
+      expect(wrapper.findComponent(CodeEditor).props("wrap")).toBe(false);
+      expect(localStorage.getItem(KEY)).toBeNull();
+
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", altKey: true, bubbles: true, cancelable: true }));
+      await flushPromises();
+      expect(pressed()).toBe("false");
+      expect(wrapper.findComponent(CodeEditor).props("wrap")).toBe(false);
+      expect(localStorage.getItem(KEY)).toBeNull();
+    } finally {
+      outside.remove();
+    }
+  });
+
+  it("Ctrl+F inside FileViewer opens search exactly once (no section+window double trigger)", async () => {
+    const { wrapper } = await mountViewer({ attachToBody: true });
+    const openSearchSpy = vi.mocked(openSearchPanel);
+    openSearchSpy.mockClear();
+    wrapper.get('[data-test="file-viewer"]').element.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+    await flushPromises();
+    // CodeEditor.openSearch() delegates to openSearchPanel; exactly one call
+    // proves the window handler did not fire a second time via bubbling.
+    expect(openSearchSpy).toHaveBeenCalledTimes(1);
   });
 });
