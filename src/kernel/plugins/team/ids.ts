@@ -29,6 +29,8 @@ export interface TeamGoal {
   leadThreadId: string;
   goalKey: string;
   title: string;
+  /** Verified project the goal executes in; inherited from the Lead or explicitly chosen. */
+  executionWorkspaceId: string;
   roles: TeamRole[];
   createdAt: string;
   updatedAt: string;

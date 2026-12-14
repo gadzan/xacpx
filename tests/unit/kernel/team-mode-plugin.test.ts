@@ -104,6 +104,18 @@ function makeDedicatedLead(leadThreadId: string, workspaceId = "ws_dedicated"): 
   db.close();
 }
 
+function addPublicWorkspace(id: string, name: string): void {
+  const path = join(root, "projects", id);
+  mkdirSync(path, { recursive: true });
+  const db = new Database(join(root, "xacpx.sqlite"));
+  const timestamp = new Date().toISOString();
+  db.run(
+    "INSERT INTO workspaces(id, name, path, kind, created_at, updated_at) VALUES (?, ?, ?, 'registered', ?, ?)",
+    [id, name, path, timestamp, timestamp],
+  );
+  db.close();
+}
+
 function findFile(dir: string, name: string): string | undefined {
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry);
@@ -344,6 +356,160 @@ describe("team mode kernel plugin", () => {
     expect(fetched.goal).toEqual(b.goal);
   });
 
+  test("a public Lead workspace is inherited as the goal execution project", async () => {
+    root = mkdtempSync(join(tmpdir(), "xacpx-team-inherit-"));
+    kernel = await bootAt(root);
+    const leadThreadId = await createLead();
+    const lead = await kernel.rpc.dispatch("threads.get", {
+      instanceId: INSTANCE, threadId: leadThreadId,
+    }) as { thread: { workspaceId: string } };
+
+    const first = await ensure({
+      leadThreadId,
+      goalKey: "inherit-project",
+      roles: [{ key: "owner", agent: "codex" }],
+    });
+    expect(first.created).toBe(true);
+    expect(first.goal.executionWorkspaceId).toBe(lead.thread.workspaceId);
+    const role = first.goal.roles[0]!;
+    const internal = await kernel.rpc.dispatch("threads.get", {
+      instanceId: INSTANCE, threadId: role.executionThreadId,
+    }) as { thread: { workspaceId: string } };
+    expect(internal.thread.workspaceId).toBe(lead.thread.workspaceId);
+
+    const again = await ensure({ leadThreadId, goalKey: "inherit-project" });
+    expect(again.created).toBe(false);
+    expect(again.goal.executionWorkspaceId).toBe(lead.thread.workspaceId);
+    expect(again.goal.roles[0]!.executionThreadId).toBe(role.executionThreadId);
+    expect(await listThreads({ usage: "team-internal" })).toHaveLength(1);
+
+    const fetched = await kernel.rpc.dispatch("plugin.team.goal.get", {
+      instanceId: INSTANCE, goalId: first.goal.id,
+    }) as { goal: TeamGoal };
+    expect(fetched.goal.executionWorkspaceId).toBe(lead.thread.workspaceId);
+  });
+
+  test("a private Bot Lead can explicitly choose a public project that persists across retry and restart", async () => {
+    root = mkdtempSync(join(tmpdir(), "xacpx-team-dedicated-public-"));
+    kernel = await bootAt(root);
+    const leadThreadId = await createLead();
+    makeDedicatedLead(leadThreadId);
+    addPublicWorkspace("ws_public", "Public project");
+    addPublicWorkspace("ws_public_b", "Other public project");
+
+    const first = await ensure({
+      leadThreadId,
+      goalKey: "dedicated-public",
+      workspaceId: "ws_public",
+      roles: [{ key: "owner", title: "Owner", agent: "codex" }],
+    });
+    expect(first.created).toBe(true);
+    expect(first.goal.executionWorkspaceId).toBe("ws_public");
+    const role = first.goal.roles[0]!;
+    const internal = await kernel.rpc.dispatch("threads.get", {
+      instanceId: INSTANCE, threadId: role.executionThreadId,
+    }) as { thread: { workspaceId: string; usage?: string } };
+    expect(internal.thread.workspaceId).toBe("ws_public");
+    expect(internal.thread.usage).toBe("team-internal");
+    expect(await listThreads({ usage: "team-internal" })).toHaveLength(1);
+
+    // Omitting the selection later reuses the stored project instead of re-asking or drifting.
+    const retried = await ensure({ leadThreadId, goalKey: "dedicated-public" });
+    expect(retried.created).toBe(false);
+    expect(retried.goal.executionWorkspaceId).toBe("ws_public");
+    expect(retried.goal.roles.map((entry) => entry.executionThreadId)).toEqual([role.executionThreadId]);
+
+    const sameSelection = await ensure({ leadThreadId, goalKey: "dedicated-public", workspaceId: "ws_public" });
+    expect(sameSelection.created).toBe(false);
+    expect(sameSelection.goal.executionWorkspaceId).toBe("ws_public");
+
+    // An explicit conflicting project is rejected and changes nothing.
+    await expect(ensure({
+      leadThreadId,
+      goalKey: "dedicated-public",
+      workspaceId: "ws_public_b",
+    })).rejects.toMatchObject({ code: "goal-project-conflict" });
+    const afterConflict = await kernel.rpc.dispatch("plugin.team.goal.get", {
+      instanceId: INSTANCE, goalId: first.goal.id,
+    }) as { goal: TeamGoal };
+    expect(afterConflict.goal.executionWorkspaceId).toBe("ws_public");
+    expect(await listThreads({ usage: "team-internal" })).toHaveLength(1);
+
+    await kernel.stop();
+    kernel = await bootAt(root);
+    const reopened = await ensure({ leadThreadId, goalKey: "dedicated-public" });
+    expect(reopened.created).toBe(false);
+    expect(reopened.goal.id).toBe(first.goal.id);
+    expect(reopened.goal.executionWorkspaceId).toBe("ws_public");
+    expect(reopened.goal.roles[0]!.executionThreadId).toBe(role.executionThreadId);
+    expect(await listThreads({ usage: "team-internal" })).toHaveLength(1);
+  });
+
+  test("explicit projects must exist and be public, and never widen a hand-picked member's scope", async () => {
+    root = mkdtempSync(join(tmpdir(), "xacpx-team-project-invalid-"));
+    kernel = await bootAt(root);
+    const leadThreadId = await createLead();
+    makeDedicatedLead(leadThreadId);
+    addPublicWorkspace("ws_public", "Public project");
+
+    await expect(ensure({
+      leadThreadId,
+      goalKey: "missing-project",
+      workspaceId: "ws_missing",
+      roles: [{ key: "owner" }],
+    })).rejects.toMatchObject({ code: "workspace-not-found" });
+    await expect(ensure({
+      leadThreadId,
+      goalKey: "private-project",
+      workspaceId: "ws_dedicated",
+      roles: [{ key: "owner" }],
+    })).rejects.toMatchObject({ code: "dedicated-workspace-restricted" });
+    await expect(ensure({
+      leadThreadId,
+      goalKey: "missing-simple",
+      workspaceId: "ws_missing",
+    })).rejects.toMatchObject({ code: "workspace-not-found" });
+
+    const listed = await kernel.rpc.dispatch("plugin.team.goal.list", {
+      instanceId: INSTANCE, leadThreadId,
+    }) as { goals: TeamGoal[] };
+    expect(listed.goals).toEqual([]);
+    expect(await listThreads({ usage: "team-internal" })).toHaveLength(0);
+
+    // Manual binding still only rebinds an existing qualified lead member; the project entry does not add it anywhere.
+    const member = await addMember(leadThreadId, "bot-manual");
+    const participantsBefore = await kernel.rpc.dispatch("participants.list", {
+      instanceId: INSTANCE, threadId: leadThreadId,
+    }) as { members: Array<{ id: string }> };
+    const mixed = await ensure({
+      leadThreadId,
+      goalKey: "mixed-project",
+      workspaceId: "ws_public",
+      roles: [
+        { key: "manual", memberId: member },
+        { key: "auto", agent: "codex" },
+      ],
+    });
+    expect(mixed.goal.executionWorkspaceId).toBe("ws_public");
+    expect(mixed.goal.roles[0]).toMatchObject({ key: "manual", memberId: member });
+    expect(mixed.goal.roles[0]!.executionThreadId).toBeUndefined();
+    const autoThread = mixed.goal.roles[1]!.executionThreadId!;
+    const internal = await kernel.rpc.dispatch("threads.get", {
+      instanceId: INSTANCE, threadId: autoThread,
+    }) as { thread: { workspaceId: string } };
+    expect(internal.thread.workspaceId).toBe("ws_public");
+
+    const participantsAfter = await kernel.rpc.dispatch("participants.list", {
+      instanceId: INSTANCE, threadId: leadThreadId,
+    }) as { members: Array<{ id: string }> };
+    expect(participantsAfter.members.map((entry) => entry.id).sort())
+      .toEqual(participantsBefore.members.map((entry) => entry.id).sort());
+    const internalParticipants = await kernel.rpc.dispatch("participants.list", {
+      instanceId: INSTANCE, threadId: autoThread,
+    }) as { members: unknown[] };
+    expect(internalParticipants.members).toEqual([]);
+  });
+
   test("a dedicated Bot workspace rejects auto roles without keeping a visible half-made division", async () => {
     root = mkdtempSync(join(tmpdir(), "xacpx-team-dedicated-"));
     kernel = await bootAt(root);
@@ -383,6 +549,7 @@ describe("team mode kernel plugin", () => {
     const simple = await ensure({ leadThreadId, goalKey: "dedicated-simple", title: "Update a label" });
     expect(simple.created).toBe(true);
     expect(simple.goal.roles).toEqual([]);
+    expect(simple.goal.executionWorkspaceId).toBe("ws_dedicated");
   });
 
   test("rejects wrong scope, missing or unusable leads, and duplicate role keys", async () => {

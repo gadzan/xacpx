@@ -7,6 +7,7 @@ interface GoalRow {
   lead_thread_id: string;
   goal_key: string;
   title: string;
+  execution_workspace_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -30,6 +31,7 @@ CREATE TABLE IF NOT EXISTS team_goals (
   lead_thread_id TEXT NOT NULL,
   goal_key TEXT NOT NULL,
   title TEXT NOT NULL,
+  execution_workspace_id TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   UNIQUE(instance_id, lead_thread_id, goal_key)
@@ -89,6 +91,10 @@ export interface InsertGoalInput {
 export class TeamStore {
   constructor(private readonly db: PluginSqliteDb) {
     db.exec(SCHEMA);
+    const columns = db.all<{ name: string }>("PRAGMA table_info(team_goals)");
+    if (!columns.some((column) => column.name === "execution_workspace_id")) {
+      db.exec("ALTER TABLE team_goals ADD COLUMN execution_workspace_id TEXT");
+    }
   }
 
   find(instanceId: string, leadThreadId: string, goalKey: string): TeamGoal | undefined {
@@ -123,14 +129,15 @@ export class TeamStore {
   insert(input: InsertGoalInput): TeamGoal {
     this.db.transaction(() => {
       this.db.run(
-        `INSERT INTO team_goals(id, instance_id, lead_thread_id, goal_key, title, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO team_goals(id, instance_id, lead_thread_id, goal_key, title, execution_workspace_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           input.goal.id,
           input.goal.instanceId,
           input.goal.leadThreadId,
           input.goal.goalKey,
           input.goal.title,
+          input.goal.executionWorkspaceId,
           input.goal.createdAt,
           input.goal.updatedAt,
         ],
@@ -163,6 +170,13 @@ export class TeamStore {
     });
   }
 
+  setExecutionWorkspace(goalId: string, workspaceId: string, now: string): void {
+    this.db.run(
+      "UPDATE team_goals SET execution_workspace_id = ?, updated_at = ? WHERE id = ?",
+      [workspaceId, now, goalId],
+    );
+  }
+
   setExecutionThread(goalId: string, roleId: string, threadId: string, now: string): void {
     this.db.run(
       "UPDATE team_roles SET execution_thread_id = ?, updated_at = ? WHERE goal_id = ? AND id = ?",
@@ -181,6 +195,7 @@ export class TeamStore {
       leadThreadId: row.lead_thread_id,
       goalKey: row.goal_key,
       title: row.title,
+      executionWorkspaceId: row.execution_workspace_id ?? "",
       roles,
       createdAt: row.created_at,
       updatedAt: row.updated_at,

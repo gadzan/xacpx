@@ -46,6 +46,7 @@ const goalSchema = s.object({
   leadThreadId: idField,
   goalKey: s.string().min(1).max(200),
   title: s.string().min(1).max(500),
+  executionWorkspaceId: idField,
   roles: s.array(roleSchema).max(MAX_TEAM_ROLES),
   createdAt: s.string(),
   updatedAt: s.string(),
@@ -68,6 +69,8 @@ const ensureRpc = defineRpc(
     leadThreadId: idField,
     goalKey: s.string().min(1).max(200),
     title: s.string().min(1).max(500).optional(),
+    /** Explicit public project for a private Bot Lead; omitted means inherit the Lead workspace. */
+    workspaceId: idField.optional(),
     roles: s.array(roleInputSchema).max(MAX_TEAM_ROLES).optional(),
   }),
   s.object({ goal: goalSchema, created: s.boolean() }),
@@ -137,11 +140,33 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
     return thread;
   };
 
+  const withExecutionWorkspace = (goal: TeamGoal): TeamGoal => {
+    if (goal.executionWorkspaceId) return goal;
+    const lead = readLeadThread(goal.instanceId, goal.leadThreadId);
+    const timestamp = now();
+    store.setExecutionWorkspace(goal.id, lead.workspaceId, timestamp);
+    return { ...goal, executionWorkspaceId: lead.workspaceId, updatedAt: timestamp };
+  };
+
   const requireGoal = (instanceId: string, goalId: string): TeamGoal => {
     assertLocalInstance(instanceId, local());
     const goal = store.get(instanceId, goalId);
     if (!goal) throw new RpcError("not-found", `team goal not found: ${goalId}`);
-    return goal;
+    return withExecutionWorkspace(goal);
+  };
+
+  const assertProjectWorkspace = (workspaceId: string): void => {
+    try {
+      threads.assertThreadCreatable({ kind: "session", workspaceId });
+    } catch (error) {
+      const code = (error as { code?: unknown }).code;
+      if (typeof code === "string") throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.startsWith("workspace not found")) {
+        throw new RpcError("workspace-not-found", message);
+      }
+      throw error;
+    }
   };
 
   const assertMember = (leadThreadId: string, memberId: string): void => {
@@ -180,7 +205,7 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
         kind: "session",
         usage: TEAM_INTERNAL_USAGE,
         title: role.title.slice(0, 500),
-        workspaceId: lead.workspaceId,
+        workspaceId: goal.executionWorkspaceId,
         policy: {
           instanceId: local(),
           settings: { teamGoalId: goal.id, teamRoleKey: role.key },
@@ -205,7 +230,16 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
     const lead = readLeadThread(instanceId, input.leadThreadId);
 
     const existing = store.find(instanceId, lead.id, input.goalKey);
-    if (existing) return { goal: redrawExecutionThreads(existing), created: false };
+    if (existing) {
+      const goal = withExecutionWorkspace(existing);
+      if (input.workspaceId !== undefined && input.workspaceId !== goal.executionWorkspaceId) {
+        throw new RpcError(
+          "goal-project-conflict",
+          `goal ${goal.id} is bound to workspace ${goal.executionWorkspaceId}`,
+        );
+      }
+      return { goal: redrawExecutionThreads(goal), created: false };
+    }
 
     const seen = new Set<string>();
     const specs = input.roles ?? [];
@@ -215,11 +249,17 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
       if (spec.memberId) assertMember(lead.id, spec.memberId);
     }
 
+    // An explicit project must exist and be usable by a normal session under the
+    // original permission rules; otherwise inherit the Lead's own workspace.
+    const executionWorkspaceId = input.workspaceId ?? lead.workspaceId;
+    if (input.workspaceId !== undefined) {
+      assertProjectWorkspace(input.workspaceId);
+    }
     // Fail before any team record exists when an auto-filled role cannot get an
-    // execution session under the same permission boundary as a normal thread.
-    // All auto roles live in the lead workspace, so the session preflight runs once.
+    // execution session in the execution project. All auto roles share one
+    // workspace, so the session preflight runs once.
     if (specs.some((spec) => !spec.memberId)) {
-      threads.assertThreadCreatable({ kind: "session", workspaceId: lead.workspaceId });
+      threads.assertThreadCreatable({ kind: "session", workspaceId: executionWorkspaceId });
     }
 
     const goalId = goalIdFor(instanceId, lead.id, input.goalKey);
@@ -247,6 +287,7 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
           leadThreadId: lead.id,
           goalKey: input.goalKey,
           title: input.title ?? input.goalKey,
+          executionWorkspaceId,
           createdAt: timestamp,
           updatedAt: timestamp,
         },
@@ -255,7 +296,14 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
     } catch (error) {
       const raced = store.find(instanceId, lead.id, input.goalKey);
       if (!raced) throw error;
-      return { goal: redrawExecutionThreads(raced), created: false };
+      const goal = withExecutionWorkspace(raced);
+      if (input.workspaceId !== undefined && input.workspaceId !== goal.executionWorkspaceId) {
+        throw new RpcError(
+          "goal-project-conflict",
+          `goal ${goal.id} is bound to workspace ${goal.executionWorkspaceId}`,
+        );
+      }
+      return { goal: redrawExecutionThreads(goal), created: false };
     }
     try {
       return { goal: redrawExecutionThreads(inserted), created: true };
@@ -271,7 +319,7 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
   ctx.rpc.register(listRpc, async (input) => {
     assertLocalInstance(input.instanceId, local());
     return {
-      goals: store.list(local(), input.leadThreadId, input.limit ?? 50),
+      goals: store.list(local(), input.leadThreadId, input.limit ?? 50).map(withExecutionWorkspace),
     };
   });
 };
