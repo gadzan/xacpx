@@ -545,13 +545,14 @@ defineExpose({ refresh: loadAll });
 
 <template>
   <div class="collab-tab-body thin-scroll" data-test="collab-tab-body" :data-tab-id="tabId">
-    <header v-if="showChrome" class="collab-tab-head">
-      <div class="collab-heading">
-        <h2>{{ t("collab.title") }}</h2>
-        <span v-if="runningCount" class="collab-running-count" data-test="collab-running-count">
-          {{ runningCount }} {{ t("collab.runningCount") }}
-        </span>
-      </div>
+    <!-- The tab bar already names this tab, so the body carries no second
+         title: only the two things the reader may want at the top, a running
+         count and a refresh. The drawer owns its own header and asks for
+         neither. -->
+    <div v-if="showChrome" class="collab-tab-tools">
+      <span v-if="runningCount" class="collab-running-count" data-test="collab-tab-running-count">
+        {{ runningCount }} {{ t("collab.runningCount") }}
+      </span>
       <button
         type="button"
         class="collab-icon-button"
@@ -563,7 +564,7 @@ defineExpose({ refresh: loadAll });
       >
         <RefreshCw :size="15" :class="{ spinning: loading }" aria-hidden="true" />
       </button>
-    </header>
+    </div>
 
     <p v-if="!scope" class="collab-unavailable" data-test="collab-tab-unavailable" role="status">
       {{ t("collab.unavailable") }}
@@ -771,17 +772,14 @@ defineExpose({ refresh: loadAll });
   gap: 0.75rem;
   padding: 0.75rem;
 }
-.collab-tab-head {
+.collab-tab-tools {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  min-height: 2rem;
-  padding-bottom: 0.5rem;
-  border-bottom: 1px solid var(--hairline);
+  justify-content: flex-end;
+  gap: 0.375rem;
+  min-height: 1.5rem;
+  padding-bottom: 0.375rem;
 }
-.collab-heading { display: flex; align-items: baseline; gap: 0.5rem; min-width: 0; }
-.collab-heading h2 { margin: 0; font-size: 0.875rem; font-weight: 650; }
 .collab-running-count {
   border-radius: 999px;
   background: color-mix(in srgb, var(--accent) 12%, transparent);

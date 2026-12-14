@@ -55,6 +55,11 @@ const props = defineProps<{
   mobileDetailsOpen?: boolean;
   inboxCount?: number;
   canCreate?: boolean;
+  /** Whether this pane owns conversation shortcuts (Ctrl+F, jump-latest).
+   *  Unset keeps the workbench rule: the focused `.workbench-pane` decides. An
+   *  embedded pane with no workbench ancestor passes its own focus answer so a
+   *  split pane and the main pane never claim the same key at once. */
+  shortcutActive?: boolean;
 }>();
 const emit = defineEmits<{
   "open-scheduled": [];
@@ -1265,6 +1270,7 @@ function botRemoved(): void {
         :has-more="pane?.hasMore ?? false"
         :instance-name="(id) => store.instanceNameFor(id)"
         :can-open-scheduled="true"
+        :shortcut-active="shortcutActive"
         :can-retry="canRetryFailedTurn"
         :can-quote="canRetryFailedTurn"
         :retrying-turn-id="retryingTurnId"

@@ -259,6 +259,75 @@ describe("SplitThreadTabBody (right-sidebar split conversation)", () => {
     expect((wrapper.emitted("openScope") as unknown[][] | undefined)?.at(-1)).toEqual([{ instanceId: "i1", threadId: "t-session" }]);
   });
 
+  it("lets a restored, already-bound tab switch to another conversation", async () => {
+    const { store } = collabStore();
+    const wrapper = mountBody(store, {
+      tabId: "split-restored",
+      state: { instanceId: "i1", threadId: "t-session" },
+    }, SplitThreadTabBody);
+    await flushPromises();
+    await flushPromises();
+
+    // The catalog is fetched for an active tab even when it opens bound, so the
+    // header switch is not stuck on the conversation it already shows.
+    const values = [...document.querySelectorAll<HTMLOptionElement>('[data-test="split-thread-switch"] option')]
+      .map((option) => option.value);
+    expect(values[0]).toBe("t-session");
+    expect(values).toContain("t-bot");
+    expect(values).toContain("t-group");
+    expect(values.length).toBeGreaterThan(1);
+
+    const select = need("split-thread-switch") as HTMLSelectElement;
+    select.value = "t-bot";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await flushPromises();
+    expect(patches(wrapper).some((patch) => patch.threadId === "t-bot")).toBe(true);
+  });
+
+  it("never offers the host conversation in the header switch", async () => {
+    const { store } = collabStore();
+    const wrapper = mountBody(store, {
+      tabId: "split-host-excluded",
+      state: { instanceId: "i1", threadId: "t-session" },
+    }, SplitThreadTabBody);
+    await flushPromises();
+    await flushPromises();
+
+    const values = [...document.querySelectorAll<HTMLOptionElement>('[data-test="split-thread-switch"] option')]
+      .map((option) => option.value);
+    expect(values).not.toContain("t-self");
+    // The bound conversation stays selectable as the current value.
+    expect(values).toContain("t-session");
+  });
+
+  it("claims conversation shortcuts only while the split holds focus", async () => {
+    const { store } = collabStore();
+    const wrapper = mountBody(store, {
+      tabId: "split-focus",
+      state: { instanceId: "i1", threadId: "t-session" },
+    }, SplitThreadTabBody);
+    await flushPromises();
+    await flushPromises();
+
+    const pane = () => wrapper.findComponent(ThreadPane);
+    expect(pane().props("shortcutActive")).toBe(false);
+
+    const root = need("split-thread-tab-body");
+    root.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    await flushPromises();
+    expect(pane().props("shortcutActive")).toBe(true);
+
+    // Focus moving between children of the split keeps the claim.
+    root.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: root }));
+    await flushPromises();
+    expect(pane().props("shortcutActive")).toBe(true);
+
+    // Focus leaving the split hands shortcuts back to the main pane.
+    root.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: document.body }));
+    await flushPromises();
+    expect(pane().props("shortcutActive")).toBe(false);
+  });
+
   it("does not auto-load a bound pane while the tab is inactive", async () => {
     const { store } = collabStore();
     const wrapper = mountBody(store, {

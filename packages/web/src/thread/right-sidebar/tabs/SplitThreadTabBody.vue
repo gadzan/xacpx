@@ -47,6 +47,20 @@ const archived = computed(() => targetThread.value?.status === "archived");
 const targetMissing = ref(false);
 
 const paneRef = ref<InstanceType<typeof ThreadPane> | null>(null);
+const rootRef = ref<HTMLElement | null>(null);
+/** Shortcuts belong to the pane that owns focus. The embedded timeline has no
+ *  `.workbench-pane` ancestor, so without an explicit answer it would claim
+ *  Ctrl+F at the same moment as the main pane and open two find bars. */
+const splitFocused = ref(false);
+function onSplitFocusIn(): void {
+  splitFocused.value = true;
+}
+function onSplitFocusOut(event: FocusEvent): void {
+  const next = event.relatedTarget as Node | null;
+  const root = rootRef.value;
+  if (root && next && root.contains(next)) return;
+  splitFocused.value = false;
+}
 const candidates = ref<Thread[]>([]);
 const loading = ref(false);
 const query = ref("");
@@ -63,6 +77,12 @@ const filtered = computed(() => {
 });
 const botCandidates = computed(() => filtered.value.filter((thread) => thread.kind === "direct" || thread.kind === "group"));
 const sessionCandidates = computed(() => filtered.value.filter((thread) => thread.kind === "session" || thread.kind === "topic"));
+/** The header switch offers every other conversation, never the host one: a
+ *  split tab that mirrored the pane behind it would show the same thread
+ *  twice. The bound thread is rendered by the select itself, so it is not
+ *  repeated here. */
+const switchOptions = computed(() => candidates.value.filter((thread) =>
+  thread.id !== targetThread.value?.id && thread.id !== hostThreadId.value));
 
 function targetName(thread: Thread): string {
   return thread.title?.trim() || thread.id;
@@ -75,7 +95,7 @@ function avatarFor(thread: Thread | null) {
 
 async function loadCandidates(): Promise<void> {
   const instanceId = hostInstanceId.value;
-  if (!instanceId) return;
+  if (!instanceId || loading.value) return;
   loading.value = true;
   try {
     const kinds: ThreadKind[] = ["session", "topic", "direct", "group"];
@@ -148,20 +168,31 @@ watch(targetThread, (thread) => {
 });
 
 watch(() => props.active, (active) => {
+  // A hidden tab owns no focus, so it must not keep claiming shortcuts.
+  if (!active) splitFocused.value = false;
   if (active && bound.value) void syncBinding();
 });
 
-// The picker needs the catalog only while it is actually shown and active,
-// so an idle, unbound tab costs no network work.
+// Any active tab asks for the catalog once: the picker needs it, and so does
+// the header switch of a restored, already-bound tab. An idle tab costs no
+// network work.
 watch([() => props.active, bound, targetMissing], ([active, isBound, missing]) => {
-  if (active && (!isBound || missing)) void loadCandidates();
+  if (!active) return;
+  if (!isBound || missing || candidates.value.length === 0) void loadCandidates();
 }, { immediate: true });
 
 defineExpose({ refresh: syncBinding });
 </script>
 
 <template>
-  <div class="split-tab-body" data-test="split-thread-tab-body" :data-tab-id="tabId">
+  <div
+    ref="rootRef"
+    class="split-tab-body"
+    data-test="split-thread-tab-body"
+    :data-tab-id="tabId"
+    @focusin="onSplitFocusIn"
+    @focusout="onSplitFocusOut"
+  >
     <template v-if="bound && targetThread && !archived">
       <header class="split-head" data-test="split-thread-header">
         <BotAvatar
@@ -181,7 +212,7 @@ defineExpose({ refresh: syncBinding });
           >
             <option :value="targetThread.id">{{ targetName(targetThread) }}</option>
             <option
-              v-for="thread in candidates.filter((entry) => entry.id !== targetThread?.id)"
+              v-for="thread in switchOptions"
               :key="thread.id"
               :value="thread.id"
             >{{ targetName(thread) }}</option>
@@ -217,6 +248,7 @@ defineExpose({ refresh: syncBinding });
           :store="store"
           :locale="locale"
           :auto-load="active"
+          :shortcut-active="active && splitFocused"
           @open-scope="emit('openScope', $event)"
         />
       </div>
