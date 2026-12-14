@@ -1,4 +1,5 @@
-import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { Database } from "bun:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -79,6 +80,28 @@ async function listThreads(input: Record<string, unknown> = {}): Promise<Array<{
     items: Array<{ id: string; usage?: string; kind: string }>;
   };
   return result.items;
+}
+
+function makeDedicatedLead(leadThreadId: string, workspaceId = "ws_dedicated"): void {
+  const path = join(root, "dedicated", "bot-a");
+  mkdirSync(path, { recursive: true });
+  const db = new Database(join(root, "xacpx.sqlite"));
+  const timestamp = new Date().toISOString();
+  db.run(
+    "INSERT INTO workspaces(id, name, path, kind, created_at, updated_at) VALUES (?, ?, ?, 'dedicated', ?, ?)",
+    [workspaceId, "Bot A", path, timestamp, timestamp],
+  );
+  const row = db.query("SELECT policy_json FROM threads WHERE id = ?").get(leadThreadId) as { policy_json: string };
+  const policy = JSON.parse(row.policy_json) as Record<string, unknown>;
+  const settings = policy.settings && typeof policy.settings === "object" && !Array.isArray(policy.settings)
+    ? policy.settings as Record<string, unknown>
+    : {};
+  policy.settings = { ...settings, botWorkspace: { managed: true, workspaceId, path } };
+  db.run(
+    "UPDATE threads SET kind = 'direct', workspace_id = ?, policy_json = ? WHERE id = ?",
+    [workspaceId, JSON.stringify(policy), leadThreadId],
+  );
+  db.close();
 }
 
 function findFile(dir: string, name: string): string | undefined {
@@ -321,6 +344,30 @@ describe("team mode kernel plugin", () => {
     expect(fetched.goal).toEqual(b.goal);
   });
 
+  test("a dedicated Bot workspace rejects auto roles without keeping a visible half-made division", async () => {
+    root = mkdtempSync(join(tmpdir(), "xacpx-team-dedicated-"));
+    kernel = await bootAt(root);
+    const leadThreadId = await createLead();
+    makeDedicatedLead(leadThreadId);
+
+    await expect(ensure({
+      leadThreadId,
+      goalKey: "dedicated-auto",
+      roles: [{ key: "owner", title: "Owner" }],
+    })).rejects.toMatchObject({ code: "dedicated-workspace-restricted" });
+
+    const listed = await kernel.rpc.dispatch("plugin.team.goal.list", {
+      instanceId: INSTANCE, leadThreadId,
+    }) as { goals: TeamGoal[] };
+    expect(listed.goals).toEqual([]);
+    expect(await listThreads({ usage: "team-internal" })).toHaveLength(0);
+
+    // No division still works: a simple goal creates no execution session and needs no workspace write.
+    const simple = await ensure({ leadThreadId, goalKey: "dedicated-simple", title: "Update a label" });
+    expect(simple.created).toBe(true);
+    expect(simple.goal.roles).toEqual([]);
+  });
+
   test("rejects wrong scope, missing or unusable leads, and duplicate role keys", async () => {
     root = mkdtempSync(join(tmpdir(), "xacpx-team-scope-"));
     kernel = await bootAt(root);
@@ -355,4 +402,3 @@ describe("team mode kernel plugin", () => {
       .rejects.toMatchObject({ code: "thread-unavailable" });
   });
 });
-

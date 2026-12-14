@@ -24,6 +24,7 @@ import type {
   Thread,
   ThreadEvent,
   ThreadHooks,
+  ThreadKind,
   ThreadPolicy,
   ThreadService,
   TimelineInput,
@@ -210,6 +211,23 @@ export class SqliteThreadService implements ThreadService {
       ]);
       return this.requireThread(db, threadId);
     });
+  }
+
+  assertThreadCreatable(input: {
+    kind: ThreadKind;
+    workspaceId: string;
+    threadId?: string;
+    parentThreadId?: string;
+  }): void {
+    this.db.transaction((db) => {
+      const workspace = this.requireWorkspace(db, input.workspaceId);
+      if (input.parentThreadId) this.assertThreadUsable(db, this.requireThread(db, input.parentThreadId));
+      this.assertWorkspaceAccess(db, workspace, {
+        kind: input.kind,
+        ...(input.threadId ? { threadId: input.threadId } : {}),
+        ...(input.parentThreadId ? { parentThreadId: input.parentThreadId } : {}),
+      });
+    }, "deferred");
   }
 
   createProfile(input: CreateProfileInput): Profile {

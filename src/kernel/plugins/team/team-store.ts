@@ -156,6 +156,13 @@ export class TeamStore {
     return this.get(input.goal.instanceId, input.goal.id)!;
   }
 
+  delete(goalId: string): void {
+    this.db.transaction(() => {
+      this.db.run("DELETE FROM team_roles WHERE goal_id = ?", [goalId]);
+      this.db.run("DELETE FROM team_goals WHERE id = ?", [goalId]);
+    });
+  }
+
   setExecutionThread(goalId: string, roleId: string, threadId: string, now: string): void {
     this.db.run(
       "UPDATE team_roles SET execution_thread_id = ?, updated_at = ? WHERE goal_id = ? AND id = ?",

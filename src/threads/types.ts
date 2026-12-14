@@ -426,6 +426,13 @@ export interface ThreadCreationPort {
 
 export interface ThreadService {
   createThread(input: CreateThreadInput): Thread;
+  /** Read-only permission preflight so callers can fail before writing a record. */
+  assertThreadCreatable(input: {
+    kind: ThreadKind;
+    workspaceId: string;
+    threadId?: string;
+    parentThreadId?: string;
+  }): void;
   createBundle(input: CreateThreadBundleInput): CreateThreadBundleResult;
   createProfile(input: CreateProfileInput): Profile;
   createWorkspace(input: CreateWorkspaceInput): Workspace;

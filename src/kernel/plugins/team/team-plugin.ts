@@ -215,6 +215,13 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
       if (spec.memberId) assertMember(lead.id, spec.memberId);
     }
 
+    // Fail before any team record exists when an auto-filled role cannot get an
+    // execution session under the same permission boundary as a normal thread.
+    for (const spec of specs) {
+      if (spec.memberId) continue;
+      threads.assertThreadCreatable({ kind: "session", workspaceId: lead.workspaceId });
+    }
+
     const goalId = goalIdFor(instanceId, lead.id, input.goalKey);
     const timestamp = now();
     const roles: TeamRole[] = specs.map((spec) => {
@@ -250,7 +257,13 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
       if (!raced) throw error;
       return { goal: redrawExecutionThreads(raced), created: false };
     }
-    return { goal: redrawExecutionThreads(inserted), created: true };
+    try {
+      return { goal: redrawExecutionThreads(inserted), created: true };
+    } catch (error) {
+      // Never leave a visible goal whose roles have no execution session.
+      store.delete(goalId);
+      throw error;
+    }
   });
 
   ctx.rpc.register(getRpc, async (input) => ({ goal: requireGoal(input.instanceId, input.goalId) }));
