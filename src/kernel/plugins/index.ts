@@ -70,6 +70,24 @@ export type {
   TeamRoleExecution,
   TeamRoleInput,
 } from "./team/index.js";
+export {
+  OFFICIAL_RUN_RECEIPTS_PLUGIN_IDS,
+  RUN_RECEIPTS_PLUGIN_ID,
+  officialRunReceiptsPluginDefinitions,
+  runReceiptsPlugin,
+} from "./run-receipts/index.js";
+export type {
+  OfficialRunReceiptsPluginsOptions,
+  RunReceipt,
+  RunReceiptsPluginOptions,
+  RunReceiptStatus,
+  RunReceiptTaskScope,
+  RunReceiptTaskVerifier,
+  RunReceiptTestProvider,
+  RunReceiptTestProviderInput,
+  RunReceiptTestProviderResult,
+  RunReport,
+} from "./run-receipts/index.js";
 export { terminalPlugin } from "./terminal-plugin.js";
 export type { TerminalPluginOptions } from "./terminal-plugin.js";
 export { workspacesPlugin } from "./workspaces-plugin.js";
