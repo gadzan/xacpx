@@ -71,6 +71,18 @@ describe("CenterTabStrip polish", () => {
 });
 
 describe("connection polish", () => {
+  it("keeps a healthy connection silent and only speaks up when something is wrong", async () => {
+    const wrapper = mount(ConnectionBadge, { props: { status: "online", locale: "zh" } });
+    expect(wrapper.find('[data-test="connection-badge"]').exists()).toBe(false);
+    expect(wrapper.find('.connection-dot').exists()).toBe(false);
+
+    await wrapper.setProps({ status: "connecting" });
+    expect(wrapper.get('[data-test="connection-badge"]').text()).toContain("连接中");
+
+    await wrapper.setProps({ status: "online" });
+    expect(wrapper.find('[data-test="connection-badge"]').exists()).toBe(false);
+  });
+
   it("renders a restrained status pill with a polite live label", async () => {
     const wrapper = mount(ConnectionBadge, { props: { status: "reconnecting", locale: "zh" } });
     const badge = wrapper.get('[data-test="connection-badge"]');
@@ -81,8 +93,9 @@ describe("connection polish", () => {
     expect(badge.attributes("title")).toContain("自动重连");
 
     await wrapper.setProps({ status: "offline" });
-    expect(badge.text()).toContain("离线");
-    expect(badge.attributes("title")).toContain("网络恢复");
+    expect(wrapper.find('[data-test="connection-badge"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="connection-badge"]').text()).toContain("离线");
+    expect(wrapper.get('[data-test="connection-badge"]').attributes("title")).toContain("网络恢复");
   });
 
   it("debounces a manual retry and resets when the status changes", async () => {

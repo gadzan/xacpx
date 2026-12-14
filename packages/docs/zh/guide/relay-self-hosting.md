@@ -212,7 +212,7 @@ xacpx restart
 默认已改为单端口。早先针对旧 `8788` 网关配对过的连接器，其 `config.json` 里冻结了 `ws://<host>:8788`（URL 只在 `channel add` 时规范化一次），所以它会继续连 `:8788`。请重新运行 `xacpx channel add relay --url <host> …`（或直接改存储的 `url`），让它指向合并后的 HTTP 端口。裸**域名**连接器（`wss://host`，不带端口）不受影响——它们本就落在合并网关上。
 :::
 
-回到工作台，实例上线后会出现在侧栏，并带有一个绿色圆点。选中某个 Thread 即可聊天，或用机器/Agent/模型 chips 新建 Thread。终端与桌面作为窗格打开在该 Thread 上。
+回到工作台，实例上线后会出现在侧栏。选中某个 Thread 即可聊天，或用机器/Agent/模型 chips 新建 Thread。终端与桌面作为窗格打开在该 Thread 上。
 
 ## 按账号替换 Custom Web Shell
 

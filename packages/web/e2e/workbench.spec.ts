@@ -231,7 +231,8 @@ test("opens the real terminal surface", async ({ page, hub }) => {
   await page.getByTestId("workbench-tool-terminal").click();
   await expect(page.getByTestId("workbench-tool-panel-terminal")).toBeVisible();
   await expect.poll(() => hasCall(hub, "terminal.open")).toBe(true);
-  await expect(page.getByTestId("thread-terminal").getByText("Connected")).toBeVisible({ timeout: 20_000 });
+  // A connected shell is the normal case: the status pill only appears for transitions and failures.
+  await expect(page.getByTestId("thread-terminal-status")).toHaveCount(0, { timeout: 20_000 });
 });
 
 test("opens the encoded desktop stream instead of the raw RFB tunnel", async ({ page, hub }) => {

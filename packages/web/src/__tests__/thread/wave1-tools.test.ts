@@ -52,16 +52,19 @@ describe("Wave 1 tools", () => {
     });
     const wrapper = mount(Harness);
     await flushPromises();
-    expect(wrapper.get('[data-test="connection-badge"]').text()).toContain("Online");
+    // A healthy connection stays quiet: no badge, no green "Online" dot.
+    expect(wrapper.find('[data-test="connection-badge"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="mobile-connection-strip"]').exists()).toBe(false);
 
     fake.connection("reconnecting");
     await nextTick();
     expect(wrapper.get('[data-test="connection-badge"]').text()).toContain("Reconnecting");
+    expect(wrapper.get('[data-test="connection-badge"]').classes()).not.toContain("is-online");
     expect(wrapper.find('[data-test="mobile-connection-strip"]').exists()).toBe(true);
 
     fake.connection("open");
     await nextTick();
-    expect(wrapper.get('[data-test="connection-badge"]').text()).toContain("Online");
+    expect(wrapper.find('[data-test="connection-badge"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="mobile-connection-strip"]').exists()).toBe(false);
 
     window.dispatchEvent(new Event("offline"));
@@ -71,7 +74,7 @@ describe("Wave 1 tools", () => {
 
     window.dispatchEvent(new Event("online"));
     await nextTick();
-    expect(wrapper.get('[data-test="connection-badge"]').text()).toContain("Online");
+    expect(wrapper.find('[data-test="connection-badge"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="mobile-connection-strip"]').exists()).toBe(false);
   });
 

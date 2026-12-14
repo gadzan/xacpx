@@ -93,8 +93,8 @@ describe("terminal toolbar polish", () => {
     const store = createThreadEngine(fake.client);
     const wrapper = mount(ThreadTerminal, { props: { store, scope } });
     await flushPromises();
-
-    expect(wrapper.get('[data-test="thread-terminal-status"]').attributes("data-status")).toBe("open");
+    // Connected is the normal state: the pill only appears for transitions and failures.
+    expect(wrapper.find('[data-test="thread-terminal-status"]').exists()).toBe(false);
     await wrapper.get('[data-test="thread-terminal-clear"]').trigger("click");
     await flushPromises();
 
@@ -147,7 +147,7 @@ describe("terminal toolbar polish", () => {
 
     expect(opens).toBe(2);
     expect(wrapper.find('[data-test="thread-terminal-unavailable"]').exists()).toBe(false);
-    expect(wrapper.get('[data-test="thread-terminal-status"]').attributes("data-status")).toBe("open");
+    expect(wrapper.find('[data-test="thread-terminal-status"]').exists()).toBe(false);
   });
 });
 
@@ -171,7 +171,7 @@ describe("desktop toolbar and lifecycle polish", () => {
 
     desktopInput(0).hooks.onConnect();
     await flushPromises();
-    expect(wrapper.get('[data-test="thread-desktop-status"]').attributes("data-status")).toBe("open");
+    expect(wrapper.find('[data-test="thread-desktop-status"]').exists()).toBe(false);
 
     await wrapper.setProps({ scope: { instanceId: "i2", threadId: "t2" } });
     await flushPromises();
@@ -188,7 +188,7 @@ describe("desktop toolbar and lifecycle polish", () => {
 
     desktopInput(1).hooks.onConnect();
     await flushPromises();
-    expect(wrapper.get('[data-test="thread-desktop-status"]').attributes("data-status")).toBe("open");
+    expect(wrapper.find('[data-test="thread-desktop-status"]').exists()).toBe(false);
   });
 
   it("explains a failed desktop connection in Chinese and retries once per double-click", async () => {
@@ -333,7 +333,7 @@ describe("desktop toolbar and lifecycle polish", () => {
     expect(wrapper.find('[data-test="thread-desktop-transport"]').exists()).toBe(false);
     desktopInput(0).hooks.onConnect();
     await flushPromises();
-    expect(wrapper.get('[data-test="thread-desktop-status"]').attributes("data-status")).toBe("open");
+    expect(wrapper.find('[data-test="thread-desktop-status"]').exists()).toBe(false);
     wrapper.unmount();
   });
 

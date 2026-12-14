@@ -212,7 +212,7 @@ Reuse the same token on several instances (e.g. `home-pc`, `work-laptop`). They 
 The default moved to a single port. A connector that was paired against the old `8788` gateway has a `ws://<host>:8788` URL frozen in its `config.json` (the URL is normalized once, at `channel add` time), so it will keep dialing `:8788`. Re-run `xacpx channel add relay --url <host> …` (or edit the stored `url`) so it points at the merged HTTP port. Bare-**domain** connectors (`wss://host`, no port) are unaffected — they already land on the merged gateway.
 :::
 
-Back in the workbench, the instance appears in the sidebar with a green dot once it is online. Select a Thread to chat, or create a new Thread with the machine/agent/model chips. Terminal and Desktop open as panes on the live Thread.
+Back in the workbench, the instance appears in the sidebar once it is online. Select a Thread to chat, or create a new Thread with the machine/agent/model chips. Terminal and Desktop open as panes on the live Thread.
 
 ## Per-account Custom Web Shell
 

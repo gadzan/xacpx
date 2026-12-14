@@ -409,7 +409,7 @@ async function stopAll(): Promise<void> {
       <li v-for="row in filteredRows" :key="row.id" class="group-member-row" :class="{ disabled: !row.enabled, running: row.running }" :data-test="`group-member-${row.id}`">
         <div class="group-member-presence">
           <BotAvatar :avatar="row.avatar" :driver="row.driver" :name="row.name" :size="38" :state="row.running ? 'working' : 'idle'" />
-          <span class="group-member-presence-dot" :class="{ 'is-running': row.running, 'is-off': !row.enabled }" :title="row.running ? groupSettingsText(locale, 'running') : row.enabled ? groupSettingsText(locale, 'ready') : groupSettingsText(locale, 'disabled')" />
+          <span v-if="row.running || !row.enabled" class="group-member-presence-dot" :class="{ 'is-running': row.running, 'is-off': !row.enabled }" :title="row.running ? groupSettingsText(locale, 'running') : row.enabled ? groupSettingsText(locale, 'ready') : groupSettingsText(locale, 'disabled')" />
         </div>
         <div class="group-member-identity">
           <div class="group-member-name-line">
@@ -480,7 +480,7 @@ async function stopAll(): Promise<void> {
 .group-member-row:hover { border-color: var(--hairline-strong); background: var(--raised); }
 .group-member-row.disabled { opacity: 0.7; }
 .group-member-presence { position: relative; display: grid; flex: none; place-items: center; }
-.group-member-presence-dot { position: absolute; right: -0.0625rem; bottom: -0.0625rem; width: 0.625rem; height: 0.625rem; border: 2px solid var(--surface); border-radius: 999px; background: var(--success, #2f855a); }
+.group-member-presence-dot { position: absolute; right: -0.0625rem; bottom: -0.0625rem; width: 0.625rem; height: 0.625rem; border: 2px solid var(--surface); border-radius: 999px; background: var(--fg-subtle); }
 .group-member-presence-dot.is-running { background: var(--accent); }
 .group-member-presence-dot.is-off { background: var(--fg-subtle); }
 .group-member-identity { display: grid; gap: 0.25rem; min-width: 0; }

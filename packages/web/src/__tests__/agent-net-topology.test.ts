@@ -113,6 +113,10 @@ describe("AgentNetSection device cards", () => {
 
     expect(wrapper.find('[data-test="agent-net-topology"]').exists()).toBe(true);
     expect(wrapper.get('[data-test="agent-net-peer-peer-mac"]').text()).toContain("18 ms");
+    // An online device needs no green dot: only the offline fold keeps a marker.
+    expect(wrapper.find('[data-test="agent-net-peer-peer-mac"] .agent-net-dot').exists()).toBe(false);
+    expect(wrapper.find('[data-test="agent-net-peer-peer-mac"] .agent-net-dot.online').exists()).toBe(false);
+    expect(wrapper.find('[data-test="agent-net-peer-peer-off1"] .agent-net-dot').exists()).toBe(true);
     expect(wrapper.find('[data-test="agent-net-card-signal-peer-mac"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="agent-net-peer-peer-off1"]').exists()).toBe(true);
     expect(wrapper.get('[data-test="agent-net-offline-toggle"]').text()).toContain("Offline");

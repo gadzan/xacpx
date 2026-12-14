@@ -376,7 +376,6 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
 
       <ul v-if="onlinePeerList.length" class="agent-net-peers" data-test="agent-net-peers">
         <li v-for="peer in onlinePeerList" :key="peer.instanceId" class="agent-net-peer is-device-card" :data-test="`agent-net-peer-${peer.instanceId}`">
-          <span class="agent-net-dot online" aria-hidden="true" />
           <span class="agent-net-peer-main">
             <strong :title="peer.name || peer.instanceId">{{ peer.name || peer.instanceId }}</strong>
             <small>{{ peer.platform || peer.instanceId }}</small>
@@ -514,7 +513,6 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
 .agent-net-peers, .agent-net-invitations { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
 .agent-net-peer { display: flex; align-items: center; gap: 0.625rem; min-width: 0; border: 1px solid var(--hairline); border-radius: 0.75rem; background: var(--surface); padding: 0.5rem 0.625rem; }
 .agent-net-dot { flex: none; width: 0.5rem; height: 0.5rem; border-radius: 999px; background: var(--fg-muted); }
-.agent-net-dot.online { background: var(--success, #2f855a); }
 .agent-net-peer-main { display: grid; min-width: 0; flex: 1; }
 .agent-net-peer-main strong, .agent-net-peer-main small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-net-peer-main strong { font-size: 0.8125rem; }

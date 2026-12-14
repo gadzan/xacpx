@@ -37,11 +37,9 @@ const status = computed<"online" | "offline" | "unknown">(() => {
   if (!entry) return "unknown";
   return entry.online ? "online" : "offline";
 });
-const statusLabel = computed(() => status.value === "online"
-  ? (zh.value ? "在线" : "Online")
-  : status.value === "offline"
-    ? (zh.value ? "离线" : "Offline")
-    : (zh.value ? "状态未知" : "Status unknown"));
+const statusLabel = computed(() => status.value === "offline"
+  ? (zh.value ? "离线" : "Offline")
+  : (zh.value ? "状态未知" : "Status unknown"));
 const busy = computed(() => renaming.value || removing.value);
 
 let scopeEpoch = 0;
@@ -226,7 +224,7 @@ const overrideContextKey = computed(() => [
           <div class="manage-heading">
             <h2 id="manage-instance-title">{{ store.instanceNameFor(instanceId) }}</h2>
             <div class="manage-meta">
-              <span class="manage-status" :data-state="status" data-test="manage-instance-status">
+              <span v-if="status !== 'online'" class="manage-status" :data-state="status" data-test="manage-instance-status">
                 <span class="manage-status-dot" aria-hidden="true" />{{ statusLabel }}
               </span>
               <span class="manage-id" :title="instanceId">{{ instanceId }}</span>
@@ -352,7 +350,6 @@ const overrideContextKey = computed(() => [
   line-height: 1.45;
 }
 .manage-status-dot { width: 0.375rem; height: 0.375rem; border-radius: 999px; background: currentColor; }
-.manage-status[data-state="online"] { background: color-mix(in srgb, var(--success) 14%, transparent); color: color-mix(in srgb, var(--success) 78%, var(--fg)); }
 .manage-status[data-state="offline"] { background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--danger); }
 .manage-id { max-width: 100%; overflow: hidden; color: var(--fg-muted); font-size: 0.6875rem; text-overflow: ellipsis; white-space: nowrap; }
 .manage-driver { border-radius: 999px; background: var(--fill-track); padding: 0.0625rem 0.375rem; color: var(--fg-muted); font-size: 0.625rem; }

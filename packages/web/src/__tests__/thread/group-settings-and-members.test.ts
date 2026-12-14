@@ -118,6 +118,9 @@ describe("Group member cards", () => {
     await flushPromises();
 
     expect(wrapper.find('[data-test="group-member-add-open"]').exists()).toBe(true);
+    // Ready members stay quiet; only running and disabled states carry a marker dot.
+    expect(wrapper.find('[data-test="group-member-m1"] .group-member-presence-dot').exists()).toBe(false);
+    expect(wrapper.get('[data-test="group-member-m2"] .group-member-presence-dot').classes()).toContain("is-off");
     await wrapper.get('[data-test="group-member-enable-m2"]').trigger("click");
     await flushPromises();
     expect(fake.calls.find((call) => call.name === "participants.mutate")?.input).toMatchObject({
