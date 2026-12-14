@@ -58,6 +58,8 @@ import {
   type QuickActionEntry,
 } from "../lib/quick-actions";
 import { isStatusCommandName, pinsOfficialStatus } from "../lib/status-executor";
+import type { CompletionPeer } from "../lib/completion-registry";
+import { botDisabled } from "../lib/bot-group-api";
 import { computePasteUrlLinkEdit } from "../lib/composer-paste-link";
 import { computeSurroundSelectionEdit, computeToggleInlineCodeEdit } from "../lib/composer-surround";
 import {
@@ -91,6 +93,9 @@ const props = defineProps<{
   locale?: ThreadLocale | string;
   store?: ThreadEngine;
   members?: readonly CompletionMember[];
+  /** Addressable conversations for `@`. The pane passes them explicitly; a
+   *  standalone mount derives them from the store when a scope is given. */
+  peers?: readonly CompletionPeer[];
   queue?: readonly WorkItem[];
   queuePaused?: boolean;
   events?: readonly ThreadEvent[];
@@ -250,6 +255,49 @@ const completionMembers = computed<CompletionMember[]>(() =>
   props.adapter.composer.showMentions ? [...(props.members ?? [])] : [],
 );
 
+/** Thread kinds a `@` can address: another Bot, a Group, or any other live
+ *  conversation on this instance. */
+const PEER_KINDS = ["direct", "group", "session", "topic"] as const;
+
+/** Conversations offered after the group members. An explicit prop wins; a
+ *  standalone composer falls back to the instance's own thread lists. */
+const completionPeers = computed<CompletionPeer[]>(() => {
+  if (props.peers) return [...props.peers];
+  const store = props.store;
+  const scope = props.scope;
+  if (!store || !scope) return [];
+  return store.threadsForKinds(scope.instanceId, [...PEER_KINDS])
+    .filter((thread) => thread.id !== scope.threadId
+      && thread.status !== "archived"
+      && !botDisabled(thread))
+    .map((thread) => ({
+      id: thread.id,
+      kind: thread.kind,
+      ...(thread.title ? { title: thread.title } : {}),
+      ...(thread.profileId ? { profileId: thread.profileId } : {}),
+      ...(thread.workspaceId ? { workspace: thread.workspaceId } : {}),
+    }));
+});
+
+/** One lightweight warm-up per instance/kind: the sidebar loads an unfiltered
+ *  page, so the per-kind lists `threadsForKinds` reads may not exist yet. Asked
+ *  only while no peer is known at all, and a fetched (even empty) list is never
+ *  re-requested by this composer. */
+const peerWarmups = new Set<string>();
+function warmPeerLists(): void {
+  const store = props.store;
+  const scope = props.scope;
+  if (!store || !scope) return;
+  if (completionPeers.value.length > 0) return;
+  for (const kind of PEER_KINDS) {
+    if (store.threadsForKinds(scope.instanceId, [kind]).length > 0) continue;
+    const key = `${scope.instanceId}\u0000${kind}`;
+    if (peerWarmups.has(key)) continue;
+    peerWarmups.add(key);
+    void store.loadThreads({ instanceId: scope.instanceId, kind, limit: 200 }).catch(() => {});
+  }
+}
+
 const quickActionChoices = ref<Record<string, QuickActionChoice>>({});
 
 /** Official and plugin chips share one registry; this thread's choice pins one. */
@@ -367,6 +415,7 @@ const completionContext = computed<CompletionContext>(() => {
     ...(typeof props.locale === "string" ? { locale: props.locale } : {}),
     commands: allCommands.value,
     members: completionMembers.value,
+    peers: completionPeers.value,
   };
 });
 
@@ -403,6 +452,9 @@ async function syncCompletion(): Promise<void> {
     completionDismissed.value = false;
     return;
   }
+  // Opening `@` is the moment peers become useful; fetch the per-kind lists
+  // once if the workbench has not loaded them yet.
+  if (query.trigger === "@") warmPeerLists();
   const key = completionKey(query);
   if (!completion.value || completionKey(completion.value.query) !== key) {
     completionDismissed.value = false;
@@ -467,7 +519,7 @@ function chooseCompletion(index: number): void {
 }
 
 watch(() => completionRegistry.revision.value, () => { if (completion.value) scheduleCompletion(); });
-watch([allCommands, completionMembers], () => { if (completion.value) scheduleCompletion(); });
+watch([allCommands, completionMembers, completionPeers], () => { if (completion.value) scheduleCompletion(); });
 
 // Commands can arrive after the first `/`; ask once, then use the Agent's
 // advertised skills as soon as the runtime probes succeed.
@@ -1220,11 +1272,16 @@ watch(attachmentIdentity, () => {
   clearAttachments();
 }, { flush: "sync" });
 
-/** ASCII handles only: the server owns real membership validation. */
+/** Mentions the router can read: any `@` run without a space. The server owns
+ *  real membership validation. */
 function mentionsFromText(value: string): ThreadMentionDraft[] | undefined {
-  if (!props.adapter.composer.showMentions) return undefined;
+  // Group and Topic mention their own members; every other kind mentions the
+  // peers the `@` menu now offers, so parsing follows the same capability.
+  if (!props.adapter.composer.showMentions && completionPeers.value.length === 0) return undefined;
   const mentions: ThreadMentionDraft[] = [];
-  for (const match of value.matchAll(/@([a-zA-Z0-9][a-zA-Z0-9_.-]*)/g)) {
+  // Any non-space, non-`@` run: Chinese and other non-ASCII handles are
+  // mentions too, and this is the exact shape the router reads.
+  for (const match of value.matchAll(/@([^\s@]+)/g)) {
     const start = match.index;
     if (start === undefined) continue;
     mentions.push({ range: [start, start + match[0].length], handle: match[1]! });
@@ -1519,6 +1576,7 @@ onMounted(() => {
   // Attachment gating follows the confirmed host mode; trigger its
   // resolution now so the computed below settles on the right route.
   void props.store?.ensureHostMode();
+  warmPeerLists();
   applyHeight();
   document.addEventListener("pointerdown", onDocumentPointerDown, true);
   requestAnimationFrame(() => { animateHeight.value = true; });

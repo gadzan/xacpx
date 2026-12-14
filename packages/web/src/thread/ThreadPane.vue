@@ -37,6 +37,7 @@ import { displayInstanceName } from "./instance-name";
 import { avatarForThread, rememberThreadAvatar, threadAvatarMembers } from "../lib/bot-avatar-state";
 import { botDisabled, groupDescription } from "../lib/bot-group-api";
 import type { AvatarMember } from "../components/GroupAvatarStack.vue";
+import type { CompletionPeer } from "../lib/completion-registry";
 import BotSettingsDrawer from "../components/BotSettingsDrawer.vue";
 import CollabHubDrawer from "../components/CollabHubDrawer.vue";
 import BotRemovalDialog from "../components/BotRemovalDialog.vue";
@@ -220,6 +221,27 @@ const composerMembers = computed(() => (pane.value?.members ?? []).map((member) 
     enabled: member.enabled,
   };
 }));
+/** Conversations this composer can address with `@`: the instance's other
+ *  Bots, Groups and live Sessions/Topics. The pane owns the avatar and driver
+ *  lookup so the menu rows look like the sidebar rows. */
+const composerPeers = computed<CompletionPeer[]>(() =>
+  store.threadsForKinds(props.scope.instanceId, ["direct", "group", "session", "topic"])
+    .filter((thread) => thread.id !== props.scope.threadId
+      && thread.status !== "archived"
+      && !botDisabled(thread))
+    .map((thread) => {
+      const avatar = avatarForThread(thread);
+      const driver = thread.switchTarget?.agent ?? thread.executionDriver ?? null;
+      return {
+        id: thread.id,
+        kind: thread.kind,
+        ...(thread.title ? { title: thread.title } : {}),
+        ...(thread.profileId ? { profileId: thread.profileId } : {}),
+        ...(avatar ? { avatar } : {}),
+        ...(thread.workspaceId ? { workspace: thread.workspaceId } : {}),
+        driver,
+      };
+    }));
 const timelineEvents = computed(() => pane.value?.events ?? []);
 /** Real parent kind for a Topic, resolved once per parent. The sidebar lists
  *  are paginated, so a Group parent outside the loaded page must not be
@@ -1312,6 +1334,7 @@ function botRemoved(): void {
       :streaming="!!activeTurn"
       :store="store"
       :members="composerMembers"
+      :peers="composerPeers"
       :queue="pane?.queue ?? []"
       :queue-paused="pane?.queuePaused ?? false"
       :events="pane?.events ?? []"
