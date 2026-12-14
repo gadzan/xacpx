@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import type { AppConfig } from "../../../src/config/types.js";
-import { AutoUpdateService, buildHelperPayload, type AutoUpdateApplyInput } from "../../../src/updater/auto-update-service.js";
+import { AutoUpdateService, AUTO_UPDATE_VERSION_CHECK_INTERVAL_MS, buildHelperPayload, type AutoUpdateApplyInput } from "../../../src/updater/auto-update-service.js";
 import { runHelper } from "../../../src/updater/auto-update-helper.js";
 
 const NOW = 1_700_000_000_000;
@@ -23,8 +23,10 @@ function makeService(overrides: {
   classifyInput?: { entryPath?: string | null; daemonRun?: boolean; supervised?: boolean };
   /** Simulated helper outcome file contents (what the relaunched daemon reads). */
   helperResult?: { targetVersion: string; status: "succeeded" | "failed"; failureCount: number; nextRetryAtMs: number | null; updatedAtMs: number } | null;
+  versionCheckIntervalMs?: number;
 } = {}) {
   const applied: AutoUpdateApplyInput[] = [];
+  let fetchCalls = 0;
   let now = overrides.now ?? NOW;
   let helperResult = overrides.helperResult ?? null;
   const service = new AutoUpdateService({
@@ -33,7 +35,8 @@ function makeService(overrides: {
       if (overrides.snapshotError) throw new Error("probe exploded");
       return { busy: overrides.busy ?? false };
     },
-    fetchLatestVersion: async () => overrides.latest === undefined ? "1.2.4" : overrides.latest,
+    fetchLatestVersion: async () => { fetchCalls += 1; return overrides.latest === undefined ? "1.2.4" : overrides.latest; },
+    ...(overrides.versionCheckIntervalMs !== undefined ? { versionCheckIntervalMs: overrides.versionCheckIntervalMs } : {}),
     readCurrentVersion: () => "1.2.3",
     applyUpdate: async (input: AutoUpdateApplyInput) => {
       applied.push(input);
@@ -51,6 +54,7 @@ function makeService(overrides: {
   return {
     service,
     applied,
+    fetchCalls: () => fetchCalls,
     advance: (ms: number) => { now += ms; },
     setHelperResult: (value: typeof helperResult) => { helperResult = value; },
   };
@@ -210,6 +214,84 @@ describe("AutoUpdateService", () => {
     expect(dev.getRuntimeKind()).toBe("dev");
     const round = await dev.runRound();
     expect(round.blockReason).toBe("dev");
+  });
+
+  it("never probes the latest version while disabled (zero npm view spawns)", async () => {
+    const { service, applied, fetchCalls } = makeService({ enabled: false });
+    for (let i = 0; i < 3; i += 1) {
+      const round = await service.runRound();
+      expect(round.blockReason).toBe("disabled");
+    }
+    // The RPC read path shares the same gate: evaluating while disabled
+    // must not spawn a probe either.
+    await service.evaluate();
+    expect(fetchCalls()).toBe(0);
+    expect(applied).toHaveLength(0);
+  });
+
+  it("never probes the latest version in dev or unsupported runtimes", async () => {
+    const dev = makeService({
+      classifyInput: { entryPath: "D:/project/xacpx/src/cli.ts", daemonRun: true },
+    });
+    expect(dev.service.getRuntimeKind()).toBe("dev");
+    for (let i = 0; i < 3; i += 1) {
+      expect((await dev.service.runRound()).blockReason).toBe("dev");
+    }
+    expect(dev.fetchCalls()).toBe(0);
+    expect(dev.applied).toHaveLength(0);
+
+    const unsupported = makeService({
+      classifyInput: { entryPath: ENTRY, daemonRun: false, supervised: false },
+    });
+    expect(unsupported.service.getRuntimeKind()).toBe("unsupported");
+    for (let i = 0; i < 3; i += 1) {
+      expect((await unsupported.service.runRound()).blockReason).toBe("unsupported");
+    }
+    expect(unsupported.fetchCalls()).toBe(0);
+    expect(unsupported.applied).toHaveLength(0);
+  });
+
+  it("probes at most once per version-check window when enabled and supported", async () => {
+    const { service, fetchCalls, advance } = makeService();
+    await service.runRound();
+    advance(30_000);
+    await service.runRound();
+    advance(30_000);
+    await service.runRound();
+    expect(fetchCalls()).toBe(1);
+    // Still inside the 1h window: cached latest is reused, no new probe.
+    advance(AUTO_UPDATE_VERSION_CHECK_INTERVAL_MS - 61_000);
+    await service.runRound();
+    expect(fetchCalls()).toBe(1);
+    // Crossing the window boundary allows exactly one more probe.
+    advance(1_000);
+    await service.runRound();
+    expect(fetchCalls()).toBe(2);
+  });
+
+  it("honours an injected versionCheckIntervalMs", async () => {
+    const { service, fetchCalls, advance } = makeService({ versionCheckIntervalMs: 10_000 });
+    await service.runRound();
+    advance(9_000);
+    await service.runRound();
+    expect(fetchCalls()).toBe(1);
+    advance(1_000);
+    await service.runRound();
+    expect(fetchCalls()).toBe(2);
+  });
+
+  it("throttles a null (offline/failed) probe the same way", async () => {
+    const { service, applied, fetchCalls, advance } = makeService({ latest: null });
+    for (let i = 0; i < 3; i += 1) {
+      const round = await service.runRound();
+      expect(round.blockReason).toBe("not-available");
+      advance(30_000);
+    }
+    expect(fetchCalls()).toBe(1);
+    expect(applied).toHaveLength(0);
+    advance(AUTO_UPDATE_VERSION_CHECK_INTERVAL_MS);
+    await service.runRound();
+    expect(fetchCalls()).toBe(2);
   });
 });
 

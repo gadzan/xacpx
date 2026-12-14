@@ -329,7 +329,7 @@ const spawnUsesShell = (): boolean => process.platform === "win32";
 
 async function runCapture(command: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
   return await new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], shell: spawnUsesShell() });
+    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], shell: spawnUsesShell(), windowsHide: true });
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8");

@@ -117,6 +117,7 @@ export interface BootXacpxKernelOptions {
   autoUpdate?: false | true | {
     applyUpdate?: AutoUpdateServiceDeps["applyUpdate"];
     fetchLatestVersion?: AutoUpdateServiceDeps["fetchLatestVersion"];
+    versionCheckIntervalMs?: AutoUpdateServiceDeps["versionCheckIntervalMs"];
     classifyInput?: AutoUpdateServiceDeps["classifyInput"];
     intervalMs?: number;
   };
@@ -880,6 +881,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           resultFile: autoUpdateResultFilePath(stateDir),
           ...(autoUpdateOptions.applyUpdate ? { applyUpdate: autoUpdateOptions.applyUpdate } : {}),
           ...(autoUpdateOptions.fetchLatestVersion ? { fetchLatestVersion: autoUpdateOptions.fetchLatestVersion } : {}),
+          ...(autoUpdateOptions.versionCheckIntervalMs !== undefined ? { versionCheckIntervalMs: autoUpdateOptions.versionCheckIntervalMs } : {}),
           ...(autoUpdateOptions.classifyInput ? { classifyInput: autoUpdateOptions.classifyInput } : {}),
           loadFailures: async () => {
             try {

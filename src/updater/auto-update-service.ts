@@ -43,6 +43,14 @@ export const AUTO_UPDATE_POLL_INTERVAL_MS = 30_000;
 /** Delay before a backed-off target may be retried (1 hour). */
 export const AUTO_UPDATE_BACKOFF_DELAY_MS = 60 * 60 * 1000;
 
+/**
+ * Latest-version probe cadence (1 hour), mirroring the relay hub's
+ * `AUTO_UPDATE_VERSION_CHECK_INTERVAL_MS`. The 30s poll re-evaluates
+ * policy against the cache; a background round spawns `npm view` at
+ * most once per window — and never while disabled or unsupported.
+ */
+export const AUTO_UPDATE_VERSION_CHECK_INTERVAL_MS = 60 * 60 * 1000;
+
 export interface AutoUpdateFailureRecord {
   version: string;
   count: number;
@@ -116,6 +124,12 @@ export interface AutoUpdateServiceDeps {
   activitySnapshot: () => { busy: boolean };
   /** Version probe; injectable so tests never touch the network. */
   fetchLatestVersion?: (packageName: string) => Promise<string | null>;
+  /**
+   * Minimum interval between background `fetchLatestVersion` probes
+   * (default {@link AUTO_UPDATE_VERSION_CHECK_INTERVAL_MS}). Injectable
+   * so tests can drive the cache window deterministically.
+   */
+  versionCheckIntervalMs?: number;
   /** Current installed version; defaults to the package version. */
   readCurrentVersion?: () => string;
   packageName?: string;
@@ -174,6 +188,12 @@ export class AutoUpdateService {
   /** Last moment the runtime was observed busy (quiet-period anchor). */
   private lastBusyAtMs: number | null = null;
   private applying = false;
+  /** Latest version from the last gated probe; null until one runs (or a probe failed/offline). */
+  private latestVersionCache: string | null = null;
+  /** When the cached latest version was probed (deps.now clock); drives the probe cadence. Set for null results too, so an offline daemon does not re-spawn `npm view` every 30s round. */
+  private latestVersionFetchedAtMs: number | null = null;
+  private latestFetchInFlight: Promise<string | null> | null = null;
+  private readonly versionCheckIntervalMs: number;
   private timer: ReturnType<typeof setInterval> | undefined;
   private roundInFlight = false;
 
@@ -187,6 +207,9 @@ export class AutoUpdateService {
       now: deps.now ?? (() => Date.now()),
     };
     this.packageName = deps.packageName ?? "@ganglion/xacpx";
+    this.versionCheckIntervalMs = typeof deps.versionCheckIntervalMs === "number" && Number.isFinite(deps.versionCheckIntervalMs) && deps.versionCheckIntervalMs >= 0
+      ? deps.versionCheckIntervalMs
+      : AUTO_UPDATE_VERSION_CHECK_INTERVAL_MS;
     // Classify once at the process boundary: entry path, daemon marker and
     // supervisor presence never change for this process's lifetime.
     this.runtime = classifyUpdateRuntime({
@@ -216,6 +239,12 @@ export class AutoUpdateService {
   /**
    * Pure evaluation of the current inputs (also drives the RPC `get`).
    * Never calls applyUpdate; `evaluate()` is the only gate that may.
+   * The version probe is gated and cached (see
+   * {@link fetchLatestVersionGated}): disabled or non-`supported`
+   * rounds never spawn `npm view`, and enabled rounds probe at most
+   * once per {@link AUTO_UPDATE_VERSION_CHECK_INTERVAL_MS} window —
+   * the RPC read path therefore does not spawn a process per read
+   * either, and may serve the last cached latest version.
    */
   async evaluate(): Promise<AutoUpdateRoundResult> {
     const nowMs = this.deps.now();
@@ -223,7 +252,7 @@ export class AutoUpdateService {
     await this.reconcileResultFile();
     const config = await this.deps.loadConfig();
     const autoUpdate = config.autoUpdate;
-    const latestVersion = await this.safeFetchLatest();
+    const latestVersion = await this.fetchLatestVersionGated(config);
     let busy: boolean | "unknown" = false;
     let busyProbeFailed = false;
     try {
@@ -307,6 +336,49 @@ export class AutoUpdateService {
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = undefined;
+    }
+  }
+
+  /**
+   * Refresh the cached latest version from the network, gated exactly
+   * like a poll round: disabled or non-`supported` states skip the
+   * probe entirely (zero spawn) and return the cached value. Public
+   * for parity with the relay hub service; the poll loop reaches the
+   * same gate through {@link evaluate}.
+   */
+  async refreshLatestVersion(): Promise<string | null> {
+    return await this.fetchLatestVersionGated(await this.deps.loadConfig());
+  }
+
+  /**
+   * The only network probe in this service. Mirrors the relay hub:
+   * when auto-update is disabled or the runtime is not `"supported"`
+   * (dev/unsupported), return the cache without spawning anything;
+   * otherwise probe at most once per `versionCheckIntervalMs` window
+   * (a `null` offline/failed result is throttled the same way, so a
+   * 30s poll never blindly re-runs `npm view` every round), with
+   * concurrent callers sharing one in-flight probe.
+   */
+  private async fetchLatestVersionGated(config: AppConfig): Promise<string | null> {
+    if (!autoUpdateEnabled(config) || this.runtime !== "supported") {
+      return this.latestVersionCache;
+    }
+    const nowMs = this.deps.now();
+    if (this.latestVersionFetchedAtMs !== null
+      && nowMs - this.latestVersionFetchedAtMs < this.versionCheckIntervalMs) {
+      return this.latestVersionCache;
+    }
+    if (this.latestFetchInFlight) return this.latestFetchInFlight;
+    this.latestFetchInFlight = (async () => {
+      const latest = await this.safeFetchLatest();
+      this.latestVersionCache = latest;
+      this.latestVersionFetchedAtMs = this.deps.now();
+      return latest;
+    })();
+    try {
+      return await this.latestFetchInFlight;
+    } finally {
+      this.latestFetchInFlight = null;
     }
   }
 
@@ -442,6 +514,7 @@ export async function defaultApplyUpdate(input: AutoUpdateApplyInput): Promise<v
   const child = spawn(input.execPath, [helperEntry, JSON.stringify(buildHelperPayload(input))], {
     detached: true,
     stdio: "ignore",
+    windowsHide: true,
     cwd: input.cwd,
     env: input.env,
   });

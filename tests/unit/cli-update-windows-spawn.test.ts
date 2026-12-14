@@ -1,4 +1,5 @@
-// Pins the Windows spawn behavior of `xacpx update`: npm/bun resolve to .cmd
+// Pins the Windows spawn behavior of `xacpx update` and of the relay hub's
+// `runCapture` (same mocked-spawn isolation boundary): npm/bun resolve to .cmd
 // shims on win32, and since Node's batch-file security change spawning them
 // without `shell: true` fails (EINVAL/ENOENT). These tests mock
 // node:child_process and assert on the options runCapture/runInherit pass to
@@ -36,6 +37,7 @@ mock.module("node:child_process", () => ({
 }));
 
 const { getLatestNpmVersion, handleUpdateCli } = await import("../../src/cli-update");
+const { runCapture: relayRunCapture } = await import("../../packages/relay/src/proc");
 
 async function withPlatform<T>(platform: NodeJS.Platform, run: () => Promise<T>): Promise<T> {
   const original = Object.getOwnPropertyDescriptor(process, "platform")!;
@@ -58,6 +60,8 @@ test("runCapture spawns npm with shell: true on win32", async () => {
   expect(spawnCalls[0]!.command).toBe("npm");
   expect(spawnCalls[0]!.args).toEqual(["view", "xacpx", "version", "--json"]);
   expect(spawnCalls[0]!.options.shell).toBe(true);
+  // Background capture must never allocate a visible CMD black box on Windows.
+  expect(spawnCalls[0]!.options.windowsHide).toBe(true);
 });
 
 test("runCapture spawns npm without a shell on posix", async () => {
@@ -69,6 +73,32 @@ test("runCapture spawns npm without a shell on posix", async () => {
   expect(version).toBe("1.2.3");
   expect(spawnCalls).toHaveLength(1);
   expect(spawnCalls[0]!.options.shell).toBe(false);
+  expect(spawnCalls[0]!.options.windowsHide).toBe(true);
+});
+
+test("relay runCapture spawns npm with shell: true and windowsHide: true on win32", async () => {
+  spawnCalls.length = 0;
+  nextStdout = '"0.15.0"';
+
+  const result = await withPlatform("win32", async () => await relayRunCapture("npm", ["view", "@ganglion/xacpx-relay", "version", "--json"]));
+
+  expect(result.code).toBe(0);
+  expect(result.stdout).toBe('"0.15.0"');
+  expect(spawnCalls).toHaveLength(1);
+  expect(spawnCalls[0]!.options.shell).toBe(true);
+  expect(spawnCalls[0]!.options.windowsHide).toBe(true);
+});
+
+test("relay runCapture spawns npm without a shell but still windowsHide: true on posix", async () => {
+  spawnCalls.length = 0;
+  nextStdout = '"0.15.0"';
+
+  const result = await withPlatform("linux", async () => await relayRunCapture("npm", ["view", "@ganglion/xacpx-relay", "version", "--json"]));
+
+  expect(result.code).toBe(0);
+  expect(spawnCalls).toHaveLength(1);
+  expect(spawnCalls[0]!.options.shell).toBe(false);
+  expect(spawnCalls[0]!.options.windowsHide).toBe(true);
 });
 
 test("self-update via runInherit spawns npm with shell: true on win32", async () => {

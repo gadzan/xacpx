@@ -140,7 +140,7 @@ function packageManagerCommand(manager: "npm" | "bun", spec: string): { command:
 async function runInstall(manager: "npm" | "bun", spec: string): Promise<void> {
   const { command, args } = packageManagerCommand(manager, spec);
   await new Promise<void>((resolve, reject) => {
-    const child: ChildProcess = spawn(command, args, { stdio: "inherit", shell: spawnUsesShell() });
+    const child: ChildProcess = spawn(command, args, { stdio: "inherit", shell: spawnUsesShell(), windowsHide: true });
     child.on("error", reject);
     child.on("exit", (code) => {
       if (code === 0) resolve();
@@ -153,6 +153,7 @@ async function defaultLaunchDaemon(input: { execPath: string; cliEntryPath: stri
   const child = spawn(input.execPath, [input.cliEntryPath, "run"], {
     detached: true,
     stdio: "ignore",
+    windowsHide: true,
     cwd: input.cwd,
     env: { ...input.env, XACPX_DAEMON_RUN: "1" },
   });
