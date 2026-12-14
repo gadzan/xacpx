@@ -587,19 +587,39 @@ describe("thread store timeline", () => {
   });
 
   it("loads a cold page, prepends older events and keeps the live buffer", async () => {
-    let call = 0;
     const fake = fakeClient({
       "threads.get": () => ({ thread: makeThread({ id: "t1" }) }),
-      "threads.timeline.get": () => {
-        call += 1;
-        return call === 1
-          ? { events: [makeEvent("t1", 10), makeEvent("t1", 12, { kind: "trace" })], hasMore: true, nextSeq: 12, clearEpoch: 0, revision: 1 }
-          : { events: [makeEvent("t1", 8), makeEvent("t1", 9)], hasMore: false, nextSeq: 12, clearEpoch: 0, revision: 1 };
+      "threads.timeline.get": (input) => {
+        const before = (input as { beforeSeq?: number }).beforeSeq;
+        // The cold page already carries three rounds, so the round pager stops
+        // after one request and leaves the older page for loadOlder.
+        return before === undefined
+          ? {
+            events: [
+              makeEvent("t1", 4),
+              makeEvent("t1", 6, { kind: "trace" }),
+              makeEvent("t1", 8),
+              makeEvent("t1", 10, { kind: "trace" }),
+              makeEvent("t1", 11),
+              makeEvent("t1", 12, { kind: "trace" }),
+            ],
+            hasMore: true,
+            nextSeq: 12,
+            clearEpoch: 0,
+            revision: 1,
+          }
+          : {
+            events: [makeEvent("t1", 1), makeEvent("t1", 2, { kind: "trace" }), makeEvent("t1", 3, { kind: "trace" })],
+            hasMore: false,
+            nextSeq: 12,
+            clearEpoch: 0,
+            revision: 1,
+          };
       },
     });
     const store = createThreadEngine(fake.client);
     await store.loadTimeline(scopeA);
-    expect(store.pane(scopeA)?.events.map((event) => event.seq)).toEqual([10, 12]);
+    expect(store.pane(scopeA)?.events.map((event) => event.seq)).toEqual([4, 6, 8, 10, 11, 12]);
 
     store.ingest({
       type: "thread.event",
@@ -618,9 +638,9 @@ describe("thread store timeline", () => {
 
     const page = await store.loadOlder(scopeA);
     expect(page?.hasMore).toBe(false);
-    expect(fake.calls.at(-1)?.input).toMatchObject({ beforeSeq: 10, limit: 100 });
-    expect(store.pane(scopeA)?.events.map((event) => event.seq)).toEqual([8, 9, 10, 12, 13]);
-    expect(store.pane(scopeA)?.events[2]?.payload).toEqual({ text: "stream update" });
+    expect(fake.calls.at(-1)?.input).toMatchObject({ beforeSeq: 4, limit: 200 });
+    expect(store.pane(scopeA)?.events.map((event) => event.seq)).toEqual([1, 2, 3, 4, 6, 8, 10, 11, 12, 13]);
+    expect(store.pane(scopeA)?.events[6]?.payload).toEqual({ text: "stream update" });
   });
 
   it("ignores a stale timeline response that resolves after a newer one", async () => {

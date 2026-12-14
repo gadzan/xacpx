@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Activity, CalendarClock, Check, Copy, GitFork, Quote, RotateCw, TriangleAlert } from "lucide-vue-next";
+import { Activity, CalendarClock, Check, ChevronDown, ChevronUp, Copy, GitFork, Quote, RotateCw, TriangleAlert } from "lucide-vue-next";
 import type { Thread, ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import TranscriptRow from "../components/TranscriptRow.vue";
 import StreamMarkdown from "../components/StreamMarkdown.vue";
@@ -27,6 +27,10 @@ import { buildRowQuoteText } from "../lib/timeline-quote";
 import { computeDayDividers, formatFullTimestamp } from "../lib/timeline-dates";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 import {
+  collapsedVisualLines,
+  mayExceedVisualLineThreshold,
+  readMeasuredUserMessage,
+  rememberMeasuredUserMessage,
   shouldCollapseUserMessage,
   userMessageCollapseThreshold,
 } from "./user-message-collapse";
@@ -85,7 +89,15 @@ const atBottom = ref(true);
 const unread = ref(0);
 const failedPluginCards = ref(new Set<string>());
 let previousEvents: ThreadEvent[] = [...props.events];
-let olderAnchor: { height: number; top: number } | null = null;
+/**
+ * What the reader was looking at when a page was requested: the top visible
+ * row's seq and its offset from the scroller's top edge. Anchoring on the row
+ * (not on scrollHeight before and after) survives the real problem — a
+ * prepended page keeps growing for a few frames as markdown and images lay
+ * out — so the offset is re-applied until the layout settles.
+ */
+let prependAnchor: { seq: string; offset: number } | null = null;
+let anchorFrame: number | null = null;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let restoreToken = 0;
 const findOpen = ref(false);
@@ -121,6 +133,10 @@ interface TimelineRow {
   /** Own user rows past their visual-line threshold, computed once at
    *  row-build time so renders never rescan the text. */
   collapsible?: boolean;
+  /** Set only while that row's real height is still unknown: the text and
+   *  threshold a hidden mirror should measure. Cleared once the ruler has
+   *  answered, so the estimate never outlives a measurement. */
+  collapseMeasure?: { text: string; threshold: number };
   /** Own rows dispatched by the scheduler (metadata.source), computed once
    *  at row-build time like `collapsible`; drives the origin badge. */
   schedulerSourced?: boolean;
@@ -164,13 +180,39 @@ function userRowKey(row: TimelineRow): string {
   const scopePart = props.scope ? transcriptScrollKey(props.scope.instanceId, props.scope.threadId) : "";
   return `${scopePart}\0${row.key}`;
 }
-/** Computed once per row at build time (rowsFor), never per render:
- *  own user text past its threshold. Agent rows are never collapsible. */
+/** Bumped whenever a measurement lands, so the row computed rebuilds and the
+ *  measured answer replaces the estimate. */
+const measuredRevision = ref(0);
+/**
+ * Whether a message needs the collapsible affordance. The cheap estimate
+ * decides whether measuring is worth it at all; once the hidden mirror has
+ * reported the real line count at this width, that answer wins — the estimate
+ * miscounts wrapped code, wide glyphs and proportional fonts.
+ */
+function collapseThresholdFor(event: ThreadEvent): number {
+  return userMessageCollapseThreshold(messageSchedulerSourced(event));
+}
+function collapseMeasurementFor(event: ThreadEvent): { text: string; threshold: number } | null {
+  const text = messageText(event);
+  const threshold = collapseThresholdFor(event);
+  if (!mayExceedVisualLineThreshold(text, threshold)) return null;
+  return { text, threshold };
+}
 function collapsibleFor(event: ThreadEvent): boolean {
-  return shouldCollapseUserMessage(
-    messageText(event),
-    userMessageCollapseThreshold(messageSchedulerSourced(event)),
-  );
+  const measure = collapseMeasurementFor(event);
+  if (!measure) return false;
+  const width = scrollEl.value?.clientWidth ?? 0;
+  const cached = width > 0 ? readMeasuredUserMessage(measure.text, measure.threshold, width) : undefined;
+  return cached ?? shouldCollapseUserMessage(measure.text, measure.threshold);
+}
+/** A row still waiting on its ruler: estimated long, never measured at this
+ *  width. */
+function needsMeasurementFor(event: ThreadEvent): boolean {
+  const measure = collapseMeasurementFor(event);
+  if (!measure) return false;
+  const width = scrollEl.value?.clientWidth ?? 0;
+  if (width <= 0) return false;
+  return readMeasuredUserMessage(measure.text, measure.threshold, width) === undefined;
 }
 function userRowCollapsed(row: TimelineRow): boolean {
   return row.collapsible === true && !expandedUserRows.value.has(userRowKey(row));
@@ -417,6 +459,10 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
           ? { ...event, payload: { ...payload(event), text: revisedText } }
           : event;
         const effectiveContext = revisedText !== undefined ? contextFor(effectiveEvent) : context;
+        const collapsible = collapsibleFor(effectiveEvent);
+        const measure = collapsible && needsMeasurementFor(effectiveEvent)
+          ? collapseMeasurementFor(effectiveEvent)
+          : null;
         rows.push({
           key: `event:${event.id}`,
           kind: "message",
@@ -424,7 +470,8 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
           context: effectiveContext,
           display: "message",
           own,
-          collapsible: collapsibleFor(effectiveEvent),
+          collapsible,
+          ...(measure ? { collapseMeasure: measure } : {}),
           schedulerSourced: messageSchedulerSourced(effectiveEvent),
           ...(revisedText !== undefined ? { edited: true } : {}),
         });
@@ -517,8 +564,43 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
 }
 const rows = computed(() => {
   void pluginHost?.revision.value;
+  // A landed measurement must rebuild the rows so the ruler's answer replaces
+  // the estimate for that message.
+  void measuredRevision.value;
   return rowsFor(props.events);
 });
+
+/**
+ * Measure the rows that only have an estimate so far.
+ *
+ * Each waiting row renders a hidden mirror carrying the same text and the
+ * bubble's own typography; `scrollHeight` over `lineHeight` is the real line
+ * count at this width. Layout-free contexts (jsdom, a display:none pane) report
+ * zero and are skipped, which keeps the estimate in place instead of asserting
+ * a message is short because nothing was laid out.
+ */
+function measureCollapseMirrors(): void {
+  const element = scrollEl.value;
+  const list = element?.querySelector<HTMLElement>(".thread-timeline-list");
+  if (!element || !list) return;
+  const width = element.clientWidth;
+  if (width <= 0) return;
+  let measured = false;
+  rows.value.forEach((row, index) => {
+    const pending = row.collapseMeasure;
+    if (!pending) return;
+    const mirror = (list.children.item(index) as HTMLElement | null)
+      ?.querySelector<HTMLElement>("[data-collapse-measure]");
+    if (!mirror) return;
+    const lineHeight = Number.parseFloat(getComputedStyle(mirror).lineHeight) || 0;
+    const height = mirror.scrollHeight;
+    if (!lineHeight || height <= 0) return;
+    const lines = Math.round(height / lineHeight);
+    rememberMeasuredUserMessage(pending.text, pending.threshold, width, lines > pending.threshold);
+    measured = true;
+  });
+  if (measured) measuredRevision.value += 1;
+}
 
 // Pruning lives in a watcher, never inside the computed: a revision (or
 // any rebuild) can make a manually expanded row short again; drop its
@@ -658,6 +740,7 @@ function onScroll(): void {
   const bottom = distanceFromBottom(element) <= 48;
   atBottom.value = bottom;
   if (bottom) unread.value = 0;
+  maybeAutoLoadOlder(element);
   scheduleSave();
   schedulePrevMeasure();
 }
@@ -861,13 +944,90 @@ function onTimelineKeydown(event: KeyboardEvent): void {
   }
   jumpLatest();
 }
-function onLoadOlder(): void {
+/** Record the first row straddling the top edge, so a prepend can put it back. */
+function capturePrependAnchor(): void {
+  const element = scrollEl.value;
+  const list = element?.querySelector<HTMLElement>(".thread-timeline-list");
+  if (!element || !list) { prependAnchor = null; return; }
+  const top = element.getBoundingClientRect().top;
+  // The first row that starts below the edge, not the one straddling it: a row
+  // cut by the edge is the seam itself, and a prepended page can merge into it
+  // and change its height. Only content above the anchor may move.
+  const rows = [...list.children] as HTMLElement[];
+  const row = rows.find((child) => child.getBoundingClientRect().top >= top) ?? rows[0];
+  const seq = row?.getAttribute("data-event-seq") ?? "";
+  prependAnchor = row && seq ? { seq, offset: row.getBoundingClientRect().top - top } : null;
+}
+/** Put that row back where it was, and keep doing it while the page lays out.
+ *  A prepended page settles over several frames (markdown chunks, avatars,
+ *  images), so the offset is re-applied for a short window instead of once. */
+const PREPEND_ANCHOR_WINDOW_MS = 900;
+function settlePrependAnchor(): void {
+  if (anchorFrame !== null) { cancelAnimationFrame(anchorFrame); anchorFrame = null; }
+  if (!prependAnchor) return;
+  const deadline = performance.now() + PREPEND_ANCHOR_WINDOW_MS;
+  const step = (): void => {
+    anchorFrame = null;
+    const element = scrollEl.value;
+    const list = element?.querySelector<HTMLElement>(".thread-timeline-list");
+    const anchor = prependAnchor;
+    if (!element || !list || !anchor) return;
+    const top = element.getBoundingClientRect().top;
+    const row = [...list.children]
+      .find((child) => child.getAttribute("data-event-seq") === anchor.seq) as HTMLElement | undefined;
+    if (row) {
+      const drift = (row.getBoundingClientRect().top - top) - anchor.offset;
+      if (Math.abs(drift) >= 0.5) element.scrollTop += drift;
+    }
+    if (performance.now() >= deadline) { prependAnchor = null; return; }
+    anchorFrame = requestAnimationFrame(step);
+  };
+  step();
+}
+function onLoadOlder(fromAutoLoad = false): void {
   // The ordinary top entry starts a pagination of its own: any find-bar
   // intent still awaiting a landing must not hijack this load's scroll.
-  findLoadAwaitingQuery = null;
-  const element = scrollEl.value;
-  olderAnchor = element ? { height: element.scrollHeight, top: element.scrollTop } : null;
+  // The automatic top edge never steals that intent either — it fires while
+  // the reader is scrolling, not while the find bar asked for another page.
+  if (!fromAutoLoad) findLoadAwaitingQuery = null;
+  capturePrependAnchor();
   emit("loadOlder");
+}
+
+/** How close to the top edge starts pulling the next round. */
+const AUTO_LOAD_TOP_PX = 240;
+/** Chained automatic loads allowed before the reader has to gesture again. */
+const AUTO_LOAD_MAX_CHAIN = 3;
+let autoLoadChain = 0;
+/** Only a gesture proves the reader is scrolling. Programmatic scrolls (the
+ *  open position, the prepend anchor, browser scroll anchoring) all look the
+ *  same to a scroll event, and treating them as intent pulled a round the
+ *  reader never asked for. */
+let readerScrolled = false;
+/** Drop any pending prepend compensation. A reader gesture owns the viewport
+ *  from that moment: a frame still pulling `scrollTop` back to the anchor would
+ *  cancel their scroll outright. */
+function releasePrependAnchor(): void {
+  if (anchorFrame !== null) {
+    cancelAnimationFrame(anchorFrame);
+    anchorFrame = null;
+  }
+  prependAnchor = null;
+}
+/** A real gesture re-arms the chain; a prepend that anchors the viewport
+ *  further down would otherwise disable auto-load until the next page turn. */
+function armAutoLoad(): void {
+  releasePrependAnchor();
+  readerScrolled = true;
+  autoLoadChain = 0;
+}
+function maybeAutoLoadOlder(element: HTMLElement): void {
+  if (!props.hasMore || props.loadingOlder || props.loading) return;
+  if (!readerScrolled) return;
+  if (autoLoadChain >= AUTO_LOAD_MAX_CHAIN) return;
+  if (element.scrollTop > AUTO_LOAD_TOP_PX) return;
+  autoLoadChain += 1;
+  onLoadOlder(true);
 }
 function jumpLatest(): void {
   scrollToBottom();
@@ -929,6 +1089,9 @@ function jumpToPreviousOwn(): void {
 }
 function restorePosition(): void {
   const token = ++restoreToken;
+  // A freshly opened pane has no reader intent yet; the browser's own scroll
+  // anchoring around the first paint must not read as one.
+  readerScrolled = false;
   void nextTick(() => {
     if (token !== restoreToken || !scrollEl.value) return;
     const saved = props.scope ? readTranscriptScroll(props.scope.instanceId, props.scope.threadId) : null;
@@ -962,13 +1125,11 @@ watch(
           && findMatches.value.length > 0;
         findLoadAwaitingQuery = null;
         if (locateFindHit) {
-          olderAnchor = null;
+          prependAnchor = null;
           scrollToFindMatch(true);
           return;
         }
-        const delta = element.scrollHeight - (olderAnchor?.height ?? element.scrollHeight);
-        element.scrollTop = (olderAnchor?.top ?? element.scrollTop) + Math.max(0, delta);
-        olderAnchor = null;
+        settlePrependAnchor();
         scheduleSave();
         return;
       }
@@ -1007,20 +1168,53 @@ watch(
       });
     }
     previousEvents = [...props.events];
-    olderAnchor = null;
+    prependAnchor = null;
     unread.value = 0;
     atBottom.value = true;
     restorePosition();
   },
 );
+let collapseRaf: number | null = null;
+function scheduleCollapseMeasure(): void {
+  if (collapseRaf !== null) return;
+  collapseRaf = requestAnimationFrame(() => {
+    collapseRaf = null;
+    measureCollapseMirrors();
+  });
+}
+/** Re-wrapping at another width can change a message's line count, so a width
+ *  change re-asks every row. */
+let widthObserver: ResizeObserver | null = null;
+let observedWidth = 0;
+function observeWidth(): void {
+  const element = scrollEl.value;
+  if (!element || typeof ResizeObserver === "undefined") return;
+  observedWidth = element.clientWidth;
+  widthObserver?.disconnect();
+  widthObserver = new ResizeObserver(() => {
+    const width = scrollEl.value?.clientWidth ?? 0;
+    if (width === observedWidth) return;
+    observedWidth = width;
+    measuredRevision.value += 1;
+    scheduleCollapseMeasure();
+  });
+  widthObserver.observe(element);
+}
+
 onMounted(() => {
   restorePosition();
   schedulePrevMeasure();
+  scheduleCollapseMeasure();
+  observeWidth();
   document.addEventListener("keydown", onTimelineKeydown);
 });
-watch(rows, () => schedulePrevMeasure());
+watch(rows, () => { schedulePrevMeasure(); scheduleCollapseMeasure(); });
 onBeforeUnmount(() => {
   closeFind(false);
+  widthObserver?.disconnect();
+  widthObserver = null;
+  if (collapseRaf !== null) { cancelAnimationFrame(collapseRaf); collapseRaf = null; }
+  releasePrependAnchor();
   document.removeEventListener("keydown", onFindEscape, true);
   document.removeEventListener("focusin", onFindFocusIn, true);
   document.removeEventListener("keydown", onTimelineKeydown);
@@ -1033,17 +1227,20 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="thread-timeline-shell">
-    <section ref="scrollEl" class="thread-timeline" data-test="thread-timeline" aria-live="polite" @scroll="onScroll">
+    <section ref="scrollEl" class="thread-timeline" data-test="thread-timeline" aria-live="polite" @scroll="onScroll"
+      @wheel.passive="armAutoLoad" @touchstart.passive="armAutoLoad" @pointerdown="armAutoLoad" @keydown="armAutoLoad">
       <div v-if="findOpen" class="find-in-thread-spacer" aria-hidden="true" />
       <PluginSlot name="timeline.before" :context="{ scope, thread, threadId: events[0]?.threadId }" />
-      <button
-        v-if="hasMore || loadingOlder"
-        type="button"
-        class="thread-timeline-older"
-        data-test="thread-timeline-older"
-        :disabled="loadingOlder"
-        @click="onLoadOlder"
-      >{{ loadingOlder ? t('loading') : t('loadEarlier') }}</button>
+      <div v-if="hasMore || loadingOlder" class="thread-timeline-older-row" data-test="thread-timeline-older-row">
+        <button
+          type="button"
+          class="thread-timeline-older"
+          data-test="thread-timeline-older"
+          :disabled="loadingOlder"
+          :aria-busy="loadingOlder"
+          @click="onLoadOlder()"
+        >{{ loadingOlder ? t('loading') : t('loadEarlier') }}</button>
+      </div>
 
       <div v-if="loading && events.length === 0" class="thread-timeline-empty" data-test="thread-timeline-loading">
         {{ t('loading') }}
@@ -1093,7 +1290,7 @@ onBeforeUnmount(() => {
               </template>
               <div
                 v-if="row.own"
-                class="timeline-user-bubble min-w-0 max-w-full rounded-2xl rounded-br-[4px] border border-accent/20 bg-accent-soft px-3.5 py-2 text-sm leading-relaxed text-fg shadow-press"
+                class="timeline-user-bubble relative min-w-0 max-w-full rounded-2xl rounded-br-[4px] border border-accent/20 bg-accent-soft px-3.5 py-2 text-sm leading-relaxed text-fg shadow-press"
                 data-test="timeline-user-bubble"
               >
                 <template v-if="row.own && row.schedulerSourced === true">
@@ -1113,7 +1310,18 @@ onBeforeUnmount(() => {
                     :title="t('schedulerOriginTitle')"
                   ><CalendarClock :size="12" aria-hidden="true" />{{ t('schedulerOrigin') }}</span>
                 </template>
-                <div class="timeline-user-body" data-test="timeline-user-body" :class="{ 'is-collapsed': userRowCollapsed(row) }">
+                <div
+                  v-if="row.collapseMeasure"
+                  class="timeline-user-measure"
+                  data-collapse-measure
+                  aria-hidden="true"
+                >{{ row.collapseMeasure.text }}</div>
+                <div
+                  class="timeline-user-body"
+                  data-test="timeline-user-body"
+                  :class="{ 'is-collapsed': userRowCollapsed(row) }"
+                  :style="userRowCollapsed(row) ? { '--timeline-user-clamp': String(collapsedVisualLines(row.schedulerSourced === true)) } : undefined"
+                >
                   <StreamMarkdown :text="messageText(row.event)" :streaming="streaming(row.event, events.indexOf(row.event))" />
                 </div>
                 <button
@@ -1123,7 +1331,11 @@ onBeforeUnmount(() => {
                   data-test="timeline-user-collapse-toggle"
                   :aria-expanded="!userRowCollapsed(row)"
                   @click.stop="toggleUserRow(row)"
-                >{{ userRowCollapsed(row) ? t('showMoreMessage') : t('showLessMessage') }}</button>
+                >
+                  <span>{{ userRowCollapsed(row) ? t('showMoreMessage') : t('showLessMessage') }}</span>
+                  <ChevronDown v-if="userRowCollapsed(row)" :size="13" aria-hidden="true" />
+                  <ChevronUp v-else :size="13" aria-hidden="true" />
+                </button>
               </div>
               <TurnParts v-if="!row.own && row.display === 'parts'" :parts="row.parts ?? []" />
               <StreamMarkdown v-else-if="!row.own && row.display === 'message'" :text="messageText(row.event)" :streaming="streaming(row.event, events.indexOf(row.event))" />
@@ -1322,6 +1534,10 @@ onBeforeUnmount(() => {
   align-content: start;
   gap: 0.75rem;
   overscroll-behavior: contain;
+  /* Prepend compensation is explicit (the anchor row's offset is re-applied).
+     Leaving the browser's own anchoring on would compensate a second time and
+     move the row the reader was looking at. */
+  overflow-anchor: none;
 }
 .thread-timeline-list {
   list-style: none;
@@ -1346,15 +1562,28 @@ onBeforeUnmount(() => {
 @media (prefers-reduced-motion: reduce) {
   .thread-timeline-list > li { transition: none; }
 }
+.thread-timeline-older-row {
+  display: flex;
+  justify-content: center;
+  padding: 0.125rem 0 0.25rem;
+}
 .thread-timeline-older {
-  justify-self: center;
-  border: 1px solid var(--border);
-  border-radius: 999px;
+  border: 0;
+  border-radius: 0.375rem;
   background: transparent;
   color: var(--fg-muted);
-  padding: 0.25rem 0.75rem;
+  padding: 0.125rem 0.5rem;
   font: inherit;
+  font-size: 0.75rem;
+  line-height: 1.25rem;
   cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+.thread-timeline-older:hover { color: var(--fg); background: var(--fill-hover); }
+.thread-timeline-older:disabled { cursor: default; opacity: 0.65; }
+.thread-timeline-older:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 .thread-timeline-empty {
   color: var(--fg-muted);
@@ -1600,32 +1829,59 @@ button.timeline-scheduler-origin:focus-visible { outline: none; box-shadow: 0 0 
   background: var(--surface);
   padding: 0.125rem 0.5rem;
 }
+/* Collapsed messages clamp to a fixed number of visual lines (10 for a typed
+   message, 3 for a scheduler automation), the same shape Cindy clamps to: the
+   cut is a clean line, not a fade over a fixed pixel height. */
 .timeline-user-body.is-collapsed {
-  max-height: 9.75rem;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--timeline-user-clamp, 10);
+  line-clamp: var(--timeline-user-clamp, 10);
   overflow: hidden;
-  -webkit-mask-image: linear-gradient(to bottom, black 62%, transparent 98%);
-  mask-image: linear-gradient(to bottom, black 62%, transparent 98%);
+}
+/* The hidden ruler: the message's own text at the bubble's width and
+   typography, with its height collapsed so it never affects layout. */
+.timeline-user-measure {
+  position: absolute;
+  inset-inline: 0.875rem;
+  top: 0;
+  max-height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  line-height: inherit;
 }
 .timeline-user-toggle {
   display: inline-flex;
   align-items: center;
-  margin-top: 0.25rem;
-  min-height: 1.75rem;
-  padding: 0.125rem 0.5rem;
+  gap: 0.25rem;
+  margin-top: 0.375rem;
+  min-height: 1.5rem;
+  padding: 0.0625rem 0.25rem;
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: var(--accent);
+  color: var(--fg-muted);
   font: inherit;
   font-size: 0.75rem;
-  font-weight: 600;
+  font-weight: 500;
+  line-height: 1.25rem;
   cursor: pointer;
-  transition: background-color var(--dur-micro, 100ms) var(--ease, cubic-bezier(0.25, 1, 0.5, 1));
+  transition: color var(--dur-micro, 100ms) var(--ease, cubic-bezier(0.25, 1, 0.5, 1));
 }
-.timeline-user-toggle:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.timeline-user-toggle:hover { color: var(--fg); }
 .timeline-user-toggle:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
 @media (max-width: 1023px), (pointer: coarse) {
-  .timeline-user-toggle { min-height: 2.75rem; padding: 0.5rem 0.75rem; }
+  .timeline-user-toggle { min-height: 2.75rem; padding: 0.5rem 0.75rem; gap: 0.375rem; }
+}
+@media (max-width: 1023px), (pointer: coarse) {
+  .thread-timeline-older { min-height: 2.25rem; padding: 0.25rem 0.75rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .thread-timeline-older { transition: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .timeline-user-toggle { transition: none; }

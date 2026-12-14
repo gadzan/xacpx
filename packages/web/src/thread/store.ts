@@ -27,6 +27,14 @@ import {
 import type { ConnectionLifecycleState, RpcRouting } from "./transport";
 import type { ThreadCommandNotice, ThreadCommandResult, ThreadCommandSummary } from "./types";
 import { dropTailCache, readTailCache, writeTailCache } from "../lib/session-tail-cache";
+import {
+  TIMELINE_DEFAULT_ROUNDS,
+  TIMELINE_MAX_PAGES,
+  TIMELINE_OLDER_ROUNDS,
+  TIMELINE_PAGE_EVENTS,
+  countRounds,
+  trimToRounds,
+} from "./timeline-rounds";
 
 export interface ThreadScope {
   instanceId: string;
@@ -1433,7 +1441,50 @@ export function createThreadEngine(client: ThreadClient) {
     return result.thread;
   }
 
-  async function loadTimeline(scope: ThreadScope, options: { limit?: number } = {}): Promise<ThreadTimelinePage> {
+  /**
+   * Page backwards until `rounds` whole conversation rounds are in hand.
+   *
+   * The caller asks for rounds, not events: an agent turn can emit hundreds of
+   * trace frames, so a single fixed page can stop inside the newest turn. Each
+   * page is capped at the protocol maximum, the loop stops at the requested
+   * round count, at the start of history, or at the safety page cap, and the
+   * result is trimmed to begin on a round boundary so no turn is cut in half.
+   */
+  async function loadRoundPages(
+    scope: ThreadScope,
+    rounds: number,
+    beforeSeq?: number,
+  ): Promise<{ events: ThreadEvent[]; hasMore: boolean; nextSeq?: number; clearEpoch: number; revision: number }> {
+    const collected: ThreadEvent[] = [];
+    let cursor = beforeSeq;
+    let hasMore = false;
+    let nextSeq: number | undefined;
+    let clearEpoch = 0;
+    let revision = 0;
+    for (let pageIndex = 0; pageIndex < TIMELINE_MAX_PAGES; pageIndex += 1) {
+      const page = await client.rpc["threads.timeline.get"]({
+        ...scope,
+        limit: TIMELINE_PAGE_EVENTS,
+        ...(cursor !== undefined ? { beforeSeq: cursor } : {}),
+      });
+      collected.unshift(...page.events);
+      hasMore = page.hasMore;
+      nextSeq = page.nextSeq;
+      clearEpoch = page.clearEpoch;
+      revision = page.revision;
+      if (countRounds(collected) >= rounds || !page.hasMore) break;
+      const oldest = page.events[0]?.seq;
+      if (oldest === undefined) break;
+      cursor = oldest;
+    }
+    const events = trimToRounds(collected, rounds);
+    // A trimmed head means history above it was fetched and dropped, so the
+    // pane may still page older even when the last page reported no more.
+    const trimmed = events.length < collected.length;
+    return { events, hasMore: hasMore || trimmed, ...(nextSeq !== undefined ? { nextSeq } : {}), clearEpoch, revision };
+  }
+
+  async function loadTimeline(scope: ThreadScope, options: { rounds?: number } = {}): Promise<ThreadTimelinePage> {
     const p = ensurePane(scope);
     const epoch = ++p.epochs.timeline;
     const namespace = recentNamespace;
@@ -1452,10 +1503,7 @@ export function createThreadEngine(client: ThreadClient) {
         })
       : Promise.resolve(null);
     try {
-      const page = await client.rpc["threads.timeline.get"]({
-        ...scope,
-        limit: options.limit ?? 100,
-      });
+      const page = await loadRoundPages(scope, options.rounds ?? TIMELINE_DEFAULT_ROUNDS);
       const cache = await seeded;
       if (account === accountEpoch && p.epochs.timeline === epoch) {
         // A live event can land while this page is in flight; keep it instead
@@ -1485,7 +1533,7 @@ export function createThreadEngine(client: ThreadClient) {
     }
   }
 
-  async function loadOlder(scope: ThreadScope, limit = 100): Promise<ThreadTimelinePage | null> {
+  async function loadOlder(scope: ThreadScope, rounds = TIMELINE_OLDER_ROUNDS): Promise<ThreadTimelinePage | null> {
     const p = ensurePane(scope);
     const first = p.events[0];
     if (!first || !p.hasMore || p.loadingOlder) return null;
@@ -1494,11 +1542,7 @@ export function createThreadEngine(client: ThreadClient) {
     p.loadingOlder = true;
     p.timelineError = null;
     try {
-      const page = await client.rpc["threads.timeline.get"]({
-        ...scope,
-        beforeSeq: first.seq,
-        limit,
-      });
+      const page = await loadRoundPages(scope, rounds, first.seq);
       if (p.epochs.timeline === epoch && account === accountEpoch) {
         p.events = mergeThreadEvents([...page.events, ...p.events]);
         p.hasMore = page.hasMore;
