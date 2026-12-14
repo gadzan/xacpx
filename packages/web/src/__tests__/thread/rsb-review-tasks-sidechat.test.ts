@@ -1,0 +1,675 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
+import { nextTick, type Component } from "vue";
+import { createPinia, setActivePinia } from "pinia";
+import ReviewTabBody from "../../thread/right-sidebar/tabs/ReviewTabBody.vue";
+import BackgroundTasksTabBody from "../../thread/right-sidebar/tabs/BackgroundTasksTabBody.vue";
+import SideChatTabBody from "../../thread/right-sidebar/tabs/SideChatTabBody.vue";
+import { createThreadEngine, type ThreadEngine, type ThreadScope } from "../../thread/store";
+import { fakeClient, makeThread, makeTurn, makeWorkspace, type FakeThreadClient } from "./helpers";
+
+const scope: ThreadScope = { instanceId: "i1", threadId: "t1" };
+const wrappers: VueWrapper[] = [];
+
+function track<T extends VueWrapper>(wrapper: T): T {
+  wrappers.push(wrapper);
+  return wrapper;
+}
+
+interface Harness {
+  wrapper: VueWrapper;
+  store: ThreadEngine;
+  fake: FakeThreadClient;
+  calls: (name: string) => Array<{ input: unknown; routing?: unknown }>;
+}
+
+function mountWith(
+  component: Component,
+  options: {
+    handlers: Record<string, (input: unknown, routing?: unknown) => unknown>;
+    active?: boolean;
+    state?: Record<string, unknown>;
+    locale?: string;
+    prepare?: (store: ThreadEngine) => void;
+  },
+): Harness {
+  const fake = fakeClient(options.handlers as never);
+  const store = createThreadEngine(fake.client);
+  options.prepare?.(store);
+  const wrapper = track(mount(component, {
+    props: {
+      store,
+      scope,
+      tabId: "tab-1",
+      active: options.active ?? true,
+      ...(options.state ? { state: options.state } : {}),
+      ...(options.locale ? { locale: options.locale } : {}),
+    },
+    attachTo: document.body,
+  }));
+  const calls = (name: string) => fake.calls
+    .filter((call) => call.name === name)
+    .map((call) => ({ input: call.input, ...(call.routing ? { routing: call.routing } : {}) }));
+  return { wrapper, store, fake, calls };
+}
+
+const baseHandlers = {
+  "threads.get": () => ({ thread: makeThread({ id: "t1", title: "Main thread", workspaceId: "w1" }) }),
+  "workspaces.list": () => ({ workspaces: [makeWorkspace("w1", { name: "repo" })] }),
+};
+
+function gitStatus(overrides: Record<string, unknown> = {}) {
+  return {
+    workspaceId: "repo",
+    branch: "feat/x",
+    detached: false,
+    ahead: 2,
+    behind: 0,
+    staged: ["src/a.ts"],
+    unstaged: ["src/b.ts"],
+    untracked: ["docs/new.md"],
+    conflicted: [],
+    files: [
+      { path: "src/a.ts", index: "M", worktree: " ", conflicted: false },
+      { path: "src/b.ts", index: " ", worktree: "M", conflicted: false },
+    ],
+    truncated: false,
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+  localStorage.clear();
+});
+
+afterEach(() => {
+  for (const wrapper of wrappers.splice(0)) wrapper.unmount();
+  document.body.innerHTML = "";
+});
+
+async function settle(): Promise<void> {
+  await flushPromises();
+  await nextTick();
+  await flushPromises();
+}
+
+describe("review tab", () => {
+  it("loads the real git status and groups staged, unstaged and untracked files", async () => {
+    const { wrapper, calls } = mountWith(ReviewTabBody, {
+      handlers: { ...baseHandlers, "plugin.git.status": () => gitStatus() },
+    });
+    await settle();
+    expect(calls("plugin.git.status")[0]?.input).toEqual({ instanceId: "i1", workspaceId: "repo" });
+    expect(wrapper.get('[data-test="review-count"]').text()).toContain("3 changed");
+    expect(wrapper.get('[data-test="review-group-staged"]').text()).toContain("已".slice(0, 0) + "Staged");
+    const rows = wrapper.findAll('[data-test="review-row-unstaged"]');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.text()).toContain("b.ts");
+    expect(wrapper.find('[data-test="review-row-untracked"]').text()).toContain("new.md");
+  });
+
+  it("asks for a diff for the group it was opened from and renders tone per line", async () => {
+    const { wrapper, calls } = mountWith(ReviewTabBody, {
+      handlers: {
+        ...baseHandlers,
+        "plugin.git.status": () => gitStatus(),
+        "plugin.git.diff": (input) => ({
+          diff: "@@ -1 +1 @@\n-old line\n+new line\n context\n",
+          path: (input as { path: string }).path,
+          staged: (input as { staged?: boolean }).staged === true,
+          truncated: false,
+        }),
+      },
+    });
+    await settle();
+    await wrapper.get('[data-test="review-row-unstaged"]').trigger("click");
+    await settle();
+    expect(calls("plugin.git.diff")[0]?.input).toMatchObject({ path: "src/b.ts", staged: false });
+    expect(wrapper.find('[data-test="review-diff-unstaged"]').exists()).toBe(true);
+    expect(wrapper.findAll(".rsb-diff-line.is-add").length).toBe(1);
+    expect(wrapper.findAll(".rsb-diff-line.is-del").length).toBe(1);
+    expect(wrapper.findAll(".rsb-diff-line.is-meta").length).toBe(1);
+
+    // Collapsing drops the diff read: no second fetch happens from a stale row.
+    await wrapper.get('[data-test="review-row-unstaged"]').trigger("click");
+    await settle();
+    expect(wrapper.find('[data-test="review-diff-unstaged"]').exists()).toBe(false);
+    expect(calls("plugin.git.diff")).toHaveLength(1);
+  });
+
+  it("reads a staged row against the index", async () => {
+    const { wrapper, calls } = mountWith(ReviewTabBody, {
+      handlers: {
+        ...baseHandlers,
+        "plugin.git.status": () => gitStatus(),
+        "plugin.git.diff": () => ({ diff: "", staged: true, truncated: false }),
+      },
+    });
+    await settle();
+    await wrapper.get('[data-test="review-row-staged"]').trigger("click");
+    await settle();
+    expect(calls("plugin.git.diff")[0]?.input).toMatchObject({ path: "src/a.ts", staged: true });
+    expect(wrapper.get('[data-test="review-diff-staged"]').text()).toContain("No diff against the last commit");
+  });
+
+  it("stages one file, reloads, and emits the editor / diff-view intents", async () => {
+    let staged = false;
+    const { wrapper, calls } = mountWith(ReviewTabBody, {
+      handlers: {
+        ...baseHandlers,
+        "plugin.git.status": () => (staged
+          ? gitStatus({ unstaged: [], staged: ["src/a.ts", "src/b.ts"] })
+          : gitStatus()),
+        "plugin.git.stage": () => {
+          staged = true;
+          return { ok: true };
+        },
+        "plugin.git.diff": () => ({ diff: "", staged: false, truncated: false }),
+      },
+    });
+    await settle();
+    const loadsBefore = calls("plugin.git.status").length;
+    await wrapper.get('[data-test="review-stage-unstaged"]').trigger("click");
+    await settle();
+    expect(calls("plugin.git.stage")[0]?.input).toEqual({ instanceId: "i1", workspaceId: "repo", paths: ["src/b.ts"] });
+    expect(calls("plugin.git.status")).toHaveLength(loadsBefore + 1);
+    expect(wrapper.find('[data-test="review-row-unstaged"]').exists()).toBe(false);
+
+    await wrapper.findAll('[data-test="review-open-staged"]')[0]!.trigger("click");
+    expect(wrapper.emitted("openFile")).toEqual([[{ path: "src/a.ts" }]]);
+
+    await wrapper.findAll('[data-test="review-row-staged"]')[0]!.trigger("click");
+    await settle();
+    await wrapper.findAll(".rsb-text-btn").at(-1)!.trigger("click");
+    expect(wrapper.emitted("openDiff")).toEqual([[{ path: "src/a.ts", staged: true }]]);
+  });
+
+  it("stages and unstages everything from the header", async () => {
+    const { wrapper, calls } = mountWith(ReviewTabBody, {
+      handlers: {
+        ...baseHandlers,
+        "plugin.git.status": () => gitStatus(),
+        "plugin.git.stage": () => ({ ok: true }),
+        "plugin.git.unstage": () => ({ ok: true }),
+      },
+    });
+    await settle();
+    await wrapper.get('[data-test="review-stage-all"]').trigger("click");
+    await settle();
+    expect(calls("plugin.git.stage")[0]?.input).toMatchObject({ paths: ["src/b.ts", "docs/new.md"] });
+    await wrapper.get('[data-test="review-unstage-all"]').trigger("click");
+    await settle();
+    expect(calls("plugin.git.unstage")[0]?.input).toMatchObject({ paths: ["src/a.ts"] });
+  });
+
+  it("filters by path and keeps the true total visible", async () => {
+    const { wrapper } = mountWith(ReviewTabBody, {
+      handlers: { ...baseHandlers, "plugin.git.status": () => gitStatus() },
+    });
+    await settle();
+    await wrapper.get('[data-test="review-search"]').setValue("b.ts");
+    await settle();
+    expect(wrapper.get('[data-test="review-count"]').text()).toContain("3 changed");
+    expect(wrapper.get('[data-test="review-count"]').text()).toContain("1 shown");
+    expect(wrapper.find('[data-test="review-row-staged"]').exists()).toBe(false);
+    await wrapper.get('[data-test="review-search"]').setValue("zzz");
+    await settle();
+    expect(wrapper.find('[data-test="review-no-match"]').exists()).toBe(true);
+    await wrapper.get('[data-test="review-search-clear"]').trigger("click");
+    await settle();
+    expect(wrapper.find('[data-test="review-no-match"]').exists()).toBe(false);
+  });
+
+  it("shows a clean, non-repo and plugin-off state instead of a bare list", async () => {
+    const clean = mountWith(ReviewTabBody, {
+      handlers: { ...baseHandlers, "plugin.git.status": () => gitStatus({ staged: [], unstaged: [], untracked: [], files: [] }) },
+    });
+    await settle();
+    expect(clean.wrapper.find('[data-test="review-clean"]').exists()).toBe(true);
+
+    const notRepo = mountWith(ReviewTabBody, {
+      handlers: {
+        ...baseHandlers,
+        "plugin.git.status": () => {
+          throw Object.assign(new Error("not a repository"), { code: "not-a-git-repo" });
+        },
+      },
+    });
+    await settle();
+    expect(notRepo.wrapper.find('[data-test="review-no-repo"]').exists()).toBe(true);
+    expect(notRepo.wrapper.find('[data-test="review-error"]').exists()).toBe(false);
+
+    const off = mountWith(ReviewTabBody, {
+      handlers: {
+        ...baseHandlers,
+        "plugins.list": () => ({ plugins: [{ id: "plugin-git", name: "Git", version: "1", enabled: false, revision: 1, rpcs: [] }] }),
+        "plugin.git.status": () => gitStatus(),
+      },
+    });
+    await off.store.listPlugins();
+    await settle();
+    expect(off.wrapper.find('[data-test="review-plugin-off"]').exists()).toBe(true);
+    expect(off.wrapper.findAll('[data-test="review-row-staged"]')).toHaveLength(0);
+  });
+
+  it("does not read the repository while the tab is inactive", async () => {
+    const { calls } = mountWith(ReviewTabBody, {
+      active: false,
+      handlers: { ...baseHandlers, "plugin.git.status": () => gitStatus() },
+    });
+    await settle();
+    expect(calls("plugin.git.status")).toHaveLength(0);
+  });
+
+  it("restores the expanded file and republishes it through patchState", async () => {
+    const { wrapper, calls } = mountWith(ReviewTabBody, {
+      state: { reviewSelectedPath: "src/b.ts", reviewSelectedGroup: "unstaged" },
+      handlers: {
+        ...baseHandlers,
+        "plugin.git.status": () => gitStatus(),
+        "plugin.git.diff": () => ({ diff: "+x\n", staged: false, truncated: false }),
+      },
+    });
+    await settle();
+    expect(wrapper.find('[data-test="review-diff-unstaged"]').exists()).toBe(true);
+    expect(calls("plugin.git.diff")[0]?.input).toMatchObject({ path: "src/b.ts" });
+
+    await wrapper.get('[data-test="review-row-staged"]').trigger("click");
+    await settle();
+    expect(wrapper.emitted("patchState")).toEqual([[{ reviewSelectedPath: "src/a.ts", reviewSelectedGroup: "staged" }]]);
+  });
+
+  it("reports a failed diff read in place without losing the row list", async () => {
+    const { wrapper } = mountWith(ReviewTabBody, {
+      handlers: {
+        ...baseHandlers,
+        "plugin.git.status": () => gitStatus(),
+        "plugin.git.diff": () => {
+          throw Object.assign(new Error("git diff failed"), { code: "git-failed" });
+        },
+      },
+    });
+    await settle();
+    await wrapper.get('[data-test="review-row-unstaged"]').trigger("click");
+    await settle();
+    expect(wrapper.get('[data-test="review-diff-unstaged"]').text()).toContain("git diff failed");
+    expect(wrapper.findAll('[data-test="review-row-unstaged"]')).toHaveLength(1);
+  });
+});
+
+function pluginHandlers(extra: Record<string, (input: unknown, routing?: unknown) => unknown> = {}) {
+  return {
+    ...baseHandlers,
+    "plugins.list": () => ({
+      plugins: [
+        { id: "plugin-collab-bus", name: "Collab", version: "1", enabled: true, revision: 1, rpcs: [] },
+        { id: "plugin-scheduler", name: "Scheduler", version: "1", enabled: true, revision: 1, rpcs: [] },
+      ],
+    }),
+    ...extra,
+  };
+}
+
+describe("background tasks tab", () => {
+  it("lists running and queued work from live pane state and opens the conversation", async () => {
+    const { wrapper, store } = mountWith(BackgroundTasksTabBody, {
+      handlers: pluginHandlers({ "plugin.collab.list": () => ({ envelopes: [] }), "plugin.scheduler.list": () => ({ jobs: [] }) }),
+    });
+    await store.listPlugins();
+    const pane = store.ensurePane(scope);
+    pane.thread = makeThread({ id: "t1", title: "Main thread" });
+    store.data.activeTurns["i1:t1"] = { scope, turnId: "turn-1", state: "running" };
+    pane.queue = [
+      { id: "q-item-1", threadId: "t1", turnId: "turn-2", kind: "member-turn", state: "queued", dependsOn: [], attempt: 0, revision: 1 },
+      { id: "q-item-2", threadId: "t1", turnId: "turn-3", kind: "member-turn", state: "terminal", dependsOn: [], attempt: 0, revision: 1 },
+    ];
+    await settle();
+
+    const running = wrapper.findAll('[data-test="tasks-row-turn"]');
+    const queued = wrapper.findAll('[data-test="tasks-row-queue"]');
+    expect(running).toHaveLength(1);
+    expect(queued).toHaveLength(1);
+    expect(queued[0]!.text()).toContain("Queued");
+
+    await running[0]!.trigger("click");
+    expect(wrapper.emitted("openScope")).toEqual([[{ instanceId: "i1", threadId: "t1" }]]);
+
+    await wrapper.get('[data-test="tasks-filter-running"]').trigger("click");
+    expect(wrapper.emitted("patchState")).toEqual([[{ backgroundFilter: "running" }]]);
+    expect(wrapper.findAll(".rsb-task-row")).toHaveLength(2);
+  });
+
+  it("cancels a queued item and a running turn through the engine", async () => {
+    const { wrapper, store, calls } = mountWith(BackgroundTasksTabBody, {
+      handlers: pluginHandlers({
+        "plugin.collab.list": () => ({ envelopes: [] }),
+        "plugin.scheduler.list": () => ({ jobs: [] }),
+        "turns.queue.cancel": () => ({ ok: true }),
+        "turns.cancel": () => ({ turn: makeTurn("t1", { id: "turn-1", state: "terminal" }) }),
+      }),
+    });
+    await store.listPlugins();
+    const pane = store.ensurePane(scope);
+    pane.thread = makeThread({ id: "t1", title: "Main thread" });
+    store.data.activeTurns["i1:t1"] = { scope, turnId: "turn-1", state: "running" };
+    pane.queue = [{ id: "q-item-1", threadId: "t1", turnId: "turn-2", kind: "member-turn", state: "queued", dependsOn: [], attempt: 0, revision: 1 }];
+    await settle();
+
+    await wrapper.get('[data-test="tasks-cancel-queue"]').trigger("click");
+    await settle();
+    expect(calls("turns.queue.cancel")[0]?.input).toEqual({ instanceId: "i1", threadId: "t1", queueItemId: "q-item-1" });
+    expect(pane.queue).toHaveLength(0);
+
+    await wrapper.get('[data-test="tasks-cancel-turn"]').trigger("click");
+    await settle();
+    expect(calls("turns.cancel")[0]?.input).toEqual({ instanceId: "i1", threadId: "t1", runId: "turn-1" });
+  });
+
+  it("collects collaboration envelopes and enabled schedules into one ordered list", async () => {
+    const now = Date.now();
+    const { wrapper, store } = mountWith(BackgroundTasksTabBody, {
+      handlers: pluginHandlers({
+        "plugin.collab.list": () => ({
+          envelopes: [
+            {
+              id: "env-1",
+              sourceThreadId: "t9",
+              sourceTitle: "Lead",
+              targetThreadId: "t1",
+              targetTitle: "Main thread",
+              mode: "delegate",
+              status: "running",
+              summary: "Implement the tab",
+              updatedAt: new Date(now).toISOString(),
+            },
+            {
+              id: "env-old",
+              sourceThreadId: "t9",
+              sourceTitle: "Lead",
+              targetThreadId: "t1",
+              targetTitle: "Main thread",
+              mode: "message",
+              status: "completed",
+              summary: "Stale",
+              updatedAt: new Date(now - 6 * 60 * 60_000).toISOString(),
+            },
+          ],
+        }),
+        "plugin.scheduler.list": () => ({
+          jobs: [
+            { id: "job-1", name: "Nightly", threadId: "t1", text: "run tests", trigger: { type: "interval", ms: 3_600_000 }, nextRunAt: now + 5 * 60_000, enabled: true, createdAt: "", updatedAt: "" },
+            { id: "job-off", name: "Paused", threadId: "t1", text: "x", trigger: { type: "interval", ms: 3_600_000 }, nextRunAt: now, enabled: false, createdAt: "", updatedAt: "" },
+          ],
+        }),
+      }),
+    });
+    await store.listPlugins();
+    await settle();
+
+    const kinds = wrapper.findAll(".rsb-task-row").map((row) => row.attributes("data-kind"));
+    expect(kinds).toEqual(["collab", "schedule"]);
+    expect(wrapper.find('[data-test="tasks-row-collab"]').text()).toContain("Delegated");
+    expect(wrapper.find('[data-test="tasks-row-collab"]').text()).not.toContain("Stale");
+    expect(wrapper.find('[data-test="tasks-row-schedule"]').text()).toContain("Nightly");
+    expect(wrapper.find('[data-test="tasks-row-schedule"]').text()).toContain("in 5 min");
+
+    await wrapper.get('[data-test="tasks-filter-scheduled"]').trigger("click");
+    await settle();
+    expect(wrapper.findAll(".rsb-task-row")).toHaveLength(1);
+  });
+
+  it("skips collaboration and scheduler silently when the plugins are off", async () => {
+    const { wrapper, store } = mountWith(BackgroundTasksTabBody, {
+      handlers: {
+        ...baseHandlers,
+        "plugins.list": () => ({ plugins: [] }),
+        "plugin.collab.list": () => {
+          throw Object.assign(new Error("no such rpc"), { code: "unknown-rpc" });
+        },
+        "plugin.scheduler.list": () => {
+          throw Object.assign(new Error("no such rpc"), { code: "unknown-rpc" });
+        },
+      },
+    });
+    await store.listPlugins();
+    await settle();
+    expect(wrapper.find('[data-test="tasks-error"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="tasks-empty"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="tasks-empty"]').text()).toContain("No background tasks");
+  });
+
+  it("localizes both languages and keeps counts in the filter chips", async () => {
+    const { wrapper, store } = mountWith(BackgroundTasksTabBody, {
+      locale: "zh-CN",
+      handlers: pluginHandlers({ "plugin.collab.list": () => ({ envelopes: [] }), "plugin.scheduler.list": () => ({ jobs: [] }) }),
+    });
+    await store.listPlugins();
+    const pane = store.ensurePane(scope);
+    pane.thread = makeThread({ id: "t1", title: "主会话" });
+    store.data.activeTurns["i1:t1"] = { scope, turnId: "turn-1", state: "running" };
+    await settle();
+    expect(wrapper.get('[data-test="tasks-filter-running"]').text()).toContain("运行中");
+    expect(wrapper.get('[data-test="tasks-row-turn"]').text()).toContain("正在运行");
+    expect(wrapper.emitted("titleChange")?.at(-1)?.[0]).toContain("后台");
+  });
+
+  it("does not fetch while inactive", async () => {
+    const { calls, store } = mountWith(BackgroundTasksTabBody, {
+      active: false,
+      handlers: pluginHandlers({ "plugin.collab.list": () => ({ envelopes: [] }), "plugin.scheduler.list": () => ({ jobs: [] }) }),
+    });
+    await store.listPlugins();
+    await settle();
+    expect(calls("plugin.collab.list")).toHaveLength(0);
+    expect(calls("plugin.scheduler.list")).toHaveLength(0);
+  });
+});
+
+function sideChatHandlers(overrides: Record<string, (input: unknown, routing?: unknown) => unknown> = {}) {
+  return {
+    ...baseHandlers,
+    "threads.create": () => ({ thread: makeThread({ id: "side-1", title: "Side chat · Main thread", kind: "direct", workspaceId: "w1" }) }),
+    "turns.send": () => ({ turn: makeTurn("side-1", { id: "turn-side" }), event: { id: "ev-1", threadId: "side-1", seq: 1, kind: "message", payload: { text: "hi" }, createdAt: "" } }),
+    "threads.timeline.get": () => ({ events: [], thread: makeThread({ id: "side-1" }), hasMore: false, nextSeq: 0 }),
+    "threads.archive": () => ({ thread: makeThread({ id: "side-1", status: "archived" }) }),
+    "turns.cancel": () => ({ turn: makeTurn("side-1", { id: "turn-side", state: "terminal" }) }),
+    ...overrides,
+  };
+}
+
+describe("side chat tab", () => {
+  it("creates a side conversation on the first send, inheriting workspace and agent", async () => {
+    const { wrapper, store, calls } = mountWith(SideChatTabBody, {
+      handlers: sideChatHandlers(),
+    });
+    const pane = store.ensurePane(scope);
+    pane.thread = makeThread({
+      id: "t1",
+      title: "Main thread",
+      workspaceId: "w1",
+      executionInstanceId: "i1",
+      switchTarget: { agent: "codex", model: "gpt-5", effort: "high" },
+    });
+    await store.loadWorkspaces(scope);
+    await settle();
+
+    expect(wrapper.find('[data-test="sidechat-empty"]').exists()).toBe(true);
+    await wrapper.get('[data-test="sidechat-input"]').setValue("why did that fail?");
+    await wrapper.get('[data-test="sidechat-send"]').trigger("click");
+    await settle();
+
+    expect(calls("threads.create")[0]?.input).toEqual({
+      instanceId: "i1",
+      kind: "direct",
+      workspace: "w1",
+      agent: "codex",
+      title: "Side chat · Main thread",
+    });
+    expect(calls("turns.send")[0]?.input).toMatchObject({
+      instanceId: "i1",
+      threadId: "side-1",
+      text: "why did that fail?",
+      target: { agent: "codex", model: "gpt-5", effort: "high", executionInstanceId: "i1" },
+    });
+    expect(wrapper.emitted("patchState")).toEqual([[{ sideThreadId: "side-1", sideInstanceId: "i1" }]]);
+    expect((wrapper.get('[data-test="sidechat-input"]').element as HTMLTextAreaElement).value).toBe("");
+  });
+
+  it("reuses a persisted side conversation instead of creating another one", async () => {
+    const { wrapper, calls, store } = mountWith(SideChatTabBody, {
+      state: { sideThreadId: "side-9", sideInstanceId: "i1" },
+      handlers: sideChatHandlers(),
+    });
+    store.ensurePane(scope).thread = makeThread({ id: "t1", title: "Main thread", workspaceId: "w1" });
+    await settle();
+    await wrapper.get('[data-test="sidechat-input"]').setValue("again");
+    await wrapper.get('[data-test="sidechat-send"]').trigger("click");
+    await settle();
+    expect(calls("threads.create")).toHaveLength(0);
+    expect(calls("turns.send")[0]?.input).toMatchObject({ threadId: "side-9", text: "again" });
+  });
+
+  it("sends on Enter but not on Shift+Enter or during IME composition", async () => {
+    const { wrapper, calls, store } = mountWith(SideChatTabBody, { handlers: sideChatHandlers() });
+    store.ensurePane(scope).thread = makeThread({ id: "t1", title: "Main thread", workspaceId: "w1" });
+    await settle();
+    const input = wrapper.get('[data-test="sidechat-input"]');
+    await input.setValue("line");
+
+    await input.trigger("keydown", { key: "Enter", shiftKey: true });
+    await settle();
+    expect(calls("threads.create")).toHaveLength(0);
+
+    const composing = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    Object.defineProperty(composing, "isComposing", { value: true });
+    input.element.dispatchEvent(composing);
+    await settle();
+    expect(calls("threads.create")).toHaveLength(0);
+
+    await input.trigger("keydown", { key: "Enter" });
+    await settle();
+    expect(calls("turns.send")).toHaveLength(1);
+  });
+
+  it("keeps the draft and forgets a half-created thread when the send fails", async () => {
+    const { wrapper, store } = mountWith(SideChatTabBody, {
+      handlers: sideChatHandlers({
+        "turns.send": () => {
+          throw Object.assign(new Error("runtime offline"), { code: "runtime-unavailable" });
+        },
+      }),
+    });
+    store.ensurePane(scope).thread = makeThread({ id: "t1", title: "Main thread", workspaceId: "w1" });
+    await settle();
+    await wrapper.get('[data-test="sidechat-input"]').setValue("keep me");
+    await wrapper.get('[data-test="sidechat-send"]').trigger("click");
+    await settle();
+    expect(wrapper.get('[data-test="sidechat-error"]').text()).toContain("runtime offline");
+    expect((wrapper.get('[data-test="sidechat-input"]').element as HTMLTextAreaElement).value).toBe("keep me");
+    expect(wrapper.emitted("patchState")).toEqual([
+      [{ sideThreadId: "side-1", sideInstanceId: "i1" }],
+      [{ sideThreadId: null, sideInstanceId: null }],
+    ]);
+  });
+
+  it("renders the kernel's real message, stream and settled shapes", async () => {
+    const { wrapper, store, fake } = mountWith(SideChatTabBody, {
+      state: { sideThreadId: "side-1", sideInstanceId: "i1" },
+      handlers: sideChatHandlers(),
+    });
+    const sideScope: ThreadScope = { instanceId: "i1", threadId: "side-1" };
+    const pane = store.ensurePane(sideScope);
+    pane.timelineLoaded = true;
+    fake.emit({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "side-1",
+      seq: 1,
+      event: { id: "e1", threadId: "side-1", seq: 1, kind: "message", payload: { text: "what changed?" }, createdAt: "" } as never,
+    });
+    fake.emit({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "side-1",
+      seq: 2,
+      event: { id: "e2", threadId: "side-1", seq: 2, turnId: "turn-side", kind: "trace", payload: { stream: { type: "prompt.segment", text: "The " } }, createdAt: "" } as never,
+    });
+    fake.emit({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "side-1",
+      seq: 3,
+      event: { id: "e3", threadId: "side-1", seq: 3, turnId: "turn-side", kind: "trace", payload: { stream: { type: "prompt.segment", text: "answer." } }, createdAt: "" } as never,
+    });
+    await settle();
+    expect(wrapper.get('[data-test="sidechat-row-user"]').text()).toContain("what changed?");
+    expect(wrapper.get('[data-test="sidechat-row-assistant"]').text()).toContain("The answer.");
+
+    fake.emit({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "side-1",
+      seq: 4,
+      event: { id: "e4", threadId: "side-1", seq: 4, turnId: "turn-side", kind: "lifecycle", payload: { action: "turn.settled", status: "completed", result: { text: "Final answer." } }, createdAt: "" } as never,
+    });
+    await settle();
+    const assistantRows = wrapper.findAll('[data-test="sidechat-row-assistant"]');
+    expect(assistantRows).toHaveLength(1);
+    expect(assistantRows[0]!.text()).toContain("Final answer.");
+    expect(assistantRows[0]!.text()).not.toContain("The answer.");
+  });
+
+  it("stops a running reply through turns.cancel", async () => {
+    const sideScope: ThreadScope = { instanceId: "i1", threadId: "side-1" };
+    const { wrapper, calls } = mountWith(SideChatTabBody, {
+      state: { sideThreadId: "side-1", sideInstanceId: "i1" },
+      handlers: sideChatHandlers(),
+      prepare: (store) => {
+        store.ensurePane(sideScope).timelineLoaded = true;
+        store.data.activeTurns["i1:side-1"] = { scope: sideScope, turnId: "turn-side", state: "running" };
+      },
+    });
+    await settle();
+    await wrapper.get('[data-test="sidechat-stop"]').trigger("click");
+    await settle();
+    expect(calls("turns.cancel")[0]?.input).toEqual({ instanceId: "i1", threadId: "side-1", runId: "turn-side" });
+  });
+
+  it("clears to start over by archiving the old side conversation", async () => {
+    const { wrapper, store, calls } = mountWith(SideChatTabBody, {
+      state: { sideThreadId: "side-1", sideInstanceId: "i1" },
+      handlers: sideChatHandlers(),
+    });
+    store.ensurePane({ instanceId: "i1", threadId: "side-1" }).timelineLoaded = true;
+    await settle();
+    await wrapper.get('[data-test="sidechat-reset"]').trigger("click");
+    await settle();
+    expect(calls("threads.archive")[0]?.input).toMatchObject({ instanceId: "i1", threadId: "side-1", archived: true });
+    expect(wrapper.emitted("patchState")).toEqual([[{ sideThreadId: null, sideInstanceId: null }]]);
+    expect(wrapper.find('[data-test="sidechat-empty"]').exists()).toBe(true);
+  });
+
+  it("promotes the side conversation and never touches the main scope", async () => {
+    const { wrapper, store } = mountWith(SideChatTabBody, {
+      state: { sideThreadId: "side-1", sideInstanceId: "i1" },
+      handlers: sideChatHandlers(),
+    });
+    store.ensurePane({ instanceId: "i1", threadId: "side-1" }).timelineLoaded = true;
+    await settle();
+    await wrapper.get('[data-test="sidechat-promote"]').trigger("click");
+    expect(wrapper.emitted("openScope")).toEqual([[{ instanceId: "i1", threadId: "side-1" }]]);
+  });
+
+  it("explains what to do when no conversation is open", async () => {
+    const fake = fakeClient(baseHandlers as never);
+    const store = createThreadEngine(fake.client);
+    const wrapper = track(mount(SideChatTabBody, {
+      props: { store, scope: null, tabId: "tab-1", active: true },
+      attachTo: document.body,
+    }));
+    await settle();
+    expect(wrapper.find('[data-test="sidechat-no-scope"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="sidechat-input"]').attributes("disabled")).toBeDefined();
+  });
+});
