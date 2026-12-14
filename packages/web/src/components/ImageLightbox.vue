@@ -2,8 +2,10 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
+  Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Download,
   Expand,
   FileWarning,
@@ -14,6 +16,7 @@ import {
   X,
 } from "lucide-vue-next";
 import { closeLightbox, stepLightbox, useImageLightbox } from "../lib/use-image-lightbox";
+import { copyImageAsPng } from "../lib/image-clipboard";
 import { useModalA11y } from "../lib/use-modal-a11y";
 import { navigateBack } from "../lib/mobile-back";
 import { useIsMobile } from "../lib/use-dropdown";
@@ -45,6 +48,11 @@ const imageLoading = ref(true);
 const imageFailed = ref(false);
 const retryKey = ref(0);
 const chromeVisible = ref(true);
+const copyBusy = ref(false);
+const copyFeedback = ref<"" | "copied" | "failed">("");
+let copyEpoch = 0;
+let copyTimer: number | null = null;
+let disposed = false;
 const dragging = ref(false);
 const wheeling = ref(false);
 let lastMobileDoubleAt = 0;
@@ -65,6 +73,9 @@ const labels = computed(() => {
     fit: zh ? "适应窗口" : "Fit to window",
     actual: zh ? "原始大小" : "Actual size",
     zoomLevel: zh ? "缩放比例" : "Zoom level",
+    copy: zh ? "复制图片" : "Copy image",
+    copied: zh ? "图片已复制" : "Image copied",
+    copyFailed: zh ? "复制失败" : "Copy failed",
   };
 });
 
@@ -182,6 +193,21 @@ function onKeydown(event: KeyboardEvent): void {
     resetViewport();
     return;
   }
+  if (
+    (event.metaKey || event.ctrlKey)
+    && !event.altKey
+    && !event.shiftKey
+    && event.key.toLowerCase() === "c"
+    && !event.isComposing
+    && event.keyCode !== 229
+    && !imageLoading.value
+    && !imageFailed.value
+    && !window.getSelection()?.toString()
+  ) {
+    event.preventDefault();
+    void copyImage();
+    return;
+  }
   if (event.metaKey || event.ctrlKey) return;
   if (event.key === "ArrowLeft" && hasPrev.value) {
     event.preventDefault();
@@ -262,6 +288,61 @@ async function saveImage(): Promise<void> {
   anchor.click();
   anchor.remove();
   if (objectUrl) window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1_000);
+}
+
+const copyFeedbackLabel = computed(() =>
+  copyFeedback.value === "copied"
+    ? labels.value.copied
+    : copyFeedback.value === "failed"
+      ? labels.value.copyFailed
+      : "",
+);
+const copyButtonLabel = computed(() =>
+  copyFeedback.value === "copied"
+    ? labels.value.copied
+    : copyFeedback.value === "failed"
+      ? labels.value.copyFailed
+      : labels.value.copy,
+);
+
+function clearCopyTimer(): void {
+  if (copyTimer !== null) {
+    window.clearTimeout(copyTimer);
+    copyTimer = null;
+  }
+}
+
+function resetCopyState(): void {
+  copyEpoch += 1;
+  clearCopyTimer();
+  copyBusy.value = false;
+  copyFeedback.value = "";
+}
+
+async function copyImage(): Promise<void> {
+  const targetSrc = src.value;
+  if (!targetSrc || copyBusy.value || imageLoading.value || imageFailed.value) return;
+  const epoch = ++copyEpoch;
+  const isCurrent = () => !disposed && epoch === copyEpoch;
+  copyBusy.value = true;
+  copyFeedback.value = "";
+  clearCopyTimer();
+  try {
+    await copyImageAsPng({ src: targetSrc, image: imageEl.value, isCurrent });
+    if (!isCurrent()) return;
+    copyFeedback.value = "copied";
+  } catch {
+    if (!isCurrent()) return;
+    copyFeedback.value = "failed";
+  } finally {
+    if (isCurrent()) {
+      copyBusy.value = false;
+      copyTimer = window.setTimeout(() => {
+        copyTimer = null;
+        if (isCurrent()) copyFeedback.value = "";
+      }, 1800);
+    }
+  }
 }
 
 function close(): void {
@@ -544,6 +625,7 @@ function onPointerCancel(): void {
 }
 
 watch(src, () => {
+  resetCopyState();
   resetViewport();
   imageLoading.value = true;
   imageFailed.value = false;
@@ -560,6 +642,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
+  resetCopyState();
   clearTapTimer();
   if (wheelIdleTimer !== null) window.clearTimeout(wheelIdleTimer);
 });
@@ -627,19 +711,43 @@ onBeforeUnmount(() => {
           <X :size="isMobile ? 20 : 16" aria-hidden="true" />
         </button>
         <div class="lightbox-title" :title="title" data-test="lightbox-label">{{ title }}</div>
-        <a
-          v-if="current && !imageLoading && !imageFailed"
-          class="lightbox-icon lightbox-save"
-          :href="src"
-          :download="downloadName"
-          :aria-label="labels.save"
-          :title="labels.save"
-          data-test="lightbox-download"
-          @click.prevent.stop="saveImage"
-        >
-          <Download :size="isMobile ? 20 : 16" aria-hidden="true" />
-        </a>
+        <div v-if="current && !imageLoading && !imageFailed" class="lightbox-header-actions">
+          <button
+            type="button"
+            class="lightbox-icon lightbox-copy"
+            :aria-label="copyButtonLabel"
+            :title="copyButtonLabel"
+            :disabled="copyBusy"
+            data-test="lightbox-copy"
+            @pointerdown.stop
+            @click.stop="copyImage"
+          >
+            <LoaderCircle v-if="copyBusy" class="lightbox-spinner" :size="isMobile ? 20 : 16" aria-hidden="true" />
+            <Check v-else-if="copyFeedback === 'copied'" :size="isMobile ? 20 : 16" aria-hidden="true" />
+            <Copy v-else :size="isMobile ? 20 : 16" aria-hidden="true" />
+          </button>
+          <a
+            class="lightbox-icon lightbox-save"
+            :href="src"
+            :download="downloadName"
+            :aria-label="labels.save"
+            :title="labels.save"
+            data-test="lightbox-download"
+            @click.prevent.stop="saveImage"
+          >
+            <Download :size="isMobile ? 20 : 16" aria-hidden="true" />
+          </a>
+        </div>
       </header>
+
+      <div
+        v-if="copyFeedback"
+        class="lightbox-copy-status"
+        :class="{ 'is-error': copyFeedback === 'failed' }"
+        data-test="lightbox-copy-status"
+        role="status"
+        aria-live="polite"
+      >{{ copyFeedbackLabel }}</div>
 
       <span
         v-if="isMobile && chromeVisible && counter && (hasPrev || hasNext)"
@@ -828,6 +936,37 @@ onBeforeUnmount(() => {
 .lightbox-icon:hover {
   background: rgba(255, 255, 255, 0.18);
 }
+.lightbox-icon:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+.lightbox-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  order: 3;
+}
+.lightbox-copy-status {
+  position: absolute;
+  top: calc(max(12px, env(safe-area-inset-top)) + 44px);
+  right: max(16px, env(safe-area-inset-right));
+  z-index: 3;
+  padding: 6px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+  background: rgba(28, 28, 30, 0.78);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: none;
+  -webkit-backdrop-filter: blur(16px) saturate(1.3);
+  backdrop-filter: blur(16px) saturate(1.3);
+}
+.lightbox-copy-status.is-error {
+  border-color: rgba(255, 120, 110, 0.55);
+  color: #ffd9d4;
+}
 
 .lightbox-icon:active {
   transform: scale(0.94);
@@ -989,7 +1128,7 @@ onBeforeUnmount(() => {
 
   .lightbox-header {
     display: grid;
-    grid-template-columns: 44px minmax(0, 1fr) 44px;
+    grid-template-columns: 44px minmax(0, 1fr) auto;
     min-height: 56px;
     padding: max(10px, env(safe-area-inset-top)) 12px 10px;
   }
@@ -1013,8 +1152,16 @@ onBeforeUnmount(() => {
     backdrop-filter: blur(16px) saturate(1.3);
   }
 
-  .lightbox-save {
+  .lightbox-header-actions {
     order: 3;
+    justify-self: end;
+  }
+  .lightbox-copy-status {
+    top: calc(max(10px, env(safe-area-inset-top)) + 56px);
+    right: 12px;
+    min-height: 44px;
+    display: flex;
+    align-items: center;
   }
 
   .lightbox-icon {
