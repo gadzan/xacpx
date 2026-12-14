@@ -273,6 +273,17 @@ await client.rpc("plugins.set", { pluginId: "plugin-memory", enabled: false });
 
 后续经授权的派发接入角色的 `executionThreadId`；本插件只创建目标与分工身份。
 
+#### 运行回执插件
+
+`plugin-run-receipts` 是官方默认启用的 Plugin Host 条目（RPC 前缀 `plugin.run-receipts.*`；可用 `plugins.set` 停用）。首片只记录已验证团队目标下的固定项目测试结果，不是通用工作流引擎，不注册 MCP 工具或调度器。生产环境尚未接入测试 provider，因此运行会以 `provider-unavailable` 拒绝，不会执行用户项目也不会报绿。
+
+- `plugin.run-receipts.run { instanceId, goalId, stepKey? }` 返回 `{ receipt, report? }`；`get { instanceId, runId }` 返回 `{ receipt, reports }`；`list { instanceId, goalId, stepKey?, limit? }` 返回 `{ receipts }`；`report.get { instanceId, runId, name? }` 返回 `{ reports }`。
+- 只接受固定的项目测试步骤：默认 `verify`，或宿主通过 `runReceipts.stepKey` 固定的唯一名称。客户端传入 `deploy` 等其他步骤会以 `unsupported-step` 拒绝；不声称验证了具体派单步骤。
+- 测试仅通过宿主注入的 `runReceipts.provider` 执行，插件自身不启动 shell，也不接受客户端或 Agent 传入的命令、路径、退出码、提交或报告。运行时从团队契约读取目标持久化的 `executionWorkspaceId`，并每次都重新按原 session 权限核对该工作区，绝不回退到 Lead 私有工作区。目标缺失、执行项目缺失/失效/私有、Lead 已归档或团队插件不可用时，都在调用 provider 前拒绝。宿主注入的 `verifyTask` 同样按真实 workspace 行与该权限边界核准。
+- Provider 返回 `{ exitCode, output, before: { head, dirty }, after: { head, dirty } }`，前后快照由宿主在固定测试命令执行前后立即采样。仅当两端都是完整 SHA、两端均干净、两端提交相同且退出码为 0 时才 `passed`；干净且提交相同的非零退出为 `failed`；版本未知或非法、运行中切换提交、期间任一时刻脏树、结果形状非法或 provider 异常均 `uncovered`。测试中修改受跟踪文件或切到另一个提交后仍 exit 0 也绝不会变绿。
+- 每次运行拥有独立回执与按运行 ID 不可覆盖的报告快照；后续运行修改同名报告不会覆盖旧版，旧版仍可按原运行 ID 读回。报告内容有上限并带 `truncated` 标记。
+- `list`、`get`、`report.get` 是按实例、目标与运行 ID 的只读历史：Lead 归档、团队插件离线或目标当前不可执行时仍可读取，跨实例请求仍被拒绝。`run` 单独校验当前目标、执行项目和执行授权。
+
 ### 它组合的核心，而不是替换核心
 
 一个 SQLite 数据库仍然拥有全部 Thread。九张核心表是 `workspaces`、`threads`、`profiles`、`members`、`turns`、`work_items`、`attempts`、`events`、`receipts`；公开接口仍是 44 个 Schema 类型化 Core RPC。

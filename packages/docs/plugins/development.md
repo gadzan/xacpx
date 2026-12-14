@@ -272,6 +272,17 @@ Both registrations bind to the caller's Cordis fiber and unload with that plugin
 
 Later authorized dispatch attaches to the role's `executionThreadId`; this block only creates the goal and division identity.
 
+#### Run receipts block
+
+`plugin-run-receipts` is an official, default-enabled Plugin Host entry (`plugin.run-receipts.*`; disable it with `plugins.set`). Its first slice records the result of a fixed project test under a verified team goal only; it is not a general workflow engine and registers no MCP tool or scheduler. Production wires no test provider yet, so runs fail with `provider-unavailable` and cannot execute a user project or report green.
+
+- `plugin.run-receipts.run { instanceId, goalId, stepKey? }` returns `{ receipt, report? }`. `get { instanceId, runId }` returns `{ receipt, reports }`; `list { instanceId, goalId, stepKey?, limit? }` returns `{ receipts }`; `report.get { instanceId, runId, name? }` returns `{ reports }`.
+- Only the fixed project test step is accepted: `verify` by default, or one host-fixed name from `runReceipts.stepKey`. A client step such as `deploy` is rejected with `unsupported-step`; no dispatched work-item step is claimed.
+- Tests run only through the host-injected `runReceipts.provider` seam. The plugin never launches a shell or accepts a command, path, exit code, commit or report from a client or agent. Run resolves the goal's stored `executionWorkspaceId` from the team contract and re-checks the original session permission on that workspace every time; it never falls back to the Lead's private workspace. A missing goal, missing project, revoked/private project, archived Lead or unavailable team block is refused before the provider runs. A host `verifyTask` override is still checked against the actual workspace row and that permission boundary.
+- The provider returns `{ exitCode, output, before: { head, dirty }, after: { head, dirty } }`, with both snapshots taken by the host immediately before and after the fixed test command. A receipt is `passed` only when both commits are known full SHAs, both ends are clean, and the commits are identical with exit code 0; a clean matching nonzero run is `failed`. Unknown/invalid versions, a commit change during the run, a dirty tree before or after, an invalid provider result or provider error is `uncovered`. In particular a test that mutates a tracked file or checks out another commit and still exits 0 is never green.
+- Each run gets its own receipt and an immutable report snapshot keyed by run id; changing a same-named report in a later run never overwrites the old one, which stays readable by its original run id. Report content is capped with a `truncated` flag.
+- `list`, `get` and `report.get` are read-only by instance, goal and run id: they stay available when the Lead is archived, the team block is offline, or the target is no longer executable, and cross-instance requests are still rejected. `run` is separate and always requires current goal/project/execution authorization.
+
 ### The core it composes, not replaces
 
 One SQLite database still owns every Thread. Its nine core tables are `workspaces`, `threads`, `profiles`, `members`, `turns`, `work_items`, `attempts`, `events`, and `receipts`; the public surface remains 44 schema-typed Core RPCs.

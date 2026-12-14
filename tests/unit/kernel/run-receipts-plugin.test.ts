@@ -34,6 +34,11 @@ let root = "";
 let repo = "";
 let kernel: Booted;
 let provider: ReturnType<typeof realProvider> | undefined;
+let gitEnv: Record<string, string> | undefined;
+
+function spawnEnv(): NodeJS.ProcessEnv {
+  return gitEnv ? { ...process.env, ...gitEnv } : process.env;
+}
 
 function outputText(value: string | Uint8Array | undefined): string {
   if (value === undefined) return "";
@@ -41,7 +46,7 @@ function outputText(value: string | Uint8Array | undefined): string {
 }
 
 function git(cwd: string, args: string[]): string {
-  const result = Bun.spawnSync(["git", ...args], { cwd });
+  const result = Bun.spawnSync(["git", ...args], { cwd, env: spawnEnv() });
   if (result.exitCode !== 0) {
     throw new Error(`git ${args.join(" ")} failed: ${outputText(result.stderr)}`);
   }
@@ -91,7 +96,7 @@ function realProvider(forcedExitCodes?: number[]): RunReceiptTestProvider & {
       if (forced !== undefined) {
         return { exitCode: forced, output: `forced run ${calls.length}`, before, after: snapshot(input.workspacePath) };
       }
-      const result = Bun.spawnSync(["bun", "test"], { cwd: input.workspacePath });
+      const result = Bun.spawnSync(["bun", "test"], { cwd: input.workspacePath, env: spawnEnv() });
       return {
         exitCode: result.exitCode ?? 1,
         output: `${outputText(result.stdout)}${outputText(result.stderr)}`,
@@ -205,6 +210,7 @@ async function list(goalId: string): Promise<RunReceipt[]> {
 }
 
 async function cleanup(): Promise<void> {
+  if (!root || !root.startsWith(tmpdir())) return;
   for (let attempt = 0; attempt < 20; attempt += 1) {
     try { rmSync(root, { recursive: true, force: true }); return; } catch { await Bun.sleep(25); }
   }
@@ -363,40 +369,60 @@ describe("run receipts plugin", () => {
     expect(git(repo, ["status", "--porcelain"])).toContain("tracked.txt");
   });
 
-  test("a test that switches to another clean commit and exits zero is uncovered", async () => {
-    root = mkdtempSync(join(tmpdir(), "xacpx-run-receipts-switch-"));
-    makeRepo();
-    writeRepoFile("sample.test.ts", [
-      'import { spawnSync } from "node:child_process";',
-      'import { expect, test } from "bun:test";',
-      'test("switches commit", () => {',
-      '  const result = spawnSync("git", ["checkout", "-q", "other"], { cwd: process.cwd() });',
-      '  expect(result.status).toBe(0);',
-      '});',
-      "",
-    ].join("\n"));
-    writeRepoFile("other.txt", "A\n");
-    commit("A with switcher");
-    const headA = git(repo, ["rev-parse", "HEAD"]);
-    git(repo, ["checkout", "-q", "-b", "other"]);
-    writeRepoFile("other.txt", "B\n");
-    commit("B");
-    git(repo, ["checkout", "-q", "master"]);
-    expect(git(repo, ["rev-parse", "HEAD"])).toBe(headA);
-    expect(git(repo, ["status", "--porcelain"])).toBe("");
+  test("a test that switches to another clean commit and exits zero is uncovered under both default branch names", async () => {
+    for (const defaultBranch of ["master", "main"]) {
+      root = mkdtempSync(join(tmpdir(), `xacpx-run-receipts-switch-${defaultBranch}-`));
+      const configPath = join(root, "gitconfig");
+      writeFileSync(configPath, `[init]\n\tdefaultBranch = ${defaultBranch}\n`);
+      // Isolate the Git config to this test process; never touch the user's settings.
+      gitEnv = { GIT_CONFIG_GLOBAL: configPath, GIT_CONFIG_NOSYSTEM: "1" };
+      try {
+        makeRepo();
+        expect(git(repo, ["symbolic-ref", "--short", "HEAD"])).toBe(defaultBranch);
+        writeRepoFile("sample.test.ts", [
+          'import { spawnSync } from "node:child_process";',
+          'import { expect, test } from "bun:test";',
+          'test("switches commit", () => {',
+          '  const result = spawnSync("git", ["checkout", "-q", "other"], { cwd: process.cwd() });',
+          '  expect(result.status).toBe(0);',
+          '});',
+          "",
+        ].join("\n"));
+        writeRepoFile("other.txt", "A\n");
+        commit("A with switcher");
+        const headA = git(repo, ["rev-parse", "HEAD"]);
+        git(repo, ["checkout", "-q", "-b", "other"]);
+        writeRepoFile("other.txt", "B\n");
+        commit("B");
+        // Return to the saved commit instead of assuming a default branch name.
+        git(repo, ["checkout", "-q", headA]);
+        expect(git(repo, ["rev-parse", "HEAD"])).toBe(headA);
+        expect(git(repo, ["status", "--porcelain"])).toBe("");
 
-    provider = realProvider();
-    await boot(provider);
-    const lead = await createLead();
-    const goalId = await createGoal(lead);
+        provider = realProvider();
+        await boot(provider);
+        const lead = await createLead();
+        const goalId = await createGoal(lead);
 
-    const result = await run(goalId);
-    expect(result.receipt.status).toBe("uncovered");
-    expect(result.receipt.reason).toBe("version-changed");
-    expect(result.receipt.exitCode).toBe(0);
-    expect(git(repo, ["rev-parse", "HEAD"])).not.toBe(headA);
-    expect(git(repo, ["status", "--porcelain"])).toBe("");
-    expect(provider.calls).toHaveLength(1);
+        const result = await run(goalId);
+        expect(result.receipt.status).toBe("uncovered");
+        expect(result.receipt.reason).toBe("version-changed");
+        expect(result.receipt.exitCode).toBe(0);
+        expect(git(repo, ["rev-parse", "HEAD"])).not.toBe(headA);
+        expect(git(repo, ["status", "--porcelain"])).toBe("");
+        expect(provider.calls).toHaveLength(1);
+      } finally {
+        gitEnv = undefined;
+        if (kernel) {
+          await kernel.stop();
+          kernel = undefined as unknown as Booted;
+        }
+        await cleanup();
+        root = "";
+        repo = "";
+        provider = undefined;
+      }
+    }
   });
 
   test("only the fixed host verify step is accepted; deploy cannot be marked green", async () => {
