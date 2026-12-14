@@ -27,9 +27,15 @@ async function showSidebar(page: Page): Promise<void> {
   await expect(sidebar).toHaveClass(/is-open/);
 }
 
-/** The bots section head carries a small `+` that opens the create menu. */
+/** The bots section head carries a small `+` that opens the create menu when the
+ *  workbench talks to one machine; with several machines each instance header
+ *  owns that same `+`, so accept whichever one this host renders. */
 async function openCreateMenu(page: Page): Promise<void> {
-  await page.getByTestId("sidebar-bots-create-trigger").click();
+  const sectionTrigger = page.getByTestId("sidebar-bots-create-trigger");
+  const trigger = (await sectionTrigger.count())
+    ? sectionTrigger.first()
+    : page.locator('[data-test^="sidebar-bots-create-trigger-"]').first();
+  await trigger.click();
   await expect(page.getByTestId("sidebar-bots-menu-panel")).toBeVisible();
 }
 
