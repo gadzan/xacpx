@@ -12,11 +12,13 @@ const props = withDefaults(defineProps<{
   hasMore?: boolean;
   /** Existing older-page load is in flight; entry stays visible but disabled. */
   loadingOlder?: boolean;
+  caseSensitive?: boolean;
   locale?: ThreadLocale | string;
-}>(), { activeIndex: 0, hasMore: false, loadingOlder: false });
+}>(), { activeIndex: 0, hasMore: false, loadingOlder: false, caseSensitive: false });
 
 const emit = defineEmits<{
   "update:query": [value: string];
+  "update:caseSensitive": [value: boolean];
   previous: [];
   next: [];
   close: [];
@@ -31,6 +33,8 @@ const dialogLabel = computed(() => copy("Find in conversation", "在对话中查
 const previousLabel = computed(() => copy("Previous match", "上一个匹配"));
 const nextLabel = computed(() => copy("Next match", "下一个匹配"));
 const closeLabel = computed(() => copy("Close find", "关闭查找"));
+const clearLabel = computed(() => copy("Clear search", "清空搜索"));
+const caseLabel = computed(() => copy("Match case (Alt+C)", "区分大小写 (Alt+C)"));
 
 const inputRef = ref<HTMLInputElement | null>(null);
 const composing = ref(false);
@@ -78,7 +82,24 @@ function onCompositionEnd(event: CompositionEvent): void {
   emit("update:query", value);
 }
 
+function clearSearch(): void {
+  composing.value = false;
+  composedValue = null;
+  emit("update:query", "");
+  focusInput();
+}
+
+function toggleCase(): void {
+  emit("update:caseSensitive", !props.caseSensitive);
+}
+
 function onKeydown(event: KeyboardEvent): void {
+  if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+    && event.key.toLowerCase() === "c" && !event.isComposing && event.keyCode !== 229) {
+    event.preventDefault();
+    toggleCase();
+    return;
+  }
   if (event.key === "Escape") {
     if (event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
@@ -120,6 +141,24 @@ onMounted(focusInput);
       @compositionstart="onCompositionStart"
       @compositionend="onCompositionEnd"
     />
+    <button
+      v-if="query.length > 0"
+      type="button"
+      class="find-in-thread-button"
+      data-test="find-in-thread-clear"
+      :aria-label="clearLabel"
+      :title="clearLabel"
+      @click="clearSearch"
+    ><X :size="13" aria-hidden="true" /></button>
+    <button
+      type="button"
+      class="find-in-thread-button find-in-thread-case"
+      data-test="find-in-thread-case"
+      :aria-pressed="caseSensitive"
+      :aria-label="caseLabel"
+      :title="caseLabel"
+      @click="toggleCase"
+    >Aa</button>
     <span
       class="find-in-thread-count"
       data-test="find-in-thread-count"
@@ -280,6 +319,17 @@ onMounted(focusInput);
 .find-in-thread-button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+
+.find-in-thread-case {
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.find-in-thread-case[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 @keyframes find-in-thread-in {
