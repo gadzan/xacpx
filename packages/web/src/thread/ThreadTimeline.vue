@@ -1004,9 +1004,20 @@ let autoLoadChain = 0;
  *  same to a scroll event, and treating them as intent pulled a round the
  *  reader never asked for. */
 let readerScrolled = false;
+/** Drop any pending prepend compensation. A reader gesture owns the viewport
+ *  from that moment: a frame still pulling `scrollTop` back to the anchor would
+ *  cancel their scroll outright. */
+function releasePrependAnchor(): void {
+  if (anchorFrame !== null) {
+    cancelAnimationFrame(anchorFrame);
+    anchorFrame = null;
+  }
+  prependAnchor = null;
+}
 /** A real gesture re-arms the chain; a prepend that anchors the viewport
  *  further down would otherwise disable auto-load until the next page turn. */
 function armAutoLoad(): void {
+  releasePrependAnchor();
   readerScrolled = true;
   autoLoadChain = 0;
 }
@@ -1203,7 +1214,7 @@ onBeforeUnmount(() => {
   widthObserver?.disconnect();
   widthObserver = null;
   if (collapseRaf !== null) { cancelAnimationFrame(collapseRaf); collapseRaf = null; }
-  if (anchorFrame !== null) { cancelAnimationFrame(anchorFrame); anchorFrame = null; }
+  releasePrependAnchor();
   document.removeEventListener("keydown", onFindEscape, true);
   document.removeEventListener("focusin", onFindFocusIn, true);
   document.removeEventListener("keydown", onTimelineKeydown);

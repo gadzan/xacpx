@@ -29,6 +29,16 @@ function rounds(count: number): ThreadEvent[] {
   return events;
 }
 
+/** A page from before the window: distinct negative seqs, one full round. */
+function olderRound(): ThreadEvent[] {
+  return [
+    makeEvent("t1", -4, { payload: { text: "older question", role: "user" } }),
+    makeEvent("t1", -3, { kind: "trace", payload: { text: "older step", role: "assistant" } }),
+    makeEvent("t1", -2, { payload: { text: "older answer", role: "assistant" } }),
+    makeEvent("t1", -1, { kind: "lifecycle", payload: { action: "turn.completed" } }),
+  ];
+}
+
 function mountTimeline(props: Record<string, unknown> = {}): VueWrapper {
   const host = document.createElement("div");
   document.body.appendChild(host);
@@ -137,13 +147,7 @@ describe("timeline automatic older loading", () => {
 
     // A page lands above: the anchored row is now three rows further down,
     // and markdown keeps growing for a frame or two.
-    const olderRound = [
-      makeEvent("t1", -4, { payload: { text: "older question", role: "user" } }),
-      makeEvent("t1", -3, { kind: "trace", payload: { text: "older step", role: "assistant" } }),
-      makeEvent("t1", -2, { payload: { text: "older answer", role: "assistant" } }),
-      makeEvent("t1", -1, { kind: "lifecycle", payload: { action: "turn.completed" } }),
-    ];
-    await wrapper.setProps({ events: [...olderRound, ...rounds(2)] });
+    await wrapper.setProps({ events: [...olderRound(), ...rounds(2)] });
     await nextTick();
     layout((index) => index * 100 + 300);
     await new Promise((resolve) => setTimeout(resolve, 120));
@@ -152,6 +156,39 @@ describe("timeline automatic older loading", () => {
     const stillThere = (wrapper.get(".thread-timeline-list").element as HTMLElement)
       .querySelector(`[data-event-seq="${anchorSeq}"]`);
     expect(stillThere).not.toBeNull();
+  });
+
+  it("stops compensating the moment the reader takes over", async () => {
+    const wrapper = mountTimeline();
+    await settle();
+    const scroller = scrollerOf(wrapper);
+    scroller.getBoundingClientRect = () => ({ top: 0 } as DOMRect);
+    const layout = (offsetOf: (index: number) => number) => {
+      const list = wrapper.get(".thread-timeline-list").element as HTMLElement;
+      Array.from(list.children).forEach((child, index) => {
+        (child as HTMLElement).getBoundingClientRect = () => ({ top: offsetOf(index), bottom: offsetOf(index) + 100 } as DOMRect);
+      });
+    };
+    layout((index) => index * 100);
+    stubMetrics(wrapper, 0, 2000);
+    await gesture(wrapper);
+    await scroller.dispatchEvent(new Event("scroll"));
+    await settle();
+    expect(wrapper.emitted("loadOlder")).toHaveLength(1);
+
+    await wrapper.setProps({ events: [...olderRound(), ...rounds(2)] });
+    await nextTick();
+    layout((index) => index * 100 + 300);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    // The window is open and the anchor has already pulled the viewport down.
+    expect(scroller.scrollTop).toBeGreaterThanOrEqual(299);
+
+    // The reader drags while layout is still settling: their position wins.
+    await wrapper.get('[data-test="thread-timeline"]').trigger("wheel");
+    scroller.scrollTop = 120;
+    layout((index) => index * 100 + 300);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(scroller.scrollTop).toBe(120);
   });
 
   it("ignores a scroll the reader never made, such as the opening position", async () => {
