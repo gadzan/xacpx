@@ -27,6 +27,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   patchState: [patch: Record<string, unknown>];
   openScope: [scope: ThreadScope];
+  split: [scope: ThreadScope];
+  "open-scheduled": [];
   titleChange: [title: string];
 }>();
 
@@ -124,8 +126,18 @@ function choose(thread: Thread): void {
 
 function unbind(): void {
   emit("patchState", { instanceId: "", threadId: "" });
+  emit("titleChange", "");
   targetMissing.value = false;
   void nextTick(() => searchRef.value?.focus({ preventScroll: true }));
+}
+
+/** The embedded pane reports its own conversation gone (deleted/removed). Only
+ *  the split bound to that very scope releases itself back to the picker; the
+ *  host's main pane is a different surface and is never told to close. */
+function onTargetGone(scope: ThreadScope): void {
+  const target = targetScope.value;
+  if (!target || target.instanceId !== scope.instanceId || target.threadId !== scope.threadId) return;
+  unbind();
 }
 
 function openInMain(): void {
@@ -249,7 +261,11 @@ defineExpose({ refresh: syncBinding });
           :locale="locale"
           :auto-load="active"
           :shortcut-active="active && splitFocused"
-          @open-scope="emit('openScope', $event)"
+          @open="emit('openScope', $event)"
+          @split="emit('split', $event)"
+          @open-scheduled="emit('open-scheduled')"
+          @deleted="onTargetGone($event)"
+          @removed="onTargetGone($event)"
         />
       </div>
     </template>

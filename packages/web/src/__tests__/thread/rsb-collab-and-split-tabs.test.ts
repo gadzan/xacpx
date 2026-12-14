@@ -391,4 +391,67 @@ describe("SplitThreadTabBody (right-sidebar split conversation)", () => {
     expect(need("split-thread-picker")).toBeTruthy();
     expect(wrapper.emitted("openScope")).toBeUndefined();
   });
+
+  it("relays the embedded pane's real emits: open, split and scheduled tasks", async () => {
+    const { store } = collabStore();
+    const wrapper = mountBody(store, {
+      tabId: "split-wiring",
+      state: { instanceId: "i1", threadId: "t-session" },
+    }, SplitThreadTabBody);
+    await flushPromises();
+    await flushPromises();
+
+    const pane = wrapper.findComponent(ThreadPane);
+    expect(pane.exists()).toBe(true);
+    pane.vm.$emit("open", { instanceId: "i1", threadId: "t-bot" });
+    pane.vm.$emit("split", { instanceId: "i1", threadId: "t-bot" });
+    pane.vm.$emit("open-scheduled");
+    await flushPromises();
+
+    expect((wrapper.emitted("openScope") as unknown[][] | undefined)?.at(-1)).toEqual([{ instanceId: "i1", threadId: "t-bot" }]);
+    expect((wrapper.emitted("split") as unknown[][] | undefined)?.at(-1)).toEqual([{ instanceId: "i1", threadId: "t-bot" }]);
+    expect(wrapper.emitted("open-scheduled")).toHaveLength(1);
+  });
+
+  it("unbinds itself when its bound conversation is deleted, and ignores other scopes", async () => {
+    const { store } = collabStore();
+    const wrapper = mountBody(store, {
+      tabId: "split-deleted",
+      state: { instanceId: "i1", threadId: "t-session" },
+    }, SplitThreadTabBody);
+    await flushPromises();
+    await flushPromises();
+    const pane = wrapper.findComponent(ThreadPane);
+
+    // Another conversation being deleted is none of this tab's business.
+    pane.vm.$emit("deleted", { instanceId: "i1", threadId: "t-other" });
+    await flushPromises();
+    expect(patches(wrapper).some((patch) => patch.threadId === "")).toBe(false);
+    expect(wrapper.findComponent(ThreadPane).exists()).toBe(true);
+
+    pane.vm.$emit("deleted", { instanceId: "i1", threadId: "t-session" });
+    await flushPromises();
+    expect(patches(wrapper).at(-1)).toMatchObject({ instanceId: "", threadId: "" });
+    expect((wrapper.emitted("titleChange") as unknown[][] | undefined)?.at(-1)).toEqual([""]);
+
+    await wrapper.setProps({ state: { instanceId: "", threadId: "" } });
+    await flushPromises();
+    expect(need("split-thread-picker")).toBeTruthy();
+    expect(wrapper.findComponent(ThreadPane).exists()).toBe(false);
+  });
+
+  it("unbinds itself when its bound bot is removed", async () => {
+    const { store } = collabStore();
+    const wrapper = mountBody(store, {
+      tabId: "split-removed",
+      state: { instanceId: "i1", threadId: "t-bot" },
+    }, SplitThreadTabBody);
+    await flushPromises();
+    await flushPromises();
+    const pane = wrapper.findComponent(ThreadPane);
+    pane.vm.$emit("removed", { instanceId: "i1", threadId: "t-bot" });
+    await flushPromises();
+    expect(patches(wrapper).at(-1)).toMatchObject({ instanceId: "", threadId: "" });
+    expect((wrapper.emitted("titleChange") as unknown[][] | undefined)?.at(-1)).toEqual([""]);
+  });
 });

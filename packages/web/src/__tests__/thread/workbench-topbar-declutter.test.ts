@@ -344,7 +344,9 @@ describe("motion language foundation", () => {
     // Docked below the topbar, plus the measured remote-control notice height
     // when a lease is held (0px otherwise, so the plain 3.25rem dock remains).
     expect(SHELL).toContain("top: calc(3.25rem + var(--remote-control-notice-height, 0px))");
-    expect(SHELL).toContain(".workbench-shell.sidebar-collapsed .workbench-files { left: 0; }");
+    // The right sidebar's docked copy is already in flow and must not be pinned
+    // to the window edge here (it would cover the panel's own tab bar).
+    expect(SHELL).toContain(".workbench-shell.sidebar-collapsed .workbench-files:not(.is-docked) { left: 0; }");
   });
 
   it("ends both files on a reduced-motion block that covers every transition they declare", () => {

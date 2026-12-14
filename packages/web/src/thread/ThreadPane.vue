@@ -41,6 +41,7 @@ import type { CompletionPeer } from "../lib/completion-registry";
 import { COMPLETION_PEER_KINDS, peerOfThread, peerThreadsFor } from "../lib/completion-peers";
 import BotSettingsDrawer from "../components/BotSettingsDrawer.vue";
 import CollabHubDrawer from "../components/CollabHubDrawer.vue";
+import { COLLAB_HOST_KEY } from "./collab-host";
 import BotRemovalDialog from "../components/BotRemovalDialog.vue";
 import BotEmptyState from "../components/BotEmptyState.vue";
 import GroupSettingsDrawer from "../components/GroupSettingsDrawer.vue";
@@ -75,6 +76,9 @@ const emit = defineEmits<{
 
 const store: ThreadEngine = props.store ?? useThreadStore();
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
+/** When the workbench shell can host collaboration in a right-sidebar tab it
+ *  provides this; the pane then never opens its own drawer beside it. */
+const openCollabInHost = inject(COLLAB_HOST_KEY, null);
 const composerError = ref<string | null>(null);
 /** Turn whose failed-prompt retry is in flight; non-null blocks a second. */
 const retryingTurnId = ref<string | null>(null);
@@ -999,6 +1003,11 @@ function togglePersona(): void {
 
 function openCollab(): void {
   if (!pane.value?.thread) return;
+  if (openCollabInHost?.(props.scope) === true) {
+    // The host owns it now: the old drawer must never sit open beside or behind.
+    showCollab.value = false;
+    return;
+  }
   showCollab.value = true;
 }
 

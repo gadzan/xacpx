@@ -6,7 +6,12 @@ export const RIGHT_SIDEBAR_DEFAULT_WIDTH = 420;
 export const RIGHT_SIDEBAR_MIN_WIDTH = 280;
 /** The panel never eats more than this share of the window. */
 export const RIGHT_SIDEBAR_MAX_RATIO = 0.72;
+/** Legacy v1 key. It has no owner, so it is never read for sessions, never
+ *  written, and never cleared — only its window width is reused. */
 const STORAGE_KEY = "xacpx.rightSidebar.v1";
+/** v2: one storage key per account namespace. */
+const ACCOUNT_STORAGE_PREFIX = `${STORAGE_KEY}.v2.`;
+const STORAGE_VERSION = 2;
 /** Scope-less sidebar (home, or a shell with no pane yet). */
 export const EMPTY_SCOPE_KEY = "__none__";
 
@@ -25,6 +30,9 @@ export const rightSidebarViewport = ref(
   typeof window === "undefined" ? 1440 : window.innerWidth,
 );
 let hydrated = false;
+/** Account whose sidebar is showing. `null` = not identified yet: nobody's
+ *  drafts, recipients, receipts or side-chat ids may surface there. */
+let account: string | null = "local";
 // Resizing one conversation's sidebar is a habit, not a per-thread fact: a
 // conversation that has never been sized opens at the width last chosen.
 let lastWidth = RIGHT_SIDEBAR_DEFAULT_WIDTH;
@@ -60,58 +68,104 @@ function readTab(raw: unknown): RightSidebarTabState | null {
   };
 }
 
-function hydrate(): void {
-  if (hydrated) return;
-  hydrated = true;
+function accountStorageKey(): string | null {
+  return account === null ? null : `${ACCOUNT_STORAGE_PREFIX}${encodeURIComponent(account)}`;
+}
+
+function readJson(key: string): Record<string, unknown> | null {
   const store = storage();
-  if (!store) return;
+  if (!store) return null;
   try {
-    const raw = store.getItem(STORAGE_KEY);
-    if (!raw) return;
-    const parsed = JSON.parse(raw) as { version?: number; width?: number; sessions?: Record<string, unknown> };
-    if (parsed.version !== 1) return;
-    if (typeof parsed.width === "number" && Number.isFinite(parsed.width)) lastWidth = parsed.width;
-    lastWidth = clampRightSidebarWidth(lastWidth, rightSidebarViewport.value);
-    const stored = parsed.sessions;
-    if (!stored || typeof stored !== "object") return;
-    for (const [key, value] of Object.entries(stored)) {
-      if (!value || typeof value !== "object") continue;
-      const entry = value as Partial<RightSidebarSession>;
-      const tabs = Array.isArray(entry.tabs)
-        ? entry.tabs.map(readTab).filter((tab): tab is RightSidebarTabState => tab !== null && persistable(tab))
-        : [];
-      sessions[key] = {
-        tabs,
-        activeTabId: typeof entry.activeTabId === "string" && tabs.some((tab) => tab.id === entry.activeTabId)
-          ? entry.activeTabId
-          : tabs[0]?.id ?? null,
-        open: entry.open === true,
-        width: clampRightSidebarWidth(
-          typeof entry.width === "number" && Number.isFinite(entry.width) ? entry.width : lastWidth,
-          rightSidebarViewport.value,
-        ),
-        maximized: entry.maximized === true,
-      };
-    }
+    const raw = store.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : null;
   } catch {
     // Corrupt or disabled storage: start clean in memory rather than crash boot.
+    return null;
   }
 }
 
+/** The legacy key's width is the one thing with no account identity in it. */
+function readLegacyWidth(): number | null {
+  const payload = readJson(STORAGE_KEY);
+  const width = payload?.width;
+  return typeof width === "number" && Number.isFinite(width) ? width : null;
+}
+
+function applySessions(stored: Record<string, unknown>): void {
+  for (const [key, value] of Object.entries(stored)) {
+    if (!value || typeof value !== "object") continue;
+    const entry = value as Partial<RightSidebarSession>;
+    const tabs = Array.isArray(entry.tabs)
+      ? entry.tabs.map((tab) => readTab(tab)).filter((tab): tab is RightSidebarTabState => tab !== null && persistable(tab))
+      : [];
+    sessions[key] = {
+      tabs,
+      activeTabId: typeof entry.activeTabId === "string" && tabs.some((tab) => tab.id === entry.activeTabId)
+        ? entry.activeTabId
+        : tabs[0]?.id ?? null,
+      open: entry.open === true,
+      width: clampRightSidebarWidth(
+        typeof entry.width === "number" && Number.isFinite(entry.width) ? entry.width : lastWidth,
+        rightSidebarViewport.value,
+      ),
+      maximized: entry.maximized === true,
+    };
+  }
+}
+
+function hydrate(): void {
+  if (hydrated) return;
+  hydrated = true;
+  // A window width carries no account identity; legacy sessions do, so they
+  // are never read. An unidentified account reads no session state at all.
+  const legacyWidth = readLegacyWidth();
+  if (legacyWidth !== null) lastWidth = legacyWidth;
+  const key = accountStorageKey();
+  const payload = key ? readJson(key) : null;
+  if (payload && typeof payload.width === "number" && Number.isFinite(payload.width)) lastWidth = payload.width;
+  lastWidth = clampRightSidebarWidth(lastWidth, rightSidebarViewport.value);
+  if (!key || !payload || payload.version !== STORAGE_VERSION) return;
+  const stored = payload.sessions;
+  if (!stored || typeof stored !== "object") return;
+  applySessions(stored as Record<string, unknown>);
+}
+
 function persist(): void {
+  // Nobody identified yet: an unowned session is never written anywhere.
+  const key = accountStorageKey();
   const store = storage();
-  if (!store) return;
+  if (!key || !store) return;
   try {
-    store.setItem(STORAGE_KEY, JSON.stringify({
-      version: 1,
+    store.setItem(key, JSON.stringify({
+      version: STORAGE_VERSION,
       width: lastWidth,
       sessions: Object.fromEntries(
-        Object.entries(sessions).map(([key, session]) => [key, { ...session, tabs: session.tabs.filter(persistable) }]),
+        Object.entries(sessions).map(([scope, session]) => [scope, { ...session, tabs: session.tabs.filter(persistable) }]),
       ),
     }));
   } catch {
     // Quota or private mode: the sidebar keeps working for this session.
   }
+}
+
+/** Follow the workbench's account namespace. The outgoing account's live tabs
+ *  are saved in its own bucket before the panel forgets them, then only the new
+ *  account's bucket loads — another account never sees a draft or recipient. */
+export function setRightSidebarAccount(namespace: string | null): void {
+  const next = typeof namespace === "string" && namespace.trim() ? namespace : null;
+  if (next === account) {
+    hydrate();
+    return;
+  }
+  // Skipping the write while unhydrated keeps boot-time account handoff from
+  // overwriting legacy storage before it has been read once.
+  if (account !== null && hydrated) persist();
+  account = next;
+  for (const key of Object.keys(sessions)) delete sessions[key];
+  hydrated = false;
+  hydrate();
 }
 
 export function rightSidebarWidthBounds(viewportWidth?: number): { min: number; max: number } {
@@ -308,6 +362,7 @@ export function rightSidebarTabForScope(
 export function resetRightSidebarStore(): void {
   for (const key of Object.keys(sessions)) delete sessions[key];
   lastWidth = RIGHT_SIDEBAR_DEFAULT_WIDTH;
+  account = "local";
   hydrated = false;
   tabSeq = 0;
 }

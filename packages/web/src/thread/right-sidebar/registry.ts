@@ -1,4 +1,4 @@
-import { Files, TerminalSquare } from "lucide-vue-next";
+import { Columns2, FileDiff, Files, ListChecks, MessagesSquare, TerminalSquare, Users } from "lucide-vue-next";
 import type { RightSidebarTabKind, RightSidebarTabKindMeta } from "./types";
 
 const kinds = new Map<RightSidebarTabKind, RightSidebarTabKindMeta>();
@@ -34,13 +34,74 @@ registerTabKind({
 });
 
 registerTabKind({
+  kind: "review",
+  labelZh: "审查",
+  labelEn: "Review",
+  icon: FileDiff,
+  order: 20,
+  singleton: true,
+  enabled: true,
+  requiresScope: true,
+  defaultState: () => ({}),
+});
+
+registerTabKind({
   kind: "terminal",
   labelZh: "终端",
   labelEn: "Terminal",
   icon: TerminalSquare,
-  order: 20,
+  order: 30,
   // One tab per conversation's terminal: several may be open side by side.
   singleton: false,
   enabled: true,
+  defaultState: () => ({}),
+});
+
+registerTabKind({
+  kind: "background-tasks",
+  labelZh: "后台任务",
+  labelEn: "Tasks",
+  icon: ListChecks,
+  order: 40,
+  singleton: true,
+  enabled: true,
+  requiresScope: true,
+  defaultState: () => ({}),
+});
+
+registerTabKind({
+  kind: "side-chat",
+  labelZh: "侧边追问",
+  labelEn: "Side chat",
+  icon: MessagesSquare,
+  order: 50,
+  singleton: false,
+  enabled: true,
+  requiresScope: true,
+  defaultState: () => ({}),
+});
+
+registerTabKind({
+  kind: "collab",
+  labelZh: "协作",
+  labelEn: "Collab",
+  icon: Users,
+  order: 60,
+  singleton: true,
+  enabled: true,
+  requiresScope: true,
+  defaultState: () => ({}),
+});
+
+registerTabKind({
+  kind: "split-thread",
+  labelZh: "分栏会话",
+  labelEn: "Split thread",
+  icon: Columns2,
+  order: 70,
+  // Each split tab binds its own conversation.
+  singleton: false,
+  enabled: true,
+  requiresScope: true,
   defaultState: () => ({}),
 });

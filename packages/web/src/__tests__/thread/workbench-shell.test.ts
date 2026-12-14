@@ -80,12 +80,12 @@ function setup() {
   return { fake, store: createThreadEngine(fake.client) };
 }
 
-async function mountShell(options: { slots?: Record<string, string>; attachTo?: HTMLElement } = {}) {
+async function mountShell(options: { slots?: Record<string, string>; attachTo?: HTMLElement; panes?: Array<{ instanceId: string; threadId: string }> } = {}) {
   const { fake, store } = setup();
   const wrapper = mount(WorkbenchShell, {
     props: {
       store,
-      initialPanes: [{ instanceId: "i1", threadId: "t1" }],
+      initialPanes: options.panes ?? [{ instanceId: "i1", threadId: "t1" }],
       autoLoad: false,
     },
     slots: options.slots,
@@ -106,7 +106,9 @@ async function openMore(wrapper: Awaited<ReturnType<typeof mountShell>>["wrapper
 afterEach(() => {
   i18n.global.locale.value = "en";
   localStorage.removeItem("relay-locale");
-  localStorage.removeItem("xacpx.rightSidebar.v1");
+  for (const key of Object.keys(localStorage)) {
+    if (key === "xacpx.rightSidebar.v1" || key.startsWith("xacpx.rightSidebar.v1.")) localStorage.removeItem(key);
+  }
   resetRightSidebarStore();
   document.documentElement.lang = "en";
   window.innerWidth = 1280;
@@ -220,14 +222,13 @@ describe("WorkbenchShell", () => {
   });
 
   it("mounts multiple scoped panes, focuses them, and closes one without disturbing the other", async () => {
-    const { wrapper } = await mountShell();
-    expect(wrapper.findAll(".workbench-pane")).toHaveLength(1);
-
-    await wrapper.get('[data-test="thread-row-t2"] [data-test="thread-row-menu"]').trigger("click");
-    await nextTick();
-    await wrapper.get('[data-test="thread-row-t2"] [data-test="thread-split"]').trigger("click");
-    await flushPromises();
+    const { wrapper } = await mountShell({
+      panes: [{ instanceId: "i1", threadId: "t1" }, { instanceId: "i1", threadId: "t2" }],
+    });
     expect(wrapper.findAll(".workbench-pane")).toHaveLength(2);
+    expect(wrapper.get('[data-test="workbench-pane-0"]').classes()).toContain("focused");
+
+    await wrapper.get('[data-test="workbench-pane-1"]').trigger("click");
     expect(wrapper.get('[data-test="workbench-pane-1"]').classes()).toContain("focused");
     expect(wrapper.get('[data-test="workbench-pane-tab-1"]').classes()).toContain("active");
 
@@ -239,11 +240,9 @@ describe("WorkbenchShell", () => {
   });
 
   it("reorders panes by dragging and keeps focus on the moved pane", async () => {
-    const { wrapper } = await mountShell();
-    await wrapper.get('[data-test="thread-row-t2"] [data-test="thread-row-menu"]').trigger("click");
-    await nextTick();
-    await wrapper.get('[data-test="thread-row-t2"] [data-test="thread-split"]').trigger("click");
-    await flushPromises();
+    const { wrapper } = await mountShell({
+      panes: [{ instanceId: "i1", threadId: "t1" }, { instanceId: "i1", threadId: "t2" }],
+    });
 
     await wrapper.get('[data-test="workbench-pane-0"] .workbench-pane-bar').trigger("dragstart");
     await wrapper.get('[data-test="workbench-pane-1"]').trigger("drop");
@@ -608,9 +607,14 @@ describe("WorkbenchShell", () => {
   it("emits active-scope for host integrations", async () => {
     const { wrapper } = await mountShell();
     expect(wrapper.emitted("active-scope")?.at(-1)?.[0]).toEqual({ instanceId: "i1", threadId: "t1" });
+    // Splitting a sidebar row opens it beside: the main conversation stays active.
     await wrapper.get('[data-test="thread-row-t2"] [data-test="thread-row-menu"]').trigger("click");
     await nextTick();
     await wrapper.get('[data-test="thread-row-t2"] [data-test="thread-split"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.emitted("active-scope")?.at(-1)?.[0]).toEqual({ instanceId: "i1", threadId: "t1" });
+    // A plain open still moves the active conversation.
+    await wrapper.get('[data-test="thread-row-t2"] .thread-row-main').trigger("click");
     await flushPromises();
     expect(wrapper.emitted("active-scope")?.at(-1)?.[0]).toEqual({ instanceId: "i1", threadId: "t2" });
   });

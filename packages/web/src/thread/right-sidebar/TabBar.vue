@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Maximize2, Minimize2, PanelRightClose, Plus } from "lucide-vue-next";
 import { getTabKind, listTabKinds } from "./registry";
-import type { RightSidebarTabKind, RightSidebarTabState } from "./types";
+import type { RightSidebarTabKind, RightSidebarTabKindMeta, RightSidebarTabState } from "./types";
 import AddTabDropdown from "./AddTabDropdown.vue";
 
 const props = defineProps<{
@@ -10,6 +10,8 @@ const props = defineProps<{
   activeTabId: string | null;
   locale?: string;
   maximized: boolean;
+  /** Add-menu kinds the host allows right now (defaults to every enabled kind). */
+  kinds?: RightSidebarTabKindMeta[];
 }>();
 
 const emit = defineEmits<{
@@ -24,6 +26,7 @@ const emit = defineEmits<{
 }>();
 
 const zh = computed(() => (props.locale ?? "en").startsWith("zh"));
+const menuKinds = computed(() => props.kinds ?? listTabKinds());
 const ui = (cn: string, en: string): string => (zh.value ? cn : en);
 const labels = computed(() => ({
   add: ui("打开标签页", "Open a tab"),
@@ -41,6 +44,9 @@ const menuTabId = ref<string | null>(null);
 const menuX = ref(0);
 const menuY = ref(0);
 const strip = ref<HTMLElement | null>(null);
+const addWrap = ref<HTMLElement | null>(null);
+/** Which edge the add menu hangs from: near the right edge it would overflow. */
+const addAlign = ref<"left" | "right">("left");
 const dragFrom = ref<number | null>(null);
 const dragOver = ref<number | null>(null);
 
@@ -56,6 +62,23 @@ function tabIcon(kind: RightSidebarTabKind) {
   return getTabKind(kind)?.icon;
 }
 
+/** A tab added past the strip's edge must be seen, not guessed at. */
+async function revealActive(): Promise<void> {
+  await nextTick();
+  const bar = strip.value;
+  const id = props.activeTabId;
+  if (!bar || !id) return;
+  const element = bar.querySelector<HTMLElement>(`[data-tab-id="${id.replace(/["\\]/g, "\\$&")}"]`);
+  if (!element) return;
+  const barRect = bar.getBoundingClientRect();
+  const tabRect = element.getBoundingClientRect();
+  if (tabRect.left < barRect.left) bar.scrollLeft -= barRect.left - tabRect.left;
+  else if (tabRect.right > barRect.right) bar.scrollLeft += tabRect.right - barRect.right;
+}
+
+watch(() => props.activeTabId, () => { void revealActive(); });
+onMounted(() => { void revealActive(); });
+
 function activate(tab: RightSidebarTabState): void {
   if (props.activeTabId === tab.id) return;
   emit("activate", tab.id);
@@ -64,6 +87,14 @@ function activate(tab: RightSidebarTabState): void {
 function toggleAdd(): void {
   addOpen.value = !addOpen.value;
   menuTabId.value = null;
+  if (!addOpen.value) return;
+  const wrap = addWrap.value;
+  const bar = wrap?.parentElement;
+  if (!wrap || !bar) return;
+  // A 12rem menu hanging left from a right-edge trigger would leave the panel.
+  const wrapRect = wrap.getBoundingClientRect();
+  const barRect = bar.getBoundingClientRect();
+  addAlign.value = wrapRect.left + 208 > barRect.right ? "right" : "left";
 }
 
 function pick(kind: RightSidebarTabKind): void {
@@ -189,26 +220,26 @@ onBeforeUnmount(() => {
           @click.stop="emit('close', tab.id)"
         ><span aria-hidden="true">×</span></button>
       </div>
+    </div>
 
-      <div class="rsb-add-wrap">
-        <button
-          type="button"
-          class="rsb-add"
-          data-test="right-sidebar-add"
-          :aria-label="labels.add"
-          :title="labels.add"
-          aria-haspopup="menu"
-          :aria-expanded="addOpen"
-          @click.stop="toggleAdd"
-        ><Plus :size="14" aria-hidden="true" /></button>
-        <AddTabDropdown
-          v-if="addOpen"
-          :kinds="listTabKinds()"
-          :open-kinds="tabs.map((tab) => tab.kind)"
-          :locale="locale"
-          @pick="pick"
-        />
-      </div>
+    <div ref="addWrap" class="rsb-add-wrap" :class="{ 'is-right': addAlign === 'right' }">
+      <button
+        type="button"
+        class="rsb-add"
+        data-test="right-sidebar-add"
+        :aria-label="labels.add"
+        :title="labels.add"
+        aria-haspopup="menu"
+        :aria-expanded="addOpen"
+        @click.stop="toggleAdd"
+      ><Plus :size="14" aria-hidden="true" /></button>
+      <AddTabDropdown
+        v-if="addOpen"
+        :kinds="menuKinds"
+        :open-kinds="tabs.map((tab) => tab.kind)"
+        :locale="locale"
+        @pick="pick"
+      />
     </div>
 
     <div class="rsb-tabbar-actions">
@@ -263,6 +294,9 @@ onBeforeUnmount(() => {
 <style scoped>
 .rsb-tabbar {
   position: relative;
+  /* Above the body: the tab menu is taller than the bar and must paint over
+     whatever tab is showing, not behind it. */
+  z-index: 2;
   display: flex;
   flex: none;
   align-items: flex-end;
@@ -334,7 +368,8 @@ onBeforeUnmount(() => {
 .rsb-tab.is-active .rsb-tab-close,
 .rsb-tab:focus-visible .rsb-tab-close { opacity: 1; }
 .rsb-tab-close:hover { background: color-mix(in srgb, var(--fg) 12%, transparent); color: var(--fg); }
-.rsb-add-wrap { position: relative; flex: none; }
+.rsb-add-wrap { position: relative; flex: none; align-self: center; }
+.rsb-add-wrap.is-right .rsb-add-menu { left: auto; right: 0; }
 .rsb-add,
 .rsb-bar-button {
   display: grid;

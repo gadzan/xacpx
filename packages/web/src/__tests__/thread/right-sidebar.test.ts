@@ -24,6 +24,7 @@ import {
   rightSidebarSession,
   setRightSidebarMaximized,
   setRightSidebarOpen,
+  setRightSidebarAccount,
   setRightSidebarViewport,
   setRightSidebarWidth,
 } from "../../thread/right-sidebar";
@@ -43,15 +44,20 @@ vi.mock("../../lib/terminal-adapter", () => ({
 }));
 
 const STORAGE_KEY = "xacpx.rightSidebar.v1";
+function clearSidebarStorage(): void {
+  for (const key of Object.keys(localStorage)) {
+    if (key === STORAGE_KEY || key.startsWith(`${STORAGE_KEY}.`)) localStorage.removeItem(key);
+  }
+}
 
 beforeEach(() => {
-  localStorage.removeItem(STORAGE_KEY);
+  clearSidebarStorage();
   resetRightSidebarStore();
 });
 
 afterEach(() => {
   Object.defineProperty(window, "innerWidth", { value: 1024, configurable: true });
-  localStorage.removeItem(STORAGE_KEY);
+  clearSidebarStorage();
   resetRightSidebarStore();
   clearAllCenterTabs();
   i18n.global.locale.value = "en";
@@ -59,13 +65,35 @@ afterEach(() => {
 });
 
 describe("right sidebar registry", () => {
-  it("ships files (singleton) and terminal (many) and leaves the rest for later waves", () => {
+  it("registers all seven kinds in menu order with the right singleton rules", () => {
     const kinds = listTabKinds();
-    expect(kinds.map((meta) => meta.kind)).toEqual(["file-browser", "terminal"]);
-    expect(getTabKind("file-browser")?.singleton).toBe(true);
-    expect(getTabKind("terminal")?.singleton).toBe(false);
-    expect(getTabKind("collab")).toBeUndefined();
-    expect(getTabKind("review")).toBeUndefined();
+    expect(kinds.map((meta) => meta.kind)).toEqual([
+      "file-browser",
+      "review",
+      "terminal",
+      "background-tasks",
+      "side-chat",
+      "collab",
+      "split-thread",
+    ]);
+    expect(kinds.map((meta) => meta.order)).toEqual([10, 20, 30, 40, 50, 60, 70]);
+    expect(kinds.filter((meta) => meta.singleton).map((meta) => meta.kind)).toEqual([
+      "file-browser",
+      "review",
+      "background-tasks",
+      "collab",
+    ]);
+    for (const meta of kinds) {
+      expect(meta.labelEn.length).toBeGreaterThan(0);
+      expect(meta.labelZh.length).toBeGreaterThan(0);
+      expect(meta.icon).toBeTruthy();
+      expect(meta.enabled).toBe(true);
+    }
+    expect(getTabKind("review")?.labelEn).toBe("Review");
+    expect(getTabKind("background-tasks")?.labelEn).toBe("Tasks");
+    expect(getTabKind("side-chat")?.labelEn).toBe("Side chat");
+    expect(getTabKind("collab")?.labelEn).toBe("Collab");
+    expect(getTabKind("split-thread")?.labelEn).toBe("Split thread");
   });
 });
 
@@ -164,6 +192,77 @@ describe("right sidebar store", () => {
     expect(() => addRightSidebarTab("i1:t1", "file-browser")).not.toThrow();
     setItem.mockRestore();
     expect(rightSidebarSession("i1:t1").tabs).toHaveLength(1);
+  });
+
+  it("never reads sessions from the legacy key: only its window width carries over", () => {
+    const legacy = JSON.stringify({
+      version: 1,
+      width: 500,
+      sessions: {
+        "i1:t1": {
+          tabs: [{ id: "collab-1", kind: "collab", title: "Alice chat", state: { draft: { scopeKey: "i1::t1", text: "alice secret" } } }],
+          activeTabId: "collab-1",
+          open: true,
+          width: 500,
+          maximized: false,
+        },
+      },
+    });
+    localStorage.setItem(STORAGE_KEY, legacy);
+    resetRightSidebarStore();
+    setRightSidebarAccount("relay:alice");
+
+    const session = rightSidebarSession("i1:t1");
+    expect(session.width).toBe(500);
+    expect(session.tabs).toEqual([]);
+    expect(session.open).toBe(false);
+    // The unowned key is left exactly as it was, even after this account writes.
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(legacy);
+    addRightSidebarTab("i1:t1", "file-browser");
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(legacy);
+  });
+
+  it("reads and writes no session storage while the account is unknown", () => {
+    const legacy = JSON.stringify({ version: 1, width: 480, sessions: { "i1:t1": { tabs: [], open: true } } });
+    localStorage.setItem(STORAGE_KEY, legacy);
+    const aliceKey = `${STORAGE_KEY}.v2.${encodeURIComponent("relay:alice")}`;
+    localStorage.setItem(aliceKey, JSON.stringify({
+      version: 2,
+      width: 600,
+      sessions: { "i1:t1": { tabs: [{ id: "collab-2", kind: "collab", state: { draft: { text: "alice" } } }], open: true, width: 600 } },
+    }));
+    resetRightSidebarStore();
+    const writes: string[] = [];
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation((key: string) => { writes.push(key); });
+    setRightSidebarAccount(null);
+    const session = rightSidebarSession("i1:t1");
+    expect(session.tabs).toEqual([]);
+    addRightSidebarTab("i1:t1", "file-browser");
+    setItem.mockRestore();
+
+    expect(writes).toEqual([]);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(legacy);
+    expect(JSON.parse(localStorage.getItem(aliceKey)!).sessions["i1:t1"].tabs).toHaveLength(1);
+  });
+
+  it("keeps each account's tabs in its own key and restores only that account", () => {
+    resetRightSidebarStore();
+    setRightSidebarAccount("relay:alice");
+    addRightSidebarTab("i1:t1", "collab", { state: { draft: { scopeKey: "i1::t1", text: "alice" } } });
+
+    setRightSidebarAccount("relay:bob");
+    expect(rightSidebarSession("i1:t1").tabs).toEqual([]);
+    addRightSidebarTab("i1:t1", "file-browser");
+
+    setRightSidebarAccount("relay:alice");
+    const restored = rightSidebarSession("i1:t1");
+    expect(restored.tabs.map((tab) => tab.kind)).toEqual(["collab"]);
+    expect(restored.tabs[0]!.state).toEqual({ draft: { scopeKey: "i1::t1", text: "alice" } });
+
+    // Each account owns its key; the legacy v1 key is not written.
+    expect(JSON.parse(localStorage.getItem(`${STORAGE_KEY}.v2.${encodeURIComponent("relay:alice")}`)!)).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem(`${STORAGE_KEY}.v2.${encodeURIComponent("relay:bob")}`)!)).toBeTruthy();
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
   });
 
   it("falls back to the scope-less session when no conversation is open", () => {
@@ -331,6 +430,25 @@ describe("right sidebar shell", () => {
     expect(wrapper.get('[data-test="right-sidebar-empty"]').text()).toContain("Files");
     await wrapper.get('[data-test="right-sidebar-empty-terminal"]').trigger("click");
     expect(wrapper.emitted("add")?.[0]).toEqual(["terminal"]);
+    wrapper.unmount();
+  });
+
+  it("keeps only the global kinds in add entries while no conversation is open", async () => {
+    const wrapper = mount(RightSidebarShell, {
+      props: { tabs: [], activeTabId: null, width: 420, maximized: false, locale: "en", hasScope: false },
+    });
+    expect(wrapper.find('[data-test="right-sidebar-empty-file-browser"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="right-sidebar-empty-terminal"]').exists()).toBe(true);
+    for (const kind of ["review", "background-tasks", "side-chat", "collab", "split-thread"]) {
+      expect(wrapper.find(`[data-test="right-sidebar-empty-${kind}"]`).exists()).toBe(false);
+    }
+    const tab = { id: "f1", kind: "file-browser" as const, state: {} };
+    await wrapper.setProps({ tabs: [tab], activeTabId: "f1" });
+    await wrapper.get('[data-test="right-sidebar-add"]').trigger("click");
+    const menu = wrapper.get('[data-test="right-sidebar-add-menu"]');
+    expect(menu.find('[data-test="right-sidebar-add-terminal"]').exists()).toBe(true);
+    expect(menu.find('[data-test="right-sidebar-add-review"]').exists()).toBe(false);
+    expect(menu.find('[data-test="right-sidebar-add-collab"]').exists()).toBe(false);
     wrapper.unmount();
   });
 
@@ -575,8 +693,8 @@ describe("WorkbenchShell right sidebar integration", () => {
   });
 
   it("clamps an oversized stored width to the viewport on hydrate and on window resize", async () => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({
-      version: 1,
+    localStorage.setItem(`${STORAGE_KEY}.v2.local`, JSON.stringify({
+      version: 2,
       width: 1600,
       sessions: {
         "i1:t1": {
@@ -618,7 +736,7 @@ describe("WorkbenchShell right sidebar integration", () => {
 
     const writes: string[] = [];
     const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
-      if (key === STORAGE_KEY) writes.push(value);
+      if (key.startsWith(STORAGE_KEY)) writes.push(value);
     });
     const handle = wrapper.get('[data-test="right-sidebar-resize"]');
     await handle.trigger("pointerdown", { clientX: 1020, pointerId: 1 });
@@ -629,6 +747,7 @@ describe("WorkbenchShell right sidebar integration", () => {
     rect.mockRestore();
     setItem.mockRestore();
     expect(writes).toHaveLength(1);
+    expect(JSON.parse(writes[0]!).version).toBe(2);
     expect(JSON.parse(writes[0]!).sessions["i1:t1"].width).toBe(500);
     wrapper.unmount();
   });

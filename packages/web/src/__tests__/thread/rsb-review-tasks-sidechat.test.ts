@@ -30,6 +30,7 @@ function mountWith(
     active?: boolean;
     state?: Record<string, unknown>;
     locale?: string;
+    scope?: ThreadScope | null;
     prepare?: (store: ThreadEngine) => void;
   },
 ): Harness {
@@ -39,7 +40,7 @@ function mountWith(
   const wrapper = track(mount(component, {
     props: {
       store,
-      scope,
+      scope: "scope" in options ? options.scope : scope,
       tabId: "tab-1",
       active: options.active ?? true,
       ...(options.state ? { state: options.state } : {}),
@@ -751,5 +752,76 @@ describe("side chat tab", () => {
     await settle();
     expect(wrapper.find('[data-test="sidechat-no-scope"]').exists()).toBe(true);
     expect(wrapper.get('[data-test="sidechat-input"]').attributes("disabled")).toBeDefined();
+  });
+});
+
+describe("review tab: empty and unavailable states", () => {
+  it("explains a conversation without a workspace instead of rendering blank", async () => {
+    const { wrapper, calls } = mountWith(ReviewTabBody, {
+      handlers: {
+        ...baseHandlers,
+        "threads.get": () => ({ thread: makeThread({ id: "t1", title: "Main thread" }) }),
+        "workspaces.list": () => ({ workspaces: [] }),
+        "plugin.git.status": () => gitStatus(),
+      },
+    });
+    await settle();
+    expect(wrapper.find('[data-test="review-no-workspace"]').exists()).toBe(true);
+    expect(wrapper.text()).toContain("No workspace");
+    expect(wrapper.find('[data-test="review-clean"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="review-loading"]').exists()).toBe(false);
+    expect(calls("plugin.git.status")).toHaveLength(0);
+  });
+
+  it("explains an unanswered git plugin in both languages instead of claiming clean", async () => {
+    const en = mountWith(ReviewTabBody, {
+      handlers: {
+        ...baseHandlers,
+        "plugin.git.status": () => {
+          throw Object.assign(new Error("unknown rpc"), { code: "unknown-rpc" });
+        },
+      },
+    });
+    await settle();
+    expect(en.wrapper.find('[data-test="review-unavailable"]').exists()).toBe(true);
+    expect(en.wrapper.text()).toContain("isn't available");
+    expect(en.wrapper.find('[data-test="review-clean"]').exists()).toBe(false);
+    expect(en.wrapper.find('[data-test="review-error"]').exists()).toBe(false);
+
+    const zh = mountWith(ReviewTabBody, {
+      locale: "zh-CN",
+      handlers: {
+        ...baseHandlers,
+        "plugin.git.status": () => {
+          throw Object.assign(new Error("unknown rpc"), { code: "unknown-rpc" });
+        },
+      },
+    });
+    await settle();
+    expect(zh.wrapper.find('[data-test="review-unavailable"]').exists()).toBe(true);
+    expect(zh.wrapper.text()).toContain("暂不支持");
+    expect(zh.wrapper.find('[data-test="review-clean"]').exists()).toBe(false);
+  });
+});
+
+describe("background tasks tab: no active conversation", () => {
+  it("does not mix other conversations' work and cancels nothing when scope is empty", async () => {
+    const { wrapper, store, calls } = mountWith(BackgroundTasksTabBody, {
+      scope: null,
+      handlers: pluginHandlers({ "plugin.collab.list": () => ({ envelopes: [] }), "plugin.scheduler.list": () => ({ jobs: [] }) }),
+    });
+    await store.listPlugins();
+    const other = { instanceId: "i1", threadId: "t-other" };
+    const pane = store.ensurePane(other);
+    pane.thread = makeThread({ id: "t-other", title: "Another conversation" });
+    store.data.activeTurns["i1:t-other"] = { scope: other, turnId: "turn-9", state: "running" };
+    await settle();
+
+    expect(wrapper.findAll('[data-test="tasks-row-turn"]')).toHaveLength(0);
+    expect(wrapper.find('[data-test="tasks-list"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="background-tasks-unavailable"]').exists()).toBe(true);
+    expect(wrapper.text()).toContain("Select a conversation");
+    expect(calls("plugin.collab.list")).toHaveLength(0);
+    expect(calls("plugin.scheduler.list")).toHaveLength(0);
   });
 });
