@@ -17,6 +17,7 @@ export type {
   RunReceiptTestProvider,
   RunReceiptTestProviderInput,
   RunReceiptTestProviderResult,
+  RunReceiptWorkspaceSnapshot,
 } from "./ids.js";
 export { runReceiptsPlugin, type RunReceiptsPluginOptions } from "./run-receipts-plugin.js";
 export { RunReceiptStore } from "./run-receipts-store.js";
@@ -25,6 +26,7 @@ export interface OfficialRunReceiptsPluginsOptions {
   getInstanceId?: () => string;
   provider?: RunReceiptsPluginOptions["provider"];
   verifyTask?: RunReceiptsPluginOptions["verifyTask"];
+  stepKey?: RunReceiptsPluginOptions["stepKey"];
 }
 
 export function officialRunReceiptsPluginDefinitions(
@@ -35,6 +37,7 @@ export function officialRunReceiptsPluginDefinitions(
       getInstanceId: options.getInstanceId,
       ...(options.provider ? { provider: options.provider } : {}),
       ...(options.verifyTask ? { verifyTask: options.verifyTask } : {}),
+      ...(options.stepKey ? { stepKey: options.stepKey } : {}),
     }),
     { inject: runReceiptsPlugin.inject },
   );

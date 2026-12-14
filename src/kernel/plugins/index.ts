@@ -86,6 +86,7 @@ export type {
   RunReceiptTestProvider,
   RunReceiptTestProviderInput,
   RunReceiptTestProviderResult,
+  RunReceiptWorkspaceSnapshot,
   RunReport,
 } from "./run-receipts/index.js";
 export { terminalPlugin } from "./terminal-plugin.js";

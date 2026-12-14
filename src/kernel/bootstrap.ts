@@ -129,6 +129,7 @@ export interface BootXacpxKernelOptions {
   runReceipts?: {
     provider?: import("./plugins/run-receipts/ids.js").RunReceiptTestProvider;
     verifyTask?: import("./plugins/run-receipts/ids.js").RunReceiptTaskVerifier;
+    stepKey?: string;
   };
   /** Defaults to true for durable databases; pass true to persist a memory database too. */
   persistBuiltinPlugins?: boolean;
@@ -488,6 +489,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           getInstanceId: () => currentInstanceId,
           ...(options.runReceipts?.provider ? { provider: options.runReceipts.provider } : {}),
           ...(options.runReceipts?.verifyTask ? { verifyTask: options.runReceipts.verifyTask } : {}),
+          ...(options.runReceipts?.stepKey ? { stepKey: options.runReceipts.stepKey } : {}),
         }),
         ...officialWave19AgentNetPluginDefinitions({
           getInstanceId: () => currentInstanceId,

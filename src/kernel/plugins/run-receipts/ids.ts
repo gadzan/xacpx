@@ -14,12 +14,19 @@ export interface RunReceiptTestProviderInput {
   workspacePath: string;
 }
 
+export interface RunReceiptWorkspaceSnapshot {
+  head: string;
+  dirty: boolean;
+}
+
 /** Only host code produces these values; no RPC accepts them from a client or agent. */
 export interface RunReceiptTestProviderResult {
   exitCode: number;
   output: string;
-  head: string;
-  dirty: boolean;
+  /** Host snapshot taken immediately before the fixed test command runs. */
+  before: RunReceiptWorkspaceSnapshot;
+  /** Host snapshot taken immediately after the fixed test command finishes. */
+  after: RunReceiptWorkspaceSnapshot;
 }
 
 export interface RunReceiptTestProvider {
@@ -30,7 +37,6 @@ export interface RunReceiptTaskScope {
   goalId: string;
   leadThreadId: string;
   workspaceId: string;
-  workspacePath: string;
 }
 
 /** Host-injected task identity check, used when the team block is unavailable. */

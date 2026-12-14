@@ -4,15 +4,15 @@ import { RpcError, defineRpc, s } from "@ganglion/xacpx-relay-protocol";
 
 import type { DbService } from "../../../threads/db.js";
 import { toThread, type ThreadRow, type WorkspaceRow } from "../../../threads/rows.js";
+import type { ThreadService } from "../../../threads/types.js";
 import type { Context } from "../../context.js";
 import { assertLocalInstance, type KernelPlugin } from "../shared.js";
 import {
   MAX_REPORT_CHARS,
   type RunReceipt,
   type RunReceiptStatus,
-  type RunReceiptTaskScope,
-  type RunReceiptTestProvider,
   type RunReceiptTaskVerifier,
+  type RunReceiptTestProvider,
   type RunReport,
 } from "./ids.js";
 import { RunReceiptStore } from "./run-receipts-store.js";
@@ -24,6 +24,8 @@ export interface RunReceiptsPluginOptions {
   provider?: RunReceiptTestProvider;
   /** Optional host task verifier; defaults to the team goal contract. */
   verifyTask?: RunReceiptTaskVerifier;
+  /** Host-fixed project test step; defaults to "verify". Clients cannot pick another step. */
+  stepKey?: string;
 }
 
 const idField = s.string().min(1).max(200);
@@ -62,7 +64,7 @@ const runRpc = defineRpc(
   s.object({
     instanceId: idField,
     goalId: idField,
-    stepKey: s.string().min(1).max(200),
+    stepKey: s.string().min(1).max(200).optional(),
   }),
   s.object({ receipt: receiptSchema, report: reportSchema.optional() }),
 );
@@ -100,23 +102,63 @@ const reportRpc = defineRpc(
 const now = (): string => new Date().toISOString();
 const HEAD_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 
+interface ResolvedTask {
+  goalId: string;
+  leadThreadId: string;
+  workspaceId: string;
+  workspacePath: string;
+}
+
+interface ResolvedWorkspace {
+  id: string;
+  path: string;
+}
+
 function boundedText(value: unknown): { content: string; truncated: boolean } {
   const text = typeof value === "string" ? value : "";
   if (text.length <= MAX_REPORT_CHARS) return { content: text, truncated: false };
   return { content: text.slice(0, MAX_REPORT_CHARS), truncated: true };
 }
 
+function readSnapshot(value: unknown): { head: string; dirty: boolean } | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (typeof record.head !== "string" || typeof record.dirty !== "boolean") return undefined;
+  return { head: record.head, dirty: record.dirty };
+}
+
 export const runReceiptsPlugin: KernelPlugin<RunReceiptsPluginOptions> = (ctx, options) => {
   const db = ctx.db as unknown as DbService;
+  const threads = (ctx.threads as unknown as { core: ThreadService }).core;
   const local = (): string => options.getInstanceId?.() ?? options.instanceId ?? "local";
+  const fixedStep = options.stepKey ?? "verify";
   if (!ctx.storage) throw new RpcError("plugin-storage-unavailable", "run receipts require plugin storage");
   const store = new RunReceiptStore(ctx.storage.openSqlite("receipts"));
 
-  const readTaskThread = async (instanceId: string, goalId: string): Promise<RunReceiptTaskScope> => {
-    let goal: { leadThreadId?: unknown };
+  const authorizeWorkspace = (workspaceId: string): ResolvedWorkspace => {
+    const row = db.transaction((session) => session.get<WorkspaceRow>(
+      "SELECT * FROM workspaces WHERE id = ?", [workspaceId],
+    ), "deferred");
+    if (!row || !row.path) {
+      throw new RpcError("task-verification-invalid", `verified task workspace not found: ${workspaceId}`);
+    }
+    try {
+      // Re-check the original session permission boundary every run; never fall back to the Lead workspace.
+      threads.assertThreadCreatable({ kind: "session", workspaceId });
+    } catch (error) {
+      throw new RpcError(
+        "task-verification-invalid",
+        error instanceof Error ? error.message : `workspace is not authorized: ${workspaceId}`,
+      );
+    }
+    return { id: row.id, path: row.path };
+  };
+
+  const readTaskThread = async (instanceId: string, goalId: string): Promise<ResolvedTask> => {
+    let goal: { leadThreadId?: unknown; executionWorkspaceId?: unknown };
     try {
       const result = await ctx.rpc.dispatch("plugin.team.goal.get", { instanceId, goalId }) as {
-        goal?: { leadThreadId?: unknown };
+        goal?: { leadThreadId?: unknown; executionWorkspaceId?: unknown };
       };
       goal = result.goal ?? {};
     } catch (error) {
@@ -128,8 +170,10 @@ export const runReceiptsPlugin: KernelPlugin<RunReceiptsPluginOptions> = (ctx, o
       );
     }
     const leadThreadId = typeof goal.leadThreadId === "string" ? goal.leadThreadId : "";
-    if (!leadThreadId) {
-      throw new RpcError("task-verification-invalid", "verified task has no lead thread");
+    if (!leadThreadId) throw new RpcError("task-verification-invalid", "verified task has no lead thread");
+    const executionWorkspaceId = typeof goal.executionWorkspaceId === "string" ? goal.executionWorkspaceId : "";
+    if (!executionWorkspaceId) {
+      throw new RpcError("task-verification-invalid", "verified task has no execution project");
     }
     const row = db.transaction((session) => session.get<ThreadRow>(
       "SELECT * FROM threads WHERE id = ?", [leadThreadId],
@@ -143,12 +187,7 @@ export const runReceiptsPlugin: KernelPlugin<RunReceiptsPluginOptions> = (ctx, o
     if (thread.archived || thread.policy.status === "deleting") {
       throw new RpcError("task-verification-invalid", "verified task lead thread is not usable");
     }
-    const workspace = db.transaction((session) => session.get<WorkspaceRow>(
-      "SELECT * FROM workspaces WHERE id = ?", [thread.workspaceId],
-    ), "deferred");
-    if (!workspace || !workspace.path) {
-      throw new RpcError("task-verification-invalid", "verified task has no authorized workspace");
-    }
+    const workspace = authorizeWorkspace(executionWorkspaceId);
     return {
       goalId,
       leadThreadId: thread.id,
@@ -157,20 +196,22 @@ export const runReceiptsPlugin: KernelPlugin<RunReceiptsPluginOptions> = (ctx, o
     };
   };
 
-  const resolveTask = async (instanceId: string, goalId: string): Promise<RunReceiptTaskScope> => {
-    const scope = options.verifyTask
-      ? await options.verifyTask({ instanceId, goalId })
-      : await readTaskThread(instanceId, goalId);
-    if (!scope) throw new RpcError("goal-not-found", `team goal not found: ${goalId}`);
-    if (
-      scope.goalId !== goalId
-      || !scope.leadThreadId
-      || !scope.workspaceId
-      || !scope.workspacePath
-    ) {
-      throw new RpcError("task-verification-invalid", "verified task scope is incomplete");
+  const resolveTask = async (instanceId: string, goalId: string): Promise<ResolvedTask> => {
+    if (options.verifyTask) {
+      const scope = await options.verifyTask({ instanceId, goalId });
+      if (!scope) throw new RpcError("goal-not-found", `team goal not found: ${goalId}`);
+      if (scope.goalId !== goalId || !scope.leadThreadId || !scope.workspaceId) {
+        throw new RpcError("task-verification-invalid", "verified task scope is incomplete");
+      }
+      const workspace = authorizeWorkspace(scope.workspaceId);
+      return {
+        goalId,
+        leadThreadId: scope.leadThreadId,
+        workspaceId: workspace.id,
+        workspacePath: workspace.path,
+      };
     }
-    return scope;
+    return await readTaskThread(instanceId, goalId);
   };
 
   const requireReceipt = (instanceId: string, runId: string): RunReceipt => {
@@ -182,6 +223,10 @@ export const runReceiptsPlugin: KernelPlugin<RunReceiptsPluginOptions> = (ctx, o
   ctx.rpc.register(runRpc, async (input) => {
     assertLocalInstance(input.instanceId, local());
     const instanceId = local();
+    const stepKey = input.stepKey ?? fixedStep;
+    if (stepKey !== fixedStep) {
+      throw new RpcError("unsupported-step", `only the fixed "${fixedStep}" project test step is supported`);
+    }
     if (!options.provider) {
       throw new RpcError("provider-unavailable", "no authorized test provider is attached to this instance");
     }
@@ -197,36 +242,40 @@ export const runReceiptsPlugin: KernelPlugin<RunReceiptsPluginOptions> = (ctx, o
     try {
       const result = await options.provider.run({
         goalId: task.goalId,
-        stepKey: input.stepKey,
+        stepKey,
         runId,
         workspaceId: task.workspaceId,
         workspacePath: task.workspacePath,
       });
-      const rawHead = typeof result?.head === "string" ? result.head.trim() : "";
-      const rawOutput = result?.output;
-      const shapeValid = typeof rawHead === "string"
-        && typeof rawOutput === "string"
-        && typeof result?.dirty === "boolean"
-        && Number.isInteger(result?.exitCode)
-        && result.exitCode >= 0
-        && result.exitCode <= 255;
-      dirty = result?.dirty === true;
-      output = typeof rawOutput === "string" ? rawOutput : "";
-      head = HEAD_PATTERN.test(rawHead) ? rawHead : undefined;
-      exitCode = Number.isInteger(result?.exitCode) && result.exitCode >= 0 && result.exitCode <= 255
-        ? result.exitCode
-        : undefined;
-      if (!shapeValid || exitCode === undefined) {
+      const before = readSnapshot(result?.before);
+      const after = readSnapshot(result?.after);
+      const rawExit = result?.exitCode;
+      const validExit = Number.isInteger(rawExit) && rawExit >= 0 && rawExit <= 255;
+      const shapeValid = validExit && typeof result?.output === "string" && before !== undefined && after !== undefined;
+      output = typeof result?.output === "string" ? result.output : "";
+      exitCode = shapeValid ? rawExit : undefined;
+      if (shapeValid) {
+        const beforeHead = before.head.trim();
+        const afterHead = after.head.trim();
+        const headBefore = HEAD_PATTERN.test(beforeHead) ? beforeHead : undefined;
+        const headAfter = HEAD_PATTERN.test(afterHead) ? afterHead : undefined;
+        dirty = before.dirty || after.dirty;
+        if (headBefore && headAfter && headBefore === headAfter) head = headBefore;
+        if (!headBefore || !headAfter) {
+          status = "uncovered";
+          reason = "unknown-version";
+        } else if (headBefore !== headAfter) {
+          status = "uncovered";
+          reason = "version-changed";
+        } else if (before.dirty || after.dirty) {
+          status = "uncovered";
+          reason = "unclean-tree";
+        } else {
+          status = exitCode === 0 ? "passed" : "failed";
+        }
+      } else {
         status = "uncovered";
         reason = "provider-result-invalid";
-      } else if (!head) {
-        status = "uncovered";
-        reason = "unknown-version";
-      } else if (dirty) {
-        status = "uncovered";
-        reason = "unclean-tree";
-      } else {
-        status = exitCode === 0 ? "passed" : "failed";
       }
     } catch {
       status = "uncovered";
@@ -239,7 +288,7 @@ export const runReceiptsPlugin: KernelPlugin<RunReceiptsPluginOptions> = (ctx, o
       runId,
       instanceId,
       goalId: task.goalId,
-      name: input.stepKey,
+      name: stepKey,
       content: reportText.content,
       truncated: reportText.truncated,
       createdAt: finishedAt,
@@ -248,7 +297,7 @@ export const runReceiptsPlugin: KernelPlugin<RunReceiptsPluginOptions> = (ctx, o
       id: runId,
       instanceId,
       goalId: task.goalId,
-      stepKey: input.stepKey,
+      stepKey,
       workspaceId: task.workspaceId,
       ...(head ? { head } : {}),
       dirty,
@@ -271,7 +320,8 @@ export const runReceiptsPlugin: KernelPlugin<RunReceiptsPluginOptions> = (ctx, o
 
   ctx.rpc.register(listRpc, async (input) => {
     assertLocalInstance(input.instanceId, local());
-    await resolveTask(local(), input.goalId);
+    // History is read-only by instance/goal/step/run id; it must not need an
+    // active Lead, the team block, or current execution authorization.
     return {
       receipts: store.list(local(), input.goalId, input.stepKey, input.limit ?? 50),
     };
@@ -284,4 +334,4 @@ export const runReceiptsPlugin: KernelPlugin<RunReceiptsPluginOptions> = (ctx, o
   });
 };
 
-runReceiptsPlugin.inject = ["rpc", "db"];
+runReceiptsPlugin.inject = ["rpc", "db", "threads"];
