@@ -29,10 +29,20 @@ const CHECKBOX_RE = /^(\s*)([-+*])(\s+)\[[ xX]\](\s+|$)/;
 // `(?![\[\]])`-style guard via lookahead: a bare `[]` after the marker is
 // literal text, not a list continuation trigger.
 const BULLET_RE = /^(\s*)([-+*•])(\s+)(?!\[\])/;
-const ORDERED_RE = /^(\s*)(\d{1,9})([.)])(\s+)/;
-const ORDERED_CJK_RE = /^(\s*)(\d{1,2})(、)(\s*)/;
+// Fifteen digits is one past the widest prefix this can increment without
+// losing integer precision; a produced 10-digit number must keep matching, or
+// the chain would break the moment `999999999.` continued once.
+const ORDERED_RE = /^(\s*)(\d{1,15})([.)])(\s+)/;
+const ORDERED_CJK_RE = /^(\s*)(\d{1,15})(、)(\s*)/;
 const QUOTE_RE = /^(\s*)(>)(\s+)/;
 const FENCE_RE = /^\s*(`{3,}|~{3,})/;
+
+/** The textarea normalizes every newline to `\n`; a model that still carries
+ *  `\r\n` from a paste, a draft or a restored edit would desync every caret
+ *  offset from the DOM, so edits are computed on the normalized value. */
+export function normalizeComposerNewlines(value: string): string {
+  return value.includes("\r") ? value.replace(/\r\n?/g, "\n") : value;
+}
 
 export function matchListPrefix(line: string): ListPrefixMatch | null {
   let m = line.match(CHECKBOX_RE);
@@ -120,19 +130,20 @@ export function computeTextareaListContinuation(
   selectionEnd: number,
 ): TextareaListEdit | null {
   if (selectionStart !== selectionEnd) return null;
+  const source = normalizeComposerNewlines(value);
   const caret = selectionStart;
-  if (isInsideFencedCodeBlock(value, caret)) return null;
-  const lineStart = lineStartOffset(value, caret);
-  const lineBeforeCaret = value.slice(lineStart, caret);
-  const lineEnd = value.indexOf("\n", caret);
-  const lineAfterCaret = value.slice(caret, lineEnd === -1 ? value.length : lineEnd);
+  if (isInsideFencedCodeBlock(source, caret)) return null;
+  const lineStart = lineStartOffset(source, caret);
+  const lineBeforeCaret = source.slice(lineStart, caret);
+  const lineEnd = source.indexOf("\n", caret);
+  const lineAfterCaret = source.slice(caret, lineEnd === -1 ? source.length : lineEnd);
 
   const continuation = computeListContinuation(lineBeforeCaret, lineAfterCaret);
   if (!continuation) return null;
 
   if (continuation.action === "exit") {
     return {
-      value: value.slice(0, lineStart) + value.slice(caret),
+      value: source.slice(0, lineStart) + source.slice(caret),
       caret: lineStart,
       rangeStart: lineStart,
       rangeEnd: caret,
@@ -142,7 +153,7 @@ export function computeTextareaListContinuation(
 
   const insertText = `\n${continuation.insert}`;
   return {
-    value: value.slice(0, caret) + insertText + value.slice(caret),
+    value: source.slice(0, caret) + insertText + source.slice(caret),
     caret: caret + insertText.length,
     rangeStart: caret,
     rangeEnd: caret,
@@ -157,15 +168,16 @@ export function computeTextareaListBackspace(
   selectionEnd: number,
 ): TextareaListEdit | null {
   if (selectionStart !== selectionEnd) return null;
+  const source = normalizeComposerNewlines(value);
   const caret = selectionStart;
-  const nextChar = value[caret];
+  const nextChar = source[caret];
   if (nextChar !== undefined && nextChar !== "\n") return null;
-  if (isInsideFencedCodeBlock(value, caret)) return null;
-  const lineStart = lineStartOffset(value, caret);
-  const line = value.slice(lineStart, caret);
+  if (isInsideFencedCodeBlock(source, caret)) return null;
+  const lineStart = lineStartOffset(source, caret);
+  const line = source.slice(lineStart, caret);
   if (computeListContinuation(line)?.action !== "exit") return null;
   return {
-    value: value.slice(0, lineStart) + value.slice(caret),
+    value: source.slice(0, lineStart) + source.slice(caret),
     caret: lineStart,
     rangeStart: lineStart,
     rangeEnd: caret,

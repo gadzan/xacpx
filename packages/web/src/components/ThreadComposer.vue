@@ -48,6 +48,7 @@ import { composerAutogrowCap } from "../lib/composer-prefs";
 import {
   computeTextareaListBackspace,
   computeTextareaListContinuation,
+  normalizeComposerNewlines,
   type TextareaListEdit,
 } from "../lib/composer-list";
 import {
@@ -371,8 +372,8 @@ function pickQuickAction(action: QuickActionEntry): void {
   const suffix = text.value.slice(end);
   const lead = prefix.length > 0 && !/[\s\n]$/.test(prefix) ? " " : "";
   const trail = suffix.length > 0 && !/^[\s\n]/.test(suffix) ? " " : "";
-  const insertion = `${lead}${action.text}${trail}`;
-  text.value = prefix + insertion + text.value.slice(end);
+  const insertion = normalizeComposerNewlines(`${lead}${action.text}${trail}`);
+  text.value = normalizeComposerNewlines(prefix + insertion + suffix);
   void nextTick(() => {
     const next = textarea.value;
     if (!next) return;
@@ -497,7 +498,7 @@ function chooseCompletion(index: number): void {
   const item = open?.items[index];
   if (!open || !item) return;
   const next = applyCompletion(text.value, open.query, item);
-  text.value = next.text;
+  text.value = normalizeComposerNewlines(next.text);
   completion.value = null;
   completionDismissed.value = true;
   void nextTick(() => {
@@ -576,7 +577,7 @@ function setHistoryValue(value: string): void {
   applyingHistory = true;
   completion.value = null;
   completionDismissed.value = true;
-  text.value = value;
+  text.value = normalizeComposerNewlines(value);
   void nextTick(() => {
     applyHeight();
     const end = text.value.length;
@@ -1208,7 +1209,7 @@ function pastedStorageKey(): string | undefined {
 function readDraft(): string {
   const key = draftStorageKey();
   if (!key) return "";
-  try { return localStorage.getItem(key) ?? ""; } catch { return ""; }
+  try { return normalizeComposerNewlines(localStorage.getItem(key) ?? ""); } catch { return ""; }
 }
 
 function readPastedDraft(): PastedTextSnippet[] {
@@ -1333,7 +1334,7 @@ function startEditQueued(payload: { queueItemId: string; turnId: string; text: s
     requestId: randomUuid(),
   };
   applyingHistory = true;
-  text.value = payload.text;
+  text.value = normalizeComposerNewlines(payload.text);
   pastedSnippets.value = [];
   void nextTick(() => {
     applyingHistory = false;
@@ -1352,7 +1353,7 @@ function cancelEditQueued(options: { restoreDraft?: boolean } = {}): void {
   stashedDraftBeforeEdit.value = null;
   if (restoreDraft) {
     applyingHistory = true;
-    text.value = stashed?.text ?? "";
+    text.value = normalizeComposerNewlines(stashed?.text ?? "");
     pastedSnippets.value = stashed?.pasted ?? [];
     void nextTick(() => {
       applyingHistory = false;
@@ -1507,10 +1508,13 @@ function insertAtCaret(value: string): void {
   const element = textarea.value;
   const start = element?.selectionStart ?? text.value.length;
   const end = element?.selectionEnd ?? start;
-  text.value = text.value.slice(0, start) + value + text.value.slice(end);
+  // The textarea has already normalized the clipboard to `\n`; the model must
+  // agree or every later caret offset lands one character per line too far.
+  const insertion = normalizeComposerNewlines(value);
+  text.value = normalizeComposerNewlines(text.value.slice(0, start) + insertion + text.value.slice(end));
   void nextTick(() => {
     applyHeight();
-    const caret = start + value.length;
+    const caret = start + insertion.length;
     textarea.value?.focus();
     textarea.value?.setSelectionRange(caret, caret);
   });
@@ -1518,7 +1522,7 @@ function insertAtCaret(value: string): void {
 
 const composerActions = {
   setText: (value: string) => {
-    text.value = value;
+    text.value = normalizeComposerNewlines(value);
     void nextTick(() => { applyHeight(); textarea.value?.focus(); });
   },
   insertText: insertAtCaret,
