@@ -1,0 +1,189 @@
+<script setup lang="ts">
+import { computed, ref } from "vue";
+import { listTabKinds } from "./registry";
+import type { RightSidebarTabKind, RightSidebarTabState } from "./types";
+import TabBar from "./TabBar.vue";
+import EmptyState from "./EmptyState.vue";
+
+const props = defineProps<{
+  tabs: RightSidebarTabState[];
+  activeTabId: string | null;
+  width: number;
+  maximized: boolean;
+  locale?: string;
+}>();
+
+const emit = defineEmits<{
+  activate: [tabId: string];
+  close: [tabId: string];
+  "close-others": [tabId: string];
+  "close-all": [];
+  reorder: [payload: { from: number; to: number }];
+  add: [kind: RightSidebarTabKind];
+  "toggle-maximize": [];
+  collapse: [];
+  resize: [width: number];
+  "resize-end": [];
+  "tab-patch-state": [tabId: string, patch: Record<string, unknown>];
+  "tab-title-change": [tabId: string, title: string];
+}>();
+
+const root = ref<HTMLElement | null>(null);
+const resizing = ref(false);
+let startRight = 0;
+
+const zh = computed(() => (props.locale ?? "en").startsWith("zh"));
+const ui = (cn: string, en: string): string => (zh.value ? cn : en);
+
+function beginResize(event: PointerEvent): void {
+  if (props.maximized) return;
+  const element = root.value;
+  if (!element) return;
+  resizing.value = true;
+  startRight = element.getBoundingClientRect().right;
+  (event.target as HTMLElement).setPointerCapture?.(event.pointerId);
+  event.preventDefault();
+}
+
+function duringResize(event: PointerEvent): void {
+  if (!resizing.value) return;
+  emit("resize", startRight - event.clientX);
+}
+
+function endResize(event: PointerEvent): void {
+  if (!resizing.value) return;
+  resizing.value = false;
+  (event.target as HTMLElement).releasePointerCapture?.(event.pointerId);
+  // One durable value per drag: the host writes storage here, not per move.
+  emit("resize-end");
+}
+
+/** Tab bodies (Wave 2/3) patch their own state and title through these. */
+function patchStateFor(tabId: string, patch: Record<string, unknown>): void {
+  emit("tab-patch-state", tabId, patch);
+}
+
+function changeTitleFor(tabId: string, title: string): void {
+  emit("tab-title-change", tabId, title);
+}
+</script>
+
+<template>
+  <section
+    ref="root"
+    class="rsb"
+    :class="{ 'is-maximized': maximized, 'is-resizing': resizing }"
+    :style="maximized ? undefined : { width: `${width}px` }"
+    :data-test="`right-sidebar`"
+    :data-maximized="maximized ? 'true' : undefined"
+    :aria-label="ui('右侧栏', 'Right sidebar')"
+  >
+    <div
+      class="rsb-resize"
+      data-test="right-sidebar-resize"
+      role="separator"
+      aria-orientation="vertical"
+      :aria-label="ui('调整右侧栏宽度', 'Resize the right sidebar')"
+      :aria-valuenow="width"
+      tabindex="0"
+      @pointerdown="beginResize"
+      @pointermove="duringResize"
+      @pointerup="endResize"
+      @pointercancel="endResize"
+    />
+    <TabBar
+      :tabs="tabs"
+      :active-tab-id="activeTabId"
+      :locale="locale"
+      :maximized="maximized"
+      @activate="emit('activate', $event)"
+      @close="emit('close', $event)"
+      @close-others="emit('close-others', $event)"
+      @close-all="emit('close-all')"
+      @reorder="emit('reorder', $event)"
+      @add="emit('add', $event)"
+      @toggle-maximize="emit('toggle-maximize')"
+      @collapse="emit('collapse')"
+    />
+    <div class="rsb-body">
+      <EmptyState v-if="!tabs.length" :kinds="listTabKinds()" :locale="locale" @pick="emit('add', $event)" />
+      <template v-else>
+        <!-- Every tab body stays mounted: switching tabs only swaps v-show, so a
+             live terminal, a scroll position or a file tree keeps its state.
+             Closing a tab removes it here and unmounts its body. -->
+        <div
+          v-for="tab in tabs"
+          v-show="tab.id === activeTabId"
+          :key="tab.id"
+          class="rsb-pane"
+          :data-test="`right-sidebar-pane`"
+          :data-kind="tab.kind"
+          :data-tab-id="tab.id"
+        >
+          <slot
+            name="body"
+            :tab="tab"
+            :active="tab.id === activeTabId"
+            :patch-state="(patch: Record<string, unknown>) => patchStateFor(tab.id, patch)"
+            :change-title="(title: string) => changeTitleFor(tab.id, title)"
+          />
+        </div>
+      </template>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.rsb {
+  position: relative;
+  display: flex;
+  flex: none;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  border-left: 1px solid var(--hairline);
+  background: var(--surface);
+}
+.rsb.is-maximized { flex: 1 1 auto; width: auto !important; }
+.rsb.is-resizing { user-select: none; }
+.rsb-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  flex-direction: column;
+}
+.rsb-pane {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  flex-direction: column;
+}
+.rsb-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  z-index: 5;
+  width: 7px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.rsb-resize::after {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 1px;
+  background: transparent;
+  content: "";
+  transition: background 120ms ease;
+}
+.rsb-resize:hover::after,
+.rsb.is-resizing .rsb-resize::after { background: var(--accent); }
+.rsb-resize:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (prefers-reduced-motion: reduce) {
+  .rsb-resize::after { transition: none; }
+}
+</style>

@@ -30,6 +30,7 @@ import ToastHost from "../../components/ToastHost.vue";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost, type WebPluginManifest, type WorkbenchUI } from "../../thread/plugin-ui";
 import { createThreadEngine } from "../../thread/store";
 import { centerTabsFor, closeCenterTab, openCenterFile, setCenterTabDirty } from "../../lib/center-tabs";
+import { resetRightSidebarStore } from "../../thread/right-sidebar";
 import { settleConfirm } from "../../lib/use-confirm";
 import { i18n } from "../../i18n";
 import { fakeClient, makeRuntimeStatus, makeThread, makeWorkspace, deferred } from "./helpers";
@@ -105,6 +106,8 @@ async function openMore(wrapper: Awaited<ReturnType<typeof mountShell>>["wrapper
 afterEach(() => {
   i18n.global.locale.value = "en";
   localStorage.removeItem("relay-locale");
+  localStorage.removeItem("xacpx.rightSidebar.v1");
+  resetRightSidebarStore();
   document.documentElement.lang = "en";
   window.innerWidth = 1280;
   window.history.replaceState({}, "", "/");
@@ -301,11 +304,13 @@ describe("WorkbenchShell", () => {
     wrapper.findComponent(ToastHost).vm.$emit("open-scope", { instanceId: "i1", threadId: "t1" });
     await nextTick();
     await flushPromises();
-    expect(wrapper.find('[data-test="thread-terminal"]').exists()).toBe(false);
+    // A sidebar terminal is a pane of its own: revealing a notified thread now
+    // opens it beside the terminal instead of tearing the terminal down.
+    expect(wrapper.find('[data-test="thread-terminal"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="workbench-pane-0"]').exists()).toBe(true);
   });
 
-  it("keeps each conversation's terminal mounted when switching, and releases only when the drawer closes", async () => {
+  it("keeps each conversation's terminal mounted when switching, and releases only when its tabs close", async () => {
     const { fake, wrapper } = await mountShell();
     const opensFor = (threadId: string) => fake.calls.filter((call) => call.name === "terminal.open" && (call.input as { threadId?: string }).threadId === threadId).length;
     const closesFor = (threadId: string) => fake.calls.filter((call) => call.name === "terminal.close" && (call.input as { terminalId?: string }).terminalId === `term-i1-${threadId}`).length;
@@ -318,8 +323,11 @@ describe("WorkbenchShell", () => {
       }
       return true;
     });
-    const tabs = () => wrapper.findAll('[data-test="workbench-terminal-tab"]');
-    const tabFor = (threadId: string) => wrapper.get(`[data-test="workbench-terminal-tab"][data-scope="i1:${threadId}"]`);
+    const tabs = () => wrapper.findAll('[data-test="right-sidebar-tab"][data-kind="terminal"]');
+    // Each terminal tab is keyed by the conversation it belongs to.
+    const tabFor = (threadId: string) => wrapper.get(
+      `[data-test="right-sidebar-tab"][data-tab-id="terminal:i1:${threadId}"]`,
+    );
 
     await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
     await flushPromises();
@@ -363,7 +371,7 @@ describe("WorkbenchShell", () => {
     // one terminal stays visible.
     expect(tabFor("t2").attributes("aria-selected")).toBe("true");
     const t1OpensBeforeClose = opensFor("t1");
-    await tabFor("t2").get('[data-test="workbench-terminal-tab-close"]').trigger("click");
+    await tabFor("t2").get('[data-test="right-sidebar-tab-close"]').trigger("click");
     await flushPromises();
     await flushPromises();
     expect(tabs()).toHaveLength(1);
@@ -373,13 +381,15 @@ describe("WorkbenchShell", () => {
     expect(opensFor("t1")).toBe(t1OpensBeforeClose);
     expect(visibleTerminals()).toHaveLength(1);
     expect(tabFor("t1").attributes("aria-selected")).toBe("true");
-    expect(tabFor("t1").get('[data-test="workbench-terminal-tab-close"]').element.tagName).toBe("BUTTON");
+    expect(tabFor("t1").get('[data-test="right-sidebar-tab-close"]').element.tagName).toBe("BUTTON");
 
-    // Closing the drawer unmounts the rest: only now is the last one released.
-    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    // Closing the panel's remaining tab unmounts the last terminal: only then
+    // is it released, and the sidebar folds away with nothing left to show.
+    await tabFor("t1").get('[data-test="right-sidebar-tab-close"]').trigger("click");
     await flushPromises();
     await flushPromises();
     expect(wrapper.find('[data-test="thread-terminal"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="right-sidebar"]').exists()).toBe(false);
     expect(closesFor("t1")).toBe(1);
     expect(closesFor("t2")).toBe(1);
     wrapper.unmount();
