@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch, type Directive } from "vue";
-import { Archive, CircleDashed, LoaderCircle, MoreHorizontal, Pencil, Pin, PinOff, Power, SplitSquareHorizontal, Trash2 } from "lucide-vue-next";
+import { Archive, CheckCheck, CircleDashed, LoaderCircle, MoreHorizontal, Pencil, Pin, PinOff, Power, SplitSquareHorizontal, Trash2 } from "lucide-vue-next";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine } from "../thread/store";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "../thread/text";
@@ -49,6 +49,7 @@ const emit = defineEmits<{
   deleteCancel: [];
   pin: [];
   restore: [];
+  markRead: [];
 }>();
 
 const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
@@ -69,6 +70,7 @@ const grid = computed(() => props.layout === "grid");
 const botRow = computed(() => props.thread.kind === "direct" || props.thread.kind === "group");
 const showKindLabel = computed(() => props.thread.kind !== "session" || props.kindLabel !== t("kindSession"));
 const menuLabel = computed(() => resolveThreadLocale(props.locale) === "zh" ? "更多操作" : "More actions");
+const markAsReadLabel = computed(() => resolveThreadLocale(props.locale) === "zh" ? "标为已读" : "Mark as read");
 /**
  * One trailing status slot, highest signal wins (same order as Cindy's
  * sidebar right-status indicator): work in flight, then something waiting on
@@ -450,6 +452,10 @@ const actionsKey = computed(() => [
             :style="{ top: menuPosition.top, left: menuPosition.left }"
             @click.stop="onMenuAction"
           >
+            <button v-if="unread > 0" type="button" role="menuitem" data-test="thread-row-mark-read" @click.stop="startAction(() => emit('markRead'))">
+              <CheckCheck :size="13" />
+              {{ markAsReadLabel }}
+            </button>
             <button type="button" role="menuitem" :data-test="`thread-pin-${thread.id}`" @click.stop="startAction(() => emit('pin'))">
               <PinOff v-if="pinned" :size="13" />
               <Pin v-else :size="13" />

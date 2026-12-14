@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Archive, Bell, ChevronRight, FolderTree, LayoutGrid, LayoutList, Plus, RefreshCw, Search } from "lucide-vue-next";
+import { Archive, Bell, CheckCheck, ChevronRight, FolderTree, LayoutGrid, LayoutList, Plus, RefreshCw, Search } from "lucide-vue-next";
 import type { Thread, ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope } from "./store";
 import { useThreadStore } from "./store";
@@ -559,6 +559,31 @@ const attentionBotCount = computed(() => botThreads.value.filter((entry) => coun
 const attentionCount = computed(() => attentionSessionCount.value + attentionBotCount.value);
 const noAttentionResults = computed(() => attentionOnly.value && visibleBotThreads.value.length === 0 && visibleSessionThreads.value.length === 0);
 const attentionLabel = computed(() => resolveThreadLocale(props.locale) === "zh" ? "待处理" : "Attention");
+const markAllReadLabel = computed(() => resolveThreadLocale(props.locale) === "zh" ? "全部已读" : "Mark all read");
+/** Threads that can still be marked read: unread and not effectively
+ *  disabled (same exclusion as the attention badge, so a disabled bot's
+ *  hidden unread never surfaces the button). */
+const unreadThreads = computed(() => allThreads.value.filter((entry) =>
+  unreadCount(entry.instanceId, entry.thread) > 0
+  && !(isBotKind(entry.thread.kind) && isEffectivelyDisabledBot(entry.instanceId, entry.thread)),
+));
+function markThreadRead(instanceId: string, thread: Thread): void {
+  const key = threadPinKey(instanceId, thread.id);
+  const next = { ...readSequences.value };
+  next[key] = Math.max(next[key] ?? 0, latestSequence(instanceId, thread));
+  readSequences.value = next;
+  saveReadSequences(next);
+}
+function markAllRead(): void {
+  if (!unreadThreads.value.length) return;
+  const next = { ...readSequences.value };
+  for (const { instanceId, thread } of unreadThreads.value) {
+    const key = threadPinKey(instanceId, thread.id);
+    next[key] = Math.max(next[key] ?? 0, latestSequence(instanceId, thread));
+  }
+  readSequences.value = next;
+  saveReadSequences(next);
+}
 // While searching, create entries stay hidden for every machine: the search
 // is looking for existing bots/sessions. Empty-machine entries are also
 // gated on this; per-instance section headers only render for instances
@@ -805,6 +830,18 @@ defineExpose({ refresh });
           <span>{{ attentionLabel }}</span>
           <span v-if="attentionCount > 0" class="thread-sidebar-attention-count" data-test="sidebar-filter-attention-count">{{ attentionCount }}</span>
         </button>
+        <button
+          v-if="unreadThreads.length > 0"
+          type="button"
+          class="thread-sidebar-mark-all-read"
+          data-test="sidebar-mark-all-read"
+          :aria-label="markAllReadLabel"
+          :title="markAllReadLabel"
+          @click="markAllRead"
+        >
+          <CheckCheck :size="13" aria-hidden="true" />
+          <span>{{ markAllReadLabel }}</span>
+        </button>
       </div>
 
       <PluginSlot name="sidebar.tabs" :context="sidebarContext" :context-key="sidebarContextKey" />
@@ -903,6 +940,7 @@ defineExpose({ refresh });
                   @delete="confirmDelete(instanceId, entry.thread)"
                   @delete-cancel="deleteKey = null"
                   @pin="togglePin(instanceId, entry.thread)"
+                  @mark-read="markThreadRead(instanceId, entry.thread)"
                 />
               </ul>
               <div v-if="disabledRootCount(instanceId)" class="thread-disabled-bots" data-test="disabled-bots">
@@ -1041,6 +1079,7 @@ defineExpose({ refresh });
                       @delete="confirmDelete(instanceId, thread)"
                       @delete-cancel="deleteKey = null"
                       @pin="togglePin(instanceId, thread)"
+                      @mark-read="markThreadRead(instanceId, thread)"
                     />
                   </ul>
 
@@ -1089,6 +1128,7 @@ defineExpose({ refresh });
                         @delete="confirmDelete(instanceId, thread)"
                         @delete-cancel="deleteKey = null"
                         @pin="togglePin(instanceId, thread)"
+                      @mark-read="markThreadRead(instanceId, thread)"
                       />
                     </ul>
                   </div>
@@ -1202,7 +1242,29 @@ defineExpose({ refresh });
 }
 .thread-sidebar-filter-row {
   display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
   margin: 0 0.5rem 0.375rem;
+}
+.thread-sidebar-mark-all-read {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  min-height: 1.75rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--fg-muted);
+  padding: 0.1875rem 0.5625rem;
+  font: inherit;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.thread-sidebar-mark-all-read:hover { color: var(--fg); background: var(--fill-hover); }
+.thread-sidebar-mark-all-read:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 .thread-sidebar-attention-filter {
   display: inline-flex;
@@ -1555,6 +1617,7 @@ defineExpose({ refresh });
 }
 @media (pointer: coarse) {
   .thread-sidebar-attention-filter { min-height: 44px; padding: 0.375rem 0.75rem; }
+  .thread-sidebar-mark-all-read { min-height: 44px; padding: 0.375rem 0.75rem; }
   .thread-sidebar-attention-empty button { min-height: 44px; padding: 0.375rem 0.75rem; }
   .thread-instance-toggle, .thread-session-group-toggle, .thread-archive-toggle, .thread-disabled-toggle {
     min-height: 44px;
@@ -1563,7 +1626,7 @@ defineExpose({ refresh });
   .thread-row-main { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .thread-sidebar-attention-filter, .thread-sidebar-attention-empty button { transition: none; }
+  .thread-sidebar-attention-filter, .thread-sidebar-mark-all-read, .thread-sidebar-attention-empty button { transition: none; }
   .thread-instance-chevron, .thread-sidebar-view-controls button, .thread-session-group-toggle, .thread-archive-toggle, .thread-disabled-toggle, .thread-load-more, .thread-sidebar-quick-create button { transition: none; }
   .spinning { animation: none; }
 }
