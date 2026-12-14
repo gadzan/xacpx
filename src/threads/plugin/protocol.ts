@@ -28,7 +28,8 @@ export function toRpcThread(thread: Thread, profileId?: string): RpcThread {
     ? thread.policy.settings as NonNullable<RpcThread["settings"]>
     : undefined;
   return {
-    id: thread.id, kind: thread.kind, ...(thread.parentThreadId ? { parentThreadId: thread.parentThreadId } : {}),
+    id: thread.id, kind: thread.kind, ...(thread.usage ? { usage: thread.usage } : {}),
+    ...(thread.parentThreadId ? { parentThreadId: thread.parentThreadId } : {}),
     title: thread.title, status, ...(profileId ? { profileId } : {}), workspaceId: thread.workspaceId,
     policy: toRpcPolicy(thread.policy), clearEpoch: thread.clearEpoch, nextSeq: thread.nextSeq, revision: thread.revision,
     ...(settings && Object.keys(settings).length > 0 ? { settings } : {}),

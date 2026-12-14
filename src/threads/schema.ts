@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS workspaces (
 CREATE TABLE IF NOT EXISTS threads (
   id TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
+  usage TEXT NOT NULL DEFAULT 'chat',
   parent_thread_id TEXT REFERENCES threads(id) ON DELETE CASCADE,
   title TEXT NOT NULL,
   workspace_id TEXT NOT NULL REFERENCES workspaces(id),

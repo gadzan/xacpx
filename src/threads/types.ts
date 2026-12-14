@@ -3,6 +3,7 @@ import type { JsonValue } from "@ganglion/xacpx-relay-protocol";
 import type { DbService } from "./db";
 
 export type ThreadKind = "session" | "direct" | "group" | "topic";
+export type ThreadUsage = "chat" | "team-internal";
 export type RemovalPhase = "active" | "previewed" | "deleting" | "indeterminate" | "retired";
 export type TurnKind = "prompt" | "orchestration" | "scheduled" | "group";
 export type TurnStatus =
@@ -31,6 +32,7 @@ export interface ThreadPolicy {
 export interface Thread {
   id: string;
   kind: ThreadKind;
+  usage?: ThreadUsage;
   parentThreadId?: string;
   title: string;
   workspaceId: string;
@@ -147,6 +149,7 @@ export interface Receipt {
 export interface CreateThreadInput {
   id?: string;
   kind: ThreadKind;
+  usage?: ThreadUsage;
   parentThreadId?: string;
   title: string;
   workspaceId: string;

@@ -15,6 +15,7 @@ import {
   threadEventSchema,
   threadKindSchema,
   threadSchema,
+  threadUsageSchema,
   turnSchema,
   workItemSchema,
   workspaceSchema,
@@ -78,6 +79,7 @@ const threadsInput = {
   list: s.object({
     instanceId: idSchema.optional(),
     kind: threadKindSchema.optional(),
+    usage: threadUsageSchema.optional(),
     cursor: cursorSchema.optional(),
     limit: limitSchema.optional(),
   }),
@@ -85,6 +87,7 @@ const threadsInput = {
   create: s.object({
     instanceId: idSchema,
     kind: threadKindSchema,
+    usage: threadUsageSchema.optional(),
     parentThreadId: idSchema.optional(),
     agent: idSchema.optional(),
     botId: idSchema.optional(),

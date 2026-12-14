@@ -19,6 +19,7 @@ import type {
 export interface ThreadRow {
   id: string;
   kind: ThreadKind;
+  usage?: string;
   parent_thread_id: string | null;
   title: string;
   workspace_id: string;
@@ -140,6 +141,7 @@ export function toThread(row: ThreadRow): Thread {
   return {
     id: row.id,
     kind: row.kind,
+    ...(row.usage ? { usage: row.usage as Thread["usage"] } : {}),
     ...(row.parent_thread_id ? { parentThreadId: row.parent_thread_id } : {}),
     title: row.title,
     workspaceId: row.workspace_id,

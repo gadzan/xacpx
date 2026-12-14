@@ -746,6 +746,7 @@ var timestampSchema = s.string().min(1).max(64);
 var limitSchema = s.number().int().min(1).max(200);
 var cursorSchema = s.string().min(1).max(512);
 var threadKindSchema = s.enum("session", "direct", "group", "topic");
+var threadUsageSchema = s.enum("chat", "team-internal");
 var switchTargetSchema = s.object({
   agent: idSchema,
   model: s.string().min(1).max(200).optional(),
@@ -761,6 +762,7 @@ var policySchema = s.object({
 var threadSchema = s.object({
   id: idSchema,
   kind: threadKindSchema,
+  usage: threadUsageSchema.optional(),
   parentThreadId: idSchema.optional(),
   title: s.string().max(500).optional(),
   status: s.enum("active", "archived", "deleting", "deleted"),
@@ -935,6 +937,7 @@ var threadsInput = {
   list: s.object({
     instanceId: idSchema.optional(),
     kind: threadKindSchema.optional(),
+    usage: threadUsageSchema.optional(),
     cursor: cursorSchema.optional(),
     limit: limitSchema.optional()
   }),
@@ -942,6 +945,7 @@ var threadsInput = {
   create: s.object({
     instanceId: idSchema,
     kind: threadKindSchema,
+    usage: threadUsageSchema.optional(),
     parentThreadId: idSchema.optional(),
     agent: idSchema.optional(),
     botId: idSchema.optional(),
@@ -1431,6 +1435,7 @@ export {
   threadEventSchema,
   threadKindSchema,
   threadSchema,
+  threadUsageSchema,
   timestampSchema,
   turnSchema,
   workItemSchema,

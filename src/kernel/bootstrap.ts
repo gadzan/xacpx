@@ -30,6 +30,7 @@ import { officialCapabilityPluginDefinitions } from "./plugins/capabilities/inde
 import { officialWave3PluginDefinitions } from "./plugins/wave3/index";
 import { officialWave4PluginDefinitions } from "./plugins/wave4/index";
 import { officialWave17PluginDefinitions } from "./plugins/wave17/index";
+import { officialTeamPluginDefinitions } from "./plugins/team/index";
 import { officialWave19AgentNetPluginDefinitions } from "./plugins/wave19-agent-net/index";
 import { officialWave19RemoteControlPluginDefinitions } from "./plugins/wave19-remote-control/index";
 import { officialWave20SeamlessSwitchPluginDefinitions } from "./plugins/wave20-seamless-switch/index";
@@ -476,6 +477,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           ...(autoUpdateService ? { autoUpdateService } : {}),
         }),
         ...officialWave17PluginDefinitions({ getInstanceId: () => currentInstanceId, stateDir }),
+        ...officialTeamPluginDefinitions({ getInstanceId: () => currentInstanceId }),
         ...officialWave19AgentNetPluginDefinitions({
           getInstanceId: () => currentInstanceId,
           stateDir,

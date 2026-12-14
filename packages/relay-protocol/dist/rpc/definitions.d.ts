@@ -11,6 +11,7 @@ export declare const CORE_RPCS: {
     readonly "threads.list": RpcDefinition<Schema<{} & {
         kind?: "session" | "direct" | "group" | "topic" | undefined;
         limit?: number | undefined;
+        usage?: "chat" | "team-internal" | undefined;
         instanceId?: string | undefined;
         cursor?: string | undefined;
     }>, Schema<{
@@ -34,6 +35,7 @@ export declare const CORE_RPCS: {
         } & {
             title?: string | undefined;
             executionInstanceId?: string | undefined;
+            usage?: "chat" | "team-internal" | undefined;
             parentThreadId?: string | undefined;
             profileId?: string | undefined;
             workspaceId?: string | undefined;
@@ -63,6 +65,7 @@ export declare const CORE_RPCS: {
         workspace?: string | undefined;
         title?: string | undefined;
         executionInstanceId?: string | undefined;
+        usage?: "chat" | "team-internal" | undefined;
         parentThreadId?: string | undefined;
         groupId?: string | undefined;
     }>, Schema<{
@@ -78,6 +81,7 @@ export declare const CORE_RPCS: {
         } & {
             title?: string | undefined;
             executionInstanceId?: string | undefined;
+            usage?: "chat" | "team-internal" | undefined;
             parentThreadId?: string | undefined;
             profileId?: string | undefined;
             workspaceId?: string | undefined;
@@ -118,6 +122,7 @@ export declare const CORE_RPCS: {
         } & {
             title?: string | undefined;
             executionInstanceId?: string | undefined;
+            usage?: "chat" | "team-internal" | undefined;
             parentThreadId?: string | undefined;
             profileId?: string | undefined;
             workspaceId?: string | undefined;
@@ -157,6 +162,7 @@ export declare const CORE_RPCS: {
         } & {
             title?: string | undefined;
             executionInstanceId?: string | undefined;
+            usage?: "chat" | "team-internal" | undefined;
             parentThreadId?: string | undefined;
             profileId?: string | undefined;
             workspaceId?: string | undefined;
@@ -208,6 +214,7 @@ export declare const CORE_RPCS: {
         } & {
             title?: string | undefined;
             executionInstanceId?: string | undefined;
+            usage?: "chat" | "team-internal" | undefined;
             parentThreadId?: string | undefined;
             profileId?: string | undefined;
             workspaceId?: string | undefined;
@@ -253,6 +260,7 @@ export declare const CORE_RPCS: {
         } & {
             title?: string | undefined;
             executionInstanceId?: string | undefined;
+            usage?: "chat" | "team-internal" | undefined;
             parentThreadId?: string | undefined;
             profileId?: string | undefined;
             workspaceId?: string | undefined;
@@ -290,6 +298,7 @@ export declare const CORE_RPCS: {
         } & {
             title?: string | undefined;
             executionInstanceId?: string | undefined;
+            usage?: "chat" | "team-internal" | undefined;
             parentThreadId?: string | undefined;
             profileId?: string | undefined;
             workspaceId?: string | undefined;
