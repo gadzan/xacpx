@@ -63,7 +63,12 @@ function stubMetrics(wrapper: VueWrapper, scrollTop: number, scrollHeight = 2000
 async function settle(): Promise<void> {
   await nextTick();
   await flushPromises();
+  await new Promise((resolve) => setTimeout(resolve, 40));
   await nextTick();
+}
+/** A reader gesture: auto-load never fires from programmatic scrolls. */
+async function gesture(wrapper: VueWrapper, kind = "wheel"): Promise<void> {
+  await scrollerOf(wrapper).dispatchEvent(new Event(kind));
 }
 
 describe("timeline automatic older loading", () => {
@@ -71,6 +76,7 @@ describe("timeline automatic older loading", () => {
     const wrapper = mountTimeline();
     await settle();
     stubMetrics(wrapper, 12);
+    await gesture(wrapper);
     await scrollerOf(wrapper).dispatchEvent(new Event("scroll"));
     await settle();
     expect(wrapper.emitted("loadOlder")).toHaveLength(1);
@@ -80,6 +86,7 @@ describe("timeline automatic older loading", () => {
     const wrapper = mountTimeline();
     await settle();
     stubMetrics(wrapper, 900);
+    await gesture(wrapper);
     await scrollerOf(wrapper).dispatchEvent(new Event("scroll"));
     await settle();
     expect(wrapper.emitted("loadOlder")).toBeUndefined();
@@ -95,6 +102,7 @@ describe("timeline automatic older loading", () => {
     const wrapper = mountTimeline();
     await settle();
     stubMetrics(wrapper, 4);
+    await gesture(wrapper);
     for (let index = 0; index < 6; index += 1) {
       await scrollerOf(wrapper).dispatchEvent(new Event("scroll"));
       await settle();
@@ -107,18 +115,52 @@ describe("timeline automatic older loading", () => {
     expect(wrapper.emitted("loadOlder")).toHaveLength(4);
   });
 
-  it("anchors the viewport across an automatic prepend", async () => {
+  it("anchors the row the reader is on, not the scroll height", async () => {
     const wrapper = mountTimeline();
     await settle();
-    stubMetrics(wrapper, 10, 2000);
+    const scroller = scrollerOf(wrapper);
+    scroller.getBoundingClientRect = () => ({ top: 0 } as DOMRect);
+    const layout = (offsetOf: (index: number) => number) => {
+      const list = wrapper.get(".thread-timeline-list").element as HTMLElement;
+      Array.from(list.children).forEach((child, index) => {
+        (child as HTMLElement).getBoundingClientRect = () => ({ top: offsetOf(index), bottom: offsetOf(index) + 100 } as DOMRect);
+      });
+    };
+    layout((index) => index * 100);
+    const anchorSeq = wrapper.get(".thread-timeline-list").element.children[0]!.getAttribute("data-event-seq");
+
+    stubMetrics(wrapper, 0, 2000);
+    await gesture(wrapper);
+    await scroller.dispatchEvent(new Event("scroll"));
+    await settle();
+    expect(wrapper.emitted("loadOlder")).toHaveLength(1);
+
+    // A page lands above: the anchored row is now three rows further down,
+    // and markdown keeps growing for a frame or two.
+    const olderRound = [
+      makeEvent("t1", -4, { payload: { text: "older question", role: "user" } }),
+      makeEvent("t1", -3, { kind: "trace", payload: { text: "older step", role: "assistant" } }),
+      makeEvent("t1", -2, { payload: { text: "older answer", role: "assistant" } }),
+      makeEvent("t1", -1, { kind: "lifecycle", payload: { action: "turn.completed" } }),
+    ];
+    await wrapper.setProps({ events: [...olderRound, ...rounds(2)] });
+    await nextTick();
+    layout((index) => index * 100 + 300);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+
+    expect(scroller.scrollTop).toBeGreaterThanOrEqual(299);
+    const stillThere = (wrapper.get(".thread-timeline-list").element as HTMLElement)
+      .querySelector(`[data-event-seq="${anchorSeq}"]`);
+    expect(stillThere).not.toBeNull();
+  });
+
+  it("ignores a scroll the reader never made, such as the opening position", async () => {
+    const wrapper = mountTimeline();
+    await settle();
+    stubMetrics(wrapper, 0);
     await scrollerOf(wrapper).dispatchEvent(new Event("scroll"));
     await settle();
-
-    const older = [makeEvent("t1", -4, { payload: { text: "older question", role: "user" } })];
-    stubMetrics(wrapper, 10, 2600);
-    await wrapper.setProps({ events: [...older, ...rounds(2)] });
-    await settle();
-    expect((scrollerOf(wrapper) as HTMLElement).scrollTop).toBe(610);
+    expect(wrapper.emitted("loadOlder")).toBeUndefined();
   });
 
   it("keeps the manual fallback one slim click away", async () => {

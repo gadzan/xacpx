@@ -89,7 +89,15 @@ const atBottom = ref(true);
 const unread = ref(0);
 const failedPluginCards = ref(new Set<string>());
 let previousEvents: ThreadEvent[] = [...props.events];
-let olderAnchor: { height: number; top: number } | null = null;
+/**
+ * What the reader was looking at when a page was requested: the top visible
+ * row's seq and its offset from the scroller's top edge. Anchoring on the row
+ * (not on scrollHeight before and after) survives the real problem — a
+ * prepended page keeps growing for a few frames as markdown and images lay
+ * out — so the offset is re-applied until the layout settles.
+ */
+let prependAnchor: { seq: string; offset: number } | null = null;
+let anchorFrame: number | null = null;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let restoreToken = 0;
 const findOpen = ref(false);
@@ -936,14 +944,53 @@ function onTimelineKeydown(event: KeyboardEvent): void {
   }
   jumpLatest();
 }
+/** Record the first row straddling the top edge, so a prepend can put it back. */
+function capturePrependAnchor(): void {
+  const element = scrollEl.value;
+  const list = element?.querySelector<HTMLElement>(".thread-timeline-list");
+  if (!element || !list) { prependAnchor = null; return; }
+  const top = element.getBoundingClientRect().top;
+  // The first row that starts below the edge, not the one straddling it: a row
+  // cut by the edge is the seam itself, and a prepended page can merge into it
+  // and change its height. Only content above the anchor may move.
+  const rows = [...list.children] as HTMLElement[];
+  const row = rows.find((child) => child.getBoundingClientRect().top >= top) ?? rows[0];
+  const seq = row?.getAttribute("data-event-seq") ?? "";
+  prependAnchor = row && seq ? { seq, offset: row.getBoundingClientRect().top - top } : null;
+}
+/** Put that row back where it was, and keep doing it while the page lays out.
+ *  A prepended page settles over several frames (markdown chunks, avatars,
+ *  images), so the offset is re-applied for a short window instead of once. */
+const PREPEND_ANCHOR_WINDOW_MS = 900;
+function settlePrependAnchor(): void {
+  if (anchorFrame !== null) { cancelAnimationFrame(anchorFrame); anchorFrame = null; }
+  if (!prependAnchor) return;
+  const deadline = performance.now() + PREPEND_ANCHOR_WINDOW_MS;
+  const step = (): void => {
+    anchorFrame = null;
+    const element = scrollEl.value;
+    const list = element?.querySelector<HTMLElement>(".thread-timeline-list");
+    const anchor = prependAnchor;
+    if (!element || !list || !anchor) return;
+    const top = element.getBoundingClientRect().top;
+    const row = [...list.children]
+      .find((child) => child.getAttribute("data-event-seq") === anchor.seq) as HTMLElement | undefined;
+    if (row) {
+      const drift = (row.getBoundingClientRect().top - top) - anchor.offset;
+      if (Math.abs(drift) >= 0.5) element.scrollTop += drift;
+    }
+    if (performance.now() >= deadline) { prependAnchor = null; return; }
+    anchorFrame = requestAnimationFrame(step);
+  };
+  step();
+}
 function onLoadOlder(fromAutoLoad = false): void {
   // The ordinary top entry starts a pagination of its own: any find-bar
   // intent still awaiting a landing must not hijack this load's scroll.
   // The automatic top edge never steals that intent either — it fires while
   // the reader is scrolling, not while the find bar asked for another page.
   if (!fromAutoLoad) findLoadAwaitingQuery = null;
-  const element = scrollEl.value;
-  olderAnchor = element ? { height: element.scrollHeight, top: element.scrollTop } : null;
+  capturePrependAnchor();
   emit("loadOlder");
 }
 
@@ -952,11 +999,20 @@ const AUTO_LOAD_TOP_PX = 240;
 /** Chained automatic loads allowed before the reader has to gesture again. */
 const AUTO_LOAD_MAX_CHAIN = 3;
 let autoLoadChain = 0;
+/** Only a gesture proves the reader is scrolling. Programmatic scrolls (the
+ *  open position, the prepend anchor, browser scroll anchoring) all look the
+ *  same to a scroll event, and treating them as intent pulled a round the
+ *  reader never asked for. */
+let readerScrolled = false;
 /** A real gesture re-arms the chain; a prepend that anchors the viewport
  *  further down would otherwise disable auto-load until the next page turn. */
-function armAutoLoad(): void { autoLoadChain = 0; }
+function armAutoLoad(): void {
+  readerScrolled = true;
+  autoLoadChain = 0;
+}
 function maybeAutoLoadOlder(element: HTMLElement): void {
   if (!props.hasMore || props.loadingOlder || props.loading) return;
+  if (!readerScrolled) return;
   if (autoLoadChain >= AUTO_LOAD_MAX_CHAIN) return;
   if (element.scrollTop > AUTO_LOAD_TOP_PX) return;
   autoLoadChain += 1;
@@ -1022,6 +1078,9 @@ function jumpToPreviousOwn(): void {
 }
 function restorePosition(): void {
   const token = ++restoreToken;
+  // A freshly opened pane has no reader intent yet; the browser's own scroll
+  // anchoring around the first paint must not read as one.
+  readerScrolled = false;
   void nextTick(() => {
     if (token !== restoreToken || !scrollEl.value) return;
     const saved = props.scope ? readTranscriptScroll(props.scope.instanceId, props.scope.threadId) : null;
@@ -1055,13 +1114,11 @@ watch(
           && findMatches.value.length > 0;
         findLoadAwaitingQuery = null;
         if (locateFindHit) {
-          olderAnchor = null;
+          prependAnchor = null;
           scrollToFindMatch(true);
           return;
         }
-        const delta = element.scrollHeight - (olderAnchor?.height ?? element.scrollHeight);
-        element.scrollTop = (olderAnchor?.top ?? element.scrollTop) + Math.max(0, delta);
-        olderAnchor = null;
+        settlePrependAnchor();
         scheduleSave();
         return;
       }
@@ -1100,7 +1157,7 @@ watch(
       });
     }
     previousEvents = [...props.events];
-    olderAnchor = null;
+    prependAnchor = null;
     unread.value = 0;
     atBottom.value = true;
     restorePosition();
@@ -1146,6 +1203,7 @@ onBeforeUnmount(() => {
   widthObserver?.disconnect();
   widthObserver = null;
   if (collapseRaf !== null) { cancelAnimationFrame(collapseRaf); collapseRaf = null; }
+  if (anchorFrame !== null) { cancelAnimationFrame(anchorFrame); anchorFrame = null; }
   document.removeEventListener("keydown", onFindEscape, true);
   document.removeEventListener("focusin", onFindFocusIn, true);
   document.removeEventListener("keydown", onTimelineKeydown);
@@ -1465,6 +1523,10 @@ onBeforeUnmount(() => {
   align-content: start;
   gap: 0.75rem;
   overscroll-behavior: contain;
+  /* Prepend compensation is explicit (the anchor row's offset is re-applied).
+     Leaving the browser's own anchoring on would compensate a second time and
+     move the row the reader was looking at. */
+  overflow-anchor: none;
 }
 .thread-timeline-list {
   list-style: none;
