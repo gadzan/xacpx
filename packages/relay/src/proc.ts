@@ -14,6 +14,7 @@ export async function runCapture(
     const child = spawn(command, args, {
       stdio: ["ignore", "pipe", "pipe"],
       shell: spawnUsesShell(),
+      windowsHide: true,
       timeout: opts.timeoutMs,
     });
     let stdout = "";
