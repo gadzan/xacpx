@@ -51,6 +51,14 @@ import {
   normalizeTranscriptTextChunk,
 } from "../transport/transcript-text-boundary";
 import { machineToolNameOf } from "../transport/machine-tool-name";
+import {
+  type TeamPlanHost,
+  type TeamPlanSessionBinding,
+} from "../bridge/engine/runtime/team-plan";
+import {
+  createTeamPlanHttpEndpoint,
+  type TeamPlanHttpEndpoint,
+} from "../bridge/engine/runtime/team-plan-http";
 
 export const ACP_MODEL_UNSUPPORTED_ERROR_CODE = "ACP_MODEL_UNSUPPORTED" as const;
 export const ACP_MODEL_UNSUPPORTED = ACP_MODEL_UNSUPPORTED_ERROR_CODE;
@@ -109,6 +117,11 @@ export interface CreateNativeAcpRuntimeOptions {
   processLifecycle?: AcpClientOptions["processLifecycle"];
   elicitationModes?: readonly ("form" | "url")[];
   mcpServers?: NewSessionRequest["mcpServers"];
+  /**
+   * Host-owned Lead plan tool binding. Absent by default: ordinary sessions
+   * receive no extra MCP server.
+   */
+  teamPlanHost?: TeamPlanHost;
   onPermissionRequest?: AcpClientOptions["onPermissionRequest"];
   onSessionUpdate?: AcpClientOptions["onSessionUpdate"];
   clientFactory?: AcpClientFactory;
@@ -140,6 +153,22 @@ export interface NativeAcpRuntimeContract extends Omit<XacpxRuntimeAdapter, "raw
 
 export type NativeAcpRuntimeAdapter = NativeAcpRuntimeContract;
 
+interface TeamPlanScope {
+  active: boolean;
+  sessionKey: string;
+  binding?: TeamPlanSessionBinding;
+  endpoint?: TeamPlanHttpEndpoint;
+  abort: AbortController;
+}
+
+async function closeTeamPlanScope(scope: TeamPlanScope): Promise<void> {
+  scope.active = false;
+  scope.abort.abort();
+  const endpoint = scope.endpoint;
+  scope.endpoint = undefined;
+  if (endpoint) await endpoint.close().catch(() => {});
+}
+
 interface NativeSessionState {
   client: NativeAcpClient;
   handle: XacpxRuntimeSessionHandle;
@@ -152,6 +181,7 @@ interface NativeSessionState {
   closed: boolean;
   /** What the agent advertised at initialize: capabilities are never assumed. */
   capabilities: AgentSessionCapabilities;
+  teamPlanScope?: TeamPlanScope;
   /** Elicitation handler of the turn currently in flight on this client. */
   onElicitation?: XacpxElicitationHandler;
   /** Transcript of the turn currently in flight, fed by session updates. */
@@ -172,6 +202,8 @@ interface AgentSessionCapabilities {
   load: boolean;
   /** `session/list`. */
   list: boolean;
+  /** Standard HTTP MCP servers advertised by the agent (`mcpCapabilities.http`). */
+  mcpHttp: boolean;
 }
 
 function readAgentSessionCapabilities(
@@ -186,6 +218,7 @@ function readAgentSessionCapabilities(
     resume: sessions?.resume !== undefined,
     load: capabilities?.loadSession === true,
     list: sessions?.list !== undefined,
+    mcpHttp: capabilities?.mcpCapabilities?.http === true,
   };
 }
 
@@ -236,6 +269,7 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
 
     let state: NativeSessionState | undefined;
     let client: NativeAcpClient | undefined;
+    const teamPlanScope: TeamPlanScope = { active: true, sessionKey: input.sessionKey, abort: new AbortController() };
     let rejectAbort: ((error: Error) => void) | undefined;
     const onAbort = (): void => rejectAbort?.(new Error("native ACP initialization aborted"));
     const aborted = new Promise<never>((_, reject) => {
@@ -264,17 +298,29 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
       const initialize = await created.initialize();
       if (input.signal?.aborted) throw new Error("native ACP initialization aborted");
       const capabilities = readAgentSessionCapabilities(initialize);
+      const teamPlanBinding = this.resolveTeamPlanBinding(input, capabilities);
+      if (teamPlanBinding) {
+        teamPlanScope.binding = teamPlanBinding;
+        teamPlanScope.endpoint = await createTeamPlanHttpEndpoint({
+          binding: teamPlanBinding,
+          sessionKey: input.sessionKey,
+          isActive: () => teamPlanScope.active,
+          signal: teamPlanScope.abort.signal,
+        });
+        if (input.signal?.aborted) throw new Error("native ACP initialization aborted");
+      }
+      const mcpServers = this.buildMcpServers(teamPlanScope.endpoint);
       // An explicit resume id is only a request: the agent decides which session
       // method exists. Prefer resume (no replay), fall back to load (replays
       // history), and start a new session when neither is advertised.
       const attach = resumeSessionId === undefined
         ? undefined
         : capabilities.resume
-          ? await created.resumeSession({ sessionId: resumeSessionId, cwd, mcpServers: this.options.mcpServers ?? [] })
+          ? await created.resumeSession({ sessionId: resumeSessionId, cwd, mcpServers })
           : capabilities.load
-            ? await created.loadSession({ sessionId: resumeSessionId, cwd, mcpServers: this.options.mcpServers ?? [] })
+            ? await created.loadSession({ sessionId: resumeSessionId, cwd, mcpServers })
             : undefined;
-      const response = attach ?? await created.newSession({ cwd, mcpServers: this.options.mcpServers ?? [] });
+      const response = attach ?? await created.newSession({ cwd, mcpServers });
       if (input.signal?.aborted) throw new Error("native ACP initialization aborted");
       const agentSessionId = (response as { sessionId?: string }).sessionId
         ?? (attach === undefined
@@ -295,6 +341,7 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
         configOptions,
         closed: false,
         capabilities,
+        teamPlanScope,
       };
       this.sessions.set(input.sessionKey, state);
       const requestedModel = input.sessionOptions?.model ?? (canReuseStored ? stored?.model : undefined);
@@ -308,6 +355,7 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
     try {
       return await Promise.race([work, aborted]);
     } catch (error) {
+      await closeTeamPlanScope(teamPlanScope);
       this.sessions.delete(input.sessionKey);
       await client?.close().catch(() => {});
       throw error;
@@ -441,6 +489,7 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
     const state = this.requireSession(handle);
     this.sessions.delete(handle.sessionKey);
     state.closed = true;
+    if (state.teamPlanScope) await closeTeamPlanScope(state.teamPlanScope);
     let closeError: unknown;
     if (options?.discardPersistentState) {
       try {
@@ -471,6 +520,35 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
       throw new Error(`agent "${state.agent}" does not implement ACP session/list`);
     }
     return await state.client.listSessions({ cwd: state.cwd, ...params });
+  }
+
+  /**
+   * Only a host-recognized Lead binding, an unrestricted permission mode, and
+   * an agent that explicitly advertises standard HTTP MCP get the extra tool.
+   * Everything else — including unknown capability — stays untouched.
+   */
+  private resolveTeamPlanBinding(
+    input: XacpxEnsureInput,
+    capabilities: AgentSessionCapabilities,
+  ): TeamPlanSessionBinding | undefined {
+    if (!this.options.teamPlanHost) return undefined;
+    if (this.options.permissionMode !== "approve-all") return undefined;
+    if (!capabilities.mcpHttp) return undefined;
+    const binding = this.options.teamPlanHost.resolveSessionBinding({
+      sessionKey: input.sessionKey,
+      agent: input.agent,
+    });
+    if (!binding || typeof binding.bindingId !== "string" || binding.bindingId.length === 0) return undefined;
+    return binding;
+  }
+
+  private buildMcpServers(endpoint: TeamPlanHttpEndpoint | undefined): NewSessionRequest["mcpServers"] {
+    const base = this.options.mcpServers ?? [];
+    if (!endpoint) return base;
+    return [
+      ...base,
+      { type: "http", name: "team", url: endpoint.url, headers: endpoint.headers },
+    ];
   }
 
   private createClient(
