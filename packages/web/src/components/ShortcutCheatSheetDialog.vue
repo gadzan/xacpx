@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, defineComponent, ref } from "vue";
-import { Keyboard, X } from "lucide-vue-next";
+import { computed, defineComponent, nextTick, ref, watch } from "vue";
+import { Keyboard, Search, X } from "lucide-vue-next";
 import { resolveThreadLocale } from "../thread/text";
 import { useModalA11y } from "../lib/use-modal-a11y";
 
@@ -9,6 +9,8 @@ interface ShortcutRow {
   label: string;
   /** Each entry is one chord: `["⌘", "K"]` renders two keycaps plus a `+`. */
   combos: string[][];
+  /** Extra search terms (both languages) beyond the visible label. */
+  keywords?: string;
 }
 
 interface ShortcutColumn {
@@ -66,12 +68,16 @@ const groups = computed<ShortcutGroup[]>(() => [
     columns: [{
       id: "conversation",
       rows: [
-        { id: "send", label: zh.value ? "发送消息" : "Send message", combos: [["Enter"]] },
-        { id: "newline", label: zh.value ? "输入换行" : "Insert a new line", combos: [["Shift", "Enter"]] },
-        { id: "slash", label: zh.value ? "命令补全" : "Slash commands", combos: [["/"]] },
-        { id: "mention", label: zh.value ? "提及成员" : "Mention a teammate", combos: [["@"]] },
-        { id: "latest", label: zh.value ? "跳到最新消息" : "Jump to the latest", combos: [["Ctrl", "End"]] },
-        { id: "find-conversation", label: zh.value ? "在当前会话中查找" : "Find in conversation", combos: [[modifier.value, "F"]] },
+        { id: "send", label: zh.value ? "发送消息" : "Send message", combos: [["Enter"]], keywords: "send 发送" },
+        { id: "newline", label: zh.value ? "输入换行" : "Insert a new line", combos: [["Shift", "Enter"]], keywords: "newline list continue 列表续行 换行 列表" },
+        { id: "slash", label: zh.value ? "命令补全" : "Slash commands", combos: [["/"]], keywords: "slash command 命令" },
+        { id: "mention", label: zh.value ? "提及成员" : "Mention a teammate", combos: [["@"]], keywords: "mention member 提及 成员" },
+        { id: "latest", label: zh.value ? "跳到最新消息" : "Jump to the latest", combos: [["Ctrl", "End"]], keywords: "latest bottom jump 最新消息 跳到" },
+        { id: "find-conversation", label: zh.value ? "在当前会话中查找" : "Find in conversation", combos: [[modifier.value, "F"]], keywords: "find search 查找 会话内查找 match case" },
+        { id: "inline-code", label: zh.value ? "行内代码包裹 / 解包" : "Toggle inline code", combos: [[modifier.value, "E"]], keywords: "inline code 行内代码 代码 包裹 解包 backtick" },
+        { id: "surround-selection", label: zh.value ? "包裹选中文本" : "Surround selected text", combos: [["`"], ["("], ["["], ["{"], ['"']], keywords: "surround wrap selection 包裹 选中 文本 bracket quote" },
+        { id: "paste-url-link", label: zh.value ? "选中粘贴网址生成链接" : "Paste URL onto selection as link", combos: [[modifier.value, "V"]], keywords: "paste url link 粘贴 网址 URL 链接 生成链接" },
+        { id: "find-case-sensitive", label: zh.value ? "查找时切换区分大小写" : "Toggle match case in find", combos: [[isApple.value ? "⌥" : "Alt", "C"]], keywords: "case sensitive find 区分大小写 大小写 查找 alt+c" },
       ],
     }],
   },
@@ -101,6 +107,45 @@ const groups = computed<ShortcutGroup[]>(() => [
     ],
   },
 ]);
+
+const query = ref("");
+const searchInput = ref<HTMLInputElement | null>(null);
+watch(() => props.open, (isOpen) => { if (!isOpen) query.value = ""; });
+
+function rowHaystack(group: ShortcutGroup, column: ShortcutColumn, row: ShortcutRow): string {
+  const keycaps = row.combos.map((combo) => combo.join("+")).join(" ");
+  const keycapsSpaced = row.combos.map((combo) => combo.join(" ")).join(" ");
+  return [row.label, row.keywords ?? "", group.title, column.title ?? "", keycaps, keycapsSpaced]
+    .join(" ")
+    .toLowerCase();
+}
+const visibleGroups = computed<ShortcutGroup[]>(() => {
+  const needle = query.value.trim().toLowerCase();
+  if (!needle) return groups.value;
+  const out: ShortcutGroup[] = [];
+  for (const group of groups.value) {
+    const columns: ShortcutColumn[] = [];
+    for (const column of group.columns) {
+      const rows = column.rows.filter((row) => rowHaystack(group, column, row).includes(needle));
+      if (rows.length) columns.push({ ...column, rows });
+    }
+    if (columns.length) out.push({ ...group, columns });
+  }
+  return out;
+});
+function clearSearch(refocus = true): void {
+  query.value = "";
+  if (refocus) void nextTick(() => searchInput.value?.focus());
+}
+function onSearchKeydown(event: KeyboardEvent): void {
+  // First Escape (with text) only clears the search — the modal ring hears
+  // Escape on document, so swallow it here before it can close the panel.
+  if (event.key === "Escape" && query.value) {
+    event.preventDefault();
+    event.stopPropagation();
+    clearSearch(false);
+  }
+}
 
 const dialogEl = ref<HTMLElement | null>(null);
 const titleId = "shortcut-cheatsheet-title";
@@ -156,9 +201,39 @@ const DialogA11y = defineComponent({
         </button>
       </header>
 
+      <div class="shortcut-search-row">
+        <label class="shortcut-search">
+          <Search :size="14" aria-hidden="true" />
+          <input
+            ref="searchInput"
+            v-model="query"
+            type="search"
+            data-test="shortcut-cheatsheet-search"
+            :aria-label="zh ? '搜索快捷键' : 'Search shortcuts'"
+            :placeholder="zh ? '搜索快捷键…' : 'Search shortcuts…'"
+            @keydown="onSearchKeydown"
+          />
+          <button
+            v-if="query"
+            type="button"
+            class="shortcut-search-clear"
+            data-test="shortcut-cheatsheet-search-clear"
+            :aria-label="zh ? '清空搜索' : 'Clear search'"
+            :title="zh ? '清空搜索' : 'Clear search'"
+            @click="clearSearch()"
+          ><X :size="14" aria-hidden="true" /></button>
+        </label>
+      </div>
+
       <div class="shortcut-body">
+        <div v-if="!visibleGroups.length" class="shortcut-empty" data-test="shortcut-cheatsheet-empty">
+          <p>{{ zh ? '没有匹配的快捷键' : 'No matching shortcuts' }}</p>
+          <button type="button" data-test="shortcut-cheatsheet-empty-reset" @click="clearSearch()">
+            {{ zh ? '清空搜索' : 'Clear search' }}
+          </button>
+        </div>
         <section
-          v-for="group in groups"
+          v-for="group in visibleGroups"
           :key="group.id"
           class="shortcut-group"
           :data-group="group.id"
@@ -289,6 +364,84 @@ const DialogA11y = defineComponent({
 .shortcut-close:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+.shortcut-search-row {
+  padding: 0.75rem 1.25rem 0;
+}
+.shortcut-search {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2rem;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 0.625rem;
+  background: color-mix(in srgb, var(--fg) 4%, var(--surface));
+  color: var(--fg-muted);
+  padding: 0 0.5rem 0 0.75rem;
+}
+.shortcut-search:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.shortcut-search input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.8125rem;
+  padding: 0.4375rem 0;
+}
+.shortcut-search-clear {
+  display: grid;
+  width: 1.75rem;
+  height: 1.75rem;
+  flex: none;
+  place-items: center;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+.shortcut-search-clear:hover {
+  background: color-mix(in srgb, var(--fg) 8%, var(--surface));
+  color: var(--fg);
+}
+.shortcut-search-clear:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.shortcut-empty {
+  grid-column: 1 / -1;
+  display: grid;
+  justify-items: center;
+  gap: 0.75rem;
+  padding: 2rem 1rem;
+  color: var(--fg-muted);
+  text-align: center;
+}
+.shortcut-empty p {
+  margin: 0;
+  font-size: 0.875rem;
+}
+.shortcut-empty button {
+  min-height: 1.75rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--accent);
+  padding: 0.25rem 0.75rem;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.shortcut-empty button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 .shortcut-body {
   display: grid;
@@ -460,6 +613,14 @@ kbd {
   }
 }
 @media (pointer: coarse) {
+  .shortcut-search {
+    min-height: 44px;
+  }
+  .shortcut-search-clear,
+  .shortcut-empty button {
+    min-height: 44px;
+    min-width: 44px;
+  }
   .shortcut-close {
     width: 44px;
     height: 44px;
@@ -471,6 +632,10 @@ kbd {
   .shortcut-backdrop,
   .shortcut-dialog {
     animation: none;
+  }
+  .shortcut-close,
+  .shortcut-search-clear {
+    transition: none;
   }
 }
 </style>
