@@ -162,7 +162,7 @@ const PEER_BADGES = {
  *  survive the composer's `@([^\s@]+)` mention parser, so such a peer falls
  *  back to its profile id — or, with none, to a hyphenated form of the title
  *  that still reads like the conversation it names. */
-function peerHandle(peer: CompletionPeer): string {
+export function completionPeerHandle(peer: CompletionPeer): string {
   const clean = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
   const handle = clean(peer.handle);
   if (handle && !/[\s@]/.test(handle)) return handle;
@@ -304,7 +304,7 @@ export class CompletionRegistry {
           return {
             id: `peer:${peer.id}`,
             label: `@${name}`,
-            insert: `@${peerHandle(peer)}`,
+            insert: `@${completionPeerHandle(peer)}`,
             kind: "member" as const,
             badge: badges[peer.kind],
             ...(peer.workspace ? { description: peer.workspace } : {}),

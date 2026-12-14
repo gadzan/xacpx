@@ -3,8 +3,9 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { nextTick } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { createI18n } from "vue-i18n";
-import type { Thread } from "@ganglion/xacpx-relay-protocol";
+import { CORE_RPCS, type Thread } from "@ganglion/xacpx-relay-protocol";
 import ThreadComposer from "../components/ThreadComposer.vue";
+import ThreadPane from "../thread/ThreadPane.vue";
 import { CompletionRegistry, type CompletionPeer } from "../lib/completion-registry";
 import { adapterFor } from "../thread/kind-adapters";
 import { createThreadEngine } from "../thread/store";
@@ -215,7 +216,7 @@ describe("composer peer derivation from the store", () => {
     }),
   ];
 
-  function storeWith(handler?: () => unknown) {
+  function storeWith(handler?: (input: unknown) => unknown) {
     const fake = fakeClient({
       "threads.list": handler ?? ((input) => {
         const { kind } = input as { kind?: string };
@@ -240,11 +241,15 @@ describe("composer peer derivation from the store", () => {
     expect(fake.calls.filter((call) => call.name === "threads.list")).toHaveLength(4);
   });
 
-  it("warms the per-kind lists once, then stops asking", async () => {
+  it("warms the per-kind lists once on `@`, not on mount, then stops asking", async () => {
     const { store, fake } = storeWith(() => ({ items: [] }));
     const wrapper = mountComposer({ store });
     await flushPromises();
     const listed = () => fake.calls.filter((call) => call.name === "threads.list");
+    // Nothing is fetched until the reader actually asks for `@`.
+    expect(listed()).toHaveLength(0);
+
+    await type(wrapper, "@");
     expect(listed().map((call) => (call.input as { kind?: string }).kind)).toEqual([
       "direct",
       "group",
@@ -252,8 +257,151 @@ describe("composer peer derivation from the store", () => {
       "topic",
     ]);
 
-    await type(wrapper, "@");
     await type(wrapper, "@d");
     expect(listed()).toHaveLength(4);
+  });
+
+  it("retries a failed warm-up the next time `@` opens", async () => {
+    let failures = 0;
+    const { store, fake } = storeWith((input) => {
+      const { kind } = input as { kind?: string };
+      if (kind === "direct" && failures === 0) {
+        failures += 1;
+        throw new Error("offline");
+      }
+      return { items: [] };
+    });
+    const wrapper = mountComposer({ store });
+    await type(wrapper, "@");
+    const directCalls = () => fake.calls
+      .filter((call) => call.name === "threads.list")
+      .filter((call) => (call.input as { kind?: string }).kind === "direct");
+    expect(directCalls()).toHaveLength(1);
+
+    await type(wrapper, "");
+    await type(wrapper, "@");
+    expect(directCalls()).toHaveLength(2);
+  });
+});
+
+describe("mentions stay inside the turns.send contract", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  function sendInput(payload: { text: string; mentions?: unknown[] }) {
+    return {
+      instanceId: "i1",
+      threadId: "session-1",
+      text: payload.text,
+      requestId: "req-1",
+      ...(payload.mentions ? { mentions: payload.mentions } : {}),
+    };
+  }
+
+  async function send(wrapper: ReturnType<typeof mountComposer>, text: string) {
+    await type(wrapper, text);
+    await wrapper.get("form").trigger("submit");
+    const payload = wrapper.emitted("send")?.[0]?.[0] as { text: string; mentions?: unknown[] };
+    // The protocol would have refused a longer list after the draft was gone.
+    expect(() => CORE_RPCS["turns.send"].input.parse(sendInput(payload))).not.toThrow();
+    return payload;
+  }
+
+  it("turns a pasted document full of `@scope/pkg` into plain text in a session", async () => {
+    const wrapper = mountComposer({
+      peers: [peer({ id: "bot-1", title: "Docs bot", profileId: "docs-bot" })],
+    });
+    const paste = Array.from({ length: 40 }, (_, index) => `"@eslint/pkg-${index}": "^1.0.0",`).join("\n");
+    const payload = await send(wrapper, paste);
+    expect(payload.mentions).toBeUndefined();
+    expect(payload.text).toBe(paste);
+  });
+
+  it("keeps a real peer mention among pasted package names", async () => {
+    const wrapper = mountComposer({
+      peers: [peer({ id: "bot-1", title: "Docs bot", profileId: "docs-bot" })],
+    });
+    const payload = await send(wrapper, "ask @docs-bot about \"@scope/pkg\"");
+    expect(payload.mentions).toEqual([{ range: [4, 13], handle: "docs-bot" }]);
+  });
+
+  it("caps a long run of real handles at the protocol limit in a session", async () => {
+    const peers = Array.from({ length: 40 }, (_, index) => peer({
+      id: `bot-${index}`,
+      title: `Bot ${index}`,
+      profileId: `bot-${index}`,
+    }));
+    const wrapper = mountComposer({ adapter: adapterFor("direct"), peers });
+    const payload = await send(wrapper, Array.from({ length: 40 }, (_, index) => `@bot-${index}`).join(" "));
+    expect(payload.mentions).toHaveLength(32);
+  });
+
+  it("caps hand-typed group mentions at the same limit", async () => {
+    const wrapper = mountComposer({
+      adapter: adapterFor("group"),
+      members: [{ id: "m1", profileId: "alice", name: "Alice", role: "lead" }],
+    });
+    const payload = await send(wrapper, Array.from({ length: 40 }, () => "@alice").join(" "));
+    expect(payload.mentions).toHaveLength(32);
+  });
+});
+
+describe("ThreadPane peer wiring", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  const paneScope = { instanceId: "i1", threadId: "t1" };
+
+  it("passes only the other addressable conversations to the composer", async () => {
+    const threads = [
+      makeThread({ id: "t1", kind: "session", title: "This one" }),
+      makeThread({ id: "bot-1", kind: "direct", title: "Docs bot", profileId: "docs-bot" }),
+      makeThread({ id: "group-1", kind: "group", title: "Release crew" }),
+      makeThread({ id: "session-2", kind: "session", title: "Refactor sweep" }),
+      makeThread({ id: "session-3", kind: "session", title: "Old sweep", status: "archived" }),
+      makeThread({
+        id: "bot-2",
+        kind: "direct",
+        title: "Retired bot",
+        settings: { botDisabled: true } as Thread["settings"],
+      }),
+    ];
+    const fake = fakeClient({
+      "plugin.topics.list": () => ({ topics: [] }),
+      "plugin.worktree.status": () => ({
+        isGit: true,
+        bound: false,
+        dirtyFiles: [],
+        conflicts: [],
+        ahead: 0,
+        behind: 0,
+        merging: false,
+      }),
+      "threads.list": (input) => {
+        const { kind } = input as { kind?: string };
+        return { items: threads.filter((thread) => !kind || thread.kind === kind) };
+      },
+    });
+    const store = createThreadEngine(fake.client);
+    for (const kind of ["direct", "group", "session", "topic"] as const) {
+      await store.loadThreads({ instanceId: "i1", kind });
+    }
+    const pane = store.ensurePane(paneScope);
+    pane.thread = threads[0]!;
+    pane.timelineLoaded = true;
+
+    const wrapper = mount(ThreadPane, {
+      props: { scope: paneScope, store, autoLoad: false, locale: "en" },
+      global: { plugins: [i18n()] },
+      attachTo: document.body,
+    });
+    const composer = wrapper.findComponent(ThreadComposer);
+    const peers = [...(composer.props("peers") as readonly CompletionPeer[])];
+    expect(peers.map((entry) => entry.id).sort()).toEqual(["bot-1", "group-1", "session-2"]);
+    expect(peers.map((entry) => entry.id)).not.toContain("t1");
+    expect(peers.find((entry) => entry.id === "bot-1")?.title).toBe("Docs bot");
+    wrapper.unmount();
   });
 });

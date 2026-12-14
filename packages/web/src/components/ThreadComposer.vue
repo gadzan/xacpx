@@ -58,8 +58,8 @@ import {
   type QuickActionEntry,
 } from "../lib/quick-actions";
 import { isStatusCommandName, pinsOfficialStatus } from "../lib/status-executor";
-import type { CompletionPeer } from "../lib/completion-registry";
-import { botDisabled } from "../lib/bot-group-api";
+import { completionPeerHandle, type CompletionPeer } from "../lib/completion-registry";
+import { COMPLETION_PEER_KINDS, peerOfThread, peerThreadsFor } from "../lib/completion-peers";
 import { computePasteUrlLinkEdit } from "../lib/composer-paste-link";
 import { computeSurroundSelectionEdit, computeToggleInlineCodeEdit } from "../lib/composer-surround";
 import {
@@ -255,10 +255,6 @@ const completionMembers = computed<CompletionMember[]>(() =>
   props.adapter.composer.showMentions ? [...(props.members ?? [])] : [],
 );
 
-/** Thread kinds a `@` can address: another Bot, a Group, or any other live
- *  conversation on this instance. */
-const PEER_KINDS = ["direct", "group", "session", "topic"] as const;
-
 /** Conversations offered after the group members. An explicit prop wins; a
  *  standalone composer falls back to the instance's own thread lists. */
 const completionPeers = computed<CompletionPeer[]>(() => {
@@ -266,35 +262,27 @@ const completionPeers = computed<CompletionPeer[]>(() => {
   const store = props.store;
   const scope = props.scope;
   if (!store || !scope) return [];
-  return store.threadsForKinds(scope.instanceId, [...PEER_KINDS])
-    .filter((thread) => thread.id !== scope.threadId
-      && thread.status !== "archived"
-      && !botDisabled(thread))
-    .map((thread) => ({
-      id: thread.id,
-      kind: thread.kind,
-      ...(thread.title ? { title: thread.title } : {}),
-      ...(thread.profileId ? { profileId: thread.profileId } : {}),
-      ...(thread.workspaceId ? { workspace: thread.workspaceId } : {}),
-    }));
+  return peerThreadsFor(store.threadsForKinds(scope.instanceId, [...COMPLETION_PEER_KINDS]), scope.threadId)
+    .map(peerOfThread);
 });
 
-/** One lightweight warm-up per instance/kind: the sidebar loads an unfiltered
- *  page, so the per-kind lists `threadsForKinds` reads may not exist yet. Asked
- *  only while no peer is known at all, and a fetched (even empty) list is never
- *  re-requested by this composer. */
+/** One lightweight warm-up per instance/kind, asked only when `@` actually
+ *  opens: the sidebar loads an unfiltered page, so the per-kind lists
+ *  `threadsForKinds` reads may not exist yet. A fetched (even empty) list is
+ *  never re-requested, while a failed one is retried the next time. */
 const peerWarmups = new Set<string>();
 function warmPeerLists(): void {
   const store = props.store;
   const scope = props.scope;
   if (!store || !scope) return;
   if (completionPeers.value.length > 0) return;
-  for (const kind of PEER_KINDS) {
+  for (const kind of COMPLETION_PEER_KINDS) {
     if (store.threadsForKinds(scope.instanceId, [kind]).length > 0) continue;
     const key = `${scope.instanceId}\u0000${kind}`;
     if (peerWarmups.has(key)) continue;
     peerWarmups.add(key);
-    void store.loadThreads({ instanceId: scope.instanceId, kind, limit: 200 }).catch(() => {});
+    void store.loadThreads({ instanceId: scope.instanceId, kind, limit: 200 })
+      .catch(() => { peerWarmups.delete(key); });
   }
 }
 
@@ -1272,19 +1260,51 @@ watch(attachmentIdentity, () => {
   clearAttachments();
 }, { flush: "sync" });
 
-/** Mentions the router can read: any `@` run without a space. The server owns
- *  real membership validation. */
+/** `turns.send` accepts at most 32 mentions; a longer list would be refused by
+ *  the protocol after the draft was already cleared. */
+const MAX_MENTIONS = 32;
+
+/** Handles this composer may mention without the adapter promoting mentions:
+ *  the Thread's own members plus every offered peer. Any other `@` text in a
+ *  pasted document (`@scope/pkg`, log tags) is ordinary text, not a mention. */
+function knownMentionHandles(): Set<string> {
+  const known = new Set<string>();
+  const add = (value: unknown): void => {
+    if (typeof value !== "string") return;
+    const trimmed = value.trim().toLowerCase();
+    if (trimmed) known.add(trimmed);
+  };
+  for (const member of props.members ?? []) {
+    add(member.name);
+    add(member.profileId);
+    add(member.id);
+  }
+  for (const peer of completionPeers.value) {
+    add(peer.title);
+    add(peer.handle);
+    add(peer.profileId);
+    add(peer.id);
+    add(completionPeerHandle(peer));
+  }
+  return known;
+}
+
+/** Mentions the router can read: any `@` run without a space, capped at the
+ *  protocol limit. The server owns real membership validation. */
 function mentionsFromText(value: string): ThreadMentionDraft[] | undefined {
-  // Group and Topic mention their own members; every other kind mentions the
-  // peers the `@` menu now offers, so parsing follows the same capability.
-  if (!props.adapter.composer.showMentions && completionPeers.value.length === 0) return undefined;
+  // Group and Topic mention whatever the reader types; every other kind mentions
+  // only the members and peers it actually offers, so pasted text cannot turn
+  // into a payload of meaningless handles.
+  const known = props.adapter.composer.showMentions ? null : knownMentionHandles();
+  if (known && known.size === 0) return undefined;
   const mentions: ThreadMentionDraft[] = [];
-  // Any non-space, non-`@` run: Chinese and other non-ASCII handles are
-  // mentions too, and this is the exact shape the router reads.
   for (const match of value.matchAll(/@([^\s@]+)/g)) {
+    if (mentions.length >= MAX_MENTIONS) break;
     const start = match.index;
     if (start === undefined) continue;
-    mentions.push({ range: [start, start + match[0].length], handle: match[1]! });
+    const handle = match[1]!;
+    if (known && !known.has(handle.toLowerCase())) continue;
+    mentions.push({ range: [start, start + match[0].length], handle });
   }
   return mentions.length ? mentions : undefined;
 }
@@ -1576,7 +1596,6 @@ onMounted(() => {
   // Attachment gating follows the confirmed host mode; trigger its
   // resolution now so the computed below settles on the right route.
   void props.store?.ensureHostMode();
-  warmPeerLists();
   applyHeight();
   document.addEventListener("pointerdown", onDocumentPointerDown, true);
   requestAnimationFrame(() => { animateHeight.value = true; });

@@ -38,6 +38,7 @@ import { avatarForThread, rememberThreadAvatar, threadAvatarMembers } from "../l
 import { botDisabled, groupDescription } from "../lib/bot-group-api";
 import type { AvatarMember } from "../components/GroupAvatarStack.vue";
 import type { CompletionPeer } from "../lib/completion-registry";
+import { COMPLETION_PEER_KINDS, peerOfThread, peerThreadsFor } from "../lib/completion-peers";
 import BotSettingsDrawer from "../components/BotSettingsDrawer.vue";
 import CollabHubDrawer from "../components/CollabHubDrawer.vue";
 import BotRemovalDialog from "../components/BotRemovalDialog.vue";
@@ -222,26 +223,21 @@ const composerMembers = computed(() => (pane.value?.members ?? []).map((member) 
   };
 }));
 /** Conversations this composer can address with `@`: the instance's other
- *  Bots, Groups and live Sessions/Topics. The pane owns the avatar and driver
- *  lookup so the menu rows look like the sidebar rows. */
+ *  Bots, Groups and live Sessions/Topics. The shared filter owns what counts as
+ *  addressable; the pane adds the avatar and driver its own rows already use. */
 const composerPeers = computed<CompletionPeer[]>(() =>
-  store.threadsForKinds(props.scope.instanceId, ["direct", "group", "session", "topic"])
-    .filter((thread) => thread.id !== props.scope.threadId
-      && thread.status !== "archived"
-      && !botDisabled(thread))
-    .map((thread) => {
-      const avatar = avatarForThread(thread);
-      const driver = thread.switchTarget?.agent ?? thread.executionDriver ?? null;
-      return {
-        id: thread.id,
-        kind: thread.kind,
-        ...(thread.title ? { title: thread.title } : {}),
-        ...(thread.profileId ? { profileId: thread.profileId } : {}),
-        ...(avatar ? { avatar } : {}),
-        ...(thread.workspaceId ? { workspace: thread.workspaceId } : {}),
-        driver,
-      };
-    }));
+  peerThreadsFor(
+    store.threadsForKinds(props.scope.instanceId, [...COMPLETION_PEER_KINDS]),
+    props.scope.threadId,
+  ).map((thread) => {
+    const avatar = avatarForThread(thread);
+    const driver = thread.switchTarget?.agent ?? thread.executionDriver ?? null;
+    return {
+      ...peerOfThread(thread),
+      ...(avatar ? { avatar } : {}),
+      driver,
+    };
+  }));
 const timelineEvents = computed(() => pane.value?.events ?? []);
 /** Real parent kind for a Topic, resolved once per parent. The sidebar lists
  *  are paginated, so a Group parent outside the loaded page must not be
