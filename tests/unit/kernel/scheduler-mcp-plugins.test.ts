@@ -67,6 +67,16 @@ test("scheduler and MCP blocks mount, execute, and unload without residual timer
       const run = page.items.find((item) => item.requestId === requestId);
       return run?.state === "terminal" ? run : undefined;
     }, requestId);
+    /** `turns.send` only hands the turn to the thread engine: a turn the
+     *  scheduler dispatched just before it unloads is claimed and prompted
+     *  afterwards. Wait for every scheduled turn to reach `terminal` before
+     *  treating the prompt list as the post-unload baseline. */
+    const waitQuiet = () => waitFor(async () => {
+      const page = await runs();
+      return page.items.every((item) => item.state === "terminal") ? true : undefined;
+    }, "every scheduled turn to settle");
+    const scheduledRuns = async () => (await runs()).items
+      .filter((item) => item.requestId.startsWith("schedule:")).length;
     const scheduleRequest = (job: { id: string; nextRunAt: number }) => `schedule:${job.id}:${job.nextRunAt}`;
 
     const schedulerFiber = await boot.plugin(schedulerPlugin, { instanceId: "i1", tickMs: 5 });
@@ -133,9 +143,17 @@ test("scheduler and MCP blocks mount, execute, and unload without residual timer
 
     expect(boot.rpc.has("plugin.scheduler.list")).toBe(false);
     expect(boot.commands.isKnownCommand("/schedule")).toBe(false);
+    // The timer is gone, but a turn dispatched before `dispose()` — an interval
+    // job can fire again between `waitTurn` and its delete — is still being
+    // claimed by the thread engine. Drain those first so the baseline below
+    // only depends on the unloaded scheduler. A leaked tick would keep adding
+    // turns and prompts across the whole 100ms observation window.
+    await waitQuiet();
     const promptCount = engine.prompts.length;
+    const scheduledRunCount = await scheduledRuns();
     await Bun.sleep(100);
     expect(engine.prompts).toHaveLength(promptCount);
+    expect(await scheduledRuns()).toBe(scheduledRunCount);
 
     let clock = Date.now();
     const cronFiber = await boot.plugin(schedulerPlugin, { instanceId: "i1", tickMs: 5, now: () => clock, commands: false });
