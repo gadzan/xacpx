@@ -5,7 +5,7 @@ import { createXacpxKernel, type CreateXacpxKernelOptions } from "../../../src/k
 import type { XacpxKernel } from "../../../src/kernel/context";
 import { DbPlugin } from "../../../src/threads/plugin/db-plugin";
 import { DefaultRouterPlugin } from "../../../src/threads/plugin/default-router-plugin";
-import { ThreadsPlugin } from "../../../src/threads/plugin/threads-plugin";
+import { MAX_HOOK_INPUT_CHARS, ThreadsPlugin } from "../../../src/threads/plugin/threads-plugin";
 import type { Fiber } from "cordis";
 
 const open: XacpxKernel[] = [];
@@ -954,4 +954,90 @@ test("turns.queue.merge rejects multi-member fan-out turns sharing one turnId", 
 
   releaseFirst!();
   await Bun.sleep(120);
+});
+
+test("turns.queue.merge refuses a combined prompt that cannot be dispatched, leaving siblings queued", async () => {
+  // Two legal turns.send payloads join to 200_002 chars, which beforeTurn
+  // rejects. Merge must fail closed before cancelling the sibling.
+  const oversized = "M".repeat(100_000);
+  const received: string[] = [];
+  let releaseFirst: (() => void) | undefined;
+  let enteredFirst = false;
+  const engine = runtimeEngine({
+    prompt: async (input: EnginePromptInput) => {
+      received.push(input.text);
+      if (input.text === "merge size gatekeeper") {
+        enteredFirst = true;
+        await new Promise<void>((resolve) => { releaseFirst = resolve; });
+      }
+      return { text: `ok:${input.text.slice(0, 24)}` };
+    },
+  });
+  const { kernel } = await setup(engine, { maxConcurrent: 1 });
+  const threadId = await createThread(kernel);
+
+  await send(kernel, threadId, "merge size gatekeeper", "qmerge-size-1");
+  for (let i = 0; i < 200 && !enteredFirst; i += 1) await Bun.sleep(5);
+  expect(enteredFirst).toBe(true);
+  const a = await send(kernel, threadId, oversized, "qmerge-size-2");
+  const b = await send(kernel, threadId, oversized, "qmerge-size-3");
+
+  const listed = await kernel.rpc.dispatch("turns.queue.list", { instanceId: "i1", threadId }) as {
+    items: Array<{ id: string; turnId: string; state: string }>;
+  };
+  const aItem = listed.items.find((item) => item.turnId === a.turn.id)!;
+  const bItem = listed.items.find((item) => item.turnId === b.turn.id)!;
+  expect(aItem.state).toBe("queued");
+  expect(bItem.state).toBe("queued");
+  expect(oversized.length + 2 + oversized.length).toBeGreaterThan(MAX_HOOK_INPUT_CHARS);
+
+  await expect(kernel.rpc.dispatch("turns.queue.merge", {
+    instanceId: "i1", threadId, queueItemIds: [aItem.id, bItem.id],
+  })).rejects.toMatchObject({
+    code: "invalid-argument",
+    message: `merged text exceeds ${MAX_HOOK_INPUT_CHARS} characters`,
+  });
+
+  const after = await kernel.rpc.dispatch("turns.queue.list", { instanceId: "i1", threadId }) as {
+    items: Array<{ id: string; turnId: string; state: string }>;
+  };
+  expect(after.items.find((item) => item.turnId === a.turn.id)?.state).toBe("queued");
+  expect(after.items.find((item) => item.turnId === b.turn.id)?.state).toBe("queued");
+
+  releaseFirst!();
+  await waitTerminal(kernel, threadId, a.turn.id);
+  await waitTerminal(kernel, threadId, b.turn.id);
+  expect(received.filter((text) => text === oversized)).toHaveLength(2);
+});
+
+test("turns.cancel of the last queued item clears queue_paused so the next send dispatches", async () => {
+  const received: string[] = [];
+  let releaseFirst: (() => void) | undefined;
+  const engine = runtimeEngine({
+    prompt: async (input: EnginePromptInput) => {
+      received.push(input.text);
+      if (input.text === "cancel-heal gatekeeper") {
+        await new Promise<void>((resolve) => { releaseFirst = resolve; });
+      }
+      return { text: `ok:${input.text}` };
+    },
+  });
+  const { kernel } = await setup(engine, { maxConcurrent: 1 });
+  const threadId = await createThread(kernel);
+
+  const gate = await send(kernel, threadId, "cancel-heal gatekeeper", "qp-cancel-1");
+  for (let i = 0; i < 200 && !releaseFirst; i += 1) await Bun.sleep(5);
+  expect(releaseFirst).toBeDefined();
+  const held = await send(kernel, threadId, "cancel-heal held", "qp-cancel-2");
+  await kernel.rpc.dispatch("turns.queue.pause", { instanceId: "i1", threadId, paused: true });
+  expect((await kernel.rpc.dispatch("turns.queue.list", { instanceId: "i1", threadId }) as { paused?: boolean }).paused).toBe(true);
+
+  await kernel.rpc.dispatch("turns.cancel", { instanceId: "i1", threadId, runId: held.turn.id });
+  expect((await kernel.rpc.dispatch("turns.queue.list", { instanceId: "i1", threadId }) as { paused?: boolean }).paused).toBe(false);
+
+  const after = await send(kernel, threadId, "after turns.cancel heal", "qp-cancel-3");
+  releaseFirst!();
+  await waitTerminal(kernel, threadId, gate.turn.id);
+  await waitTerminal(kernel, threadId, after.turn.id);
+  expect(received).toContain("after turns.cancel heal");
 });

@@ -668,6 +668,14 @@ export class SqliteThreadService implements ThreadService {
         WHERE work_item_id IN (SELECT id FROM work_items WHERE turn_id = ?)
           AND status NOT IN ('completed', 'failed', 'cancelled')`, [timestamp, turnId]);
       this.appendEvent(db, turn.threadId, { turnId, kind: "turn.cancelled", actor: "system", payload: { ...(reason ? { reason } : {}), turnStatus: "cancelled", turnTerminal: true } });
+      // Same self-heal as turns.queue.cancel: an emptied queue must not stay silently paused.
+      const remaining = db.get<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM work_items WHERE thread_id = ? AND status = 'queued'",
+        [turn.threadId],
+      );
+      if (!remaining || Number(remaining.count) === 0) {
+        db.run("UPDATE threads SET queue_paused = 0 WHERE id = ? AND queue_paused = 1", [turn.threadId]);
+      }
     });
   }
 

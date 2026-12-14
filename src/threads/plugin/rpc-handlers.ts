@@ -11,6 +11,7 @@ import { validateTurnAttachmentPaths } from "../attachment-guard";
 import type { Thread, ThreadService } from "../types";
 import { appendEvent, attempts, countTurnEvents, decodeTurnCursor, encodeTurnCursor, eventById, firstProfileId, interactionEvent, interactionEvents, latestEvent, listThreadEvents, listTraceEvents, memberProfileRows, messageEvent, messageText, profile, queueItems, turn, turnByRequest, workItems, members, recordValue, workspace } from "./store";
 import { toRpcAttempt, toRpcEvent, toRpcInteraction, toRpcMember, toRpcPolicy, toRpcThread, toRpcTurn, toRpcWorkItem, threadInstance, type InteractionPayload } from "./protocol";
+import { MAX_HOOK_INPUT_CHARS } from "./limits";
 import { emitInteractionUpdated, emitThreadEvent } from "./realtime";
 import { canonicalPermissionAnswer } from "./permission-answer";
 import type { TurnScheduler } from "./turn-scheduler";
@@ -611,6 +612,12 @@ export class ThreadRpcHandlers {
       }
       const kept = selected[0]!;
       const mergedText = texts.join("\n\n");
+      if (mergedText.length > MAX_HOOK_INPUT_CHARS) {
+        throw new RpcError(
+          "invalid-argument",
+          `merged text exceeds ${MAX_HOOK_INPUT_CHARS} characters`,
+        );
+      }
       const nextRevision = countTurnEvents(db, kept.turn_id, "message.revised") + 1;
       const revised = appendEvent(db, thread.id, {
         turnId: kept.turn_id,
