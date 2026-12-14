@@ -140,19 +140,11 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
     return thread;
   };
 
-  const withExecutionWorkspace = (goal: TeamGoal): TeamGoal => {
-    if (goal.executionWorkspaceId) return goal;
-    const lead = readLeadThread(goal.instanceId, goal.leadThreadId);
-    const timestamp = now();
-    store.setExecutionWorkspace(goal.id, lead.workspaceId, timestamp);
-    return { ...goal, executionWorkspaceId: lead.workspaceId, updatedAt: timestamp };
-  };
-
   const requireGoal = (instanceId: string, goalId: string): TeamGoal => {
     assertLocalInstance(instanceId, local());
     const goal = store.get(instanceId, goalId);
     if (!goal) throw new RpcError("not-found", `team goal not found: ${goalId}`);
-    return withExecutionWorkspace(goal);
+    return goal;
   };
 
   const assertProjectWorkspace = (workspaceId: string): void => {
@@ -229,9 +221,7 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
     const instanceId = local();
     const lead = readLeadThread(instanceId, input.leadThreadId);
 
-    const existing = store.find(instanceId, lead.id, input.goalKey);
-    if (existing) {
-      const goal = withExecutionWorkspace(existing);
+    const reuseGoal = (goal: TeamGoal): { goal: TeamGoal; created: boolean } => {
       if (input.workspaceId !== undefined && input.workspaceId !== goal.executionWorkspaceId) {
         throw new RpcError(
           "goal-project-conflict",
@@ -239,7 +229,10 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
         );
       }
       return { goal: redrawExecutionThreads(goal), created: false };
-    }
+    };
+
+    const existing = store.find(instanceId, lead.id, input.goalKey);
+    if (existing) return reuseGoal(existing);
 
     const seen = new Set<string>();
     const specs = input.roles ?? [];
@@ -251,15 +244,11 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
 
     // An explicit project must exist and be usable by a normal session under the
     // original permission rules; otherwise inherit the Lead's own workspace.
+    // Auto-filled roles need a creatable session in that same project. Both cases
+    // share one preflight; createThread still enforces its own permission check.
     const executionWorkspaceId = input.workspaceId ?? lead.workspaceId;
-    if (input.workspaceId !== undefined) {
-      assertProjectWorkspace(input.workspaceId);
-    }
-    // Fail before any team record exists when an auto-filled role cannot get an
-    // execution session in the execution project. All auto roles share one
-    // workspace, so the session preflight runs once.
-    if (specs.some((spec) => !spec.memberId)) {
-      threads.assertThreadCreatable({ kind: "session", workspaceId: executionWorkspaceId });
+    if (input.workspaceId !== undefined || specs.some((spec) => !spec.memberId)) {
+      assertProjectWorkspace(executionWorkspaceId);
     }
 
     const goalId = goalIdFor(instanceId, lead.id, input.goalKey);
@@ -296,14 +285,7 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
     } catch (error) {
       const raced = store.find(instanceId, lead.id, input.goalKey);
       if (!raced) throw error;
-      const goal = withExecutionWorkspace(raced);
-      if (input.workspaceId !== undefined && input.workspaceId !== goal.executionWorkspaceId) {
-        throw new RpcError(
-          "goal-project-conflict",
-          `goal ${goal.id} is bound to workspace ${goal.executionWorkspaceId}`,
-        );
-      }
-      return { goal: redrawExecutionThreads(goal), created: false };
+      return reuseGoal(raced);
     }
     try {
       return { goal: redrawExecutionThreads(inserted), created: true };
@@ -319,7 +301,7 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
   ctx.rpc.register(listRpc, async (input) => {
     assertLocalInstance(input.instanceId, local());
     return {
-      goals: store.list(local(), input.leadThreadId, input.limit ?? 50).map(withExecutionWorkspace),
+      goals: store.list(local(), input.leadThreadId, input.limit ?? 50),
     };
   });
 };

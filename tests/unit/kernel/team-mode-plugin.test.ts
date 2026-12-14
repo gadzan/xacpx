@@ -266,6 +266,10 @@ describe("team mode kernel plugin", () => {
 
     const teamDb = findFile(join(root, "plugin-data"), "team.sqlite");
     expect(teamDb).toBeDefined();
+    const goalDb = new Database(teamDb!);
+    const columns = goalDb.query("PRAGMA table_info(team_goals)").all() as Array<{ name: string; notnull: number }>;
+    expect(columns.find((column) => column.name === "execution_workspace_id")).toMatchObject({ notnull: 1 });
+    goalDb.close();
   });
 
   test("manual binding accepts explicit qualified members and never guesses by title or @ text", async () => {
