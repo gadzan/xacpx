@@ -210,7 +210,8 @@ describe("ThreadSidebar navigation", () => {
     expect(wrapper.find('[data-sidebar-section="sessions"]').exists()).toBe(false);
 
     expect(wrapper.find('[data-test="thread-sidebar-no-results"]').exists()).toBe(false);
-    expect(wrapper.find('[data-test="sidebar-bots-view-toggle"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="sidebar-bots-view-trigger"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="sidebar-bots-view-toggle"]').exists()).toBe(false);
 
     await wrapper.get('[data-test="thread-sidebar-search"]').setValue("Older");
     await nextTick();
@@ -219,7 +220,7 @@ describe("ThreadSidebar navigation", () => {
     expect(wrapper.find('[data-test="sidebar-sessions-title"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="thread-row-session-old"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="thread-row-direct-thread"]').exists()).toBe(false);
-    expect(wrapper.find('[data-test="sidebar-bots-view-toggle"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="sidebar-bots-view-trigger"]').exists()).toBe(false);
     expect(wrapper.get('[data-test="sessions-tab-count"]').text()).toBe("1");
 
     await wrapper.get('[data-test="thread-sidebar-search"]').setValue("no-such-thread-xyz");
@@ -230,78 +231,82 @@ describe("ThreadSidebar navigation", () => {
     expect(wrapper.findAll('[data-test="thread-create-direct"]').length).toBe(0);
   });
 
-  it("gives a bot-less machine its own create entries beside a machine with bots", async () => {
+  it("gives a bot-less machine its own create menu beside a machine with bots", async () => {
     const { wrapper } = await mountSidebar();
-    // i1 has bots, i2 has none: i2 still gets its own labelled create buttons.
-    expect(wrapper.get('[data-sidebar-section="bots"][data-instance-id="i1"] [data-test="thread-create-direct"]').attributes("data-instance-id")).toBe("i1");
-    const emptyDirect = wrapper.find('[data-test="thread-create-direct"][data-instance-id="i2"]');
-    const emptyGroup = wrapper.find('[data-test="thread-create-group"][data-instance-id="i2"]');
-    expect(emptyDirect.exists()).toBe(true);
-    expect(emptyGroup.exists()).toBe(true);
-    expect(emptyDirect.text()).toContain("i2");
+    // i1 has bots, i2 has none: each instance header carries its own `+` create menu.
+    expect(wrapper.find('[data-sidebar-section="bots"][data-instance-id="i1"] [data-test="sidebar-bots-create-trigger-i1"]').exists()).toBe(true);
+    expect(wrapper.find('[data-sidebar-empty-bots][data-instance-id="i2"] [data-test="sidebar-bots-create-trigger-i2"]').exists()).toBe(true);
     expect(wrapper.find('[data-sidebar-section="bots"][data-instance-id="i2"]').exists()).toBe(false);
 
+    await wrapper.get('[data-test="sidebar-bots-create-trigger-i2"]').trigger("click");
+    await nextTick();
+    const emptyDirect = wrapper.find('[data-test="thread-create-direct"][data-instance-id="i2"]');
+    expect(emptyDirect.exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-create-group"][data-instance-id="i2"]').exists()).toBe(true);
     await emptyDirect.trigger("click");
     expect(wrapper.emitted("create")?.at(-1)?.[0]).toEqual({ instanceId: "i2", kind: "direct" });
-    await emptyGroup.trigger("click");
+
+    await wrapper.get('[data-test="sidebar-bots-create-trigger-i2"]').trigger("click");
+    await nextTick();
+    await wrapper.get('[data-test="thread-create-group"][data-instance-id="i2"]').trigger("click");
     expect(wrapper.emitted("create")?.at(-1)?.[0]).toEqual({ instanceId: "i2", kind: "group" });
   });
 
-  it("hides create entries while searching and restores the bot-less machine's after clearing", async () => {
+  it("hides create menus while searching and restores the bot-less machine's after clearing", async () => {
     const { wrapper } = await mountSidebar();
     // Search hits only a session on i1; i2 (no bots) must not offer create.
     await wrapper.get('[data-test="thread-sidebar-search"]').setValue("Older");
     await nextTick();
     expect(wrapper.find('[data-test="thread-row-session-old"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="thread-create-direct"][data-instance-id="i2"]').exists()).toBe(false);
-    expect(wrapper.find('[data-test="thread-create-group"][data-instance-id="i2"]').exists()).toBe(false);
-    // i1's bots are all filtered out by this search, so its header create
-    // buttons are gone too (the whole bots section is absent).
+    expect(wrapper.find('[data-test="sidebar-bots-create-trigger-i2"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="sidebar-bots-create-trigger-i1"]').exists()).toBe(false);
+    // i1's bots are all filtered out by this search, so its whole bots section is absent.
     expect(wrapper.find('[data-sidebar-section="bots"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="thread-create-direct"]').exists()).toBe(false);
 
     await wrapper.get('[data-test="thread-sidebar-search"]').setValue("");
     await nextTick();
-    const restored = wrapper.find('[data-test="thread-create-direct"][data-instance-id="i2"]');
+    const restored = wrapper.find('[data-sidebar-empty-bots][data-instance-id="i2"] [data-test="sidebar-bots-create-trigger-i2"]');
     expect(restored.exists()).toBe(true);
-    expect(restored.text()).toContain("i2");
     await restored.trigger("click");
+    await nextTick();
+    await wrapper.get('[data-test="thread-create-direct"][data-instance-id="i2"]').trigger("click");
     expect(wrapper.emitted("create")?.at(-1)?.[0]).toEqual({ instanceId: "i2", kind: "direct" });
   });
 
-  it("keeps a visible machine's header create buttons during search, drops them when its bots are filtered out, and restores after clearing", async () => {
+  it("keeps a visible machine's header create menu during search, drops it when its bots are filtered out, and restores after clearing", async () => {
     const { wrapper } = await mountSidebar();
-    // Unfiltered today: i1 bots section header has create buttons for i1.
-    const headerDirect = () => wrapper.find('[data-sidebar-section="bots"][data-instance-id="i1"] [data-test="thread-create-direct"][data-instance-id="i1"]');
-    const headerGroup = () => wrapper.find('[data-sidebar-section="bots"][data-instance-id="i1"] [data-test="thread-create-group"][data-instance-id="i1"]');
-    expect(headerDirect().exists()).toBe(true);
+    // Unfiltered today: the i1 bots section header has its `+` create menu.
+    const i1Trigger = () => wrapper.find('[data-test="sidebar-bots-create-trigger-i1"]');
+    expect(i1Trigger().exists()).toBe(true);
 
-    // Search still shows an i1 bot (Helper Bot): header buttons stay, on i1.
+    // Search still shows an i1 bot (Helper Bot): the create menu stays, on i1.
     await wrapper.get('[data-test="thread-sidebar-search"]').setValue("Helper");
     await nextTick();
     expect(wrapper.find('[data-test="thread-row-direct-thread"]').exists()).toBe(true);
-    expect(headerDirect().exists()).toBe(true);
-    expect(headerGroup().exists()).toBe(true);
-    await headerDirect().trigger("click");
+    expect(i1Trigger().exists()).toBe(true);
+    await i1Trigger().trigger("click");
+    await nextTick();
+    expect(wrapper.find('[data-test="thread-create-direct"][data-instance-id="i1"]').exists()).toBe(true);
+    await wrapper.get('[data-test="thread-create-direct"][data-instance-id="i1"]').trigger("click");
     expect(wrapper.emitted("create")?.at(-1)?.[0]).toEqual({ instanceId: "i1", kind: "direct" });
-    await headerGroup().trigger("click");
-    expect(wrapper.emitted("create")?.at(-1)?.[0]).toEqual({ instanceId: "i1", kind: "group" });
 
-    // Search filters all i1 bots out: no header create buttons remain.
+    // Search filters all i1 bots out: no create trigger or menu remains.
     await wrapper.get('[data-test="thread-sidebar-search"]').setValue("Older");
     await nextTick();
     expect(wrapper.find('[data-test="thread-row-session-old"]').exists()).toBe(true);
     expect(wrapper.find('[data-sidebar-section="bots"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="sidebar-bots-create-trigger-i1"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="thread-create-direct"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="thread-create-group"]').exists()).toBe(false);
 
-    // Clearing restores the header buttons on i1.
+    // Clearing restores the create menu on i1.
     await wrapper.get('[data-test="thread-sidebar-search"]').setValue("");
     await nextTick();
-    expect(headerDirect().exists()).toBe(true);
-    expect(headerGroup().exists()).toBe(true);
-    await headerDirect().trigger("click");
-    expect(wrapper.emitted("create")?.at(-1)?.[0]).toEqual({ instanceId: "i1", kind: "direct" });
+    expect(i1Trigger().exists()).toBe(true);
+    await i1Trigger().trigger("click");
+    await nextTick();
+    expect(wrapper.find('[data-test="thread-create-group"][data-instance-id="i1"]').exists()).toBe(true);
   });
 
   it("keeps Bots and Sessions expansion independent per instance", async () => {
@@ -489,8 +494,12 @@ describe("ThreadSidebar navigation", () => {
     await wrapper.get('[data-test="thread-pin-group-thread"]').trigger("click");
     expect(botOrder()).toEqual(["thread-row-group-thread", "thread-row-direct-thread"]);
 
+    await wrapper.get('[data-test="sidebar-bots-create-trigger-i1"]').trigger("click");
+    await nextTick();
     await wrapper.get('[data-test="thread-create-direct"][data-instance-id="i1"]').trigger("click");
     expect(wrapper.emitted("create")?.at(-1)?.[0]).toEqual({ instanceId: "i1", kind: "direct" });
+    await wrapper.get('[data-test="sidebar-bots-create-trigger-i1"]').trigger("click");
+    await nextTick();
     await wrapper.get('[data-test="thread-create-group"][data-instance-id="i1"]').trigger("click");
     expect(wrapper.emitted("create")?.at(-1)?.[0]).toEqual({ instanceId: "i1", kind: "group" });
   });
