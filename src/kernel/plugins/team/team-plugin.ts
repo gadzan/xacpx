@@ -236,6 +236,12 @@ function canonicalTasks(tasks: readonly TeamGoalTask[]): string {
     .sort((left, right) => left.id.localeCompare(right.id)));
 }
 
+function canonicalRoles(roles: readonly { key: string; title: string; responsibility: string }[]): string {
+  return JSON.stringify(roles
+    .map((role) => ({ key: role.key, title: role.title, responsibility: role.responsibility }))
+    .sort((left, right) => left.key.localeCompare(right.key)));
+}
+
 function makePlan(execution: TrustedTeamPlanExecution, submittedAt: string): TeamGoalPlan {
   const turnId = execution.turnId.trim();
   const attemptId = execution.attemptId.trim();
@@ -404,25 +410,50 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
         throw new RpcError("goal-plan-conflict", `goal ${goal.id} roles do not match the submitted plan`);
       }
       const roleKeys = goal.roles.map((role) => role.key);
-      const tasks = buildPlanTasks(input.plan.assignments, roleKeys);
-      if (goal.plan) {
-        const existingRoleKeys = new Set(roleKeys);
-        if (planRoles.length !== roleKeys.length || planRoles.some((role) => !existingRoleKeys.has(role.key))) {
-          throw new RpcError("goal-plan-conflict", `goal ${goal.id} roles do not match the submitted plan`);
+      const existingRoleKeys = new Set(roleKeys);
+      const seenPlanRoleKeys = new Set<string>();
+      for (const role of planRoles) {
+        if (seenPlanRoleKeys.has(role.key)) {
+          throw new RpcError("goal-plan-conflict", `goal ${goal.id} repeats role ${role.key}`);
         }
-        const batches = store.planBatches(goal.id);
-        if (batches.some((batch) => canonicalTasks(batch.tasks) === canonicalTasks(tasks))) {
+        seenPlanRoleKeys.add(role.key);
+      }
+      const newRoleSpecs = planRoles.filter((role) => !existingRoleKeys.has(role.key));
+      if (goal.roles.length + newRoleSpecs.length > MAX_TEAM_ROLES) {
+        throw new RpcError("goal-plan-conflict", `goal ${goal.id} exceeds the ${MAX_TEAM_ROLES}-role limit`);
+      }
+      const taskRoleKeys = [...roleKeys, ...newRoleSpecs.map((role) => role.key)];
+      const tasks = buildPlanTasks(input.plan.assignments, taskRoleKeys);
+      const batchRoles = planRoles.map((role) => ({
+        key: role.key,
+        title: role.title ?? role.key,
+        responsibility: responsibilities[role.key] ?? "",
+      }));
+      if (goal.plan) {
+        const candidate = makePlan(input.plan.execution, now());
+        const sameTurn = store.planBatchRecords(goal.id).find((batch) => batch.plan.source === candidate.source);
+        if (sameTurn) {
+          const rolesMatch = sameTurn.roles.length === 0 || canonicalRoles(sameTurn.roles) === canonicalRoles(batchRoles);
+          if (canonicalTasks(sameTurn.tasks) !== canonicalTasks(tasks) || !rolesMatch) {
+            throw new RpcError("goal-plan-conflict", `goal ${goal.id} already recorded a different plan for this turn`);
+          }
           return { goal: redrawExecutionThreads(goal), created: false };
         }
-        const existingTaskIds = new Set(goal.tasks.map((task) => task.id));
-        const collision = tasks.find((task) => existingTaskIds.has(task.id));
-        if (collision) {
-          throw new RpcError("goal-plan-conflict", `goal ${goal.id} already has task ${collision.id}`);
-        }
-        redrawExecutionThreads(goal);
-        const plan = makePlan(input.plan.execution, now());
-        store.appendPlan(goal.id, plan, tasks);
-        return { goal: store.get(goal.instanceId, goal.id) ?? goal, created: false };
+        // A new user turn is an independent batch: same local task ids and helper
+        // text are preserved separately, and new specialty roles append as auto roles.
+        const timestamp = now();
+        const newRoles: TeamRole[] = newRoleSpecs.map((spec) => ({
+          id: roleIdFor(goal.id, spec.key),
+          goalId: goal.id,
+          key: spec.key,
+          title: spec.title ?? spec.key,
+          ...(responsibilities[spec.key] !== undefined ? { responsibility: responsibilities[spec.key] } : {}),
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        }));
+        store.appendPlan(goal.id, candidate, batchRoles, tasks, newRoles);
+        const appended = store.get(goal.instanceId, goal.id) ?? goal;
+        return { goal: redrawExecutionThreads(appended), created: false };
       }
 
       const expected = new Map(planRoles.map((role) => [role.key, {
@@ -439,7 +470,7 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
       }
       redrawExecutionThreads(goal);
       const plan = makePlan(input.plan.execution, now());
-      store.attachPlan(goal.id, plan, responsibilities, tasks);
+      store.attachPlan(goal.id, plan, batchRoles, tasks);
       return { goal: store.get(goal.instanceId, goal.id) ?? goal, created: false };
     };
 

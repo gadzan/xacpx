@@ -156,6 +156,7 @@ function latestMarker(prompt) {
   if (typeof prompt !== "string") return { kind: null, payload: undefined };
   const markers = [
     ["direct", "team-plan-direct:"],
+    ["change", "team-plan-change:"],
     ["twice", "team-plan-twice:"],
     ["after", "team-plan-after:"],
     ["hold", "team-plan-hold:"],
@@ -189,6 +190,19 @@ async function handlePrompt(id, params) {
     }
     const result = await runDirectHttp(sessionId, payload);
     text = JSON.stringify(result);
+  } else if (current.kind === "change") {
+    let payload;
+    try {
+      payload = JSON.parse(current.payload);
+    } catch (error) {
+      text = JSON.stringify({ ok: false, error: `bad payload: ${error instanceof Error ? error.message : String(error)}` });
+      sessionUpdate(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+      respond(id, { stopReason: "end_turn" });
+      return;
+    }
+    const first = await runTeamPlanFlow(sessionId, payload?.first ?? {});
+    const second = await runTeamPlanFlow(sessionId, payload?.second ?? {});
+    text = JSON.stringify({ ok: true, first, second });
   } else if (current.kind === "twice") {
     let args;
     try {

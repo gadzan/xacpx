@@ -140,7 +140,7 @@ async function listGoals(leadThreadId: string): Promise<TeamGoal[]> {
   return result.goals;
 }
 
-test("one conversation appends independent plan batches, reuses roles/project, stays idempotent, rejects rewrites, and survives restart", async () => {
+test("one conversation appends independent plan batches, reuses roles/project, appends new roles, and survives restart", async () => {
   root = mkdtempSync(join(tmpdir(), "xacpx-team-conv-goals-"));
   const traceFile = join(root, "trace.ndjson");
   kernel = await bootAt(root, traceFile);
@@ -194,15 +194,25 @@ test("one conversation appends independent plan batches, reuses roles/project, s
   expect(flowsAfterFirstTwo).toHaveLength(2);
   expect(flowsAfterFirstTwo.every(flowAccepted)).toBe(true);
 
-  // Idempotent resubmission of an already recorded batch appends nothing and keeps the recorded attribution.
+  // A later user turn repeating the same plan is an independent batch, preserving both copies.
   const repeated = await sendTurn(threadId, `team-plan:${JSON.stringify(plan("batch-two"))}`, "goals-3");
   await waitTerminal(threadId, repeated.turn.id);
   const flowsAfterRepeat = readTrace(traceFile).filter((event) => event.event === "team-plan-flow");
   expect(flowsAfterRepeat).toHaveLength(3);
   expect(flowAccepted(flowsAfterRepeat[2])).toBe(true);
-  expect((await listGoals(threadId))[0]).toEqual(appended);
+  const afterRepeat = (await listGoals(threadId))[0]!;
+  expect(afterRepeat.id).toBe(initial.id);
+  expect(afterRepeat.plan).toMatchObject({ source: `turn:${repeated.turn.id}`, turnId: repeated.turn.id });
+  expect(afterRepeat.plans?.map((entry) => entry.source)).toEqual([
+    `turn:${first.turn.id}`, `turn:${second.turn.id}`, `turn:${repeated.turn.id}`,
+  ]);
+  expect(afterRepeat.tasks.slice(0, 4)).toEqual(appended.tasks);
+  expect(afterRepeat.tasks.map((task) => task.id)).toEqual([
+    "batch-one-implement", "batch-one-review", "batch-two-implement", "batch-two-review",
+    "batch-two-implement", "batch-two-review",
+  ]);
 
-  // Rewriting an existing task id with different content must be rejected with zero overwrites.
+  // Reusing an existing task id on a new turn appends its own batch without overwriting the old task.
   const rewritePlan = {
     roles: [
       { id: "lead", title: "Lead", responsibility: "rewrite: lead" },
@@ -214,32 +224,45 @@ test("one conversation appends independent plan batches, reuses roles/project, s
   await waitTerminal(threadId, rewrite.turn.id);
   const flowsAfterRewrite = readTrace(traceFile).filter((event) => event.event === "team-plan-flow");
   expect(flowsAfterRewrite).toHaveLength(4);
-  expect(flowAccepted(flowsAfterRewrite[3])).toBe(false);
-  expect((await listGoals(threadId))[0]).toEqual(appended);
+  expect(flowAccepted(flowsAfterRewrite[3])).toBe(true);
+  const afterRewrite = (await listGoals(threadId))[0]!;
+  expect(afterRewrite.plan).toMatchObject({ source: `turn:${rewrite.turn.id}`, turnId: rewrite.turn.id });
+  expect(afterRewrite.plans).toHaveLength(4);
+  expect(afterRewrite.tasks.slice(0, 6)).toEqual(afterRepeat.tasks);
+  expect(afterRewrite.tasks.at(-1)).toEqual({
+    id: "batch-one-implement", title: "Rewritten task", roleId: "dev", dependsOn: [], status: "planned",
+  });
+  expect(afterRewrite.roles).toEqual(initial.roles);
 
-  // A later batch may not introduce a new role or task that no existing role owns.
+  // A real new specialty appends a new auto role/thread while old roles stay bound.
   const newRolePlan = {
     roles: [{ id: "qa", title: "QA", responsibility: "check everything" }],
     assignments: [{ id: "qa-task", title: "QA task", roleId: "qa", dependsOn: [] }],
   };
-  const badRole = await sendTurn(threadId, `team-plan:${JSON.stringify(newRolePlan)}`, "goals-5");
-  await waitTerminal(threadId, badRole.turn.id);
-  const flowsAfterBadRole = readTrace(traceFile).filter((event) => event.event === "team-plan-flow");
-  expect(flowsAfterBadRole).toHaveLength(5);
-  expect(flowAccepted(flowsAfterBadRole[4])).toBe(false);
-  expect((await listGoals(threadId))[0]).toEqual(appended);
+  const newRole = await sendTurn(threadId, `team-plan:${JSON.stringify(newRolePlan)}`, "goals-5");
+  await waitTerminal(threadId, newRole.turn.id);
+  const flowsAfterNewRole = readTrace(traceFile).filter((event) => event.event === "team-plan-flow");
+  expect(flowsAfterNewRole).toHaveLength(5);
+  expect(flowAccepted(flowsAfterNewRole[4])).toBe(true);
+  const afterNewRole = (await listGoals(threadId))[0]!;
+  expect(afterNewRole.roles.slice(0, 2)).toEqual(initial.roles);
+  expect(afterNewRole.roles[2]).toMatchObject({ key: "qa", title: "QA", responsibility: "check everything" });
+  expect(afterNewRole.roles[2]?.executionThreadId).toBeDefined();
+  expect(await countTeamThreads()).toHaveLength(3);
+  expect(afterNewRole.plans).toHaveLength(5);
+  expect(afterNewRole.tasks.slice(0, 7)).toEqual(afterRewrite.tasks);
+  expect(afterNewRole.tasks.at(-1)).toMatchObject({ id: "qa-task", title: "QA task", roleId: "qa" });
 
-  // Another valid batch after failures still appends cleanly.
+  // Another valid batch appends cleanly.
   const third = await sendTurn(threadId, `team-plan:${JSON.stringify(plan("batch-three"))}`, "goals-6");
   await waitTerminal(threadId, third.turn.id);
   const threeBatches = (await listGoals(threadId))[0]!;
   expect(threeBatches.id).toBe(initial.id);
-  expect(threeBatches.tasks.map((task) => task.id)).toEqual([
-    "batch-one-implement", "batch-one-review", "batch-two-implement", "batch-two-review",
-    "batch-three-implement", "batch-three-review",
-  ]);
+  expect(threeBatches.tasks.slice(0, 8)).toEqual(afterNewRole.tasks);
+  expect(threeBatches.tasks.slice(8).map((task) => task.id)).toEqual(["batch-three-implement", "batch-three-review"]);
   expect(threeBatches.plans?.map((entry) => entry.source)).toEqual([
-    `turn:${first.turn.id}`, `turn:${second.turn.id}`, `turn:${third.turn.id}`,
+    `turn:${first.turn.id}`, `turn:${second.turn.id}`, `turn:${repeated.turn.id}`,
+    `turn:${rewrite.turn.id}`, `turn:${newRole.turn.id}`, `turn:${third.turn.id}`,
   ]);
 
   // Turning the selected project private blocks a new batch with zero writes; restoring it allows a later batch.
@@ -258,12 +281,10 @@ test("one conversation appends independent plan batches, reuses roles/project, s
   const restored = await sendTurn(threadId, `team-plan:${JSON.stringify(plan("batch-four"))}`, "goals-8");
   await waitTerminal(threadId, restored.turn.id);
   const finalGoal = (await listGoals(threadId))[0]!;
-  expect(finalGoal.tasks.map((task) => task.id)).toEqual([
-    "batch-one-implement", "batch-one-review", "batch-two-implement", "batch-two-review",
-    "batch-three-implement", "batch-three-review", "batch-four-implement", "batch-four-review",
-  ]);
-  expect(finalGoal.plans).toHaveLength(4);
-  expect(finalGoal.roles).toEqual(initial.roles);
+  expect(finalGoal.tasks.slice(0, 10).map((task) => task.id)).toEqual(threeBatches.tasks.map((task) => task.id));
+  expect(finalGoal.tasks.slice(10).map((task) => task.id)).toEqual(["batch-four-implement", "batch-four-review"]);
+  expect(finalGoal.plans).toHaveLength(7);
+  expect(finalGoal.roles.slice(0, 2)).toEqual(initial.roles);
 
   // Restart keeps the whole goal history, roles, project and batches identical.
   await kernel.stop();

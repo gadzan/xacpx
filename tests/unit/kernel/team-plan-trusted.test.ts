@@ -636,7 +636,7 @@ test("a permission downgrade or plugin disable during the active turn denies the
   expect(goals[0]?.tasks.map((task) => task.id)).toEqual(["mid-retry-implement", "mid-retry-review"]);
 }, 30_000);
 
-test("cross-turn batches append without overwriting while rewrites are rejected and a rejected plan can be retried under the same goal key", async () => {
+test("cross-turn batches append without overwriting and a rejected plan can be retried under the same goal key", async () => {
   root = mkdtempSync(join(tmpdir(), "xacpx-team-plan-retry-"));
   const traceFile = join(root, "trace.ndjson");
   const fixedKeys = new Map<string, string>();
@@ -676,7 +676,7 @@ test("cross-turn batches append without overwriting while rewrites are rejected 
   expect(appended.plans?.map((plan) => plan.source)).toEqual([`turn:${first.turn.id}`, `turn:${second.turn.id}`]);
   expect(await listGoals(lead.threadId)).toHaveLength(1);
 
-  // Reusing an existing task id with different content is a rewrite and is rejected with no writes.
+  // A later user turn reusing a local task id with different content is its own batch; earlier batches stay intact.
   const rewrite = {
     roles: [
       { id: "lead", title: "Lead", responsibility: "rewrite: lead" },
@@ -688,8 +688,17 @@ test("cross-turn batches append without overwriting while rewrites are rejected 
   await waitTerminal(lead.threadId, rewritten.turn.id);
   flows = readTrace(traceFile).filter((event) => event.event === "team-plan-flow");
   expect(flows).toHaveLength(before + 2);
-  expect(flowErrored(flows.at(-1)!)).toBe(true);
-  expect(await getGoal(goal.id)).toEqual(appended);
+  expect(flowErrored(flows.at(-1)!)).toBe(false);
+  const afterNewBatch = await getGoal(goal.id);
+  expect(afterNewBatch.plan).toMatchObject({ source: `turn:${rewritten.turn.id}`, turnId: rewritten.turn.id });
+  expect(afterNewBatch.plans?.map((entry) => entry.source)).toEqual([
+    `turn:${first.turn.id}`, `turn:${second.turn.id}`, `turn:${rewritten.turn.id}`,
+  ]);
+  expect(afterNewBatch.tasks.slice(0, 4)).toEqual(appended.tasks);
+  expect(afterNewBatch.tasks.at(-1)).toEqual({
+    id: "cross-one-implement", title: "Rewrite existing task", roleId: "dev", dependsOn: [], status: "planned",
+  });
+  expect(afterNewBatch.roles).toEqual(appended.roles);
   expect(await listGoals(lead.threadId)).toHaveLength(1);
 
   // A rejected plan (roles don't match the pre-created goal) can be corrected on a later turn.
