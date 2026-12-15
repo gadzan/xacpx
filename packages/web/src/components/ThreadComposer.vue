@@ -466,6 +466,7 @@ function warmSlashCatalog(query: CompletionQuery): void {
   // catalog this Thread already has; a new Thread, Agent, or workspace gets
   // its own key and loads normally.
   if (props.store.capabilitiesFor(props.scope) !== undefined) return;
+  if (props.store.capabilitiesLoadingFor(props.scope)) return;
   void props.store.loadCapabilities(props.scope).catch(() => {});
 }
 

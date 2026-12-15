@@ -1838,9 +1838,11 @@ export class RuntimeEngine implements RuntimeEngineContract {
    *  seam (never overwriting a newer live list). */
   private async reportSetupCommands(input: EngineSessionInput, client: RuntimeSession): Promise<void> {
     if (this.setupCommandsRead.has(client)) return;
-    this.setupCommandsRead.add(client);
     try {
       const status = await client.request<{ availableCommands?: AgentCommand[] }>("status");
+      // Only a completed read counts: a transient failure must not latch the
+      // session as «already read» and hide its commands forever.
+      this.setupCommandsRead.add(client);
       if (Array.isArray(status?.availableCommands)) this.reportAgentCommands(input, status.availableCommands);
     } catch {
       // A best-effort read: without it the cache simply stays as it was.

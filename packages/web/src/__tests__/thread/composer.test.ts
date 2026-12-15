@@ -437,6 +437,48 @@ describe("ThreadComposer completions", () => {
     expect(calls).toBe(1);
   });
 
+
+  it("does not start a second probe while the first one is in flight", async () => {
+    let calls = 0;
+    const capabilities = deferred<unknown>();
+    const { store } = setupStore({
+      "threads.get": () => ({
+        thread: makeThread({ id: "t1", executionDriver: "codex", workspaceId: "w1" }),
+      }),
+      "runtime.capabilities.get": () => {
+        calls += 1;
+        return capabilities.promise;
+      },
+    });
+    await store.loadThread(scope);
+    const wrapper = mount(ThreadComposer, {
+      props: { adapter: adapterFor("session"), scope, store, thread: store.pane(scope)?.thread },
+    });
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    // A first `/` starts the probe; clearing and re-typing while it is still
+    // pending must not queue a second identical request.
+    for (let round = 0; round < 3; round += 1) {
+      await textarea.setValue("/");
+      await nextTick();
+      await flushPromises();
+      await textarea.setValue("");
+      await nextTick();
+      await flushPromises();
+    }
+    expect(calls).toBe(1);
+    capabilities.resolve({
+      models: [],
+      efforts: {},
+      commands: { items: [{ name: "deploy", description: "Deploy the app" }] },
+    });
+    await flushPromises();
+    await textarea.setValue("/");
+    await nextTick();
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="thread-command-item"]').length).toBeGreaterThan(0);
+    expect(calls).toBe(1);
+  });
+
   it("shows a loading state while agent commands are pending, then renders the real catalog", async () => {
     const capabilities = deferred<unknown>();
     const { store } = setupStore({

@@ -286,6 +286,10 @@ export interface ThreadStoreData {
  *  truth; the live buffer only needs to cover what the reader can scroll. */
 export const MAX_LIVE_EVENTS = 1_000;
 
+/** Profile ids that are never Agent names: Bot profiles, channel bindings and
+ *  internal `namespace:value` handles. */
+const OPAQUE_PROFILE_ID = /^(?:pf[_-]|bot[_-]|channel[:_])|:/i;
+
 const emptyEpochs = (): Record<ThreadPaneChannel, number> => ({
   thread: 0,
   timeline: 0,
@@ -491,10 +495,41 @@ export function createThreadEngine(client: ThreadClient) {
     const profileId = thread.profileId?.trim();
     if (!profileId) return undefined;
     const known = data.remoteAgents[executionInstanceIdFor(scope)];
-    // Once this machine's Agents are known, only a real Agent name qualifies;
-    // an opaque Bot profile id must not probe a nonexistent Agent.
-    if (known && known.length > 0) return known.some((entry) => entry.name === profileId) ? profileId : undefined;
+    // The machine's Agent list is authoritative the moment it exists, empty or
+    // not: an opaque Bot/channel profile id must never probe a nonexistent
+    // Agent, and an empty roster means this machine runs none.
+    if (known !== undefined) return known.some((entry) => entry.name === profileId) ? profileId : undefined;
+    // Cold start: the roster has not landed yet, so an obviously opaque id can
+    // still be rejected; anything else is treated as a driver name.
+    if (OPAQUE_PROFILE_ID.test(profileId)) return undefined;
     return driverForThread(thread, scope.instanceId);
+  }
+  /** True when the Thread names no Agent other than the profile id it was
+   *  created with, so only the machine's Agent list can confirm that name. */
+  function needsAgentRoster(scope: ThreadScope): boolean {
+    const thread = threadForScope(scope);
+    if (!thread) return false;
+    if (thread.switchTarget?.agent?.trim() || thread.executionDriver?.trim()) return false;
+    if (thread.kind !== "session" && thread.kind !== "direct") return false;
+    return Boolean(thread.profileId?.trim());
+  }
+  /** Resolve the Agent for a probe, fetching the machine's Agent list first for
+   *  a profile-only Thread so a custom Agent name resolves on the first open
+   *  and an unknown profile id never asks for a target that does not exist. */
+  async function agentForRuntimeTarget(
+    scope: ThreadScope,
+    executionInstanceId: string,
+  ): Promise<string | undefined> {
+    if (needsAgentRoster(scope) && data.remoteAgents[executionInstanceId] === undefined) {
+      try {
+        await loadRemoteAgents(executionInstanceId);
+      } catch {
+        // A failed roster read leaves the name unproven; the resolver below
+        // still refuses obviously opaque ids and only treats a plausible Agent
+        // name as a driver, so the `/` menu keeps working on a flaky machine.
+      }
+    }
+    return threadAgentFor(scope);
   }
   function threadWorkspaceFor(scope: ThreadScope): string | undefined {
     return threadForScope(scope)?.workspaceId;
@@ -2186,7 +2221,7 @@ export function createThreadEngine(client: ThreadClient) {
     const p = ensurePane(scope);
     const executionInstanceId = executionInstanceIdFor(scope);
     const runtime = ensureRuntime(executionInstanceId);
-    const agent = options.agent ?? threadAgentFor(scope);
+    const agent = options.agent ?? await agentForRuntimeTarget(scope, executionInstanceId);
     const workspace = options.workspace ?? p.thread?.workspaceId;
     if (!agent || !workspace) {
       runtime.models = [];
@@ -2231,7 +2266,7 @@ export function createThreadEngine(client: ThreadClient) {
     const p = ensurePane(scope);
     const executionInstanceId = executionInstanceIdFor(scope);
     const runtime = ensureRuntime(executionInstanceId);
-    const agent = options.agent ?? threadAgentFor(scope);
+    const agent = options.agent ?? await agentForRuntimeTarget(scope, executionInstanceId);
     const workspace = options.workspace ?? p.thread?.workspaceId;
     if (!agent || !workspace) {
       if (options.refresh !== true) runtime.capabilities = undefined;

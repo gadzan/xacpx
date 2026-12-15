@@ -1707,6 +1707,86 @@ describe("thread store slash commands", () => {
     expect(fake.calls.filter((entry) => entry.name === "runtime.capabilities.get")).toHaveLength(0);
   });
 
+
+  it("never probes a profile-only Thread before the machine's Agent list is known", async () => {
+    const fake = fakeClient({
+      "threads.get": (input) => {
+        const { threadId } = input as { threadId: string };
+        return {
+          thread: makeThread({
+            id: threadId,
+            kind: "session",
+            profileId: threadId === "t1" ? "pf_bot_1a2b" : "channel:wx:42",
+            workspaceId: "w1",
+          }),
+        };
+      },
+      // No `remote.agents.list` fixture: the roster has not been fetched yet.
+      "runtime.capabilities.get": () => ({ models: [], efforts: {}, commands: { items: [{ name: "nope" }] } }),
+      "runtime.models.get": () => ({ models: [{ modelId: "nope", name: "nope" }] }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scopeA);
+    await store.loadThread(scopeB);
+    expect(store.agentForThread(scopeA)).toBeUndefined();
+
+    await store.loadCapabilities(scopeA);
+    await store.loadModels(scopeA);
+    expect(store.agentForThread(scopeB)).toBeUndefined();
+    await store.loadCapabilities(scopeB);
+    await store.loadModels(scopeB);
+    expect(fake.calls.filter((entry) => entry.name === "runtime.capabilities.get")).toHaveLength(0);
+    expect(fake.calls.filter((entry) => entry.name === "runtime.models.get")).toHaveLength(0);
+  });
+
+  it("never probes a profile-only Thread when the Agent list is empty", async () => {
+    const fake = fakeClient({
+      "threads.get": () => ({
+        thread: makeThread({ id: "t1", kind: "session", profileId: "codex", workspaceId: "w1" }),
+      }),
+      "remote.agents.list": () => ({ agents: [] }),
+      "runtime.capabilities.get": () => ({ models: [], efforts: {}, commands: { items: [{ name: "nope" }] } }),
+      "runtime.models.get": () => ({ models: [{ modelId: "nope", name: "nope" }] }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scopeA);
+    await store.loadRemoteAgents("i1");
+    // An empty roster is authoritative: this machine runs no such Agent.
+    expect(store.agentForThread(scopeA)).toBeUndefined();
+
+    await store.loadCapabilities(scopeA);
+    await store.loadModels(scopeA);
+    expect(fake.calls.filter((entry) => entry.name === "runtime.capabilities.get")).toHaveLength(0);
+    expect(fake.calls.filter((entry) => entry.name === "runtime.models.get")).toHaveLength(0);
+  });
+
+  it("fetches the Agent list first so a custom Agent name resolves on first open", async () => {
+    const fake = fakeClient({
+      "threads.get": () => ({
+        thread: makeThread({ id: "t1", kind: "session", profileId: "alpha", workspaceId: "w1" }),
+      }),
+      "remote.agents.list": () => ({ agents: [{ name: "alpha", driver: "codex" }] }),
+      "runtime.capabilities.get": (input) => ({
+        models: [],
+        efforts: {},
+        commands: { items: [{ name: `${(input as { agent: string }).agent}-cmd` }] },
+      }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scopeA);
+    // Cold start: no roster yet, and the name is not obviously opaque.
+    expect(fake.calls.filter((entry) => entry.name === "remote.agents.list")).toHaveLength(0);
+
+    await store.loadCapabilities(scopeA);
+    const names = fake.calls.map((entry) => entry.name);
+    expect(names.indexOf("remote.agents.list")).toBeGreaterThanOrEqual(0);
+    expect(names.indexOf("remote.agents.list")).toBeLessThan(names.indexOf("runtime.capabilities.get"));
+    const calls = fake.calls.filter((entry) => entry.name === "runtime.capabilities.get");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.input).toMatchObject({ agent: "alpha", workspace: "w1" });
+    expect(store.capabilitiesFor(scopeA)?.commands).toMatchObject({ items: [{ name: "alpha-cmd" }] });
+  });
+
   it("applies live prompt.commands traces directly to cached capabilities without re-probing models/efforts", async () => {
     let calls = 0;
     const fake = fakeClient({
