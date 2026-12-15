@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   AcpClient,
   mapAcpSessionUpdate,
+  mapAvailableCommands,
   type AcpClientOptions,
   type AcpRuntimeEvent,
 } from "../../../src/acp/acp-client";
@@ -106,7 +107,19 @@ async function handle(message) {
     case "session/new": {
       const sessionId = "acp-" + nextSession++;
       sessions.set(sessionId, { cwd: params.cwd, title: "Session " + sessionId });
-      respond(id, { sessionId, modes, configOptions: [modelOption, effortOption] });
+      if (Array.isArray(params._meta?.preResponseCommands)) {
+        update(sessionId, {
+          sessionUpdate: "available_commands_update",
+          availableCommands: params._meta.preResponseCommands,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      respond(id, {
+        sessionId,
+        modes,
+        configOptions: [modelOption, effortOption],
+        ...(Array.isArray(params._meta?.responseCommands) ? { availableCommands: params._meta.responseCommands } : {}),
+      });
       if (params._meta?.advertiseCommands) {
         update(sessionId, {
           sessionUpdate: "available_commands_update",
@@ -117,11 +130,19 @@ async function handle(message) {
     }
     case "session/load":
       sessions.set(params.sessionId, { cwd: params.cwd, title: "Loaded" });
-      respond(id, { modes, configOptions: [modelOption, effortOption] });
+      respond(id, {
+        modes,
+        configOptions: [modelOption, effortOption],
+        ...(Array.isArray(params._meta?.responseCommands) ? { availableCommands: params._meta.responseCommands } : {}),
+      });
       return;
     case "session/resume":
       sessions.set(params.sessionId, { cwd: params.cwd, title: "Resumed" });
-      respond(id, { modes, configOptions: [modelOption, effortOption] });
+      respond(id, {
+        modes,
+        configOptions: [modelOption, effortOption],
+        ...(Array.isArray(params._meta?.responseCommands) ? { availableCommands: params._meta.responseCommands } : {}),
+      });
       return;
     case "session/list":
       respond(id, {
@@ -670,6 +691,100 @@ test("forwards initial available_commands_update advertisements during newSessio
   for (let index = 0; index < 100 && !seen.some((event) => event.type === "status" && event.tag === "commands"); index += 1) {
     await Bun.sleep(10);
   }
+  const commands = seen.find((event) => event.type === "status" && event.tag === "commands");
+  expect(commands).toMatchObject({
+    type: "status",
+    tag: "commands",
+    availableCommands: [{ name: "review", description: "Review", hasInput: true, kind: "skill" }],
+  });
+});
+
+test("surfaces availableCommands carried on session/new, load and resume setup responses", async () => {
+  const seen: AcpRuntimeEvent[] = [];
+  const { client, directory } = await startClient({
+    onSessionUpdate: (event) => { seen.push(event); },
+  });
+  await client.initialize({});
+  const responseCommands = (name: string) => [{
+    name,
+    description: `${name} description`,
+    input: { hint: "arg" },
+    _meta: { kind: "skill" },
+  }];
+  await client.newSession({ cwd: directory, mcpServers: [], _meta: { responseCommands: responseCommands("deploy") } } as never);
+  await client.loadSession({ sessionId: "loaded-1", cwd: directory, mcpServers: [], _meta: { responseCommands: responseCommands("load-skill") } } as never);
+  await client.resumeSession({ sessionId: "resumed-1", cwd: directory, mcpServers: [], _meta: { responseCommands: responseCommands("resume-cmd") } } as never);
+  const advertised = seen
+    .filter((event): event is Extract<AcpRuntimeEvent, { type: "status"; tag: "commands" }> => event.type === "status" && event.tag === "commands")
+    .map((event) => event.availableCommands?.[0]);
+  expect(advertised).toEqual([
+    { name: "deploy", description: "deploy description", hasInput: true, kind: "skill" },
+    { name: "load-skill", description: "load-skill description", hasInput: true, kind: "skill" },
+    { name: "resume-cmd", description: "resume-cmd description", hasInput: true, kind: "skill" },
+  ]);
+});
+
+test("filters malformed availableCommands entries without throwing", () => {
+  expect(mapAvailableCommands(null)).toBeUndefined();
+  expect(mapAvailableCommands([null, 7, "bad", [], {}, { name: "" }, { name: "   " }, { name: 42 }])).toEqual([]);
+  expect(mapAvailableCommands([
+    null,
+    { name: "review", description: "Review", input: { hint: "path" }, _meta: { kind: "skill" } },
+  ])).toEqual([{ name: "review", description: "Review", hasInput: true, kind: "skill" }]);
+});
+
+test("does not let a stale or empty setup response overwrite a live command notification", async () => {
+  const seen: AcpRuntimeEvent[] = [];
+  const { client, directory } = await startClient({
+    onSessionUpdate: (event) => { seen.push(event); },
+  });
+  await client.initialize({});
+  const processCommands = (name: string) => [{
+    name,
+    description: `${name} description`,
+    input: { hint: "arg" },
+    _meta: { kind: "skill" },
+  }];
+  await client.newSession({
+    cwd: directory,
+    mcpServers: [],
+    _meta: {
+      preResponseCommands: processCommands("live"),
+      responseCommands: processCommands("stale"),
+    },
+  } as never);
+  for (let index = 0; index < 100 && !seen.some((event) => event.type === "status" && event.tag === "commands"); index += 1) {
+    await Bun.sleep(10);
+  }
+  await client.newSession({
+    cwd: directory,
+    mcpServers: [],
+    _meta: {
+      preResponseCommands: processCommands("live-empty"),
+      responseCommands: [],
+    },
+  } as never);
+  for (let index = 0; index < 100 && seen.filter((event) => event.type === "status" && event.tag === "commands").length < 2; index += 1) {
+    await Bun.sleep(10);
+  }
+  const advertised = seen
+    .filter((event): event is Extract<AcpRuntimeEvent, { type: "status"; tag: "commands" }> => event.type === "status" && event.tag === "commands")
+    .map((event) => event.availableCommands?.map((command) => command.name));
+  expect(advertised).toEqual([["live"], ["live-empty"]]);
+});
+
+test("ignores malformed setup response commands and still surfaces valid ones", async () => {
+  const seen: AcpRuntimeEvent[] = [];
+  const { client, directory } = await startClient({
+    onSessionUpdate: (event) => { seen.push(event); },
+  });
+  await client.initialize({});
+  const created = await client.newSession({
+    cwd: directory,
+    mcpServers: [],
+    _meta: { responseCommands: [null, { name: "" }, { name: "review", description: "Review", input: { hint: "path" }, _meta: { kind: "skill" } }] },
+  } as never);
+  expect(created.sessionId).toBe("acp-1");
   const commands = seen.find((event) => event.type === "status" && event.tag === "commands");
   expect(commands).toMatchObject({
     type: "status",

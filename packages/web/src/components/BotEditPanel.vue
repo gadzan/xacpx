@@ -145,7 +145,7 @@ const agents = computed(() => props.store.remoteAgentsFor(props.store.executionI
   name: entry.name,
   driver: entry.driver,
 })));
-const efforts = computed(() => extractEffortOptions(props.store.capabilitiesFor(props.scope)?.efforts));
+const efforts = computed(() => extractEffortOptions(props.store.capabilitiesFor(props.scope, agent.value)?.efforts));
 const projects = computed<Workspace[]>(() => props.store.workspacesFor(props.scope).filter((workspace) => workspace.kind !== "dedicated"));
 const nameInvalid = computed(() => !name.value.trim());
 const displayName = computed(() => name.value.trim() || savedName.value);

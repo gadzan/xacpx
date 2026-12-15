@@ -715,6 +715,12 @@ export class RuntimeEngine implements RuntimeEngineContract {
    *  resumes the queue. */
   private readonly queueSuspendReasons = new Map<string, string>();
   private readonly staleAfterTurn = new Set<string>();
+  /** Last command advertisement reported per logical session, so a live
+   *  notification and the setup-response read never double-report the same
+   *  list (and an older setup list never overwrites a newer live one). */
+  private readonly reportedAgentCommands = new Map<string, string>();
+  /** Sessions whose setup-response commands were already read once. */
+  private readonly setupCommandsRead = new WeakSet<RuntimeSession>();
 
   constructor(private readonly options: RuntimeEngineOptions) {
     this.idleTtlMs = options.idleTtlMs ?? (options.queueOwnerTtlSeconds !== undefined ? options.queueOwnerTtlSeconds * 1000 : 60_000);
@@ -726,7 +732,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
       onSessionUpdate: (logicalSessionId, event) => {
         if (event.type !== "status" || !("availableCommands" in event) || !event.availableCommands) return;
         const input = this.sessionCatalog.get(logicalSessionId);
-        if (input) this.options.onAgentCommands?.(input, event.availableCommands);
+        if (input) this.reportAgentCommands(input, event.availableCommands);
       },
     }, this.options.clientFactory, { shutdownWaitMs: this.options.sessionQuiescenceTimeoutMs ?? 8_000 });
     if (options.queueDir) {
@@ -746,6 +752,15 @@ export class RuntimeEngine implements RuntimeEngineContract {
   /** Host wiring seam for a preconstructed engine owned outside RuntimeService. */
   setTeamPlanHost(host: TeamPlanHost | undefined): void {
     this.teamPlanHost = host;
+  }
+
+  /** Attach the host's command sink after construction. A daemon may build the
+   *  engine before the kernel exists (`src/main.ts` passes `createEngine`), so
+   *  the kernel's default `onAgentCommands` only reaches it through here. A
+   *  callback supplied at construction always wins. */
+  setOnAgentCommands(handler: RuntimeEngineOptions["onAgentCommands"]): void {
+    if (!handler || this.options.onAgentCommands) return;
+    this.options.onAgentCommands = handler;
   }
 
   /** Explicit service lifecycle: construction is inert until start(). */
@@ -1812,12 +1827,46 @@ export class RuntimeEngine implements RuntimeEngineContract {
           ...(effectivePolicy !== undefined ? { permissionPolicy: effectivePolicy } : {}),
         });
       }
+      // Setup-response commands exist only in this session's status; report
+      // them right after the session accepts so every business op (a turn, a
+      // mode change, a catalog read) sees them even when the Agent never emits
+      // `available_commands_update`.
+      await this.reportSetupCommands(input, client);
       return handle;
     } finally {
       // Guarded: a concurrent newer ensure may have published its own
       // in-flight identity while this RPC was outstanding.
       if (this.ensureInFlightIdentity.get(key) === identity) this.ensureInFlightIdentity.delete(key);
     }
+  }
+
+  /** Publish the Agent's command advertisement that came back in the ACP
+   *  session setup response. Live `available_commands_update` frames arrive as
+   *  session updates; a setup-response list is only visible through `status`,
+   *  so it is read once per warm session and reported through the same host
+   *  seam (never overwriting a newer live list). */
+  private async reportSetupCommands(input: EngineSessionInput, client: RuntimeSession): Promise<void> {
+    if (this.setupCommandsRead.has(client)) return;
+    try {
+      const status = await client.request<{ availableCommands?: AgentCommand[] }>("status");
+      // Only a completed read counts: a transient failure must not latch the
+      // session as already-read and hide its commands forever.
+      this.setupCommandsRead.add(client);
+      if (Array.isArray(status?.availableCommands)) this.reportAgentCommands(input, status.availableCommands);
+    } catch {
+      // A best-effort read: without it the cache simply stays as it was.
+    }
+  }
+
+  /** One report per distinct advertisement, so a live frame and the setup
+   *  read cannot deliver the same list twice or in the wrong order. */
+  private reportAgentCommands(input: EngineSessionInput, commands: readonly AgentCommand[]): void {
+    const key = this.sessionKey(input);
+    const signature = JSON.stringify(commands.map((command) =>
+      [command.name, command.description, command.hasInput, command.kind]));
+    if (this.reportedAgentCommands.get(key) === signature) return;
+    this.reportedAgentCommands.set(key, signature);
+    this.options.onAgentCommands?.(input, [...commands]);
   }
 
   async hasSession(input: EngineSessionInput): Promise<{ exists: boolean }> {
@@ -2458,6 +2507,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
       this.recordNativeIds.delete(key);
       this.lastConstructionIdentity.delete(key);
       this.sessionCatalog.delete(key);
+      this.reportedAgentCommands.delete(key);
       return {};
     } catch (error) {
       throw toStableRuntimeError(error);
@@ -2574,6 +2624,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
         this.lastConstructionIdentity.delete(key);
         await this.getQueueStore().removeJournal(key);
         this.sessionCatalog.delete(key);
+      this.reportedAgentCommands.delete(key);
         // Crashed-deleter tail: record + tombstone already gone but the
         // deletion barrier stands (crash between tombstone removal and
         // barrier retire). Take it over ONLY with no live delete intent on
@@ -2711,6 +2762,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
       // 6. PR6: only after record deletion verified successful, delete runtime queue journal fail-closed
       await this.getQueueStore().removeJournal(key);
       this.sessionCatalog.delete(key);
+      this.reportedAgentCommands.delete(key);
       // Keep deleteGenerations monotonic for lifecycle epoch
       if (deletion && this.manager) {
         await this.manager.retirePhysicalDeletion(physicalFenceKey, deletion.generation);
@@ -2862,6 +2914,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
       this.recordNativeIds.delete(key);
       this.lastConstructionIdentity.delete(key);
       this.sessionCatalog.delete(key);
+      this.reportedAgentCommands.delete(key);
       this.lastMcpIdentity.delete(key);
       this.lastConstructionIdentity.delete(key);
       this.staleAfterTurn.delete(key);

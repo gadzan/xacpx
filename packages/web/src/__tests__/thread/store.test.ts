@@ -1565,12 +1565,12 @@ describe("thread store slash commands", () => {
     await store.loadModels(scopeA, { agent: "codex", workspace: "w1" });
     const normal = fake.calls.filter((entry) => entry.name === "runtime.models.get").at(-1);
     expect(normal?.input).not.toHaveProperty("refresh");
-    expect(store.cachedModelsFor("i1", "codex")?.[0]?.modelId).toBe("codex-m");
-    expect(store.cachedModelsFor("i1", "claude")).toBeUndefined();
-    expect(store.cachedCapabilitiesFor("i1", "codex")).toBeUndefined();
+    expect(store.cachedModelsFor("i1", "codex", "w1")?.[0]?.modelId).toBe("codex-m");
+    expect(store.cachedModelsFor("i1", "claude", "w1")).toBeUndefined();
+    expect(store.cachedCapabilitiesFor("i1", "codex", "w1")).toBeUndefined();
 
     await store.loadCapabilities(scopeA, { agent: "codex", workspace: "w1" });
-    expect(store.cachedCapabilitiesFor("i1", "codex")).toMatchObject({ commands: {} });
+    expect(store.cachedCapabilitiesFor("i1", "codex", "w1")).toMatchObject({ commands: {} });
     expect(fake.calls.filter((entry) => entry.name === "runtime.capabilities.get").at(-1)?.input).not.toHaveProperty("refresh");
 
     await store.loadModels(scopeA, { agent: "codex", workspace: "w1", refresh: true });
@@ -1600,6 +1600,372 @@ describe("thread store slash commands", () => {
     expect(runtime.capabilities).toEqual(before); // never reset to undefined on refresh
     release();
     await pending;
+  });
+
+  it("keeps per-agent capabilities and loading state isolated on one execution instance", async () => {
+    const gate = deferred<{ models: []; efforts: {}; commands: Record<string, unknown> }>();
+    let calls = 0;
+    const fake = fakeClient({
+      "threads.get": (input) => {
+        const { threadId } = input as { threadId: string };
+        return {
+          thread: makeThread({
+            id: threadId,
+            executionDriver: threadId === "t1" ? "codex" : "claude",
+            workspaceId: "w1",
+          }),
+        };
+      },
+      "runtime.capabilities.get": (input) => {
+        const agent = (input as { agent: string }).agent;
+        if (agent === "codex" && !calls++) return gate.promise;
+        return {
+          models: [],
+          efforts: {},
+          commands: { items: [{ name: `${agent}-cmd`, description: agent }] },
+        };
+      },
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scopeA);
+    await store.loadThread(scopeB);
+    const pending = store.loadCapabilities(scopeA, { agent: "codex", workspace: "w1" });
+    expect(store.capabilitiesLoadingFor(scopeA)).toBe(true);
+    expect(store.capabilitiesLoadingFor(scopeB)).toBe(false);
+    expect(store.capabilitiesFor(scopeA)).toBeUndefined();
+    gate.resolve({ models: [], efforts: {}, commands: { items: [{ name: "codex-cmd", description: "codex" }] } });
+    await pending;
+    expect(store.capabilitiesLoadingFor(scopeA)).toBe(false);
+
+    await store.loadCapabilities(scopeB, { agent: "claude", workspace: "w1" });
+    expect(store.capabilitiesFor(scopeA)?.commands).toMatchObject({ items: [{ name: "codex-cmd" }] });
+    expect(store.capabilitiesFor(scopeB)?.commands).toMatchObject({ items: [{ name: "claude-cmd" }] });
+  });
+
+  it("loads Agent commands for a dialog-created session that only carries profileId", async () => {
+    const fake = fakeClient({
+      "threads.get": () => ({
+        thread: makeThread({ id: "t1", kind: "session", profileId: "codex", workspaceId: "w1" }),
+      }),
+      "runtime.capabilities.get": (input) => ({
+        models: [],
+        efforts: {},
+        commands: { items: [{ name: `${(input as { agent: string }).agent}-cmd` }] },
+      }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scopeA);
+    expect(store.pane(scopeA)?.thread?.switchTarget).toBeUndefined();
+    expect(store.pane(scopeA)?.thread?.executionDriver).toBeUndefined();
+    expect(store.agentForThread(scopeA)).toBe("codex");
+
+    await store.loadCapabilities(scopeA);
+    const calls = fake.calls.filter((entry) => entry.name === "runtime.capabilities.get");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.input).toMatchObject({ agent: "codex", workspace: "w1" });
+    expect(store.capabilitiesFor(scopeA)?.commands).toMatchObject({ items: [{ name: "codex-cmd" }] });
+
+    // A live advertisement from the same profile-only Thread still lands.
+    store.ingest({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "t1",
+      seq: 1,
+      event: makeEvent("t1", 1, {
+        kind: "trace",
+        payload: { stream: { type: "prompt.commands", commands: [{ name: "live", description: "live" }] } },
+      }),
+    });
+    await nextTick();
+    expect(store.capabilitiesFor(scopeA)?.commands).toMatchObject({ items: [{ name: "live" }] });
+  });
+
+  it("never treats a group or an unknown profile id as the Thread's single Agent", async () => {
+    const fake = fakeClient({
+      "threads.get": (input) => {
+        const { threadId } = input as { threadId: string };
+        return {
+          thread: makeThread({
+            id: threadId,
+            kind: threadId === "t1" ? "group" : "session",
+            profileId: threadId === "t1" ? "reviewer-bot" : "opaque-bot-profile",
+            workspaceId: "w1",
+          }),
+        };
+      },
+      "remote.agents.list": () => ({ agents: [{ name: "codex", driver: "codex" }] }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scopeA);
+    await store.loadThread(scopeB);
+    await store.loadRemoteAgents("i1");
+    expect(store.agentForThread(scopeA)).toBeUndefined();
+    expect(store.agentForThread(scopeB)).toBeUndefined();
+
+    await store.loadCapabilities(scopeA);
+    await store.loadCapabilities(scopeB);
+    expect(fake.calls.filter((entry) => entry.name === "runtime.capabilities.get")).toHaveLength(0);
+  });
+
+
+  it("never probes a profile-only Thread before the machine's Agent list is known", async () => {
+    const fake = fakeClient({
+      "threads.get": (input) => {
+        const { threadId } = input as { threadId: string };
+        return {
+          thread: makeThread({
+            id: threadId,
+            kind: "session",
+            profileId: threadId === "t1" ? "pf_bot_1a2b" : "channel:wx:42",
+            workspaceId: "w1",
+          }),
+        };
+      },
+      // No `remote.agents.list` fixture: the roster has not been fetched yet.
+      "runtime.capabilities.get": () => ({ models: [], efforts: {}, commands: { items: [{ name: "nope" }] } }),
+      "runtime.models.get": () => ({ models: [{ modelId: "nope", name: "nope" }] }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scopeA);
+    await store.loadThread(scopeB);
+    expect(store.agentForThread(scopeA)).toBeUndefined();
+
+    await store.loadCapabilities(scopeA);
+    await store.loadModels(scopeA);
+    expect(store.agentForThread(scopeB)).toBeUndefined();
+    await store.loadCapabilities(scopeB);
+    await store.loadModels(scopeB);
+    expect(fake.calls.filter((entry) => entry.name === "runtime.capabilities.get")).toHaveLength(0);
+    expect(fake.calls.filter((entry) => entry.name === "runtime.models.get")).toHaveLength(0);
+  });
+
+  it("never probes a profile-only Thread when the Agent list is empty", async () => {
+    const fake = fakeClient({
+      "threads.get": () => ({
+        thread: makeThread({ id: "t1", kind: "session", profileId: "codex", workspaceId: "w1" }),
+      }),
+      "remote.agents.list": () => ({ agents: [] }),
+      "runtime.capabilities.get": () => ({ models: [], efforts: {}, commands: { items: [{ name: "nope" }] } }),
+      "runtime.models.get": () => ({ models: [{ modelId: "nope", name: "nope" }] }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scopeA);
+    await store.loadRemoteAgents("i1");
+    // An empty roster is authoritative: this machine runs no such Agent.
+    expect(store.agentForThread(scopeA)).toBeUndefined();
+
+    await store.loadCapabilities(scopeA);
+    await store.loadModels(scopeA);
+    expect(fake.calls.filter((entry) => entry.name === "runtime.capabilities.get")).toHaveLength(0);
+    expect(fake.calls.filter((entry) => entry.name === "runtime.models.get")).toHaveLength(0);
+  });
+
+  it("fetches the Agent list first so a custom Agent name resolves on first open", async () => {
+    const fake = fakeClient({
+      "threads.get": () => ({
+        thread: makeThread({ id: "t1", kind: "session", profileId: "alpha", workspaceId: "w1" }),
+      }),
+      "remote.agents.list": () => ({ agents: [{ name: "alpha", driver: "codex" }] }),
+      "runtime.capabilities.get": (input) => ({
+        models: [],
+        efforts: {},
+        commands: { items: [{ name: `${(input as { agent: string }).agent}-cmd` }] },
+      }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scopeA);
+    // Cold start: no roster yet, and the name is not obviously opaque.
+    expect(fake.calls.filter((entry) => entry.name === "remote.agents.list")).toHaveLength(0);
+
+    await store.loadCapabilities(scopeA);
+    const names = fake.calls.map((entry) => entry.name);
+    expect(names.indexOf("remote.agents.list")).toBeGreaterThanOrEqual(0);
+    expect(names.indexOf("remote.agents.list")).toBeLessThan(names.indexOf("runtime.capabilities.get"));
+    const calls = fake.calls.filter((entry) => entry.name === "runtime.capabilities.get");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.input).toMatchObject({ agent: "alpha", workspace: "w1" });
+    expect(store.capabilitiesFor(scopeA)?.commands).toMatchObject({ items: [{ name: "alpha-cmd" }] });
+  });
+
+  it("applies live prompt.commands traces directly to cached capabilities without re-probing models/efforts", async () => {
+    let calls = 0;
+    const fake = fakeClient({
+      "threads.get": () => ({
+        thread: makeThread({ id: "t1", executionDriver: "codex", workspaceId: "w1" }),
+      }),
+      "runtime.capabilities.get": () => {
+        calls += 1;
+        return {
+          models: [{ modelId: "m1", name: "Model one" }],
+          efforts: { available: ["low"], current: "low", known: true },
+          commands: { items: [{ name: "old", description: "old" }] },
+        };
+      },
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scopeA);
+    await store.loadCapabilities(scopeA, { agent: "codex", workspace: "w1" });
+    expect(store.capabilitiesFor(scopeA)?.commands).toMatchObject({ items: [{ name: "old" }] });
+
+    store.ingest({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "t1",
+      seq: 1,
+      event: makeEvent("t1", 1, {
+        kind: "trace",
+        payload: { stream: { type: "prompt.commands", commands: [
+          { name: "fresh", description: "cmd", hasInput: true, kind: "skill" },
+          { name: "FRESH", description: "cmd", hasInput: true, kind: "skill" },
+          null,
+        ] } },
+      }),
+    });
+    await nextTick();
+    const updated = store.capabilitiesFor(scopeA);
+    expect(calls).toBe(1);
+    expect(updated?.models).toMatchObject([{ modelId: "m1" }]);
+    expect(updated?.efforts).toMatchObject({ available: ["low"], current: "low" });
+    const items = (updated?.commands as { items: unknown[] }).items;
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ name: "fresh", description: "cmd", hasInput: true, kind: "skill" });
+
+    // Same content again is a no-op: no cache identity churn, no RPC.
+    store.ingest({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "t1",
+      seq: 2,
+      event: makeEvent("t1", 2, {
+        kind: "trace",
+        payload: { stream: { type: "prompt.commands", commands: [{ name: "fresh", description: "cmd", hasInput: true, kind: "skill" }] } },
+      }),
+    });
+    await nextTick();
+    expect(store.capabilitiesFor(scopeA)).toBe(updated);
+    expect(calls).toBe(1);
+    expect(fake.calls.filter((entry) => entry.name === "runtime.capabilities.get")).toHaveLength(1);
+  });
+
+  it("falls back to a normal capabilities load when prompt.commands arrives before the cache exists", async () => {
+    const fake = fakeClient({
+      "threads.get": () => ({
+        thread: makeThread({ id: "t1", executionDriver: "codex", workspaceId: "w1" }),
+      }),
+      "runtime.capabilities.get": () => ({
+        models: [],
+        efforts: {},
+        commands: { items: [{ name: "fresh", description: "cmd" }] },
+      }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scopeA);
+    store.ingest({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "t1",
+      seq: 1,
+      event: makeEvent("t1", 1, {
+        kind: "trace",
+        payload: { stream: { type: "prompt.commands", commands: [{ name: "fresh", description: "cmd" }] } },
+      }),
+    });
+    await vi.waitFor(() => expect(store.capabilitiesFor(scopeA)?.commands).toMatchObject({ items: [{ name: "fresh" }] }));
+    const calls = fake.calls.filter((entry) => entry.name === "runtime.capabilities.get");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.input).not.toHaveProperty("refresh");
+  });
+
+  it("ignores an older out-of-order capabilities response for the same cache key", async () => {
+    const stale = deferred<{ models: Array<{ modelId: string }>; efforts: {}; commands: Record<string, unknown> }>();
+    let calls = 0;
+    const fake = fakeClient({
+      "threads.get": () => ({
+        thread: makeThread({ id: "t1", executionDriver: "codex", workspaceId: "w1" }),
+      }),
+      "runtime.capabilities.get": () => {
+        calls += 1;
+        return calls === 1
+          ? stale.promise
+          : { models: [{ modelId: "new" }], efforts: {}, commands: { items: [{ name: "new" }] } };
+      },
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scopeA);
+    const oldLoad = store.loadCapabilities(scopeA, { agent: "codex", workspace: "w1" });
+    const newLoad = store.loadCapabilities(scopeA, { agent: "codex", workspace: "w1", refresh: true });
+    await newLoad;
+    stale.resolve({ models: [{ modelId: "old" }], efforts: {}, commands: { items: [{ name: "old" }] } });
+    await oldLoad;
+
+    expect(store.cachedCapabilitiesFor("i1", "codex", "w1")?.models).toMatchObject([{ modelId: "new" }]);
+    expect(store.cachedCapabilitiesFor("i1", "codex", "w1")?.commands).toMatchObject({ items: [{ name: "new" }] });
+    expect(store.capabilitiesFor(scopeA)?.models).toMatchObject([{ modelId: "new" }]);
+  });
+
+  it("never lets a previous account's late capabilities response overwrite the new account cache", async () => {
+    const previous = deferred<{ models: Array<{ modelId: string }>; efforts: {}; commands: Record<string, unknown> }>();
+    let calls = 0;
+    const fake = fakeClient({
+      "threads.get": () => ({
+        thread: makeThread({ id: "t1", executionDriver: "codex", workspaceId: "w1" }),
+      }),
+      "runtime.capabilities.get": () => {
+        calls += 1;
+        return calls === 1
+          ? previous.promise
+          : { models: [{ modelId: "current" }], efforts: {}, commands: { items: [{ name: "current" }] } };
+      },
+    });
+    const store = createThreadEngine(fake.client);
+    store.setRecentNamespace("relay:alice");
+    await store.loadThread(scopeA);
+    const oldLoad = store.loadCapabilities(scopeA, { agent: "codex", workspace: "w1" });
+    store.setRecentNamespace("relay:bob");
+    await store.loadThread(scopeA);
+    await store.loadCapabilities(scopeA, { agent: "codex", workspace: "w1" });
+    previous.resolve({ models: [{ modelId: "stale" }], efforts: {}, commands: { items: [{ name: "stale" }] } });
+    await oldLoad;
+
+    expect(store.cachedCapabilitiesFor("i1", "codex", "w1")?.models).toMatchObject([{ modelId: "current" }]);
+    expect(store.cachedCapabilitiesFor("i1", "codex", "w1")?.commands).toMatchObject({ items: [{ name: "current" }] });
+    expect(store.capabilitiesFor(scopeA)?.models).toMatchObject([{ modelId: "current" }]);
+  });
+
+  it("isolates same-agent capabilities by workspace and supports an explicit agent override", async () => {
+    const fake = fakeClient({
+      "threads.get": (input) => {
+        const { threadId } = input as { threadId: string };
+        return {
+          thread: makeThread({
+            id: threadId,
+            executionDriver: "codex",
+            workspaceId: threadId === "t1" ? "w1" : "w2",
+          }),
+        };
+      },
+      "runtime.capabilities.get": (input) => {
+        const { agent, workspace } = input as { agent: string; workspace: string };
+        return {
+          models: [{ modelId: `${workspace}-model` }],
+          efforts: {},
+          commands: { items: [{ name: `${agent}-${workspace}-cmd` }] },
+        };
+      },
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scopeA);
+    await store.loadThread(scopeB);
+    await store.loadCapabilities(scopeA, { agent: "codex", workspace: "w1" });
+    await store.loadCapabilities(scopeB, { agent: "codex", workspace: "w2" });
+    expect(store.capabilitiesFor(scopeA)?.commands).toMatchObject({ items: [{ name: "codex-w1-cmd" }] });
+    expect(store.capabilitiesFor(scopeB)?.commands).toMatchObject({ items: [{ name: "codex-w2-cmd" }] });
+    expect(store.cachedCapabilitiesFor("i1", "codex", "w1")?.models).toMatchObject([{ modelId: "w1-model" }]);
+    expect(store.cachedCapabilitiesFor("i1", "codex", "w2")?.models).toMatchObject([{ modelId: "w2-model" }]);
+
+    await store.loadCapabilities(scopeA, { agent: "claude", workspace: "w1" });
+    expect(store.capabilitiesFor(scopeA)?.commands).toMatchObject({ items: [{ name: "codex-w1-cmd" }] });
+    expect(store.capabilitiesFor(scopeA, "claude")?.commands).toMatchObject({ items: [{ name: "claude-w1-cmd" }] });
   });
 });
 

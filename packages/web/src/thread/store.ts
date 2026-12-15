@@ -286,6 +286,10 @@ export interface ThreadStoreData {
  *  truth; the live buffer only needs to cover what the reader can scroll. */
 export const MAX_LIVE_EVENTS = 1_000;
 
+/** Profile ids that are never Agent names: Bot profiles, channel bindings and
+ *  internal `namespace:value` handles. */
+const OPAQUE_PROFILE_ID = /^(?:pf[_-]|bot[_-]|channel[:_])|:/i;
+
 const emptyEpochs = (): Record<ThreadPaneChannel, number> => ({
   thread: 0,
   timeline: 0,
@@ -463,21 +467,102 @@ export function createThreadEngine(client: ThreadClient) {
   // account's in-flight entry nor fire into it.
   const pendingRefreshEpochs = new Map<string, number>();
 
-  /** In-memory per-(executionInstanceId, agent) caches; mirrors whatever any
-   *  probe on this machine returned for that agent. The backend keeps its own
-   *  persisted per-agent cache; `refresh: true` re-probes live. */
+  /** In-memory per-(executionInstanceId, agent, workspaceId) caches; mirrors
+   *  whatever any probe on this machine returned for that target. The backend
+   *  keeps its own persisted per-agent cache; `refresh: true` re-probes live. */
   const modelsByAgent = new Map<string, ThreadRuntimeModels>();
-  const capabilitiesByAgent = new Map<string, ThreadRuntimeCapabilities>();
-  function agentCacheKey(executionInstanceId: string, agent: string): string {
-    return `${executionInstanceId}\u0000${agent}`;
+  const capabilitiesByAgent = reactive(new Map<string, ThreadRuntimeCapabilities>());
+  const capabilitiesLoadingByAgent = reactive(new Map<string, number>());
+  const capabilityLoadEpochs = new Map<string, number>();
+  const commandLoadingByInstance = reactive(new Map<string, number>());
+  function agentCacheKey(executionInstanceId: string, agent: string, workspaceId?: string): string {
+    return `${executionInstanceId}\u0000${agent}\u0000${workspaceId ?? ""}`;
   }
-  /** Last known model list for this machine + agent, if any was fetched. */
-  function cachedModelsFor(executionInstanceId: string, agent: string): ThreadRuntimeModels | undefined {
-    return modelsByAgent.get(agentCacheKey(executionInstanceId, agent));
+  function threadForScope(scope: ThreadScope): Thread | undefined {
+    return pane(scope)?.thread
+      ?? threadsFor(scope.instanceId).find((entry) => entry.id === scope.threadId);
   }
-  /** Last known capabilities (models + efforts + …) for this machine + agent. */
-  function cachedCapabilitiesFor(executionInstanceId: string, agent: string): ThreadRuntimeCapabilities | undefined {
-    return capabilitiesByAgent.get(agentCacheKey(executionInstanceId, agent));
+  /** The Agent this Thread runs, when it has exactly one. A Thread created
+   *  from the dialog may carry only its profile id (the Agent name it was
+   *  created with), so that id is the fallback once no switch target or
+   *  driver is recorded. A group runs several Agents and never picks one. */
+  function threadAgentFor(scope: ThreadScope): string | undefined {
+    const thread = threadForScope(scope);
+    if (!thread) return undefined;
+    const explicit = thread.switchTarget?.agent?.trim() || thread.executionDriver?.trim();
+    if (explicit) return explicit;
+    if (thread.kind !== "session" && thread.kind !== "direct") return undefined;
+    const profileId = thread.profileId?.trim();
+    if (!profileId) return undefined;
+    const known = data.remoteAgents[executionInstanceIdFor(scope)];
+    // The machine's Agent list is authoritative the moment it exists, empty or
+    // not: an opaque Bot/channel profile id must never probe a nonexistent
+    // Agent, and an empty roster means this machine runs none.
+    if (known !== undefined) return known.some((entry) => entry.name === profileId) ? profileId : undefined;
+    // Cold start: the roster has not landed yet, so an obviously opaque id can
+    // still be rejected; anything else is treated as a driver name.
+    if (OPAQUE_PROFILE_ID.test(profileId)) return undefined;
+    return driverForThread(thread, scope.instanceId);
+  }
+  /** True when the Thread names no Agent other than the profile id it was
+   *  created with, so only the machine's Agent list can confirm that name. */
+  function needsAgentRoster(scope: ThreadScope): boolean {
+    const thread = threadForScope(scope);
+    if (!thread) return false;
+    if (thread.switchTarget?.agent?.trim() || thread.executionDriver?.trim()) return false;
+    if (thread.kind !== "session" && thread.kind !== "direct") return false;
+    return Boolean(thread.profileId?.trim());
+  }
+  /** Resolve the Agent for a probe, fetching the machine's Agent list first for
+   *  a profile-only Thread so a custom Agent name resolves on the first open
+   *  and an unknown profile id never asks for a target that does not exist. */
+  async function agentForRuntimeTarget(
+    scope: ThreadScope,
+    executionInstanceId: string,
+  ): Promise<string | undefined> {
+    if (needsAgentRoster(scope) && data.remoteAgents[executionInstanceId] === undefined) {
+      try {
+        await loadRemoteAgents(executionInstanceId);
+      } catch {
+        // A failed roster read leaves the name unproven; the resolver below
+        // still refuses obviously opaque ids and only treats a plausible Agent
+        // name as a driver, so the `/` menu keeps working on a flaky machine.
+      }
+    }
+    return threadAgentFor(scope);
+  }
+  function threadWorkspaceFor(scope: ThreadScope): string | undefined {
+    return threadForScope(scope)?.workspaceId;
+  }
+  /** Last known model list for this machine + agent + workspace, if fetched.
+   *  A caller without a workspace keeps the legacy most-recent lookup for this
+   *  machine + agent; callers with a thread context should pass the workspace. */
+  function cachedModelsFor(executionInstanceId: string, agent: string, workspaceId?: string): ThreadRuntimeModels | undefined {
+    if (workspaceId !== undefined) return modelsByAgent.get(agentCacheKey(executionInstanceId, agent, workspaceId));
+    const prefix = `${executionInstanceId}\u0000${agent}\u0000`;
+    let latest: ThreadRuntimeModels | undefined;
+    for (const [key, value] of modelsByAgent) {
+      if (key.startsWith(prefix)) latest = value;
+    }
+    return latest;
+  }
+  /** Last known capabilities (models + efforts + …) for this machine + agent + workspace. */
+  function cachedCapabilitiesFor(executionInstanceId: string, agent: string, workspaceId?: string): ThreadRuntimeCapabilities | undefined {
+    if (workspaceId !== undefined) return capabilitiesByAgent.get(agentCacheKey(executionInstanceId, agent, workspaceId));
+    const prefix = `${executionInstanceId}\u0000${agent}\u0000`;
+    let latest: ThreadRuntimeCapabilities | undefined;
+    for (const [key, value] of capabilitiesByAgent) {
+      if (key.startsWith(prefix)) latest = value;
+    }
+    return latest;
+  }
+  function beginCapabilityLoad(cacheKey: string): number {
+    const epoch = (capabilityLoadEpochs.get(cacheKey) ?? 0) + 1;
+    capabilityLoadEpochs.set(cacheKey, epoch);
+    return epoch;
+  }
+  function canCommitCapabilityLoad(cacheKey: string, requestEpoch: number, account: number): boolean {
+    return account === accountEpoch && capabilityLoadEpochs.get(cacheKey) === requestEpoch;
   }
   const interactionLoadEpochs = new Map<string, number>();
   const interactionUpdateSeq = new Map<string, number>();
@@ -1002,6 +1087,10 @@ export function createThreadEngine(client: ThreadClient) {
     for (const key of Object.keys(data.commands)) delete data.commands[key];
     commandLoads.clear();
     pendingRefreshEpochs.clear();
+    capabilitiesByAgent.clear();
+    capabilitiesLoadingByAgent.clear();
+    capabilityLoadEpochs.clear();
+    commandLoadingByInstance.clear();
     // The per-instance plugin directory is account-owned too.
     // Clear in place: `data` is shallow-reactive, so replacing the
     // record with a plain {} would stop later cell writes from
@@ -1081,8 +1170,89 @@ export function createThreadEngine(client: ThreadClient) {
     return data.runtimes[executionInstanceIdFor(scope)]?.models ?? [];
   }
 
-  function capabilitiesFor(scope: ThreadScope): ThreadRuntimeCapabilities | undefined {
-    return data.runtimes[executionInstanceIdFor(scope)]?.capabilities;
+  function capabilitiesFor(scope: ThreadScope, agentOverride?: string): ThreadRuntimeCapabilities | undefined {
+    const executionInstanceId = executionInstanceIdFor(scope);
+    const agent = agentOverride !== undefined ? agentOverride : threadAgentFor(scope);
+    const workspace = threadWorkspaceFor(scope);
+    // Agents and workspaces are separate caches: a selected Agent or another
+    // project's skills must never inherit the first target's catalog.
+    if (agent) return capabilitiesByAgent.get(agentCacheKey(executionInstanceId, agent, workspace));
+    return agentOverride === undefined ? data.runtimes[executionInstanceId]?.capabilities : undefined;
+  }
+
+  function capabilitiesLoadingFor(scope: ThreadScope, agentOverride?: string): boolean {
+    const executionInstanceId = executionInstanceIdFor(scope);
+    const agent = agentOverride !== undefined ? agentOverride : threadAgentFor(scope);
+    if (!agent) return agentOverride === undefined ? Boolean(data.runtimes[executionInstanceId]?.capabilitiesLoading) : false;
+    return (capabilitiesLoadingByAgent.get(agentCacheKey(executionInstanceId, agent, threadWorkspaceFor(scope))) ?? 0) > 0;
+  }
+
+  function commandsLoadingFor(instanceId: string): boolean {
+    return (commandLoadingByInstance.get(instanceId) ?? 0) > 0;
+  }
+
+  type PromptAgentCommand = { name: string; description?: string; hasInput?: boolean; kind?: "skill" | "command" };
+
+  function normalizePromptCommands(raw: unknown[]): PromptAgentCommand[] {
+    const commands = new Map<string, PromptAgentCommand>();
+    for (const entry of raw) {
+      if (!entry || typeof entry !== "object") continue;
+      const value = entry as Record<string, unknown>;
+      if (typeof value.name !== "string") continue;
+      const name = value.name.trim();
+      if (!name) continue;
+      const command: PromptAgentCommand = { name };
+      if (typeof value.description === "string") command.description = value.description;
+      if (typeof value.hasInput === "boolean") command.hasInput = value.hasInput;
+      if (value.kind === "skill" || value.kind === "command") command.kind = value.kind;
+      const key = name.toLowerCase();
+      const existing = commands.get(key);
+      if (existing) {
+        if (existing.description === undefined && command.description !== undefined) existing.description = command.description;
+        if (existing.hasInput === undefined && command.hasInput !== undefined) existing.hasInput = command.hasInput;
+        if (existing.kind === undefined && command.kind !== undefined) existing.kind = command.kind;
+        continue;
+      }
+      commands.set(key, command);
+    }
+    return [...commands.values()];
+  }
+
+  function commandListSignature(list: unknown[]): string {
+    return JSON.stringify(list.map((entry) => {
+      if (!entry || typeof entry !== "object") return entry;
+      const value = entry as Record<string, unknown>;
+      return [value.name, value.description, value.hasInput, value.kind];
+    }));
+  }
+
+  /** Adopt a `prompt.commands` trace directly into the cached capabilities,
+   *  preserving models/efforts; repeated identical frames do not touch the
+   *  reactive cache or trigger a full models/efforts re-probe. */
+  function applyPromptCommandsToCache(scope: ThreadScope, raw: unknown[]): boolean {
+    const agent = threadAgentFor(scope);
+    if (!agent) return false;
+    const executionInstanceId = executionInstanceIdFor(scope);
+    const cacheKey = agentCacheKey(executionInstanceId, agent, threadWorkspaceFor(scope));
+    const existing = capabilitiesByAgent.get(cacheKey);
+    if (!existing) return false;
+    const normalized = normalizePromptCommands(raw);
+    const record = existing.commands && typeof existing.commands === "object" && !Array.isArray(existing.commands)
+      ? existing.commands as Record<string, JsonValue>
+      : undefined;
+    const field: "items" | "commands" = Array.isArray(record?.items)
+      ? "items"
+      : Array.isArray(record?.commands) ? "commands" : "items";
+    const currentList = record?.[field];
+    if (Array.isArray(currentList) && commandListSignature(currentList) === commandListSignature(normalized)) return true;
+    const updated: ThreadRuntimeCapabilities = {
+      ...existing,
+      commands: { ...(record ?? {}), [field]: normalized as unknown as JsonValue },
+    };
+    capabilitiesByAgent.set(cacheKey, updated);
+    const runtime = data.runtimes[executionInstanceId];
+    if (runtime?.capabilities === existing) runtime.capabilities = updated;
+    return true;
   }
 
   function workspacesFor(scope: ThreadScope): Workspace[] {
@@ -1164,11 +1334,21 @@ export function createThreadEngine(client: ThreadClient) {
     if (event.type === "thread.event") {
       const key = scopeKey({ instanceId: event.instanceId, threadId: event.threadId });
       data.threadSequences[key] = Math.max(data.threadSequences[key] ?? 0, event.seq);
+      const commandUpdates = new Map<string, { scope: ThreadScope; commands: unknown }>();
       for (const p of Object.values(data.panes)) {
         if (p.instanceId !== event.instanceId || p.threadId !== event.threadId) continue;
         p.events = mergeThreadEvent(p.events, event.event);
         p.nextSeq = Math.max(p.nextSeq ?? 0, event.seq);
         if (p.thread) p.thread = { ...p.thread, nextSeq: Math.max(p.thread.nextSeq, event.seq) };
+        const stream = event.event.kind === "trace"
+          ? (event.event.payload as { stream?: { type?: unknown; commands?: unknown } } | null)?.stream
+          : undefined;
+        if (stream?.type === "prompt.commands" && p.thread) {
+          commandUpdates.set(scopeKey({ instanceId: p.instanceId, threadId: p.threadId }), {
+            scope: { instanceId: p.instanceId, threadId: p.threadId },
+            commands: stream.commands,
+          });
+        }
         if (event.event.kind === "lifecycle" && (event.event.payload as { action?: unknown } | null)?.action === "thread.cleared") {
           // The epoch changed server-side: the old timeline and its cached tail
           // belong to the previous epoch. Cancel any page still in flight so it
@@ -1192,6 +1372,16 @@ export function createThreadEngine(client: ThreadClient) {
         }
       }
       applyTurnEvent(event.instanceId, event.event);
+      for (const update of commandUpdates.values()) {
+        if (Array.isArray(update.commands)) {
+          if (applyPromptCommandsToCache(update.scope, update.commands)) continue;
+          // No cached capabilities yet: fall back to a normal probe (not a
+          // forced models/efforts refresh) so the first catalog still lands.
+          void loadCapabilities(update.scope).catch(() => undefined);
+        } else {
+          void loadCapabilities(update.scope, { refresh: true }).catch(() => undefined);
+        }
+      }
       return;
     }
     if (event.type === "interaction.updated") {
@@ -1674,6 +1864,7 @@ export function createThreadEngine(client: ThreadClient) {
     let load!: Promise<ThreadCommandSummary[]>;
     load = (async () => {
       const account = accountEpoch;
+      commandLoadingByInstance.set(instanceId, (commandLoadingByInstance.get(instanceId) ?? 0) + 1);
       try {
         const result = await pluginRpc<{ commands?: ThreadCommandSummary[] }>(
           client,
@@ -1704,6 +1895,11 @@ export function createThreadEngine(client: ThreadClient) {
         if (account === accountEpoch && commandRpcUnavailable(error)) data.commands[instanceId] = [];
         return [];
       } finally {
+        if (account === accountEpoch) {
+          const remaining = (commandLoadingByInstance.get(instanceId) ?? 1) - 1;
+          if (remaining > 0) commandLoadingByInstance.set(instanceId, remaining);
+          else commandLoadingByInstance.delete(instanceId);
+        }
         // Identity-checked cleanup: after an account switch this load's
         // entry is already gone from the map (cleared), and the key now
         // holds the new account's fetch — deleting here would evict it.
@@ -2025,7 +2221,7 @@ export function createThreadEngine(client: ThreadClient) {
     const p = ensurePane(scope);
     const executionInstanceId = executionInstanceIdFor(scope);
     const runtime = ensureRuntime(executionInstanceId);
-    const agent = options.agent ?? p.thread?.switchTarget?.agent ?? p.thread?.executionDriver;
+    const agent = options.agent ?? await agentForRuntimeTarget(scope, executionInstanceId);
     const workspace = options.workspace ?? p.thread?.workspaceId;
     if (!agent || !workspace) {
       runtime.models = [];
@@ -2036,8 +2232,9 @@ export function createThreadEngine(client: ThreadClient) {
     runtime.modelsLoading = true;
     runtime.error = null;
     try {
+      const modelsKey = agentCacheKey(executionInstanceId, agent, workspace);
       if (options.refresh !== true) {
-        const cached = modelsByAgent.get(agentCacheKey(executionInstanceId, agent));
+        const cached = modelsByAgent.get(modelsKey);
         if (cached?.length) runtime.models = cached;
       }
       // `refresh: true` forces a live re-probe; otherwise reuse whatever cache
@@ -2052,7 +2249,7 @@ export function createThreadEngine(client: ThreadClient) {
       };
       const result = await client.rpc["runtime.models.get"](payload);
       if (runtime.modelsEpoch === epoch) runtime.models = result.models;
-      modelsByAgent.set(agentCacheKey(executionInstanceId, agent), result.models);
+      modelsByAgent.set(modelsKey, result.models);
       return result.models;
     } catch (error) {
       if (runtime.modelsEpoch === epoch) runtime.error = errorMessage(error);
@@ -2069,7 +2266,7 @@ export function createThreadEngine(client: ThreadClient) {
     const p = ensurePane(scope);
     const executionInstanceId = executionInstanceIdFor(scope);
     const runtime = ensureRuntime(executionInstanceId);
-    const agent = options.agent ?? p.thread?.switchTarget?.agent ?? p.thread?.executionDriver;
+    const agent = options.agent ?? await agentForRuntimeTarget(scope, executionInstanceId);
     const workspace = options.workspace ?? p.thread?.workspaceId;
     if (!agent || !workspace) {
       if (options.refresh !== true) runtime.capabilities = undefined;
@@ -2077,12 +2274,16 @@ export function createThreadEngine(client: ThreadClient) {
       return undefined;
     }
     const epoch = ++runtime.capabilitiesEpoch;
+    const account = accountEpoch;
+    const loadingKey = agentCacheKey(executionInstanceId, agent, workspace);
+    const requestEpoch = beginCapabilityLoad(loadingKey);
+    capabilitiesLoadingByAgent.set(loadingKey, (capabilitiesLoadingByAgent.get(loadingKey) ?? 0) + 1);
     // A different Thread may share this execution instance. Drop the previous
     // command/skill projection while the probe runs so stale commands cannot
     // bleed into the new target if the probe returns an older response.
     // A `refresh` of the same agent/machine keeps the current lists visible
     // while the live re-probe runs instead of blanking them.
-    if (options.refresh !== true) runtime.capabilities = capabilitiesByAgent.get(agentCacheKey(executionInstanceId, agent));
+    if (options.refresh !== true) runtime.capabilities = capabilitiesByAgent.get(loadingKey);
     runtime.capabilitiesLoading = true;
     runtime.error = null;
     try {
@@ -2095,14 +2296,21 @@ export function createThreadEngine(client: ThreadClient) {
         ...(options.refresh === true ? { refresh: true } : {}),
       };
       const result = await client.rpc["runtime.capabilities.get"](payload);
-      if (runtime.capabilitiesEpoch === epoch) runtime.capabilities = result;
-      capabilitiesByAgent.set(agentCacheKey(executionInstanceId, agent), result);
+      if (canCommitCapabilityLoad(loadingKey, requestEpoch, account)) {
+        if (runtime.capabilitiesEpoch === epoch) runtime.capabilities = result;
+        capabilitiesByAgent.set(loadingKey, result);
+      }
       return result;
     } catch (error) {
-      if (runtime.capabilitiesEpoch === epoch) runtime.error = errorMessage(error);
+      if (account === accountEpoch && runtime.capabilitiesEpoch === epoch) runtime.error = errorMessage(error);
       throw error;
     } finally {
-      if (runtime.capabilitiesEpoch === epoch) runtime.capabilitiesLoading = false;
+      if (account === accountEpoch) {
+        const remaining = (capabilitiesLoadingByAgent.get(loadingKey) ?? 1) - 1;
+        if (remaining > 0) capabilitiesLoadingByAgent.set(loadingKey, remaining);
+        else capabilitiesLoadingByAgent.delete(loadingKey);
+      }
+      if (account === accountEpoch && runtime.capabilitiesEpoch === epoch) runtime.capabilitiesLoading = false;
     }
   }
 
@@ -2263,7 +2471,7 @@ export function createThreadEngine(client: ThreadClient) {
       };
       const result = await client.rpc["runtime.models.get"](payload);
       if (runtime.modelsEpoch === epoch) runtime.models = result.models;
-      modelsByAgent.set(agentCacheKey(executionInstanceId, agent), result.models);
+      modelsByAgent.set(agentCacheKey(executionInstanceId, agent, workspace), result.models);
       return result.models;
     } catch (error) {
       if (runtime.modelsEpoch === epoch) runtime.error = errorMessage(error);
@@ -2283,6 +2491,9 @@ export function createThreadEngine(client: ThreadClient) {
   ): Promise<ThreadRuntimeCapabilities> {
     const runtime = ensureRuntime(executionInstanceId);
     const epoch = ++runtime.capabilitiesEpoch;
+    const account = accountEpoch;
+    const loadingKey = agentCacheKey(executionInstanceId, agent, workspace);
+    const requestEpoch = beginCapabilityLoad(loadingKey);
     runtime.capabilitiesLoading = true;
     runtime.error = null;
     try {
@@ -2295,14 +2506,16 @@ export function createThreadEngine(client: ThreadClient) {
         ...(options.refresh === true ? { refresh: true } : {}),
       };
       const result = await client.rpc["runtime.capabilities.get"](payload);
-      if (runtime.capabilitiesEpoch === epoch) runtime.capabilities = result;
-      capabilitiesByAgent.set(agentCacheKey(executionInstanceId, agent), result);
+      if (canCommitCapabilityLoad(loadingKey, requestEpoch, account)) {
+        if (runtime.capabilitiesEpoch === epoch) runtime.capabilities = result;
+        capabilitiesByAgent.set(loadingKey, result);
+      }
       return result;
     } catch (error) {
-      if (runtime.capabilitiesEpoch === epoch) runtime.error = errorMessage(error);
+      if (account === accountEpoch && runtime.capabilitiesEpoch === epoch) runtime.error = errorMessage(error);
       throw error;
     } finally {
-      if (runtime.capabilitiesEpoch === epoch) runtime.capabilitiesLoading = false;
+      if (account === accountEpoch && runtime.capabilitiesEpoch === epoch) runtime.capabilitiesLoading = false;
     }
   }
 
@@ -2479,6 +2692,10 @@ export function createThreadEngine(client: ThreadClient) {
     data.authRequired = false;
     commandLoads.clear();
     pendingRefreshEpochs.clear();
+    capabilitiesByAgent.clear();
+    capabilitiesLoadingByAgent.clear();
+    capabilityLoadEpochs.clear();
+    commandLoadingByInstance.clear();
     interactionLoadEpochs.clear();
     interactionUpdateSeq.clear();
     interactionUpdates.clear();
@@ -2549,6 +2766,9 @@ export function createThreadEngine(client: ThreadClient) {
     updatePolicy,
     loadModels,
     loadCapabilities,
+    capabilitiesLoadingFor,
+    commandsLoadingFor,
+    agentForThread: threadAgentFor,
     cachedModelsFor,
     cachedCapabilitiesFor,
     loadHealth,

@@ -52,12 +52,16 @@ function effortOption(currentValue = "medium"): SessionConfigOption {
 interface MockClientOptions {
   configOptions?: SessionConfigOption[];
   sessionId?: string;
+  /** Commands an Agent includes directly in its setup responses. */
+  initialCommands?: unknown[];
+  /** Live notification sent before the setup response resolves. */
+  liveCommandsBeforeResponse?: Array<{ name: string; description?: string; hasInput?: boolean; kind?: "command" | "skill" }>;
   /** Advertised ACP capabilities; the runtime never assumes a session method. */
   agentCapabilities?: Record<string, unknown>;
   prompt?: (params: unknown) => { result: Promise<never> | Promise<{ stopReason: "end_turn" | "cancelled"; _meta?: Record<string, unknown> }>; events: AsyncIterable<AcpRuntimeEvent> };
 }
 
-function makeClient(options: MockClientOptions = {}) {
+function makeClient(options: MockClientOptions = {}, getClientOptions?: () => AcpClientOptions | undefined) {
   const calls: Record<string, unknown[][]> = {
     initialize: [], newSession: [], loadSession: [], resumeSession: [], prompt: [], cancel: [],
     setMode: [], setModel: [], setConfigOption: [], closeSession: [], listSessions: [], close: [],
@@ -80,15 +84,39 @@ function makeClient(options: MockClientOptions = {}) {
     },
     newSession: async (params: unknown) => {
       calls.newSession!.push([params]);
-      return { sessionId: options.sessionId ?? "acp-session-1", configOptions };
+      const sessionId = options.sessionId ?? "acp-session-1";
+      if (options.liveCommandsBeforeResponse) {
+        await getClientOptions?.()?.onSessionUpdate?.({
+          type: "status",
+          tag: "commands",
+          text: "",
+          availableCommands: options.liveCommandsBeforeResponse,
+        } as unknown as AcpRuntimeEvent, {
+          sessionId,
+          update: { sessionUpdate: "available_commands_update", availableCommands: options.liveCommandsBeforeResponse },
+        } as never);
+      }
+      return {
+        sessionId,
+        configOptions,
+        ...(options.initialCommands !== undefined ? { availableCommands: options.initialCommands } : {}),
+      };
     },
     resumeSession: async (params: unknown) => {
       calls.resumeSession!.push([params]);
-      return { sessionId: (params as { sessionId: string }).sessionId, configOptions };
+      return {
+        sessionId: (params as { sessionId: string }).sessionId,
+        configOptions,
+        ...(options.initialCommands !== undefined ? { availableCommands: options.initialCommands } : {}),
+      };
     },
     loadSession: async (params: unknown) => {
       calls.loadSession!.push([params]);
-      return { sessionId: (params as { sessionId: string }).sessionId, configOptions };
+      return {
+        sessionId: (params as { sessionId: string }).sessionId,
+        configOptions,
+        ...(options.initialCommands !== undefined ? { availableCommands: options.initialCommands } : {}),
+      };
     },
     prompt: (params: unknown) => {
       calls.prompt!.push([params]);
@@ -125,9 +153,11 @@ async function makeRuntime(options: MockClientOptions = {}) {
   const stateDir = await mkdtemp(join(tmpdir(), "xacpx-native-runtime-"));
   temporaryDirectories.push(stateDir);
   const store = new AcpSessionStore(stateDir);
-  const mock = makeClient(options);
+  let latestClientOptions: AcpClientOptions | undefined;
+  const mock = makeClient(options, () => latestClientOptions);
   const factoryOptions: AcpClientOptions[] = [];
   const clientFactory: AcpClientFactory = (clientOptions) => {
+    latestClientOptions = clientOptions;
     factoryOptions.push(clientOptions);
     return mock.client;
   };
@@ -164,6 +194,68 @@ describe("NativeAcpRuntime", () => {
     expect(second).toBe(first);
     expect(factoryOptions).toHaveLength(1);
     expect(calls.newSession).toHaveLength(1);
+  });
+
+  test("keeps live setup commands over stale setup responses and tolerates malformed response commands", async () => {
+    const live = [{ name: "live", description: "Live skill", hasInput: true, kind: "skill" as const }];
+    const cold = await makeRuntime({
+      initialCommands: [{ name: "stale", description: "Stale" }],
+      liveCommandsBeforeResponse: live,
+    });
+    const handle = await cold.runtime.ensure({
+      sessionKey: "commands-race",
+      agent: "mock",
+      cwd: "/workspace",
+    });
+    expect(await cold.runtime.getStatus(handle)).toMatchObject({ availableCommands: live });
+
+    const emptied = await makeRuntime({ initialCommands: [], liveCommandsBeforeResponse: live });
+    const emptiedHandle = await emptied.runtime.ensure({
+      sessionKey: "commands-race-empty",
+      agent: "mock",
+      cwd: "/workspace",
+    });
+    expect(await emptied.runtime.getStatus(emptiedHandle)).toMatchObject({ availableCommands: live });
+
+    const malformed = await makeRuntime({ initialCommands: [null, { name: "" }, { name: 42 }] });
+    const malformedHandle = await malformed.runtime.ensure({
+      sessionKey: "commands-malformed",
+      agent: "mock",
+      cwd: "/workspace",
+    });
+    expect(await malformed.runtime.getStatus(malformedHandle)).toMatchObject({ availableCommands: [] });
+  });
+
+  test("reports availableCommands carried by session setup responses", async () => {
+    const rawCommands = [
+      { name: "deploy", description: "Deploy the app", input: { hint: "env" }, _meta: { kind: "skill" } },
+      { name: "status", description: "Show status" },
+    ];
+    const cold = await makeRuntime({ initialCommands: rawCommands });
+    const handle = await cold.runtime.ensure({
+      sessionKey: "commands-cold",
+      agent: "mock",
+      cwd: "/workspace",
+    });
+    expect(await cold.runtime.getStatus(handle)).toMatchObject({
+      availableCommands: [
+        { name: "deploy", description: "Deploy the app", hasInput: true, kind: "skill" },
+        { name: "status", description: "Show status", hasInput: false },
+      ],
+    });
+
+    const resumed = await makeRuntime({ initialCommands: [{ name: "resume-skill", description: "Resumed skill", input: { hint: "x" }, _meta: { kind: "skill" } }] });
+    const resumedHandle = await resumed.runtime.ensure({
+      sessionKey: "commands-resumed",
+      agent: "mock",
+      cwd: "/workspace",
+      resumeSessionId: "native-existing",
+    });
+    expect(resumed.calls.newSession).toHaveLength(0);
+    expect(resumed.calls.resumeSession).toHaveLength(1);
+    expect(await resumed.runtime.getStatus(resumedHandle)).toMatchObject({
+      availableCommands: [{ name: "resume-skill", description: "Resumed skill", hasInput: true, kind: "skill" }],
+    });
   });
 
   test("resumes an explicit native session id on a cold ensure", async () => {

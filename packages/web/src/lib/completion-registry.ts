@@ -132,14 +132,85 @@ function triggersOf(trigger: CompletionTrigger | readonly CompletionTrigger[]): 
   return [...new Set(values.filter((value) => typeof value === "string" && value.length > 0))];
 }
 
-function commandMatches(command: CompletionCommand, query: string): boolean {
-  const needle = query.toLowerCase();
-  return command.name.toLowerCase().startsWith(needle)
-    || (command.aliases ?? []).some((alias) => alias.toLowerCase().startsWith(needle));
-}
-
 function trimTrigger(value: string, trigger: CompletionTrigger): string {
   return value.startsWith(trigger) ? value.slice(trigger.length) : value;
+}
+
+const SEPARATOR_RE = /[\s\-_:./\\]+/;
+const BOUNDARY_BEFORE_RE = /[\s\-_:./\\]/;
+
+function stripCommandSlash(value: string): string {
+  return value.trim().replace(/^\/+/, "").toLowerCase();
+}
+
+function isSubsequence(needle: string, haystack: string): boolean {
+  let position = 0;
+  for (const char of haystack) {
+    if (char === needle[position]) position += 1;
+    if (position === needle.length) return true;
+  }
+  return needle.length === 0;
+}
+
+/** Lower score is better for one text field: exact > prefix > word boundary
+ *  > substring > subsequence. Boundary matching treats `-`, `_`, `:`, `.`,
+ *  `/` and whitespace as word separators, so `rev` finds `code-review` and
+ *  CJK descriptions match by substring. */
+function fieldMatchScore(text: string, query: string, kind: "command" | "description", fuzzy: boolean): number | null {
+  if (!text) return null;
+  const lower = text.toLowerCase();
+  const base = kind === "command" ? 0 : 50;
+  if (lower === query) return base;
+  if (lower.startsWith(query)) return base + 10;
+  let index = lower.indexOf(query, 1);
+  while (index > 0) {
+    if (BOUNDARY_BEFORE_RE.test(lower[index - 1]!)) return base + 20;
+    index = lower.indexOf(query, index + 1);
+  }
+  if (lower.includes(query)) return base + 30;
+  if (fuzzy && query.length >= 2 && isSubsequence(query, lower)) {
+    // Prefer tighter subsequences so `hlp` ranks `help` before scattered matches.
+    let cursor = 0;
+    let gaps = 0;
+    let last = -1;
+    for (const char of query) {
+      const found = lower.indexOf(char, cursor);
+      if (found < 0) return null;
+      if (last >= 0) gaps += found - last - 1;
+      last = found;
+      cursor = found + 1;
+    }
+    return base + 40 + Math.min(gaps, 18);
+  }
+  return null;
+}
+
+/** Ranked slash-command match score (lower wins) or null when the query does
+ *  not reach the command at all. Searches the name, aliases and description
+ *  without hard-coded prefixes, so English and CJK descriptions both work. */
+export function commandMatchScore(command: CompletionCommand, rawQuery: string): number | null {
+  const query = stripCommandSlash(trimTrigger(rawQuery, "/"));
+  if (!query) return 0;
+  let best: number | null = null;
+  const consider = (score: number | null): void => {
+    if (score !== null && (best === null || score < best)) best = score;
+  };
+  const name = stripCommandSlash(command.name);
+  consider(fieldMatchScore(name, query, "command", true));
+  for (const alias of command.aliases ?? []) {
+    const score = fieldMatchScore(stripCommandSlash(alias), query, "command", true);
+    // An exact alias is still a deliberate match; sit it just under an exact
+    // command name but above every weaker match.
+    consider(score === null ? null : score === 0 ? 1 : score + 2);
+  }
+  // Fuzzy matching against free-form descriptions produces noise; exact word
+  // boundary/prefix/substring search keeps CJK and English descriptions useful.
+  // A single or two-letter Latin query would match nearly every description,
+  // so description search starts at three characters (or any CJK character).
+  if (query.length >= 3 || /[\u3400-\u9fff]/.test(query)) {
+    consider(fieldMatchScore(command.description ?? "", query, "description", false));
+  }
+  return best;
 }
 
 /** Category order for an empty `@` query: a Bot first, then a Group, then any
@@ -194,9 +265,10 @@ export class CompletionRegistry {
       provide: (query, context) => {
         const commandQuery = trimTrigger(query.query, "/");
         return (context.commands ?? [])
-          .filter((command) => commandMatches(command, commandQuery))
-          .slice(0, 24)
-          .map((command) => ({
+          .map((command, index) => ({ command, index, score: commandMatchScore(command, commandQuery) }))
+          .filter((entry): entry is { command: CompletionCommand; index: number; score: number } => entry.score !== null)
+          .sort((left, right) => left.score - right.score || left.index - right.index)
+          .map(({ command }) => ({
             id: `command:${command.name}`,
             label: command.name.startsWith("/") ? command.name : `/${command.name}`,
             insert: command.name.startsWith("/") ? command.name : `/${command.name}`,
@@ -447,10 +519,18 @@ export function completionQueryAt(
     const start = text.lastIndexOf(trigger, cursor - 1);
     if (start === -1 || start >= cursor) continue;
     const before = text.slice(0, start);
-    if (trigger === "/" && /\S/.test(before.slice(before.lastIndexOf("\n") + 1))) continue;
+    if (trigger === "/") {
+      // A slash command starts a line or follows real whitespace. `https://`,
+      // `src/foo`, `./path` and `//` keep their preceding character and never
+      // open the command menu.
+      const previous = start > 0 ? before[start - 1] : undefined;
+      if (previous !== undefined && !/\s/.test(previous)) continue;
+    }
     if (trigger === "@" && start > 0 && !/[\s(]/.test(before[start - 1]!)) continue;
     const query = text.slice(start + trigger.length, cursor);
     if (/[\s\n]/.test(query)) continue;
+    // A second slash in the token is a path (`/etc/hosts`), not a command.
+    if (trigger === "/" && query.includes("/")) continue;
     return { trigger, query, start, end: cursor };
   }
   return null;

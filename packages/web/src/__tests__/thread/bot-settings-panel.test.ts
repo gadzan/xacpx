@@ -3,6 +3,7 @@ import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { nextTick, ref } from "vue";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 import BotEditPanel from "../../components/BotEditPanel.vue";
+import AgentPicker from "../../components/AgentPicker.vue";
 import { createThreadEngine } from "../../thread/store";
 import { ThreadRpcError } from "../../thread/client";
 import { PLUGIN_UI_HOST_KEY } from "../../thread/plugin-ui";
@@ -350,5 +351,45 @@ describe("Bot settings centre", () => {
 
     await wrapper.get('[data-test="bot-edit-remove"]').trigger("click");
     expect(wrapper.emitted("remove")).toBeTruthy();
+  });
+
+  it("shows the selected Agent's effort list after switching away from the thread's Agent", async () => {
+    const thread = botThread({ executionDriver: "codex" });
+    const { wrapper } = panel({
+      "remote.agents.list": () => ({
+        agents: [
+          { name: "codex", driver: "codex", configured: true },
+          { name: "claude", driver: "claude", configured: true },
+        ],
+      }),
+      "runtime.capabilities.get": (input) => {
+        const agent = (input as { agent: string }).agent;
+        return {
+          models: [],
+          efforts: {
+            available: agent === "claude" ? ["max"] : ["low"],
+            current: agent === "claude" ? "max" : "low",
+            known: true,
+          },
+          commands: {},
+        };
+      },
+    }, thread);
+    await flushPromises();
+    await wrapper.get('[data-test="bot-settings-nav-model"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="bot-edit-effort"]').text()).toContain("low");
+
+    const picker = wrapper.get('[data-test="bot-edit-agent"]');
+    await picker.trigger("focus");
+    await nextTick();
+    await flushPromises();
+    await wrapper.get('[data-test="agent-option-claude"]').trigger("mousedown");
+    await flushPromises();
+
+    const efforts = wrapper.get('[data-test="bot-edit-effort"]').text();
+    expect(efforts).toContain("max");
+    expect(efforts).not.toContain("low");
+    expect(wrapper.findComponent(AgentPicker).props("modelValue")).toBe("claude");
   });
 });

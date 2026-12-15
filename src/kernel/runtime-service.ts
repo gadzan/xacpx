@@ -9,6 +9,8 @@ export interface RuntimeEngineLike {
   dispose(): Promise<void>;
   /** Public read-only activity snapshot; optional so test fakes stay minimal. */
   activitySnapshot?: () => { busy: boolean };
+  /** Attach the kernel's command sink to an engine built before the kernel. */
+  setOnAgentCommands?: (handler: RuntimeEngineOptions["onAgentCommands"]) => void;
 }
 
 export type RuntimeServiceOptions = Omit<RuntimeEngineOptions, "permissionMode"> & {
@@ -49,8 +51,15 @@ export class RuntimeService extends Service {
       teamPlanHost,
       permissionMode: engineOptions.permissionMode ?? "approve-all",
     });
-    const hostAwareEngine = this.engine as { setTeamPlanHost?: (host: TeamPlanHost) => void };
+    const hostAwareEngine = this.engine as {
+      setTeamPlanHost?: (host: TeamPlanHost) => void;
+      setOnAgentCommands?: (handler: RuntimeEngineOptions["onAgentCommands"]) => void;
+    };
     hostAwareEngine.setTeamPlanHost?.(teamPlanHost);
+    // A host that builds the engine itself (`createEngine: () => engine`) never
+    // sees the options passed to the factory, so the kernel's default command
+    // sink has to be attached explicitly or `agent-commands.json` stays empty.
+    hostAwareEngine.setOnAgentCommands?.(engineOptions.onAgentCommands);
     this.engine.start();
     ctx.effect(() => () => this.dispose(), "runtime-service");
   }
