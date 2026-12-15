@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { Activity, CalendarClock, Check, ChevronDown, ChevronUp, Copy, GitFork, Quote, RotateCw, TriangleAlert } from "lucide-vue-next";
 import type { Thread, ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import TranscriptRow from "../components/TranscriptRow.vue";
@@ -15,7 +15,7 @@ import PluginTimelineCard from "../components/PluginTimelineCard.vue";
 import type { AvatarMember } from "../components/GroupAvatarStack.vue";
 import { avatarForThread } from "../lib/bot-avatar-state";
 import { timelinePart, turnPartsFromEvents, type TurnPartView } from "../lib/turn-parts";
-import { formatWorkedDuration, resolveTurnWorkedTiming, type TurnWorkedTiming, type WorkedTurnLike } from "../lib/timeline-worked";
+import { formatWorkedDuration, indexWorkedEvents, resolveWorkedFromIndex, splitRowParts, type TurnWorkedTiming } from "../lib/timeline-worked";
 import { readTranscriptScroll, writeTranscriptScroll, transcriptScrollKey } from "../lib/transcript-scroll";
 import { adapterFor } from "./kind-adapters";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost, type TimelineCardContext, type TimelineCardMatch } from "./plugin-ui";
@@ -71,12 +71,8 @@ const props = withDefaults(defineProps<{
   canQuote?: boolean;
   /** Turn whose retry is in flight, so its button disables and relabels. */
   retryingTurnId?: string | null;
-  /** Pane turns carry the real createdAt/startedAt timestamps for worked-time. */
-  turns?: readonly WorkedTurnLike[];
-  /** Active turn id from the engine, for live worked-time ticking. */
+  /** The turn the engine is running right now, so its rows keep ticking. */
   activeTurnId?: string | null;
-  /** Started timestamp recorded by the engine for the active turn. */
-  activeTurnStartedAt?: string | null;
 }>(), {
   shortcutActive: undefined,
   settledInteractionId: undefined,
@@ -84,9 +80,7 @@ const props = withDefaults(defineProps<{
   canRetry: false,
   canQuote: false,
   retryingTurnId: null,
-  turns: () => [],
   activeTurnId: null,
-  activeTurnStartedAt: null,
 });
 
 const emit = defineEmits<{
@@ -595,6 +589,15 @@ function rowTurnId(row: TimelineRow): string | undefined {
     ?? row.events?.map((event) => turnIdForEvent(event)).find((turnId) => Boolean(turnId));
 }
 
+/** The member a row speaks for. A group turn fans one turn out to several work
+ *  items, so a row without this can only fall back to turn-level markers. */
+function rowWorkItemId(row: TimelineRow): string | undefined {
+  for (const event of row.events ?? [row.event]) {
+    if (typeof event.workItemId === "string" && event.workItemId) return event.workItemId;
+  }
+  return undefined;
+}
+
 function rowStreaming(row: TimelineRow): boolean {
   if ((row.events ?? [row.event]).some((event) => streaming(event, props.events.indexOf(event)))) return true;
   return (row.parts ?? []).some((part) =>
@@ -602,19 +605,39 @@ function rowStreaming(row: TimelineRow): boolean {
   );
 }
 
+/** One pass over the timeline; every row then resolves in constant time. */
+const workedIndex = computed(() => indexWorkedEvents(props.events));
+
+/** A merged row already renders its answer from the message events, so every
+ *  trace part there is process. Only a trace-only row needs the split. */
+function rowWorkParts(row: TimelineRow): TurnPartView[] {
+  if (row.display === "merged") return row.parts ?? [];
+  return splitRowParts(row.parts ?? []).work;
+}
+
+function rowReplyParts(row: TimelineRow): TurnPartView[] {
+  if (row.display === "merged") return [];
+  return splitRowParts(row.parts ?? []).reply;
+}
+
+/** A trace-only row keeps its answer outside the fold, so it reads like a
+ *  merged reply instead of an expandable log. */
+function partsRowHasDivider(row: TimelineRow): boolean {
+  return rowWorkParts(row).length > 0;
+}
+
 const workedByRowKey = computed<Map<string, RowWorkedTiming>>(() => {
   const map = new Map<string, RowWorkedTiming>();
+  const index = workedIndex.value;
   const locale = resolveThreadLocale(props.locale);
   for (const row of rows.value) {
     if (row.own || !row.display || !["message", "parts", "merged"].includes(row.display)) continue;
     const turnId = rowTurnId(row);
     if (!turnId) continue;
-    const timing = resolveTurnWorkedTiming({
+    const timing = resolveWorkedFromIndex(index, {
       turnId,
-      events: props.events,
-      turns: props.turns,
+      workItemId: rowWorkItemId(row),
       activeTurnId: props.activeTurnId,
-      activeTurnStartedAt: props.activeTurnStartedAt,
       streaming: rowStreaming(row),
       now: nowMs.value,
     });
@@ -637,7 +660,7 @@ function workedLabelForRow(row: TimelineRow): string {
 }
 
 function showMetaWorked(row: TimelineRow): boolean {
-  if (row.own || row.display !== "message" || (row.parts?.length ?? 0) > 0) return false;
+  if (row.own || rowWorkParts(row).length > 0) return false;
   const worked = workedForRow(row);
   return Boolean(worked && !worked.running && worked.durationMs !== null && worked.durationMs >= 1000 && worked.label);
 }
@@ -663,20 +686,27 @@ function syncWorkedTimer(running: boolean): void {
     clearInterval(workedTimer);
     workedTimer = null;
   }
+  // The settle may land between ticks. Without this refresh the last tick's
+  // clock would sit behind the settle stamp and the final duration would read
+  // as still in the future.
+  nowMs.value = Date.now();
 }
 watch(hasRunningWorked, (running) => syncWorkedTimer(running), { immediate: true });
 
 const processExpandedOverrides = ref<Record<string, boolean>>({});
+const processRegionId = `thread-timeline-process-${useId().replace(/[^a-zA-Z0-9_-]/g, "_")}`;
 function processRowKey(row: TimelineRow): string {
   const scopePart = props.scope ? transcriptScrollKey(props.scope.instanceId, props.scope.threadId) : "";
   return `${scopePart}\0${row.key}`;
 }
 function processHasFailedTool(row: TimelineRow): boolean {
-  return (row.parts ?? []).some((part) => part.type === "tool" && part.step.status === "error");
+  return rowWorkParts(row).some((part) => part.type === "tool" && part.step.status === "error");
 }
+/** A row still working (live or a running tool) stays open, and a failure the
+ *  reader has to see does too. Everything settled collapses by default. */
 function processDefaultExpanded(row: TimelineRow): boolean {
   const worked = workedForRow(row);
-  return worked?.running === true || (worked === undefined && rowStreaming(row)) || processHasFailedTool(row);
+  return worked?.running === true || rowStreaming(row) || processHasFailedTool(row);
 }
 function processExpanded(row: TimelineRow): boolean {
   const override = processExpandedOverrides.value[processRowKey(row)];
@@ -690,8 +720,15 @@ function toggleProcessRow(row: TimelineRow): void {
 }
 function processToggleLabel(row: TimelineRow): string {
   const zh = resolveThreadLocale(props.locale) === "zh";
-  if (processExpanded(row)) return zh ? "收起工作过程" : "Collapse work process";
-  return zh ? "展开工作过程" : "Expand work process";
+  const duration = workedForRow(row)?.label ?? null;
+  if (processExpanded(row)) {
+    return duration
+      ? (zh ? `收起工作过程（${duration}）` : `Collapse work process (${duration})`)
+      : (zh ? "收起工作过程" : "Collapse work process");
+  }
+  return duration
+    ? (zh ? `展开工作过程（${duration}）` : `Expand work process (${duration})`)
+    : (zh ? "展开工作过程" : "Expand work process");
 }
 
 /**
@@ -1471,7 +1508,34 @@ onBeforeUnmount(() => {
                 >
                   <span class="timeline-work-live-label" data-test="timeline-worked-label">{{ workedForRow(row)?.label }}</span>
                 </div>
-                <TurnParts :parts="row.parts ?? []" />
+                <template v-if="partsRowHasDivider(row)">
+                  <button
+                    type="button"
+                    class="timeline-work-divider"
+                    :class="{ 'is-live': workedForRow(row)?.running === true }"
+                    data-test="timeline-work-divider"
+                    :data-state="workedForRow(row)?.running ? 'running' : 'completed'"
+                    :aria-expanded="processExpanded(row)"
+                    :aria-controls="processExpanded(row) ? `${processRegionId}-${row.event.id}` : undefined"
+                    :aria-label="processToggleLabel(row)"
+                    @click.stop="toggleProcessRow(row)"
+                  >
+                    <span class="timeline-work-divider-label" data-test="timeline-worked-label">{{ workedLabelForRow(row) }}</span>
+                    <ChevronDown :size="13" class="timeline-work-chevron" :class="{ 'is-expanded': processExpanded(row) }" aria-hidden="true" />
+                  </button>
+                  <div
+                    v-show="processExpanded(row)"
+                    :id="`${processRegionId}-${row.event.id}`"
+                    class="timeline-work-process"
+                    data-test="timeline-work-process"
+                  >
+                    <TurnParts :parts="splitRowParts(row.parts ?? []).work" />
+                  </div>
+                  <div class="timeline-agent-body" data-test="timeline-agent-body">
+                    <TurnParts :parts="rowReplyParts(row)" />
+                  </div>
+                </template>
+                <TurnParts v-else :parts="row.parts ?? []" />
               </template>
               <template v-else-if="!row.own && row.display === 'message'">
                 <div
@@ -1484,7 +1548,7 @@ onBeforeUnmount(() => {
                 <StreamMarkdown :text="messageText(row.event)" :streaming="streaming(row.event, events.indexOf(row.event))" />
               </template>
               <template v-else-if="!row.own && row.display === 'merged'">
-                <template v-if="row.parts?.length">
+                <template v-if="rowWorkParts(row).length">
                   <button
                     type="button"
                     class="timeline-work-divider"
@@ -1492,6 +1556,7 @@ onBeforeUnmount(() => {
                     data-test="timeline-work-divider"
                     :data-state="workedForRow(row)?.running ? 'running' : 'completed'"
                     :aria-expanded="processExpanded(row)"
+                    :aria-controls="processExpanded(row) ? `${processRegionId}-${row.event.id}` : undefined"
                     :aria-label="processToggleLabel(row)"
                     @click.stop="toggleProcessRow(row)"
                   >
@@ -1504,11 +1569,19 @@ onBeforeUnmount(() => {
                     message
                     :context="contextFor(row.events?.[0] ?? row.event)"
                   >
-                    <div v-show="processExpanded(row)" class="timeline-work-process" data-test="timeline-work-process">
-                      <TurnParts :parts="row.parts ?? []" />
+                    <div
+                      v-show="processExpanded(row)"
+                      :id="`${processRegionId}-${row.event.id}`"
+                      class="timeline-work-process"
+                      data-test="timeline-work-process"
+                    >
+                      <TurnParts :parts="rowWorkParts(row)" />
                     </div>
                   </PluginSlot>
                 </template>
+                <div v-if="rowReplyParts(row).length" class="timeline-agent-body" data-test="timeline-agent-body">
+                  <TurnParts :parts="rowReplyParts(row)" />
+                </div>
                 <StreamMarkdown
                   v-for="event in (row.events ?? []).filter(isRenderedMessage)"
                   :key="event.id"
@@ -1927,6 +2000,7 @@ onBeforeUnmount(() => {
 }
 .timeline-work-chevron.is-expanded { transform: rotate(180deg); }
 .timeline-work-process { min-width: 0; }
+.timeline-agent-body { min-width: 0; }
 .timeline-work-live {
   display: flex;
   align-items: center;
