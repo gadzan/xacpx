@@ -1,8 +1,12 @@
 import type { PluginSqliteDb } from "../../plugin-storage.js";
 import type {
+  TeamBatchProgress,
+  TeamBatchProgressStatus,
+  TeamBatchReportProgressStatus,
   TeamGoal,
   TeamGoalOutcome,
   TeamGoalPlan,
+  TeamGoalProgress,
   TeamGoalReport,
   TeamGoalReportStatus,
   TeamGoalTask,
@@ -11,6 +15,7 @@ import type {
   TeamTaskRun,
   TeamTaskRunBinding,
   TeamTaskRunStatus,
+  TeamTaskProgress,
 } from "./ids.js";
 
 interface GoalRow {
@@ -100,6 +105,7 @@ export interface TeamPlanBatchRecord {
 
 interface TaskRunRow {
   goal_id: string;
+  plan_source: string;
   task_id: string;
   role_key: string;
   binding_kind: TeamTaskRunBinding;
@@ -117,6 +123,7 @@ interface TaskRunRow {
 
 interface ReportRow {
   goal_id: string;
+  plan_source: string;
   outcome: TeamGoalOutcome;
   status: TeamGoalReportStatus;
   request_id: string;
@@ -207,6 +214,7 @@ CREATE TABLE IF NOT EXISTS team_plan_batch_roles (
 );
 CREATE TABLE IF NOT EXISTS team_task_runs (
   goal_id TEXT NOT NULL,
+  plan_source TEXT NOT NULL,
   task_id TEXT NOT NULL,
   role_key TEXT NOT NULL,
   binding_kind TEXT NOT NULL,
@@ -220,11 +228,12 @@ CREATE TABLE IF NOT EXISTS team_task_runs (
   error TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  PRIMARY KEY(goal_id, task_id)
+  PRIMARY KEY(goal_id, plan_source, task_id)
 );
 CREATE INDEX IF NOT EXISTS idx_team_task_runs_turn ON team_task_runs(turn_id);
 CREATE TABLE IF NOT EXISTS team_goal_reports (
-  goal_id TEXT PRIMARY KEY,
+  goal_id TEXT NOT NULL,
+  plan_source TEXT NOT NULL,
   outcome TEXT NOT NULL,
   status TEXT NOT NULL,
   request_id TEXT NOT NULL,
@@ -232,7 +241,8 @@ CREATE TABLE IF NOT EXISTS team_goal_reports (
   work_item_id TEXT,
   reason TEXT,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(goal_id, plan_source)
 );
 `;
 
@@ -313,6 +323,7 @@ export interface InsertGoalInput {
 function toTaskRun(row: TaskRunRow): TeamTaskRun {
   return {
     goalId: row.goal_id,
+    planSource: row.plan_source,
     taskId: row.task_id,
     roleKey: row.role_key,
     bindingKind: row.binding_kind,
@@ -332,6 +343,7 @@ function toTaskRun(row: TaskRunRow): TeamTaskRun {
 function toReport(row: ReportRow): TeamGoalReport {
   return {
     goalId: row.goal_id,
+    planSource: row.plan_source,
     outcome: row.outcome,
     status: row.status,
     requestId: row.request_id,
@@ -341,6 +353,21 @@ function toReport(row: ReportRow): TeamGoalReport {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+const PROGRESS_SECRET_PATTERNS: readonly RegExp[] = [
+  /\bsk-[A-Za-z0-9_-]{8,}\b/giu,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]+/giu,
+  /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|password|secret|token)\s*[:=]\s*[^\s,;]+/giu,
+];
+
+function progressText(raw: string, maxChars: number): string {
+  let text = raw;
+  for (const pattern of PROGRESS_SECRET_PATTERNS) {
+    pattern.lastIndex = 0;
+    text = text.replace(pattern, "[redacted]");
+  }
+  return text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text;
 }
 
 export class TeamStore {
@@ -643,6 +670,8 @@ export class TeamStore {
       this.db.run("DELETE FROM team_plan_batches WHERE goal_id = ?", [goalId]);
       this.db.run("DELETE FROM team_plan_batch_tasks WHERE goal_id = ?", [goalId]);
       this.db.run("DELETE FROM team_plan_batch_roles WHERE goal_id = ?", [goalId]);
+      this.db.run("DELETE FROM team_task_runs WHERE goal_id = ?", [goalId]);
+      this.db.run("DELETE FROM team_goal_reports WHERE goal_id = ?", [goalId]);
       this.db.run("DELETE FROM team_goals WHERE id = ?", [goalId]);
     });
   }
@@ -654,21 +683,29 @@ export class TeamStore {
     );
   }
 
-  taskRun(goalId: string, taskId: string): TeamTaskRun | undefined {
+  taskRun(goalId: string, planSource: string, taskId: string): TeamTaskRun | undefined {
     const row = this.db.get<TaskRunRow>(
-      "SELECT * FROM team_task_runs WHERE goal_id = ? AND task_id = ?", [goalId, taskId],
+      "SELECT * FROM team_task_runs WHERE goal_id = ? AND plan_source = ? AND task_id = ?",
+      [goalId, planSource, taskId],
     );
     return row ? toTaskRun(row) : undefined;
   }
 
-  taskRuns(goalId: string): TeamTaskRun[] {
-    return this.db.all<TaskRunRow>(
-      "SELECT * FROM team_task_runs WHERE goal_id = ? ORDER BY rowid", [goalId],
-    ).map(toTaskRun);
+  taskRuns(goalId: string, planSource?: string): TeamTaskRun[] {
+    const rows = planSource === undefined
+      ? this.db.all<TaskRunRow>(
+        "SELECT * FROM team_task_runs WHERE goal_id = ? ORDER BY rowid", [goalId],
+      )
+      : this.db.all<TaskRunRow>(
+        "SELECT * FROM team_task_runs WHERE goal_id = ? AND plan_source = ? ORDER BY rowid",
+        [goalId, planSource],
+      );
+    return rows.map(toTaskRun);
   }
 
   createTaskRun(input: {
     goalId: string;
+    planSource: string;
     taskId: string;
     roleKey: string;
     bindingKind: TeamTaskRunBinding;
@@ -679,17 +716,17 @@ export class TeamStore {
   }): TeamTaskRun {
     this.db.run(
       `INSERT INTO team_task_runs(
-        goal_id, task_id, role_key, binding_kind, request_id, status, error, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        goal_id, plan_source, task_id, role_key, binding_kind, request_id, status, error, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        input.goalId, input.taskId, input.roleKey, input.bindingKind, input.requestId,
+        input.goalId, input.planSource, input.taskId, input.roleKey, input.bindingKind, input.requestId,
         input.status, input.error ?? null, input.now, input.now,
       ],
     );
-    return this.taskRun(input.goalId, input.taskId)!;
+    return this.taskRun(input.goalId, input.planSource, input.taskId)!;
   }
 
-  markTaskDispatched(goalId: string, taskId: string, input: {
+  markTaskDispatched(goalId: string, planSource: string, taskId: string, input: {
     targetThreadId: string;
     targetMemberId: string;
     turnId: string;
@@ -699,12 +736,13 @@ export class TeamStore {
     this.db.run(
       `UPDATE team_task_runs SET status = 'dispatched', target_thread_id = ?, target_member_id = ?,
          turn_id = ?, work_item_id = ?, updated_at = ?
-       WHERE goal_id = ? AND task_id = ? AND status = 'dispatching'`,
-      [input.targetThreadId, input.targetMemberId, input.turnId, input.workItemId, input.now, goalId, taskId],
+       WHERE goal_id = ? AND plan_source = ? AND task_id = ? AND status = 'dispatching'`,
+      [input.targetThreadId, input.targetMemberId, input.turnId, input.workItemId, input.now,
+        goalId, planSource, taskId],
     );
   }
 
-  settleTaskRun(goalId: string, taskId: string, input: {
+  settleTaskRun(goalId: string, planSource: string, taskId: string, input: {
     status: "succeeded" | "failed";
     resultText?: string;
     error?: string;
@@ -712,8 +750,8 @@ export class TeamStore {
   }): void {
     this.db.run(
       `UPDATE team_task_runs SET status = ?, result_text = ?, error = ?, updated_at = ?
-       WHERE goal_id = ? AND task_id = ? AND status IN ('dispatching', 'dispatched')`,
-      [input.status, input.resultText ?? null, input.error ?? null, input.now, goalId, taskId],
+       WHERE goal_id = ? AND plan_source = ? AND task_id = ? AND status IN ('dispatching', 'dispatched')`,
+      [input.status, input.resultText ?? null, input.error ?? null, input.now, goalId, planSource, taskId],
     );
   }
 
@@ -732,13 +770,23 @@ export class TeamStore {
     return row ? toTaskRun(row) : undefined;
   }
 
-  report(goalId: string): TeamGoalReport | undefined {
-    const row = this.db.get<ReportRow>("SELECT * FROM team_goal_reports WHERE goal_id = ?", [goalId]);
+  report(goalId: string, planSource: string): TeamGoalReport | undefined {
+    const row = this.db.get<ReportRow>(
+      "SELECT * FROM team_goal_reports WHERE goal_id = ? AND plan_source = ?",
+      [goalId, planSource],
+    );
     return row ? toReport(row) : undefined;
+  }
+
+  reports(goalId: string): TeamGoalReport[] {
+    return this.db.all<ReportRow>(
+      "SELECT * FROM team_goal_reports WHERE goal_id = ? ORDER BY rowid", [goalId],
+    ).map(toReport);
   }
 
   recordReport(input: {
     goalId: string;
+    planSource: string;
     outcome: TeamGoalOutcome;
     status: TeamGoalReportStatus;
     requestId: string;
@@ -749,23 +797,72 @@ export class TeamStore {
   }): TeamGoalReport {
     this.db.run(
       `INSERT INTO team_goal_reports(
-        goal_id, outcome, status, request_id, turn_id, work_item_id, reason, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        goal_id, plan_source, outcome, status, request_id, turn_id, work_item_id, reason, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        input.goalId, input.outcome, input.status, input.requestId,
+        input.goalId, input.planSource, input.outcome, input.status, input.requestId,
         input.turnId ?? null, input.workItemId ?? null, input.reason ?? null, input.now, input.now,
       ],
     );
-    return this.report(input.goalId)!;
+    return this.report(input.goalId, input.planSource)!;
   }
 
-  findGoalByTaskTurn(turnId: string): { instanceId: string; goalId: string } | undefined {
-    return this.db.get<{ instanceId: string; goalId: string }>(
-      `SELECT g.instance_id AS instanceId, g.id AS goalId
+  findGoalByTaskTurn(turnId: string): { instanceId: string; goalId: string; planSource: string } | undefined {
+    return this.db.get<{ instanceId: string; goalId: string; planSource: string }>(
+      `SELECT g.instance_id AS instanceId, g.id AS goalId, tr.plan_source AS planSource
        FROM team_task_runs tr JOIN team_goals g ON g.id = tr.goal_id
        WHERE tr.turn_id = ? LIMIT 1`,
       [turnId],
     );
+  }
+
+  /** Read-only batch-scoped execution projection for Web display; never mutates state. */
+  progress(goalId: string): TeamGoalProgress | undefined {
+    const goal = this.db.get<GoalRow>("SELECT * FROM team_goals WHERE id = ?", [goalId]);
+    if (!goal) return undefined;
+    const batches = this.planBatchRecords(goalId);
+    const runs = this.taskRuns(goalId);
+    const reports = new Map(this.reports(goalId).map((report) => [report.planSource, report] as const));
+    const batchProgress: TeamBatchProgress[] = batches.map((batch) => {
+      const report = reports.get(batch.plan.source);
+      const batchRuns = new Map(runs
+        .filter((run) => run.planSource === batch.plan.source)
+        .map((run) => [run.taskId, run] as const));
+      const tasks: TeamTaskProgress[] = batch.tasks.map((task) => {
+        const run = batchRuns.get(task.id);
+        const status = run?.status ?? "pending";
+        return {
+          id: task.id,
+          title: task.title,
+          roleId: task.roleId,
+          dependsOn: [...task.dependsOn],
+          status,
+          ...(run?.resultText ? { resultSummary: progressText(run.resultText, 400) } : {}),
+          ...(run?.error ? { error: progressText(run.error, 300) } : {}),
+        };
+      });
+      const status: TeamBatchProgressStatus = report
+        ? report.outcome === "completed" ? "completed" : "failed"
+        : runs.some((run) => run.planSource === batch.plan.source) ? "running" : "planned";
+      const reportStatus: TeamBatchReportProgressStatus = report?.status ?? "pending";
+      return {
+        batchSeq: batch.seq,
+        source: batch.plan.source,
+        status,
+        submittedAt: batch.plan.submittedAt,
+        tasks,
+        reportStatus,
+        ...(report ? { reportOutcome: report.outcome } : {}),
+        ...(report?.reason ? { reportReason: progressText(report.reason, 300) } : {}),
+      };
+    });
+    return {
+      goalId: goal.id,
+      goalKey: goal.goal_key,
+      title: goal.title,
+      leadThreadId: goal.lead_thread_id,
+      batches: batchProgress,
+    };
   }
 
   private withRoles(row: GoalRow): TeamGoal {

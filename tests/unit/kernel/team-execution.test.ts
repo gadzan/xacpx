@@ -80,11 +80,14 @@ async function fakePrompt(input: EnginePromptInput): Promise<{ text: string }> {
     const authorization = await binding.authorize();
     if (!authorization.ok) throw new Error(`team plan denied: ${authorization.reason}`);
     const plan = JSON.parse(prompt.payload!) as TeamPlan;
+    const context = binding.attemptContext?.() ?? "";
+    const turnMarker = /^Turn marker:\s*([A-Za-z0-9_-]{8,64})$/m.exec(context)?.[1] ?? "";
     const receipt = await binding.receive({
       caller: authorization.caller,
       plan,
       bindingId: binding.bindingId,
       turn: authorization.turn,
+      turnMarker,
     });
     planReceipt = receipt as { goalId?: string; accepted?: boolean; status?: string };
     return { text: `plan-accepted:${planReceipt.goalId ?? ""}` };
@@ -127,6 +130,8 @@ async function boot(): Promise<void> {
     marketPlugin: false,
     webShellPlugin: false,
     teamPlan: { selectLead: (input) => selectLead(input) },
+    // These controlled tests call the host advance seam directly.
+    teamExecution: { autoExecute: false },
   });
 }
 
@@ -288,6 +293,7 @@ test("trusted plan executes two parallel tasks and one dependent task, then retu
   };
 
   const goalId = await submitPlanThroughTool(lead.threadId, "exec-mixed", "Mixed team execution", trustedPlan());
+  const planSource = (await rpc<{ goal: TeamGoal }>("plugin.team.goal.get", { goalId })).goal.plan!.source;
   const service = execution();
   const tasksWithPrompt = (marker: string) => promptRecords.filter((record) => {
     const parsed = parsePrompt(record.text);
@@ -384,7 +390,7 @@ test("trusted plan executes two parallel tasks and one dependent task, then retu
   expect(promptRecords.filter((record) => parsePrompt(record.text).kind === "result")).toHaveLength(1);
   expect(rows<{ count: number }>("SELECT COUNT(*) AS count FROM turns WHERE thread_id = ?", [lead.threadId])[0]!.count)
     .toBeGreaterThanOrEqual(3);
-  const reportTurns = rows<{ id: string }>("SELECT id FROM turns WHERE request_id = ?", [`team-report:${goalId}`]);
+  const reportTurns = rows<{ id: string }>("SELECT id FROM turns WHERE request_id = ?", [`team-report:${goalId}:${planSource}`]);
   expect(reportTurns).toHaveLength(1);
 });
 
@@ -406,6 +412,7 @@ test("failed task is honest, blocks dependents, never retries and reports once",
     ],
   };
   const goalId = await submitPlanThroughTool(lead.threadId, "exec-fail", "Failing team execution", plan);
+  const planSource = (await rpc<{ goal: TeamGoal }>("plugin.team.goal.get", { goalId })).goal.plan!.source;
   const service = execution();
   const report = await waitUntil(() => service.report(goalId), "failed report");
   expect(report).toMatchObject({ outcome: "failed", status: "reported" });
@@ -426,7 +433,7 @@ test("failed task is honest, blocks dependents, never retries and reports once",
   await Bun.sleep(80);
   expect(promptRecords.filter((record) => parsePrompt(record.text).kind === "task")).toHaveLength(1);
   expect(promptRecords.filter((record) => parsePrompt(record.text).kind === "result")).toHaveLength(1);
-  expect(rows<{ id: string }>("SELECT id FROM turns WHERE request_id = ?", [`team-report:${goalId}`])).toHaveLength(1);
+  expect(rows<{ id: string }>("SELECT id FROM turns WHERE request_id = ?", [`team-report:${goalId}:${planSource}`])).toHaveLength(1);
 });
 
 test("dispatch preflight rechecks the target's current project permission and rejects remote execution with zero prompts and no fallback", async () => {
@@ -511,6 +518,7 @@ test("an invalid initiator chain is recorded as unreturned without guessing a cu
     assignments: [{ id: "work", title: "Work", roleId: "worker", dependsOn: [] }],
   };
   const goalId = await submitPlanThroughTool(lead.threadId, "exec-unreturned", "Unreturned execution", plan);
+  const planSource = (await rpc<{ goal: TeamGoal }>("plugin.team.goal.get", { goalId })).goal.plan!.source;
   await waitUntil(() => promptRecords.find((record) => parsePrompt(record.text).taskId === "work"), "worker prompt");
 
   // The initiating Lead is no longer valid; another Lead now exists in the same thread.
@@ -526,7 +534,7 @@ test("an invalid initiator chain is recorded as unreturned without guessing a cu
   expect(service.taskRuns(goalId).map((run) => [run.taskId, run.status])).toEqual([["work", "succeeded"]]);
   await Bun.sleep(80);
   expect(promptRecords.filter((record) => parsePrompt(record.text).kind === "result")).toHaveLength(0);
-  expect(rows<{ id: string }>("SELECT id FROM turns WHERE request_id = ?", [`team-report:${goalId}`])).toEqual([]);
+  expect(rows<{ id: string }>("SELECT id FROM turns WHERE request_id = ?", [`team-report:${goalId}:${planSource}`])).toEqual([]);
 
   // Repeated advances keep the explicit unreturned state and still do not guess a target.
   await service.advance(goalId);
@@ -751,6 +759,7 @@ test("reverse-order plan with pre-turn build rejection propagates failure and bl
   };
   const goalId = await submitPlanThroughTool(lead.threadId, "reverse-failure", "Reverse failure", plan, { advance: false });
   const goal = await rpc<{ goal: TeamGoal }>("plugin.team.goal.get", { goalId }).then((value) => value.goal);
+  const planSource = goal.plan!.source;
   expect(goal.tasks.map((task) => task.id)).toEqual(["integrate", "review", "build"]);
   await rpc("participants.mutate", {
     threadId: lead.threadId, action: "update", participantId: builder, enabled: false,
@@ -772,7 +781,7 @@ test("reverse-order plan with pre-turn build rejection propagates failure and bl
   expect(reportPrompt.text).toContain("member-not-qualified");
   await Bun.sleep(50);
   expect(promptRecords.filter((record) => parsePrompt(record.text).kind === "result")).toHaveLength(1);
-  expect(rows<{ id: string }>("SELECT id FROM turns WHERE request_id = ?", [`team-report:${goalId}`])).toHaveLength(1);
+  expect(rows<{ id: string }>("SELECT id FROM turns WHERE request_id = ?", [`team-report:${goalId}:${planSource}`])).toHaveLength(1);
 });
 
 test("reverse-order plan succeeds in dependency order and returns one completed report", async () => {
@@ -870,6 +879,7 @@ test("dependent task prompt carries bounded source-marked direct dependency resu
     return { text: `task-result:${taskId}` };
   };
   const goalId = await submitPlanThroughTool(lead.threadId, "dependency-context", "Dependency context", plan);
+  const planSource = (await rpc<{ goal: TeamGoal }>("plugin.team.goal.get", { goalId })).goal.plan!.source;
   await waitUntil(() => promptRecords.some((record) => parsePrompt(record.text).taskId === "build")
     && promptRecords.some((record) => parsePrompt(record.text).taskId === "review"), "parallel task prompts");
   const service = execution();
@@ -907,7 +917,7 @@ test("dependent task prompt carries bounded source-marked direct dependency resu
   expect(integrateItems).toHaveLength(1);
   expect(integrateItems[0]!.member_id).toBe(integrateRun.targetMemberId);
   const integrateTurns = rows<{ id: string; thread_id: string }>(
-    "SELECT id, thread_id FROM turns WHERE request_id = ?", [`team-task:${goalId}:integrate`],
+    "SELECT id, thread_id FROM turns WHERE request_id = ?", [`team-task:${goalId}:${planSource}:integrate`],
   );
   expect(integrateTurns).toEqual([{ id: integrateRun.turnId!, thread_id: integrateRun.targetThreadId! }]);
   const reportPrompt = await waitUntil(() => promptRecords.find((record) => parsePrompt(record.text).kind === "result"), "dependency report prompt");

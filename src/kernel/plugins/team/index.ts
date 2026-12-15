@@ -35,6 +35,7 @@ export { TeamExecutionService, type TeamExecutionOptions } from "./team-executio
 
 export interface OfficialTeamPluginsOptions {
   getInstanceId?: () => string;
+  autoExecute?: boolean;
 }
 
 /** First-party team mode: durable goals, explicit role division, internal execution sessions. */
@@ -42,6 +43,7 @@ export function officialTeamPluginDefinitions(options: OfficialTeamPluginsOption
   const team = Object.assign(
     (ctx: Context) => teamPlugin(ctx, {
       getInstanceId: options.getInstanceId,
+      ...(options.autoExecute !== undefined ? { autoExecute: options.autoExecute } : {}),
     } satisfies TeamPluginOptions),
     { inject: teamPlugin.inject },
   );

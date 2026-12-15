@@ -29,6 +29,8 @@ import { TeamExecutionService } from "./team-execution.js";
 export interface TeamPluginOptions {
   instanceId?: string;
   getInstanceId?: () => string;
+  /** Start a newly recorded plan batch automatically; persistence-only tests opt out. */
+  autoExecute?: boolean;
 }
 
 const idField = s.string().min(1).max(200);
@@ -123,6 +125,42 @@ const listRpc = defineRpc(
     limit: s.number().int().min(1).max(200).optional(),
   }),
   s.object({ goals: s.array(goalSchema).max(200) }),
+);
+
+const progressTaskSchema = s.object({
+  id: s.string().min(1).max(64),
+  title: s.string().min(1).max(200),
+  roleId: s.string().min(1).max(64),
+  dependsOn: s.array(s.string().min(1).max(64)).max(MAX_TEAM_PLAN_DEPENDENCIES),
+  status: s.enum("pending", "dispatching", "dispatched", "succeeded", "failed", "blocked"),
+  resultSummary: s.string().max(400).optional(),
+  error: s.string().max(300).optional(),
+});
+
+const progressBatchSchema = s.object({
+  batchSeq: s.number().int().min(1),
+  source: s.string().min(1).max(200),
+  status: s.enum("planned", "running", "completed", "failed"),
+  submittedAt: s.string(),
+  tasks: s.array(progressTaskSchema).max(MAX_TEAM_PLAN_ASSIGNMENTS),
+  reportStatus: s.enum("pending", "reported", "unreturned"),
+  reportOutcome: s.enum("completed", "failed").optional(),
+  reportReason: s.string().max(300).optional(),
+});
+
+const progressSchema = s.object({
+  goalId: idField,
+  goalKey: s.string().min(1).max(200),
+  title: s.string().min(1).max(500),
+  leadThreadId: idField,
+  batches: s.array(progressBatchSchema).max(1024),
+});
+
+const progressRpc = defineRpc(
+  "plugin.team.goal.progress",
+  "team",
+  s.object({ instanceId: idField, goalId: idField }),
+  s.object({ progress: progressSchema }),
 );
 
 const now = (): string => new Date().toISOString();
@@ -400,12 +438,19 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
     plan?: TrustedPlanWrite;
   }
 
-  const ensureGoal = (input: EnsureGoalInput): { goal: TeamGoal; created: boolean } => {
+  interface EnsureGoalResult {
+    goal: TeamGoal;
+    created: boolean;
+    /** Set only when this call actually appended/persisted a new plan batch. */
+    planBatchWritten?: boolean;
+  }
+
+  const ensureGoal = (input: EnsureGoalInput): EnsureGoalResult => {
     assertLocalInstance(input.instanceId, local());
     const instanceId = local();
     const lead = readLeadThread(instanceId, input.leadThreadId);
 
-    const reuseGoal = (goal: TeamGoal): { goal: TeamGoal; created: boolean } => {
+    const reuseGoal = (goal: TeamGoal): EnsureGoalResult => {
       if (input.workspaceId !== undefined && input.workspaceId !== goal.executionWorkspaceId) {
         throw new RpcError(
           "goal-project-conflict",
@@ -472,7 +517,7 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
         }));
         store.appendPlan(goal.id, candidate, batchRoles, tasks, newRoles);
         const appended = store.get(goal.instanceId, goal.id) ?? goal;
-        return { goal: redrawExecutionThreads(appended), created: false };
+        return { goal: redrawExecutionThreads(appended), created: false, planBatchWritten: true };
       }
 
       const expected = new Map(planRoles.map((role) => [role.key, {
@@ -490,7 +535,7 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
       redrawExecutionThreads(goal);
       const plan = makePlan(input.plan.execution, now());
       store.attachPlan(goal.id, plan, batchRoles, tasks);
-      return { goal: store.get(goal.instanceId, goal.id) ?? goal, created: false };
+      return { goal: store.get(goal.instanceId, goal.id) ?? goal, created: false, planBatchWritten: true };
     };
 
     const existing = store.find(instanceId, lead.id, input.goalKey);
@@ -561,7 +606,11 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
       return reuseGoal(raced);
     }
     try {
-      return { goal: redrawExecutionThreads(inserted), created: true };
+      return {
+        goal: redrawExecutionThreads(inserted),
+        created: true,
+        ...(planDetails.plan ? { planBatchWritten: true } : {}),
+      };
     } catch (error) {
       // Never leave a visible goal whose roles have no execution session.
       store.delete(goalId);
@@ -575,20 +624,31 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
   } | undefined;
   if (coordinator?.registerPlanWriter) {
     const writer: TeamPlanWriter = {
-      recordPlan: async (input: TrustedTeamPlanRecord) => ensureGoal({
-        instanceId: input.instanceId,
-        leadThreadId: input.leadThreadId,
-        goalKey: input.goalKey,
-        title: input.title,
-        workspaceId: input.workspaceId,
-        roles: input.roles,
-        plan: { execution: input.execution, assignments: input.assignments },
-      }),
+      recordPlan: async (input: TrustedTeamPlanRecord) => {
+        const result = ensureGoal({
+          instanceId: input.instanceId,
+          leadThreadId: input.leadThreadId,
+          goalKey: input.goalKey,
+          title: input.title,
+          workspaceId: input.workspaceId,
+          roles: input.roles,
+          plan: { execution: input.execution, assignments: input.assignments },
+        });
+        if (result.planBatchWritten && options.autoExecute !== false) {
+          // Host-driven closed loop: start only after the new batch committed;
+          // do not hold the MCP submit_plan receipt on task execution.
+          void execution.advance(result.goal.id);
+        }
+        return { goal: result.goal, created: result.created };
+      },
     };
     ctx.effect(() => coordinator.registerPlanWriter!(writer), "team-plan-writer");
   }
 
-  ctx.rpc.register(ensureRpc, async (input) => ensureGoal(input));
+  ctx.rpc.register(ensureRpc, async (input) => {
+    const result = ensureGoal(input);
+    return { goal: result.goal, created: result.created };
+  });
 
   ctx.rpc.register(getRpc, async (input) => ({ goal: requireGoal(input.instanceId, input.goalId) }));
 
@@ -597,6 +657,13 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
     return {
       goals: store.list(local(), input.leadThreadId, input.limit ?? 50),
     };
+  });
+
+  ctx.rpc.register(progressRpc, async (input) => {
+    const goal = requireGoal(input.instanceId, input.goalId);
+    const progress = store.progress(goal.id);
+    if (!progress) throw new RpcError("not-found", `team goal not found: ${goal.id}`);
+    return { progress };
   });
 };
 

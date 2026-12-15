@@ -110,6 +110,8 @@ export type TeamTaskRunStatus = "dispatching" | "dispatched" | "succeeded" | "fa
 
 export interface TeamTaskRun {
   goalId: string;
+  /** Trusted plan batch source (`plan.source`); task ids are local to a batch. */
+  planSource: string;
   taskId: string;
   roleKey: string;
   bindingKind: TeamTaskRunBinding;
@@ -131,6 +133,8 @@ export type TeamGoalReportStatus = "reported" | "unreturned";
 /** Final result report state; the authoritative initiator is resolved from plan.attemptId. */
 export interface TeamGoalReport {
   goalId: string;
+  /** Trusted plan batch source (`plan.source`) this report belongs to. */
+  planSource: string;
   outcome: TeamGoalOutcome;
   status: TeamGoalReportStatus;
   requestId: string;
@@ -139,6 +143,41 @@ export interface TeamGoalReport {
   reason?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export type TeamTaskProgressStatus = "pending" | TeamTaskRunStatus;
+export type TeamBatchProgressStatus = "planned" | "running" | "completed" | "failed";
+export type TeamBatchReportProgressStatus = "pending" | TeamGoalReportStatus;
+
+export interface TeamTaskProgress {
+  id: string;
+  title: string;
+  roleId: string;
+  dependsOn: string[];
+  status: TeamTaskProgressStatus;
+  /** Bounded, credential-redacted summary of the stored task result. */
+  resultSummary?: string;
+  error?: string;
+}
+
+export interface TeamBatchProgress {
+  batchSeq: number;
+  source: string;
+  status: TeamBatchProgressStatus;
+  submittedAt: string;
+  tasks: TeamTaskProgress[];
+  reportStatus: TeamBatchReportProgressStatus;
+  reportOutcome?: TeamGoalOutcome;
+  reportReason?: string;
+}
+
+/** Read-only, batch-scoped projection for Web progress display. */
+export interface TeamGoalProgress {
+  goalId: string;
+  goalKey: string;
+  title: string;
+  leadThreadId: string;
+  batches: TeamBatchProgress[];
 }
 
 export const MAX_TEAM_ROLES = 8;
