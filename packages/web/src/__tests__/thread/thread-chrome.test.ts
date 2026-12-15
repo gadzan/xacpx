@@ -286,8 +286,13 @@ describe("thread chrome", () => {
     expect(wrapper.find('[data-test="thread-kind"]').exists()).toBe(false);
     // Bots and groups already show the agent in their avatar, so no second Agent glyph.
     expect(wrapper.find(".thread-header-agent").exists()).toBe(false);
-    expect(wrapper.get('[data-test="thread-members"]').text()).toContain("Members 2");
-    expect(wrapper.get('[data-test="thread-policy"]').text()).toContain("Settings");
+    expect(wrapper.get('[data-test="thread-members"]').text()).toBe("2");
+    expect(wrapper.get('[data-test="thread-members"]').attributes("title")).toBe("Members 2");
+    expect(wrapper.get('[data-test="thread-members"]').attributes("aria-label")).toBe("Members 2");
+    expect(wrapper.get('[data-test="thread-members-count"]').text()).toBe("2");
+    expect(wrapper.get('[data-test="thread-policy"]').text()).toBe("");
+    expect(wrapper.get('[data-test="thread-policy"]').attributes("title")).toBe("Group settings");
+    expect(wrapper.get('[data-test="thread-policy"]').attributes("aria-label")).toBe("Group settings");
 
     await openMore(wrapper);
     expect(menuAction("thread-worktree").textContent).toContain("Worktree");

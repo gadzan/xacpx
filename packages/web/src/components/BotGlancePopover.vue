@@ -263,7 +263,6 @@ onBeforeUnmount(() => {
       @click="toggle"
     >
       <LayoutGrid :size="15" aria-hidden="true" />
-      <span class="bot-glance-label">{{ text("label") }}</span>
     </button>
 
     <Teleport to="body">
@@ -287,10 +286,10 @@ onBeforeUnmount(() => {
               {{ botDisabled ? text("disabled") : text("enabled") }}
             </span>
           </div>
-          <button type="button" class="bot-glance-icon" data-test="bot-glance-settings" :aria-label="text('settings')" @click="openSettings">
+          <button type="button" class="bot-glance-icon" data-test="bot-glance-settings" :aria-label="text('settings')" :title="text('settings')" @click="openSettings">
             <Settings2 :size="15" aria-hidden="true" />
           </button>
-          <button type="button" class="bot-glance-icon" data-test="bot-glance-close" :aria-label="text('close')" @click="hide(true)">
+          <button type="button" class="bot-glance-icon" data-test="bot-glance-close" :aria-label="text('close')" :title="text('close')" @click="hide(true)">
             <X :size="15" aria-hidden="true" />
           </button>
         </header>
@@ -394,11 +393,10 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .bot-glance { display: inline-flex; flex: none; }
-.bot-glance-trigger { display: inline-flex; align-items: center; gap: 0.375rem; min-height: 1.75rem; border: 1px solid var(--hairline); border-radius: 999px; background: transparent; color: var(--fg-muted); padding: 0 0.625rem; font: inherit; font-size: 0.75rem; font-weight: 550; white-space: nowrap; cursor: pointer; transition: background-color 120ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color 120ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color 120ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
-.bot-glance-trigger:hover, .bot-glance.is-open .bot-glance-trigger { background: var(--fill-hover); color: var(--fg); border-color: var(--hairline-strong); }
+.bot-glance-trigger { display: inline-grid; place-items: center; width: 1.75rem; height: 1.75rem; min-height: 1.75rem; flex: none; border: 1px solid transparent; border-radius: 0.4375rem; background: transparent; color: var(--fg-muted); padding: 0; font: inherit; cursor: pointer; transition: background-color 120ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color 120ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color 120ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
+.bot-glance-trigger:hover, .bot-glance.is-open .bot-glance-trigger { background: var(--fill-hover); color: var(--fg); border-color: var(--hairline); }
 .bot-glance-trigger:active { transform: scale(0.97); }
 .bot-glance-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.bot-glance-label { line-height: 1; }
 .bot-glance-pop-enter-active { transition: opacity 160ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform 160ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
 .bot-glance-pop-leave-active { transition: opacity 120ms var(--ease-exit, cubic-bezier(0.4, 0, 1, 1)), transform 120ms var(--ease-exit, cubic-bezier(0.4, 0, 1, 1)); }
 .bot-glance-pop-enter-from, .bot-glance-pop-leave-to { opacity: 0; transform: translateY(-4px) scale(0.96); }

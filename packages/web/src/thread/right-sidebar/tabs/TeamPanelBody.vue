@@ -1853,9 +1853,8 @@ onBeforeUnmount(() => {
           <section v-if="enabled && !hasPlan && !activeGoal" class="team-card team-ready" data-test="team-ready">
             <div class="team-ready-head">
               <h3>{{ t("team.readyTitle") }}</h3>
-              <button type="button" class="team-inline-button" data-test="team-refresh" :disabled="goalsLoading" :aria-label="t('team.refresh')" @click="refresh">
+              <button type="button" class="team-icon-button" data-test="team-refresh" :disabled="goalsLoading" :aria-label="t('team.refresh')" :title="t('team.refresh')" @click="refresh">
                 <RefreshCw :size="14" :class="{ 'is-spinning': goalsLoading }" aria-hidden="true" />
-                <span>{{ t("team.refresh") }}</span>
               </button>
             </div>
             <p>{{ t("team.readyBody") }}</p>
@@ -2076,6 +2075,7 @@ onBeforeUnmount(() => {
               class="team-icon-button"
               data-test="team-flows-refresh"
               :aria-label="t('team.refresh')"
+              :title="t('team.refresh')"
               :disabled="flowsLoading"
               @click="loadFlows"
             >

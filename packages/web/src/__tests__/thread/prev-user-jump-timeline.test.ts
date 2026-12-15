@@ -234,8 +234,12 @@ describe("ThreadTimeline previous-own-message chip", () => {
     // At the bottom: no jump-latest pill, chip rests unstacked in the corner.
     expect(wrapper.find('[data-test="jump-latest"]').exists()).toBe(false);
     expect(wrapper.get('[data-test="prev-message-jump"]').classes()).not.toContain("is-stacked");
-    // Scroll away from the bottom: pill appears and the chip stacks above it.
+    // Keep reading downward: the intent-driven disc appears and the chip stacks above it.
     stubScrollMetrics(wrapper, 0);
+    wrapper.get('[data-test="thread-timeline"]').trigger("scroll");
+    await rendered();
+    expect(wrapper.find('[data-test="jump-latest"]').exists()).toBe(false);
+    stubScrollMetrics(wrapper, 60);
     wrapper.get('[data-test="thread-timeline"]').trigger("scroll");
     await rendered();
     expect(wrapper.find('[data-test="jump-latest"]').exists()).toBe(true);

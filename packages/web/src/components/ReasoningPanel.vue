@@ -73,7 +73,7 @@ function toggle(): void {
       </span>
     </button>
     <Transition name="work-fold">
-      <p v-if="open" data-test="reasoning-body" class="work-body work-body-text my-1 border-l-2 border-hairline py-0.5 pl-3 text-ui leading-relaxed text-fg-muted">
+      <p v-if="open" data-test="reasoning-body" class="work-body work-body-text my-1 border-l-2 border-hairline py-0.5 pl-3 text-[12.5px] leading-[1.6] text-fg-muted">
         {{ reasoning }}
       </p>
     </Transition>

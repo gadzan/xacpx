@@ -100,30 +100,43 @@ afterEach(() => {
 });
 
 describe("topbar declutter", () => {
-  it("labels every topbar control and never leaves a bare icon wall", async () => {
+  it("iconifies every clear-action topbar control with a hover title and aria-label", async () => {
     const { wrapper } = await mountShell();
     const actions = wrapper.get(".workbench-toolbar-actions");
 
     const command = wrapper.get('[data-test="workbench-command-open"]');
-    expect(command.text()).toContain("Jump");
-    expect(command.get(".workbench-kbd").text()).toMatch(/⌘K|Ctrl\+K/);
-    expect(command.attributes("title")).toBe("Search and quick jump");
+    expect(command.text()).toBe("");
+    expect(command.find(".workbench-kbd").exists()).toBe(false);
+    expect(command.attributes("title")).toMatch(/^Search and quick jump \((⌘K|Ctrl\+K)\)$/);
+    expect(command.attributes("aria-label")).toBe(command.attributes("title"));
+    expect(command.find(".lucide-search").exists()).toBe(true);
 
-    expect(wrapper.get('[data-test="workbench-files-toggle"]').text()).toContain("Files");
-    expect(wrapper.get('[data-test="workbench-tool-terminal"]').text()).toContain("Terminal");
+    for (const [testId, label] of [
+      ["workbench-files-toggle", "Show files and Git"],
+      ["workbench-tool-terminal", "Toggle terminal"],
+      ["workbench-right-sidebar-toggle", "Expand right sidebar"],
+      ["workbench-new", "New thread"],
+    ] as const) {
+      const control = wrapper.get(`[data-test="${testId}"]`);
+      expect(control.text()).toBe("");
+      expect(control.attributes("title")).toBe(label);
+      expect(control.attributes("aria-label")).toBe(label);
+    }
 
     const toggle = wrapper.get('[data-test="workbench-more-toggle"]');
+    expect(toggle.text()).toBe("");
     expect(toggle.attributes("title")).toBe("More tools & preferences");
+    expect(toggle.attributes("aria-label")).toBe("More tools & preferences");
     expect(toggle.attributes("aria-haspopup")).toBe("menu");
     expect(toggle.attributes("aria-expanded")).toBe("false");
 
-    // The only icon-only control left is ···, which announces itself as a menu.
-    expect(actions.findAll(".workbench-icon")).toHaveLength(1);
-    for (const control of actions.findAll("button, a, kbd")) {
-      const label = control.attributes("aria-label") ?? "";
+    // Every pure-icon control must explain itself on hover and to assistive tech.
+    for (const control of actions.findAll("button, a")) {
       const text = control.text().trim();
-      const kind = control.element.tagName;
-      expect(kind === "KBD" || label.length > 0 || text.length > 0, control.html()).toBe(true);
+      if (text.length === 0) {
+        expect((control.attributes("title") ?? "").length, control.html()).toBeGreaterThan(0);
+        expect((control.attributes("aria-label") ?? "").length, control.html()).toBeGreaterThan(0);
+      }
     }
 
     // Desktop stays in the menu until it is open; no duplicate control exists.
@@ -147,7 +160,9 @@ describe("topbar declutter", () => {
 
     const busy = await mountShell({ interactions: [makeInteraction("t1")] });
     const pill = busy.wrapper.get('[data-test="workbench-inbox-open"]');
-    expect(pill.text()).toContain("Needs you");
+    expect(pill.text()).toBe("1");
+    expect(pill.attributes("title")).toBe("Needs you");
+    expect(pill.attributes("aria-label")).toBe("Needs you");
     expect(pill.get('[data-test="workbench-inbox-count"]').text()).toBe("1");
     await openMore(busy.wrapper);
     // The menu never repeats the pinned control.
@@ -169,7 +184,9 @@ describe("topbar declutter", () => {
     expect(wrapper.find('[data-test="workbench-more-menu"]').exists()).toBe(false);
     expect(wrapper.findAll('[data-test="workbench-tool-desktop"]')).toHaveLength(1);
     const pill = wrapper.get('[data-test="workbench-tool-desktop"]');
-    expect(pill.text()).toContain("Desktop");
+    expect(pill.text()).toBe("");
+    expect(pill.attributes("title")).toBe("Toggle desktop");
+    expect(pill.attributes("aria-label")).toBe("Toggle desktop");
     expect(pill.classes()).toContain("active");
     expect(pill.find(".lucide-monitor").exists()).toBe(true);
 

@@ -333,8 +333,8 @@ onBeforeUnmount(() => {
 .cv-bubble :deep(.stream-md:not(.tool-detail-markdown)) {
   min-width: 0;
   max-width: 100%;
-  font-size: 0.9375rem;
-  line-height: 1.62;
+  font-size: 0.875rem;
+  line-height: 1.6;
 }
 
 .cv-bubble :deep(.timeline-user-bubble) {

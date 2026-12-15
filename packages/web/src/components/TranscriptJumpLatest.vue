@@ -4,7 +4,7 @@ import { useI18n } from "vue-i18n";
 import { ArrowDown } from "lucide-vue-next";
 
 const props = defineProps<{ visible: boolean; unread?: number; locale?: string }>();
-const emit = defineEmits<{ jump: [] }>();
+const emit = defineEmits<{ jump: []; "pointer-enter": []; "pointer-leave": []; focus: []; blur: [] }>();
 const { locale: i18nLocale } = useI18n();
 
 const zh = computed(() => (props.locale ?? i18nLocale.value).toLowerCase().startsWith("zh"));
@@ -15,8 +15,8 @@ function copy(en: string, zhText: string): string {
 const unread = computed(() => Math.max(0, Math.floor(props.unread ?? 0)));
 const countText = computed(() => unread.value >= 100 ? "99+" : String(unread.value));
 const ariaLabel = computed(() => unread.value
-  ? (zh.value ? `${unread.value} 条新消息` : `${unread.value} new message${unread.value === 1 ? "" : "s"}`)
-  : copy("Back to latest", "回到底部"));
+  ? (zh.value ? `${unread.value} 条新消息 · 回到底部` : `${unread.value} new message${unread.value === 1 ? "" : "s"} · Back to bottom`)
+  : copy("Back to bottom", "回到底部"));
 
 /**
  * True for one settle window after a toast that had the pill lifted disappears.
@@ -65,13 +65,13 @@ onBeforeUnmount(() => {
       :aria-label="ariaLabel"
       :title="ariaLabel"
       @click="emit('jump')"
+      @mouseenter="emit('pointer-enter')"
+      @mouseleave="emit('pointer-leave')"
+      @focus="emit('focus')"
+      @blur="emit('blur')"
     >
-      <ArrowDown :size="14" aria-hidden="true" />
-      <span v-if="unread" class="jump-latest-count" data-test="jump-latest-count">{{ countText }}</span>
-      <span v-if="unread" class="jump-latest-copy" data-test="jump-latest-new" aria-hidden="true">
-        {{ copy("new", "新消息") }}
-      </span>
-      <span v-else data-test="jump-latest-label">{{ copy("Back to latest", "回到底部") }}</span>
+      <ArrowDown :size="16" aria-hidden="true" />
+      <span v-if="unread" class="jump-latest-badge" data-test="jump-latest-count" aria-hidden="true">{{ countText }}</span>
     </button>
   </Transition>
 </template>
@@ -84,67 +84,59 @@ onBeforeUnmount(() => {
   pointer-events: none;
   background: linear-gradient(to top, rgb(var(--c-bg)) 16%, rgb(var(--c-bg) / .82) 52%, rgb(var(--c-bg) / 0));
 }
+/* One floating arrow: no text pill, no inner medallion. The glass disc is the
+   whole target, the number badge (when present) is the only extra ink. */
 .jump-latest {
   position: absolute;
   inset: auto 0 calc(.75rem + env(safe-area-inset-bottom, 0px));
   z-index: 2;
-  display: flex;
-  width: max-content;
-  max-width: calc(100% - 1.5rem);
+  display: grid;
+  width: 2.75rem;
+  height: 2.75rem;
   min-height: 2.75rem;
-  align-items: center;
-  gap: .375rem;
+  place-items: center;
   margin: 0 auto;
+  padding: 0;
   border: 1px solid var(--glass-border);
-  border-radius: var(--r-pill);
+  border-radius: 999px;
   background: var(--glass-bg);
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   box-shadow: var(--glass-shadow);
-  padding: 0 .75rem 0 .5rem;
   color: var(--fg);
-  font: inherit;
-  font-size: .75rem;
-  font-weight: 550;
-  line-height: 1;
   cursor: pointer;
   transition: background-color var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .jump-latest :deep(svg) {
   display: block;
   flex: none;
-  width: 1.5rem;
-  height: 1.5rem;
-  padding: .1875rem;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: rgb(var(--c-accent-text));
-  transition: background-color var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+  transition: transform var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
-.jump-latest-count {
+.jump-latest-badge {
+  position: absolute;
+  top: -0.3125rem;
+  right: -0.3125rem;
   display: grid;
-  min-width: 1.375rem;
-  height: 1.375rem;
+  min-width: 1.125rem;
+  height: 1.125rem;
   place-items: center;
   border-radius: 999px;
   background: var(--accent);
-  padding: 0 .3125rem;
+  box-shadow: 0 0 0 2px var(--bg);
+  padding: 0 0.25rem;
   color: var(--on-accent, #fff);
-  font-size: .75rem;
+  font-size: 0.625rem;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
   line-height: 1;
-}
-.jump-latest-copy {
-  color: var(--fg-muted);
-  white-space: nowrap;
 }
 .jump-latest:hover {
   background-image: linear-gradient(var(--fill-hover), var(--fill-hover));
   box-shadow: var(--shadow-pop);
 }
 .jump-latest:hover :deep(svg) { transform: translateY(1px); }
-.jump-latest:active { transform: scale(.98); }
+.jump-latest:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.jump-latest:active { transform: scale(.96); }
 @keyframes jump-latest-lift {
   from { transform: translateY(4rem); }
   to { transform: translateY(0); }
@@ -154,13 +146,13 @@ onBeforeUnmount(() => {
   to { transform: translateY(0); }
 }
 @media (max-width: 720px) {
-  /* A toast spans nearly the full phone width just above the composer. Lift the pill over
-     that band while it is present instead of letting the toast cover it. The layout box
-     moves once — `bottom` is deliberately not transitioned, since animating it reflows the
-     transcript on every frame — and the visible motion is a transform, so it runs on the
-     compositor. The ascent is the lift keyframe above; when the toast goes, the pill's
-     own `bottom` returns instantly, so a settle keyframe plays the same 4rem in reverse
-     and the pill glides home instead of dropping. */
+  /* A toast spans nearly the full phone width just above the composer. Lift the
+     button over that band while it is present instead of letting the toast cover it.
+     The layout box moves once — `bottom` is deliberately not transitioned, since
+     animating it reflows the transcript on every frame — and the visible motion is
+     a transform, so it runs on the compositor. The ascent is the lift keyframe
+     above; when the toast goes, the button's own `bottom` returns instantly, so a
+     settle keyframe plays the same 4rem in reverse and it glides home. */
   body:has(.global-toast-host .global-toast) .jump-latest {
     bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
     animation: jump-latest-lift 220ms var(--ease);
@@ -175,7 +167,7 @@ onBeforeUnmount(() => {
   .jump-latest :deep(svg) { transition: none; }
   .jump-latest:hover :deep(svg) { transform: none; }
   .jump-latest:active { transform: none; }
-  /* No lift animation either: the pill simply sits in its lifted position. */
+  /* No lift animation either: the disc simply sits in its lifted position. */
   body:has(.global-toast-host .global-toast) .jump-latest { animation: none; }
   .jump-latest.is-settling { animation: none; }
 }

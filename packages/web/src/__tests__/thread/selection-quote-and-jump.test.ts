@@ -256,27 +256,36 @@ function event(id: string, seq: number, text: string): ThreadEvent {
 }
 
 describe("TranscriptJumpLatest + jump to latest", () => {
-  it("puts the 14px arrow first in an opaque h-8 rounded pill, preserves data tests and transitions", async () => {
+  it("keeps the soft scrim and renders one circular arrow button with title copy", async () => {
     const wrapper = track(mount(TranscriptJumpLatest, {
       props: { visible: true, unread: 3 },
       global: { stubs: { Transition: true } },
     }));
+    expect(wrapper.find(".jump-scrim").exists()).toBe(true);
     const button = wrapper.get('[data-test="jump-latest"]');
     const first = button.element.firstElementChild!;
     expect(first.tagName.toLowerCase()).toBe("svg");
-    expect(first.getAttribute("width")).toBe("14");
+    expect(first.getAttribute("width")).toBe("16");
     expect(wrapper.find('[data-test="jump-latest-count"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="jump-latest-label"]').exists()).toBe(false);
-    expect(button.attributes("aria-label")).toContain("3");
+    expect(wrapper.find('[data-test="jump-latest-new"]').exists()).toBe(false);
+    expect(button.text()).toBe("3");
+    expect(button.attributes("aria-label")).toBe("3 new messages · Back to bottom");
+    expect(button.attributes("title")).toBe("3 new messages · Back to bottom");
     await button.trigger("click");
     expect(wrapper.emitted("jump")).toHaveLength(1);
   });
 
-  it("uses the plain label when there are no unread messages", async () => {
+  it("uses only the arrow and its title when there are no unread messages", async () => {
     const wrapper = track(mount(TranscriptJumpLatest, { props: { visible: true }, global: { stubs: { Transition: true } } }));
-    expect(wrapper.find('[data-test="jump-latest-label"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="jump-latest-label"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="jump-latest-new"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="jump-latest-count"]').exists()).toBe(false);
-    expect(wrapper.find('[data-test="jump-latest"]').element.firstElementChild?.tagName.toLowerCase()).toBe("svg");
+    const button = wrapper.get('[data-test="jump-latest"]');
+    expect(button.text()).toBe("");
+    expect(button.attributes("aria-label")).toBe("Back to bottom");
+    expect(button.attributes("title")).toBe("Back to bottom");
+    expect(button.element.firstElementChild?.tagName.toLowerCase()).toBe("svg");
   });
 
   it("routes Ctrl+End only to the currently active visible pane in split mode", async () => {

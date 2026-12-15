@@ -72,25 +72,28 @@ const activityLabel = computed(() => props.activity === "running" ? labels.value
         class="glass-control mobile-session-circle"
         data-test="workbench-command-open"
         :aria-label="labels.search"
+        :title="labels.search"
         @click="emit('search')"
-      ><Search :size="18" /></button>
+      ><Search :size="18" aria-hidden="true" /></button>
       <button
         type="button"
         class="glass-control mobile-session-circle mobile-session-inbox"
         data-test="workbench-inbox-open"
         :aria-label="labels.inbox"
+        :title="labels.inbox"
         @click="emit('inbox')"
       >
-        <Inbox :size="18" />
-        <span v-if="inboxCount > 0" class="mobile-session-count" data-test="workbench-inbox-count">{{ inboxCount }}</span>
+        <Inbox :size="18" aria-hidden="true" />
+        <span v-if="inboxCount > 0" class="mobile-session-count" data-test="workbench-inbox-count" aria-hidden="true">{{ inboxCount }}</span>
       </button>
       <button
         type="button"
         class="glass-control mobile-session-circle"
         data-test="mobile-more"
         :aria-label="labels.more"
+        :title="labels.more"
         @click="emit('more')"
-      ><MoreHorizontal :size="20" /></button>
+      ><MoreHorizontal :size="20" aria-hidden="true" /></button>
     </template>
 
     <template v-else>
@@ -99,14 +102,16 @@ const activityLabel = computed(() => props.activity === "running" ? labels.value
         class="glass-control mobile-session-circle"
         data-test="mobile-back"
         :aria-label="labels.back"
+        :title="labels.back"
         :disabled="backDisabled"
         @click="emit('back')"
-      ><ArrowLeft :size="20" /></button>
+      ><ArrowLeft :size="20" aria-hidden="true" /></button>
       <button
         type="button"
         class="glass-control mobile-session-title"
         data-test="mobile-session-title"
         :aria-label="labels.switch"
+        :title="labels.switch"
         @click="emit('quick-switch')"
       >
         <span class="mobile-session-avatar ui-well">
@@ -152,18 +157,19 @@ const activityLabel = computed(() => props.activity === "running" ? labels.value
           :class="{ 'is-active': teamEnabled }"
           data-test="mobile-team-open"
           :data-team-mode="teamEnabled ? 'ready' : 'off'"
-          :aria-label="labels.team"
+          :aria-label="teamStateLabel"
           :title="teamStateLabel"
           :aria-pressed="teamEnabled"
           @click="emit('team')"
-        ><UsersRound :size="19" /></button>
+        ><UsersRound :size="19" aria-hidden="true" /></button>
         <button
           type="button"
           class="glass-control mobile-session-circle"
           data-test="mobile-more"
           :aria-label="labels.more"
+          :title="labels.more"
           @click="emit('more')"
-        ><MoreHorizontal :size="20" /></button>
+        ><MoreHorizontal :size="20" aria-hidden="true" /></button>
       </span>
     </template>
   </div>

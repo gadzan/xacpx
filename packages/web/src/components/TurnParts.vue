@@ -97,8 +97,8 @@ const items = computed<RenderItem[]>(() => {
 }
 
 .turn-markdown {
-  font-size: 0.9375rem;
-  line-height: 1.62;
+  font-size: 0.875rem;
+  line-height: 1.6;
 }
 
 .turn-markdown :deep(a),

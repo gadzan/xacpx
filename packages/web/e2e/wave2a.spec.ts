@@ -41,30 +41,82 @@ test("renders structured trace cards and follows new messages only at the bottom
   const timeline = page.getByTestId("thread-timeline");
   await expect.poll(() => timeline.evaluate((element) => element.scrollHeight > element.clientHeight + 100)).toBe(true);
   await page.waitForTimeout(150);
-  await timeline.evaluate((element) => {
-    element.scrollTop = 0;
-    element.dispatchEvent(new Event("scroll"));
-  });
-  await expect(page.getByTestId("jump-latest")).toBeVisible();
+  const scrollTo = async (top: number): Promise<void> => {
+    await timeline.evaluate((element, value) => {
+      element.scrollTop = value;
+      element.dispatchEvent(new Event("scroll"));
+    }, top);
+  };
 
-  // Settle the reading state at zero unread, then scroll up again.
-  await page.getByTestId("jump-latest").click();
-  await expect(page.getByTestId("jump-latest")).toBeHidden();
-  await timeline.evaluate((element) => {
-    element.scrollTop = 0;
-    element.dispatchEvent(new Event("scroll"));
-  });
-  await expect(page.getByTestId("jump-latest-label")).toContainText(/Latest|Bottom|底部/i);
+  // Settle at the live bottom once the bulk history arrives, clearing any unread.
+  await scrollTo(999999);
+  await expect(page.getByTestId("jump-latest")).toHaveCount(0);
 
+  // Reading upward must not raise the disc; a trace frame must not invent unread.
+  await scrollTo(0);
+  await expect(page.getByTestId("jump-latest")).toHaveCount(0);
+  await expect(page.locator(".jump-scrim")).toHaveCount(0);
   hub.emitThread("t1", "trace", { stream: { type: "prompt.thought", text: "A trace must not count as a new message" } });
   await page.waitForTimeout(150);
-  await expect(page.getByTestId("jump-latest-label")).toBeVisible();
+  await expect(page.getByTestId("jump-latest")).toHaveCount(0);
   expect(await timeline.evaluate((element) => element.scrollTop)).toBe(0);
 
+  // New messages away from the bottom expose the unread corner badge; jump clears it.
   hub.emitThread("t1", "message", { text: "One unread message", role: "assistant" });
   await expect(page.getByTestId("jump-latest-count")).toContainText("1");
-
+  await expect(page.getByTestId("jump-latest")).toHaveAttribute("title", "1 new message · Back to bottom");
+  await expect(page.getByTestId("jump-latest")).toHaveAttribute("aria-label", "1 new message · Back to bottom");
   await page.getByTestId("jump-latest").click();
   await expect(page.getByTestId("jump-latest")).toBeHidden();
   await expect.poll(() => timeline.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop)).toBeLessThan(5);
+
+  // Up again, then a real downward delta (> 1px) reveals the pure icon disc.
+  await scrollTo(0);
+  await expect(page.getByTestId("jump-latest")).toHaveCount(0);
+  await scrollTo(160);
+  const disc = page.getByTestId("jump-latest");
+  await expect(disc).toBeVisible();
+  await expect(page.locator(".jump-scrim")).toBeVisible();
+  await expect(disc).toHaveText("");
+  await expect(disc.locator("svg")).toHaveCount(1);
+  await expect(disc).toHaveAttribute("title", "Back to bottom");
+  await expect(disc).toHaveAttribute("aria-label", "Back to bottom");
+  await expect(disc.locator('[data-test="jump-latest-label"]')).toHaveCount(0);
+});
+
+test("a real mouse wheel down reveals the jump disc and scrim after reading up", async ({ page, hub }) => {
+  await boot(page);
+  await openThread(page);
+  for (let index = 0; index < 30; index += 1) {
+    hub.emitThread("t1", "message", { text: `Wheel history line ${index}`, role: "assistant" });
+  }
+  await expect(page.getByTestId("thread-timeline")).toContainText("Wheel history line 29");
+
+  const timeline = page.getByTestId("thread-timeline");
+  await expect.poll(() => timeline.evaluate((element) => element.scrollHeight > element.clientHeight + 300)).toBe(true);
+  // Start pinned at the live bottom so the wheel has room to read upward.
+  await timeline.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+    element.dispatchEvent(new Event("scroll"));
+  });
+  await expect(page.getByTestId("jump-latest")).toHaveCount(0);
+
+  const box = await timeline.boundingBox();
+  if (!box) throw new Error("timeline has no box");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, -400);
+  await expect.poll(() => timeline.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop)).toBeGreaterThan(100);
+  await expect(page.getByTestId("jump-latest")).toHaveCount(0);
+  await expect(page.locator(".jump-scrim")).toHaveCount(0);
+
+  // +90 real Chromium wheel delta: the passive armAutoLoad callback runs after
+  // scrollTop already advanced, so it must not re-base lastScrollTop.
+  await page.mouse.wheel(0, 90);
+  await expect(page.getByTestId("jump-latest")).toBeVisible();
+  await expect(page.locator(".jump-scrim")).toBeVisible();
+  const disc = page.getByTestId("jump-latest");
+  await expect(disc).toHaveText("");
+  await expect(disc.locator("svg")).toHaveCount(1);
+  await expect(disc).toHaveAttribute("title", "Back to bottom");
+  await expect(disc).toHaveAttribute("aria-label", "Back to bottom");
 });
