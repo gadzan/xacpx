@@ -1,0 +1,569 @@
+import { Service } from "cordis";
+
+import type { DbService } from "../../../threads/db.js";
+import type { Thread, ThreadDirectedDeliveryPort, ThreadService } from "../../../threads/types.js";
+import type { Context } from "../../context.js";
+import {
+  TEAM_INTERNAL_USAGE,
+  type TeamGoal,
+  type TeamGoalOutcome,
+  type TeamGoalReport,
+  type TeamGoalTask,
+  type TeamRole,
+  type TeamTaskRun,
+  type TeamTaskRunBinding,
+} from "./ids.js";
+import type { TeamStore } from "./team-store.js";
+
+export interface TeamExecutionOptions {
+  store: TeamStore;
+  db: DbService;
+  threads: ThreadService;
+  getDelivery: () => ThreadDirectedDeliveryPort | undefined;
+  instanceId: () => string;
+}
+
+interface ResolvedTarget {
+  threadId: string;
+  memberId: string;
+}
+
+interface TurnOutcome {
+  terminal: boolean;
+  status?: "succeeded" | "failed";
+  resultText?: string;
+  error?: string;
+}
+
+const TERMINAL_TASK_STATUSES = new Set(["succeeded", "failed", "blocked"]);
+const TERMINAL_TURN_STATUSES = new Set(["completed", "failed", "cancelled", "indeterminate"]);
+const REMOVAL_BARRIERS = new Set(["deleting", "indeterminate", "retired"]);
+const MAX_RESULT_CHARS = 16_000;
+
+const nowIso = (): string => new Date().toISOString();
+
+function goalTaskRequestId(goalId: string, taskId: string): string {
+  return `team-task:${goalId}:${taskId}`;
+}
+
+function goalReportRequestId(goalId: string): string {
+  return `team-report:${goalId}`;
+}
+
+function recordOf(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function truncateResult(text: string): string {
+  return text.length > MAX_RESULT_CHARS ? `${text.slice(0, MAX_RESULT_CHARS)}…[truncated]` : text;
+}
+
+function roleInstructions(role: TeamRole): string {
+  const title = role.title.trim();
+  const responsibility = role.responsibility?.trim();
+  const parts: string[] = [];
+  if (title) parts.push(`Role: ${title}`);
+  if (responsibility) parts.push(`Responsibility: ${responsibility}`);
+  return parts.join("\n") || role.key;
+}
+
+/**
+ * Host-only team executor: turns a verified stored plan into directed runs on
+ * the existing scheduler/queue, waits for dependencies, and returns one final
+ * report to the plan's authoritative initiating Lead member. It is never
+ * registered as a public RPC and never chooses targets from text or metadata.
+ */
+export class TeamExecutionService extends Service {
+  private readonly queues = new Map<string, Promise<void>>();
+
+  constructor(ctx: Context, private readonly options: TeamExecutionOptions) {
+    super(ctx, "teamExecution");
+    ctx.on("thread/after-turn", (event) => { void this.onTurnSettled(event.turnId); });
+    ctx.on("thread/work-item.settled", (event) => { void this.onTurnSettled(event.turnId); });
+  }
+
+  /** Host/in-process advance entry; repeated calls and duplicate events are serialized and idempotent. */
+  refreshGoal(goalId: string): Promise<void> {
+    const previous = this.queues.get(goalId) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(() => this.advanceOnce(goalId)).catch((error) => {
+      this.ctx.logger.warn(error);
+    }).finally(() => {
+      if (this.queues.get(goalId) === next) this.queues.delete(goalId);
+    });
+    this.queues.set(goalId, next);
+    return next;
+  }
+
+  advance(goalId: string): Promise<void> {
+    return this.refreshGoal(goalId);
+  }
+
+  taskRuns(goalId: string): TeamTaskRun[] {
+    return this.options.store.taskRuns(goalId);
+  }
+
+  report(goalId: string): TeamGoalReport | undefined {
+    return this.options.store.report(goalId);
+  }
+
+  private localInstance(): string {
+    return this.options.instanceId();
+  }
+
+  private async onTurnSettled(turnId: string): Promise<void> {
+    const owner = this.options.store.findGoalByTaskTurn(turnId);
+    if (!owner || owner.instanceId !== this.localInstance()) return;
+    await this.refreshGoal(owner.goalId);
+  }
+
+  private async advanceOnce(goalId: string): Promise<void> {
+    const local = this.localInstance();
+    const goal = this.options.store.get(local, goalId);
+    if (!goal || !goal.plan || goal.tasks.length === 0) return;
+    if (this.options.store.report(goalId)) return;
+    const runs = new Map(this.options.store.taskRuns(goalId).map((run) => [run.taskId, run]));
+    this.syncRuns(goalId, runs);
+
+    for (const task of goal.tasks) {
+      if (runs.has(task.id)) continue;
+      const dependencies = task.dependsOn.map((dep) => runs.get(dep));
+      if (dependencies.some((run) => run === undefined)) continue;
+      if (dependencies.some((run) => !TERMINAL_TASK_STATUSES.has(run!.status))) continue;
+      if (dependencies.some((run) => run!.status !== "succeeded")) {
+        const role = goal.roles.find((entry) => entry.key === task.roleId);
+        const bindingKind = role ? this.safeBindingKind(role) : "auto";
+        const blocked = this.options.store.createTaskRun({
+          goalId, taskId: task.id, roleKey: task.roleId, bindingKind,
+          requestId: goalTaskRequestId(goalId, task.id), status: "blocked",
+          error: "dependency-failed", now: nowIso(),
+        });
+        runs.set(task.id, blocked);
+        continue;
+      }
+      const role = goal.roles.find((entry) => entry.key === task.roleId);
+      if (!role) {
+        runs.set(task.id, this.failedRun(goalId, task, "auto", "role-not-found"));
+        continue;
+      }
+      let bindingKind: TeamTaskRunBinding;
+      try {
+        bindingKind = this.bindingKind(role);
+      } catch (error) {
+        runs.set(task.id, this.failedRun(goalId, task, "auto", errorMessage(error)));
+        continue;
+      }
+      const requestId = goalTaskRequestId(goalId, task.id);
+      const dispatching = this.options.store.createTaskRun({
+        goalId, taskId: task.id, roleKey: role.key, bindingKind,
+        requestId, status: "dispatching", now: nowIso(),
+      });
+      runs.set(task.id, dispatching);
+      try {
+        const target = this.prepareTarget(goal, role);
+        const delivery = this.options.getDelivery();
+        if (!delivery) throw new Error("directed-delivery-unavailable");
+        const text = this.taskPrompt(goal, task, role);
+        const delivered = await delivery.deliver({
+          instanceId: local,
+          threadId: target.threadId,
+          memberId: target.memberId,
+          text,
+          requestId,
+          source: "team",
+        });
+        if (delivered.memberId !== target.memberId) {
+          throw new Error("directed-delivery-target-mismatch");
+        }
+        this.options.store.markTaskDispatched(goalId, task.id, {
+          targetThreadId: target.threadId,
+          targetMemberId: target.memberId,
+          turnId: delivered.turnId,
+          workItemId: delivered.workItemId,
+          now: nowIso(),
+        });
+        const updated = this.options.store.taskRun(goalId, task.id);
+        if (updated) runs.set(task.id, updated);
+      } catch (error) {
+        this.options.store.settleTaskRun(goalId, task.id, {
+          status: "failed", error: errorMessage(error), now: nowIso(),
+        });
+        const updated = this.options.store.taskRun(goalId, task.id);
+        if (updated) runs.set(task.id, updated);
+      }
+    }
+
+    const all = goal.tasks.map((task) => runs.get(task.id));
+    if (all.some((run) => run === undefined || !TERMINAL_TASK_STATUSES.has(run.status))) return;
+    const outcome: TeamGoalOutcome = all.every((run) => run!.status === "succeeded") ? "completed" : "failed";
+    await this.deliverReport(goal, outcome, runs);
+  }
+
+  private failedRun(goalId: string, task: TeamGoalTask, bindingKind: TeamTaskRunBinding, error: string): TeamTaskRun {
+    const now = nowIso();
+    const requestId = goalTaskRequestId(goalId, task.id);
+    this.options.store.createTaskRun({
+      goalId, taskId: task.id, roleKey: task.roleId, bindingKind, requestId, status: "dispatching", now,
+    });
+    this.options.store.settleTaskRun(goalId, task.id, { status: "failed", error, now });
+    return this.options.store.taskRun(goalId, task.id)!;
+  }
+
+  private bindingKind(role: TeamRole): TeamTaskRunBinding {
+    if (role.memberId && role.executionThreadId) {
+      throw new Error("invalid-role-binding: member and internal thread bindings are mutually exclusive");
+    }
+    if (role.memberId) return "manual";
+    if (role.executionThreadId) return "auto";
+    throw new Error("invalid-role-binding: role has no executable binding");
+  }
+
+  private safeBindingKind(role: TeamRole): TeamTaskRunBinding {
+    return role.memberId && !role.executionThreadId ? "manual" : "auto";
+  }
+
+  private syncRuns(goalId: string, runs: Map<string, TeamTaskRun>): void {
+    for (const run of [...runs.values()]) {
+      if (run.status !== "dispatched" || !run.turnId || !run.workItemId) continue;
+      const outcome = this.readOutcome(run.turnId, run.workItemId);
+      if (!outcome.terminal || !outcome.status) continue;
+      this.options.store.settleTaskRun(goalId, run.taskId, {
+        status: outcome.status,
+        ...(outcome.resultText !== undefined ? { resultText: outcome.resultText } : {}),
+        ...(outcome.error !== undefined ? { error: outcome.error } : {}),
+        now: nowIso(),
+      });
+      const updated = this.options.store.taskRun(goalId, run.taskId);
+      if (updated) runs.set(run.taskId, updated);
+    }
+  }
+
+  private readOutcome(turnId: string, workItemId: string): TurnOutcome {
+    const data = this.options.db.transaction((db) => ({
+      turn: db.get<{ id: string; thread_id: string; status: string }>(
+        "SELECT id, thread_id, status FROM turns WHERE id = ?", [turnId],
+      ),
+      item: db.get<{ id: string; turn_id: string; status: string }>(
+        "SELECT id, turn_id, status FROM work_items WHERE id = ?", [workItemId],
+      ),
+      attempt: db.get<{ status: string; result_json: string | null }>(
+        "SELECT status, result_json FROM attempts WHERE work_item_id = ? ORDER BY updated_at DESC, id DESC LIMIT 1",
+        [workItemId],
+      ),
+    }), "deferred");
+    if (!data.turn || !data.item) {
+      return { terminal: true, status: "failed", error: "execution-record-missing" };
+    }
+    if (data.item.turn_id !== turnId) {
+      return { terminal: true, status: "failed", error: "execution-record-mismatch" };
+    }
+    if (!TERMINAL_TURN_STATUSES.has(data.turn.status) || !TERMINAL_TURN_STATUSES.has(data.item.status)) {
+      return { terminal: false };
+    }
+    let resultText: string | undefined;
+    let failure: string | undefined;
+    let invalidResult = false;
+    if (data.attempt?.result_json) {
+      try {
+        const parsed = recordOf(JSON.parse(data.attempt.result_json));
+        const result = parsed.result;
+        if (typeof result === "string") {
+          resultText = result;
+        } else {
+          const resultRecord = recordOf(result);
+          if (typeof resultRecord.text === "string") resultText = resultRecord.text;
+          if (typeof resultRecord.error === "string") failure = resultRecord.error;
+          else if (typeof resultRecord.code === "string") failure = resultRecord.code;
+        }
+      } catch {
+        // A malformed result is never treated as success.
+        invalidResult = true;
+        failure = "execution-result-invalid";
+      }
+    }
+    const success = data.item.status === "completed" && data.turn.status === "completed"
+      && data.attempt?.status === "completed" && !invalidResult && failure === undefined;
+    if (!success) {
+      return {
+        terminal: true,
+        status: "failed",
+        ...(resultText !== undefined ? { resultText: truncateResult(resultText) } : {}),
+        error: failure ?? `execution-${data.item.status}-${data.turn.status}`,
+      };
+    }
+    return {
+      terminal: true,
+      status: "succeeded",
+      ...(resultText !== undefined ? { resultText: truncateResult(resultText) } : {}),
+    };
+  }
+
+  private prepareTarget(goal: TeamGoal, role: TeamRole): ResolvedTarget {
+    if (role.memberId && role.executionThreadId) {
+      throw new Error("invalid-role-binding: member and internal thread bindings are mutually exclusive");
+    }
+    if (role.memberId) return this.prepareManualTarget(goal, role.memberId);
+    if (role.executionThreadId) return this.prepareAutoTarget(goal, role);
+    throw new Error("invalid-role-binding: role has no executable binding");
+  }
+
+  private prepareManualTarget(goal: TeamGoal, memberId: string): ResolvedTarget {
+    const thread = this.options.threads.getThread(goal.leadThreadId);
+    this.assertThreadUsable(thread);
+    this.assertLocalThread(thread);
+    this.assertWorkspaceAccess(thread);
+    const member = this.options.db.transaction((db) => db.get<{
+      id: string; role: string; enabled: number; removal_phase: string; agent: string;
+    }>(`SELECT m.id, m.role, m.enabled, p.removal_phase, p.agent
+        FROM members m JOIN profiles p ON p.id = m.profile_id
+        WHERE m.id = ? AND m.thread_id = ?`, [memberId, thread.id]), "deferred");
+    if (!member || member.enabled !== 1 || (member.role !== "lead" && member.role !== "member")
+      || REMOVAL_BARRIERS.has(member.removal_phase)) {
+      throw new Error("member-not-qualified");
+    }
+    if (!member.agent || member.agent.trim().length === 0) throw new Error("member-agent-missing");
+    return { threadId: thread.id, memberId: member.id };
+  }
+
+  private prepareAutoTarget(goal: TeamGoal, role: TeamRole): ResolvedTarget {
+    const threadId = role.executionThreadId!;
+    const thread = this.options.threads.getThread(threadId);
+    if (thread.usage !== TEAM_INTERNAL_USAGE) throw new Error("execution-thread-not-internal");
+    const settings = recordOf(thread.policy.settings);
+    if (settings.teamGoalId !== goal.id || settings.teamRoleKey !== role.key) {
+      throw new Error("execution-thread-mismatch");
+    }
+    if (thread.workspaceId !== goal.executionWorkspaceId) throw new Error("execution-project-mismatch");
+    this.assertThreadUsable(thread);
+    this.assertLocalThread(thread);
+    this.assertWorkspaceAccess(thread);
+    const desired = this.desiredExecution(goal, role);
+    const member = this.ensureAutoMember(thread, role, desired);
+    return { threadId: thread.id, memberId: member.id };
+  }
+
+  private desiredExecution(goal: TeamGoal, role: TeamRole): { agent: string; driver: string; model?: string; effort?: string } {
+    const explicitAgent = role.execution?.agent?.trim();
+    const explicitModel = role.execution?.model?.trim();
+    const explicitEffort = role.execution?.effort?.trim();
+    if (explicitAgent) {
+      return {
+        agent: explicitAgent,
+        driver: explicitAgent,
+        ...(explicitModel ? { model: explicitModel } : {}),
+        ...(explicitEffort ? { effort: explicitEffort } : {}),
+      };
+    }
+    const lead = this.options.db.transaction((db) => db.get<{ agent: string; driver: string }>(
+      `SELECT p.agent, p.driver FROM members m JOIN profiles p ON p.id = m.profile_id
+       WHERE m.thread_id = ? AND m.role = 'lead' AND m.enabled = 1
+         AND p.removal_phase NOT IN ('deleting', 'indeterminate', 'retired')
+       ORDER BY m.id LIMIT 1`, [goal.leadThreadId],
+    ), "deferred");
+    const agent = lead?.agent?.trim();
+    if (!agent) throw new Error("auto-role-agent-unavailable");
+    return {
+      agent,
+      driver: lead?.driver?.trim() || agent,
+      ...(explicitModel ? { model: explicitModel } : {}),
+      ...(explicitEffort ? { effort: explicitEffort } : {}),
+    };
+  }
+
+  private ensureAutoMember(thread: Thread, role: TeamRole, desired: { agent: string; driver: string; model?: string; effort?: string }): { id: string } {
+    const existing = this.options.db.transaction((db) => db.get<{ id: string }>(
+      `SELECT m.id FROM members m JOIN profiles p ON p.id = m.profile_id
+       WHERE m.thread_id = ? AND m.enabled = 1 AND m.role IN ('lead', 'member')
+         AND p.agent = ? AND p.removal_phase NOT IN ('deleting', 'indeterminate', 'retired')
+         AND (? IS NULL OR p.model = ?) AND (? IS NULL OR p.effort = ?)
+       ORDER BY m.id LIMIT 1`,
+      [thread.id, desired.agent, desired.model ?? null, desired.model ?? null, desired.effort ?? null, desired.effort ?? null],
+    ), "deferred");
+    if (existing) return existing;
+    const profile = this.options.threads.createProfile({
+      name: role.title.slice(0, 200),
+      agent: desired.agent,
+      driver: desired.driver,
+      workspaceId: thread.workspaceId,
+      ...(desired.model ? { model: desired.model } : {}),
+      ...(desired.effort ? { effort: desired.effort } : {}),
+      persona: role.title.slice(0, 200),
+      instructions: roleInstructions(role),
+    });
+    const member = this.options.threads.addMember({
+      threadId: thread.id,
+      profileId: profile.id,
+      role: "member",
+    });
+    return { id: member.id };
+  }
+
+  private assertThreadUsable(thread: Thread): void {
+    if (thread.archived) throw new Error("thread-archived");
+    if (thread.policy.status === "deleting") throw new Error("thread-deleting");
+  }
+
+  private assertLocalThread(thread: Thread): void {
+    const local = this.localInstance();
+    const normalize = (value: string | undefined): string | undefined =>
+      value === undefined ? undefined : value === "local" ? local : value;
+    const policyInstance = typeof thread.policy.instanceId === "string"
+      ? normalize(thread.policy.instanceId)
+      : local;
+    if (policyInstance !== local) throw new Error("thread-instance-mismatch");
+    if (thread.executionInstanceId !== undefined) {
+      const executionInstance = normalize(thread.executionInstanceId);
+      if (executionInstance !== local) throw new Error("remote-execution-unsupported");
+    }
+    const switchTarget = recordOf(thread.switchTarget);
+    if (typeof switchTarget.executionInstanceId === "string") {
+      const switchInstance = normalize(switchTarget.executionInstanceId);
+      if (switchInstance !== local) throw new Error("remote-execution-unsupported");
+    }
+    const workspace = this.options.db.transaction((db) => db.get<{ execution_instance_id: string | null }>(
+      "SELECT execution_instance_id FROM workspaces WHERE id = ?", [thread.workspaceId],
+    ), "deferred");
+    if (!workspace) throw new Error("workspace-not-found");
+    if (workspace.execution_instance_id !== null) {
+      const workspaceInstance = normalize(workspace.execution_instance_id);
+      if (workspaceInstance !== local) throw new Error("remote-execution-unsupported");
+    }
+  }
+
+  private assertWorkspaceAccess(thread: Thread): void {
+    try {
+      this.options.threads.assertThreadCreatable({
+        kind: thread.kind,
+        workspaceId: thread.workspaceId,
+        threadId: thread.id,
+        ...(thread.parentThreadId ? { parentThreadId: thread.parentThreadId } : {}),
+      });
+    } catch (error) {
+      throw new Error(`workspace-not-authorized: ${errorMessage(error)}`);
+    }
+  }
+
+  private taskPrompt(goal: TeamGoal, task: TeamGoalTask, role: TeamRole): string {
+    const lines = [
+      `[Team task] ${task.id}: ${task.title}`,
+      `Goal: ${goal.id} — ${goal.title}`,
+      `Role: ${role.key} (${role.title})`,
+      ...(role.responsibility ? [`Responsibility: ${role.responsibility}`] : []),
+      ...(task.dependsOn.length > 0 ? [`Completed dependencies: ${task.dependsOn.join(", ")}`] : []),
+      "Execute only this assignment and return a concise result.",
+    ];
+    return lines.join("\n");
+  }
+
+  private resolveInitiator(goal: TeamGoal): { ok: true; threadId: string; memberId: string } | { ok: false; reason: string } {
+    const turnId = goal.plan?.turnId;
+    const attemptId = goal.plan?.attemptId;
+    if (!turnId || !attemptId) return { ok: false, reason: "plan-attribution-missing" };
+    const row = this.options.db.transaction((db) => db.get<{
+      member_id: string;
+      work_turn_id: string;
+      work_thread_id: string;
+      turn_thread_id: string;
+      member_thread_id: string;
+      member_enabled: number;
+      member_role: string;
+      thread_archived: number;
+      thread_policy_json: string;
+    }>(`SELECT w.member_id, w.turn_id AS work_turn_id, w.thread_id AS work_thread_id,
+          t.thread_id AS turn_thread_id, m.thread_id AS member_thread_id,
+          m.enabled AS member_enabled, m.role AS member_role,
+          th.archived AS thread_archived, th.policy_json AS thread_policy_json
+        FROM attempts a
+        JOIN work_items w ON w.id = a.work_item_id
+        JOIN turns t ON t.id = w.turn_id
+        JOIN members m ON m.id = w.member_id
+        JOIN threads th ON th.id = w.thread_id
+        WHERE a.id = ? AND t.id = ?`, [attemptId, turnId]), "deferred");
+    if (!row) return { ok: false, reason: "initiator-unavailable" };
+    if (row.work_turn_id !== turnId
+      || row.work_thread_id !== goal.leadThreadId
+      || row.turn_thread_id !== goal.leadThreadId
+      || row.member_thread_id !== goal.leadThreadId) {
+      return { ok: false, reason: "initiator-chain-mismatch" };
+    }
+    if (row.member_enabled !== 1 || row.member_role !== "lead") {
+      return { ok: false, reason: "initiator-not-qualified" };
+    }
+    if (row.thread_archived !== 0) return { ok: false, reason: "initiator-thread-archived" };
+    try {
+      const policy = recordOf(JSON.parse(row.thread_policy_json));
+      if (policy.status === "deleting") return { ok: false, reason: "initiator-thread-deleting" };
+      const thread = this.options.threads.getThread(goal.leadThreadId);
+      this.assertThreadUsable(thread);
+      this.assertLocalThread(thread);
+      this.assertWorkspaceAccess(thread);
+    } catch (error) {
+      return { ok: false, reason: `initiator-unavailable:${errorMessage(error)}` };
+    }
+    return { ok: true, threadId: goal.leadThreadId, memberId: row.member_id };
+  }
+
+  private reportText(goal: TeamGoal, outcome: TeamGoalOutcome, runs: Map<string, TeamTaskRun>): string {
+    const lines = [
+      `[Team result] ${goal.title}`,
+      `Goal: ${goal.id}`,
+      `Outcome: ${outcome}`,
+      `Plan: ${goal.plan?.source ?? "unknown"}`,
+      "Tasks:",
+    ];
+    for (const task of goal.tasks) {
+      const run = runs.get(task.id);
+      const role = goal.roles.find((entry) => entry.key === task.roleId);
+      lines.push(`- ${task.id} [${task.roleId}${role ? `/${role.title}` : ""}]: ${run?.status ?? "missing"}`);
+      if (run?.resultText) lines.push(`  Result: ${run.resultText}`);
+      if (run?.error) lines.push(`  Error: ${run.error}`);
+    }
+    return lines.join("\n");
+  }
+
+  private async deliverReport(goal: TeamGoal, outcome: TeamGoalOutcome, runs: Map<string, TeamTaskRun>): Promise<void> {
+    if (this.options.store.report(goal.id)) return;
+    const requestId = goalReportRequestId(goal.id);
+    const resolved = this.resolveInitiator(goal);
+    if (!resolved.ok) {
+      this.options.store.recordReport({
+        goalId: goal.id, outcome, status: "unreturned", requestId,
+        reason: resolved.reason, now: nowIso(),
+      });
+      return;
+    }
+    const delivery = this.options.getDelivery();
+    if (!delivery) {
+      this.options.store.recordReport({
+        goalId: goal.id, outcome, status: "unreturned", requestId,
+        reason: "directed-delivery-unavailable", now: nowIso(),
+      });
+      return;
+    }
+    const text = this.reportText(goal, outcome, runs);
+    try {
+      const delivered = await delivery.deliver({
+        instanceId: this.localInstance(),
+        threadId: resolved.threadId,
+        memberId: resolved.memberId,
+        text,
+        requestId,
+        source: "team-report",
+      });
+      this.options.store.recordReport({
+        goalId: goal.id, outcome, status: "reported", requestId,
+        turnId: delivered.turnId, workItemId: delivered.workItemId, now: nowIso(),
+      });
+    } catch (error) {
+      this.options.store.recordReport({
+        goalId: goal.id, outcome, status: "unreturned", requestId,
+        reason: errorMessage(error), now: nowIso(),
+      });
+    }
+  }
+}

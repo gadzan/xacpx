@@ -4,7 +4,7 @@ import { RpcError, defineRpc, s } from "@ganglion/xacpx-relay-protocol";
 
 import type { DbService } from "../../../threads/db.js";
 import { toThread, type ThreadRow } from "../../../threads/rows.js";
-import type { Thread, ThreadService } from "../../../threads/types.js";
+import type { Thread, ThreadDirectedDeliveryPort, ThreadService } from "../../../threads/types.js";
 import type { Context } from "../../context.js";
 import { assertLocalInstance, type KernelPlugin } from "../shared.js";
 import {
@@ -23,6 +23,7 @@ import {
   type TrustedTeamPlanRecord,
 } from "./ids.js";
 import { TeamStore } from "./team-store.js";
+import { TeamExecutionService } from "./team-execution.js";
 
 export interface TeamPluginOptions {
   instanceId?: string;
@@ -271,6 +272,14 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
   const local = (): string => options.getInstanceId?.() ?? options.instanceId ?? "local";
   if (!ctx.storage) throw new RpcError("plugin-storage-unavailable", "team mode requires plugin storage");
   const store = new TeamStore(ctx.storage.openSqlite("team"));
+  // Host-only execution port (no public RPC); a host gate advances a recorded plan through it.
+  new TeamExecutionService(ctx, {
+    store,
+    db,
+    threads,
+    getDelivery: () => (ctx.get("threads", false) as { directedDelivery?: ThreadDirectedDeliveryPort } | undefined)?.directedDelivery,
+    instanceId: local,
+  });
 
   const readLeadThread = (instanceId: string, threadId: string): Thread => {
     assertLocalInstance(instanceId, local());

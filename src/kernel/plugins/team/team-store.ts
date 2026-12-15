@@ -1,10 +1,16 @@
 import type { PluginSqliteDb } from "../../plugin-storage.js";
 import type {
   TeamGoal,
+  TeamGoalOutcome,
   TeamGoalPlan,
+  TeamGoalReport,
+  TeamGoalReportStatus,
   TeamGoalTask,
   TeamRole,
   TeamRoleExecution,
+  TeamTaskRun,
+  TeamTaskRunBinding,
+  TeamTaskRunStatus,
 } from "./ids.js";
 
 interface GoalRow {
@@ -92,6 +98,35 @@ export interface TeamPlanBatchRecord {
   roles: TeamPlanBatchRole[];
 }
 
+interface TaskRunRow {
+  goal_id: string;
+  task_id: string;
+  role_key: string;
+  binding_kind: TeamTaskRunBinding;
+  request_id: string;
+  status: TeamTaskRunStatus;
+  target_thread_id: string | null;
+  target_member_id: string | null;
+  turn_id: string | null;
+  work_item_id: string | null;
+  result_text: string | null;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface ReportRow {
+  goal_id: string;
+  outcome: TeamGoalOutcome;
+  status: TeamGoalReportStatus;
+  request_id: string;
+  turn_id: string | null;
+  work_item_id: string | null;
+  reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS team_goals (
   id TEXT PRIMARY KEY,
@@ -170,6 +205,35 @@ CREATE TABLE IF NOT EXISTS team_plan_batch_roles (
   responsibility TEXT NOT NULL,
   PRIMARY KEY(goal_id, batch_seq, role_key)
 );
+CREATE TABLE IF NOT EXISTS team_task_runs (
+  goal_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  role_key TEXT NOT NULL,
+  binding_kind TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  target_thread_id TEXT,
+  target_member_id TEXT,
+  turn_id TEXT,
+  work_item_id TEXT,
+  result_text TEXT,
+  error TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(goal_id, task_id)
+);
+CREATE INDEX IF NOT EXISTS idx_team_task_runs_turn ON team_task_runs(turn_id);
+CREATE TABLE IF NOT EXISTS team_goal_reports (
+  goal_id TEXT PRIMARY KEY,
+  outcome TEXT NOT NULL,
+  status TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  turn_id TEXT,
+  work_item_id TEXT,
+  reason TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 `;
 
 function toPlan(row: PlanRow): TeamGoalPlan {
@@ -244,6 +308,39 @@ export interface InsertGoalInput {
   roles: readonly TeamRole[];
   plan?: TeamGoalPlan;
   tasks?: readonly TeamGoalTask[];
+}
+
+function toTaskRun(row: TaskRunRow): TeamTaskRun {
+  return {
+    goalId: row.goal_id,
+    taskId: row.task_id,
+    roleKey: row.role_key,
+    bindingKind: row.binding_kind,
+    requestId: row.request_id,
+    status: row.status,
+    ...(row.target_thread_id ? { targetThreadId: row.target_thread_id } : {}),
+    ...(row.target_member_id ? { targetMemberId: row.target_member_id } : {}),
+    ...(row.turn_id ? { turnId: row.turn_id } : {}),
+    ...(row.work_item_id ? { workItemId: row.work_item_id } : {}),
+    ...(row.result_text ? { resultText: row.result_text } : {}),
+    ...(row.error ? { error: row.error } : {}),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function toReport(row: ReportRow): TeamGoalReport {
+  return {
+    goalId: row.goal_id,
+    outcome: row.outcome,
+    status: row.status,
+    requestId: row.request_id,
+    ...(row.turn_id ? { turnId: row.turn_id } : {}),
+    ...(row.work_item_id ? { workItemId: row.work_item_id } : {}),
+    ...(row.reason ? { reason: row.reason } : {}),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
 }
 
 export class TeamStore {
@@ -554,6 +651,105 @@ export class TeamStore {
     this.db.run(
       "UPDATE team_roles SET execution_thread_id = ?, updated_at = ? WHERE goal_id = ? AND id = ?",
       [threadId, now, goalId, roleId],
+    );
+  }
+
+  taskRun(goalId: string, taskId: string): TeamTaskRun | undefined {
+    const row = this.db.get<TaskRunRow>(
+      "SELECT * FROM team_task_runs WHERE goal_id = ? AND task_id = ?", [goalId, taskId],
+    );
+    return row ? toTaskRun(row) : undefined;
+  }
+
+  taskRuns(goalId: string): TeamTaskRun[] {
+    return this.db.all<TaskRunRow>(
+      "SELECT * FROM team_task_runs WHERE goal_id = ? ORDER BY rowid", [goalId],
+    ).map(toTaskRun);
+  }
+
+  createTaskRun(input: {
+    goalId: string;
+    taskId: string;
+    roleKey: string;
+    bindingKind: TeamTaskRunBinding;
+    requestId: string;
+    status: "dispatching" | "blocked";
+    error?: string;
+    now: string;
+  }): TeamTaskRun {
+    this.db.run(
+      `INSERT INTO team_task_runs(
+        goal_id, task_id, role_key, binding_kind, request_id, status, error, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        input.goalId, input.taskId, input.roleKey, input.bindingKind, input.requestId,
+        input.status, input.error ?? null, input.now, input.now,
+      ],
+    );
+    return this.taskRun(input.goalId, input.taskId)!;
+  }
+
+  markTaskDispatched(goalId: string, taskId: string, input: {
+    targetThreadId: string;
+    targetMemberId: string;
+    turnId: string;
+    workItemId: string;
+    now: string;
+  }): void {
+    this.db.run(
+      `UPDATE team_task_runs SET status = 'dispatched', target_thread_id = ?, target_member_id = ?,
+         turn_id = ?, work_item_id = ?, updated_at = ?
+       WHERE goal_id = ? AND task_id = ? AND status = 'dispatching'`,
+      [input.targetThreadId, input.targetMemberId, input.turnId, input.workItemId, input.now, goalId, taskId],
+    );
+  }
+
+  settleTaskRun(goalId: string, taskId: string, input: {
+    status: "succeeded" | "failed";
+    resultText?: string;
+    error?: string;
+    now: string;
+  }): void {
+    this.db.run(
+      `UPDATE team_task_runs SET status = ?, result_text = ?, error = ?, updated_at = ?
+       WHERE goal_id = ? AND task_id = ? AND status IN ('dispatching', 'dispatched')`,
+      [input.status, input.resultText ?? null, input.error ?? null, input.now, goalId, taskId],
+    );
+  }
+
+  report(goalId: string): TeamGoalReport | undefined {
+    const row = this.db.get<ReportRow>("SELECT * FROM team_goal_reports WHERE goal_id = ?", [goalId]);
+    return row ? toReport(row) : undefined;
+  }
+
+  recordReport(input: {
+    goalId: string;
+    outcome: TeamGoalOutcome;
+    status: TeamGoalReportStatus;
+    requestId: string;
+    turnId?: string;
+    workItemId?: string;
+    reason?: string;
+    now: string;
+  }): TeamGoalReport {
+    this.db.run(
+      `INSERT INTO team_goal_reports(
+        goal_id, outcome, status, request_id, turn_id, work_item_id, reason, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        input.goalId, input.outcome, input.status, input.requestId,
+        input.turnId ?? null, input.workItemId ?? null, input.reason ?? null, input.now, input.now,
+      ],
+    );
+    return this.report(input.goalId)!;
+  }
+
+  findGoalByTaskTurn(turnId: string): { instanceId: string; goalId: string } | undefined {
+    return this.db.get<{ instanceId: string; goalId: string }>(
+      `SELECT g.instance_id AS instanceId, g.id AS goalId
+       FROM team_task_runs tr JOIN team_goals g ON g.id = tr.goal_id
+       WHERE tr.turn_id = ? LIMIT 1`,
+      [turnId],
     );
   }
 

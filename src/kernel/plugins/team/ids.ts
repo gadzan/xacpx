@@ -103,6 +103,44 @@ export interface TeamPlanWriter {
   recordPlan(input: TrustedTeamPlanRecord): Promise<{ goal: TeamGoal; created: boolean }>;
 }
 
+export type TeamTaskRunBinding = "manual" | "auto";
+
+/** Durable execution state for one planned task; terminal states are never retried automatically. */
+export type TeamTaskRunStatus = "dispatching" | "dispatched" | "succeeded" | "failed" | "blocked";
+
+export interface TeamTaskRun {
+  goalId: string;
+  taskId: string;
+  roleKey: string;
+  bindingKind: TeamTaskRunBinding;
+  requestId: string;
+  status: TeamTaskRunStatus;
+  targetThreadId?: string;
+  targetMemberId?: string;
+  turnId?: string;
+  workItemId?: string;
+  resultText?: string;
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type TeamGoalOutcome = "completed" | "failed";
+export type TeamGoalReportStatus = "reported" | "unreturned";
+
+/** Final result report state; the authoritative initiator is resolved from plan.attemptId. */
+export interface TeamGoalReport {
+  goalId: string;
+  outcome: TeamGoalOutcome;
+  status: TeamGoalReportStatus;
+  requestId: string;
+  turnId?: string;
+  workItemId?: string;
+  reason?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export const MAX_TEAM_ROLES = 8;
 export const MAX_TEAM_PLAN_ASSIGNMENTS = 64;
 export const MAX_TEAM_PLAN_DEPENDENCIES = 32;

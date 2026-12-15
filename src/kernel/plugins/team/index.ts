@@ -12,9 +12,15 @@ export {
 } from "./ids.js";
 export type {
   TeamGoal,
+  TeamGoalOutcome,
   TeamGoalPlan,
+  TeamGoalReport,
+  TeamGoalReportStatus,
   TeamGoalTask,
   TeamGoalTaskStatus,
+  TeamTaskRun,
+  TeamTaskRunBinding,
+  TeamTaskRunStatus,
   TeamPlanAssignmentInput,
   TeamPlanWriter,
   TeamRole,
@@ -25,6 +31,7 @@ export type {
 } from "./ids.js";
 export { teamPlugin, type TeamPluginOptions } from "./team-plugin.js";
 export { TeamStore } from "./team-store.js";
+export { TeamExecutionService, type TeamExecutionOptions } from "./team-execution.js";
 
 export interface OfficialTeamPluginsOptions {
   getInstanceId?: () => string;
