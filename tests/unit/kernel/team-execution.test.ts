@@ -231,7 +231,7 @@ function trustedPlan(prefix = ""): TeamPlan {
   };
 }
 
-async function submitPlanThroughTool(leadThreadId: string, goalKey: string, title: string, plan: TeamPlan, options: { workspaceId?: string } = {}): Promise<string> {
+async function submitPlanThroughTool(leadThreadId: string, goalKey: string, title: string, plan: TeamPlan, options: { workspaceId?: string; advance?: boolean } = {}): Promise<string> {
   selectLead = (input) => input.threadId === leadThreadId
     ? { goalKey, title, ...(options.workspaceId ? { workspaceId: options.workspaceId } : {}) }
     : undefined;
@@ -244,8 +244,8 @@ async function submitPlanThroughTool(leadThreadId: string, goalKey: string, titl
   const receipt = await waitUntil(() => planReceipt, "plan receipt");
   if (!receipt.goalId) throw new Error("plan receipt did not include goal id");
   // Host-only execution seam: the trusted plan is already recorded by the real
-  // coordinator/writer; the host now advances it onto the existing queue.
-  await execution().advance(receipt.goalId);
+  // coordinator/writer; the host may advance it onto the existing queue.
+  if (options.advance !== false) await execution().advance(receipt.goalId);
   return receipt.goalId;
 }
 
@@ -721,4 +721,87 @@ test("a restrictive target thread is rejected even when Lead remains unrestricte
   expect(afterRun.status).toBe("failed");
   expect(afterRun.error).toContain("permission-not-unrestricted");
   expect(promptRecords.filter((record) => parsePrompt(record.text).kind === "task").map((record) => parsePrompt(record.text).taskId)).toEqual(["prep"]);
+});
+
+test("reverse-order plan with pre-turn build rejection propagates failure and blocked dependents to one report in the same advance", async () => {
+  await boot();
+  const lead = await createLeadGroup("Reverse Failure Lead");
+  const builder = await addMember(lead.threadId, "builder-bot");
+  await rpc("plugin.team.goal.ensure", {
+    leadThreadId: lead.threadId,
+    goalKey: "reverse-failure",
+    title: "Reverse failure",
+    roles: [
+      { key: "builder", title: "Builder", responsibility: "build", memberId: builder },
+      { key: "reviewer", title: "Reviewer", responsibility: "review" },
+      { key: "integrator", title: "Integrator", responsibility: "integrate" },
+    ],
+  });
+  const plan: TeamPlan = {
+    roles: [
+      { id: "builder", title: "Builder", responsibility: "build" },
+      { id: "reviewer", title: "Reviewer", responsibility: "review" },
+      { id: "integrator", title: "Integrator", responsibility: "integrate" },
+    ],
+    assignments: [
+      { id: "integrate", title: "Integrate", roleId: "integrator", dependsOn: ["review"] },
+      { id: "review", title: "Review", roleId: "reviewer", dependsOn: ["build"] },
+      { id: "build", title: "Build", roleId: "builder", dependsOn: [] },
+    ],
+  };
+  const goalId = await submitPlanThroughTool(lead.threadId, "reverse-failure", "Reverse failure", plan, { advance: false });
+  const goal = await rpc<{ goal: TeamGoal }>("plugin.team.goal.get", { goalId }).then((value) => value.goal);
+  expect(goal.tasks.map((task) => task.id)).toEqual(["integrate", "review", "build"]);
+  await rpc("participants.mutate", {
+    threadId: lead.threadId, action: "update", participantId: builder, enabled: false,
+  });
+
+  const service = execution();
+  await service.advance(goalId);
+  const report = service.report(goalId);
+  expect(report).toMatchObject({ outcome: "failed", status: "reported" });
+  const runs = new Map(service.taskRuns(goalId).map((run) => [run.taskId, run]));
+  expect(runs.get("build")).toMatchObject({ status: "failed" });
+  expect(runs.get("build")?.error).toContain("member-not-qualified");
+  expect(runs.get("review")).toMatchObject({ status: "blocked", error: "dependency-failed" });
+  expect(runs.get("integrate")).toMatchObject({ status: "blocked", error: "dependency-failed" });
+  expect(promptRecords.filter((record) => parsePrompt(record.text).kind === "task")).toEqual([]);
+  expect(rows<{ id: string }>("SELECT id FROM turns WHERE request_id LIKE 'team-task:%'", [])).toEqual([]);
+  const reportPrompt = await waitUntil(() => promptRecords.find((record) => parsePrompt(record.text).kind === "result"), "reverse failure report prompt");
+  expect(reportPrompt.text).toContain("Outcome: failed");
+  expect(reportPrompt.text).toContain("member-not-qualified");
+  await Bun.sleep(50);
+  expect(promptRecords.filter((record) => parsePrompt(record.text).kind === "result")).toHaveLength(1);
+  expect(rows<{ id: string }>("SELECT id FROM turns WHERE request_id = ?", [`team-report:${goalId}`])).toHaveLength(1);
+});
+
+test("reverse-order plan succeeds in dependency order and returns one completed report", async () => {
+  await boot();
+  const lead = await createLeadGroup("Reverse Success Lead");
+  taskResponder = async (taskId) => ({ text: `reverse-result:${taskId}` });
+  const plan: TeamPlan = {
+    roles: [
+      { id: "builder", title: "Builder", responsibility: "build" },
+      { id: "reviewer", title: "Reviewer", responsibility: "review" },
+      { id: "integrator", title: "Integrator", responsibility: "integrate" },
+    ],
+    assignments: [
+      { id: "integrate", title: "Integrate", roleId: "integrator", dependsOn: ["review"] },
+      { id: "review", title: "Review", roleId: "reviewer", dependsOn: ["build"] },
+      { id: "build", title: "Build", roleId: "builder", dependsOn: [] },
+    ],
+  };
+  const goalId = await submitPlanThroughTool(lead.threadId, "reverse-success", "Reverse success", plan);
+  const service = execution();
+  const report = await waitUntil(() => service.report(goalId), "reverse success report");
+  expect(report).toMatchObject({ outcome: "completed", status: "reported" });
+  expect(service.taskRuns(goalId).map((run) => [run.taskId, run.status])).toEqual([
+    ["build", "succeeded"],
+    ["review", "succeeded"],
+    ["integrate", "succeeded"],
+  ]);
+  const taskPrompts = promptRecords.filter((record) => parsePrompt(record.text).kind === "task");
+  expect(taskPrompts.map((record) => parsePrompt(record.text).taskId)).toEqual(["build", "review", "integrate"]);
+  const reportPrompt = await waitUntil(() => promptRecords.find((record) => parsePrompt(record.text).kind === "result"), "reverse success report prompt");
+  expect(reportPrompt.text).toContain("Outcome: completed");
 });

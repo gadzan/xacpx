@@ -175,7 +175,7 @@ export class TeamExecutionService extends Service {
     const runs = new Map(this.options.store.taskRuns(goalId).map((run) => [run.taskId, run]));
     this.syncRuns(goalId, runs);
 
-    for (const task of goal.tasks) {
+    for (const task of this.dependencyOrder(goal.tasks)) {
       if (runs.has(task.id)) continue;
       const dependencies = task.dependsOn.map((dep) => runs.get(dep));
       if (dependencies.some((run) => run === undefined)) continue;
@@ -247,6 +247,35 @@ export class TeamExecutionService extends Service {
     if (all.some((run) => run === undefined || !TERMINAL_TASK_STATUSES.has(run.status))) return;
     const outcome: TeamGoalOutcome = all.every((run) => run!.status === "succeeded") ? "completed" : "failed";
     await this.deliverReport(goal, outcome, runs);
+  }
+
+  private dependencyOrder(tasks: readonly TeamGoalTask[]): TeamGoalTask[] {
+    const byId = new Map(tasks.map((task) => [task.id, task]));
+    const remaining = new Set(tasks.map((task) => task.id));
+    const done = new Set<string>();
+    const ordered: TeamGoalTask[] = [];
+    // Static prerequisite order: each pass only adds tasks whose dependencies are
+    // already ordered, so a pre-turn failure blocks all transitive dependents in
+    // this same advance pass without a second scan, wakeup, or scheduler loop.
+    while (remaining.size > 0) {
+      let progressed = false;
+      for (const task of tasks) {
+        if (!remaining.has(task.id)) continue;
+        const depsReady = task.dependsOn.every((dep) => !byId.has(dep) || done.has(dep));
+        if (!depsReady) continue;
+        ordered.push(task);
+        done.add(task.id);
+        remaining.delete(task.id);
+        progressed = true;
+      }
+      if (!progressed) {
+        for (const task of tasks) {
+          if (remaining.delete(task.id)) ordered.push(task);
+        }
+        break;
+      }
+    }
+    return ordered;
   }
 
   private failedRun(goalId: string, task: TeamGoalTask, bindingKind: TeamTaskRunBinding, error: string): TeamTaskRun {
