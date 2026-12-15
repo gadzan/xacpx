@@ -9,6 +9,8 @@ export const cursorSchema = s.string().min(1).max(512);
 
 export const threadKindSchema = s.enum("session", "direct", "group", "topic");
 export type ThreadKind = Infer<typeof threadKindSchema>;
+export const threadUsageSchema = s.enum("chat", "team-internal");
+export type ThreadUsage = Infer<typeof threadUsageSchema>;
 
 export const switchTargetSchema = s.object({
   agent: idSchema,
@@ -29,6 +31,7 @@ export type Policy = Infer<typeof policySchema>;
 export const threadSchema = s.object({
   id: idSchema,
   kind: threadKindSchema,
+  usage: threadUsageSchema.optional(),
   parentThreadId: idSchema.optional(),
   title: s.string().max(500).optional(),
   status: s.enum("active", "archived", "deleting", "deleted"),

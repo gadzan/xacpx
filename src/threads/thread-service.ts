@@ -24,6 +24,7 @@ import type {
   Thread,
   ThreadEvent,
   ThreadHooks,
+  ThreadKind,
   ThreadPolicy,
   ThreadService,
   TimelineInput,
@@ -140,10 +141,11 @@ export class SqliteThreadService implements ThreadService {
       const threadId = input.thread.id ?? id("th");
       const policy: ThreadPolicy = { instanceId: input.ownerInstanceId, ...(input.thread.policy ?? {}) };
       db.run(`INSERT INTO threads(
-        id, kind, parent_thread_id, title, workspace_id, policy_json, switch_target_json, execution_instance_id, execution_driver, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+        id, kind, usage, parent_thread_id, title, workspace_id, policy_json, switch_target_json, execution_instance_id, execution_driver, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
         threadId,
         input.thread.kind,
+        input.thread.usage ?? "chat",
         input.thread.parentThreadId ?? null,
         input.thread.title,
         workspaceId,
@@ -192,10 +194,11 @@ export class SqliteThreadService implements ThreadService {
         ...(input.parentThreadId ? { parentThreadId: input.parentThreadId } : {}),
       });
       db.run(`INSERT INTO threads(
-        id, kind, parent_thread_id, title, workspace_id, policy_json, switch_target_json, execution_instance_id, execution_driver, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+        id, kind, usage, parent_thread_id, title, workspace_id, policy_json, switch_target_json, execution_instance_id, execution_driver, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
         threadId,
         input.kind,
+        input.usage ?? "chat",
         input.parentThreadId ?? null,
         input.title,
         input.workspaceId,
@@ -208,6 +211,23 @@ export class SqliteThreadService implements ThreadService {
       ]);
       return this.requireThread(db, threadId);
     });
+  }
+
+  assertThreadCreatable(input: {
+    kind: ThreadKind;
+    workspaceId: string;
+    threadId?: string;
+    parentThreadId?: string;
+  }): void {
+    this.db.transaction((db) => {
+      const workspace = this.requireWorkspace(db, input.workspaceId);
+      if (input.parentThreadId) this.assertThreadUsable(db, this.requireThread(db, input.parentThreadId));
+      this.assertWorkspaceAccess(db, workspace, {
+        kind: input.kind,
+        ...(input.threadId ? { threadId: input.threadId } : {}),
+        ...(input.parentThreadId ? { parentThreadId: input.parentThreadId } : {}),
+      });
+    }, "deferred");
   }
 
   createProfile(input: CreateProfileInput): Profile {
@@ -718,10 +738,11 @@ export class SqliteThreadService implements ThreadService {
           : {}),
       };
       db.run(`INSERT INTO threads(
-        id, kind, parent_thread_id, title, workspace_id, policy_json, switch_target_json, execution_instance_id, execution_driver, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+        id, kind, usage, parent_thread_id, title, workspace_id, policy_json, switch_target_json, execution_instance_id, execution_driver, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
         threadId,
         source.kind,
+        source.usage ?? "chat",
         parentThreadId,
         input.title ?? `${source.title} (fork)`,
         source.workspaceId,

@@ -7,6 +7,8 @@ export declare const limitSchema: import("./schema.js").NumberSchema;
 export declare const cursorSchema: import("./schema.js").StringSchema;
 export declare const threadKindSchema: import("./schema.js").Schema<"session" | "direct" | "group" | "topic">;
 export type ThreadKind = Infer<typeof threadKindSchema>;
+export declare const threadUsageSchema: import("./schema.js").Schema<"chat" | "team-internal">;
+export type ThreadUsage = Infer<typeof threadUsageSchema>;
 export declare const switchTargetSchema: import("./schema.js").Schema<{
     agent: string;
 } & {
@@ -34,6 +36,7 @@ export declare const threadSchema: import("./schema.js").Schema<{
 } & {
     title?: string | undefined;
     executionInstanceId?: string | undefined;
+    usage?: "chat" | "team-internal" | undefined;
     parentThreadId?: string | undefined;
     profileId?: string | undefined;
     workspaceId?: string | undefined;

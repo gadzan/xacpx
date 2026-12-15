@@ -72,7 +72,8 @@ export class ThreadRpcHandlers {
         return !requestedInstanceId || !policyInstanceId
           || this.normalizeInstance(policyInstanceId) === requestedInstanceId;
       })
-      .filter((thread) => !input.kind || thread.kind === input.kind);
+      .filter((thread) => !input.kind || thread.kind === input.kind)
+      .filter((thread) => (thread.usage ?? "chat") === (input.usage ?? "chat"));
     const filtered = cursor
       ? all.filter((thread) => thread.updatedAt < cursor.createdAt
         || (thread.updatedAt === cursor.createdAt && thread.id < cursor.id))

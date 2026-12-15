@@ -1,0 +1,39 @@
+import type { Context } from "../../context.js";
+import type { KernelPluginDefinition } from "../../plugin-host.js";
+import { teamPlugin, type TeamPluginOptions } from "./team-plugin.js";
+
+export {
+  MAX_TEAM_ROLES,
+  OFFICIAL_TEAM_PLUGIN_IDS,
+  TEAM_INTERNAL_USAGE,
+  TEAM_PLUGIN_ID,
+} from "./ids.js";
+export type {
+  TeamGoal,
+  TeamRole,
+  TeamRoleExecution,
+  TeamRoleInput,
+} from "./ids.js";
+export { teamPlugin, type TeamPluginOptions } from "./team-plugin.js";
+export { TeamStore } from "./team-store.js";
+
+export interface OfficialTeamPluginsOptions {
+  getInstanceId?: () => string;
+}
+
+/** First-party team mode: durable goals, explicit role division, internal execution sessions. */
+export function officialTeamPluginDefinitions(options: OfficialTeamPluginsOptions): KernelPluginDefinition[] {
+  const team = Object.assign(
+    (ctx: Context) => teamPlugin(ctx, {
+      getInstanceId: options.getInstanceId,
+    } satisfies TeamPluginOptions),
+    { inject: teamPlugin.inject },
+  );
+  return [{
+    id: "plugin-team-mode",
+    name: "Team Mode",
+    version: "1.0.0",
+    component: team,
+    rpcPrefixes: ["plugin.team."],
+  }];
+}

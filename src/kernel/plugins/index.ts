@@ -55,6 +55,21 @@ export {
   officialWave17PluginDefinitions,
 } from "./wave17/index.js";
 export type { OfficialWave17PluginsOptions } from "./wave17/index.js";
+export {
+  OFFICIAL_TEAM_PLUGIN_IDS,
+  TEAM_INTERNAL_USAGE,
+  TEAM_PLUGIN_ID,
+  officialTeamPluginDefinitions,
+  teamPlugin,
+} from "./team/index.js";
+export type {
+  OfficialTeamPluginsOptions,
+  TeamGoal,
+  TeamPluginOptions,
+  TeamRole,
+  TeamRoleExecution,
+  TeamRoleInput,
+} from "./team/index.js";
 export { terminalPlugin } from "./terminal-plugin.js";
 export type { TerminalPluginOptions } from "./terminal-plugin.js";
 export { workspacesPlugin } from "./workspaces-plugin.js";

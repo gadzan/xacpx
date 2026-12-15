@@ -321,6 +321,17 @@ await client.rpc("plugins.set", { pluginId: "plugin-memory", enabled: false });
 
 新 ID 也是 Agent 现场重写 Bot 的路径：让它在 Direct Thread 中生成 block，用 `plugin_install_local` 以新 id 安装、启用、测试，并保留官方插件作为回滚。Agent 不能通过市场安装或卸载官方 ID，因此一次造插件流程不会毁掉内置行为。
 
+#### 团队模式插件与目标执行项目
+
+`plugin-team-mode` 是官方默认启用的 Plugin Host 条目（RPC 前缀 `plugin.team.*`；可用 `plugins.set({ pluginId: "plugin-team-mode", enabled: false })` 停用）。它只记录组队与分工身份，不调度也不派发 Turn，不注册 MCP 工具。
+
+- `plugin.team.goal.ensure { instanceId, leadThreadId, goalKey, title?, workspaceId?, roles? }` 返回 `{ goal, created }`。目标 ID 由 `(instanceId, leadThreadId, goalKey)` 派生；同键重复提交返回已保存的目标、角色、执行项目与会话（`created: false`），重启后亦然；同名但不同键是另一个目标。对已有目标显式传入不同的 `workspaceId` 会以 `goal-project-conflict` 拒绝。
+- `plugin.team.goal.get { instanceId, goalId }` 返回 `{ goal }`；`plugin.team.goal.list { instanceId, leadThreadId?, limit? }` 返回 `{ goals }`。
+- `goal.executionWorkspaceId` 按目标以 `NOT NULL` 持久保存。公共 Lead 项目继承自 Lead Thread；私有 Bot Lead 可显式传入公共 `workspaceId`。服务端按实际工作区和原 session 权限边界核准，绝不从路径、linkedWorkspaces、列表首项、模型输入或文本推断。私有 Lead 未选择项目时，自动补齐角色仍以 `dedicated-workspace-restricted` 拒绝；简单目标无需选择。
+- 角色是显式结构化记录。手工绑定只接受同一 Lead Thread 下显式、已启用、非 observer 的成员；绝不由标题、`@` 文本或父 Thread 猜测身份。未手工绑定的角色各自在 `goal.executionWorkspaceId` 创建一个内部执行会话（`usage: "team-internal"`）；这些会话不会出现在默认 `threads.list` 与 relay 终端目录投影中。手工成员不会因此获得执行项目权限。
+
+后续经授权的派发接入角色的 `executionThreadId`；本插件只创建目标与分工身份。
+
 #### 它组合的核心，而不是替换核心
 
 一个 SQLite 数据库仍然拥有全部 Thread。九张核心表是 `workspaces`、`threads`、`profiles`、`members`、`turns`、`work_items`、`attempts`、`events`、`receipts`；公开接口仍是 44 个 Schema 类型化 Core RPC。

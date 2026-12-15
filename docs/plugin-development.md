@@ -332,6 +332,17 @@ Third-party plugins can intercept a due occurrence without patching Core:
 
 Both registrations bind to the caller's Cordis fiber and unload with that plugin. A custom handler that sends its own Turn should inject `rpc` alongside `kernelExtensions`.
 
+#### Team mode block and goal project binding
+
+`plugin-team-mode` is an official, default-enabled Plugin Host entry (`plugin.team.*`; disable it with `plugins.set({ pluginId: "plugin-team-mode", enabled: false })`). It records team formation and division of labor only: it does not schedule or dispatch Turns, and it registers no MCP tools.
+
+- `plugin.team.goal.ensure { instanceId, leadThreadId, goalKey, title?, workspaceId?, roles? }` returns `{ goal, created }`. The goal id is derived from `(instanceId, leadThreadId, goalKey)`. Repeating the same key returns the stored goal, roles, execution project and sessions (`created: false`), including after restart; the same title with another key is a different goal. Passing a different `workspaceId` for an existing goal fails with `goal-project-conflict`.
+- `plugin.team.goal.get { instanceId, goalId }` returns `{ goal }`; `plugin.team.goal.list { instanceId, leadThreadId?, limit? }` returns `{ goals }`.
+- `goal.executionWorkspaceId` is stored `NOT NULL` per goal. A public Lead project is inherited from the Lead Thread; a private Bot Lead may pass an explicit public `workspaceId`. The server validates the actual workspace and the existing session permission boundary, and never infers a project from paths, linked workspaces, list order, model input or text. Auto-filled roles on a private Lead without a selection keep failing with `dedicated-workspace-restricted`; simple goals need no selection.
+- Roles are explicit structured records. A manual binding accepts only an explicit enabled, non-observer member of that same Lead Thread; identity is never guessed from titles, `@` text or parent Threads. Roles without a manual member get one internal execution session (`usage: "team-internal"`) each in `goal.executionWorkspaceId`; those sessions stay out of default `threads.list` and relay terminal catalog projections. Manual members gain no access to the execution project.
+
+Later authorized dispatch attaches to the role's `executionThreadId`; this block only creates the goal and division identity.
+
 #### The core it composes, not replaces
 
 One SQLite database still owns every Thread. Its nine core tables are `workspaces`, `threads`, `profiles`, `members`, `turns`, `work_items`, `attempts`, `events`, and `receipts`; the public surface remains 44 schema-typed Core RPCs.
