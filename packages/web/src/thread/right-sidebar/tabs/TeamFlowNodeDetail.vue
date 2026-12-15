@@ -2,10 +2,25 @@
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { flowStatusTone, type FlowNodeLayout } from "../../team-flow-model";
+import TeamTaskActions from "./TeamTaskActions.vue";
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   node: FlowNodeLayout | null;
   siblings?: readonly FlowNodeLayout[];
+  /** Offer the fused task controls (cancel / retry) for a live goal batch. */
+  showActions?: boolean;
+  busy?: "cancel" | "retry" | "";
+  actionError?: string;
+}>(), {
+  siblings: () => [],
+  showActions: false,
+  busy: "",
+  actionError: "",
+});
+
+const emit = defineEmits<{
+  cancel: [];
+  retry: [note: string];
 }>();
 
 const { t } = useI18n();
@@ -52,6 +67,14 @@ function statusLabel(status: string | undefined): string {
       <span>{{ t("team.progressResult") }}:</span> {{ node.resultSummary }}
     </p>
     <p v-if="node.error" class="team-flow-detail-error" data-test="team-flow-detail-error">{{ node.error }}</p>
+    <TeamTaskActions
+      v-if="showActions"
+      :status="node.status"
+      :busy="busy"
+      :error="actionError"
+      @cancel="emit('cancel')"
+      @retry="emit('retry', $event)"
+    />
   </section>
 </template>
 

@@ -143,8 +143,44 @@ export function threadSettings(thread: Thread | null | undefined): Record<string
   return recordOf(thread?.settings);
 }
 
+/** A directly addressed Bot whose project is its private dedicated root. */
+export function isPrivateBotThread(thread: Thread | null | undefined): boolean {
+  if (!thread || thread.kind !== "direct") return false;
+  return recordOf(threadSettings(thread).botWorkspace).managed === true;
+}
+
+/**
+ * Team readiness is the production default: an ordinary conversation is ready
+ * unless its settings explicitly opt out with `teamMode: false`. A private Bot
+ * additionally needs the public project it saves as `teamWorkspaceId` before
+ * Team can run; only an explicit `teamMode: false` means the user exited Team.
+ */
 export function teamModeEnabled(thread: Thread | null | undefined): boolean {
-  return threadSettings(thread).teamMode === true;
+  if (!thread) return false;
+  const settings = threadSettings(thread);
+  if (settings.teamMode === false) return false;
+  if (isPrivateBotThread(thread)) return Boolean(trimmedString(settings.teamWorkspaceId));
+  return true;
+}
+
+/** True only when the user explicitly exited Team for this conversation. */
+export function teamModeExited(thread: Thread | null | undefined): boolean {
+  return Boolean(thread) && threadSettings(thread).teamMode === false;
+}
+
+const CANCELABLE_TASK_STATUSES = new Set(["dispatching", "dispatched", "running"]);
+// `blocked` is not retryable: the kernel rejects it with `task-not-retryable`
+// (retry the failed upstream dependency instead), so no dead button is shown.
+const RETRYABLE_TASK_STATUSES = new Set(["succeeded", "completed", "failed", "cancelled"]);
+
+/** A dispatched/running task can be stopped; planned work cannot. */
+export function taskCanCancel(status: string | undefined): boolean {
+  return CANCELABLE_TASK_STATUSES.has((status ?? "").trim().toLowerCase());
+}
+
+/** Succeeded, failed or cancelled work can be sent back for another pass. */
+export function taskCanRetry(status: string | undefined): boolean {
+  return RETRYABLE_TASK_STATUSES.has((status ?? "").trim().toLowerCase());
 }
 
 /**

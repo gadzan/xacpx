@@ -892,7 +892,7 @@ describe("team flow DAG board", () => {
     expect(wrapper.find('[data-test="team-flow-run"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="team-flow-error"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="team-goals-error"]').exists()).toBe(false);
-    expect(wrapper.get('[data-test="team-toggle"]').attributes("aria-checked")).toBe("true");
+    expect(wrapper.get('[data-test="team-mode-status"]').attributes("data-team-mode")).toBe("ready");
     wrapper.unmount();
   });
 
@@ -957,7 +957,7 @@ describe("team flow DAG board", () => {
     });
     addRightSidebarTab("i1:t1", "team");
     const fixture = setup({
-      settings: {},
+      settings: { teamMode: false },
       goals: [],
       flows: [summaryOf(flow)],
       flowDetails: { f1: flow },
@@ -967,7 +967,7 @@ describe("team flow DAG board", () => {
     const wrapper = await mountShell(fixture);
     await settle();
     await settle();
-    expect(wrapper.get('[data-test="team-toggle"]').attributes("aria-checked")).toBe("false");
+    expect(wrapper.get('[data-test="team-mode-status"]').attributes("data-team-mode")).toBe("off");
 
     const flows = wrapper.get('[data-test="team-flows"]');
     expect(flows.findAll('[data-test="team-flow-card"]')).toHaveLength(1);
@@ -1002,11 +1002,11 @@ describe("team flow DAG board", () => {
     expect(fixture.progressCalls.length).toBe(afterUnmount);
   });
 
-  it("refreshes the saved-flow list when Team mode is turned on inside the panel", async () => {
+  it("refreshes the saved-flow list when Team is resumed inside the panel", async () => {
     const flow = makeFlow();
     addRightSidebarTab("i1:t1", "team");
     const fixture = setup({
-      settings: {},
+      settings: { teamMode: false },
       goals: [],
       flows: [summaryOf(flow)],
       flowDetails: { f1: flow },
@@ -1014,9 +1014,9 @@ describe("team flow DAG board", () => {
     const wrapper = await mountShell(fixture);
     await settle();
     await settle();
-    expect(wrapper.get('[data-test="team-toggle"]').attributes("aria-checked")).toBe("false");
+    expect(wrapper.get('[data-test="team-mode-status"]').attributes("data-team-mode")).toBe("off");
     const listBefore = fixture.flowListCalls.length;
-    await wrapper.get('[data-test="team-toggle"]').trigger("click");
+    await wrapper.get('[data-test="team-mode-action"]').trigger("click");
     await settle();
     await settle();
     expect(fixture.updates).toHaveLength(1);

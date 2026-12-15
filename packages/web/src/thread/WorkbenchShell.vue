@@ -13,7 +13,6 @@ import ThreadSidebar from "./ThreadSidebar.vue";
 import ThreadDialog from "./ThreadDialog.vue";
 import PluginsPanel from "./PluginsPanel.vue";
 import PluginSlot from "./PluginSlot.vue";
-import { COLLAB_HOST_KEY } from "./collab-host";
 import { TEAM_HOST_KEY } from "./team-host";
 import { isSafeLocation } from "../lib/safe-session";
 import { isRemoteTeamThread, teamModeEnabled } from "./team-model";
@@ -35,7 +34,6 @@ import FilesPanel from "../components/FilesPanel.vue";
 import ReviewTabBody from "./right-sidebar/tabs/ReviewTabBody.vue";
 import BackgroundTasksTabBody from "./right-sidebar/tabs/BackgroundTasksTabBody.vue";
 import SideChatTabBody from "./right-sidebar/tabs/SideChatTabBody.vue";
-import CollabTabBody from "./right-sidebar/tabs/CollabTabBody.vue";
 import TeamPanelBody from "./right-sidebar/tabs/TeamPanelBody.vue";
 import SplitThreadTabBody from "./right-sidebar/tabs/SplitThreadTabBody.vue";
 import {
@@ -212,14 +210,8 @@ watch(() => auth?.account, (account) => {
   if (props.authenticate) authReady.value = true;
 });
 watch(() => auth?.account?.username, () => clearAllCenterTabs());
-/** Collaboration compose state outlives its tab: closing the collab tab (or
- *  leaving the conversation) and opening it again restores the same draft and
- *  returned-round receipt. Keyed per conversation and cleared with the
- *  account namespace so one account's text never resurfaces in the next. */
-const collabStash = new Map<string, { draft?: unknown; lastReceipt?: unknown }>();
 watch(() => store.recentNamespace(), () => {
   clearAllCenterTabs();
-  collabStash.clear();
   resetTeamAvailability();
 });
 
@@ -392,7 +384,7 @@ function closeTerminalTab(scope: ThreadScope): void {
   // this only swaps `v-show` — no reopen). Nothing left: stay put.
   if (wasActive && terminalScopes.value[0]) focusScope(terminalScopes.value[0]);
 }
-/** Right sidebar: scope-owned tabs (files now; reviews/collab in later waves)
+/** Right sidebar: scope-owned tabs (files now; reviews/team in later waves)
  *  live in the per-conversation store. Terminals are live processes, so they
  *  form a global tab group that survives switching conversations — a running
  *  shell is never torn down because the reader looked at another chat. Every
@@ -627,9 +619,6 @@ function onRsbAdd(kind: RightSidebarTabKind): void {
     else openRightSidebarPanel();
     return;
   }
-  // The + menu and the thread header share one collab path: one seeding rule,
-  // one tab per conversation, no second draft source.
-  if (kind === "collab" && activeScope.value && openCollabTab(activeScope.value)) return;
   // Singleton kinds focus the tab they already own; the rest stack.
   activeTerminalId.value = null;
   if (getTabKind(kind)?.singleton) addOrFocusSingletonTab(rsbKey.value, kind);
@@ -680,30 +669,6 @@ function openSplitThread(scope: ThreadScope): void {
   }
   openRightSidebarPanel();
 }
-
-/** Desktop header entry: the conversation's one collaboration workspace lives
- *  in its own right-sidebar tab instead of a free-floating drawer. Mobile and
- *  panes embedded outside the workbench panes keep their existing drawer. */
-function openCollabTab(scope: ThreadScope): boolean {
-  if (isMobile.value) return false;
-  if (!panes.value.some((pane) => sameScope(pane, scope))) return false;
-  const key = scopeKey(scope);
-  if (!activeScope.value || scopeKey(activeScope.value) !== key) openScope(scope);
-  const existing = rightSidebarSession(key).tabs.find((tab) => tab.kind === "collab");
-  activeTerminalId.value = null;
-  if (existing) {
-    activateRightSidebarTab(key, existing.id);
-  } else {
-    const stash = collabStash.get(key);
-    const state: Record<string, unknown> = {};
-    if (stash?.draft) state.draft = stash.draft;
-    if (stash?.lastReceipt) state.lastReceipt = stash.lastReceipt;
-    addRightSidebarTab(key, "collab", { state });
-  }
-  openRightSidebarPanel();
-  return true;
-}
-provide(COLLAB_HOST_KEY, openCollabTab);
 
 /** Conversation-level Team entry: one right-sidebar tab on desktop, one
  *  bottom sheet on mobile. A click hands the panel a one-shot activation token;
@@ -847,15 +812,6 @@ function onRsbResizeEnd(): void {
 }
 
 function onRsbPatchState(tabId: string, patch: Record<string, unknown>): void {
-  // The collab body forgets nothing on its own: mirror the compose state it
-  // reports so a closed tab can be reopened with the same draft and receipt.
-  if (rsbTabs.value.find((tab) => tab.id === tabId)?.kind === "collab") {
-    const key = rsbKey.value;
-    const stash = collabStash.get(key) ?? {};
-    if (Object.prototype.hasOwnProperty.call(patch, "draft")) stash.draft = patch.draft;
-    if (Object.prototype.hasOwnProperty.call(patch, "lastReceipt")) stash.lastReceipt = patch.lastReceipt;
-    collabStash.set(key, stash);
-  }
   patchRightSidebarTabState(rsbKey.value, tabId, patch);
 }
 
@@ -2554,19 +2510,6 @@ onBeforeUnmount(() => {
               </div>
               <div v-else-if="tab.kind === 'side-chat'" class="rsb-tab-body" data-test="right-sidebar-side-chat">
                 <SideChatTabBody
-                  :store="store"
-                  :scope="activeScope"
-                  :tab-id="tab.id"
-                  :active="tab.id === rsbActiveTabId"
-                  :locale="activeLocale"
-                  :state="tab.state"
-                  @patch-state="patchState"
-                  @title-change="changeTitle"
-                  @open-scope="openScope($event)"
-                />
-              </div>
-              <div v-else-if="tab.kind === 'collab'" class="rsb-tab-body" data-test="right-sidebar-collab">
-                <CollabTabBody
                   :store="store"
                   :scope="activeScope"
                   :tab-id="tab.id"

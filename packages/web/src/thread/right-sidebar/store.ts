@@ -56,10 +56,15 @@ function isKind(value: unknown): value is RightSidebarTabKind {
   return typeof value === "string" && value.length > 0;
 }
 
+/** Retired tab kinds: reading a persisted session drops them and rewrites
+ *  storage, so an old `collab` tab cannot resurface as a dead entry. */
+const RETIRED_KINDS = new Set<string>(["collab"]);
+
 function readTab(raw: unknown): RightSidebarTabState | null {
   if (!raw || typeof raw !== "object") return null;
   const candidate = raw as Partial<RightSidebarTabState>;
   if (typeof candidate.id !== "string" || !candidate.id || !isKind(candidate.kind)) return null;
+  if (RETIRED_KINDS.has(candidate.kind)) return null;
   return {
     id: candidate.id,
     kind: candidate.kind,
@@ -93,19 +98,40 @@ function readLegacyWidth(): number | null {
   return typeof width === "number" && Number.isFinite(width) ? width : null;
 }
 
-function applySessions(stored: Record<string, unknown>): void {
+function applySessions(stored: Record<string, unknown>): boolean {
+  let pruned = false;
   for (const [key, value] of Object.entries(stored)) {
     if (!value || typeof value !== "object") continue;
     const entry = value as Partial<RightSidebarSession>;
-    const tabs = Array.isArray(entry.tabs)
-      ? entry.tabs.map((tab) => readTab(tab)).filter((tab): tab is RightSidebarTabState => tab !== null && persistable(tab))
-      : [];
+    const rawTabs = Array.isArray(entry.tabs) ? entry.tabs : [];
+    let sessionPruned = false;
+    const tabs = rawTabs
+      .map((tab) => {
+        const parsed = readTab(tab);
+        if (parsed === null) {
+          const kind = tab && typeof tab === "object" ? (tab as { kind?: unknown }).kind : undefined;
+          if (typeof kind === "string" && RETIRED_KINDS.has(kind)) sessionPruned = true;
+        }
+        return parsed;
+      })
+      .filter((tab): tab is RightSidebarTabState => tab !== null && persistable(tab));
+    const activeRetired = typeof entry.activeTabId === "string"
+      && !tabs.some((tab) => tab.id === entry.activeTabId)
+      && rawTabs.some((tab) => tab && typeof tab === "object"
+        && (tab as { id?: unknown }).id === entry.activeTabId
+        && typeof (tab as { kind?: unknown }).kind === "string"
+        && RETIRED_KINDS.has((tab as { kind: string }).kind));
+    if (activeRetired) sessionPruned = true;
+    if (sessionPruned) pruned = true;
+    // A session emptied by the prune must not stay "open": a later global-only
+    // tab (e.g. Terminal) would otherwise pop the panel open unprompted.
+    const open = sessionPruned && tabs.length === 0 ? false : entry.open === true;
     sessions[key] = {
       tabs,
       activeTabId: typeof entry.activeTabId === "string" && tabs.some((tab) => tab.id === entry.activeTabId)
         ? entry.activeTabId
         : tabs[0]?.id ?? null,
-      open: entry.open === true,
+      open,
       width: clampRightSidebarWidth(
         typeof entry.width === "number" && Number.isFinite(entry.width) ? entry.width : lastWidth,
         rightSidebarViewport.value,
@@ -113,6 +139,7 @@ function applySessions(stored: Record<string, unknown>): void {
       maximized: entry.maximized === true,
     };
   }
+  return pruned;
 }
 
 function hydrate(): void {
@@ -129,7 +156,9 @@ function hydrate(): void {
   if (!key || !payload || payload.version !== STORAGE_VERSION) return;
   const stored = payload.sessions;
   if (!stored || typeof stored !== "object") return;
-  applySessions(stored as Record<string, unknown>);
+  const pruned = applySessions(stored as Record<string, unknown>);
+  // Drop retired tabs from storage right away; a crashed tab list never lingers.
+  if (pruned) persist();
 }
 
 function persist(): void {

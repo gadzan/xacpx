@@ -191,41 +191,59 @@ afterEach(() => {
 });
 
 describe("conversation-level Team entry", () => {
-  it("enables Team in one click before the first message on a lone desktop conversation, then disables without losing the draft or selection", async () => {
+  it("opens a ready conversation in one click and only exits Team when the exit button is pressed, keeping the draft and selection", async () => {
     const fixture = setup();
     const wrapper = await mountShell(fixture);
     const { element } = await seedComposer(wrapper);
     expect(document.querySelector('[data-test="thread-team-toggle"]')).not.toBeNull();
+    expect(wrapper.get('[data-test="thread-team-toggle"]').attributes("data-team-mode")).toBe("ready");
     await clickTeamEntry(wrapper);
 
-    expect(fixture.updates).toHaveLength(1);
-    expect(fixture.updates[0]).toMatchObject({
-      instanceId: "i1",
-      threadId: "t1",
-      expectedRevision: 1,
-      settings: { teamMode: true },
-    });
-    expect((fixture.updates[0] as { settings: Record<string, unknown> }).settings).not.toHaveProperty("teamWorkspaceId");
+    // Opening Team is not a mode change: an ordinary conversation is ready by default.
+    expect(fixture.updates).toHaveLength(0);
     expect(wrapper.find('[data-test="right-sidebar-team"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="team-panel"]').exists()).toBe(true);
-    expect(wrapper.get('[data-test="team-toggle"]').attributes("aria-checked")).toBe("true");
+    expect(wrapper.find('[data-test="team-toggle"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="team-mode-status"]').attributes("data-team-mode")).toBe("ready");
+    expect(wrapper.get('[data-test="team-mode-status"]').text()).toContain("Team ready");
+    expect(wrapper.get('[data-test="team-mode-summary"]').text()).toContain("divides roles and tasks");
+    expect(wrapper.get('[data-test="team-mode-action"]').text()).toBe("Exit Team");
     expect(wrapper.find('[data-test="team-ready"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="team-ready"]').text()).toContain("Team mode is on");
     expect(wrapper.find('[data-test="team-ready"]').text()).toContain("Repo");
     expectSelectionPreserved(element, "DRAFT-TEAM-1");
 
     // The conversation is still before its first turn; no implicit send happened.
     expect(fixture.fake.calls.some((call) => call.name === "turns.send")).toBe(false);
 
-    await wrapper.get('[data-test="team-toggle"]').trigger("click");
+    await wrapper.get('[data-test="team-mode-action"]').trigger("click");
     await flushPromises();
-    expect(fixture.updates).toHaveLength(2);
-    expect(fixture.updates[1]).toMatchObject({
-      expectedRevision: 2,
+    expect(fixture.updates).toHaveLength(1);
+    expect(fixture.updates[0]).toMatchObject({
+      instanceId: "i1",
+      threadId: "t1",
+      expectedRevision: 1,
       settings: { teamMode: false },
     });
-    expect(wrapper.get('[data-test="team-toggle"]').attributes("aria-checked")).toBe("false");
-    expect(wrapper.find('[data-test="team-off-guide"]').exists()).toBe(true);
+    expect((fixture.updates[0] as { settings: Record<string, unknown> }).settings).not.toHaveProperty("teamWorkspaceId");
+    expect(wrapper.get('[data-test="team-mode-status"]').attributes("data-team-mode")).toBe("off");
+    expect(wrapper.get('[data-test="team-mode-status"]').text()).toContain("Team off");
+    expect(wrapper.get('[data-test="team-mode-action"]').text()).toBe("Resume Team");
+    expect(wrapper.find('[data-test="team-ready"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="thread-team-toggle"]').attributes("data-team-mode")).toBe("off");
+    expectSelectionPreserved(element, "DRAFT-TEAM-1");
+
+    // Opening the entry again must never silently override the explicit exit.
+    await wrapper.get('[data-test="workbench-right-sidebar-toggle"]').trigger("click");
+    await flushPromises();
+    await clickTeamEntry(wrapper);
+    expect(fixture.updates).toHaveLength(1);
+    expect(wrapper.get('[data-test="team-mode-status"]').attributes("data-team-mode")).toBe("off");
+
+    await wrapper.get('[data-test="team-mode-action"]').trigger("click");
+    await flushPromises();
+    expect(fixture.updates).toHaveLength(2);
+    expect(fixture.updates[1]).toMatchObject({ expectedRevision: 2, settings: { teamMode: true } });
+    expect(wrapper.get('[data-test="team-mode-status"]').attributes("data-team-mode")).toBe("ready");
     expectSelectionPreserved(element, "DRAFT-TEAM-1");
 
     // The same entry exists in the conversation ··· menu.
@@ -246,7 +264,7 @@ describe("conversation-level Team entry", () => {
     await flushPromises();
     await flushPromises();
 
-    expect(fixture.updates).toHaveLength(1);
+    expect(fixture.updates).toHaveLength(0);
     expect(rightSidebarSession("i1:t1").tabs.filter((tab) => tab.kind === "team")).toHaveLength(1);
     expect(rightSidebarSession("i1:t1").activeTabId).toBeTruthy();
     await seedComposer(wrapper, "KEEP-ME");
@@ -293,7 +311,7 @@ describe("conversation-level Team entry", () => {
       mobile.unmount();
     }
 
-    // A persisted Team tab still gives the explicit unavailable body, not a fake switch.
+    // A persisted Team tab still gives the explicit unavailable body, not a fake mode bar.
     resetRightSidebarStore();
     clearSidebarStorage();
     const fixture = setup({ plugins: [FILES_PLUGIN] });
@@ -301,15 +319,17 @@ describe("conversation-level Team entry", () => {
     const wrapper = await mountShell(fixture);
     expect(wrapper.find('[data-test="right-sidebar-team"]').exists()).toBe(true);
     expect(wrapper.get('[data-test="team-unavailable"]').text()).toContain("team plugin is not enabled");
-    expect(wrapper.find('[data-test="team-toggle"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-mode-status"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-mode-bar"]').exists()).toBe(false);
     wrapper.unmount();
   });
 
-  it.each([390, 320])("offers a direct mobile Team entry at %i px and preserves draft selection across sheet open/close", async (width) => {
+  it.each([390, 320])("offers a direct mobile Team entry at %i px, opens a ready sheet without writing, and preserves draft selection", async (width) => {
     const fixture = setup();
     const wrapper = await mountShell(fixture, { width });
     expect(wrapper.find('[data-test="mobile-session-details-sheet"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="mobile-team-open"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="mobile-team-open"]').attributes("data-team-mode")).toBe("ready");
     const { element } = await seedComposer(wrapper, "MOBILE-DRAFT");
     element.focus();
     element.setSelectionRange(3, 8);
@@ -318,16 +338,26 @@ describe("conversation-level Team entry", () => {
     await flushPromises();
     await flushPromises();
     expect(document.querySelector('[data-test="mobile-team-sheet"]')).not.toBeNull();
-    expect(fixture.updates).toHaveLength(1);
-    expect(fixture.updates[0]).toMatchObject({ settings: { teamMode: true } });
-    expect(document.querySelector('[data-test="mobile-team-sheet"] [data-test="team-toggle"]')?.getAttribute("aria-checked")).toBe("true");
+    expect(fixture.updates).toHaveLength(0);
+    const sheetStatus = document.querySelector<HTMLElement>('[data-test="mobile-team-sheet"] [data-test="team-mode-status"]');
+    expect(sheetStatus?.getAttribute("data-team-mode")).toBe("ready");
+    const sheetAction = document.querySelector<HTMLElement>('[data-test="mobile-team-sheet"] [data-test="team-mode-action"]');
+    expect(sheetAction?.textContent?.trim()).toBe("Exit Team");
     expect(element.value).toBe("MOBILE-DRAFT");
     expect(element.selectionStart).toBe(3);
     expect(element.selectionEnd).toBe(8);
 
+    sheetAction!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    await flushPromises();
+    expect(fixture.updates).toHaveLength(1);
+    expect(fixture.updates[0]).toMatchObject({ settings: { teamMode: false } });
+    const offStatus = document.querySelector<HTMLElement>('[data-test="mobile-team-sheet"] [data-test="team-mode-status"]');
+    expect(offStatus?.getAttribute("data-team-mode")).toBe("off");
+
     document.querySelector<HTMLElement>('[data-test="mobile-team-sheet"] [data-test="sheet-close"]')?.click();
     await flushPromises();
     expect(document.querySelector('[data-test="mobile-team-sheet"]')).toBeNull();
+    expect(wrapper.get('[data-test="mobile-team-open"]').attributes("data-team-mode")).toBe("off");
     expect(element.value).toBe("MOBILE-DRAFT");
     expect(element.selectionStart).toBe(3);
     expect(element.selectionEnd).toBe(8);
@@ -336,7 +366,7 @@ describe("conversation-level Team entry", () => {
 });
 
 describe("Team project selection and CAS honesty", () => {
-  it("requires a public project for a private Bot and writes selection + teamMode in one CAS call", async () => {
+  it("blocks a private Bot with no public project, then writes selection + teamMode in one CAS call and can exit", async () => {
     const fixture = setup({
       kind: "direct",
       workspaceId: "w-private",
@@ -352,13 +382,15 @@ describe("Team project selection and CAS honesty", () => {
 
     expect(fixture.updates).toHaveLength(0);
     expect(wrapper.find('[data-test="right-sidebar-team"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="team-mode-status"]').attributes("data-team-mode")).toBe("blocked");
+    expect(wrapper.get('[data-test="team-mode-status"]').text()).toContain("Choose a public project");
+    expect(wrapper.find('[data-test="team-mode-action"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="thread-team-toggle"]').attributes("data-team-mode")).toBe("off");
     expect(wrapper.get('[data-test="team-project-required"]').text()).toContain("Choose a public project");
     const select = wrapper.get('[data-test="team-project-select"]');
     const values = select.findAll("option").map((option) => option.attributes("value")).filter(Boolean);
     expect(values).toEqual(["w-pub-a", "w-pub-b"]);
     expect(wrapper.get('[data-test="team-project-apply"]').attributes("disabled")).toBeDefined();
-    expect(wrapper.get('[data-test="team-toggle"]').attributes("disabled")).toBeDefined();
-    expect(wrapper.get('[data-test="team-toggle"]').attributes("aria-checked")).toBe("false");
 
     await select.setValue("w-pub-b");
     await wrapper.get('[data-test="team-project-apply"]').trigger("click");
@@ -368,19 +400,31 @@ describe("Team project selection and CAS honesty", () => {
       expectedRevision: 1,
       settings: { teamMode: true, teamWorkspaceId: "w-pub-b" },
     });
-    expect(wrapper.get('[data-test="team-toggle"]').attributes("aria-checked")).toBe("true");
+    expect(wrapper.get('[data-test="team-mode-status"]').attributes("data-team-mode")).toBe("ready");
+    expect(wrapper.get('[data-test="thread-team-toggle"]').attributes("data-team-mode")).toBe("ready");
     expect(wrapper.get('[data-test="team-project-current"]').text()).toBe("Public B");
 
-    await wrapper.get('[data-test="team-toggle"]').trigger("click");
+    await wrapper.get('[data-test="team-mode-action"]').trigger("click");
     await flushPromises();
     expect(fixture.updates).toHaveLength(2);
     expect(fixture.updates[1]).toMatchObject({ expectedRevision: 2, settings: { teamMode: false } });
     expect((fixture.updates[1] as { settings: Record<string, unknown> }).settings).not.toHaveProperty("teamWorkspaceId");
+    // The saved project survives an exit so resuming needs no second decision.
     expect(fixture.getThread().settings).toMatchObject({ teamMode: false, teamWorkspaceId: "w-pub-b" });
+    expect(wrapper.get('[data-test="team-mode-status"]').attributes("data-team-mode")).toBe("off");
+
+    await wrapper.get('[data-test="team-mode-action"]').trigger("click");
+    await flushPromises();
+    expect(fixture.updates).toHaveLength(3);
+    expect(fixture.updates[2]).toMatchObject({
+      expectedRevision: 3,
+      settings: { teamMode: true, teamWorkspaceId: "w-pub-b" },
+    });
+    expect(wrapper.get('[data-test="team-mode-status"]').attributes("data-team-mode")).toBe("ready");
     wrapper.unmount();
   });
 
-  it("shows unavailable for an invalid saved project, closes with no public project, and can repair via CAS", async () => {
+  it("shows blocked for an invalid saved project, blocks with no public project, and can repair via CAS", async () => {
     const fixture = setup({
       kind: "direct",
       workspaceId: "w-private",
@@ -397,6 +441,8 @@ describe("Team project selection and CAS honesty", () => {
     const wrapper = await mountShell(fixture);
     await clickTeamEntry(wrapper);
     expect(fixture.updates).toHaveLength(0);
+    expect(wrapper.get('[data-test="team-mode-status"]').attributes("data-team-mode")).toBe("blocked");
+    expect(wrapper.find('[data-test="team-mode-action"]').exists()).toBe(false);
     expect(wrapper.get('[data-test="team-project-unavailable"]').text()).toContain("no longer available");
     expect(wrapper.get('[data-test="team-project-state"]').text()).toContain("no longer available");
     await wrapper.get('[data-test="team-project-select"]').setValue("w-public");
@@ -408,6 +454,7 @@ describe("Team project selection and CAS honesty", () => {
       settings: { teamMode: true, teamWorkspaceId: "w-public" },
     });
     expect(wrapper.find('[data-test="team-project-unavailable"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="team-mode-status"]').attributes("data-team-mode")).toBe("ready");
     wrapper.unmount();
 
     const noPublic = setup({
@@ -421,7 +468,8 @@ describe("Team project selection and CAS honesty", () => {
     expect(noPublic.updates).toHaveLength(0);
     expect(none.get('[data-test="team-no-projects"]').text()).toContain("No public project");
     expect(none.find('[data-test="team-project-select"]').exists()).toBe(false);
-    expect(none.get('[data-test="team-toggle"]').attributes("disabled")).toBeDefined();
+    expect(none.get('[data-test="team-mode-status"]').attributes("data-team-mode")).toBe("blocked");
+    expect(none.find('[data-test="team-mode-action"]').exists()).toBe(false);
     none.unmount();
   });
 
@@ -429,20 +477,25 @@ describe("Team project selection and CAS honesty", () => {
     const fixture = setup({ conflictOnce: true });
     const wrapper = await mountShell(fixture);
     await clickTeamEntry(wrapper);
+    expect(fixture.updates).toHaveLength(0);
+    expect(wrapper.get('[data-test="team-mode-status"]').attributes("data-team-mode")).toBe("ready");
 
+    await wrapper.get('[data-test="team-mode-action"]').trigger("click");
+    await flushPromises();
     expect(fixture.updates).toHaveLength(1);
-    expect(fixture.updates[0]).toMatchObject({ expectedRevision: 1, settings: { teamMode: true } });
+    expect(fixture.updates[0]).toMatchObject({ expectedRevision: 1, settings: { teamMode: false } });
     expect(fixture.getGetCalls()).toBeGreaterThanOrEqual(1);
     const conflict = wrapper.get('[data-test="team-conflict"]');
     expect(conflict.text()).toContain("changed elsewhere");
-    expect(wrapper.get('[data-test="team-toggle"]').attributes("aria-checked")).toBe("false");
+    // Nothing was written: the conversation is still ready, and retrying is explicit.
     expect(fixture.getThread().revision).toBe(2);
+    expect(wrapper.get('[data-test="team-mode-status"]').attributes("data-team-mode")).toBe("ready");
 
-    await wrapper.get('[data-test="team-toggle"]').trigger("click");
+    await wrapper.get('[data-test="team-mode-action"]').trigger("click");
     await flushPromises();
     expect(fixture.updates).toHaveLength(2);
-    expect(fixture.updates[1]).toMatchObject({ expectedRevision: 2, settings: { teamMode: true } });
-    expect(wrapper.get('[data-test="team-toggle"]').attributes("aria-checked")).toBe("true");
+    expect(fixture.updates[1]).toMatchObject({ expectedRevision: 2, settings: { teamMode: false } });
+    expect(wrapper.get('[data-test="team-mode-status"]').attributes("data-team-mode")).toBe("off");
     expect(wrapper.find('[data-test="team-conflict"]').exists()).toBe(false);
     wrapper.unmount();
   });

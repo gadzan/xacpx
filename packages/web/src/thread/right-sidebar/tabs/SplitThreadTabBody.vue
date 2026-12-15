@@ -12,7 +12,7 @@ import { avatarForThread } from "../../../lib/bot-avatar-state";
  * Split-conversation tab body: pick a conversation, then host a full,
  * interactive ThreadPane for it inside the right sidebar.
  *
- * Host contract matches CollabTabBody: `store`, `scope`, `tabId`, `active`,
+ * Host contract matches the other right-sidebar tab bodies: `store`, `scope`, `tabId`, `active`,
  * `locale`, `state`; emits `patchState`, `openScope`, `titleChange`.
  */
 const props = defineProps<{

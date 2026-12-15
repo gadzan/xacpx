@@ -318,8 +318,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("Team activation token consumption", () => {
-  it("never re-enables Team after turn-off and switching conversations on desktop", async () => {
+describe("Team mode is explicit: opening never re-enables an exit", () => {
+  it("never re-enables Team after an explicit exit and switching conversations on desktop", async () => {
     const fixture = setup({
       threads: [
         makeThread({ id: "t1", title: "Ship", workspaceId: "w1", revision: 1, settings: {} }),
@@ -328,27 +328,30 @@ describe("Team activation token consumption", () => {
     });
     const wrapper = await mountShell(fixture);
     await clickTeamEntry(wrapper);
-    expect(fixture.updates).toHaveLength(1);
-    expect(fixture.updates[0]).toMatchObject({ threadId: "t1", settings: { teamMode: true } });
+    // A default-ready conversation opens without writing anything.
+    expect(fixture.updates).toHaveLength(0);
+    expect(wrapper.get('[data-test="team-mode-status"]').attributes("data-team-mode")).toBe("ready");
 
-    await wrapper.get('[data-test="team-toggle"]').trigger("click");
+    await wrapper.get('[data-test="team-mode-action"]').trigger("click");
     await flushPromises();
-    expect(fixture.updates).toHaveLength(2);
-    expect(fixture.updates[1]).toMatchObject({ threadId: "t1", settings: { teamMode: false } });
-    expect(wrapper.get('[data-test="team-toggle"]').attributes("aria-checked")).toBe("false");
+    expect(fixture.updates).toHaveLength(1);
+    expect(fixture.updates[0]).toMatchObject({ threadId: "t1", settings: { teamMode: false } });
+    expect(wrapper.get('[data-test="team-mode-status"]').attributes("data-team-mode")).toBe("off");
 
     await wrapper.get('[data-test="thread-row-t2"] .thread-row-main').trigger("click");
     await settle();
-    expect(fixture.updates).toHaveLength(2);
+    expect(fixture.updates).toHaveLength(1);
     await wrapper.get('[data-test="thread-row-t1"] .thread-row-main').trigger("click");
     await settle();
     await settle();
 
-    expect(fixture.updates).toHaveLength(2);
+    // The explicit exit survives the round trip and no entry click overwrote it.
+    expect(fixture.updates).toHaveLength(1);
     expect(fixture.getThread("t1")?.settings).toMatchObject({ teamMode: false });
     expect(fixture.getThread("t2")?.settings ?? {}).not.toHaveProperty("teamMode");
     expect(wrapper.find('[data-test="right-sidebar-team"]').exists()).toBe(true);
-    expect(wrapper.get('[data-test="team-toggle"]').attributes("aria-checked")).toBe("false");
+    expect(wrapper.get('[data-test="team-mode-status"]').attributes("data-team-mode")).toBe("off");
+    expect(wrapper.get('[data-test="thread-team-toggle"]').attributes("data-team-mode")).toBe("off");
     expect(wrapper.get('[data-test="thread-team-toggle"]').attributes("aria-pressed")).toBe("false");
     wrapper.unmount();
   });
@@ -356,7 +359,7 @@ describe("Team activation token consumption", () => {
   it("clears the mobile sheet token on scope switch so a reused sheet never writes the new conversation", async () => {
     const fixture = setup({
       threads: [
-        makeThread({ id: "t1", title: "Ship", workspaceId: "w1", revision: 1, settings: {} }),
+        makeThread({ id: "t1", title: "Ship", workspaceId: "w1", revision: 1, settings: { teamMode: false } }),
         makeThread({ id: "t2", title: "Other", workspaceId: "w1", revision: 1, settings: {} }),
       ],
     });
@@ -366,22 +369,20 @@ describe("Team activation token consumption", () => {
     });
     await wrapper.get('[data-test="mobile-team-open"]').trigger("click");
     await settle();
-    expect(fixture.updates).toHaveLength(1);
-    expect(fixture.updates[0]).toMatchObject({ threadId: "t1", settings: { teamMode: true } });
-    const sheetToggle = () => document.querySelector<HTMLElement>('[data-test="mobile-team-sheet"] [data-test="team-toggle"]');
-    expect(sheetToggle()?.getAttribute("aria-checked")).toBe("true");
-    sheetToggle()!.click();
-    await settle();
-    expect(fixture.updates).toHaveLength(2);
-    expect(fixture.updates[1]).toMatchObject({ threadId: "t1", settings: { teamMode: false } });
+    // t1 exited Team; opening its sheet writes nothing.
+    expect(fixture.updates).toHaveLength(0);
+    const sheetStatus = () => document.querySelector<HTMLElement>('[data-test="mobile-team-sheet"] [data-test="team-mode-status"]');
+    expect(sheetStatus()?.getAttribute("data-team-mode")).toBe("off");
+    const sheetAction = () => document.querySelector<HTMLElement>('[data-test="mobile-team-sheet"] [data-test="team-mode-action"]');
+    expect(sheetAction()?.textContent?.trim()).toBe("Resume Team");
 
     // Switch to t2 while the sheet stays mounted/reused.
     await wrapper.get('[data-test="mobile-pane-next"]').trigger("click");
     await settle();
     await settle();
-    expect(fixture.updates).toHaveLength(2);
+    expect(fixture.updates).toHaveLength(0);
     expect(fixture.getThread("t2")?.settings ?? {}).not.toHaveProperty("teamMode");
-    expect(sheetToggle()?.getAttribute("aria-checked")).toBe("false");
+    expect(sheetStatus()?.getAttribute("data-team-mode")).toBe("ready");
     wrapper.unmount();
   });
 });
@@ -397,7 +398,8 @@ describe("single reactive Team plugin availability", () => {
     await settle();
 
     expect(wrapper.get('[data-test="team-unavailable"]').isVisible()).toBe(true);
-    expect(wrapper.find('[data-test="team-toggle"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-mode-status"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-mode-bar"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="thread-team-toggle"]').exists()).toBe(false);
     await wrapper.get('[data-test="thread-more-toggle"]').trigger("click");
     await flushPromises();
@@ -414,7 +416,7 @@ describe("single reactive Team plugin availability", () => {
     await settle();
 
     expect(wrapper.find('[data-test="team-unavailable"]').exists()).toBe(false);
-    expect(wrapper.get('[data-test="team-toggle"]').attributes("aria-checked")).toBe("true");
+    expect(wrapper.get('[data-test="team-mode-status"]').attributes("data-team-mode")).toBe("ready");
     expect(wrapper.find('[data-test="team-ready"]').exists() || wrapper.find('[data-test="team-goal"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="thread-team-toggle"]').exists()).toBe(true);
     await wrapper.get('[data-test="thread-more-toggle"]').trigger("click");
@@ -732,7 +734,7 @@ describe("goal project locking and live refreshes", () => {
 });
 
 describe("stale async results and remote execution gate", () => {
-  it("drops an in-flight write and its follow-up goal load after switching scope in a reused mobile sheet", async () => {
+  it("drops an in-flight exit and its follow-up goal load after switching scope in a reused mobile sheet", async () => {
     const pending = deferred<unknown>();
     const t1Goal = activeGoalFixture({ id: "g-t1", title: "T1 goal" });
     const t2Goal = activeGoalFixture({ id: "g-t2", leadThreadId: "t2", title: "T2 goal" });
@@ -750,7 +752,12 @@ describe("stale async results and remote execution gate", () => {
     });
     await wrapper.get('[data-test="mobile-team-open"]').trigger("click");
     await settle();
+    const sheetAction = () => document.querySelector<HTMLElement>('[data-test="mobile-team-sheet"] [data-test="team-mode-action"]');
+    sheetAction()!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    await settle();
+    // The exit write is in flight for t1 only.
     expect(fixture.updates).toHaveLength(1);
+    expect(fixture.updates[0]).toMatchObject({ threadId: "t1", settings: { teamMode: false } });
     expect(wrapper.find('[data-test="team-goal"]').exists()).toBe(false);
 
     await wrapper.get('[data-test="mobile-pane-next"]').trigger("click");
@@ -785,7 +792,7 @@ describe("stale async results and remote execution gate", () => {
     await flushPromises();
     expect(document.querySelector('[data-test="thread-team-open"]')).toBeNull();
     expect(wrapper.find('[data-test="team-remote-unavailable"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="team-toggle"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-mode-status"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="team-load-error"]').exists()).toBe(false);
     wrapper.unmount();
 

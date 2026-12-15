@@ -65,7 +65,7 @@ afterEach(() => {
 });
 
 describe("right sidebar registry", () => {
-  it("registers all eight kinds in menu order with the right singleton rules", () => {
+  it("registers all seven kinds in menu order with the right singleton rules", () => {
     const kinds = listTabKinds();
     expect(kinds.map((meta) => meta.kind)).toEqual([
       "file-browser",
@@ -73,16 +73,14 @@ describe("right sidebar registry", () => {
       "terminal",
       "background-tasks",
       "side-chat",
-      "collab",
       "team",
       "split-thread",
     ]);
-    expect(kinds.map((meta) => meta.order)).toEqual([10, 20, 30, 40, 50, 60, 65, 70]);
+    expect(kinds.map((meta) => meta.order)).toEqual([10, 20, 30, 40, 50, 65, 70]);
     expect(kinds.filter((meta) => meta.singleton).map((meta) => meta.kind)).toEqual([
       "file-browser",
       "review",
       "background-tasks",
-      "collab",
       "team",
     ]);
     for (const meta of kinds) {
@@ -94,7 +92,7 @@ describe("right sidebar registry", () => {
     expect(getTabKind("review")?.labelEn).toBe("Review");
     expect(getTabKind("background-tasks")?.labelEn).toBe("Tasks");
     expect(getTabKind("side-chat")?.labelEn).toBe("Side chat");
-    expect(getTabKind("collab")?.labelEn).toBe("Collab");
+    expect(getTabKind("collab" as never)).toBeUndefined();
     expect(getTabKind("team")?.labelEn).toBe("Team");
     expect(getTabKind("team")?.labelZh).toBe("团队");
     expect(getTabKind("split-thread")?.labelEn).toBe("Split thread");
@@ -252,7 +250,7 @@ describe("right sidebar store", () => {
   it("keeps each account's tabs in its own key and restores only that account", () => {
     resetRightSidebarStore();
     setRightSidebarAccount("relay:alice");
-    addRightSidebarTab("i1:t1", "collab", { state: { draft: { scopeKey: "i1::t1", text: "alice" } } });
+    addRightSidebarTab("i1:t1", "team", { state: { draft: { scopeKey: "i1::t1", text: "alice" } } });
 
     setRightSidebarAccount("relay:bob");
     expect(rightSidebarSession("i1:t1").tabs).toEqual([]);
@@ -260,7 +258,7 @@ describe("right sidebar store", () => {
 
     setRightSidebarAccount("relay:alice");
     const restored = rightSidebarSession("i1:t1");
-    expect(restored.tabs.map((tab) => tab.kind)).toEqual(["collab"]);
+    expect(restored.tabs.map((tab) => tab.kind)).toEqual(["team"]);
     expect(restored.tabs[0]!.state).toEqual({ draft: { scopeKey: "i1::t1", text: "alice" } });
 
     // Each account owns its key; the legacy v1 key is not written.
@@ -443,7 +441,7 @@ describe("right sidebar shell", () => {
     });
     expect(wrapper.find('[data-test="right-sidebar-empty-file-browser"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="right-sidebar-empty-terminal"]').exists()).toBe(true);
-    for (const kind of ["review", "background-tasks", "side-chat", "collab", "split-thread"]) {
+    for (const kind of ["review", "background-tasks", "side-chat", "team", "split-thread"]) {
       expect(wrapper.find(`[data-test="right-sidebar-empty-${kind}"]`).exists()).toBe(false);
     }
     const tab = { id: "f1", kind: "file-browser" as const, state: {} };
@@ -453,6 +451,7 @@ describe("right sidebar shell", () => {
     expect(menu.find('[data-test="right-sidebar-add-terminal"]').exists()).toBe(true);
     expect(menu.find('[data-test="right-sidebar-add-review"]').exists()).toBe(false);
     expect(menu.find('[data-test="right-sidebar-add-collab"]').exists()).toBe(false);
+    expect(menu.find('[data-test="right-sidebar-add-team"]').exists()).toBe(false);
     wrapper.unmount();
   });
 
