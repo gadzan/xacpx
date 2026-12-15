@@ -1,18 +1,32 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 
 import { RpcError, defineRpc, s } from "@ganglion/xacpx-relay-protocol";
 
+import { parseTeamPlanInput } from "../../../bridge/engine/runtime/team-plan.js";
+import type { PermissionMode } from "../../../config/types.js";
 import type { DbService } from "../../../threads/db.js";
+import { resolveThreadPermissionOverride } from "../../../threads/plugin/turn-scheduler.js";
 import { toThread, type ThreadRow } from "../../../threads/rows.js";
 import type { Thread, ThreadDirectedDeliveryPort, ThreadService } from "../../../threads/types.js";
 import type { Context } from "../../context.js";
 import type { KernelExtensionRegistry } from "../../extensions.js";
+import { resolveTeamPlanWorkspace } from "../../team-plan-host.js";
 import { assertLocalInstance, type KernelPlugin } from "../shared.js";
 import {
+  FLOW_ID_PATTERN,
+  FLOW_RUN_ID_PATTERN,
   MAX_TEAM_PLAN_ASSIGNMENTS,
   MAX_TEAM_PLAN_DEPENDENCIES,
   MAX_TEAM_ROLES,
+  TEAM_FLOW_ID_PREFIX,
+  TEAM_FLOW_RUN_ID_PREFIX,
   TEAM_INTERNAL_USAGE,
+  flowPlanSource,
+  isFlowPlanSource,
+  type TeamBatchProgressStatus,
+  type TeamFlow,
+  type TeamFlowRole,
+  type TeamFlowTask,
   type TeamGoal,
   type TeamGoalPlan,
   type TeamGoalTask,
@@ -159,6 +173,195 @@ const progressRpc = defineRpc(
   s.object({ progress: progressSchema }),
 );
 
+const flowRoleInputSchema = s.object({
+  key: s.string().min(1).max(64).optional(),
+  id: s.string().min(1).max(64).optional(),
+  title: s.string().min(1).max(500),
+  responsibility: s.string().min(1).max(500),
+});
+
+const flowTaskInputSchema = s.object({
+  id: s.string().min(1).max(64),
+  title: s.string().min(1).max(200),
+  roleId: s.string().min(1).max(64),
+  dependsOn: s.array(s.string().min(1).max(64)).max(MAX_TEAM_PLAN_DEPENDENCIES),
+  status: s.enum("planned").optional(),
+});
+
+const flowRoleSchema = s.object({
+  key: s.string().min(1).max(200),
+  title: s.string().min(1).max(200),
+  responsibility: s.string().min(1).max(500),
+});
+
+const flowTaskSchema = s.object({
+  id: s.string().min(1).max(64),
+  title: s.string().min(1).max(200),
+  roleId: s.string().min(1).max(64),
+  dependsOn: s.array(s.string().min(1).max(64)).max(MAX_TEAM_PLAN_DEPENDENCIES),
+});
+
+const flowSchema = s.object({
+  flowId: idField,
+  instanceId: idField,
+  name: s.string().min(1).max(200),
+  description: s.string().max(1000),
+  executionWorkspaceId: idField.nullable(),
+  roles: s.array(flowRoleSchema).max(MAX_TEAM_ROLES),
+  tasks: s.array(flowTaskSchema).max(MAX_TEAM_PLAN_ASSIGNMENTS),
+  version: s.number().int().min(1),
+  createdAt: s.string(),
+  updatedAt: s.string(),
+  lastRunAt: s.string().nullable(),
+  lastGoalId: idField.nullable(),
+  lastBatchSeq: s.number().int().min(1).nullable(),
+});
+
+const flowSummarySchema = s.object({
+  flowId: idField,
+  name: s.string().min(1).max(200),
+  description: s.string().max(1000),
+  roleCount: s.number().int().min(1).max(MAX_TEAM_ROLES),
+  taskCount: s.number().int().min(1).max(MAX_TEAM_PLAN_ASSIGNMENTS),
+  version: s.number().int().min(1),
+  updatedAt: s.string(),
+  lastRunAt: s.string().nullable(),
+  lastRunStatus: s.enum("planned", "running", "completed", "failed").nullable(),
+});
+
+const saveFlowRpc = defineRpc(
+  "plugin.team.flow.save",
+  "team",
+  s.object({
+    instanceId: idField,
+    flowId: idField.optional(),
+    name: s.string().min(1).max(200),
+    description: s.string().max(1000).optional(),
+    workspaceId: idField.optional(),
+    fromGoalId: idField.optional(),
+    batchSeq: s.number().int().min(1).optional(),
+    roles: s.array(flowRoleInputSchema).max(MAX_TEAM_ROLES).optional(),
+    tasks: s.array(flowTaskInputSchema).max(MAX_TEAM_PLAN_ASSIGNMENTS).optional(),
+  }),
+  s.object({ flow: flowSchema }),
+);
+
+const listFlowsRpc = defineRpc(
+  "plugin.team.flow.list",
+  "team",
+  s.object({ instanceId: idField }),
+  s.object({ flows: s.array(flowSummarySchema).max(200) }),
+);
+
+const getFlowRpc = defineRpc(
+  "plugin.team.flow.get",
+  "team",
+  s.object({ instanceId: idField, flowId: idField }),
+  s.object({ flow: flowSchema }),
+);
+
+const deleteFlowRpc = defineRpc(
+  "plugin.team.flow.delete",
+  "team",
+  s.object({ instanceId: idField, flowId: idField }),
+  s.object({ ok: s.literal(true), deleted: s.boolean() }),
+);
+
+const runFlowRpc = defineRpc(
+  "plugin.team.flow.run",
+  "team",
+  s.object({
+    instanceId: idField,
+    flowId: idField,
+    leadThreadId: idField,
+    workspaceId: idField.optional(),
+    requestId: s.string().min(1).max(200),
+  }),
+  s.object({
+    flowId: idField,
+    goalId: idField,
+    batchSeq: s.number().int().min(1),
+    started: s.literal(true),
+  }),
+);
+
+interface FlowRoleInput {
+  key?: string;
+  id?: string;
+  title: string;
+  responsibility: string;
+}
+
+interface FlowTaskInput {
+  id: string;
+  title: string;
+  roleId: string;
+  dependsOn: string[];
+  status?: "planned";
+}
+
+const FLOW_SECRET_PATTERN = /\bsk-[A-Za-z0-9_-]{8,}\b|\bBearer\s+[A-Za-z0-9._~+/=-]+|\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|password|secret|token)\s*[:=]\s*[^\s,;]+/iu;
+const FLOW_INTERNAL_ID_PATTERN = /\b(?:th|mb|tu|at|pf|trole|tgoal|tflow|fr)_[A-Za-z0-9_-]{6,}\b/u;
+const REMOVAL_BARRIERS = new Set(["deleting", "indeterminate", "retired"]);
+
+function recordOf(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+function parseFlowDag(
+  rolesInput: readonly FlowRoleInput[],
+  tasksInput: readonly FlowTaskInput[],
+): { roles: TeamFlowRole[]; tasks: TeamFlowTask[] } {
+  const roles: FlowRoleInput[] = [];
+  for (const role of rolesInput) {
+    if (role.key !== undefined && role.id !== undefined && role.key !== role.id) {
+      throw new RpcError("invalid-plan", "role key and id must match when both are supplied");
+    }
+    if (role.key === undefined && role.id === undefined) {
+      throw new RpcError("invalid-plan", "each role requires a key");
+    }
+    roles.push(role);
+  }
+  const parsed = parseTeamPlanInput({
+    turnMarker: "flow-validation",
+    roles: roles.map((role) => ({
+      id: role.key ?? role.id!,
+      title: role.title,
+      responsibility: role.responsibility,
+    })),
+    assignments: tasksInput.map((task) => ({
+      id: task.id,
+      title: task.title,
+      roleId: task.roleId,
+      dependsOn: [...task.dependsOn],
+    })),
+  });
+  if (!parsed.ok) throw new RpcError("invalid-plan", parsed.message);
+  return {
+    roles: parsed.plan.roles.map((role) => ({
+      key: role.id,
+      title: role.title,
+      responsibility: role.responsibility,
+    })),
+    tasks: parsed.plan.assignments.map((task) => ({
+      id: task.id,
+      title: task.title,
+      roleId: task.roleId,
+      dependsOn: [...task.dependsOn],
+    })),
+  };
+}
+
+function assertFlowDataOnly(strings: readonly string[]): void {
+  for (const text of strings) {
+    if (FLOW_SECRET_PATTERN.test(text) || FLOW_INTERNAL_ID_PATTERN.test(text)) {
+      throw new RpcError("invalid-flow", "flow data must not contain credentials or internal identifiers");
+    }
+  }
+}
+
 const now = (): string => new Date().toISOString();
 
 function digest(...parts: string[]): string {
@@ -292,6 +495,22 @@ function makePlan(execution: TrustedTeamPlanExecution, submittedAt: string): Tea
   };
 }
 
+interface TrustedPlanWrite {
+  execution?: TrustedTeamPlanExecution;
+  source?: string;
+  assignments: readonly TeamPlanAssignmentInput[];
+}
+
+function makeTrustedPlan(input: TrustedPlanWrite, submittedAt: string): TeamGoalPlan {
+  if (input.source !== undefined) {
+    if (input.execution !== undefined) throw new RpcError("invalid-plan", "plan attribution is ambiguous");
+    if (!isFlowPlanSource(input.source)) throw new RpcError("invalid-plan", "plan source is invalid");
+    return { source: input.source, status: "planned", submittedAt };
+  }
+  if (!input.execution) throw new RpcError("invalid-plan", "plan attribution is missing");
+  return makePlan(input.execution, submittedAt);
+}
+
 function executionOf(input: TeamRoleInput): TeamRole["execution"] {
   const execution = {
     ...(input.agent ? { agent: input.agent } : {}),
@@ -418,11 +637,6 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
     return store.get(goal.instanceId, goal.id) ?? { ...goal, roles };
   };
 
-  interface TrustedPlanWrite {
-    execution: TrustedTeamPlanExecution;
-    assignments: readonly TeamPlanAssignmentInput[];
-  }
-
   interface EnsureGoalInput {
     instanceId: string;
     leadThreadId: string;
@@ -490,7 +704,7 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
         responsibility: responsibilities[role.key] ?? "",
       }));
       if (goal.plan) {
-        const candidate = makePlan(input.plan.execution, now());
+        const candidate = makeTrustedPlan(input.plan, now());
         const sameTurn = store.planBatchRecords(goal.id).find((batch) => batch.plan.source === candidate.source);
         if (sameTurn) {
           const rolesMatch = sameTurn.roles.length === 0 || canonicalRoles(sameTurn.roles) === canonicalRoles(batchRoles);
@@ -529,7 +743,7 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
         throw new RpcError("goal-plan-conflict", `goal ${goal.id} roles do not match the submitted plan`);
       }
       redrawExecutionThreads(goal);
-      const plan = makePlan(input.plan.execution, now());
+      const plan = makeTrustedPlan(input.plan, now());
       store.attachPlan(goal.id, plan, batchRoles, tasks);
       return { goal: store.get(goal.instanceId, goal.id) ?? goal, created: false, planBatchWritten: true };
     };
@@ -559,7 +773,7 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
     const timestamp = now();
     const planDetails = input.plan
       ? {
-          plan: makePlan(input.plan.execution, timestamp),
+          plan: makeTrustedPlan(input.plan, timestamp),
           tasks: buildPlanTasks(input.plan.assignments, specs.map((spec) => spec.key)),
         }
       : { plan: undefined, tasks: [] };
@@ -660,6 +874,309 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
     const progress = store.progress(goal.id);
     if (!progress) throw new RpcError("not-found", `team goal not found: ${goal.id}`);
     return { progress };
+  });
+
+  const requireFlow = (instanceId: string, flowId: string): TeamFlow => {
+    assertLocalInstance(instanceId, local());
+    const flow = store.flow(local(), flowId);
+    if (!flow) throw new RpcError("not-found", `team flow not found: ${flowId}`);
+    return flow;
+  };
+
+  const leadThreadUnrestricted = (thread: Thread): boolean => {
+    const override = resolveThreadPermissionOverride(recordOf(recordOf(thread.policy).settings));
+    if (override?.permissionMode !== undefined) return override.permissionMode === "approve-all";
+    const runtime = ctx.get("runtimeEngine", false) as {
+      engine?: { currentPermissionMode?: () => PermissionMode };
+    } | undefined;
+    return runtime?.engine?.currentPermissionMode?.() === "approve-all";
+  };
+
+  const assertLeadLocalExecution = (thread: Thread, instanceId: string): void => {
+    const normalize = (value: string): string => value === "local" ? instanceId : value;
+    const policy = recordOf(thread.policy);
+    if (typeof policy.instanceId === "string" && normalize(policy.instanceId) !== instanceId) {
+      throw new RpcError("lead-not-local", "lead thread is not local to this instance");
+    }
+    if (thread.executionInstanceId !== undefined && normalize(thread.executionInstanceId) !== instanceId) {
+      throw new RpcError("lead-not-local", "lead thread execution is not local to this instance");
+    }
+    const switchTarget = recordOf(thread.switchTarget);
+    if (typeof switchTarget.executionInstanceId === "string" && normalize(switchTarget.executionInstanceId) !== instanceId) {
+      throw new RpcError("lead-not-local", "lead thread switch target is not local to this instance");
+    }
+    const workspace = db.transaction((session) => session.get<{ execution_instance_id: string | null }>(
+      "SELECT execution_instance_id FROM workspaces WHERE id = ?", [thread.workspaceId],
+    ), "deferred");
+    if (!workspace) throw new RpcError("workspace-not-found", `workspace not found: ${thread.workspaceId}`);
+    if (workspace.execution_instance_id !== null && normalize(workspace.execution_instance_id) !== instanceId) {
+      throw new RpcError("lead-not-local", "lead thread workspace is not local to this instance");
+    }
+  };
+
+  const assertFlowLead = (instanceId: string, leadThreadId: string): Thread => {
+    const thread = readLeadThread(instanceId, leadThreadId);
+    assertLeadLocalExecution(thread, instanceId);
+    const participants = db.transaction((session) => session.all<{
+      id: string;
+      role: string;
+      enabled: number;
+      removal_phase: string;
+    }>(
+      `SELECT m.id AS id, m.role AS role, m.enabled AS enabled, p.removal_phase AS removal_phase
+       FROM members m JOIN profiles p ON p.id = m.profile_id
+       WHERE m.thread_id = ?`,
+      [thread.id],
+    ), "deferred");
+    const enabledLeads = participants.filter((member) => member.enabled === 1 && member.role === "lead");
+    if (enabledLeads.length !== 1) {
+      throw new RpcError("lead-unavailable", "lead thread must contain exactly one enabled Lead");
+    }
+    if (REMOVAL_BARRIERS.has(enabledLeads[0]!.removal_phase)) {
+      throw new RpcError("lead-unavailable", "lead profile is not qualified for execution");
+    }
+    if (!leadThreadUnrestricted(thread)) {
+      throw new RpcError("permission-not-unrestricted", "lead thread permission is tighter than unrestricted");
+    }
+    return thread;
+  };
+
+  ctx.rpc.register(saveFlowRpc, async (input) => {
+    assertLocalInstance(input.instanceId, local());
+    const instanceId = local();
+    const hasFromGoal = input.fromGoalId !== undefined;
+    const hasStructured = input.roles !== undefined || input.tasks !== undefined;
+    if (hasFromGoal && hasStructured) {
+      throw new RpcError("flow-source-conflict", "fromGoalId cannot be combined with roles or tasks");
+    }
+    if (hasFromGoal && input.workspaceId !== undefined) {
+      throw new RpcError("flow-source-conflict", "workspaceId cannot be combined with fromGoalId");
+    }
+    if (!hasFromGoal && input.batchSeq !== undefined) {
+      throw new RpcError("flow-source-conflict", "batchSeq requires fromGoalId");
+    }
+    if (!hasFromGoal && (input.roles === undefined || input.tasks === undefined)) {
+      throw new RpcError("invalid-flow", "provide fromGoalId or both roles and tasks");
+    }
+    const name = input.name.trim();
+    if (!name) throw new RpcError("invalid-flow", "flow name must not be blank");
+
+    let existing: TeamFlow | undefined;
+    let flowId: string;
+    if (input.flowId !== undefined) {
+      if (!FLOW_ID_PATTERN.test(input.flowId)) throw new RpcError("invalid-flow", "flowId is invalid");
+      existing = requireFlow(instanceId, input.flowId);
+      flowId = input.flowId;
+    } else {
+      flowId = `${TEAM_FLOW_ID_PREFIX}${randomBytes(12).toString("hex")}`;
+    }
+
+    let rolesInput: readonly FlowRoleInput[];
+    let tasksInput: readonly FlowTaskInput[];
+    let executionWorkspaceId: string | null;
+    if (hasFromGoal) {
+      const goal = requireGoal(instanceId, input.fromGoalId!);
+      const batches = store.planBatchRecords(goal.id);
+      if (batches.length === 0) {
+        throw new RpcError("flow-source-unavailable", `goal ${goal.id} has no recorded plan batches`);
+      }
+      const batch = input.batchSeq === undefined
+        ? batches[batches.length - 1]!
+        : batches.find((entry) => entry.seq === input.batchSeq);
+      if (!batch) throw new RpcError("not-found", `plan batch ${input.batchSeq} not found for goal ${goal.id}`);
+      rolesInput = batch.roles.map((role) => ({
+        key: role.key,
+        title: role.title,
+        responsibility: role.responsibility,
+      }));
+      tasksInput = batch.tasks.map((task) => ({
+        id: task.id,
+        title: task.title,
+        roleId: task.roleId,
+        dependsOn: [...task.dependsOn],
+      }));
+      executionWorkspaceId = goal.executionWorkspaceId;
+    } else {
+      rolesInput = input.roles!;
+      tasksInput = input.tasks!;
+      executionWorkspaceId = input.workspaceId ?? existing?.executionWorkspaceId ?? null;
+    }
+
+    const description = input.description !== undefined ? input.description.trim() : (existing?.description ?? "");
+    const dag = parseFlowDag(rolesInput, tasksInput);
+    assertFlowDataOnly([
+      name,
+      description,
+      ...dag.roles.flatMap((role) => [role.key, role.title, role.responsibility]),
+      ...dag.tasks.flatMap((task) => [task.id, task.title, task.roleId, ...task.dependsOn]),
+    ]);
+    if (executionWorkspaceId !== null) assertProjectWorkspace(executionWorkspaceId);
+
+    const timestamp = now();
+    if (existing) {
+      const updated = store.updateFlow(instanceId, flowId, {
+        name,
+        description,
+        executionWorkspaceId,
+        roles: dag.roles,
+        tasks: dag.tasks,
+        version: existing.version + 1,
+        updatedAt: timestamp,
+      });
+      if (!updated) throw new RpcError("not-found", `team flow not found: ${flowId}`);
+      return { flow: updated };
+    }
+    return {
+      flow: store.insertFlow({
+        flowId,
+        instanceId,
+        name,
+        description,
+        executionWorkspaceId,
+        roles: dag.roles,
+        tasks: dag.tasks,
+        version: 1,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        lastRunAt: null,
+        lastGoalId: null,
+        lastBatchSeq: null,
+      }),
+    };
+  });
+
+  ctx.rpc.register(listFlowsRpc, async (input) => {
+    assertLocalInstance(input.instanceId, local());
+    const instanceId = local();
+    const flows = store.flows(instanceId).map((flow) => {
+      let lastRunStatus: TeamBatchProgressStatus | null = null;
+      if (flow.lastGoalId !== null && flow.lastBatchSeq !== null) {
+        const progress = store.progress(flow.lastGoalId);
+        lastRunStatus = progress?.batches.find((batch) => batch.batchSeq === flow.lastBatchSeq)?.status ?? null;
+      }
+      return {
+        flowId: flow.flowId,
+        name: flow.name,
+        description: flow.description,
+        roleCount: flow.roles.length,
+        taskCount: flow.tasks.length,
+        version: flow.version,
+        updatedAt: flow.updatedAt,
+        lastRunAt: flow.lastRunAt,
+        lastRunStatus,
+      };
+    });
+    return { flows };
+  });
+
+  ctx.rpc.register(getFlowRpc, async (input) => ({ flow: requireFlow(input.instanceId, input.flowId) }));
+
+  ctx.rpc.register(deleteFlowRpc, async (input) => {
+    assertLocalInstance(input.instanceId, local());
+    const deleted = store.deleteFlow(local(), input.flowId);
+    if (!deleted) throw new RpcError("not-found", `team flow not found: ${input.flowId}`);
+    return { ok: true as const, deleted: true };
+  });
+
+  ctx.rpc.register(runFlowRpc, async (input) => {
+    assertLocalInstance(input.instanceId, local());
+    const instanceId = local();
+    if (input.requestId.trim().length === 0) throw new RpcError("invalid-flow", "requestId must not be blank");
+    const existingRun = store.flowRun(instanceId, input.requestId);
+    if (existingRun) {
+      if (existingRun.flowId !== input.flowId
+        || existingRun.leadThreadId !== input.leadThreadId
+        || (existingRun.requestedWorkspaceId ?? null) !== (input.workspaceId ?? null)) {
+        throw new RpcError("flow-run-conflict", "requestId was already used with different flow run parameters");
+      }
+      return {
+        flowId: existingRun.flowId,
+        goalId: existingRun.goalId,
+        batchSeq: existingRun.batchSeq,
+        started: true as const,
+      };
+    }
+    const flow = requireFlow(instanceId, input.flowId);
+
+    const leadThread = assertFlowLead(instanceId, input.leadThreadId);
+    let executionWorkspaceId: string;
+    if (input.workspaceId !== undefined) {
+      assertProjectWorkspace(input.workspaceId);
+      executionWorkspaceId = input.workspaceId;
+    } else if (flow.executionWorkspaceId !== null) {
+      assertProjectWorkspace(flow.executionWorkspaceId);
+      executionWorkspaceId = flow.executionWorkspaceId;
+    } else {
+      const settings = recordOf(recordOf(leadThread.policy).settings);
+      const workspace = resolveTeamPlanWorkspace({
+        threadKind: leadThread.kind,
+        currentWorkspaceId: leadThread.workspaceId,
+        teamWorkspaceId: settings.teamWorkspaceId,
+        canUseWorkspace: (workspaceId) => {
+          try {
+            threads.assertThreadCreatable({ kind: "session", workspaceId });
+            return true;
+          } catch {
+            return false;
+          }
+        },
+      });
+      if (!workspace.available) {
+        throw new RpcError(
+          workspace.reason,
+          workspace.reason === "project-required" ? "team flow run requires a project" : "team flow project is unavailable",
+        );
+      }
+      executionWorkspaceId = workspace.workspaceId;
+    }
+
+    const dag = parseFlowDag(flow.roles, flow.tasks);
+    const runId = `${TEAM_FLOW_RUN_ID_PREFIX}${randomBytes(12).toString("hex")}`;
+    if (!FLOW_RUN_ID_PATTERN.test(runId)) throw new RpcError("invalid-flow", "flow run id is invalid");
+    const source = flowPlanSource(flow.flowId, runId);
+    const result = ensureGoal({
+      instanceId,
+      leadThreadId: leadThread.id,
+      goalKey: `conversation:${leadThread.id}`.slice(0, 200),
+      title: flow.name,
+      workspaceId: executionWorkspaceId,
+      roles: dag.roles.map((role) => ({
+        key: role.key,
+        title: role.title,
+        responsibility: role.responsibility,
+      })),
+      plan: {
+        source,
+        assignments: dag.tasks.map((task) => ({
+          id: task.id,
+          title: task.title,
+          roleId: task.roleId,
+          dependsOn: [...task.dependsOn],
+        })),
+      },
+    });
+    const batch = store.planBatchRecords(result.goal.id).find((entry) => entry.plan.source === source);
+    if (!batch) throw new RpcError("flow-run-failed", "flow batch was not recorded");
+    const timestamp = now();
+    store.recordFlowRun({
+      instanceId,
+      requestId: input.requestId,
+      flowId: flow.flowId,
+      leadThreadId: leadThread.id,
+      requestedWorkspaceId: input.workspaceId ?? null,
+      workspaceId: executionWorkspaceId,
+      goalId: result.goal.id,
+      batchSeq: batch.seq,
+      now: timestamp,
+    });
+    const response = {
+      flowId: flow.flowId,
+      goalId: result.goal.id,
+      batchSeq: batch.seq,
+      started: true as const,
+    };
+    void execution.advance(result.goal.id);
+    return response;
   });
 };
 

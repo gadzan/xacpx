@@ -11,6 +11,7 @@ import type { Thread, ThreadDirectedDeliveryPort, ThreadService } from "../../..
 import type { Context } from "../../context.js";
 import {
   TEAM_INTERNAL_USAGE,
+  isFlowPlanSource,
   type TeamGoal,
   type TeamGoalOutcome,
   type TeamGoalReport,
@@ -681,7 +682,50 @@ export class TeamExecutionService extends Service {
     return [section];
   }
 
+  private resolveFlowInitiator(goal: TeamGoal): { ok: true; threadId: string; memberId: string } | { ok: false; reason: string } {
+    const row = this.options.db.transaction((db) => db.get<{
+      thread_archived: number;
+      thread_policy_json: string;
+    }>(
+      "SELECT archived AS thread_archived, policy_json AS thread_policy_json FROM threads WHERE id = ?",
+      [goal.leadThreadId],
+    ), "deferred");
+    if (!row) return { ok: false, reason: "initiator-unavailable" };
+    if (row.thread_archived !== 0) return { ok: false, reason: "initiator-thread-archived" };
+    try {
+      const policy = recordOf(JSON.parse(row.thread_policy_json));
+      if (policy.status === "deleting") return { ok: false, reason: "initiator-thread-deleting" };
+    } catch {
+      return { ok: false, reason: "initiator-unavailable" };
+    }
+    try {
+      const thread = this.options.threads.getThread(goal.leadThreadId);
+      this.assertThreadUsable(thread);
+      this.assertLocalThread(thread);
+      this.assertWorkspaceAccess(thread);
+    } catch (error) {
+      return { ok: false, reason: `initiator-unavailable:${errorMessage(error)}` };
+    }
+    // Flow runs have no originating turn or attempt; the host attributes the
+    // result to the Lead thread's current single enabled, qualified Lead.
+    const leads = this.options.db.transaction((db) => db.all<{ id: string; removal_phase: string }>(
+      `SELECT m.id AS id, p.removal_phase AS removal_phase
+       FROM members m JOIN profiles p ON p.id = m.profile_id
+       WHERE m.thread_id = ? AND m.role = 'lead' AND m.enabled = 1`,
+      [goal.leadThreadId],
+    ), "deferred");
+    if (leads.length !== 1) return { ok: false, reason: "initiator-not-qualified" };
+    const lead = leads[0]!;
+    if (REMOVAL_BARRIERS.has(lead.removal_phase)) return { ok: false, reason: "initiator-not-qualified" };
+    return { ok: true, threadId: goal.leadThreadId, memberId: lead.id };
+  }
+
   private resolveInitiator(goal: TeamGoal, plan: TeamGoal["plan"]): { ok: true; threadId: string; memberId: string } | { ok: false; reason: string } {
+    const source = plan?.source ?? "";
+    if (source.startsWith("flow:")) {
+      if (!isFlowPlanSource(source)) return { ok: false, reason: "plan-attribution-invalid" };
+      return this.resolveFlowInitiator(goal);
+    }
     const turnId = plan?.turnId;
     const attemptId = plan?.attemptId;
     if (!turnId || !attemptId) return { ok: false, reason: "plan-attribution-missing" };

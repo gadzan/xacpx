@@ -334,6 +334,14 @@ await client.rpc("plugins.set", { pluginId: "plugin-memory", enabled: false });
 
 派发前逐任务重新校验项目访问、本地执行、目标资格与 unrestricted 权限。协调器提交新的可信计划批次后，宿主在事务提交后异步触发执行服务，不阻塞计划工具返回；默认 kernel 启动/`buildApp` 启用该闭环，仅测存储的单测显式传入 `teamExecution: { autoExecute: false }`。任务运行与报告按 `(goalId, plan.source)` 隔离并使用带批次区分的幂等键；依赖摘要与失败阻断限定在同批次内，任务提示与报告使用该批次 `team_plan_batch_roles` 快照中的标题/职责，成员与执行绑定仍取目标角色；每批报告按自己的 `turnId`/`attemptId` 重新校验发起 Lead。
 
+#### 已保存团队流程（Saved team flows）
+
+已保存团队流程是可复用的团队工作流模板，直接复用现有团队目标、计划批次与宿主执行服务，不引入第二套调度器。按实例保存在 `team_flows`（`flow_id`、`instance_id`、`name`、`description`、`execution_workspace_id`、`roles_json`、`tasks_json`、`version`、`created_at`、`updated_at`、`last_run_at`、`last_goal_id`、`last_batch_seq`），运行回执持久化在 `team_flow_runs`。校验复用严格的 `team-plan` 边界：最多 8 个角色、64 个任务、每任务 32 个依赖，角色引用必须有效，禁止自依赖与环。保存的角色/任务只含数据，绝不包含凭据、成员绑定、线程或 turn 标识。
+
+- `plugin.team.flow.save { instanceId, flowId?, name, description?, workspaceId?, fromGoalId?, batchSeq?, roles?, tasks? }` 返回 `{ flow }`。传 `fromGoalId` 时从某个已记录目标的计划批次快照提取角色、含 `dependsOn` 的任务以及目标的 `executionWorkspaceId`（默认最新批次，也可指定 `batchSeq`），只保存规范数据字段。传 `roles` + `tasks` 时直接保存结构化 DAG。混合来源、`fromGoalId` 搭配 `workspaceId`、或没有 `fromGoalId` 却传 `batchSeq` 会以 `flow-source-conflict` 拒绝。显式 `workspaceId`（以及更新已有流程时保留的工作区）必须是已注册公开项目且普通 session 可用，私有或非法项目在任何写入前失败。未传 `flowId` 时生成新流程且 `version: 1`；传入同实例已有 `flowId` 时更新并递增 `version`，保留 `createdAt` 与最近运行字段。即使后续修改或删除流程，历史目标/报告仍保留。
+- `plugin.team.flow.list { instanceId }` 返回实例内摘要（`flowId`、`name`、`description`、`roleCount`、`taskCount`、`version`、`updatedAt`、`lastRunAt`、`lastRunStatus`），不含目标、线程、成员或 turn 标识。`plugin.team.flow.get { instanceId, flowId }` 返回 `{ flow }`（完整角色/任务与元数据）；`plugin.team.flow.delete { instanceId, flowId }` 只删除本实例流程并返回 `{ ok: true, deleted: true }`，不影响已执行的目标、批次、任务运行与报告。
+- `plugin.team.flow.run { instanceId, flowId, leadThreadId, workspaceId?, requestId }` 返回 `{ flowId, goalId, batchSeq, started: true }`。任何写入前执行与实时 Lead 规划一致的安全门禁：本地实例与目标、已存在本地 `leadThreadId` 且恰好一个已启用且合格 Lead、Lead 有效权限为 unrestricted（`approve-all`），并按显式 `workspaceId` → 保存的 `executionWorkspaceId` → `resolveTeamPlanWorkspace` 的优先级解析执行项目。私有、失效或未授权项目 fail-closed，零写入零派发。运行按 `(instanceId, requestId)` 幂等：相同参数重放返回同一 `{ goalId, batchSeq }` 且不重复派发；同 `requestId` 但流程、Lead 线程或显式工作区不同会以 `flow-run-conflict` 拒绝。新运行以内部来源 `flow:<flowId>:<runId>` 记录可信计划批次，复用 `ensureGoal`/`appendPlan`（含自动角色内部线程），提交后异步调用 `TeamExecutionService.advance(goalId)`，不阻塞 RPC。该批次与其他计划批次一样隔离并携带依赖摘要；报告安全回投给该 Lead 线程当前唯一合格 Lead，无需伪造 `turnId`/`attemptId`。进度通过 `plugin.team.goal.progress` 查询，只以不透明 `batchSeq` 标识，不泄漏内部线程、turn、成员或流程标识。
+
 #### 运行回执插件
 
 `plugin-run-receipts` 是官方默认启用的 Plugin Host 条目（RPC 前缀 `plugin.run-receipts.*`；可用 `plugins.set` 停用）。首片只记录已验证团队目标下的固定项目测试结果，不是通用工作流引擎，不注册 MCP 工具或调度器。生产环境尚未接入测试 provider，因此运行会以 `provider-unavailable` 拒绝，不会执行用户项目也不会报绿。
