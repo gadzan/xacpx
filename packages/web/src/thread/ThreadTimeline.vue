@@ -15,7 +15,7 @@ import PluginTimelineCard from "../components/PluginTimelineCard.vue";
 import type { AvatarMember } from "../components/GroupAvatarStack.vue";
 import { avatarForThread } from "../lib/bot-avatar-state";
 import { timelinePart, turnPartsFromEvents, type TurnPartView } from "../lib/turn-parts";
-import { formatWorkedDuration, indexWorkedEvents, resolveWorkedFromIndex, splitRowParts, type TurnWorkedTiming } from "../lib/timeline-worked";
+import { formatWorkedDuration, indexWorkedEvents, isWorkSettled, resolveWorkedFromIndex, splitRowParts, type TurnWorkedTiming } from "../lib/timeline-worked";
 import { readTranscriptScroll, writeTranscriptScroll, transcriptScrollKey } from "../lib/transcript-scroll";
 import { adapterFor } from "./kind-adapters";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost, type TimelineCardContext, type TimelineCardMatch } from "./plugin-ui";
@@ -738,11 +738,31 @@ function processRowKey(row: TimelineRow): string {
 function processHasFailedTool(row: TimelineRow): boolean {
   return rowWorkParts(row).some((part) => part.type === "tool" && part.step.status === "error");
 }
-/** A row still working (live or a running tool) stays open, and a failure the
- *  reader has to see does too. Everything settled collapses by default. */
+/** A live plan step or running tool is still changing, so the row stays open. */
+function processHasActiveStep(row: TimelineRow): boolean {
+  return rowWorkParts(row).some((part) => {
+    if (part.type === "tool") return part.step.status === "running";
+    if (part.type === "plan") return part.entries.some((entry) => entry.status !== "completed");
+    return false;
+  });
+}
+/** True when this row's member/turn has a real settle in the loaded timeline. */
+function rowHasSettled(row: TimelineRow): boolean {
+  const turnId = rowTurnId(row);
+  if (!turnId) return false;
+  return isWorkSettled(workedIndex.value, { turnId, workItemId: rowWorkItemId(row) ?? undefined });
+}
+/** A row still working (live or a running tool/plan) stays open, and a failure
+ *  the reader has to see does too. A trace-only row with no answer body stays
+ *  open because folding it would empty the whole reply, and a row whose turn
+ *  has not settled yet stays open until its real settle arrives. Everything
+ *  else — a settled row with a readable answer outside the fold — collapses. */
 function processDefaultExpanded(row: TimelineRow): boolean {
   const worked = workedForRow(row);
-  return worked?.running === true || rowStreaming(row) || processHasFailedTool(row);
+  if (worked?.running === true || rowStreaming(row)) return true;
+  if (processHasFailedTool(row) || processHasActiveStep(row)) return true;
+  if (row.display === "parts" && rowReplyParts(row).length === 0) return true;
+  return !rowHasSettled(row);
 }
 function processExpanded(row: TimelineRow): boolean {
   const override = processExpandedOverrides.value[processRowKey(row)];

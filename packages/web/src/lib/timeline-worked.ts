@@ -154,6 +154,13 @@ function endFor(index: WorkedEventIndex, identity: WorkedRowIdentity): number | 
   return index.settles.get(workedKey(identity.turnId)) ?? index.turnTerminal.get(identity.turnId) ?? null;
 }
 
+/** Whether this member's work (or its turn) has a real settle in the loaded
+ *  timeline. Used to keep an unsettled trace row open instead of folding work
+ *  the reader is still watching. */
+export function isWorkSettled(index: WorkedEventIndex, identity: WorkedRowIdentity): boolean {
+  return endFor(index, identity) !== null;
+}
+
 export function resolveWorkedFromIndex(index: WorkedEventIndex, input: ResolveWorkedInput): TurnWorkedTiming {
   const startedAtMs = startFor(index, input);
   const now = Number.isFinite(input.now) ? input.now as number : Date.now();

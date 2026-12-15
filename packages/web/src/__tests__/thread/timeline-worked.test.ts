@@ -566,12 +566,12 @@ describe("interleaved concurrent group stream", () => {
       trace("turn-g", 3, 2, { type: "prompt.thought", text: "B thinking" }, "w-b", "member-b"),
       trace("turn-g", 4, 3, {
         type: "prompt.tool_event",
-        event: { toolCallId: "tool-b1", title: "Read b.ts", kind: "read", status: "running" },
+        event: { toolCallId: "tool-b1", title: "Read b.ts", kind: "read", status: "success" },
       }, "w-b", "member-b"),
       trace("turn-g", 5, 4, { type: "prompt.thought", text: "A thinking" }, "w-a", "member-a"),
       trace("turn-g", 6, 5, {
         type: "prompt.tool_event",
-        event: { toolCallId: "tool-a1", title: "Read a.ts", kind: "read", status: "running" },
+        event: { toolCallId: "tool-a1", title: "Read a.ts", kind: "read", status: "success" },
       }, "w-a", "member-a"),
       trace("turn-g", 7, 6, {
         type: "prompt.tool_event",
@@ -606,11 +606,13 @@ describe("interleaved concurrent group stream", () => {
     // Expanded: each member keeps its own thought and tool history.
     for (const reply of replies) await reply.get('[data-test="timeline-work-divider"]').trigger("click");
     const bProcess = bReply.get('[data-test="timeline-work-process"]');
+    const aProcess = aReply.get('[data-test="timeline-work-process"]');
+    await bProcess.get('[data-test="tool-call-toggle"]').trigger("click");
+    await aProcess.get('[data-test="tool-call-toggle"]').trigger("click");
     expect(bProcess.text()).toContain("Read b.ts");
     expect(bProcess.text()).toContain("Run b tests");
     expect(bProcess.text()).not.toContain("A thinking");
     expect(bProcess.text()).not.toContain("Read a.ts");
-    const aProcess = aReply.get('[data-test="timeline-work-process"]');
     expect(aProcess.text()).toContain("Read a.ts");
     expect(aProcess.text()).not.toContain("B thinking");
     expect(aProcess.text()).not.toContain("Run b tests");
@@ -626,4 +628,95 @@ describe("interleaved concurrent group stream", () => {
   function realStreamLike(events: ThreadEvent[]): ThreadEvent[] {
     return events;
   }
+});
+
+describe("default work-process fold honesty", () => {
+  it("keeps a settled trace-only row with no answer body expanded", () => {
+    const wrapper = mountTimeline([
+      started("turn-1", 1, 0),
+      trace("turn-1", 2, 1, { type: "prompt.thought", text: "Inspecting the release" }),
+      trace("turn-1", 3, 2, {
+        type: "prompt.tool_event",
+        event: { toolCallId: "tool-1", title: "Read CHANGELOG.md", kind: "read", status: "success" },
+      }),
+      settled("turn-1", 4, 3),
+    ]);
+    const reply = wrapper.get('[data-test="timeline-agent-reply"]');
+    expect(reply.get('[data-test="timeline-work-divider"]').attributes("aria-expanded")).toBe("true");
+    expect(reply.get('[data-test="timeline-work-process"]').isVisible()).toBe(true);
+    expect(reply.find('[data-test="reasoning-toggle"]').exists()).toBe(true);
+    expect(reply.find('[data-test="tool-call-panel"]').exists()).toBe(true);
+  });
+
+  it("keeps a row open while its plan still has in-progress steps, even after settle", () => {
+    const wrapper = mountTimeline([
+      started("turn-1", 1, 0),
+      trace("turn-1", 2, 1, {
+        type: "prompt.plan",
+        entries: [
+          { content: "Stage release", status: "completed" },
+          { content: "Ship it", status: "in_progress" },
+        ],
+      }),
+      trace("turn-1", 3, 2, { type: "prompt.segment", text: "Waiting on the final step." }),
+      settled("turn-1", 4, 3),
+    ]);
+    const reply = wrapper.get('[data-test="timeline-agent-reply"]');
+    expect(reply.get('[data-test="timeline-work-divider"]').attributes("aria-expanded")).toBe("true");
+    expect(reply.get('[data-test="timeline-work-process"]').isVisible()).toBe(true);
+    expect(reply.find('[data-test="plan-panel"]').exists()).toBe(true);
+    // The answer still lives outside the fold.
+    expect(reply.get('[data-test="timeline-agent-body"]').text()).toContain("Waiting on the final step.");
+  });
+
+  it("keeps a row open while a tool is still running, even after settle", () => {
+    const wrapper = mountTimeline([
+      started("turn-1", 1, 0),
+      trace("turn-1", 2, 1, {
+        type: "prompt.tool_event",
+        event: { toolCallId: "tool-1", title: "Run tests", kind: "shell", status: "running" },
+      }),
+      trace("turn-1", 3, 2, { type: "prompt.segment", text: "Tests in flight." }),
+      settled("turn-1", 4, 3),
+    ]);
+    const reply = wrapper.get('[data-test="timeline-agent-reply"]');
+    expect(reply.get('[data-test="timeline-work-divider"]').attributes("aria-expanded")).toBe("true");
+    expect(reply.get('[data-test="timeline-work-process"]').isVisible()).toBe(true);
+  });
+
+  it("keeps an unsettled row with an answer open until its real settle arrives", async () => {
+    const base = [
+      started("turn-1", 1, 0, "w-a"),
+      trace("turn-1", 2, 1, { type: "prompt.thought", text: "A thinking" }, "w-a"),
+      reply("turn-1", 3, 2, "Done.", false, "w-a"),
+    ];
+    const wrapper = mountTimeline(base, { activeTurnId: null });
+    const replyRow = wrapper.get('[data-test="timeline-agent-reply"]');
+    expect(replyRow.get('[data-test="timeline-work-divider"]').attributes("aria-expanded")).toBe("true");
+    expect(replyRow.get('[data-test="timeline-work-process"]').isVisible()).toBe(true);
+
+    // Once the member settle lands, the same row folds to its answer.
+    await wrapper.setProps({ events: [...base, settled("turn-1", 4, 5, { workItemId: "w-a" })] });
+    await flushPromises();
+    expect(replyRow.get('[data-test="timeline-work-divider"]').attributes("aria-expanded")).toBe("false");
+    expect(replyRow.get('[data-test="timeline-work-process"]').isVisible()).toBe(false);
+    expect(replyRow.get(".timeline-agent-message").text()).toBe("Done.");
+  });
+
+  it("still collapses a settled row whose answer is readable outside the fold", () => {
+    const wrapper = mountTimeline([
+      started("turn-1", 1, 0),
+      trace("turn-1", 2, 1, { type: "prompt.thought", text: "Thinking" }),
+      trace("turn-1", 3, 2, {
+        type: "prompt.tool_event",
+        event: { toolCallId: "tool-1", title: "Read file", kind: "read", status: "success" },
+      }),
+      trace("turn-1", 4, 3, { type: "prompt.segment", text: "Clean answer." }),
+      settled("turn-1", 5, 4),
+    ]);
+    const replyRow = wrapper.get('[data-test="timeline-agent-reply"]');
+    expect(replyRow.get('[data-test="timeline-work-divider"]').attributes("aria-expanded")).toBe("false");
+    expect(replyRow.get('[data-test="timeline-work-process"]').isVisible()).toBe(false);
+    expect(replyRow.get('[data-test="timeline-agent-body"]').text()).toContain("Clean answer.");
+  });
 });
