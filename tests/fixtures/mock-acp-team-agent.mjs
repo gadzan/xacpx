@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -13,7 +13,27 @@ const argv = process.argv.slice(2);
 const tracePath = argv.find((arg) => !arg.startsWith("--"));
 const mcpHttp = !argv.includes("--no-http-mcp");
 const loadOnly = argv.includes("--load-only");
+const persistSessions = argv.includes("--persist-sessions");
+const sessionsFile = tracePath ? `${tracePath}.sessions.json` : undefined;
 const sessions = new Map();
+if (persistSessions && sessionsFile && existsSync(sessionsFile)) {
+  try {
+    const stored = JSON.parse(readFileSync(sessionsFile, "utf8"));
+    for (const [sessionId, session] of Object.entries(stored)) {
+      if (!session || typeof session !== "object") continue;
+      sessions.set(sessionId, {
+        messages: Array.isArray(session.messages) ? session.messages : [],
+        mcpServers: [],
+      });
+    }
+  } catch {}
+}
+function saveSessions() {
+  if (!persistSessions || !sessionsFile) return;
+  try {
+    writeFileSync(sessionsFile, JSON.stringify(Object.fromEntries(sessions)));
+  } catch {}
+}
 
 function trace(event) {
   if (!tracePath) return;
@@ -139,6 +159,7 @@ function latestMarker(prompt) {
     ["twice", "team-plan-twice:"],
     ["after", "team-plan-after:"],
     ["hold", "team-plan-hold:"],
+    ["history", "history-check:"],
     ["plan", "team-plan:"],
   ];
   let best;
@@ -230,6 +251,10 @@ async function handlePrompt(id, params) {
       });
     }, delayMs);
     return;
+  } else if (current.kind === "history") {
+    const history = sessionOf(sessionId).messages ?? [];
+    trace({ event: "history-check", sessionId, history });
+    text = JSON.stringify({ history });
   } else if (current.kind === "plan") {
     let args;
     try {
@@ -243,6 +268,12 @@ async function handlePrompt(id, params) {
     text = JSON.stringify(await runTeamPlanFlow(sessionId, args));
   } else {
     text = `reply=${prompt}`;
+  }
+  if (persistSessions) {
+    const session = sessionOf(sessionId);
+    session.messages.push({ role: "user", text: typeof prompt === "string" ? prompt : "<non-text>" });
+    session.messages.push({ role: "agent", text });
+    saveSessions();
   }
   sessionUpdate(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
   respond(id, { stopReason: "end_turn" });
@@ -281,7 +312,8 @@ rl.on("line", async (line) => {
         break;
       case "session/new": {
         const sessionId = `mock-team-${randomUUID()}`;
-        sessions.set(sessionId, { messages: [], mcpServers: params?.mcpServers ?? [] });
+        if (!sessions.has(sessionId)) sessions.set(sessionId, { messages: [], mcpServers: params?.mcpServers ?? [] });
+        saveSessions();
         trace({ event: "session/new", sessionId, mcpServers: redactServers(params?.mcpServers) });
         respond(id, { sessionId });
         break;
@@ -290,6 +322,7 @@ rl.on("line", async (line) => {
         const sessionId = typeof params?.sessionId === "string" ? params.sessionId : `mock-load-${randomUUID()}`;
         const session = sessionOf(sessionId);
         if (params?.mcpServers !== undefined) session.mcpServers = params.mcpServers;
+        saveSessions();
         trace({ event: "session/load", sessionId, mcpServers: redactServers(params?.mcpServers) });
         respond(id, { sessionId, messages: session.messages });
         break;
@@ -298,6 +331,7 @@ rl.on("line", async (line) => {
         const sessionId = typeof params?.sessionId === "string" ? params.sessionId : `mock-resume-${randomUUID()}`;
         const session = sessionOf(sessionId);
         if (params?.mcpServers !== undefined) session.mcpServers = params.mcpServers;
+        saveSessions();
         trace({ event: "session/resume", sessionId, mcpServers: redactServers(params?.mcpServers) });
         respond(id, { sessionId });
         break;

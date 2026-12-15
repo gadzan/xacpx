@@ -36,6 +36,12 @@ export class RuntimeService extends Service {
         } | undefined;
         return coordinator?.resolveSessionBinding?.(input);
       },
+      sessionBindingRetained: (input) => {
+        const coordinator = ctx.get("teamPlanCoordinator", false) as {
+          sessionBindingRetained?: TeamPlanHost["sessionBindingRetained"];
+        } | undefined;
+        return coordinator?.sessionBindingRetained?.(input) ?? false;
+      },
     };
     const teamPlanHost = engineOptions.teamPlanHost ?? defaultHost;
     this.engine = createEngine({

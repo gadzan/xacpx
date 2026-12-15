@@ -54,6 +54,7 @@ export interface TeamPlanHostOptions {
 interface ThreadsHost {
   getInstanceId?: () => string;
   scheduler?: { activeExecution(sessionKey: string): ActiveExecutionSnapshot | undefined };
+  core?: { assertThreadCreatable(input: { kind: "session"; workspaceId: string }): void };
 }
 
 interface ThreadStateRow {
@@ -180,6 +181,25 @@ export class TeamPlanCoordinator extends Service {
     return runtime?.engine?.currentPermissionMode?.() === "approve-all";
   }
 
+  /** Production opt-in: conversation settings `teamMode: true`, host-confirmed project. */
+  private defaultSelection(thread: ThreadStateRow, policy: Record<string, unknown>): TeamPlanLeadSelection | undefined {
+    if (recordOf(policy.settings).teamMode !== true) return undefined;
+    const workspaceId = thread.workspace_id;
+    const core = this.threadsHost()?.core;
+    if (!core) return undefined;
+    try {
+      core.assertThreadCreatable({ kind: "session", workspaceId });
+    } catch {
+      return undefined;
+    }
+    const title = thread.title.trim().slice(0, 500);
+    return {
+      goalKey: `conversation:${thread.id}`.slice(0, 200),
+      ...(title ? { title } : {}),
+      workspaceId,
+    };
+  }
+
   private activeLead(sessionKey: string, runtimeAgent?: string): ActiveLeadContext | undefined {
     if (!this.teamPluginReady()) return undefined;
     const threads = this.threadsHost();
@@ -236,7 +256,7 @@ export class TeamPlanCoordinator extends Service {
     if (thread.clear_epoch !== snapshot.clearEpoch) return undefined;
     if (!this.effectiveUnrestricted(policy)) return undefined;
 
-    const selected = this.options.selectLead?.({
+    const leadInput: TeamPlanLeadInput = {
       instanceId: localInstance,
       threadId: thread.id,
       memberId: member.id,
@@ -245,7 +265,10 @@ export class TeamPlanCoordinator extends Service {
       turnId: turn.id,
       attemptId: attempt.id,
       agent: snapshot.agent,
-    });
+    };
+    const selected = this.options.selectLead
+      ? this.options.selectLead(leadInput)
+      : this.defaultSelection(thread, policy);
     const selection = validSelection(selected);
     if (!selection) return undefined;
     return {
@@ -335,8 +358,27 @@ export class TeamPlanCoordinator extends Service {
     return binding;
   }
 
+  /** Whether the conversation still opts in to keeping its warm team binding. */
+  sessionBindingRetained(input: { sessionKey: string; agent: string }): boolean {
+    const snapshot = this.threadsHost()?.scheduler?.activeExecution(input.sessionKey);
+    if (!snapshot) return false;
+    if (snapshot.instanceId !== this.localInstance()
+      || !snapshot.localExecution
+      || snapshot.effectiveExecutionInstanceId !== this.localInstance()) return false;
+    const db = this.ctx.db as unknown as DbService;
+    const row = db.transaction((session) => session.get<{ policy_json: string }>(
+      "SELECT policy_json FROM threads WHERE id = ?",
+      [snapshot.threadId],
+    ), "deferred");
+    if (!row) return false;
+    const settings = recordOf(policyOf(row.policy_json).settings);
+    // A host-provided selectLead owns authorization; only an explicit teamMode:false withdraws it.
+    return this.options.selectLead ? settings.teamMode !== false : settings.teamMode === true;
+  }
+
   /** Host resolution used by RuntimeService's default TeamPlanHost. */
   readonly host: TeamPlanHost = {
     resolveSessionBinding: (input) => this.resolveSessionBinding(input),
+    sessionBindingRetained: (input) => this.sessionBindingRetained(input),
   };
 }

@@ -84,6 +84,12 @@ export interface TeamPlanSessionBinding {
 export interface TeamPlanHost {
   /** Host resolution at ACP ensure; `undefined` keeps ordinary sessions untouched. */
   resolveSessionBinding(input: { sessionKey: string; agent: string }): TeamPlanSessionBinding | undefined;
+  /**
+   * Whether an existing warm binding is still opted in for this conversation.
+   * Permission/plugin failures return true so calls keep failing closed at the
+   * host boundary; turning conversation team mode off returns false to withdraw it.
+   */
+  sessionBindingRetained?(input: { sessionKey: string; agent: string }): boolean;
 }
 
 export const TEAM_PLAN_TOOL_DEFINITION = {
