@@ -220,8 +220,15 @@ const runWorkspaceId = computed<string | undefined>(() => {
   if (activeGoal.value) return activeGoal.value.executionWorkspaceId;
   // A private Bot may only run in the public project its user picked or saved.
   if (project.value.privateBot) {
-    if (project.value.savedValid && savedWorkspaceId.value) return savedWorkspaceId.value;
-    if (selectedValid.value) return selectedWorkspaceId.value;
+    // A project the user just picked in the dropdown is not saved yet, so the
+    // kernel cannot derive it: send exactly that one.
+    if (selectedValid.value && selectedWorkspaceId.value
+      && selectedWorkspaceId.value !== savedWorkspaceId.value) {
+      return selectedWorkspaceId.value;
+    }
+    // Otherwise omit it: the kernel resolves flow.executionWorkspaceId first,
+    // then the Bot's saved `teamWorkspaceId`. Sending the saved project here
+    // would silently override the project the flow was saved with.
   }
   // Otherwise omit it: the kernel resolves flow.executionWorkspaceId first, then
   // the conversation's own project. Sending the current project would silently
@@ -230,7 +237,9 @@ const runWorkspaceId = computed<string | undefined>(() => {
 });
 /** A hint only; Run stays clickable so the kernel can resolve the flow's own project. */
 const runProjectHint = computed(() => {
-  if (activeGoal.value || !project.value.privateBot || runWorkspaceId.value) return "";
+  if (activeGoal.value || !project.value.privateBot) return "";
+  // A saved or newly picked public project resolves on the kernel side.
+  if (project.value.savedValid || (selectedValid.value && selectedWorkspaceId.value)) return "";
   return project.value.savedWorkspaceId
     ? t("team.flow.runProjectUnavailable")
     : t("team.flow.runProjectRequired");
@@ -378,7 +387,7 @@ function runErrorText(error: unknown): string {
   const code = rpcCode(error).toLowerCase();
   if (code === "goal-project-conflict") return t("team.flow.runProjectConflict");
   if (code === "project-required") return t("team.flow.runProjectRequired");
-  if (code === "project-unavailable" || code === "workspace-not-found") {
+  if (code === "project-unavailable" || code === "workspace-not-found" || code === "dedicated-workspace-restricted") {
     return t("team.flow.runProjectUnavailable");
   }
   if (code === "flow-run-conflict") return t("team.flow.runConflict");
@@ -411,6 +420,7 @@ function resetFlowState(): void {
   runningFlowId.value = null;
   confirmingFlowId.value = null;
   deletingFlowId.value = null;
+  flowsLoading.value = false;
   flowSuccess.value = "";
   flowsError.value = "";
 }
@@ -1312,9 +1322,6 @@ onBeforeUnmount(() => {
                 </div>
               </form>
 
-              <p v-if="flowSuccess" class="team-flow-success" data-test="team-flow-success" role="status">{{ flowSuccess }}</p>
-              <p v-if="flowsError" class="team-flow-error" data-test="team-flow-error" role="alert">{{ flowsError }}</p>
-
               <TeamFlowCanvas
                 :tasks="boardTasks"
                 :roles="boardRoles"
@@ -1401,6 +1408,10 @@ onBeforeUnmount(() => {
               <RefreshCw :size="14" :class="{ 'is-spinning': flowsLoading }" aria-hidden="true" />
             </button>
           </header>
+          <!-- Saved flows are instance data, so their outcome belongs here: a blank
+               conversation or a Team-off conversation has no goal section to show it. -->
+          <p v-if="flowSuccess" class="team-flow-success" data-test="team-flow-success" role="status">{{ flowSuccess }}</p>
+          <p v-if="flowsError" class="team-flow-error" data-test="team-flow-error" role="alert">{{ flowsError }}</p>
           <p v-if="flowsLoading && !flows.length" class="team-muted" data-test="team-flows-loading">{{ t("team.flow.loading") }}</p>
           <p v-else-if="!flows.length" class="team-muted" data-test="team-flows-empty">{{ t("team.flow.flowsEmpty") }}</p>
           <ul v-else class="team-flow-list">
@@ -1454,7 +1465,6 @@ onBeforeUnmount(() => {
                   v-else-if="previewFlow"
                   :tasks="previewTasks"
                   :roles="previewRoles"
-                  :expandable="false"
                   test-id="team-flow-preview-panel"
                 />
               </div>

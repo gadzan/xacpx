@@ -6,6 +6,7 @@ import type { Thread, Workspace } from "@ganglion/xacpx-relay-protocol";
 import WorkbenchShell from "../../thread/WorkbenchShell.vue";
 import { addRightSidebarTab, resetRightSidebarStore } from "../../thread/right-sidebar";
 import { clearAllCenterTabs } from "../../lib/center-tabs";
+import { modalLayers } from "../../lib/mobile-back";
 import { createThreadEngine } from "../../thread/store";
 import { i18n } from "../../i18n";
 import TeamFlowCanvas from "../../thread/right-sidebar/tabs/TeamFlowCanvas.vue";
@@ -701,6 +702,65 @@ describe("team flow DAG board", () => {
     expect(staleWrapper.get('[data-test="team-flow-run"]').attributes("disabled")).toBeUndefined();
     staleWrapper.unmount();
 
+    // A private Bot with a valid saved project must still omit workspaceId: the
+    // kernel resolves the Bot's saved project itself, and sending it here would
+    // silently override the project the flow was saved with.
+    const savedFixture = setup({
+      kind: "direct",
+      workspaceId: "w-private",
+      settings: {
+        botWorkspace: { managed: true, workspaceId: "w-private", path: "/private" },
+        teamMode: true,
+        teamWorkspaceId: "w-pub",
+      },
+      workspaces: [
+        makeWorkspace("w-private", { name: "Private root", kind: "dedicated", cwd: "/private" }),
+        makeWorkspace("w-pub", { name: "Public", cwd: "/public" }),
+      ],
+      goals: [],
+      flows: [summaryOf(flow)],
+      flowDetails: { f1: flow },
+    });
+    const savedWrapper = await mountShell(savedFixture);
+    await openTeam(savedWrapper);
+    expect(savedWrapper.find('[data-test="team-flow-run-hint"]').exists()).toBe(false);
+    await savedWrapper.get('[data-test="team-flow-run"]').trigger("click");
+    await settle();
+    await settle();
+    expect(savedFixture.flowRunCalls).toHaveLength(1);
+    expect(savedFixture.flowRunCalls[0]).not.toHaveProperty("workspaceId");
+    savedWrapper.unmount();
+
+    // A project the user just picked in the dropdown is not saved yet, so it is
+    // the one case where the panel must send workspaceId explicitly.
+    const pickedFixture = setup({
+      kind: "direct",
+      workspaceId: "w-private",
+      settings: {
+        botWorkspace: { managed: true, workspaceId: "w-private", path: "/private" },
+        teamMode: true,
+        teamWorkspaceId: "w-pub",
+      },
+      workspaces: [
+        makeWorkspace("w-private", { name: "Private root", kind: "dedicated", cwd: "/private" }),
+        makeWorkspace("w-pub", { name: "Public", cwd: "/public" }),
+        makeWorkspace("w-other", { name: "Other", cwd: "/other" }),
+      ],
+      goals: [],
+      flows: [summaryOf(flow)],
+      flowDetails: { f1: flow },
+    });
+    const pickedWrapper = await mountShell(pickedFixture);
+    await openTeam(pickedWrapper);
+    await pickedWrapper.get('[data-test="team-project-select"]').setValue("w-other");
+    await settle();
+    await pickedWrapper.get('[data-test="team-flow-run"]').trigger("click");
+    await settle();
+    await settle();
+    expect(pickedFixture.flowRunCalls).toHaveLength(1);
+    expect(pickedFixture.flowRunCalls[0]).toMatchObject({ workspaceId: "w-other" });
+    pickedWrapper.unmount();
+
     // goal-project-conflict surfaces a clear, localized error instead of a raw code.
     for (const [locale, needle] of [["en", "different project"], ["zh-CN", "另一个项目"]] as const) {
       const conflictFixture = setup({
@@ -1146,5 +1206,163 @@ describe("team flow DAG board", () => {
     } finally {
       (globalThis as { ResizeObserver?: unknown }).ResizeObserver = OriginalRO;
     }
+  });
+
+  it("releases the back layer whether the modal is closed or unmounted with it open", async () => {
+    const goal = makeGoal();
+    modalLayers.value = [];
+
+    // Close through the button: the layer must be gone, not just hidden.
+    const closed = mount(TeamFlowCanvas, {
+      props: { tasks: goal.tasks, roles: goal.roles },
+      global: { plugins: [i18n] },
+      attachTo: document.body,
+    });
+    await settle();
+    await closed.get('[data-test="team-flow-board-expand"]').trigger("click");
+    await settle();
+    expect(modalLayers.value).toHaveLength(1);
+    expect(document.body.style.overflow).toBe("hidden");
+    (document.body.querySelector('[data-test="team-flow-board-modal-close"]') as HTMLElement).click();
+    await settle();
+    expect(modalLayers.value).toHaveLength(0);
+    expect(document.body.style.overflow).toBe("");
+    closed.unmount();
+    await settle();
+    expect(modalLayers.value).toHaveLength(0);
+
+    // Unmount while it is still open: nothing may stay registered behind it.
+    const torn = mount(TeamFlowCanvas, {
+      props: { tasks: goal.tasks, roles: goal.roles },
+      global: { plugins: [i18n] },
+      attachTo: document.body,
+    });
+    await settle();
+    await torn.get('[data-test="team-flow-board-expand"]').trigger("click");
+    await settle();
+    expect(modalLayers.value).toHaveLength(1);
+    torn.unmount();
+    await settle();
+    expect(modalLayers.value).toHaveLength(0);
+    expect(document.body.style.overflow).toBe("");
+    expect(document.body.querySelector('[data-test="team-flow-board-modal"]')).toBeNull();
+  });
+
+  it("sits the enlarged board above the mobile sheet so its nodes stay clickable", async () => {
+    const goal = makeGoal();
+    addRightSidebarTab("i1:t1", "team");
+    const fixture = setup({
+      settings: { teamMode: true },
+      goals: [goal],
+      progress: makeProgress(),
+    });
+    const wrapper = await mountShell(fixture, { width: 390 });
+    await settle();
+    await settle();
+    await wrapper.get('[data-test="mobile-team-open"]').trigger("click");
+    await settle();
+    const sheet = () => document.querySelector<HTMLElement>('[data-test="mobile-team-sheet"]')!;
+    expect(sheet()).not.toBeNull();
+
+    const canvas = sheet().querySelector<HTMLElement>('[data-test="team-flow-canvas"]')!;
+    const expand = canvas.querySelector<HTMLElement>('[data-test="team-flow-board-expand"]')!;
+    expect(expand).not.toBeNull();
+    expand.click();
+    await settle();
+
+    const backdrop = document.body.querySelector<HTMLElement>('[data-test="team-flow-board-modal"]')!;
+    expect(backdrop).not.toBeNull();
+    // jsdom never applies scoped CSS, so the stacking order is asserted where it
+    // lives: the board's backdrop must out-rank the mobile sheet's panel.
+    const canvasSource = readFileSync(`${process.cwd()}/src/thread/right-sidebar/tabs/TeamFlowCanvas.vue`, "utf8");
+    const sheetSource = readFileSync(`${process.cwd()}/src/components/MobileSheet.vue`, "utf8");
+    const backdropZ = Number(/\.team-flow-modal-backdrop \{[^}]*z-index:\s*(\d+)/.exec(canvasSource)?.[1] ?? "0");
+    const sheetZ = Number(/\.mobile-sheet-panel \{[^}]*z-index:\s*(\d+)/.exec(sheetSource)?.[1] ?? "0");
+    expect(sheetZ).toBeGreaterThan(0);
+    expect(backdropZ).toBeGreaterThan(sheetZ);
+    // The sheet already owns a layer; the board must sit on top of it, not replace it.
+    const layersWithBoard = modalLayers.value.length;
+    expect(layersWithBoard).toBeGreaterThan(1);
+    expect(modalLayers.value.at(-1)?.id).toBe("team-flow-modal-1");
+    const nodes = backdrop.querySelectorAll<HTMLElement>('[data-test="team-flow-node"]');
+    expect(nodes.length).toBeGreaterThan(0);
+    nodes[1]!.click();
+    await settle();
+    expect(backdrop.querySelector('[data-test="team-flow-node-detail"]')).not.toBeNull();
+    (backdrop.querySelector('[data-test="team-flow-board-modal-close"]') as HTMLElement).click();
+    await settle();
+    expect(document.body.querySelector('[data-test="team-flow-board-modal"]')).toBeNull();
+    // Only the board's own layer leaves; the enclosing sheet keeps its one.
+    expect(modalLayers.value).toHaveLength(layersWithBoard - 1);
+    wrapper.unmount();
+  });
+
+  it("shows a delete outcome and a run failure in a blank conversation with Team mode off", async () => {
+    const flow = makeFlow();
+    addRightSidebarTab("i1:t1", "team");
+    const fixture = setup({
+      settings: {},
+      goals: [],
+      flows: [summaryOf(flow)],
+      flowDetails: { f1: flow },
+    });
+    const wrapper = await mountShell(fixture);
+    await settle();
+    await settle();
+    // No goal and Team off: only the saved-flow card can carry the outcome.
+    expect(wrapper.find('[data-test="team-flow-board"]').exists()).toBe(false);
+    const flows = wrapper.get('[data-test="team-flows"]');
+    await flows.get('[data-test="team-flow-delete"]').trigger("click");
+    await flows.get('[data-test="team-flow-delete-confirm-button"]').trigger("click");
+    await settle();
+    await settle();
+    expect(fixture.flowDeleteCalls).toHaveLength(1);
+    expect(flows.get('[data-test="team-flow-success"]').text()).toContain("Flow deleted");
+    wrapper.unmount();
+
+    const failing = setup({
+      settings: {},
+      goals: [],
+      flows: [summaryOf(makeFlow())],
+      flowDetails: { f1: makeFlow() },
+      flowRunError: RPC("dedicated-workspace-restricted", "dedicated workspace cannot run flows"),
+    });
+    const failWrapper = await mountShell(failing);
+    await settle();
+    await settle();
+    await failWrapper.get('[data-test="team-flow-run"]').trigger("click");
+    await settle();
+    await settle();
+    const error = failWrapper.get('[data-test="team-flows"]').get('[data-test="team-flow-error"]');
+    expect(error.text().toLowerCase()).toContain("project");
+    failWrapper.unmount();
+  });
+
+  it("lets a saved-flow preview open the enlarged board too", async () => {
+    const flow = makeFlow();
+    addRightSidebarTab("i1:t1", "team");
+    const fixture = setup({
+      settings: {},
+      goals: [],
+      flows: [summaryOf(flow)],
+      flowDetails: { f1: flow },
+    });
+    const wrapper = await mountShell(fixture);
+    await settle();
+    await settle();
+    await wrapper.get('[data-test="team-flow-preview"]').trigger("click");
+    await settle();
+    const preview = wrapper.get('[data-test="team-flow-preview-panel"]');
+    const expand = preview.find('[data-test="team-flow-board-expand"]');
+    expect(expand.exists()).toBe(true);
+    await expand.trigger("click");
+    await settle();
+    const modal = document.body.querySelector<HTMLElement>('[data-test="team-flow-board-modal"]');
+    expect(modal).not.toBeNull();
+    expect(modal!.querySelectorAll('[data-test="team-flow-node"]').length).toBeGreaterThan(0);
+    (modal!.querySelector('[data-test="team-flow-board-modal-close"]') as HTMLElement).click();
+    await settle();
+    expect(document.body.querySelector('[data-test="team-flow-board-modal"]')).toBeNull();
+    wrapper.unmount();
   });
 });

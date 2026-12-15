@@ -91,24 +91,26 @@ watch(slotRef, (element, previous) => {
 let releaseBack: (() => void) | null = null;
 let modalLayerId = 0;
 
+/** One place drops the back layer, so no path can leave it registered. */
+function releaseModalLayer(): void {
+  const release = releaseBack;
+  releaseBack = null;
+  release?.();
+}
+
 watch(modalOpen, async (open) => {
   modalObserver?.disconnect();
   modalObserver = null;
   if (!open) {
-    releaseBack?.();
-    releaseBack = null;
+    releaseModalLayer();
     unlockBody();
     return;
   }
   lockBody();
   modalLayerId += 1;
   const id = `team-flow-modal-${modalLayerId}`;
-  const release = pushModal({ id, close: closeModal });
-  releaseBack = () => {
-    // A stale release from a superseded open must never drop the current layer.
-    if (releaseBack !== release) return;
-    release();
-  };
+  releaseModalLayer();
+  releaseBack = pushModal({ id, close: closeModal });
   await nextTick();
   if (modalOpen.value) modalObserver = observeWidth(modalRef.value, modalWidth);
 });
@@ -118,8 +120,7 @@ onBeforeUnmount(() => {
   slotObserver = null;
   modalObserver?.disconnect();
   modalObserver = null;
-  releaseBack?.();
-  releaseBack = null;
+  releaseModalLayer();
   modalOpen.value = false;
   unlockBody();
 });
@@ -449,7 +450,7 @@ function closeModal(): void {
 .team-flow-modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: 95;
   display: grid;
   place-items: center;
   background: rgb(0 0 0 / 42%);
