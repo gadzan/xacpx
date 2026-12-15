@@ -1,0 +1,238 @@
+#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { createInterface } from "node:readline";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+
+// Locally controllable ACP agent for the Lead structured plan tool vertical
+// proof. It speaks real ACP JSON-RPC over stdio and consumes the standard MCP
+// HTTP server through the official MCP SDK client; it does not spawn any MCP
+// child process or read a config file.
+const argv = process.argv.slice(2);
+const tracePath = argv.find((arg) => !arg.startsWith("--"));
+const mcpHttp = !argv.includes("--no-http-mcp");
+const loadOnly = argv.includes("--load-only");
+const sessions = new Map();
+
+function trace(event) {
+  if (!tracePath) return;
+  try {
+    appendFileSync(tracePath, `${JSON.stringify({ pid: process.pid, ...event })}\n`);
+  } catch {}
+}
+
+function writeFrame(frame) {
+  process.stdout.write(`${JSON.stringify(frame)}\n`);
+}
+function respond(id, result) {
+  writeFrame({ jsonrpc: "2.0", id, result });
+}
+function respondError(id, error) {
+  writeFrame({ jsonrpc: "2.0", id, error });
+}
+function sessionUpdate(sessionId, update) {
+  writeFrame({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update } });
+}
+function sessionOf(sessionId) {
+  let session = sessions.get(sessionId);
+  if (!session) {
+    session = { messages: [], mcpServers: [] };
+    sessions.set(sessionId, session);
+  }
+  return session;
+}
+function teamMcpServer(session) {
+  const servers = Array.isArray(session.mcpServers) ? session.mcpServers : [];
+  return servers.find((server) => server && server.name === "team")
+    ?? servers.find((server) => server && server.type === "http");
+}
+function redactServers(servers) {
+  if (!Array.isArray(servers)) return [];
+  return servers.map((server) => ({
+    type: server?.type,
+    name: server?.name,
+    url: server?.url,
+    headerNames: Array.isArray(server?.headers) ? server.headers.map((header) => header?.name) : [],
+  }));
+}
+function headersToObject(headers) {
+  if (Array.isArray(headers)) {
+    return Object.fromEntries(headers.filter((header) => header && typeof header.name === "string").map((header) => [header.name, String(header.value ?? "")]));
+  }
+  return headers && typeof headers === "object" ? { ...headers } : {};
+}
+function errorInfo(error) {
+  return {
+    code: typeof error?.code === "number" ? error.code : null,
+    message: error instanceof Error ? error.message : String(error),
+  };
+}
+
+async function runTeamPlanFlow(sessionId, args) {
+  const session = sessionOf(sessionId);
+  const server = teamMcpServer(session);
+  if (!server || typeof server.url !== "string") {
+    return { ok: false, error: "NO_TEAM_SERVER", mcpServers: redactServers(session.mcpServers) };
+  }
+  const client = new Client({ name: "mock-acp-team-agent", version: "1.0.0" });
+  const transport = new StreamableHTTPClientTransport(new URL(server.url), {
+    requestInit: { headers: headersToObject(server.headers) },
+  });
+  let list;
+  let call;
+  try {
+    await client.connect(transport);
+  } catch (error) {
+    return { ok: false, url: server.url, stage: "initialize", error: errorInfo(error) };
+  }
+  try {
+    try {
+      list = await client.listTools();
+    } catch (error) {
+      list = { error: errorInfo(error) };
+    }
+    try {
+      call = await client.callTool({ name: "team.submit_plan", arguments: args });
+    } catch (error) {
+      call = { error: errorInfo(error) };
+    }
+  } finally {
+    await client.close().catch(() => {});
+  }
+  trace({ event: "team-plan-flow", sessionId, url: server.url, list, call });
+  return { ok: true, url: server.url, list, call };
+}
+
+async function runDirectHttp(sessionId, payload) {
+  const session = sessionOf(sessionId);
+  const server = teamMcpServer(session);
+  const url = typeof payload.url === "string" ? payload.url : server?.url;
+  if (typeof url !== "string") return { ok: false, error: "NO_TEAM_SERVER" };
+  const headers = payload.omitAuth
+    ? {}
+    : payload.headers !== undefined
+      ? headersToObject(payload.headers)
+      : headersToObject(server?.headers);
+  const method = typeof payload.method === "string" ? payload.method : "tools/call";
+  const params = method === "tools/list"
+    ? {}
+    : { name: payload.toolName ?? "team.submit_plan", arguments: payload.arguments ?? payload.toolArgs ?? {} };
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...headers },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  const text = await response.text();
+  let body = null;
+  try { body = text ? JSON.parse(text) : null; } catch { body = text; }
+  trace({ event: "team-plan-direct", sessionId, method, status: response.status, body });
+  return { ok: true, status: response.status, body };
+}
+
+async function handlePrompt(id, params) {
+  const sessionId = params?.sessionId;
+  const prompt = params?.prompt?.[0]?.text ?? params?.text ?? "";
+  const session = sessionOf(sessionId);
+  trace({ event: "prompt", sessionId, text: typeof prompt === "string" ? prompt : "<non-text>", mcpServers: redactServers(session.mcpServers) });
+  let text;
+  if (typeof prompt === "string" && prompt.startsWith("team-plan-direct:")) {
+    let payload;
+    try {
+      payload = JSON.parse(prompt.slice("team-plan-direct:".length));
+    } catch (error) {
+      text = JSON.stringify({ ok: false, error: `bad payload: ${error instanceof Error ? error.message : String(error)}` });
+      sessionUpdate(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+      respond(id, { stopReason: "end_turn" });
+      return;
+    }
+    const result = await runDirectHttp(sessionId, payload);
+    text = JSON.stringify(result);
+  } else if (typeof prompt === "string" && prompt.startsWith("team-plan:")) {
+    let args;
+    try {
+      args = JSON.parse(prompt.slice("team-plan:".length));
+    } catch (error) {
+      text = JSON.stringify({ ok: false, error: `bad payload: ${error instanceof Error ? error.message : String(error)}` });
+      sessionUpdate(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+      respond(id, { stopReason: "end_turn" });
+      return;
+    }
+    text = JSON.stringify(await runTeamPlanFlow(sessionId, args));
+  } else {
+    text = `reply=${prompt}`;
+  }
+  sessionUpdate(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+  respond(id, { stopReason: "end_turn" });
+}
+
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", async (line) => {
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  if (!msg || typeof msg !== "object") return;
+  if (typeof msg.method !== "string") return;
+  const { id, method, params } = msg;
+  try {
+    switch (method) {
+      case "initialize":
+        trace({ event: "initialize", mcpHttp, loadOnly });
+        respond(id, {
+          protocolVersion: 1,
+          authMethods: [],
+          agentCapabilities: {
+            loadSession: true,
+            promptCapabilities: { embeddedContext: true },
+            mcpCapabilities: mcpHttp ? { http: true } : { acp: false, http: false, sse: false },
+            sessionCapabilities: {
+              new: {},
+              load: {},
+              ...(loadOnly ? {} : { resume: {} }),
+              close: {},
+              list: {},
+              cancel: {},
+              setMode: {},
+              setModel: {},
+            },
+          },
+        });
+        break;
+      case "session/new": {
+        const sessionId = `mock-team-${randomUUID()}`;
+        sessions.set(sessionId, { messages: [], mcpServers: params?.mcpServers ?? [] });
+        trace({ event: "session/new", sessionId, mcpServers: redactServers(params?.mcpServers) });
+        respond(id, { sessionId });
+        break;
+      }
+      case "session/load": {
+        const sessionId = typeof params?.sessionId === "string" ? params.sessionId : `mock-load-${randomUUID()}`;
+        const session = sessionOf(sessionId);
+        if (params?.mcpServers !== undefined) session.mcpServers = params.mcpServers;
+        trace({ event: "session/load", sessionId, mcpServers: redactServers(params?.mcpServers) });
+        respond(id, { sessionId, messages: session.messages });
+        break;
+      }
+      case "session/resume": {
+        const sessionId = typeof params?.sessionId === "string" ? params.sessionId : `mock-resume-${randomUUID()}`;
+        const session = sessionOf(sessionId);
+        if (params?.mcpServers !== undefined) session.mcpServers = params.mcpServers;
+        trace({ event: "session/resume", sessionId, mcpServers: redactServers(params?.mcpServers) });
+        respond(id, { sessionId });
+        break;
+      }
+      case "session/prompt":
+        await handlePrompt(id, params);
+        break;
+      case "session/cancel":
+        respond(id, {});
+        break;
+      default:
+        if (id !== undefined) respond(id, {});
+        else if (method) respondError(id, { code: -32601, message: `unknown method ${method}` });
+        break;
+    }
+  } catch (error) {
+    if (id !== undefined) respondError(id, { code: -32603, message: error instanceof Error ? error.message : String(error) });
+  }
+});
+process.stdin.on("end", () => process.exit(0));

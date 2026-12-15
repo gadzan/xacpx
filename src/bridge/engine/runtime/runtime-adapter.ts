@@ -19,6 +19,7 @@ import type {
 import { createNativeAcpRuntime, mapEvents, type AcpClientFactory } from "../../../acp/native-acp-runtime";
 import type { AcpClientOptions } from "../../../acp/acp-client";
 import type { AcpProcessLifecycle } from "../../../acp/acp-process";
+import type { TeamPlanHost } from "./team-plan";
 import type {
   XacpxConfigSnapshot,
   XacpxNonInteractivePermissions,
@@ -140,6 +141,8 @@ export interface CreateXacpxRuntimeAdapterOptions {
    */
   elicitationModes?: readonly XacpxElicitationMode[];
   mcpServers?: NewSessionRequest["mcpServers"];
+  /** Replaceable host Lead plan receiver; absent keeps the structured tool off. */
+  teamPlanHost?: TeamPlanHost;
   /** Test seam: replaces the ACP client factory. */
   clientFactory?: AcpClientFactory;
 }
@@ -259,6 +262,7 @@ export function createXacpxRuntimeAdapter(
     ...(options.processLifecycle ? { processLifecycle: options.processLifecycle } : {}),
     ...(options.elicitationModes ? { elicitationModes: [...options.elicitationModes] } : {}),
     ...(options.mcpServers ? { mcpServers: options.mcpServers } : {}),
+    ...(options.teamPlanHost ? { teamPlanHost: options.teamPlanHost } : {}),
     ...(options.clientFactory ? { clientFactory: options.clientFactory } : {}),
     ...(options.onSessionUpdate ? { onSessionUpdate: options.onSessionUpdate } : {}),
     ...(permissionBridge ? { onPermissionRequest: permissionBridge } : {}),
