@@ -125,6 +125,7 @@ watch(
       return;
     }
     await nextTick();
+    if (!props.open) return;
     updateMaxHeight();
     bindViewportListeners();
     const element = optionElements.value[index];
@@ -256,6 +257,7 @@ function fullTitle(item: CompletionItem): string {
         v-if="showActiveDetail && activeDetail"
         class="completion-active-detail"
         data-test="completion-active-detail"
+        aria-hidden="true"
       >
         <span class="completion-active-detail-label">{{ activeItem?.label }}</span>
         <span class="completion-active-detail-copy">{{ activeDetail }}</span>

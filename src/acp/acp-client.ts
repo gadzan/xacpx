@@ -197,6 +197,8 @@ export class AcpClient {
   private readonly connection: ClientConnection;
   private readonly sessionRoots = new Map<string, string>();
   private readonly sessionConfigOptions = new Map<string, SessionConfigOption[]>();
+  /** Sessions that already sent a live available_commands_update before setup returned. */
+  private readonly liveCommandSessions = new Set<string>();
   private readonly prompts = new Map<string, AcpEventQueue>();
   /** Sessions with a prompt RESPONSE still outstanding — the exclusivity guard. */
   private readonly inFlightPrompts = new Set<string>();
@@ -258,7 +260,12 @@ export class AcpClient {
       }
       return this.options.onElicitation(context.params, handlerContext(context));
     });
-    app.onNotification(CLIENT_METHODS.session_update, (context) => this.handleSessionUpdate(context.params));
+    app.onNotification(CLIENT_METHODS.session_update, (context) => {
+      if (context.params.update.sessionUpdate === "available_commands_update") {
+        this.liveCommandSessions.add(context.params.sessionId);
+      }
+      return this.handleSessionUpdate(context.params);
+    });
     app.onNotification(CLIENT_METHODS.elicitation_complete, () => {});
 
     const input = Readable.toWeb(agentProcess.child.stdout) as ReadableStream<Uint8Array>;
@@ -354,10 +361,13 @@ export class AcpClient {
    *  notification so the host cache and command palette learn them before the
    *  first prompt instead of waiting for a later `available_commands_update`. */
   private async announceResponseCommands(sessionId: string, response: unknown): Promise<void> {
-    const availableCommands = response && typeof response === "object"
+    const availableCommands = validAvailableCommands(response && typeof response === "object"
       ? (response as { availableCommands?: unknown }).availableCommands
-      : undefined;
-    if (!Array.isArray(availableCommands)) return;
+      : undefined);
+    if (!availableCommands) return;
+    // A real notification received during setup is newer than the setup response;
+    // never let the response's older or empty list overwrite it.
+    if (this.liveCommandSessions.has(sessionId)) return;
     const notification = {
       sessionId,
       update: { sessionUpdate: "available_commands_update", availableCommands },
@@ -377,6 +387,7 @@ export class AcpClient {
     const response = await this.connection.agent.request(AGENT_METHODS.session_close, params);
     this.sessionRoots.delete(params.sessionId);
     this.sessionConfigOptions.delete(params.sessionId);
+    this.liveCommandSessions.delete(params.sessionId);
     return response;
   }
 
@@ -675,13 +686,23 @@ function normalizeUsageBreakdown(value: unknown): Record<string, number> | undef
   return Object.keys(result).length > 0 ? result : undefined;
 }
 
+function validAvailableCommands(raw: unknown): unknown[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  return raw.filter((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+    const name = (entry as { name?: unknown }).name;
+    return typeof name === "string" && name.trim().length > 0;
+  });
+}
+
 export function mapAvailableCommands(raw: unknown): Array<{
   name: string; description?: string; hasInput?: boolean; kind?: "command" | "skill";
 }> | undefined {
-  if (!Array.isArray(raw)) return undefined;
+  const availableCommands = validAvailableCommands(raw);
+  if (!availableCommands) return undefined;
   const mapped = mapAcpSessionUpdate({
     sessionUpdate: "available_commands_update",
-    availableCommands: raw,
+    availableCommands,
   } as unknown as SessionUpdate);
   return mapped && mapped.type === "status" ? mapped.availableCommands : undefined;
 }

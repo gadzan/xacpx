@@ -67,20 +67,20 @@ describe("store runtime model cache + refresh", () => {
     });
     await store.loadThread(scope);
 
-    expect(store.cachedModelsFor("i1", "codex")).toBeUndefined();
-    expect(store.cachedCapabilitiesFor("i1", "codex")).toBeUndefined();
+    expect(store.cachedModelsFor("i1", "codex", "w1")).toBeUndefined();
+    expect(store.cachedCapabilitiesFor("i1", "codex", "w1")).toBeUndefined();
 
     await store.loadModels(scope, { agent: "codex", workspace: "w1" });
     await store.loadCapabilities(scope, { agent: "codex", workspace: "w1" });
     await store.loadModels(scope, { agent: "claude", workspace: "w1" });
 
-    expect(store.cachedModelsFor("i1", "codex")?.[0]?.modelId).toBe("codex-m");
-    expect(store.cachedCapabilitiesFor("i1", "codex")?.models[0]?.modelId).toBe("codex-m");
-    expect(store.cachedModelsFor("i1", "claude")?.[0]?.modelId).toBe("claude-m");
-    expect(store.cachedModelsFor("i1", "claude")?.[0]?.modelId).not.toBe(store.cachedModelsFor("i1", "codex")?.[0]?.modelId);
-    expect(store.cachedModelsFor("i1", "kimi")).toBeUndefined();
-    expect(store.cachedCapabilitiesFor("i1", "claude")).toBeUndefined();
-    expect(store.cachedModelsFor("i2", "codex")).toBeUndefined();
+    expect(store.cachedModelsFor("i1", "codex", "w1")?.[0]?.modelId).toBe("codex-m");
+    expect(store.cachedCapabilitiesFor("i1", "codex", "w1")?.models[0]?.modelId).toBe("codex-m");
+    expect(store.cachedModelsFor("i1", "claude", "w1")?.[0]?.modelId).toBe("claude-m");
+    expect(store.cachedModelsFor("i1", "claude", "w1")?.[0]?.modelId).not.toBe(store.cachedModelsFor("i1", "codex", "w1")?.[0]?.modelId);
+    expect(store.cachedModelsFor("i1", "kimi", "w1")).toBeUndefined();
+    expect(store.cachedCapabilitiesFor("i1", "claude", "w1")).toBeUndefined();
+    expect(store.cachedModelsFor("i2", "codex", "w1")).toBeUndefined();
   });
 
   it("keeps existing capabilities on screen while a `refresh` re-probe runs, then swaps in fresh results", async () => {
@@ -117,13 +117,13 @@ describe("store runtime model cache + refresh", () => {
     expect(fake.calls.filter((c) => c.name === "runtime.models.get").at(-1)?.input).not.toHaveProperty("refresh");
     await store.loadExecutionModels("i1", "i1", "codex", "w1", { refresh: true });
     expect(fake.calls.filter((c) => c.name === "runtime.models.get").at(-1)?.input).toMatchObject({ refresh: true });
-    expect(store.cachedModelsFor("i1", "codex")?.[0]?.modelId).toBe("m");
+    expect(store.cachedModelsFor("i1", "codex", "w1")?.[0]?.modelId).toBe("m");
 
     await store.loadExecutionCapabilities("i1", "i1", "codex", "w1");
     expect(fake.calls.filter((c) => c.name === "runtime.capabilities.get").at(-1)?.input).not.toHaveProperty("refresh");
     await store.loadExecutionCapabilities("i1", "i1", "codex", "w1", undefined, { refresh: true });
     expect(fake.calls.filter((c) => c.name === "runtime.capabilities.get").at(-1)?.input).toMatchObject({ refresh: true });
-    expect(store.cachedCapabilitiesFor("i1", "codex")).toBeTruthy();
+    expect(store.cachedCapabilitiesFor("i1", "codex", "w1")).toBeTruthy();
   });
 });
 
@@ -198,7 +198,7 @@ describe("ThreadDialog model refresh", () => {
 
     // Seed in-memory cache for (machine i1, agent codex) from an earlier probe.
     await store.loadExecutionModels("i1", "i1", "codex", "w1");
-    expect(store.cachedModelsFor("i1", "codex")?.[0]?.modelId).toBe("m1");
+    expect(store.cachedModelsFor("i1", "codex", "w1")?.[0]?.modelId).toBe("m1");
 
     // Next probe for the same machine + agent blocks on the server.
     modelHandler = () => gate.promise;

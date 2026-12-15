@@ -607,9 +607,9 @@ async function loadModels(forceRefresh = false): Promise<void> {
   if (!forceRefresh) {
     // Reuse anything already known for this machine + agent while the sync runs
     // (and in case nothing new comes back); don't flash an empty list.
-    const cachedModels = store.cachedModelsFor(target, agentName);
+    const cachedModels = store.cachedModelsFor(target, agentName, workspace);
     if (cachedModels?.length) modelOptions.value = cachedModels;
-    const cachedCapabilities = store.cachedCapabilitiesFor(target, agentName);
+    const cachedCapabilities = store.cachedCapabilitiesFor(target, agentName, workspace);
     if (cachedCapabilities) {
       const cachedEfforts = extractEffortOptions(cachedCapabilities.efforts);
       if (cachedEfforts.length) effortOptions.value = cachedEfforts;

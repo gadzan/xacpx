@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   AcpClient,
   mapAcpSessionUpdate,
+  mapAvailableCommands,
   type AcpClientOptions,
   type AcpRuntimeEvent,
 } from "../../../src/acp/acp-client";
@@ -106,6 +107,13 @@ async function handle(message) {
     case "session/new": {
       const sessionId = "acp-" + nextSession++;
       sessions.set(sessionId, { cwd: params.cwd, title: "Session " + sessionId });
+      if (Array.isArray(params._meta?.preResponseCommands)) {
+        update(sessionId, {
+          sessionUpdate: "available_commands_update",
+          availableCommands: params._meta.preResponseCommands,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
       respond(id, {
         sessionId,
         modes,
@@ -714,6 +722,75 @@ test("surfaces availableCommands carried on session/new, load and resume setup r
     { name: "load-skill", description: "load-skill description", hasInput: true, kind: "skill" },
     { name: "resume-cmd", description: "resume-cmd description", hasInput: true, kind: "skill" },
   ]);
+});
+
+test("filters malformed availableCommands entries without throwing", () => {
+  expect(mapAvailableCommands(null)).toBeUndefined();
+  expect(mapAvailableCommands([null, 7, "bad", [], {}, { name: "" }, { name: "   " }, { name: 42 }])).toEqual([]);
+  expect(mapAvailableCommands([
+    null,
+    { name: "review", description: "Review", input: { hint: "path" }, _meta: { kind: "skill" } },
+  ])).toEqual([{ name: "review", description: "Review", hasInput: true, kind: "skill" }]);
+});
+
+test("does not let a stale or empty setup response overwrite a live command notification", async () => {
+  const seen: AcpRuntimeEvent[] = [];
+  const { client, directory } = await startClient({
+    onSessionUpdate: (event) => { seen.push(event); },
+  });
+  await client.initialize({});
+  const processCommands = (name: string) => [{
+    name,
+    description: `${name} description`,
+    input: { hint: "arg" },
+    _meta: { kind: "skill" },
+  }];
+  await client.newSession({
+    cwd: directory,
+    mcpServers: [],
+    _meta: {
+      preResponseCommands: processCommands("live"),
+      responseCommands: processCommands("stale"),
+    },
+  } as never);
+  for (let index = 0; index < 100 && !seen.some((event) => event.type === "status" && event.tag === "commands"); index += 1) {
+    await Bun.sleep(10);
+  }
+  await client.newSession({
+    cwd: directory,
+    mcpServers: [],
+    _meta: {
+      preResponseCommands: processCommands("live-empty"),
+      responseCommands: [],
+    },
+  } as never);
+  for (let index = 0; index < 100 && seen.filter((event) => event.type === "status" && event.tag === "commands").length < 2; index += 1) {
+    await Bun.sleep(10);
+  }
+  const advertised = seen
+    .filter((event): event is Extract<AcpRuntimeEvent, { type: "status"; tag: "commands" }> => event.type === "status" && event.tag === "commands")
+    .map((event) => event.availableCommands?.map((command) => command.name));
+  expect(advertised).toEqual([["live"], ["live-empty"]]);
+});
+
+test("ignores malformed setup response commands and still surfaces valid ones", async () => {
+  const seen: AcpRuntimeEvent[] = [];
+  const { client, directory } = await startClient({
+    onSessionUpdate: (event) => { seen.push(event); },
+  });
+  await client.initialize({});
+  const created = await client.newSession({
+    cwd: directory,
+    mcpServers: [],
+    _meta: { responseCommands: [null, { name: "" }, { name: "review", description: "Review", input: { hint: "path" }, _meta: { kind: "skill" } }] },
+  } as never);
+  expect(created.sessionId).toBe("acp-1");
+  const commands = seen.find((event) => event.type === "status" && event.tag === "commands");
+  expect(commands).toMatchObject({
+    type: "status",
+    tag: "commands",
+    availableCommands: [{ name: "review", description: "Review", hasInput: true, kind: "skill" }],
+  });
 });
 
 test("maps available command skill metadata and usage token breakdown", () => {

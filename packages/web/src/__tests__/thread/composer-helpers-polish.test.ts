@@ -178,6 +178,7 @@ describe("CompletionMenu", () => {
       },
     });
     const detail = wrapper.get('[data-test="completion-active-detail"]');
+    expect(detail.attributes("aria-hidden")).toBe("true");
     expect(detail.text()).toContain("/deploy");
     expect(detail.text()).toContain(description);
     expect(wrapper.get('.completion-detail').attributes("title")).toBe(description);

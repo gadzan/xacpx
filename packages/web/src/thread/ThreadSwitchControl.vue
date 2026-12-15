@@ -253,7 +253,7 @@ function resetRuntimeFor(machineId = machine.value, agent = selectedAgent.value)
     efforts.value = [];
     return;
   }
-  const cached = props.store.cachedCapabilitiesFor(machineId, agent);
+  const cached = props.store.cachedCapabilitiesFor(machineId, agent, props.thread?.workspaceId);
   models.value = cached?.models ?? [];
   efforts.value = cached ? extractEffortOptions(cached.efforts) : [];
 }

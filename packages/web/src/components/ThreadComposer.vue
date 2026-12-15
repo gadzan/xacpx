@@ -475,6 +475,7 @@ function dismissCompletion(clear: boolean): void {
 
 async function syncCompletion(): Promise<void> {
   if (props.disabled || composing.value) {
+    completionEpoch += 1;
     activeCompletionQuery.value = null;
     completionPending.value = false;
     completion.value = null;
@@ -489,6 +490,7 @@ async function syncCompletion(): Promise<void> {
     : rawCaret;
   const query = completionQueryAt(text.value, caret, completionRegistry.triggers());
   if (!query) {
+    completionEpoch += 1;
     activeCompletionQuery.value = null;
     completion.value = null;
     completionDismissed.value = false;
@@ -1106,13 +1108,15 @@ function onKeydown(event: KeyboardEvent): void {
   if (event.isComposing || event.keyCode === 229 || composing.value) return;
   if (completionOpen.value) {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
       const count = completion.value?.items.length ?? 0;
       if (count) {
+        event.preventDefault();
         const delta = event.key === "ArrowDown" ? 1 : -1;
         activeCompletion.value = (activeCompletion.value + delta + count) % count;
+        return;
       }
-      return;
+      // An open loading/empty popup has no rows to move through: let the
+      // arrows reach history/native caret behavior instead of swallowing them.
     }
     if (event.key === "Tab" || isSubmitKey(event)) {
       const count = completion.value?.items.length ?? 0;

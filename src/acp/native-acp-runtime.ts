@@ -277,6 +277,7 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
 
     let state: NativeSessionState | undefined;
     let client: NativeAcpClient | undefined;
+    let setupCommands: AgentCommand[] | undefined;
     const teamPlanScope: TeamPlanScope = { active: true, sessionKey: input.sessionKey, abort: new AbortController() };
     let rejectAbort: ((error: Error) => void) | undefined;
     const onAbort = (): void => rejectAbort?.(new Error("native ACP initialization aborted"));
@@ -296,6 +297,7 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
         },
         () => state?.onElicitation,
         () => state?.transcript,
+        (commands) => { setupCommands = commands; },
       );
       client = created;
       if (input.signal?.aborted) {
@@ -335,7 +337,9 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
           ? (() => { throw new Error("native ACP agent returned no sessionId for the new session"); })()
           : resumeSessionId!);
       const configOptions = response.configOptions ?? undefined;
-      const initialCommands = availableCommandsFromResponse(response);
+      // A live available_commands_update received during setup is newer than
+      // the setup response's initial list (which may be stale or empty).
+      const initialCommands = setupCommands ?? availableCommandsFromResponse(response);
       state = {
         client: created,
         handle: {
@@ -412,6 +416,7 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
     const scope: TeamPlanScope = { active: true, sessionKey: state.handle.sessionKey, abort: new AbortController() };
     let next: NativeSessionState | undefined;
     let client: NativeAcpClient | undefined;
+    let setupCommands: AgentCommand[] | undefined;
     try {
       const created = await this.createClient(
         command!,
@@ -423,6 +428,7 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
         },
         () => next?.onElicitation,
         () => next?.transcript,
+        (commands) => { setupCommands = commands; },
       );
       client = created;
       const initialized = await created.initialize();
@@ -448,7 +454,7 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
         ? await created.resumeSession({ sessionId, cwd: state.cwd, mcpServers })
         : await created.loadSession({ sessionId, cwd: state.cwd, mcpServers });
       const agentSessionId = (attach as { sessionId?: string }).sessionId ?? sessionId;
-      const refreshedCommands = availableCommandsFromResponse(attach);
+      const refreshedCommands = setupCommands ?? availableCommandsFromResponse(attach);
       next = {
         client: created,
         handle: { ...state.handle, agentSessionId },
@@ -683,6 +689,7 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
     onSessionUpdate: (sessionId: string, configOptions: SessionConfigOption[]) => void,
     currentElicitationHandler: () => XacpxElicitationHandler | undefined,
     currentTranscript: () => TurnTranscript | undefined,
+    onLiveCommands?: (commands: AgentCommand[]) => void,
   ): Promise<NativeAcpClient> {
     return Promise.resolve(this.clientFactory({
       command,
@@ -713,8 +720,10 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
           onSessionUpdate(notification.sessionId, notification.update.configOptions);
         }
         if (event.type === "status" && "availableCommands" in event && Array.isArray(event.availableCommands)) {
+          const commands = event.availableCommands as AgentCommand[];
           const live = this.sessions.get(sessionKey);
-          if (live) live.availableCommands = event.availableCommands as AgentCommand[];
+          if (live) live.availableCommands = commands;
+          onLiveCommands?.(commands);
         }
         currentTranscript()?.observe(event as NativeAcpRuntimeEvent);
         return this.options.onSessionUpdate?.(event, notification);

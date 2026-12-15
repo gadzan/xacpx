@@ -439,6 +439,57 @@ describe("ThreadComposer completions", () => {
     expect(wrapper.find('[data-test="completion-menu-loading"]').exists()).toBe(false);
     expect(wrapper.findAll('[data-test="thread-command-item"]').some((item) => item.text().includes("/deploy"))).toBe(true);
   });
+
+  it("ignores a late async plugin completion after the query is cleared", async () => {
+    const registry = new CompletionRegistry();
+    const gate = deferred<Array<{ id: string; label: string; insert: string; kind: "command" }>>();
+    let started = false;
+    registry.register("plugin-delayed", {
+      id: "delayed",
+      trigger: "/",
+      provide: () => {
+        started = true;
+        return gate.promise;
+      },
+    });
+    const wrapper = mount(ThreadComposer, {
+      props: { adapter: adapterFor("session"), completionRegistry: registry },
+    });
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    await textarea.setValue("/he");
+    for (let i = 0; i < 6 && !started; i += 1) {
+      await nextTick();
+      await Promise.resolve();
+    }
+    expect(started).toBe(true);
+    await textarea.setValue("");
+    await nextTick();
+    gate.resolve([{ id: "late", label: "/help", insert: "/help", kind: "command" }]);
+    await flushPromises();
+    await nextTick();
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-completion-menu"]').exists()).toBe(false);
+  });
+
+  it("lets arrow keys reach history when the open menu has no rows", async () => {
+    const wrapper = mount(ThreadComposer, {
+      props: {
+        adapter: adapterFor("session"),
+        commands: [{ name: "/help", aliases: [], description: "Help" }],
+      },
+    });
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    await textarea.setValue("earlier message");
+    await textarea.trigger("keydown", { key: "Enter" });
+    await nextTick();
+    await textarea.setValue("/unknown");
+    await nextTick();
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-completion-menu-empty"]').exists()).toBe(true);
+    await textarea.trigger("keydown", { key: "ArrowUp" });
+    await nextTick();
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("earlier message");
+  });
 });
 
 describe("ThreadComposer surface", () => {
