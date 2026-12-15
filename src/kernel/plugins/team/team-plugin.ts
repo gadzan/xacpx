@@ -6,6 +6,7 @@ import type { DbService } from "../../../threads/db.js";
 import { toThread, type ThreadRow } from "../../../threads/rows.js";
 import type { Thread, ThreadDirectedDeliveryPort, ThreadService } from "../../../threads/types.js";
 import type { Context } from "../../context.js";
+import type { KernelExtensionRegistry } from "../../extensions.js";
 import { assertLocalInstance, type KernelPlugin } from "../shared.js";
 import {
   MAX_TEAM_PLAN_ASSIGNMENTS,
@@ -273,13 +274,22 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
   if (!ctx.storage) throw new RpcError("plugin-storage-unavailable", "team mode requires plugin storage");
   const store = new TeamStore(ctx.storage.openSqlite("team"));
   // Host-only execution port (no public RPC); a host gate advances a recorded plan through it.
-  new TeamExecutionService(ctx, {
+  const execution = new TeamExecutionService(ctx, {
     store,
     db,
     threads,
     getDelivery: () => (ctx.get("threads", false) as { directedDelivery?: ThreadDirectedDeliveryPort } | undefined)?.directedDelivery,
     instanceId: local,
   });
+  const extensions = ctx.get("kernelExtensions", false) as KernelExtensionRegistry | undefined;
+  if (extensions) {
+    ctx.effect(() => extensions.registerThreadDispatchGuard({
+      id: "team-mode:execution-unrestricted",
+      priority: 200,
+      validate() {},
+      validateMember: (input) => execution.validateMemberDispatch(input),
+    }), "team-execution-permission-guard");
+  }
 
   const readLeadThread = (instanceId: string, threadId: string): Thread => {
     assertLocalInstance(instanceId, local());

@@ -1,6 +1,12 @@
+import { isAbsolute, resolve as resolvePath } from "node:path";
+
+import { RpcError } from "@ganglion/xacpx-relay-protocol";
 import { Service } from "cordis";
 
+import type { PermissionMode } from "../../../config/types.js";
+import type { ThreadMemberDispatchInput } from "../../../kernel/extensions.js";
 import type { DbService } from "../../../threads/db.js";
+import { resolveThreadPermissionOverride } from "../../../threads/plugin/turn-scheduler.js";
 import type { Thread, ThreadDirectedDeliveryPort, ThreadService } from "../../../threads/types.js";
 import type { Context } from "../../context.js";
 import {
@@ -41,6 +47,12 @@ const REMOVAL_BARRIERS = new Set(["deleting", "indeterminate", "retired"]);
 const MAX_RESULT_CHARS = 16_000;
 
 const nowIso = (): string => new Date().toISOString();
+
+function samePath(left: string, right: string): boolean {
+  const a = resolvePath(left);
+  const b = resolvePath(right);
+  return process.platform === "win32" || process.platform === "darwin" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
 
 function goalTaskRequestId(goalId: string, taskId: string): string {
   return `team-task:${goalId}:${taskId}`;
@@ -106,6 +118,39 @@ export class TeamExecutionService extends Service {
 
   taskRuns(goalId: string): TeamTaskRun[] {
     return this.options.store.taskRuns(goalId);
+  }
+
+  /** Execution-start guard: revalidate only turns that belong to a dispatched team task. */
+  validateMemberDispatch(input: ThreadMemberDispatchInput): void {
+    if (!input.turnId || !input.workItemId) return;
+    const run = this.options.store.taskRunForExecution({
+      turnId: input.turnId,
+      workItemId: input.workItemId,
+      threadId: input.threadId,
+      memberId: input.memberId,
+    });
+    if (!run) return;
+    const local = this.localInstance();
+    if (input.instanceId !== local) {
+      throw new RpcError("instance-mismatch", "permission-not-unrestricted: team task belongs to another instance");
+    }
+    const goal = this.options.store.get(local, run.goalId);
+    if (!goal || !goal.plan) {
+      throw new RpcError("team-execution-unavailable", "team execution goal is no longer available");
+    }
+    const role = goal.roles.find((entry) => entry.key === run.roleKey);
+    if (!role) throw new RpcError("invalid-role-binding", `team role is unavailable: ${run.roleKey}`);
+    const thread = this.options.threads.getThread(input.threadId);
+    this.assertThreadUsable(thread);
+    this.assertLocalThread(thread);
+    if (run.bindingKind === "manual") {
+      this.assertManualProjectMatch(goal, thread);
+      this.assertMemberQualified(thread.id, input.memberId, input.profileId);
+    } else {
+      this.assertAutoThread(goal, role, thread);
+      this.assertAutoMemberQualified(goal, role, thread.id, input.memberId, input.profileId);
+    }
+    this.assertExecutionUnrestricted(goal, thread);
   }
 
   report(goalId: string): TeamGoalReport | undefined {
@@ -316,23 +361,22 @@ export class TeamExecutionService extends Service {
     const thread = this.options.threads.getThread(goal.leadThreadId);
     this.assertThreadUsable(thread);
     this.assertLocalThread(thread);
-    this.assertWorkspaceAccess(thread);
-    const member = this.options.db.transaction((db) => db.get<{
-      id: string; role: string; enabled: number; removal_phase: string; agent: string;
-    }>(`SELECT m.id, m.role, m.enabled, p.removal_phase, p.agent
-        FROM members m JOIN profiles p ON p.id = m.profile_id
-        WHERE m.id = ? AND m.thread_id = ?`, [memberId, thread.id]), "deferred");
-    if (!member || member.enabled !== 1 || (member.role !== "lead" && member.role !== "member")
-      || REMOVAL_BARRIERS.has(member.removal_phase)) {
-      throw new Error("member-not-qualified");
-    }
-    if (!member.agent || member.agent.trim().length === 0) throw new Error("member-agent-missing");
+    this.assertManualProjectMatch(goal, thread);
+    const member = this.assertMemberQualified(thread.id, memberId);
+    this.assertExecutionUnrestricted(goal, thread);
     return { threadId: thread.id, memberId: member.id };
   }
 
   private prepareAutoTarget(goal: TeamGoal, role: TeamRole): ResolvedTarget {
-    const threadId = role.executionThreadId!;
-    const thread = this.options.threads.getThread(threadId);
+    const thread = this.options.threads.getThread(role.executionThreadId!);
+    this.assertAutoThread(goal, role, thread);
+    this.assertExecutionUnrestricted(goal, thread);
+    const desired = this.desiredExecution(goal, role);
+    const member = this.ensureAutoMember(thread, role, desired);
+    return { threadId: thread.id, memberId: member.id };
+  }
+
+  private assertAutoThread(goal: TeamGoal, role: TeamRole, thread: Thread): void {
     if (thread.usage !== TEAM_INTERNAL_USAGE) throw new Error("execution-thread-not-internal");
     const settings = recordOf(thread.policy.settings);
     if (settings.teamGoalId !== goal.id || settings.teamRoleKey !== role.key) {
@@ -341,10 +385,77 @@ export class TeamExecutionService extends Service {
     if (thread.workspaceId !== goal.executionWorkspaceId) throw new Error("execution-project-mismatch");
     this.assertThreadUsable(thread);
     this.assertLocalThread(thread);
-    this.assertWorkspaceAccess(thread);
+    this.assertWorkspaceAccessFor(thread, thread.workspaceId);
+  }
+
+  private assertManualProjectMatch(goal: TeamGoal, thread: Thread): void {
+    if (thread.workspaceId !== goal.executionWorkspaceId) throw new Error("execution-project-mismatch");
+    const project = this.options.db.transaction((db) => db.get<{ path: string }>(
+      "SELECT path FROM workspaces WHERE id = ?", [goal.executionWorkspaceId],
+    ), "deferred");
+    if (!project) throw new Error("workspace-not-found");
+    const boundWorktree = recordOf(thread.policy.worktree);
+    const boundPath = typeof boundWorktree.path === "string" && isAbsolute(boundWorktree.path) && !boundWorktree.path.includes("\0")
+      ? resolvePath(boundWorktree.path)
+      : undefined;
+    if (boundPath !== undefined && !samePath(boundPath, project.path)) {
+      throw new Error("execution-directory-mismatch");
+    }
+    this.assertWorkspaceAccessFor(thread, goal.executionWorkspaceId);
+  }
+
+  private assertMemberQualified(threadId: string, memberId: string, expectedProfileId?: string): { id: string } {
+    const member = this.options.db.transaction((db) => db.get<{
+      id: string; profile_id: string; role: string; enabled: number; removal_phase: string; agent: string;
+    }>(`SELECT m.id, m.profile_id, m.role, m.enabled, p.removal_phase, p.agent
+        FROM members m JOIN profiles p ON p.id = m.profile_id
+        WHERE m.id = ? AND m.thread_id = ?`, [memberId, threadId]), "deferred");
+    if (!member || member.enabled !== 1 || (member.role !== "lead" && member.role !== "member")
+      || REMOVAL_BARRIERS.has(member.removal_phase)) {
+      throw new Error("member-not-qualified");
+    }
+    if (!member.agent || member.agent.trim().length === 0) throw new Error("member-agent-missing");
+    if (expectedProfileId !== undefined && member.profile_id !== expectedProfileId) {
+      throw new Error("member-not-qualified");
+    }
+    return { id: member.id };
+  }
+
+  private assertAutoMemberQualified(goal: TeamGoal, role: TeamRole, threadId: string, memberId: string, profileId: string): void {
     const desired = this.desiredExecution(goal, role);
-    const member = this.ensureAutoMember(thread, role, desired);
-    return { threadId: thread.id, memberId: member.id };
+    const row = this.options.db.transaction((db) => db.get<{
+      id: string; profile_id: string; role: string; enabled: number; agent: string; model: string | null;
+      effort: string | null; removal_phase: string;
+    }>(`SELECT m.id, m.profile_id, m.role, m.enabled, p.agent, p.model, p.effort, p.removal_phase
+        FROM members m JOIN profiles p ON p.id = m.profile_id
+        WHERE m.id = ? AND m.thread_id = ?`, [memberId, threadId]), "deferred");
+    if (!row || row.enabled !== 1 || (row.role !== "lead" && row.role !== "member")
+      || REMOVAL_BARRIERS.has(row.removal_phase) || row.profile_id !== profileId
+      || row.agent !== desired.agent
+      || (desired.model !== undefined && row.model !== desired.model)
+      || (desired.effort !== undefined && row.effort !== desired.effort)) {
+      throw new Error("member-not-qualified");
+    }
+  }
+
+  private assertExecutionUnrestricted(goal: TeamGoal, targetThread: Thread): void {
+    const leadThread = this.options.threads.getThread(goal.leadThreadId);
+    this.assertThreadUsable(leadThread);
+    if (!this.threadUnrestricted(leadThread)) {
+      throw new RpcError("permission-not-unrestricted", "permission-not-unrestricted: lead thread permission is tighter than unrestricted");
+    }
+    if (!this.threadUnrestricted(targetThread)) {
+      throw new RpcError("permission-not-unrestricted", "permission-not-unrestricted: target thread permission is tighter than unrestricted");
+    }
+  }
+
+  private threadUnrestricted(thread: Thread): boolean {
+    const override = resolveThreadPermissionOverride(recordOf(thread.policy.settings));
+    if (override?.permissionMode !== undefined) return override.permissionMode === "approve-all";
+    const runtime = this.ctx.get("runtimeEngine", false) as {
+      engine?: { currentPermissionMode?: () => PermissionMode };
+    } | undefined;
+    return runtime?.engine?.currentPermissionMode?.() === "approve-all";
   }
 
   private desiredExecution(goal: TeamGoal, role: TeamRole): { agent: string; driver: string; model?: string; effort?: string } {
@@ -436,10 +547,14 @@ export class TeamExecutionService extends Service {
   }
 
   private assertWorkspaceAccess(thread: Thread): void {
+    this.assertWorkspaceAccessFor(thread, thread.workspaceId);
+  }
+
+  private assertWorkspaceAccessFor(thread: Thread, workspaceId: string): void {
     try {
       this.options.threads.assertThreadCreatable({
         kind: thread.kind,
-        workspaceId: thread.workspaceId,
+        workspaceId,
         threadId: thread.id,
         ...(thread.parentThreadId ? { parentThreadId: thread.parentThreadId } : {}),
       });

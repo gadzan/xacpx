@@ -20,6 +20,7 @@ interface PromptRecord {
   memberId?: string;
   logicalSessionId?: string;
   agent: string;
+  cwd?: string;
   text: string;
 }
 
@@ -66,6 +67,7 @@ async function fakePrompt(input: EnginePromptInput): Promise<{ text: string }> {
     ...scope,
     ...(input.logicalSessionId ? { logicalSessionId: input.logicalSessionId } : {}),
     agent: input.agent,
+    cwd: input.cwd,
     text: input.text,
   });
   const prompt = parsePrompt(input.text);
@@ -101,6 +103,7 @@ function engine(): RuntimeEngineLike {
     async dispose() {},
     async prompt(input: EnginePromptInput) { return await fakePrompt(input); },
     async cancel() { return { cancelled: true, message: "cancelled" }; },
+    currentPermissionMode() { return "approve-all" as const; },
   } as unknown as RuntimeEngineLike;
 }
 
@@ -305,10 +308,12 @@ test("trusted plan executes two parallel tasks and one dependent task, then retu
   expect(started.build[0]!.threadId).toBe(lead.threadId);
   expect(started.build[0]!.memberId).toBe(builder);
   expect(started.build[0]!.agent).toBe("builder-bot");
+  expect(started.build[0]!.cwd).toBe(join(root, "home"));
   expect(started.build[0]!.text).toContain("Responsibility: build-feature");
   // Auto role dispatches in its own internal thread to a created qualified member with its role agent and duty.
   expect(started.review[0]!.threadId).toBe(reviewerThreadId);
   expect(started.review[0]!.agent).toBe("reviewer-agent");
+  expect(started.review[0]!.cwd).toBe(join(root, "home"));
   expect(started.review[0]!.text).toContain("Responsibility: review-build");
   const autoMember = rows<{ id: string; agent: string; instructions: string | null; thread_id: string; role: string; enabled: number; workspace_id: string }>(
     `SELECT m.id, p.agent, p.instructions, m.thread_id, m.role, m.enabled, p.workspace_id
@@ -529,4 +534,191 @@ test("an invalid initiator chain is recorded as unreturned without guessing a cu
   await Bun.sleep(40);
   expect(promptRecords.filter((record) => parsePrompt(record.text).kind === "result")).toHaveLength(0);
   expect(service.report(goalId)).toEqual(report);
+});
+
+async function createPublicWorkspace(name: string): Promise<string> {
+  const cwd = join(root, name);
+  mkdirSync(cwd, { recursive: true });
+  const created = await rpc<{ workspace: { id: string } }>("workspaces.mutate", {
+    action: "create", name, cwd,
+  });
+  return created.workspace.id;
+}
+
+test("a manual role is rejected when the goal project differs from the Lead group project, with zero prompt and no relocation", async () => {
+  await boot();
+  const lead = await createLeadGroup("Manual Project Lead");
+  const builder = await addMember(lead.threadId, "builder-bot");
+  const projectId = await createPublicWorkspace("explicit-project");
+  await rpc("plugin.team.goal.ensure", {
+    leadThreadId: lead.threadId,
+    goalKey: "manual-project",
+    title: "Manual project execution",
+    workspaceId: projectId,
+    roles: [{ key: "builder", title: "Builder", responsibility: "build-feature", memberId: builder }],
+  });
+  const plan: TeamPlan = {
+    roles: [{ id: "builder", title: "Builder", responsibility: "build-feature" }],
+    assignments: [{ id: "work", title: "Work", roleId: "builder", dependsOn: [] }],
+  };
+  const goalId = await submitPlanThroughTool(lead.threadId, "manual-project", "Manual project execution", plan, {
+    workspaceId: projectId,
+  });
+  const service = execution();
+  const report = await waitUntil(() => service.report(goalId), "manual project report");
+  expect(report).toMatchObject({ outcome: "failed", status: "reported" });
+  const run = service.taskRuns(goalId).find((entry) => entry.taskId === "work")!;
+  expect(run.status).toBe("failed");
+  expect(run.error).toContain("execution-project-mismatch");
+  expect(promptRecords.filter((record) => parsePrompt(record.text).kind === "task")).toEqual([]);
+  expect(rows<{ count: number }>("SELECT COUNT(*) AS count FROM members WHERE thread_id = ?", [lead.threadId])[0]!.count).toBe(2);
+  expect(rows<{ count: number }>("SELECT COUNT(*) AS count FROM threads WHERE workspace_id = ?", [projectId])[0]!.count).toBe(0);
+});
+
+test("a manual role rejects a bound worktree directory that differs from the goal project even when workspaceId is the same", async () => {
+  await boot();
+  const lead = await createLeadGroup("Manual Worktree Lead");
+  const builder = await addMember(lead.threadId, "builder-bot");
+  const alternate = join(root, "alternate-worktree");
+  mkdirSync(alternate, { recursive: true });
+  const row = rows<{ policy_json: string }>("SELECT policy_json FROM threads WHERE id = ?", [lead.threadId])[0]!;
+  const policy = recordOf(JSON.parse(row.policy_json));
+  exec("UPDATE threads SET policy_json = ? WHERE id = ?", [
+    JSON.stringify({ ...policy, worktree: { path: alternate } }), lead.threadId,
+  ]);
+  await rpc("plugin.team.goal.ensure", {
+    leadThreadId: lead.threadId,
+    goalKey: "manual-worktree",
+    title: "Manual worktree execution",
+    roles: [{ key: "builder", title: "Builder", responsibility: "build-feature", memberId: builder }],
+  });
+  const plan: TeamPlan = {
+    roles: [{ id: "builder", title: "Builder", responsibility: "build-feature" }],
+    assignments: [{ id: "work", title: "Work", roleId: "builder", dependsOn: [] }],
+  };
+  const goalId = await submitPlanThroughTool(lead.threadId, "manual-worktree", "Manual worktree execution", plan);
+  const service = execution();
+  const report = await waitUntil(() => service.report(goalId), "manual worktree report");
+  expect(report).toMatchObject({ outcome: "failed", status: "reported" });
+  const run = service.taskRuns(goalId).find((entry) => entry.taskId === "work")!;
+  expect(run.status).toBe("failed");
+  expect(run.error).toContain("execution-directory-mismatch");
+  expect(promptRecords.filter((record) => parsePrompt(record.text).kind === "task")).toEqual([]);
+});
+
+test("tightening Lead permission to plan during prep rejects downstream dispatch with zero prompt", async () => {
+  await boot();
+  const lead = await createLeadGroup("Permission Downstream Lead");
+  let releasePrep!: () => void;
+  const prepGate = new Promise<void>((resolve) => { releasePrep = resolve; });
+  taskResponder = async (taskId) => {
+    if (taskId === "prep") {
+      await prepGate;
+      return { text: "prep-ok" };
+    }
+    return { text: `unexpected:${taskId}` };
+  };
+  const plan: TeamPlan = {
+    roles: [
+      { id: "prep", title: "Prep", responsibility: "prepare" },
+      { id: "after", title: "After", responsibility: "after prep" },
+    ],
+    assignments: [
+      { id: "prep", title: "Prep", roleId: "prep", dependsOn: [] },
+      { id: "after", title: "After", roleId: "after", dependsOn: ["prep"] },
+    ],
+  };
+  const goalId = await submitPlanThroughTool(lead.threadId, "permission-downstream", "Permission downstream", plan);
+  await waitUntil(() => promptRecords.find((record) => parsePrompt(record.text).taskId === "prep"), "prep prompt");
+  await rpc("threads.update", { threadId: lead.threadId, settings: { permissionMode: "plan" } });
+  releasePrep();
+  const service = execution();
+  const report = await waitUntil(() => service.report(goalId), "permission report");
+  expect(report).toMatchObject({ outcome: "failed", status: "reported" });
+  const runs = service.taskRuns(goalId);
+  expect(runs.find((run) => run.taskId === "prep")?.status).toBe("succeeded");
+  expect(runs.find((run) => run.taskId === "after")?.status).toBe("failed");
+  expect(runs.find((run) => run.taskId === "after")?.error).toContain("permission-not-unrestricted");
+  const taskPrompts = promptRecords.filter((record) => parsePrompt(record.text).kind === "task");
+  expect(taskPrompts.map((record) => parsePrompt(record.text).taskId)).toEqual(["prep"]);
+  const reportPrompt = await waitUntil(() => promptRecords.find((record) => parsePrompt(record.text).kind === "result"), "permission report prompt");
+  expect(reportPrompt.text).toContain("Outcome: failed");
+  expect(reportPrompt.text).toContain("permission-not-unrestricted");
+});
+
+test("tightening Lead permission while B2 is queued behind same-member B1 rejects B2 at start without interrupting B1", async () => {
+  await boot();
+  const lead = await createLeadGroup("Permission Queue Lead");
+  let releaseB1!: () => void;
+  const b1Gate = new Promise<void>((resolve) => { releaseB1 = resolve; });
+  taskResponder = async (taskId) => {
+    if (taskId === "b1") {
+      await b1Gate;
+      return { text: "b1-result" };
+    }
+    return { text: `unexpected:${taskId}` };
+  };
+  const plan: TeamPlan = {
+    roles: [{ id: "worker", title: "Worker", responsibility: "do work" }],
+    assignments: [
+      { id: "b1", title: "First work", roleId: "worker", dependsOn: [] },
+      { id: "b2", title: "Second work", roleId: "worker", dependsOn: [] },
+    ],
+  };
+  const goalId = await submitPlanThroughTool(lead.threadId, "permission-queue", "Permission queue", plan);
+  const service = execution();
+  await waitUntil(() => promptRecords.find((record) => parsePrompt(record.text).taskId === "b1"), "b1 prompt");
+  const before = service.taskRuns(goalId);
+  expect(before.map((run) => [run.taskId, run.status])).toEqual([["b1", "dispatched"], ["b2", "dispatched"]]);
+  const b2Run = before.find((run) => run.taskId === "b2")!;
+  await waitUntil(() => rows<{ status: string }>("SELECT status FROM work_items WHERE id = ?", [b2Run.workItemId!])[0]?.status === "queued", "b2 queued");
+  expect(promptRecords.some((record) => parsePrompt(record.text).taskId === "b2")).toBe(false);
+
+  await rpc("threads.update", { threadId: lead.threadId, settings: { permissionMode: "plan" } });
+  releaseB1();
+  const report = await waitUntil(() => service.report(goalId), "queue permission report");
+  expect(report).toMatchObject({ outcome: "failed", status: "reported" });
+  const runs = service.taskRuns(goalId);
+  expect(runs.find((run) => run.taskId === "b1")?.status).toBe("succeeded");
+  expect(runs.find((run) => run.taskId === "b2")?.status).toBe("failed");
+  expect(runs.find((run) => run.taskId === "b2")?.error).toContain("permission-not-unrestricted");
+  const taskPrompts = promptRecords.filter((record) => parsePrompt(record.text).kind === "task");
+  expect(taskPrompts.map((record) => parsePrompt(record.text).taskId)).toEqual(["b1"]);
+});
+
+test("a restrictive target thread is rejected even when Lead remains unrestricted", async () => {
+  await boot();
+  const lead = await createLeadGroup("Target Restriction Lead");
+  let releasePrep!: () => void;
+  const prepGate = new Promise<void>((resolve) => { releasePrep = resolve; });
+  taskResponder = async (taskId) => {
+    if (taskId === "prep") {
+      await prepGate;
+      return { text: "prep-ok" };
+    }
+    return { text: `unexpected:${taskId}` };
+  };
+  const plan: TeamPlan = {
+    roles: [
+      { id: "prep", title: "Prep", responsibility: "prepare" },
+      { id: "after", title: "After", responsibility: "after prep" },
+    ],
+    assignments: [
+      { id: "prep", title: "Prep", roleId: "prep", dependsOn: [] },
+      { id: "after", title: "After", roleId: "after", dependsOn: ["prep"] },
+    ],
+  };
+  const goalId = await submitPlanThroughTool(lead.threadId, "target-restriction", "Target restriction", plan);
+  await waitUntil(() => promptRecords.find((record) => parsePrompt(record.text).taskId === "prep"), "prep prompt");
+  const goal = await rpc<{ goal: TeamGoal }>("plugin.team.goal.get", { goalId }).then((value) => value.goal);
+  const afterThreadId = goal.roles.find((role) => role.key === "after")!.executionThreadId!;
+  await rpc("threads.update", { threadId: afterThreadId, settings: { permissionMode: "plan" } });
+  releasePrep();
+  const service = execution();
+  const report = await waitUntil(() => service.report(goalId), "target restriction report");
+  expect(report).toMatchObject({ outcome: "failed", status: "reported" });
+  const afterRun = service.taskRuns(goalId).find((run) => run.taskId === "after")!;
+  expect(afterRun.status).toBe("failed");
+  expect(afterRun.error).toContain("permission-not-unrestricted");
+  expect(promptRecords.filter((record) => parsePrompt(record.text).kind === "task").map((record) => parsePrompt(record.text).taskId)).toEqual(["prep"]);
 });

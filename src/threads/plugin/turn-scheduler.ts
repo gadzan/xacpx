@@ -323,6 +323,7 @@ export class TurnScheduler {
         instanceId: info.instanceId, threadId: info.thread.id, kind: info.thread.kind,
         ...(info.thread.parentThreadId ? { parentThreadId: info.thread.parentThreadId } : {}),
         memberId: info.workItem.memberId, profileId: info.member.profile.id,
+        turnId: info.turn.id, workItemId: info.workItem.id,
       });
     } catch (error) {
       const failure = error as { code?: unknown };

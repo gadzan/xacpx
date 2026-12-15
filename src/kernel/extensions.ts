@@ -142,6 +142,9 @@ export interface ThreadMemberDispatchInput {
   parentThreadId?: string;
   memberId: string;
   profileId: string;
+  /** Present when the guard runs for a concrete claimed turn/attempt. */
+  turnId?: string;
+  workItemId?: string;
 }
 
 export interface ThreadDispatchGuardExtension {

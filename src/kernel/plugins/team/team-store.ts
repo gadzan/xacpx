@@ -717,6 +717,21 @@ export class TeamStore {
     );
   }
 
+  taskRunForExecution(input: {
+    turnId: string;
+    workItemId: string;
+    threadId: string;
+    memberId: string;
+  }): TeamTaskRun | undefined {
+    const row = this.db.get<TaskRunRow>(
+      `SELECT * FROM team_task_runs
+       WHERE turn_id = ? AND work_item_id = ? AND target_thread_id = ? AND target_member_id = ?
+       LIMIT 1`,
+      [input.turnId, input.workItemId, input.threadId, input.memberId],
+    );
+    return row ? toTaskRun(row) : undefined;
+  }
+
   report(goalId: string): TeamGoalReport | undefined {
     const row = this.db.get<ReportRow>("SELECT * FROM team_goal_reports WHERE goal_id = ?", [goalId]);
     return row ? toReport(row) : undefined;
