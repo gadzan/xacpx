@@ -379,7 +379,7 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
     }
     if (hasCurrent && desired) {
       const authorized = await currentScope?.binding?.authorize();
-      if (authorized?.ok) return;
+      if (authorized?.ok && currentScope?.binding?.bindingId === desired.bindingId) return;
     }
     try {
       await this.reconfigureTeamPlan(state);

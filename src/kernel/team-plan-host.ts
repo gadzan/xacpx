@@ -53,6 +53,37 @@ export interface TeamPlanHostOptions {
   selectLead?: (input: TeamPlanLeadInput) => TeamPlanLeadSelection | undefined;
 }
 
+/**
+ * Minimal host capability/denial vocabulary for the Web project picker. The
+ * current project wins whenever the host can use it. A direct Bot whose private
+ * workspace is inaccessible may use exactly its saved `teamWorkspaceId`; there
+ * is no linked-workspace or directory fallback.
+ */
+export type TeamPlanWorkspaceAvailability =
+  | { available: true; workspaceId: string; source: "current" | "selected" }
+  | { available: false; reason: "project-required" | "project-unavailable" };
+
+export function resolveTeamPlanWorkspace(input: {
+  threadKind: string;
+  currentWorkspaceId: string;
+  teamWorkspaceId?: unknown;
+  canUseWorkspace: (workspaceId: string) => boolean;
+}): TeamPlanWorkspaceAvailability {
+  if (input.canUseWorkspace(input.currentWorkspaceId)) {
+    return { available: true, workspaceId: input.currentWorkspaceId, source: "current" };
+  }
+  if (input.threadKind !== "direct") return { available: false, reason: "project-unavailable" };
+  if (typeof input.teamWorkspaceId !== "string" || input.teamWorkspaceId.trim().length === 0) {
+    return { available: false, reason: "project-required" };
+  }
+  // Validate the exact saved selection; never infer another public project and
+  // never re-use the inaccessible private root.
+  if (!input.canUseWorkspace(input.teamWorkspaceId)) {
+    return { available: false, reason: "project-unavailable" };
+  }
+  return { available: true, workspaceId: input.teamWorkspaceId, source: "selected" };
+}
+
 interface ThreadsHost {
   getInstanceId?: () => string;
   scheduler?: { activeExecution(sessionKey: string): ActiveExecutionSnapshot | undefined };
@@ -196,15 +227,25 @@ export class TeamPlanCoordinator extends Service {
 
   /** Production opt-in: conversation settings `teamMode: true`, host-confirmed project. */
   private defaultSelection(thread: ThreadStateRow, policy: Record<string, unknown>): TeamPlanLeadSelection | undefined {
-    if (recordOf(policy.settings).teamMode !== true) return undefined;
-    const workspaceId = thread.workspace_id;
+    const settings = recordOf(policy.settings);
+    if (settings.teamMode !== true) return undefined;
     const core = this.threadsHost()?.core;
     if (!core) return undefined;
-    try {
-      core.assertThreadCreatable({ kind: "session", workspaceId });
-    } catch {
-      return undefined;
-    }
+    const workspace = resolveTeamPlanWorkspace({
+      threadKind: thread.kind,
+      currentWorkspaceId: thread.workspace_id,
+      teamWorkspaceId: settings.teamWorkspaceId,
+      canUseWorkspace: (workspaceId) => {
+        try {
+          core.assertThreadCreatable({ kind: "session", workspaceId });
+          return true;
+        } catch {
+          return false;
+        }
+      },
+    });
+    if (!workspace.available) return undefined;
+    const workspaceId = workspace.workspaceId;
     const title = thread.title.trim().slice(0, 500);
     return {
       goalKey: `conversation:${thread.id}`.slice(0, 200),
@@ -262,12 +303,14 @@ export class TeamPlanCoordinator extends Service {
     const { thread, member, turn, attempt } = state;
     const policy = policyOf(thread.policy_json);
     // A stale tool endpoint may survive a failed warm switch, but turning the
-    // conversation toggle off (or never opting in on the default host) must
+    // conversation toggle off, or an invalidated/missing selected project, must
     // deny every later write from that old tool. A host selectLead callback
     // owns designation until the user explicitly writes teamMode:false.
-    const settings = recordOf(policy.settings);
-    if (settings.teamMode === false) return undefined;
-    if (!this.options.selectLead && settings.teamMode !== true) return undefined;
+    if (this.options.selectLead) {
+      if (recordOf(policy.settings).teamMode === false) return undefined;
+    } else if (!this.defaultSelection(thread, policy)) {
+      return undefined;
+    }
     const policyInstance = typeof policy.instanceId === "string"
       ? (policy.instanceId === "local" ? localInstance : policy.instanceId)
       : localInstance;
@@ -310,7 +353,10 @@ export class TeamPlanCoordinator extends Service {
     const resolved = this.activeLead(input.sessionKey, input.agent);
     if (!resolved) return undefined;
     const expected = resolved.caller;
-    const bindingId = `team-plan:${input.sessionKey}`;
+    // The binding id includes the resolved project/task scope so a project
+    // selection change reconfigures the warm session instead of silently
+    // keeping the previous target.
+    const bindingId = `team-plan:${input.sessionKey}:${resolved.selection.goalKey ?? ""}:${resolved.workspaceId}`;
     const binding: TeamPlanSessionBinding = {
       bindingId,
       authorize: (): TeamPlanAuthorization => {
@@ -414,14 +460,17 @@ export class TeamPlanCoordinator extends Service {
       || !snapshot.localExecution
       || snapshot.effectiveExecutionInstanceId !== this.localInstance()) return false;
     const db = this.ctx.db as unknown as DbService;
-    const row = db.transaction((session) => session.get<{ policy_json: string }>(
-      "SELECT policy_json FROM threads WHERE id = ?",
+    const row = db.transaction((session) => session.get<ThreadStateRow>(
+      "SELECT id, kind, archived, clear_epoch, policy_json, workspace_id, title FROM threads WHERE id = ?",
       [snapshot.threadId],
     ), "deferred");
     if (!row) return false;
-    const settings = recordOf(policyOf(row.policy_json).settings);
-    // A host-provided selectLead owns authorization; only an explicit teamMode:false withdraws it.
-    return this.options.selectLead ? settings.teamMode !== false : settings.teamMode === true;
+    const policy = policyOf(row.policy_json);
+    // A host-provided selectLead owns authorization; an invalid selected project
+    // on the default host must not keep serving the previous target.
+    return this.options.selectLead
+      ? recordOf(policy.settings).teamMode !== false
+      : this.defaultSelection(row, policy) !== undefined;
   }
 
   /** Host resolution used by RuntimeService's default TeamPlanHost. */

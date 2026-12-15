@@ -269,11 +269,14 @@ test("one conversation appends independent plan batches, reuses roles/project, a
   const db = new Database(join(root, "xacpx.sqlite"));
   db.run("UPDATE workspaces SET kind = 'dedicated' WHERE id = ?", [initial.executionWorkspaceId]);
   db.close();
+  const flowsBeforeBlocked = readTrace(traceFile).filter((event) => event.event === "team-plan-flow");
   const blocked = await sendTurn(threadId, `team-plan:${JSON.stringify(plan("batch-blocked"))}`, "goals-7");
   await waitTerminal(threadId, blocked.turn.id);
   const flowsAfterBlocked = readTrace(traceFile).filter((event) => event.event === "team-plan-flow");
-  expect(flowsAfterBlocked).toHaveLength(7);
-  expect(flowAccepted(flowsAfterBlocked[6])).toBe(false);
+  // The host now closes the team tool while the selected project is private, so
+  // there is no tool flow to reject; the goal and its batches stay untouched.
+  expect(flowsAfterBlocked).toHaveLength(flowsBeforeBlocked.length);
+  expect(flowAccepted(flowsAfterBlocked.at(-1))).toBe(true);
   expect((await listGoals(threadId))[0]).toEqual(threeBatches);
   const restore = new Database(join(root, "xacpx.sqlite"));
   restore.run("UPDATE workspaces SET kind = 'registered' WHERE id = ?", [initial.executionWorkspaceId]);

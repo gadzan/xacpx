@@ -487,10 +487,13 @@ test("later turns can continue with one existing role and append a new auto role
     roles: [{ id: "sec", title: "Security", responsibility: "audit" }],
     assignments: [{ id: "sec-audit", title: "Audit", roleId: "sec", dependsOn: [] }],
   };
+  const flowsBeforeBlocked = readTrace(traceFile).filter((event) => event.event === "team-plan-flow");
   const blocked = await sendTurn(threadId, `team-plan:${JSON.stringify(blockedPlan)}`, "roles-4");
   await waitTerminal(threadId, blocked.turn.id);
   const flows = readTrace(traceFile).filter((event) => event.event === "team-plan-flow");
-  expect(flowAccepted(flows.at(-1))).toBe(false);
+  // A private project removes the team tool; it does not send a call that can write.
+  expect(flows).toHaveLength(flowsBeforeBlocked.length);
+  expect(flowAccepted(flows.at(-1))).toBe(true);
   const afterBlocked = (await listGoals(threadId))[0]!;
   expect(afterBlocked).toEqual(afterQa);
   expect(await teamThreads()).toHaveLength(3);

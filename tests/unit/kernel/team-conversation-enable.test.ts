@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { Database } from "bun:sqlite";
 
 import { afterEach, expect, test } from "bun:test";
 
@@ -116,6 +117,40 @@ async function createThread(): Promise<{ threadId: string; revision: number }> {
   return { threadId: created.thread.id, revision: created.thread.revision };
 }
 
+function makePrivateBotThread(threadId: string, workspaceId = "ws_private"): void {
+  const path = join(root, "private", "bot-a");
+  mkdirSync(path, { recursive: true });
+  const db = new Database(join(root, "xacpx.sqlite"));
+  const timestamp = new Date().toISOString();
+  db.run(
+    "INSERT INTO workspaces(id, name, path, kind, created_at, updated_at) VALUES (?, ?, ?, 'dedicated', ?, ?)",
+    [workspaceId, "Private Bot project", path, timestamp, timestamp],
+  );
+  const row = db.query("SELECT policy_json FROM threads WHERE id = ?").get(threadId) as { policy_json: string };
+  const policy = JSON.parse(row.policy_json) as Record<string, unknown>;
+  const settings = policy.settings && typeof policy.settings === "object" && !Array.isArray(policy.settings)
+    ? policy.settings as Record<string, unknown>
+    : {};
+  policy.settings = { ...settings, botWorkspace: { managed: true, workspaceId, path } };
+  db.run(
+    "UPDATE threads SET kind = 'direct', workspace_id = ?, policy_json = ? WHERE id = ?",
+    [workspaceId, JSON.stringify(policy), threadId],
+  );
+  db.close();
+}
+
+function addPublicWorkspace(id: string, name: string): void {
+  const path = join(root, "projects", id);
+  mkdirSync(path, { recursive: true });
+  const db = new Database(join(root, "xacpx.sqlite"));
+  const timestamp = new Date().toISOString();
+  db.run(
+    "INSERT INTO workspaces(id, name, path, kind, created_at, updated_at) VALUES (?, ?, ?, 'registered', ?, ?)",
+    [id, name, path, timestamp, timestamp],
+  );
+  db.close();
+}
+
 async function sendTurn(threadId: string, text: string, requestId: string): Promise<{ turn: { id: string; state?: string } }> {
   return await kernel!.rpc.dispatch("turns.send", {
     instanceId: INSTANCE,
@@ -138,7 +173,11 @@ async function waitTerminal(threadId: string, runId: string, instanceId = INSTAN
   throw new Error(`turn did not become terminal: ${threadId}/${runId}`);
 }
 
-async function setTeamMode(threadId: string, enabled: boolean): Promise<{ revision: number; settings?: { teamMode?: boolean } }> {
+async function setTeamMode(
+  threadId: string,
+  enabled: boolean,
+  extra: Record<string, unknown> = {},
+): Promise<{ revision: number; settings?: { teamMode?: boolean; teamWorkspaceId?: unknown } }> {
   const current = await kernel!.rpc.dispatch("threads.get", { instanceId: INSTANCE, threadId }) as {
     thread: { revision: number; settings?: { teamMode?: boolean } };
   };
@@ -146,8 +185,8 @@ async function setTeamMode(threadId: string, enabled: boolean): Promise<{ revisi
     instanceId: INSTANCE,
     threadId,
     expectedRevision: current.thread.revision,
-    settings: { teamMode: enabled },
-  }) as { thread: { revision: number; settings?: { teamMode?: boolean } } };
+    settings: { teamMode: enabled, ...extra },
+  }) as { thread: { revision: number; settings?: { teamMode?: boolean; teamWorkspaceId?: unknown } } };
   return updated.thread;
 }
 
@@ -391,6 +430,73 @@ test("disabling after a failed detach keeps chat on the same session and rejects
   expect(goals[0]?.plan).toMatchObject({ source: `turn:${enabled.turn.id}` });
   expect(goals[0]?.tasks.map((task) => task.id)).toEqual(["before-detach-implement", "before-detach-review"]);
   expect(prompts.at(-1)?.pid).toBe(currentPid);
+}, 30_000);
+
+test("a private Bot uses exactly one saved public project and closes on invalid selections", async () => {
+  root = mkdtempSync(join(tmpdir(), "xacpx-team-private-project-"));
+  const traceFile = join(root, "trace.ndjson");
+  kernel = await bootAt(root, traceFile);
+  const { threadId } = await createThread();
+  makePrivateBotThread(threadId);
+  addPublicWorkspace("ws_public", "Public project");
+
+  const warm = await sendTurn(threadId, "warm private Bot", "private-warm");
+  await waitTerminal(threadId, warm.turn.id);
+  await setTeamMode(threadId, true);
+  const unselected = await sendTurn(threadId, `team-plan:${JSON.stringify(plan("needs-project"))}`, "private-unselected");
+  await waitTerminal(threadId, unselected.turn.id);
+  expect(await listGoals(threadId)).toHaveLength(0);
+  let events = readTrace(traceFile);
+  expect(events.filter((event) => event.event === "session/new")).toHaveLength(1);
+  expect(hasTeamServer(events.find((event) => event.event === "session/new")!)).toBe(false);
+
+  await setTeamMode(threadId, true, { teamWorkspaceId: "ws_public" });
+  const selected = await sendTurn(threadId, `team-plan:${JSON.stringify(plan("private-selected"))}`, "private-selected");
+  await waitTerminal(threadId, selected.turn.id);
+  let goals = await listGoals(threadId);
+  expect(goals).toHaveLength(1);
+  expect(goals[0]?.executionWorkspaceId).toBe("ws_public");
+  expect(goals[0]?.tasks.map((task) => task.id)).toEqual(["private-selected-implement", "private-selected-review"]);
+  const internalThreads = goals[0]?.roles.flatMap((role) => role.executionThreadId ? [role.executionThreadId] : []) ?? [];
+  expect(internalThreads.length).toBeGreaterThan(0);
+  for (const roleThreadId of internalThreads) {
+    const roleThread = await kernel.rpc.dispatch("threads.get", {
+      instanceId: INSTANCE,
+      threadId: roleThreadId,
+    }) as { thread: { workspaceId: string } };
+    expect(roleThread.thread.workspaceId).toBe("ws_public");
+  }
+
+  // Same saved target across the next round; prior batch is untouched.
+  const continuation = await sendTurn(threadId, `team-plan:${JSON.stringify(plan("private-continuation"))}`, "private-continuation");
+  await waitTerminal(threadId, continuation.turn.id);
+  goals = await listGoals(threadId);
+  expect(goals[0]?.executionWorkspaceId).toBe("ws_public");
+  expect(goals[0]?.plan).toMatchObject({ source: `turn:${continuation.turn.id}` });
+  expect(goals[0]?.tasks.map((task) => task.id)).toEqual([
+    "private-selected-implement",
+    "private-selected-review",
+    "private-continuation-implement",
+    "private-continuation-review",
+  ]);
+  const retainedTaskIds = goals[0]?.tasks.map((task) => task.id) ?? [];
+  const retainedPlans = goals[0]?.plans?.map((batch) => batch.source) ?? [];
+
+  // A missing selected project is unavailable, not a fallback; no new writes.
+  await setTeamMode(threadId, true, { teamWorkspaceId: "ws_missing" });
+  const missing = await sendTurn(threadId, `team-plan:${JSON.stringify(plan("missing-project"))}`, "private-missing");
+  await waitTerminal(threadId, missing.turn.id);
+  goals = await listGoals(threadId);
+  expect(goals[0]?.tasks.map((task) => task.id)).toEqual(retainedTaskIds);
+  expect(goals[0]?.plans?.map((batch) => batch.source) ?? []).toEqual(retainedPlans);
+
+  // The private root and any non-public workspace are equally unusable as a selection.
+  await setTeamMode(threadId, true, { teamWorkspaceId: "ws_private" });
+  const privateSelection = await sendTurn(threadId, `team-plan:${JSON.stringify(plan("private-root"))}`, "private-root");
+  await waitTerminal(threadId, privateSelection.turn.id);
+  goals = await listGoals(threadId);
+  expect(goals[0]?.tasks.map((task) => task.id)).toEqual(retainedTaskIds);
+  expect(goals[0]?.plans?.map((batch) => batch.source) ?? []).toEqual(retainedPlans);
 }, 30_000);
 
 test("a per-attempt turn marker rejects an old late plan call during a newer active round with zero writes", async () => {
