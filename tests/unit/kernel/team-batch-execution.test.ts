@@ -23,7 +23,6 @@ interface ProgressTask {
 
 interface ProgressBatch {
   batchSeq: number;
-  source: string;
   status: string;
   submittedAt: string;
   tasks: ProgressTask[];
@@ -34,9 +33,6 @@ interface ProgressBatch {
 
 interface GoalProgress {
   goalId: string;
-  goalKey: string;
-  title: string;
-  leadThreadId: string;
   batches: ProgressBatch[];
 }
 
@@ -217,11 +213,11 @@ test("conversation batches auto-execute independently with reused task ids, per-
     "batch one automatic report");
   expect(batchOne.batches[0]).toMatchObject({
     batchSeq: 1,
-    source: `turn:${first.turn.id}`,
     status: "completed",
     reportStatus: "reported",
     reportOutcome: "completed",
   });
+  expect(batchOne.batches[0]).not.toHaveProperty("source");
   expect(batchOne.batches[0]!.tasks.map((task) => [task.id, task.status])).toEqual([
     ["build", "succeeded"],
     ["review", "succeeded"],
@@ -249,14 +245,39 @@ test("conversation batches auto-execute independently with reused task ids, per-
     "both batches automatic reports");
   expect(both.batches.map((batch) => ({
     batchSeq: batch.batchSeq,
-    source: batch.source,
     status: batch.status,
     reportStatus: batch.reportStatus,
     reportOutcome: batch.reportOutcome,
   }))).toEqual([
-    { batchSeq: 1, source: `turn:${first.turn.id}`, status: "completed", reportStatus: "reported", reportOutcome: "completed" },
-    { batchSeq: 2, source: `turn:${second.turn.id}`, status: "completed", reportStatus: "reported", reportOutcome: "completed" },
+    { batchSeq: 1, status: "completed", reportStatus: "reported", reportOutcome: "completed" },
+    { batchSeq: 2, status: "completed", reportStatus: "reported", reportOutcome: "completed" },
   ]);
+  expect(Object.keys(both).sort()).toEqual(["batches", "goalId"]);
+  for (const batch of both.batches) {
+    expect(batch).not.toHaveProperty("source");
+    expect(batch).not.toHaveProperty("leadThreadId");
+    expect(batch).not.toHaveProperty("goalKey");
+  }
+  expect(both).not.toHaveProperty("leadThreadId");
+  expect(both).not.toHaveProperty("goalKey");
+  const serializedProgress = JSON.stringify(both);
+  expect(serializedProgress).not.toContain(`"source"`);
+  expect(serializedProgress).not.toContain(`"leadThreadId"`);
+  expect(serializedProgress).not.toContain(`"goalKey"`);
+  const db = new Database(join(root, "xacpx.sqlite"));
+  const threadIds = (db.query("SELECT id FROM threads").all() as Array<{ id: string }>).map((row) => row.id);
+  const turnIds = (db.query("SELECT id FROM turns").all() as Array<{ id: string }>).map((row) => row.id);
+  const requestIds = (db.query("SELECT request_id FROM turns WHERE request_id LIKE 'team-task:%' OR request_id LIKE 'team-report:%' ORDER BY request_id").all() as Array<{ request_id: string }>)
+    .map((row) => row.request_id);
+  db.close();
+  const realThreadIds = new Set([
+    threadId,
+    ...threadIds,
+    ...goal.roles.map((role) => role.executionThreadId).filter((value): value is string => Boolean(value)),
+  ]);
+  const realTurnIds = new Set([first.turn.id, second.turn.id, ...turnIds]);
+  for (const id of realThreadIds) expect(serializedProgress).not.toContain(id);
+  for (const id of realTurnIds) expect(serializedProgress).not.toContain(id);
   expect(both.batches[0]!.tasks.map((task) => [task.id, task.status])).toEqual([
     ["build", "succeeded"],
     ["review", "succeeded"],
@@ -296,10 +317,6 @@ test("conversation batches auto-execute independently with reused task ids, per-
   expect(reportTwo).not.toContain("Batch one build feature");
   expect(reportTwo).not.toContain("[dev/Developer One]");
 
-  const db = new Database(join(root, "xacpx.sqlite"));
-  const requestIds = (db.query("SELECT request_id FROM turns WHERE request_id LIKE 'team-task:%' OR request_id LIKE 'team-report:%' ORDER BY request_id").all() as Array<{ request_id: string }>)
-    .map((row) => row.request_id);
-  db.close();
   expect(requestIds).toEqual([
     `team-report:${goal.id}:turn:${first.turn.id}`,
     `team-report:${goal.id}:turn:${second.turn.id}`,
@@ -314,6 +331,9 @@ test("conversation batches auto-execute independently with reused task ids, per-
   kernel = await bootAt(root, traceFile);
   const afterRestart = await progressOf(goal.id);
   expect(afterRestart).toEqual(both);
+  const restartedJson = JSON.stringify(afterRestart);
+  for (const id of realThreadIds) expect(restartedJson).not.toContain(id);
+  for (const id of realTurnIds) expect(restartedJson).not.toContain(id);
   expect((await listGoals(threadId))[0]?.id).toBe(goal.id);
 }, 30_000);
 
@@ -348,11 +368,11 @@ test("automatic batch execution revalidates target permission before dispatch an
     "restricted batch report");
   expect(progress.batches[0]).toMatchObject({
     batchSeq: 1,
-    source: `turn:${turn.turn.id}`,
     status: "failed",
     reportStatus: "reported",
     reportOutcome: "failed",
   });
+  expect(progress.batches[0]).not.toHaveProperty("source");
   expect(progress.batches[0]!.tasks).toMatchObject([{
     id: "blocked-task",
     status: "failed",
@@ -422,7 +442,15 @@ test("read-only progress summaries are bounded, redact credential-like text, and
   expect(task.resultSummary).toContain("[redacted]");
   expect(task.resultSummary).toContain("\u2026");
   expect(task.resultSummary!.length).toBeLessThanOrEqual(400);
+  expect(Object.keys(progress).sort()).toEqual(["batches", "goalId"]);
+  expect(progress).not.toHaveProperty("leadThreadId");
+  expect(progress).not.toHaveProperty("goalKey");
+  expect(progress.batches[0]).not.toHaveProperty("source");
   const serialized = JSON.stringify(progress);
+  expect(serialized).not.toContain(turn.turn.id);
+  expect(serialized).not.toContain(threadId);
+  const internalThreadId = goal.roles[0]?.executionThreadId;
+  if (internalThreadId) expect(serialized).not.toContain(internalThreadId);
   expect(serialized).not.toContain("test-credential-abc123");
   expect(serialized).not.toContain("sk-testsecret123456");
   expect(serialized).not.toContain("targetThreadId");

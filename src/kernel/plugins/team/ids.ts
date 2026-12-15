@@ -161,8 +161,8 @@ export interface TeamTaskProgress {
 }
 
 export interface TeamBatchProgress {
+  /** Opaque per-goal batch order identifier; internal plan/turn sources stay host-side. */
   batchSeq: number;
-  source: string;
   status: TeamBatchProgressStatus;
   submittedAt: string;
   tasks: TeamTaskProgress[];
@@ -174,9 +174,6 @@ export interface TeamBatchProgress {
 /** Read-only, batch-scoped projection for Web progress display. */
 export interface TeamGoalProgress {
   goalId: string;
-  goalKey: string;
-  title: string;
-  leadThreadId: string;
   batches: TeamBatchProgress[];
 }
 

@@ -847,7 +847,6 @@ export class TeamStore {
       const reportStatus: TeamBatchReportProgressStatus = report?.status ?? "pending";
       return {
         batchSeq: batch.seq,
-        source: batch.plan.source,
         status,
         submittedAt: batch.plan.submittedAt,
         tasks,
@@ -858,9 +857,6 @@ export class TeamStore {
     });
     return {
       goalId: goal.id,
-      goalKey: goal.goal_key,
-      title: goal.title,
-      leadThreadId: goal.lead_thread_id,
       batches: batchProgress,
     };
   }

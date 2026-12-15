@@ -139,7 +139,6 @@ const progressTaskSchema = s.object({
 
 const progressBatchSchema = s.object({
   batchSeq: s.number().int().min(1),
-  source: s.string().min(1).max(200),
   status: s.enum("planned", "running", "completed", "failed"),
   submittedAt: s.string(),
   tasks: s.array(progressTaskSchema).max(MAX_TEAM_PLAN_ASSIGNMENTS),
@@ -150,9 +149,6 @@ const progressBatchSchema = s.object({
 
 const progressSchema = s.object({
   goalId: idField,
-  goalKey: s.string().min(1).max(200),
-  title: s.string().min(1).max(500),
-  leadThreadId: idField,
   batches: s.array(progressBatchSchema).max(1024),
 });
 
