@@ -181,8 +181,9 @@ const groupMembers = computed<Member[]>(() => {
   const members = props.scope ? props.store.pane(props.scope)?.members ?? [] : [];
   return members.filter((member) => {
     if (member.role === "observer" || member.enabled === false) return false;
-    // The member RPC carries no removal phase today; if a daemon adds one, a
-    // member being removed is not offered for direct binding.
+    // The current `Member` RPC DTO does not expose `removalPhase` yet, so this
+    // check is forward-only defense; the real removal barrier is enforced by the
+    // kernel `assertMember` when the roster is written.
     const phase = (member as Member & { removalPhase?: unknown }).removalPhase;
     return !(typeof phase === "string" && ["deleting", "indeterminate", "retired", "removing", "removed"].includes(phase));
   });

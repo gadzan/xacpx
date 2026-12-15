@@ -178,7 +178,7 @@ export function taskCanCancel(status: string | undefined): boolean {
   return CANCELABLE_TASK_STATUSES.has((status ?? "").trim().toLowerCase());
 }
 
-/** Finished, failed, blocked or cancelled work can be sent back for another pass. */
+/** Succeeded, failed or cancelled work can be sent back for another pass. */
 export function taskCanRetry(status: string | undefined): boolean {
   return RETRYABLE_TASK_STATUSES.has((status ?? "").trim().toLowerCase());
 }
