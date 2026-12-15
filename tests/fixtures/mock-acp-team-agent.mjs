@@ -84,7 +84,9 @@ async function runTeamPlanFlow(sessionId, args) {
   try {
     await client.connect(transport);
   } catch (error) {
-    return { ok: false, url: server.url, stage: "initialize", error: errorInfo(error) };
+    const failed = { ok: false, url: server.url, stage: "initialize", error: errorInfo(error) };
+    trace({ event: "team-plan-flow", sessionId, url: server.url, ...failed });
+    return failed;
   }
   try {
     try {
@@ -130,16 +132,34 @@ async function runDirectHttp(sessionId, payload) {
   return { ok: true, status: response.status, body };
 }
 
+function latestMarker(prompt) {
+  if (typeof prompt !== "string") return { kind: null, payload: undefined };
+  const markers = [
+    ["direct", "team-plan-direct:"],
+    ["twice", "team-plan-twice:"],
+    ["after", "team-plan-after:"],
+    ["hold", "team-plan-hold:"],
+    ["plan", "team-plan:"],
+  ];
+  let best;
+  for (const [kind, marker] of markers) {
+    const index = prompt.lastIndexOf(marker);
+    if (index !== -1 && (!best || index > best.index)) best = { kind, index, length: marker.length };
+  }
+  return best ? { kind: best.kind, payload: prompt.slice(best.index + best.length) } : { kind: null, payload: undefined };
+}
+
 async function handlePrompt(id, params) {
   const sessionId = params?.sessionId;
   const prompt = params?.prompt?.[0]?.text ?? params?.text ?? "";
   const session = sessionOf(sessionId);
   trace({ event: "prompt", sessionId, text: typeof prompt === "string" ? prompt : "<non-text>", mcpServers: redactServers(session.mcpServers) });
+  const current = latestMarker(prompt);
   let text;
-  if (typeof prompt === "string" && prompt.startsWith("team-plan-direct:")) {
+  if (current.kind === "direct") {
     let payload;
     try {
-      payload = JSON.parse(prompt.slice("team-plan-direct:".length));
+      payload = JSON.parse(current.payload);
     } catch (error) {
       text = JSON.stringify({ ok: false, error: `bad payload: ${error instanceof Error ? error.message : String(error)}` });
       sessionUpdate(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
@@ -148,10 +168,72 @@ async function handlePrompt(id, params) {
     }
     const result = await runDirectHttp(sessionId, payload);
     text = JSON.stringify(result);
-  } else if (typeof prompt === "string" && prompt.startsWith("team-plan:")) {
+  } else if (current.kind === "twice") {
     let args;
     try {
-      args = JSON.parse(prompt.slice("team-plan:".length));
+      args = JSON.parse(current.payload);
+    } catch (error) {
+      text = JSON.stringify({ ok: false, error: `bad payload: ${error instanceof Error ? error.message : String(error)}` });
+      sessionUpdate(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+      respond(id, { stopReason: "end_turn" });
+      return;
+    }
+    const first = await runTeamPlanFlow(sessionId, args);
+    const second = await runTeamPlanFlow(sessionId, args);
+    text = JSON.stringify({ ok: true, first, second });
+  } else if (current.kind === "after") {
+    let payload;
+    try {
+      payload = JSON.parse(current.payload);
+    } catch (error) {
+      text = JSON.stringify({ ok: false, error: `bad payload: ${error instanceof Error ? error.message : String(error)}` });
+      sessionUpdate(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+      respond(id, { stopReason: "end_turn" });
+      return;
+    }
+    const delayMs = Number.isSafeInteger(payload?.delayMs) && payload.delayMs >= 0 ? payload.delayMs : 80;
+    sessionUpdate(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "late-flow-scheduled" } });
+    respond(id, { stopReason: "end_turn" });
+    trace({ event: "team-plan-after-scheduled", sessionId, delayMs });
+    setTimeout(() => {
+      void runTeamPlanFlow(sessionId, payload?.arguments ?? {}).then((result) => {
+        trace({ event: "team-plan-late", sessionId, result });
+      }, (error) => {
+        trace({ event: "team-plan-late", sessionId, error: errorInfo(error) });
+      });
+    }, delayMs);
+    return;
+  } else if (current.kind === "hold") {
+    let payload;
+    try {
+      payload = JSON.parse(current.payload);
+    } catch (error) {
+      text = JSON.stringify({ ok: false, error: `bad payload: ${error instanceof Error ? error.message : String(error)}` });
+      sessionUpdate(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+      respond(id, { stopReason: "end_turn" });
+      return;
+    }
+    const delayMs = Number.isSafeInteger(payload?.delayMs) && payload.delayMs >= 0 ? payload.delayMs : 120;
+    trace({ event: "team-plan-hold-scheduled", sessionId, delayMs });
+    setTimeout(() => {
+      const finish = (value) => {
+        const output = JSON.stringify(value);
+        sessionUpdate(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: output } });
+        respond(id, { stopReason: "end_turn" });
+      };
+      void runTeamPlanFlow(sessionId, payload?.arguments ?? {}).then((result) => {
+        trace({ event: "team-plan-hold-result", sessionId, result });
+        finish(result);
+      }, (error) => {
+        trace({ event: "team-plan-hold-result", sessionId, error: errorInfo(error) });
+        finish({ ok: false, error: errorInfo(error) });
+      });
+    }, delayMs);
+    return;
+  } else if (current.kind === "plan") {
+    let args;
+    try {
+      args = JSON.parse(current.payload);
     } catch (error) {
       text = JSON.stringify({ ok: false, error: `bad payload: ${error instanceof Error ? error.message : String(error)}` });
       sessionUpdate(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
