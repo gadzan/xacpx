@@ -1563,7 +1563,7 @@ export default {
     header: {
       members: "{count} 名成员",
     },
-    memberActions: "@ 提及 {name} · 右键或长按查看详情",
+    memberActions: "{'@'} 提及 {name} · 右键或长按查看详情",
     avatar: {
       disabled: "（{count} 名已禁用）",
     },

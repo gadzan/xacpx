@@ -1329,6 +1329,7 @@ function botRemoved(): void {
         :can-retry="canRetryFailedTurn"
         :can-quote="canRetryFailedTurn"
         :retrying-turn-id="retryingTurnId"
+        :active-turn-id="store.activeTurn(scope)?.turnId ?? null"
         @open-scheduled="emit('open-scheduled')"
         @retry="retryFailedTurn"
         :locale="locale"
