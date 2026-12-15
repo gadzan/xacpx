@@ -201,10 +201,6 @@ function parseText(value: unknown, label: string, maxLength: number): { ok: true
 }
 
 /**
- * Strict boundary validation for `team.submit_plan` input. Unknown properties
- * (including any self-reported caller/identity) are rejected, not ignored.
- */
-/**
  * Strict validation for optional `thread.settings.teamRoster`: reuse the
  * team-plan id/text limits and data-only shape (unknown fields rejected).
  */
@@ -251,6 +247,10 @@ export function parseTeamRoster(raw: unknown): TeamRosterParseResult {
   return { ok: true, roster };
 }
 
+/**
+ * Strict boundary validation for `team.submit_plan` input. Unknown properties
+ * (including any self-reported caller/identity) are rejected, not ignored.
+ */
 export function parseTeamPlanInput(raw: unknown): TeamPlanParseResult {
   if (!isRecord(raw)) return { ok: false, message: "arguments must be an object" };
   const extra = unknownKeys(raw, ["turnMarker", "roles", "assignments"]);

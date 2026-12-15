@@ -287,7 +287,7 @@ test("teamRoster is injected as ephemeral Lead context, valid member bindings pe
   const turn = await sendTurn(threadId, `team-plan:${JSON.stringify(plan)}`, "roster-plan-1");
   await waitTerminal(threadId, turn.turn.id);
   const events = await waitTrace(traceFile, (seen) => seen.some((event) => event.event === "prompt" && event.text?.includes("team-plan:")));
-  const promptEvent = events.filter((event) => event.event === "prompt" && event.text?.includes(`roster-plan-1`) || event.event === "prompt" && event.text?.includes("team-plan:")).at(-1)!;
+  const promptEvent = events.filter((event) => event.event === "prompt" && (event.text?.includes(`roster-plan-1`) || event.text?.includes("team-plan:"))).at(-1)!;
   const expectedRosterTable = [
     "| id | title | responsibility | templateId | memberId |",
     "| --- | --- | --- | --- | --- |",
