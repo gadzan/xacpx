@@ -962,7 +962,7 @@ export class TeamStore {
 
   flows(instanceId: string): TeamFlow[] {
     return this.db.all<FlowRow>(
-      "SELECT * FROM team_flows WHERE instance_id = ? ORDER BY updated_at DESC, flow_id ASC",
+      "SELECT * FROM team_flows WHERE instance_id = ? ORDER BY updated_at DESC, flow_id ASC LIMIT 200",
       [instanceId],
     ).map(toFlow);
   }

@@ -237,7 +237,7 @@ const saveFlowRpc = defineRpc(
     flowId: idField.optional(),
     name: s.string().min(1).max(200),
     description: s.string().max(1000).optional(),
-    workspaceId: idField.optional(),
+    workspaceId: idField.nullable().optional(),
     fromGoalId: idField.optional(),
     batchSeq: s.number().int().min(1).optional(),
     roles: s.array(flowRoleInputSchema).max(MAX_TEAM_ROLES).optional(),
@@ -999,7 +999,9 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
     } else {
       rolesInput = input.roles!;
       tasksInput = input.tasks!;
-      executionWorkspaceId = input.workspaceId ?? existing?.executionWorkspaceId ?? null;
+      executionWorkspaceId = input.workspaceId !== undefined
+        ? input.workspaceId
+        : (existing?.executionWorkspaceId ?? null);
     }
 
     const description = input.description !== undefined ? input.description.trim() : (existing?.description ?? "");

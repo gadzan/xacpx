@@ -616,6 +616,16 @@ test("flow runs are idempotent per requestId and reject conflicting parameter re
   expect(await progressOf(first.goalId)).toEqual(replayProgress);
   expect(await listGoals(otherThread)).toEqual([]);
   expect(promptEvents(traceFile).length).toBeGreaterThanOrEqual(baseline);
+
+  await kernel.stop();
+  kernel = undefined;
+  kernel = await bootAt(root, traceFile);
+  const replayAfterRestart = await runFlow({ flowId: flow.flowId, leadThreadId: leadThread, requestId: "idem-request-1" });
+  expect(replayAfterRestart).toEqual(first);
+  await Bun.sleep(120);
+  expect(writeCounts()).toEqual(countsAfterFirst);
+  expect(promptEvents(traceFile).length).toBe(promptsAfterFirst);
+  expect(await progressOf(first.goalId)).toEqual(replayProgress);
 }, 40_000);
 
 test("flow save and run fail closed with zero writes for unsafe permissions, missing or duplicate leads, private projects, cross-instance calls, and cyclic DAGs", async () => {
@@ -727,6 +737,32 @@ test("flow save and run fail closed with zero writes for unsafe permissions, mis
   expect(promptEvents(traceFile).length).toBe(beforeCrossPrompts);
   expect(await listGoals(crossThread)).toEqual([]);
 
+  const conflictProjectA = await createPublicWorkspace("flow-conflict-a");
+  const conflictProjectB = await createPublicWorkspace("flow-conflict-b");
+  const conflictLead = await createThread("Goal project conflict gate");
+  await rpc("plugin.team.goal.ensure", {
+    leadThreadId: conflictLead,
+    goalKey: `conversation:${conflictLead}`,
+    title: "Already bound goal",
+    workspaceId: conflictProjectA,
+    roles: [{ key: "dev", title: "Developer", responsibility: "implement" }],
+  });
+  const beforeConflictCounts = writeCounts();
+  const beforeConflictPrompts = promptEvents(traceFile).length;
+  const beforeConflictFlow = await listFlows();
+  await expect(runFlow({
+    flowId: flow.flowId,
+    leadThreadId: conflictLead,
+    workspaceId: conflictProjectB,
+    requestId: "gate-goal-project-conflict",
+  })).rejects.toMatchObject({ code: "goal-project-conflict" });
+  await Bun.sleep(100);
+  expect(writeCounts()).toEqual(beforeConflictCounts);
+  expect(promptEvents(traceFile).length).toBe(beforeConflictPrompts);
+  expect(await listFlows()).toEqual(beforeConflictFlow);
+  expect(await listGoals(conflictLead)).toHaveLength(1);
+  expect(writeCounts().team_flow_runs).toBe(beforeConflictCounts.team_flow_runs);
+
   const beforeCycleCounts = writeCounts();
   await expect(saveFlow({
     name: "Cyclic flow",
@@ -830,6 +866,36 @@ test("structured flow save creates and updates versions, and deleting a flow kee
   const afterDeleteCounts = writeCounts();
   await expect(runFlow({ flowId: created.flowId, leadThreadId: leadThread, requestId: "crud-run-after-delete" })).rejects.toMatchObject({ code: "not-found" });
   expect(writeCounts()).toEqual(afterDeleteCounts);
+
+  const clearProject = await createPublicWorkspace("flow-clear-project");
+  const clearable = await saveFlow({
+    name: "Clearable flow",
+    workspaceId: clearProject,
+    roles: [{ key: "dev", title: "Developer", responsibility: "implement carefully" }],
+    tasks: [{ id: "work", title: "Implement carefully", roleId: "dev", dependsOn: [] }],
+  });
+  expect(clearable.executionWorkspaceId).toBe(clearProject);
+  execSql("UPDATE workspaces SET kind = 'dedicated' WHERE id = ?", [clearProject]);
+  await expect(saveFlow({
+    flowId: clearable.flowId,
+    name: "Preserving invalid project is rejected",
+    roles: [{ key: "dev", title: "Developer", responsibility: "implement carefully" }],
+    tasks: [{ id: "work", title: "Implement carefully", roleId: "dev", dependsOn: [] }],
+  })).rejects.toBeDefined();
+  expect((await getFlow(clearable.flowId)).version).toBe(1);
+  expect((await getFlow(clearable.flowId)).executionWorkspaceId).toBe(clearProject);
+  const cleared = await saveFlow({
+    flowId: clearable.flowId,
+    name: "Cleared project flow",
+    workspaceId: null,
+    roles: [{ key: "dev", title: "Developer", responsibility: "implement carefully" }],
+    tasks: [{ id: "work", title: "Implement carefully", roleId: "dev", dependsOn: [] }],
+  });
+  expect(cleared.flowId).toBe(clearable.flowId);
+  expect(cleared.version).toBe(2);
+  expect(cleared.executionWorkspaceId).toBeNull();
+  expect((await getFlow(clearable.flowId)).executionWorkspaceId).toBeNull();
+  await rpc("plugin.team.flow.delete", { flowId: clearable.flowId });
 
   const goalAfterDelete = (await rpc<{ goal: TeamGoal }>("plugin.team.goal.get", { goalId: run.goalId })).goal;
   expect(goalAfterDelete.id).toBe(run.goalId);
