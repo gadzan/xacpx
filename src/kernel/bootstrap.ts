@@ -31,6 +31,7 @@ import { officialWave3PluginDefinitions } from "./plugins/wave3/index";
 import { officialWave4PluginDefinitions } from "./plugins/wave4/index";
 import { officialWave17PluginDefinitions } from "./plugins/wave17/index";
 import { officialTeamPluginDefinitions } from "./plugins/team/index";
+import { officialRunReceiptsPluginDefinitions } from "./plugins/run-receipts/index";
 import { officialWave19AgentNetPluginDefinitions } from "./plugins/wave19-agent-net/index";
 import { officialWave19RemoteControlPluginDefinitions } from "./plugins/wave19-remote-control/index";
 import { officialWave20SeamlessSwitchPluginDefinitions } from "./plugins/wave20-seamless-switch/index";
@@ -124,6 +125,12 @@ export interface BootXacpxKernelOptions {
   };
   /** Mounted by default; custom shells live under `<stateDir>/web`. */
   webShellPlugin?: false | WebShellPluginOptions;
+  /** Host-owned test provider and optional task verifier for run receipts. */
+  runReceipts?: {
+    provider?: import("./plugins/run-receipts/ids.js").RunReceiptTestProvider;
+    verifyTask?: import("./plugins/run-receipts/ids.js").RunReceiptTaskVerifier;
+    stepKey?: string;
+  };
   /** Defaults to true for durable databases; pass true to persist a memory database too. */
   persistBuiltinPlugins?: boolean;
 }
@@ -478,6 +485,12 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         }),
         ...officialWave17PluginDefinitions({ getInstanceId: () => currentInstanceId, stateDir }),
         ...officialTeamPluginDefinitions({ getInstanceId: () => currentInstanceId }),
+        ...officialRunReceiptsPluginDefinitions({
+          getInstanceId: () => currentInstanceId,
+          ...(options.runReceipts?.provider ? { provider: options.runReceipts.provider } : {}),
+          ...(options.runReceipts?.verifyTask ? { verifyTask: options.runReceipts.verifyTask } : {}),
+          ...(options.runReceipts?.stepKey ? { stepKey: options.runReceipts.stepKey } : {}),
+        }),
         ...officialWave19AgentNetPluginDefinitions({
           getInstanceId: () => currentInstanceId,
           stateDir,
