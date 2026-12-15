@@ -15,6 +15,7 @@ import PluginTimelineCard from "../components/PluginTimelineCard.vue";
 import type { AvatarMember } from "../components/GroupAvatarStack.vue";
 import { avatarForThread } from "../lib/bot-avatar-state";
 import { timelinePart, turnPartsFromEvents, type TurnPartView } from "../lib/turn-parts";
+import { formatWorkedDuration, resolveTurnWorkedTiming, type TurnWorkedTiming, type WorkedTurnLike } from "../lib/timeline-worked";
 import { readTranscriptScroll, writeTranscriptScroll, transcriptScrollKey } from "../lib/transcript-scroll";
 import { adapterFor } from "./kind-adapters";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost, type TimelineCardContext, type TimelineCardMatch } from "./plugin-ui";
@@ -70,7 +71,23 @@ const props = withDefaults(defineProps<{
   canQuote?: boolean;
   /** Turn whose retry is in flight, so its button disables and relabels. */
   retryingTurnId?: string | null;
-}>(), { shortcutActive: undefined, settledInteractionId: undefined, canOpenScheduled: false, canRetry: false, canQuote: false, retryingTurnId: null });
+  /** Pane turns carry the real createdAt/startedAt timestamps for worked-time. */
+  turns?: readonly WorkedTurnLike[];
+  /** Active turn id from the engine, for live worked-time ticking. */
+  activeTurnId?: string | null;
+  /** Started timestamp recorded by the engine for the active turn. */
+  activeTurnStartedAt?: string | null;
+}>(), {
+  shortcutActive: undefined,
+  settledInteractionId: undefined,
+  canOpenScheduled: false,
+  canRetry: false,
+  canQuote: false,
+  retryingTurnId: null,
+  turns: () => [],
+  activeTurnId: null,
+  activeTurnStartedAt: null,
+});
 
 const emit = defineEmits<{
   loadOlder: [];
@@ -569,6 +586,113 @@ const rows = computed(() => {
   void measuredRevision.value;
   return rowsFor(props.events);
 });
+
+const nowMs = ref(Date.now());
+type RowWorkedTiming = TurnWorkedTiming & { label: string | null };
+
+function rowTurnId(row: TimelineRow): string | undefined {
+  return turnIdForEvent(row.event)
+    ?? row.events?.map((event) => turnIdForEvent(event)).find((turnId) => Boolean(turnId));
+}
+
+function rowStreaming(row: TimelineRow): boolean {
+  if ((row.events ?? [row.event]).some((event) => streaming(event, props.events.indexOf(event)))) return true;
+  return (row.parts ?? []).some((part) =>
+    (part.type === "markdown" || part.type === "reasoning") && part.streaming,
+  );
+}
+
+const workedByRowKey = computed<Map<string, RowWorkedTiming>>(() => {
+  const map = new Map<string, RowWorkedTiming>();
+  const locale = resolveThreadLocale(props.locale);
+  for (const row of rows.value) {
+    if (row.own || !row.display || !["message", "parts", "merged"].includes(row.display)) continue;
+    const turnId = rowTurnId(row);
+    if (!turnId) continue;
+    const timing = resolveTurnWorkedTiming({
+      turnId,
+      events: props.events,
+      turns: props.turns,
+      activeTurnId: props.activeTurnId,
+      activeTurnStartedAt: props.activeTurnStartedAt,
+      streaming: rowStreaming(row),
+      now: nowMs.value,
+    });
+    const label = timing.durationMs !== null
+      ? formatWorkedDuration(timing.durationMs, locale, timing.running ? "running" : "completed")
+      : null;
+    map.set(row.key, { ...timing, label });
+  }
+  return map;
+});
+
+function workedForRow(row: TimelineRow): RowWorkedTiming | undefined {
+  return workedByRowKey.value.get(row.key);
+}
+
+function workedLabelForRow(row: TimelineRow): string {
+  const worked = workedForRow(row);
+  if (worked?.label) return worked.label;
+  return resolveThreadLocale(props.locale) === "zh" ? "工作过程" : "Work process";
+}
+
+function showMetaWorked(row: TimelineRow): boolean {
+  if (row.own || row.display !== "message" || (row.parts?.length ?? 0) > 0) return false;
+  const worked = workedForRow(row);
+  return Boolean(worked && !worked.running && worked.durationMs !== null && worked.durationMs >= 1000 && worked.label);
+}
+
+function metaWorkedLabel(row: TimelineRow): string {
+  return workedForRow(row)?.label ?? "";
+}
+
+const hasRunningWorked = computed(() => {
+  for (const worked of workedByRowKey.value.values()) {
+    if (worked.running) return true;
+  }
+  return false;
+});
+let workedTimer: ReturnType<typeof setInterval> | null = null;
+function syncWorkedTimer(running: boolean): void {
+  if (running) {
+    nowMs.value = Date.now();
+    if (!workedTimer) workedTimer = setInterval(() => { nowMs.value = Date.now(); }, 1000);
+    return;
+  }
+  if (workedTimer) {
+    clearInterval(workedTimer);
+    workedTimer = null;
+  }
+}
+watch(hasRunningWorked, (running) => syncWorkedTimer(running), { immediate: true });
+
+const processExpandedOverrides = ref<Record<string, boolean>>({});
+function processRowKey(row: TimelineRow): string {
+  const scopePart = props.scope ? transcriptScrollKey(props.scope.instanceId, props.scope.threadId) : "";
+  return `${scopePart}\0${row.key}`;
+}
+function processHasFailedTool(row: TimelineRow): boolean {
+  return (row.parts ?? []).some((part) => part.type === "tool" && part.step.status === "error");
+}
+function processDefaultExpanded(row: TimelineRow): boolean {
+  const worked = workedForRow(row);
+  return worked?.running === true || (worked === undefined && rowStreaming(row)) || processHasFailedTool(row);
+}
+function processExpanded(row: TimelineRow): boolean {
+  const override = processExpandedOverrides.value[processRowKey(row)];
+  return override === undefined ? processDefaultExpanded(row) : override;
+}
+function toggleProcessRow(row: TimelineRow): void {
+  processExpandedOverrides.value = {
+    ...processExpandedOverrides.value,
+    [processRowKey(row)]: !processExpanded(row),
+  };
+}
+function processToggleLabel(row: TimelineRow): string {
+  const zh = resolveThreadLocale(props.locale) === "zh";
+  if (processExpanded(row)) return zh ? "收起工作过程" : "Collapse work process";
+  return zh ? "展开工作过程" : "Expand work process";
+}
 
 /**
  * Measure the rows that only have an estimate so far.
@@ -1171,6 +1295,7 @@ watch(
     prependAnchor = null;
     unread.value = 0;
     atBottom.value = true;
+    processExpandedOverrides.value = {};
     restorePosition();
   },
 );
@@ -1211,6 +1336,7 @@ onMounted(() => {
 watch(rows, () => { schedulePrevMeasure(); scheduleCollapseMeasure(); });
 onBeforeUnmount(() => {
   closeFind(false);
+  if (workedTimer) { clearInterval(workedTimer); workedTimer = null; }
   widthObserver?.disconnect();
   widthObserver = null;
   if (collapseRaf !== null) { cancelAnimationFrame(collapseRaf); collapseRaf = null; }
@@ -1337,17 +1463,52 @@ onBeforeUnmount(() => {
                   <ChevronUp v-else :size="13" aria-hidden="true" />
                 </button>
               </div>
-              <TurnParts v-if="!row.own && row.display === 'parts'" :parts="row.parts ?? []" />
-              <StreamMarkdown v-else-if="!row.own && row.display === 'message'" :text="messageText(row.event)" :streaming="streaming(row.event, events.indexOf(row.event))" />
-              <template v-else-if="!row.own && row.display === 'merged'">
-                <PluginSlot
-                  v-if="row.parts?.length"
-                  name="trace"
-                  message
-                  :context="contextFor(row.events?.[0] ?? row.event)"
+              <template v-if="!row.own && row.display === 'parts'">
+                <div
+                  v-if="workedForRow(row)?.running && workedForRow(row)?.label"
+                  class="timeline-work-live"
+                  data-test="timeline-worked-live"
                 >
-                  <TurnParts :parts="row.parts ?? []" />
-                </PluginSlot>
+                  <span class="timeline-work-live-label" data-test="timeline-worked-label">{{ workedForRow(row)?.label }}</span>
+                </div>
+                <TurnParts :parts="row.parts ?? []" />
+              </template>
+              <template v-else-if="!row.own && row.display === 'message'">
+                <div
+                  v-if="workedForRow(row)?.running && workedForRow(row)?.label"
+                  class="timeline-work-live"
+                  data-test="timeline-worked-live"
+                >
+                  <span class="timeline-work-live-label" data-test="timeline-worked-label">{{ workedForRow(row)?.label }}</span>
+                </div>
+                <StreamMarkdown :text="messageText(row.event)" :streaming="streaming(row.event, events.indexOf(row.event))" />
+              </template>
+              <template v-else-if="!row.own && row.display === 'merged'">
+                <template v-if="row.parts?.length">
+                  <button
+                    type="button"
+                    class="timeline-work-divider"
+                    :class="{ 'is-live': workedForRow(row)?.running === true }"
+                    data-test="timeline-work-divider"
+                    :data-state="workedForRow(row)?.running ? 'running' : 'completed'"
+                    :aria-expanded="processExpanded(row)"
+                    :aria-label="processToggleLabel(row)"
+                    @click.stop="toggleProcessRow(row)"
+                  >
+                    <span class="timeline-work-divider-label" data-test="timeline-worked-label">{{ workedLabelForRow(row) }}</span>
+                    <ChevronDown :size="13" class="timeline-work-chevron" :class="{ 'is-expanded': processExpanded(row) }" aria-hidden="true" />
+                  </button>
+                  <PluginSlot
+                    v-show="processExpanded(row)"
+                    name="trace"
+                    message
+                    :context="contextFor(row.events?.[0] ?? row.event)"
+                  >
+                    <div v-show="processExpanded(row)" class="timeline-work-process" data-test="timeline-work-process">
+                      <TurnParts :parts="row.parts ?? []" />
+                    </div>
+                  </PluginSlot>
+                </template>
                 <StreamMarkdown
                   v-for="event in (row.events ?? []).filter(isRenderedMessage)"
                   :key="event.id"
@@ -1368,6 +1529,11 @@ onBeforeUnmount(() => {
                     :datetime="dateTime(row.event)"
                     :title="fullTimestamp(row.event)"
                   >{{ timeLabel(row.event) }}</time>
+                  <span
+                    v-if="showMetaWorked(row)"
+                    class="timeline-meta-worked tabular-nums"
+                    data-test="timeline-meta-worked"
+                  >{{ metaWorkedLabel(row) }}</span>
                   <span
                     v-if="row.edited"
                     data-test="timeline-message-edited"
@@ -1710,12 +1876,97 @@ onBeforeUnmount(() => {
 @media (prefers-reduced-motion: reduce) {
   .thread-event-retry { transition: none; }
 }
+.timeline-work-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-width: 0;
+  min-height: 1.5rem;
+  margin: 0;
+  padding: 0.125rem 0;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: color 120ms ease;
+}
+.timeline-work-divider::before,
+.timeline-work-divider::after {
+  content: "";
+  flex: 1 1 0;
+  min-width: 0;
+  height: 1px;
+  background: var(--hairline);
+}
+.timeline-work-divider:hover { color: var(--fg); }
+.timeline-work-divider:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.timeline-work-divider-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 82%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.timeline-work-chevron {
+  flex: none;
+  transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.timeline-work-chevron.is-expanded { transform: rotate(180deg); }
+.timeline-work-process { min-width: 0; }
+.timeline-work-live {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.timeline-work-live::before {
+  content: "";
+  flex: none;
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 65%, transparent);
+}
+.timeline-work-live-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
 .timeline-meta {
   min-height: 2rem;
+  flex-wrap: wrap;
   gap: 0.25rem;
   padding-top: 0.125rem;
   user-select: none;
   touch-action: manipulation;
+}
+.timeline-meta-worked {
+  flex: none;
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+  line-height: 1.25;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .timeline-meta-actions {
   order: -1;
@@ -1739,12 +1990,17 @@ onBeforeUnmount(() => {
 }
 .timeline-agent-message { min-width: 0; }
 @media (max-width: 1023px), (pointer: coarse) {
+  .timeline-work-divider {
+    min-height: 2.75rem;
+    padding-block: 0.5rem;
+  }
   .timeline-meta {
     min-height: 2.75rem;
     gap: 0;
     padding-top: 0;
     margin-top: -0.25rem;
   }
+  .timeline-meta-worked { margin-left: 0.25rem; }
   .timeline-meta-actions {
     gap: 0;
     margin-left: -0.9375rem;
@@ -1885,5 +2141,7 @@ button.timeline-scheduler-origin:focus-visible { outline: none; box-shadow: 0 0 
 }
 @media (prefers-reduced-motion: reduce) {
   .timeline-user-toggle { transition: none; }
+  .timeline-work-divider { transition: none; }
+  .timeline-work-chevron { transition: none; }
 }
 </style>
