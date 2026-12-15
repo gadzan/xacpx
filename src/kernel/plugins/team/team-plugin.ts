@@ -418,9 +418,16 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
           `goal ${goal.id} is bound to workspace ${goal.executionWorkspaceId}`,
         );
       }
-      // Existing goals keep their stored project; re-check it before any redraw or plan attach write.
-      assertProjectWorkspace(goal.executionWorkspaceId);
-      if (!input.plan) return { goal: redrawExecutionThreads(goal), created: false };
+      // Existing goals keep their stored project. Read-only reuse returns the stored
+      // record; only operations that write a plan, create/attach internal execution
+      // threads, or explicitly select the project re-check execution access.
+      const needsThreadWrite = goal.roles.some((role) => !role.memberId && !role.executionThreadId);
+      if (input.plan || needsThreadWrite || input.workspaceId !== undefined) {
+        assertProjectWorkspace(goal.executionWorkspaceId);
+      }
+      if (!input.plan) {
+        return { goal: needsThreadWrite ? redrawExecutionThreads(goal) : goal, created: false };
+      }
 
       const planRoles = input.roles ? [...input.roles] : [];
       const responsibilities = planResponsibilitiesFor(planRoles);
