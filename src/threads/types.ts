@@ -93,6 +93,8 @@ export interface Turn {
   kind: TurnKind;
   status: TurnStatus;
   requestId: string;
+  /** Host-verified single-member target; absent for ordinary turns. */
+  directedMemberId?: string;
   clearEpoch: number;
   revision: number;
   budget?: unknown;
@@ -197,6 +199,8 @@ export interface AcceptInput {
   scope: string;
   source: string;
   requestId: string;
+  /** Set only by host-directed delivery; persisted and honored by routing. */
+  directedMemberId?: string;
   fingerprint?: string;
   sideEffectClass?: SideEffectClass;
   effectProvenance?: "declared-enforced";
@@ -223,6 +227,31 @@ export interface Claim {
 export interface RouteResult {
   turnId: string;
   workItemIds: string[];
+}
+
+/**
+ * Host-only delivery contract for a single verified member.
+ * It is intentionally not exposed as a public RPC: callers (including the
+ * team plugin) must provide a verified thread/member pair from host context.
+ */
+export interface DirectedDeliveryInput {
+  instanceId: string;
+  threadId: string;
+  memberId: string;
+  text: string;
+  requestId: string;
+  source?: string;
+}
+
+export interface DirectedDeliveryResult {
+  turnId: string;
+  workItemId: string;
+  memberId: string;
+  replayed: boolean;
+}
+
+export interface ThreadDirectedDeliveryPort {
+  deliver(input: DirectedDeliveryInput): Promise<DirectedDeliveryResult>;
 }
 
 export interface SettleInput {

@@ -80,6 +80,7 @@ export interface TurnRow {
   kind: Turn["kind"];
   status: TurnStatus;
   request_id: string;
+  directed_member_id: string | null;
   clear_epoch: number;
   revision: number;
   budget_json: string | null;
@@ -210,6 +211,7 @@ export function toTurn(row: TurnRow): Turn {
     kind: row.kind,
     status: row.status,
     requestId: row.request_id,
+    ...(row.directed_member_id ? { directedMemberId: row.directed_member_id } : {}),
     clearEpoch: row.clear_epoch,
     revision: row.revision,
     ...(row.budget_json ? { budget: json<unknown>(row.budget_json) } : {}),

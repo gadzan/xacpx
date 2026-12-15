@@ -19,6 +19,7 @@ import type {
   Thread,
   ThreadAfterTurnEvent,
   ThreadCreationPort,
+  ThreadDirectedDeliveryPort,
   ThreadHooks,
   ThreadMemoryPort,
   ThreadRouteDecision,
@@ -58,6 +59,8 @@ export class ThreadsPlugin extends Service {
   readonly routing: SqliteThreadRouting;
   readonly creation: ThreadCreationPort;
   readonly memory: ThreadMemoryPort;
+  /** Host-only entry for a verified single-member target; not an RPC. */
+  readonly directedDelivery: ThreadDirectedDeliveryPort;
   readonly scheduler?: TurnScheduler;
   constructor(ctx: Context, config: ThreadsPluginConfig = {}) {
     super(ctx, "threads");
@@ -86,12 +89,16 @@ export class ThreadsPlugin extends Service {
         ...(config.runtimeRoot ? { runtimeRoot: config.runtimeRoot } : {}),
       });
     }
-    new ThreadRpcHandlers({
+    const handlers = new ThreadRpcHandlers({
       ctx, db: this.db, threads: this.core, instanceId: this.instanceId,
       getInstanceId: () => this.instanceId,
       ...(config.config ? { config: config.config } : {}),
       ...(this.scheduler ? { scheduler: this.scheduler } : {}),
-    }).registerAll();
+    });
+    handlers.registerAll();
+    this.directedDelivery = {
+      deliver: (input) => handlers.deliverDirectedMember(input),
+    };
     ctx.effect(() => () => this.scheduler?.stop(), "threads-scheduler");
     this.scheduler?.start();
   }

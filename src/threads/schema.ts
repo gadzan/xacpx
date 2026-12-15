@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS turns (
   kind TEXT NOT NULL,
   status TEXT NOT NULL,
   request_id TEXT NOT NULL,
+  directed_member_id TEXT,
   clear_epoch INTEGER NOT NULL,
   revision INTEGER NOT NULL DEFAULT 1,
   budget_json TEXT,

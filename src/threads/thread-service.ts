@@ -104,6 +104,7 @@ function fingerprint(input: AcceptInput): string {
     memberId: input.memberId,
     text: input.text,
     kind: input.kind ?? "prompt",
+    ...(input.directedMemberId !== undefined ? { directedMemberId: input.directedMemberId } : {}),
     sideEffectClass: input.sideEffectClass ?? "unknown",
     effectProvenance: input.effectProvenance,
     payload: input.payload,
@@ -324,18 +325,22 @@ export class SqliteThreadService implements ThreadService {
       const thread = this.requireThread(db, input.threadId);
       const member = this.requireMember(db, input.memberId);
       if (member.threadId !== thread.id) throw new Error("member does not belong to thread");
+      if (input.directedMemberId !== undefined && input.directedMemberId !== member.id) {
+        throw new Error("directed member must match the accepted member");
+      }
       this.assertUsable(db, thread, member);
       const timestamp = now();
       const turnId = id("tu");
       const workItemId = id("wi");
       const attemptId = id("at");
       const kind = input.kind ?? "prompt";
-      db.run(`INSERT INTO turns(id, thread_id, kind, status, request_id, clear_epoch, created_at, updated_at)
-        VALUES (?, ?, ?, 'accepted', ?, ?, ?, ?)`, [
+      db.run(`INSERT INTO turns(id, thread_id, kind, status, request_id, directed_member_id, clear_epoch, created_at, updated_at)
+        VALUES (?, ?, ?, 'accepted', ?, ?, ?, ?, ?)`, [
         turnId,
         thread.id,
         kind,
         input.requestId,
+        input.directedMemberId ?? null,
         thread.clearEpoch,
         timestamp,
         timestamp,
@@ -391,9 +396,14 @@ export class SqliteThreadService implements ThreadService {
       ).filter((row) => !isWorkItemTerminal(row.status)).map((row) => row.member_id);
       return { turn, thread, liveMemberIds };
     }, "deferred");
-    const decision = this.hooks.route
-      ? await this.hooks.route({ thread: initial.thread, turn: initial.turn, requestedMemberIds })
-      : { memberIds: requestedMemberIds ?? initial.liveMemberIds };
+    // A host-directed turn is bound to the verified member persisted at accept
+    // time. Mentions, roundtable policy, requested ids and route hooks never
+    // get to widen or swap that target.
+    const decision = initial.turn.directedMemberId
+      ? { memberIds: [initial.turn.directedMemberId], candidateMemberIds: [initial.turn.directedMemberId], rounds: 1 }
+      : this.hooks.route
+        ? await this.hooks.route({ thread: initial.thread, turn: initial.turn, requestedMemberIds })
+        : { memberIds: requestedMemberIds ?? initial.liveMemberIds };
     if (decision.memberIds.length === 0) throw new Error("route requires at least one member");
     const memberIds = [...new Set(decision.memberIds)];
     if (memberIds.length !== decision.memberIds.length) throw new Error("route decision repeats a member");

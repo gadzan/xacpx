@@ -60,6 +60,7 @@ export class SqliteDbService implements DbService {
     this.migrateWorkItemsQueueOrder();
     this.migrateThreadsQueuePaused();
     this.migrateThreadsUsage();
+    this.migrateTurnsDirectedMemberId();
     // Created after migrations: the index references queue_order, which a
     // legacy database only gains in migrateWorkItemsQueueOrder above.
     this.database.exec("CREATE INDEX IF NOT EXISTS idx_work_items_claim ON work_items(thread_id, status, round, queue_order, created_at, id)");
@@ -72,6 +73,16 @@ export class SqliteDbService implements DbService {
     const columns = database.prepare("PRAGMA table_info(work_items)").all() as Array<{ name: string }>;
     if (columns.length > 0 && !columns.some((column) => column.name === "queue_order")) {
       database.exec("ALTER TABLE work_items ADD COLUMN queue_order INTEGER NOT NULL DEFAULT 0");
+    }
+  }
+
+  /** Idempotent column add for databases created before host-directed turns existed. */
+  private migrateTurnsDirectedMemberId(): void {
+    const database = this.database;
+    if (!database) return;
+    const columns = database.prepare("PRAGMA table_info(turns)").all() as Array<{ name: string }>;
+    if (columns.length > 0 && !columns.some((column) => column.name === "directed_member_id")) {
+      database.exec("ALTER TABLE turns ADD COLUMN directed_member_id TEXT");
     }
   }
 

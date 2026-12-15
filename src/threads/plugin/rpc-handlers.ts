@@ -8,7 +8,7 @@ import type { DbService, DbSession } from "../db";
 import { toThread, toTurn, type TurnRow } from "../rows";
 import { aggregateTurnStatus, assertTurnTransition, isTurnTerminal } from "../transitions";
 import { validateTurnAttachmentPaths } from "../attachment-guard";
-import type { Thread, ThreadService } from "../types";
+import type { DirectedDeliveryInput, DirectedDeliveryResult, Thread, ThreadService } from "../types";
 import { appendEvent, attempts, countTurnEvents, decodeTurnCursor, encodeTurnCursor, eventById, firstProfileId, interactionEvent, interactionEvents, latestEvent, listThreadEvents, listTraceEvents, memberProfileRows, messageEvent, messageText, profile, queueItems, turn, turnByRequest, workItems, members, recordValue, workspace } from "./store";
 import { toRpcAttempt, toRpcEvent, toRpcInteraction, toRpcMember, toRpcPolicy, toRpcThread, toRpcTurn, toRpcWorkItem, threadInstance, type InteractionPayload } from "./protocol";
 import { MAX_HOOK_INPUT_CHARS } from "./limits";
@@ -28,6 +28,87 @@ export interface ThreadRpcDependencies {
 const now = (): string => new Date().toISOString();
 export class ThreadRpcHandlers {
   constructor(private readonly deps: ThreadRpcDependencies) {}
+  /**
+   * Host-only port: deliver one prompt to an explicitly verified member.
+   * No public RPC exposes this path; client input never chooses the member.
+   */
+  async deliverDirectedMember(input: DirectedDeliveryInput): Promise<DirectedDeliveryResult> {
+    const thread = this.requireThread(input.threadId, input.instanceId);
+    const target = this.deps.db.transaction((db) => {
+      const member = db.get<{ id: string; profile_id: string; enabled: number }>(
+        "SELECT id, profile_id, enabled FROM members WHERE id = ? AND thread_id = ?",
+        [input.memberId, thread.id],
+      );
+      if (!member) return undefined;
+      const targetProfile = db.get<{ removal_phase: string }>(
+        "SELECT removal_phase FROM profiles WHERE id = ?", [member.profile_id],
+      );
+      return { member, profile: targetProfile };
+    }, "deferred");
+    if (!target || target.member.enabled !== 1) {
+      throw new RpcError("invalid-target-member", "directed target is not an enabled member of this thread");
+    }
+    if (!target.profile || ["deleting", "indeterminate", "retired"].includes(target.profile.removal_phase)) {
+      throw new RpcError("invalid-target-member", "directed target profile is no longer usable");
+    }
+    const extensions = this.deps.ctx.get("kernelExtensions", false) as KernelExtensionRegistry | undefined;
+    await extensions?.validateThreadDispatch({
+      instanceId: input.instanceId, threadId: thread.id, kind: thread.kind,
+      policy: thread.policy as Record<string, unknown>, text: input.text,
+    });
+    await extensions?.validateThreadMemberDispatch({
+      instanceId: input.instanceId, threadId: thread.id, kind: thread.kind,
+      ...(thread.parentThreadId ? { parentThreadId: thread.parentThreadId } : {}),
+      memberId: target.member.id, profileId: target.member.profile_id,
+    });
+    let accepted: { turnId: string; replayed: boolean };
+    try {
+      accepted = this.deps.threads.accept({
+        threadId: thread.id,
+        memberId: target.member.id,
+        text: input.text,
+        kind: "prompt",
+        scope: "host-directed",
+        source: input.source ?? "host",
+        requestId: input.requestId,
+        directedMemberId: target.member.id,
+        payload: { source: input.source ?? "host" },
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.includes("fingerprint conflict")) throw new RpcError("idempotency-conflict", message);
+      if (message.includes("member is disabled") || message.includes("profile removal barrier")
+        || message.includes("directed member must match")) {
+        throw new RpcError("invalid-target-member", message);
+      }
+      if (message.includes("archived") || message.includes("deleting")) {
+        throw new RpcError("thread-unavailable", message);
+      }
+      throw error;
+    }
+    const record = this.deps.db.transaction((db) => ({
+      turn: turn(db, accepted.turnId),
+      event: messageEvent(db, accepted.turnId),
+      workItem: db.get<{ id: string }>(
+        "SELECT id FROM work_items WHERE turn_id = ? AND member_id = ? ORDER BY round, created_at, id LIMIT 1",
+        [accepted.turnId, target.member.id],
+      ),
+    }), "deferred");
+    if (!record.turn || !record.event || !record.workItem) {
+      throw new RpcError("directed-delivery-failed", "directed turn was not persisted for its target");
+    }
+    if (!accepted.replayed) {
+      this.emitEvent(thread, record.event);
+      this.deps.scheduler?.kick();
+    }
+    return {
+      turnId: accepted.turnId,
+      workItemId: record.workItem.id,
+      memberId: target.member.id,
+      replayed: accepted.replayed,
+    };
+  }
+
   registerAll(): void {
     this.register("threads.list", (input) => this.listThreads(input));
     this.register("threads.get", (input) => ({ thread: this.threadOutput(this.requireThread(input.threadId, input.instanceId)) }));
