@@ -258,6 +258,168 @@ describe("conversation typography", () => {
   });
 });
 
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function mountScopedTimeline(events: ReturnType<typeof makeEvent>[]) {
+  return mount(ThreadTimeline, {
+    props: { events, kind: "session", scope: { instanceId: "i1", threadId: "t1" }, locale: "en" },
+    attachTo: document.body,
+  });
+}
+
+describe("programmatic scroll never invents jump intent", () => {
+  it("suppresses prepend-anchor compensation while still letting a later reader scroll show", async () => {
+    const events = [
+      makeEvent("t1", 1, { payload: { text: "first", role: "user" } }),
+      makeEvent("t1", 2, { payload: { text: "second", role: "assistant" } }),
+    ];
+    const wrapper = mountScopedTimeline(events);
+    await wrapper.setProps({ hasMore: true });
+    await settle();
+    const scroller = wrapper.get(select("thread-timeline")).element as HTMLElement;
+    scroller.getBoundingClientRect = () => ({ top: 0 } as DOMRect);
+    const layout = (prependOffset: number) => {
+      const list = wrapper.get(".thread-timeline-list").element as HTMLElement;
+      Array.from(list.children).forEach((child, index) => {
+        (child as HTMLElement).getBoundingClientRect = () => {
+          const top = index * 100 + prependOffset - scroller.scrollTop;
+          return { top, bottom: top + 100 } as DOMRect;
+        };
+      });
+    };
+    layout(0);
+    stubScrollMetrics(scroller, 0);
+
+    await wrapper.get(select("thread-timeline-older")).trigger("click");
+    expect(wrapper.emitted("loadOlder")).toHaveLength(1);
+    await wrapper.setProps({ events: [makeEvent("t1", 0, { payload: { text: "older", role: "user" } }), ...events] });
+    await nextTick();
+    layout(300);
+    await wait(80);
+    expect(scroller.scrollTop).toBeGreaterThanOrEqual(299);
+
+    // A positive scrollTop delta inside the anchor window is layout drift, not intent.
+    scroller.scrollTop += 35;
+    scroller.dispatchEvent(new Event("scroll"));
+    await settle();
+    expect(wrapper.find(select("jump-latest")).exists()).toBe(false);
+    expect(wrapper.find(".jump-scrim").exists()).toBe(false);
+
+    // After the anchor window closes, a real downward reader delta raises the disc again.
+    await wait(950);
+    scroller.scrollTop += 120;
+    scroller.dispatchEvent(new Event("scroll"));
+    await settle();
+    expect(wrapper.find(select("jump-latest")).exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("suppresses container and viewport resize reflow deltas", async () => {
+    const originalRO = globalThis.ResizeObserver;
+    let observerCallback: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(callback: ResizeObserverCallback) { observerCallback = callback; }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+    try {
+      const wrapper = mountScopedTimeline([makeEvent("t1", 1)]);
+      await settle();
+      const scroller = wrapper.get(select("thread-timeline")).element as HTMLElement;
+      stubScrollMetrics(scroller, 0);
+
+      Object.defineProperty(scroller, "clientWidth", { value: 320, configurable: true });
+      Object.defineProperty(scroller, "clientHeight", { value: 380, configurable: true });
+      (observerCallback as unknown as ResizeObserverCallback)([], {} as ResizeObserver);
+      scroller.scrollTop = 140;
+      scroller.dispatchEvent(new Event("scroll"));
+      await settle();
+      expect(wrapper.find(select("jump-latest")).exists()).toBe(false);
+      expect(wrapper.find(".jump-scrim").exists()).toBe(false);
+
+      await wait(360);
+      scroller.scrollTop = 260;
+      scroller.dispatchEvent(new Event("scroll"));
+      await settle();
+      expect(wrapper.find(select("jump-latest")).exists()).toBe(true);
+
+      // Hide again, then a viewport resize reflow must not re-raise it.
+      scroller.scrollTop = 140;
+      scroller.dispatchEvent(new Event("scroll"));
+      await settle();
+      expect(wrapper.find(select("jump-latest")).exists()).toBe(false);
+      window.dispatchEvent(new Event("resize"));
+      scroller.scrollTop = 300;
+      scroller.dispatchEvent(new Event("scroll"));
+      await settle();
+      expect(wrapper.find(select("jump-latest")).exists()).toBe(false);
+      wrapper.unmount();
+    } finally {
+      globalThis.ResizeObserver = originalRO;
+    }
+  });
+
+  it("suppresses a downward find-next jump until a real gesture takes ownership", async () => {
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    let scrollCalls = 0;
+    let scroller: HTMLElement | null = null;
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+      scrollCalls += 1;
+      if (scrollCalls >= 2 && scroller) {
+        // Simulate the smooth downward jump to a later match.
+        scroller.scrollTop = 640;
+        scroller.dispatchEvent(new Event("scroll"));
+      }
+    };
+    try {
+      const events = Array.from({ length: 8 }, (_, index) => makeEvent("t1", index + 1, {
+        payload: { text: index % 2 === 0 ? `needle ${index}` : `other ${index}`, role: "assistant" },
+      }));
+      const wrapper = mountScopedTimeline(events);
+      await settle();
+      scroller = wrapper.get(select("thread-timeline")).element as HTMLElement;
+      stubScrollMetrics(scroller, 0);
+      scroller.getClientRects = () => ({
+        length: 1,
+        item: () => ({ x: 0, y: 0, width: 320, height: 400, top: 0, left: 0, right: 320, bottom: 400, toJSON() { return {}; } } as DOMRect),
+        [Symbol.iterator]: function* () { yield { x: 0, y: 0, width: 320, height: 400, top: 0, left: 0, right: 320, bottom: 400, toJSON() { return {}; } } as DOMRect; },
+      }) as unknown as DOMRectList;
+
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }));
+      await settle();
+      const input = document.querySelector<HTMLInputElement>(select("find-in-thread-input"));
+      expect(input).not.toBeNull();
+      input!.value = "needle";
+      input!.dispatchEvent(new Event("input", { bubbles: true }));
+      await wait(160);
+      await settle();
+      // The query's own locate already ran above; the next click is the downward jump.
+      scrollCalls = 1;
+      const next = document.querySelector<HTMLButtonElement>(select("find-in-thread-next"));
+      expect(next?.disabled).toBe(false);
+      next!.click();
+      await nextTick();
+      await wait(30);
+      await settle();
+      expect(scrollCalls).toBeGreaterThanOrEqual(2);
+      expect(wrapper.find(select("jump-latest")).exists()).toBe(false);
+      expect(wrapper.find(".jump-scrim").exists()).toBe(false);
+
+      // A real wheel gesture after the programmatic jump owns the viewport again.
+      scroller.dispatchEvent(new Event("wheel"));
+      scroller.scrollTop = 760;
+      scroller.dispatchEvent(new Event("scroll"));
+      await settle();
+      expect(wrapper.find(select("jump-latest")).exists()).toBe(true);
+      wrapper.unmount();
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
+});
+
 function mobileStore() {
   const thread = makeThread({ id: "t1", title: "Ship" });
   const fake = fakeClient({

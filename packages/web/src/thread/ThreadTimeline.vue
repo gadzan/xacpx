@@ -110,6 +110,19 @@ let jumpHideRemaining = JUMP_INTENT_IDLE_MS;
 let jumpPointerInside = false;
 let jumpFocusInside = false;
 let lastScrollTop = 0;
+/** Programmatic movement (find jump, previous-own jump, restore, resize reflow,
+ *  prepend compensation) must never masquerade as downward reading intent.
+ *  A gesture begun after the suppression does take over like a reader scroll. */
+const JUMP_PROGRAMMATIC_SUPPRESS_MS = 220;
+const JUMP_SMOOTH_SUPPRESS_MS = 600;
+const JUMP_SMOOTH_TAIL_MS = 160;
+const JUMP_SMOOTH_HARD_CAP_MS = 1800;
+const JUMP_RESIZE_SUPPRESS_MS = 320;
+let userScrollGestureSeq = 0;
+let jumpSuppressDeadline = 0;
+let jumpSuppressGestureSeq = 0;
+let jumpSuppressSmooth = false;
+let jumpSuppressHardStop = 0;
 const jumpLatestVisible = computed(() => !atBottom.value && (jumpIntentVisible.value || unread.value > 0));
 const failedPluginCards = ref(new Set<string>());
 let previousEvents: ThreadEvent[] = [...props.events];
@@ -957,6 +970,28 @@ function clearJumpIntent(): void {
   jumpPointerInside = false;
   jumpFocusInside = false;
 }
+function suppressJumpIntent(durationMs: number, smooth = false): void {
+  const now = Date.now();
+  jumpSuppressDeadline = Math.max(jumpSuppressDeadline, now + durationMs);
+  jumpSuppressGestureSeq = userScrollGestureSeq;
+  jumpSuppressSmooth = smooth;
+  jumpSuppressHardStop = now + (smooth ? JUMP_SMOOTH_HARD_CAP_MS : durationMs);
+}
+function jumpIntentSuppressed(now = Date.now()): boolean {
+  // While a prepended page is being anchored, every frame re-syncs the
+  // baseline. Any scroll event inside that window is layout movement, not
+  // reader intent; a real gesture calls releasePrependAnchor() first.
+  if (prependAnchor !== null) return true;
+  if (now >= jumpSuppressDeadline) return false;
+  // A real wheel/touch/scrollbar/key gesture after the programmatic action
+  // started takes ownership back from it.
+  if (userScrollGestureSeq !== jumpSuppressGestureSeq) return false;
+  if (jumpSuppressSmooth) {
+    // Keep a smooth jump covered until its scroll events go quiet, bounded.
+    jumpSuppressDeadline = Math.min(jumpSuppressHardStop, Math.max(jumpSuppressDeadline, now + JUMP_SMOOTH_TAIL_MS));
+  }
+  return true;
+}
 function pauseJumpAutoHide(): void {
   if (!jumpHideTimer) return;
   clearJumpHideTimer();
@@ -1024,9 +1059,13 @@ function onScroll(): void {
   lastScrollTop = top;
   const bottom = distanceFromBottom(element) <= 48;
   atBottom.value = bottom;
+  const suppressed = !bottom && jumpIntentSuppressed();
   if (bottom) {
     unread.value = 0;
     clearJumpIntent();
+  } else if (suppressed) {
+    // Programmatic scroll / prepend / resize reflow: keep the reading state,
+    // never raise the jump disc from motion the reader did not ask for.
   } else if (delta < -JUMP_INTENT_DEAD_ZONE_PX) {
     // Scrolling back up to read is not a call to jump forward: retire the disc.
     clearJumpIntent();
@@ -1074,6 +1113,7 @@ function scrollToFindMatch(instant = false): void {
   if (!row) return;
   const reduced = instant || (typeof window.matchMedia === "function"
     && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  suppressJumpIntent(reduced ? JUMP_PROGRAMMATIC_SUPPRESS_MS : JUMP_SMOOTH_SUPPRESS_MS, !reduced);
   row.scrollIntoView?.({ block: "center", inline: "nearest", behavior: reduced ? "auto" : "smooth" });
   scheduleSave();
 }
@@ -1272,12 +1312,11 @@ function settlePrependAnchor(): void {
       .find((child) => child.getAttribute("data-event-seq") === anchor.seq) as HTMLElement | undefined;
     if (row) {
       const drift = (row.getBoundingClientRect().top - top) - anchor.offset;
-      if (Math.abs(drift) >= 0.5) {
-        element.scrollTop += drift;
-        // Keep the anchor's own compensation out of the reader's scroll intent.
-        lastScrollTop = element.scrollTop;
-      }
+      if (Math.abs(drift) >= 0.5) element.scrollTop += drift;
     }
+    // Sync every frame, drift or not: layout growth and the anchor's own
+    // compensation are one motion, never a reader scroll delta.
+    lastScrollTop = element.scrollTop;
     if (performance.now() >= deadline) { prependAnchor = null; return; }
     anchorFrame = requestAnimationFrame(step);
   };
@@ -1312,6 +1351,9 @@ function releasePrependAnchor(): void {
     anchorFrame = null;
   }
   prependAnchor = null;
+  // Re-base after dropping an unfinished anchor frame so its uncompensated
+  // layout movement is not charged to the reader's next scroll.
+  if (scrollEl.value) lastScrollTop = scrollEl.value.scrollTop;
 }
 /** A real gesture re-arms the chain; a prepend that anchors the viewport
  *  further down would otherwise disable auto-load until the next page turn. */
@@ -1319,6 +1361,7 @@ function armAutoLoad(): void {
   releasePrependAnchor();
   readerScrolled = true;
   autoLoadChain = 0;
+  userScrollGestureSeq += 1;
 }
 function maybeAutoLoadOlder(element: HTMLElement): void {
   if (!props.hasMore || props.loadingOlder || props.loading) return;
@@ -1382,6 +1425,7 @@ function jumpToPreviousOwn(): void {
   if (!element) return;
   const reduced = typeof window.matchMedia === "function"
     && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  suppressJumpIntent(reduced ? JUMP_PROGRAMMATIC_SUPPRESS_MS : JUMP_SMOOTH_SUPPRESS_MS, !reduced);
   element.scrollIntoView?.({ block: "start", inline: "nearest", behavior: reduced ? "auto" : "smooth" });
   scheduleSave();
   schedulePrevMeasure();
@@ -1398,6 +1442,7 @@ function restorePosition(): void {
       scrollToBottom();
       return;
     }
+    suppressJumpIntent(JUMP_PROGRAMMATIC_SUPPRESS_MS);
     scrollEl.value.scrollTop = Math.min(saved.top, Math.max(0, scrollEl.value.scrollHeight - scrollEl.value.clientHeight));
     lastScrollTop = scrollEl.value.scrollTop;
     atBottom.value = distanceFromBottom(scrollEl.value) <= 48;
@@ -1490,15 +1535,28 @@ function scheduleCollapseMeasure(): void {
  *  change re-asks every row. */
 let widthObserver: ResizeObserver | null = null;
 let observedWidth = 0;
+let observedHeight = 0;
+function onTimelineResize(): void {
+  // Height/width reflow can clamp scrollTop on its own; never read that as intent.
+  suppressJumpIntent(JUMP_RESIZE_SUPPRESS_MS);
+}
 function observeWidth(): void {
   const element = scrollEl.value;
   if (!element || typeof ResizeObserver === "undefined") return;
   observedWidth = element.clientWidth;
+  observedHeight = element.clientHeight;
   widthObserver?.disconnect();
   widthObserver = new ResizeObserver(() => {
-    const width = scrollEl.value?.clientWidth ?? 0;
-    if (width === observedWidth) return;
+    const target = scrollEl.value;
+    if (!target) return;
+    const width = target.clientWidth;
+    const height = target.clientHeight;
+    if (width === observedWidth && height === observedHeight) return;
+    const widthChanged = width !== observedWidth;
     observedWidth = width;
+    observedHeight = height;
+    suppressJumpIntent(JUMP_RESIZE_SUPPRESS_MS);
+    if (!widthChanged) return;
     measuredRevision.value += 1;
     scheduleCollapseMeasure();
   });
@@ -1510,6 +1568,7 @@ onMounted(() => {
   schedulePrevMeasure();
   scheduleCollapseMeasure();
   observeWidth();
+  window.addEventListener("resize", onTimelineResize);
   document.addEventListener("keydown", onTimelineKeydown);
 });
 watch(rows, () => { schedulePrevMeasure(); scheduleCollapseMeasure(); });
@@ -1518,6 +1577,7 @@ onBeforeUnmount(() => {
   if (workedTimer) { clearInterval(workedTimer); workedTimer = null; }
   widthObserver?.disconnect();
   widthObserver = null;
+  window.removeEventListener("resize", onTimelineResize);
   if (collapseRaf !== null) { cancelAnimationFrame(collapseRaf); collapseRaf = null; }
   releasePrependAnchor();
   document.removeEventListener("keydown", onFindEscape, true);
