@@ -10,6 +10,10 @@ import type {
   TeamGoalReport,
   TeamGoalReportStatus,
   TeamGoalTask,
+  TeamFlow,
+  TeamFlowRole,
+  TeamFlowRunReceipt,
+  TeamFlowTask,
   TeamRole,
   TeamRoleExecution,
   TeamTaskRun,
@@ -134,6 +138,34 @@ interface ReportRow {
   updated_at: string;
 }
 
+interface FlowRow {
+  flow_id: string;
+  instance_id: string;
+  name: string;
+  description: string;
+  execution_workspace_id: string | null;
+  roles_json: string;
+  tasks_json: string;
+  version: number;
+  created_at: string;
+  updated_at: string;
+  last_run_at: string | null;
+  last_goal_id: string | null;
+  last_batch_seq: number | null;
+}
+
+interface FlowRunRow {
+  instance_id: string;
+  request_id: string;
+  flow_id: string;
+  lead_thread_id: string;
+  requested_workspace_id: string | null;
+  workspace_id: string;
+  goal_id: string;
+  batch_seq: number;
+  created_at: string;
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS team_goals (
   id TEXT PRIMARY KEY,
@@ -244,6 +276,35 @@ CREATE TABLE IF NOT EXISTS team_goal_reports (
   updated_at TEXT NOT NULL,
   PRIMARY KEY(goal_id, plan_source)
 );
+CREATE TABLE IF NOT EXISTS team_flows (
+  flow_id TEXT PRIMARY KEY,
+  instance_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL,
+  execution_workspace_id TEXT,
+  roles_json TEXT NOT NULL,
+  tasks_json TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  last_run_at TEXT,
+  last_goal_id TEXT,
+  last_batch_seq INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_team_flows_instance ON team_flows(instance_id, updated_at);
+CREATE TABLE IF NOT EXISTS team_flow_runs (
+  instance_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  flow_id TEXT NOT NULL,
+  lead_thread_id TEXT NOT NULL,
+  requested_workspace_id TEXT,
+  workspace_id TEXT NOT NULL,
+  goal_id TEXT NOT NULL,
+  batch_seq INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(instance_id, request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_team_flow_runs_flow ON team_flow_runs(instance_id, flow_id);
 `;
 
 function toPlan(row: PlanRow): TeamGoalPlan {
@@ -355,15 +416,90 @@ function toReport(row: ReportRow): TeamGoalReport {
   };
 }
 
+function parseFlowRoles(raw: string): TeamFlowRole[] {
+  try {
+    const value = JSON.parse(raw) as unknown;
+    if (!Array.isArray(value)) return [];
+    return value.filter((entry): entry is TeamFlowRole =>
+      typeof entry === "object" && entry !== null
+      && typeof (entry as { key?: unknown }).key === "string"
+      && typeof (entry as { title?: unknown }).title === "string"
+      && typeof (entry as { responsibility?: unknown }).responsibility === "string")
+      .map((entry) => ({ key: entry.key, title: entry.title, responsibility: entry.responsibility }));
+  } catch {
+    return [];
+  }
+}
+
+function parseFlowTasks(raw: string): TeamFlowTask[] {
+  try {
+    const value = JSON.parse(raw) as unknown;
+    if (!Array.isArray(value)) return [];
+    return value.filter((entry): entry is TeamFlowTask =>
+      typeof entry === "object" && entry !== null
+      && typeof (entry as { id?: unknown }).id === "string"
+      && typeof (entry as { title?: unknown }).title === "string"
+      && typeof (entry as { roleId?: unknown }).roleId === "string"
+      && Array.isArray((entry as { dependsOn?: unknown }).dependsOn)
+      && (entry as { dependsOn: unknown[] }).dependsOn.every((dep) => typeof dep === "string"))
+      .map((entry) => ({
+        id: entry.id,
+        title: entry.title,
+        roleId: entry.roleId,
+        dependsOn: [...entry.dependsOn],
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function toFlow(row: FlowRow): TeamFlow {
+  return {
+    flowId: row.flow_id,
+    instanceId: row.instance_id,
+    name: row.name,
+    description: row.description,
+    executionWorkspaceId: row.execution_workspace_id,
+    roles: parseFlowRoles(row.roles_json),
+    tasks: parseFlowTasks(row.tasks_json),
+    version: row.version,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    lastRunAt: row.last_run_at,
+    lastGoalId: row.last_goal_id,
+    lastBatchSeq: row.last_batch_seq,
+  };
+}
+
+function toFlowRun(row: FlowRunRow): TeamFlowRunReceipt {
+  return {
+    instanceId: row.instance_id,
+    requestId: row.request_id,
+    flowId: row.flow_id,
+    leadThreadId: row.lead_thread_id,
+    requestedWorkspaceId: row.requested_workspace_id,
+    workspaceId: row.workspace_id,
+    goalId: row.goal_id,
+    batchSeq: row.batch_seq,
+    createdAt: row.created_at,
+  };
+}
+
 const PROGRESS_SECRET_PATTERNS: readonly RegExp[] = [
   /\bsk-[A-Za-z0-9_-]{8,}\b/giu,
   /\bBearer\s+[A-Za-z0-9._~+/=-]+/giu,
   /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|password|secret|token)\s*[:=]\s*[^\s,;]+/giu,
 ];
 
+const PROGRESS_INTERNAL_PATTERNS: readonly RegExp[] = [
+  /\bflow:[A-Za-z0-9][A-Za-z0-9._-]*:[A-Za-z0-9][A-Za-z0-9._-]*/gu,
+  /\bteam-(?:task|report):[^\s]+/gu,
+  /\b(?:th|mb|tu|at|pf|trole|tgoal|tflow|fr)_[A-Za-z0-9_-]{6,}\b/gu,
+];
+
 function progressText(raw: string, maxChars: number): string {
   let text = raw;
-  for (const pattern of PROGRESS_SECRET_PATTERNS) {
+  for (const pattern of [...PROGRESS_SECRET_PATTERNS, ...PROGRESS_INTERNAL_PATTERNS]) {
     pattern.lastIndex = 0;
     text = text.replace(pattern, "[redacted]");
   }
@@ -814,6 +950,109 @@ export class TeamStore {
        WHERE tr.turn_id = ? LIMIT 1`,
       [turnId],
     );
+  }
+
+  flow(instanceId: string, flowId: string): TeamFlow | undefined {
+    const row = this.db.get<FlowRow>(
+      "SELECT * FROM team_flows WHERE instance_id = ? AND flow_id = ?",
+      [instanceId, flowId],
+    );
+    return row ? toFlow(row) : undefined;
+  }
+
+  flows(instanceId: string): TeamFlow[] {
+    return this.db.all<FlowRow>(
+      "SELECT * FROM team_flows WHERE instance_id = ? ORDER BY updated_at DESC, flow_id ASC LIMIT 200",
+      [instanceId],
+    ).map(toFlow);
+  }
+
+  insertFlow(flow: TeamFlow): TeamFlow {
+    this.db.transaction(() => {
+      this.db.run(
+        `INSERT INTO team_flows(
+          flow_id, instance_id, name, description, execution_workspace_id, roles_json, tasks_json,
+          version, created_at, updated_at, last_run_at, last_goal_id, last_batch_seq
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          flow.flowId, flow.instanceId, flow.name, flow.description, flow.executionWorkspaceId,
+          JSON.stringify(flow.roles), JSON.stringify(flow.tasks), flow.version,
+          flow.createdAt, flow.updatedAt, flow.lastRunAt, flow.lastGoalId, flow.lastBatchSeq,
+        ],
+      );
+    });
+    return this.flow(flow.instanceId, flow.flowId)!;
+  }
+
+  updateFlow(instanceId: string, flowId: string, input: {
+    name: string;
+    description: string;
+    executionWorkspaceId: string | null;
+    roles: readonly TeamFlowRole[];
+    tasks: readonly TeamFlowTask[];
+    version: number;
+    updatedAt: string;
+  }): TeamFlow | undefined {
+    this.db.run(
+      `UPDATE team_flows
+       SET name = ?, description = ?, execution_workspace_id = ?, roles_json = ?, tasks_json = ?,
+         version = ?, updated_at = ?
+       WHERE instance_id = ? AND flow_id = ?`,
+      [
+        input.name, input.description, input.executionWorkspaceId,
+        JSON.stringify(input.roles), JSON.stringify(input.tasks), input.version, input.updatedAt,
+        instanceId, flowId,
+      ],
+    );
+    return this.flow(instanceId, flowId);
+  }
+
+  deleteFlow(instanceId: string, flowId: string): boolean {
+    if (!this.flow(instanceId, flowId)) return false;
+    this.db.transaction(() => {
+      this.db.run("DELETE FROM team_flow_runs WHERE instance_id = ? AND flow_id = ?", [instanceId, flowId]);
+      this.db.run("DELETE FROM team_flows WHERE instance_id = ? AND flow_id = ?", [instanceId, flowId]);
+    });
+    return true;
+  }
+
+  flowRun(instanceId: string, requestId: string): TeamFlowRunReceipt | undefined {
+    const row = this.db.get<FlowRunRow>(
+      "SELECT * FROM team_flow_runs WHERE instance_id = ? AND request_id = ?",
+      [instanceId, requestId],
+    );
+    return row ? toFlowRun(row) : undefined;
+  }
+
+  recordFlowRun(input: {
+    instanceId: string;
+    requestId: string;
+    flowId: string;
+    leadThreadId: string;
+    requestedWorkspaceId: string | null;
+    workspaceId: string;
+    goalId: string;
+    batchSeq: number;
+    now: string;
+  }): TeamFlowRunReceipt {
+    this.db.transaction(() => {
+      this.db.run(
+        `INSERT INTO team_flow_runs(
+          instance_id, request_id, flow_id, lead_thread_id, requested_workspace_id, workspace_id,
+          goal_id, batch_seq, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          input.instanceId, input.requestId, input.flowId, input.leadThreadId, input.requestedWorkspaceId,
+          input.workspaceId, input.goalId, input.batchSeq, input.now,
+        ],
+      );
+      this.db.run(
+        `UPDATE team_flows SET last_run_at = ?, last_goal_id = ?, last_batch_seq = ?
+         WHERE instance_id = ? AND flow_id = ?`,
+        [input.now, input.goalId, input.batchSeq, input.instanceId, input.flowId],
+      );
+    });
+    return this.flowRun(input.instanceId, input.requestId)!;
   }
 
   /** Read-only batch-scoped execution projection for Web display; never mutates state. */

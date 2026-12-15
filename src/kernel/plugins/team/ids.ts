@@ -177,6 +177,79 @@ export interface TeamGoalProgress {
   batches: TeamBatchProgress[];
 }
 
+export const TEAM_FLOW_ID_PREFIX = "tflow_";
+export const TEAM_FLOW_RUN_ID_PREFIX = "fr_";
+export const FLOW_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/u;
+export const FLOW_RUN_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
+export const FLOW_PLAN_SOURCE_PATTERN = /^flow:[A-Za-z0-9][A-Za-z0-9._-]{0,119}:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
+
+/** Stable public plan source prefix for one saved-flow run; never accepted from callers. */
+export function flowPlanSource(flowId: string, runId: string): string {
+  const source = `flow:${flowId}:${runId}`;
+  if (!FLOW_PLAN_SOURCE_PATTERN.test(source)) {
+    throw new Error("invalid team flow plan source");
+  }
+  return source;
+}
+
+export function isFlowPlanSource(source: string): boolean {
+  return FLOW_PLAN_SOURCE_PATTERN.test(source);
+}
+
+export interface TeamFlowRole {
+  key: string;
+  title: string;
+  responsibility: string;
+}
+
+export interface TeamFlowTask {
+  id: string;
+  title: string;
+  roleId: string;
+  dependsOn: string[];
+}
+
+/** Reusable team workflow template; contains no execution bindings or internal identifiers. */
+export interface TeamFlow {
+  flowId: string;
+  instanceId: string;
+  name: string;
+  description: string;
+  executionWorkspaceId: string | null;
+  roles: TeamFlowRole[];
+  tasks: TeamFlowTask[];
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  lastRunAt: string | null;
+  lastGoalId: string | null;
+  lastBatchSeq: number | null;
+}
+
+export interface TeamFlowSummary {
+  flowId: string;
+  name: string;
+  description: string;
+  roleCount: number;
+  taskCount: number;
+  version: number;
+  updatedAt: string;
+  lastRunAt: string | null;
+  lastRunStatus: TeamBatchProgressStatus | null;
+}
+
+export interface TeamFlowRunReceipt {
+  instanceId: string;
+  requestId: string;
+  flowId: string;
+  leadThreadId: string;
+  requestedWorkspaceId: string | null;
+  workspaceId: string;
+  goalId: string;
+  batchSeq: number;
+  createdAt: string;
+}
+
 export const MAX_TEAM_ROLES = 8;
 export const MAX_TEAM_PLAN_ASSIGNMENTS = 64;
 export const MAX_TEAM_PLAN_DEPENDENCIES = 32;
