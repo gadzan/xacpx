@@ -34,9 +34,13 @@ test("team plan role cap matches the 8-role team limit in both declaration and p
   if (!missingMarker.ok) expect(missingMarker.message).toContain("turnMarker");
 });
 
-test("team.submit_plan only promises plan submission, never dispatch or execution", () => {
+test("team.submit_plan describes data-only plan submission while host policy dispatches and reports", () => {
   const description = TEAM_PLAN_TOOL_DEFINITION.description;
   expect(description).toContain("Submit");
-  expect(description).toContain("does not dispatch or start work");
-  expect(description).not.toMatch(/submits? and dispatches|dispatches work/i);
+  expect(description).toContain("only submits data");
+  expect(description).toContain("does not choose identity, permissions, or routing");
+  expect(description).toContain("automatically dispatches");
+  expect(description).toContain("report");
+  expect(description).not.toContain("does not dispatch or start work");
+  expect(description).not.toMatch(/submits? and dispatches/i);
 });

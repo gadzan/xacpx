@@ -2,8 +2,11 @@
  * The only host-provided structured tool a recognized local unrestricted Lead
  * session may receive. It is intentionally data-only: roles, assignments
  * (work division), and task dependencies. There is no command, prompt, target
- * session, caller, or turn field — the host owns caller identity and turn
- * attribution; this tool only submits a plan and never dispatches work.
+ * session, caller, or turn field — the host owns caller identity, turn
+ * attribution, permissions, routing, and execution policy; this tool only
+ * submits structured plan data. The host may automatically dispatch the
+ * recorded plan batch and return its report according to the conversation's
+ * team execution policy.
  */
 export const TEAM_PLAN_TOOL_NAME = "team.submit_plan" as const;
 
@@ -104,7 +107,7 @@ export interface TeamPlanHost {
 export const TEAM_PLAN_TOOL_DEFINITION = {
   name: TEAM_PLAN_TOOL_NAME,
   description:
-    "Submit the Lead's structured work-division plan: roles, assignments, and task dependencies. This only records the plan for the host and does not dispatch or start work. Echo the short turnMarker supplied in this turn's host context; never invent or reuse a prior turn's marker. Host supplies caller identity.",
+    "Submit the Lead's structured work-division plan: roles, assignments, and task dependencies. This tool only submits data to the host; it does not choose identity, permissions, or routing. The host's team execution policy automatically dispatches the recorded plan and returns its report. Echo the short turnMarker supplied in this turn's host context; never invent or reuse a prior turn's marker. Host supplies caller identity.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
