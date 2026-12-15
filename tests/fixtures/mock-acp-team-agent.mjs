@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -25,6 +25,7 @@ if (failAttachAtArg && tracePath && existsSync(tracePath)) {
   } catch {}
 }
 const sessionsFile = tracePath ? `${tracePath}.sessions.json` : undefined;
+const pendingPrompts = new Map();
 const sessions = new Map();
 if (persistSessions && sessionsFile && existsSync(sessionsFile)) {
   try {
@@ -212,9 +213,24 @@ async function handlePrompt(id, params) {
   const contextBlock = blocks.find((block) => block && block.type === "text" && block !== userBlock
     && Array.isArray(block.annotations?.audience) && block.annotations.audience.includes("assistant"));
   const session = sessionOf(sessionId);
-  session.turnMarker = parseTurnMarker(contextBlock?.text);
+  const contextText = typeof contextBlock?.text === "string" ? contextBlock.text : "";
+  session.turnMarker = parseTurnMarker(contextText);
   const markerAtPrompt = session.turnMarker;
-  trace({ event: "prompt", sessionId, text: typeof prompt === "string" ? prompt : "<non-text>", mcpServers: redactServers(session.mcpServers), hasTurnMarker: markerAtPrompt !== null });
+  const rosterMatch = /\[Current team roster\]\n([\s\S]*?)\n\[End current team roster\]/.exec(contextText);
+  const rosterTable = rosterMatch
+    ? rosterMatch[1].split("\n").filter((line) => line.startsWith("|")).join("\n")
+    : null;
+  trace({
+    event: "prompt",
+    sessionId,
+    text: typeof prompt === "string" ? prompt : "<non-text>",
+    mcpServers: redactServers(session.mcpServers),
+    hasTurnMarker: markerAtPrompt !== null,
+    contextGenerated: contextText.includes("[Team plan delivery context]"),
+    contextHasTeamRoster: rosterTable !== null,
+    contextRosterHash: rosterTable ? createHash("sha256").update(rosterTable).digest("hex") : null,
+    contextRosterLines: rosterTable ? rosterTable.split("\n").length : 0,
+  });
   const currentContent = currentPromptContent(prompt);
   const current = latestMarker(currentContent);
   const taskMatch = current.kind === null
@@ -223,6 +239,18 @@ async function handlePrompt(id, params) {
   let text;
   if (taskMatch) {
     const taskTitle = taskMatch[2].trim();
+    if (/\[hold(?:-once)?\]/i.test(taskTitle)) {
+      const holdMarker = tracePath ? `${tracePath}.hold-${taskMatch[1].replace(/[^A-Za-z0-9._-]/g, "_")}` : undefined;
+      const once = /\[hold-once\]/i.test(taskTitle);
+      if (!once || !holdMarker || !existsSync(holdMarker)) {
+        if (holdMarker) {
+          try { writeFileSync(holdMarker, "held"); } catch {}
+        }
+        pendingPrompts.set(id, { sessionId });
+        trace({ event: "team-task-hold", sessionId, taskId: taskMatch[1], once });
+        return;
+      }
+    }
     text = `task-result:${taskMatch[1]}:${taskTitle}`;
     if (taskTitle.includes("[emit-credential]")) {
       text = `${text} api_key=test-credential-abc123 sk-testsecret123456 ${"x".repeat(600)}`;
@@ -422,9 +450,16 @@ rl.on("line", async (line) => {
       case "session/prompt":
         await handlePrompt(id, params);
         break;
-      case "session/cancel":
-        respond(id, {});
+      case "session/cancel": {
+        for (const [pendingId, pending] of [...pendingPrompts]) {
+          if (typeof params?.sessionId === "string" && pending.sessionId !== params.sessionId) continue;
+          pendingPrompts.delete(pendingId);
+          trace({ event: "team-task-cancelled", sessionId: pending.sessionId });
+          respond(pendingId, { sessionId: pending.sessionId, stopReason: "cancelled" });
+        }
+        if (id !== undefined) respond(id, { cancelled: true });
         break;
+      }
       default:
         if (id !== undefined) respond(id, {});
         else if (method) respondError(id, { code: -32601, message: `unknown method ${method}` });

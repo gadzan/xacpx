@@ -21,8 +21,11 @@ import {
   TEAM_FLOW_ID_PREFIX,
   TEAM_FLOW_RUN_ID_PREFIX,
   TEAM_INTERNAL_USAGE,
+  TEAM_RETRY_RUN_ID_PREFIX,
   flowPlanSource,
   isFlowPlanSource,
+  isRetryPlanSource,
+  retryPlanSource,
   type TeamBatchProgressStatus,
   type TeamFlow,
   type TeamFlowRole,
@@ -39,6 +42,7 @@ import {
 } from "./ids.js";
 import { TeamStore } from "./team-store.js";
 import { TeamExecutionService } from "./team-execution.js";
+import { TEAM_FORMATION_PRESETS, TEAM_ROLE_TEMPLATES } from "./team-templates.js";
 
 export interface TeamPluginOptions {
   instanceId?: string;
@@ -171,6 +175,87 @@ const progressRpc = defineRpc(
   "team",
   s.object({ instanceId: idField, goalId: idField }),
   s.object({ progress: progressSchema }),
+);
+
+const localizedTextSchema = s.object({
+  zh: s.string().min(1).max(1000),
+  en: s.string().min(1).max(1000),
+});
+
+const roleTemplateSchema = s.object({
+  id: s.string().min(1).max(64),
+  name: localizedTextSchema,
+  title: localizedTextSchema,
+  description: localizedTextSchema,
+  responsibility: localizedTextSchema,
+  readOnly: s.boolean(),
+});
+
+const presetRoleSchema = s.object({
+  id: s.string().min(1).max(64),
+  templateId: s.string().min(1).max(64),
+  title: localizedTextSchema,
+  responsibility: localizedTextSchema,
+  readOnly: s.boolean(),
+});
+
+const presetSchema = s.object({
+  id: s.string().min(1).max(64),
+  name: localizedTextSchema,
+  description: localizedTextSchema,
+  roleIds: s.array(s.string().min(1).max(64)).min(1).max(MAX_TEAM_ROLES),
+  roles: s.array(presetRoleSchema).min(1).max(MAX_TEAM_ROLES),
+});
+
+const listTemplatesRpc = defineRpc(
+  "plugin.team.templates.list",
+  "team",
+  s.object({ instanceId: idField }),
+  s.object({
+    templates: s.array(roleTemplateSchema).max(MAX_TEAM_ROLES),
+    presets: s.array(presetSchema).max(16),
+    roles: s.array(roleTemplateSchema).max(MAX_TEAM_ROLES),
+    formations: s.array(presetSchema).max(16),
+  }),
+);
+
+const taskCancelRpc = defineRpc(
+  "plugin.team.task.cancel",
+  "team",
+  s.object({
+    instanceId: idField,
+    goalId: idField,
+    batchSeq: s.number().int().min(1),
+    taskId: s.string().min(1).max(64),
+  }),
+  s.object({
+    goalId: idField,
+    batchSeq: s.number().int().min(1),
+    taskId: s.string().min(1).max(64),
+    status: s.enum("dispatching", "dispatched", "succeeded", "failed", "blocked"),
+    error: s.string().max(300).optional(),
+    cancelled: s.boolean(),
+  }),
+);
+
+const taskRetryRpc = defineRpc(
+  "plugin.team.task.retry",
+  "team",
+  s.object({
+    instanceId: idField,
+    goalId: idField,
+    batchSeq: s.number().int().min(1),
+    taskId: s.string().min(1).max(64),
+    note: s.string().max(500).optional(),
+    requestId: s.string().min(1).max(200),
+  }),
+  s.object({
+    goalId: idField,
+    batchSeq: s.number().int().min(1),
+    taskId: s.string().min(1).max(64),
+    tasks: s.array(s.string().min(1).max(64)).min(1).max(MAX_TEAM_PLAN_ASSIGNMENTS),
+    started: s.literal(true),
+  }),
 );
 
 const flowRoleInputSchema = s.object({
@@ -362,6 +447,21 @@ function assertFlowDataOnly(strings: readonly string[]): void {
   }
 }
 
+const MAX_RETRY_NOTE_CHARS = 500;
+
+function normalizeRetryNote(note: string | undefined): string | undefined {
+  if (note === undefined) return undefined;
+  const normalized = note.replace(/[\u0000-\u001f\u007f]+/gu, " ").replace(/\s+/gu, " ").trim();
+  if (!normalized) return undefined;
+  if (normalized.length > MAX_RETRY_NOTE_CHARS) {
+    throw new RpcError("invalid-retry", `retry note exceeds ${MAX_RETRY_NOTE_CHARS} characters`);
+  }
+  if (FLOW_SECRET_PATTERN.test(normalized)) {
+    throw new RpcError("invalid-retry", "retry note must not contain credentials");
+  }
+  return normalized;
+}
+
 const now = (): string => new Date().toISOString();
 
 function digest(...parts: string[]): string {
@@ -504,7 +604,9 @@ interface TrustedPlanWrite {
 function makeTrustedPlan(input: TrustedPlanWrite, submittedAt: string): TeamGoalPlan {
   if (input.source !== undefined) {
     if (input.execution !== undefined) throw new RpcError("invalid-plan", "plan attribution is ambiguous");
-    if (!isFlowPlanSource(input.source)) throw new RpcError("invalid-plan", "plan source is invalid");
+    if (!isFlowPlanSource(input.source) && !isRetryPlanSource(input.source)) {
+      throw new RpcError("invalid-plan", "plan source is invalid");
+    }
     return { source: input.source, status: "planned", submittedAt };
   }
   if (!input.execution) throw new RpcError("invalid-plan", "plan attribution is missing");
@@ -587,8 +689,14 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
       id: string;
       role: string;
       enabled: number;
-    }>("SELECT id, role, enabled FROM members WHERE id = ? AND thread_id = ?", [memberId, leadThreadId]), "deferred");
-    if (!member || member.enabled !== 1 || member.role === "observer") {
+      removal_phase: string;
+    }>(
+      `SELECT m.id AS id, m.role AS role, m.enabled AS enabled, p.removal_phase AS removal_phase
+       FROM members m JOIN profiles p ON p.id = m.profile_id
+       WHERE m.id = ? AND m.thread_id = ?`,
+      [memberId, leadThreadId],
+    ), "deferred");
+    if (!member || member.enabled !== 1 || member.role === "observer" || REMOVAL_BARRIERS.has(member.removal_phase)) {
       throw new RpcError(
         "member-not-qualified",
         `member ${memberId} is not an enabled participant of lead thread ${leadThreadId}`,
@@ -693,6 +801,9 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
         seenPlanRoleKeys.add(role.key);
       }
       const newRoleSpecs = planRoles.filter((role) => !existingRoleKeys.has(role.key));
+      for (const spec of newRoleSpecs) {
+        if (spec.memberId) assertMember(lead.id, spec.memberId);
+      }
       if (goal.roles.length + newRoleSpecs.length > MAX_TEAM_ROLES) {
         throw new RpcError("goal-plan-conflict", `goal ${goal.id} exceeds the ${MAX_TEAM_ROLES}-role limit`);
       }
@@ -716,15 +827,20 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
         // A new user turn is an independent batch: same local task ids and helper
         // text are preserved separately, and new specialty roles append as auto roles.
         const timestamp = now();
-        const newRoles: TeamRole[] = newRoleSpecs.map((spec) => ({
-          id: roleIdFor(goal.id, spec.key),
-          goalId: goal.id,
-          key: spec.key,
-          title: spec.title ?? spec.key,
-          ...(responsibilities[spec.key] !== undefined ? { responsibility: responsibilities[spec.key] } : {}),
-          createdAt: timestamp,
-          updatedAt: timestamp,
-        }));
+        const newRoles: TeamRole[] = newRoleSpecs.map((spec) => {
+          const execution = executionOf(spec);
+          return {
+            id: roleIdFor(goal.id, spec.key),
+            goalId: goal.id,
+            key: spec.key,
+            title: spec.title ?? spec.key,
+            ...(responsibilities[spec.key] !== undefined ? { responsibility: responsibilities[spec.key] } : {}),
+            ...(spec.memberId ? { memberId: spec.memberId } : {}),
+            ...(execution ? { execution } : {}),
+            createdAt: timestamp,
+            updatedAt: timestamp,
+          };
+        });
         store.appendPlan(goal.id, candidate, batchRoles, tasks, newRoles);
         const appended = store.get(goal.instanceId, goal.id) ?? goal;
         return { goal: redrawExecutionThreads(appended), created: false, planBatchWritten: true };
@@ -874,6 +990,189 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
     const progress = store.progress(goal.id);
     if (!progress) throw new RpcError("not-found", `team goal not found: ${goal.id}`);
     return { progress };
+  });
+
+  ctx.rpc.register(listTemplatesRpc, async (input) => {
+    assertLocalInstance(input.instanceId, local());
+    return {
+      templates: [...TEAM_ROLE_TEMPLATES],
+      presets: [...TEAM_FORMATION_PRESETS],
+      roles: [...TEAM_ROLE_TEMPLATES],
+      formations: [...TEAM_FORMATION_PRESETS],
+    };
+  });
+
+  ctx.rpc.register(taskCancelRpc, async (input) => {
+    const goal = requireGoal(input.instanceId, input.goalId);
+    const batch = store.planBatchRecords(goal.id).find((entry) => entry.seq === input.batchSeq);
+    if (!batch) throw new RpcError("not-found", `plan batch ${input.batchSeq} not found for goal ${goal.id}`);
+    const task = batch.tasks.find((entry) => entry.id === input.taskId);
+    if (!task) throw new RpcError("not-found", `task ${input.taskId} not found in plan batch ${input.batchSeq}`);
+    const run = store.taskRun(goal.id, batch.plan.source, task.id);
+    if (!run) throw new RpcError("task-not-running", `task ${task.id} has not been dispatched`);
+    if (run.status === "succeeded" || run.status === "failed" || run.status === "blocked") {
+      return {
+        goalId: goal.id,
+        batchSeq: batch.seq,
+        taskId: task.id,
+        status: run.status,
+        ...(run.error ? { error: run.error.slice(0, 300) } : {}),
+        cancelled: false,
+      };
+    }
+    const timestamp = now();
+    store.settleTaskRun(goal.id, batch.plan.source, task.id, {
+      status: "failed",
+      error: "cancelled-by-user",
+      now: timestamp,
+    });
+    let cancelTurnId = run.turnId;
+    let cancelThreadId = run.targetThreadId;
+    if (!cancelTurnId || !cancelThreadId) {
+      const requestId = `team-task:${goal.id}:${batch.plan.source}:${task.id}`;
+      const turnRow = db.transaction((session) => session.get<{ id: string; thread_id: string }>(
+        "SELECT id, thread_id FROM turns WHERE request_id = ?", [requestId],
+      ), "deferred");
+      if (turnRow) {
+        cancelTurnId = turnRow.id;
+        cancelThreadId = turnRow.thread_id;
+      }
+    }
+    if (cancelTurnId && cancelThreadId) {
+      try {
+        await ctx.rpc.dispatch("turns.cancel", {
+          instanceId: local(),
+          threadId: cancelThreadId,
+          runId: cancelTurnId,
+        });
+      } catch {
+        // The scheduler may already have settled the turn; the durable task
+        // failure above still closes downstream work and the batch report.
+      }
+    }
+    await execution.advance(goal.id);
+    return {
+      goalId: goal.id,
+      batchSeq: batch.seq,
+      taskId: task.id,
+      status: "failed" as const,
+      error: "cancelled-by-user",
+      cancelled: true,
+    };
+  });
+
+  ctx.rpc.register(taskRetryRpc, async (input) => {
+    assertLocalInstance(input.instanceId, local());
+    const instanceId = local();
+    if (input.requestId.trim().length === 0) throw new RpcError("invalid-retry", "requestId must not be blank");
+    const note = normalizeRetryNote(input.note);
+    const existing = store.retryReceipt(instanceId, input.requestId);
+    if (existing) {
+      if (existing.goalId !== input.goalId
+        || existing.fromBatchSeq !== input.batchSeq
+        || existing.taskId !== input.taskId
+        || (existing.note ?? null) !== (note ?? null)) {
+        throw new RpcError("retry-request-conflict", "requestId was already used with different task retry parameters");
+      }
+      const existingBatch = store.planBatchRecords(existing.goalId).find((entry) => entry.seq === existing.toBatchSeq);
+      return {
+        goalId: existing.goalId,
+        batchSeq: existing.toBatchSeq,
+        taskId: existing.taskId,
+        tasks: existingBatch?.tasks.map((entry) => entry.id) ?? [existing.taskId],
+        started: true as const,
+      };
+    }
+    const goal = requireGoal(instanceId, input.goalId);
+    const leadThread = assertFlowLead(instanceId, goal.leadThreadId);
+    assertProjectWorkspace(goal.executionWorkspaceId);
+    const batch = store.planBatchRecords(goal.id).find((entry) => entry.seq === input.batchSeq);
+    if (!batch) throw new RpcError("not-found", `plan batch ${input.batchSeq} not found for goal ${goal.id}`);
+    const task = batch.tasks.find((entry) => entry.id === input.taskId);
+    if (!task) throw new RpcError("not-found", `task ${input.taskId} not found in plan batch ${input.batchSeq}`);
+    const run = store.taskRun(goal.id, batch.plan.source, task.id);
+    if (!run) throw new RpcError("task-not-retryable", `task ${task.id} has not been executed yet`);
+    if (run.status === "dispatching" || run.status === "dispatched") {
+      throw new RpcError("task-running", `task ${task.id} is still running; cancel it before retrying`);
+    }
+    if (run.status === "blocked") {
+      throw new RpcError("task-not-retryable", `blocked task ${task.id} cannot be retried; retry its failed dependency instead`);
+    }
+
+    const retryIds = new Set<string>([task.id]);
+    let expanded = true;
+    while (expanded) {
+      expanded = false;
+      for (const candidate of batch.tasks) {
+        if (retryIds.has(candidate.id)) continue;
+        if (candidate.dependsOn.some((dep) => retryIds.has(dep))) {
+          retryIds.add(candidate.id);
+          expanded = true;
+        }
+      }
+    }
+    const retryTasks = batch.tasks
+      .filter((entry) => retryIds.has(entry.id))
+      .map((entry) => ({
+        id: entry.id,
+        title: entry.title,
+        roleId: entry.roleId,
+        dependsOn: entry.dependsOn.filter((dep) => retryIds.has(dep)),
+      }));
+    const seenRoles = new Set<string>();
+    const retryRoles: Array<{ key: string; title: string; responsibility: string }> = [];
+    for (const entry of retryTasks) {
+      if (seenRoles.has(entry.roleId)) continue;
+      seenRoles.add(entry.roleId);
+      const snapshot = batch.roles.find((role) => role.key === entry.roleId);
+      const binding = goal.roles.find((role) => role.key === entry.roleId);
+      if (!snapshot && !binding) {
+        throw new RpcError("invalid-plan", `role ${entry.roleId} is unavailable for retry`);
+      }
+      const title = snapshot?.title || binding?.title || entry.roleId;
+      const responsibility = snapshot?.responsibility?.trim()
+        || binding?.responsibility?.trim()
+        || title;
+      retryRoles.push({ key: entry.roleId, title, responsibility });
+    }
+
+    const runId = `${TEAM_RETRY_RUN_ID_PREFIX}${randomBytes(12).toString("hex")}`;
+    const source = retryPlanSource(goal.id, batch.seq, task.id, runId);
+    const result = ensureGoal({
+      instanceId,
+      leadThreadId: leadThread.id,
+      goalKey: goal.goalKey,
+      title: goal.title,
+      workspaceId: goal.executionWorkspaceId,
+      roles: retryRoles,
+      plan: {
+        source,
+        assignments: retryTasks,
+      },
+    });
+    const retryBatch = store.planBatchRecords(result.goal.id).find((entry) => entry.plan.source === source);
+    if (!retryBatch) throw new RpcError("retry-failed", "retry batch was not recorded");
+    const timestamp = now();
+    store.recordRetry({
+      instanceId,
+      requestId: input.requestId,
+      goalId: result.goal.id,
+      fromBatchSeq: batch.seq,
+      taskId: task.id,
+      toBatchSeq: retryBatch.seq,
+      planSource: source,
+      note: note ?? null,
+      now: timestamp,
+    });
+    const response = {
+      goalId: result.goal.id,
+      batchSeq: retryBatch.seq,
+      taskId: task.id,
+      tasks: retryTasks.map((entry) => entry.id),
+      started: true as const,
+    };
+    void execution.advance(result.goal.id);
+    return response;
   });
 
   const requireFlow = (instanceId: string, flowId: string): TeamFlow => {

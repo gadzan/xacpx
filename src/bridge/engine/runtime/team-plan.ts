@@ -15,6 +15,7 @@ export const TEAM_PLAN_ROLE_LIMIT = 8;
 export const TEAM_PLAN_ASSIGNMENT_LIMIT = 64;
 export const TEAM_PLAN_DEPENDENCY_LIMIT = 32;
 export const TEAM_PLAN_STRING_LIMIT = 500;
+export const TEAM_ROSTER_LIMIT = TEAM_PLAN_ROLE_LIMIT;
 
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 const TURN_MARKER_PATTERN = /^[A-Za-z0-9_-]{8,64}$/u;
@@ -36,6 +37,19 @@ export interface TeamPlan {
   roles: TeamPlanRole[];
   assignments: TeamPlanAssignment[];
 }
+
+/** Optional per-thread user-composed team roster entry; data only. */
+export interface TeamRosterEntry {
+  id: string;
+  title: string;
+  responsibility: string;
+  templateId?: string;
+  memberId?: string;
+}
+
+export type TeamRosterParseResult =
+  | { ok: true; roster: TeamRosterEntry[] }
+  | { ok: false; message: string };
 
 /** Host-authoritative caller identity; never accepted from tool arguments. */
 export interface TeamPlanCaller {
@@ -107,7 +121,7 @@ export interface TeamPlanHost {
 export const TEAM_PLAN_TOOL_DEFINITION = {
   name: TEAM_PLAN_TOOL_NAME,
   description:
-    "Submit the Lead's structured work-division plan: roles, assignments, and task dependencies. This tool only submits data to the host; it does not choose identity, permissions, or routing. The host's team execution policy automatically dispatches the recorded plan and returns its report. Echo the short turnMarker supplied in this turn's host context; never invent or reuse a prior turn's marker. Host supplies caller identity.",
+    "Submit the Lead's structured work-division plan: roles, assignments, and task dependencies. Only call this tool for tasks that genuinely benefit from multi-role or multi-step decomposition; answer simple questions and single-step requests directly without calling this tool so ordinary conversation has no overhead. This tool only submits data to the host; it does not choose identity, permissions, or routing. The host's team execution policy automatically dispatches the recorded plan and returns its report. Echo the short turnMarker supplied in this turn's host context; never invent or reuse a prior turn's marker. Host supplies caller identity.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -190,6 +204,53 @@ function parseText(value: unknown, label: string, maxLength: number): { ok: true
  * Strict boundary validation for `team.submit_plan` input. Unknown properties
  * (including any self-reported caller/identity) are rejected, not ignored.
  */
+/**
+ * Strict validation for optional `thread.settings.teamRoster`: reuse the
+ * team-plan id/text limits and data-only shape (unknown fields rejected).
+ */
+export function parseTeamRoster(raw: unknown): TeamRosterParseResult {
+  if (raw === undefined || raw === null) return { ok: true, roster: [] };
+  if (!Array.isArray(raw)) return { ok: false, message: "teamRoster must be an array" };
+  if (raw.length > TEAM_ROSTER_LIMIT) {
+    return { ok: false, message: `teamRoster must contain at most ${TEAM_ROSTER_LIMIT} entries` };
+  }
+  const roster: TeamRosterEntry[] = [];
+  const ids = new Set<string>();
+  for (const [index, entry] of raw.entries()) {
+    if (!isRecord(entry)) return { ok: false, message: `teamRoster[${index}] must be an object` };
+    const extra = unknownKeys(entry, ["id", "title", "responsibility", "templateId", "memberId"]);
+    if (extra) return { ok: false, message: `teamRoster[${index}] has unknown field: ${extra}` };
+    const id = parseId(entry.id, `teamRoster[${index}].id`);
+    if (!id.ok) return id;
+    if (ids.has(id.value)) return { ok: false, message: `duplicate teamRoster id: ${id.value}` };
+    const title = parseText(entry.title, `teamRoster[${index}].title`, 120);
+    if (!title.ok) return title;
+    const responsibility = parseText(entry.responsibility, `teamRoster[${index}].responsibility`, TEAM_PLAN_STRING_LIMIT);
+    if (!responsibility.ok) return responsibility;
+    let templateId: string | undefined;
+    if (entry.templateId !== undefined) {
+      const parsed = parseId(entry.templateId, `teamRoster[${index}].templateId`);
+      if (!parsed.ok) return parsed;
+      templateId = parsed.value;
+    }
+    let memberId: string | undefined;
+    if (entry.memberId !== undefined) {
+      const parsed = parseId(entry.memberId, `teamRoster[${index}].memberId`);
+      if (!parsed.ok) return parsed;
+      memberId = parsed.value;
+    }
+    ids.add(id.value);
+    roster.push({
+      id: id.value,
+      title: title.value,
+      responsibility: responsibility.value,
+      ...(templateId !== undefined ? { templateId } : {}),
+      ...(memberId !== undefined ? { memberId } : {}),
+    });
+  }
+  return { ok: true, roster };
+}
+
 export function parseTeamPlanInput(raw: unknown): TeamPlanParseResult {
   if (!isRecord(raw)) return { ok: false, message: "arguments must be an object" };
   const extra = unknownKeys(raw, ["turnMarker", "roles", "assignments"]);

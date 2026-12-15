@@ -250,6 +250,37 @@ export interface TeamFlowRunReceipt {
   createdAt: string;
 }
 
+export const TEAM_RETRY_RUN_ID_PREFIX = "tr_";
+export const TEAM_RETRY_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
+export const RETRY_PLAN_SOURCE_PATTERN = /^retry:[A-Za-z0-9][A-Za-z0-9._-]{0,63}:[1-9][0-9]*:[A-Za-z0-9][A-Za-z0-9._-]{0,63}:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
+
+/** Host-generated trusted source for a user-requested retry batch; never accepted from callers. */
+export function retryPlanSource(goalId: string, batchSeq: number, taskId: string, runId: string): string {
+  if (!TEAM_RETRY_ID_PATTERN.test(goalId) || !Number.isInteger(batchSeq) || batchSeq < 1
+    || !TEAM_RETRY_ID_PATTERN.test(taskId) || !TEAM_RETRY_ID_PATTERN.test(runId)) {
+    throw new Error("invalid team retry plan source");
+  }
+  const source = `retry:${goalId}:${batchSeq}:${taskId}:${runId}`;
+  if (!RETRY_PLAN_SOURCE_PATTERN.test(source)) throw new Error("invalid team retry plan source");
+  return source;
+}
+
+export function isRetryPlanSource(source: string): boolean {
+  return RETRY_PLAN_SOURCE_PATTERN.test(source);
+}
+
+export interface TeamTaskRetryReceipt {
+  instanceId: string;
+  requestId: string;
+  goalId: string;
+  fromBatchSeq: number;
+  taskId: string;
+  toBatchSeq: number;
+  planSource: string;
+  note: string | null;
+  createdAt: string;
+}
+
 export const MAX_TEAM_ROLES = 8;
 export const MAX_TEAM_PLAN_ASSIGNMENTS = 64;
 export const MAX_TEAM_PLAN_DEPENDENCIES = 32;
