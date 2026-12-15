@@ -169,7 +169,9 @@ export function teamModeExited(thread: Thread | null | undefined): boolean {
 }
 
 const CANCELABLE_TASK_STATUSES = new Set(["dispatching", "dispatched", "running"]);
-const RETRYABLE_TASK_STATUSES = new Set(["succeeded", "completed", "failed", "blocked", "cancelled"]);
+// `blocked` is not retryable: the kernel rejects it with `task-not-retryable`
+// (retry the failed upstream dependency instead), so no dead button is shown.
+const RETRYABLE_TASK_STATUSES = new Set(["succeeded", "completed", "failed", "cancelled"]);
 
 /** A dispatched/running task can be stopped; planned work cannot. */
 export function taskCanCancel(status: string | undefined): boolean {

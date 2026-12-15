@@ -2,7 +2,7 @@
 import { computed, inject, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { RefreshCw, UsersRound } from "lucide-vue-next";
-import type { Thread, Workspace } from "@ganglion/xacpx-relay-protocol";
+import type { Member, Thread, Workspace } from "@ganglion/xacpx-relay-protocol";
 import { scopeKey, type ThreadEngine, type ThreadScope } from "../../store";
 import {
   goalBatchReports,
@@ -56,7 +56,7 @@ import {
   type TeamRosterEntry,
   type TeamTemplatesCatalog,
 } from "../../team-roster-model";
-import { botDisabled } from "../../../lib/bot-group-api";
+import { botDisabled, threadProfileId } from "../../../lib/bot-group-api";
 import TeamFlowCanvas from "./TeamFlowCanvas.vue";
 import TeamTaskActions from "./TeamTaskActions.vue";
 import { rpcCode, rpcMessage } from "../../../lib/workspace-files";
@@ -170,6 +170,23 @@ let liveQueued = false;
 const thread = computed<Thread | null>(() => (
   props.scope ? props.store.pane(props.scope)?.thread ?? null : null
 ));
+/**
+ * Members already inside this group conversation. Adding one binds the role
+ * directly to that member (kernel `teamRoster[].memberId`); unlike a partner
+ * imported from another conversation, this is the member that actually runs.
+ */
+const groupMembers = computed<Member[]>(() => {
+  const kind = thread.value?.kind;
+  if (kind !== "group" && kind !== "topic") return [];
+  const members = props.scope ? props.store.pane(props.scope)?.members ?? [] : [];
+  return members.filter((member) => {
+    if (member.role === "observer" || member.enabled === false) return false;
+    // The member RPC carries no removal phase today; if a daemon adds one, a
+    // member being removed is not offered for direct binding.
+    const phase = (member as Member & { removalPhase?: unknown }).removalPhase;
+    return !(typeof phase === "string" && ["deleting", "indeterminate", "retired", "removing", "removed"].includes(phase));
+  });
+});
 const project = computed(() => teamProjectState(thread.value, workspaces.value));
 const modeOptedOut = computed(() => teamModeExited(thread.value));
 /** Ready by default; a private Bot also needs its saved public project. */
@@ -646,9 +663,48 @@ function botAdded(bot: Thread): boolean {
 
 function botResponsibility(title: string): string {
   const text = uiLocale.value.toLowerCase().startsWith("zh")
-    ? `已有的本地伙伴“${title}”，在任务匹配时把它的专长纳入团队。`
-    : `Existing local Bot partner “${title}”; bring its strengths into the team when a task fits.`;
+    ? `从本地伙伴“${title}”导入的角色，在任务匹配时把它的专长纳入团队。`
+    : `Role imported from local Bot partner “${title}”; bring its strengths into the team when a task fits.`;
   return text.slice(0, TEAM_ROSTER_RESPONSIBILITY_MAX);
+}
+
+function memberRosterTitle(member: Member): string {
+  const scope = props.scope;
+  const direct = scope
+    ? [...props.store.threadsForKinds(scope.instanceId, ["direct"]), ...bots.value]
+      .find((bot) => threadProfileId(bot) === member.profileId && bot.status !== "deleted")
+    : undefined;
+  return (direct?.title?.trim() || member.profileId || member.id).slice(0, TEAM_ROSTER_TITLE_MAX);
+}
+
+function groupMemberAdded(member: Member): boolean {
+  const base = botRosterId(member.id, new Set());
+  return rosterDraft.value.some((entry) => entry.memberId === member.id
+    || entry.id === base || entry.id.startsWith(`${base}-`));
+}
+
+function groupMemberResponsibility(title: string): string {
+  const text = uiLocale.value.toLowerCase().startsWith("zh")
+    ? `本会话成员“${title}”，添加后直接绑定到该成员执行。`
+    : `Member of this conversation “${title}”; adding binds the role directly to this member's execution.`;
+  return text.slice(0, TEAM_ROSTER_RESPONSIBILITY_MAX);
+}
+
+async function addGroupMember(member: Member): Promise<void> {
+  if (rosterBusy.value || groupMemberAdded(member)) return;
+  if (atRosterLimit.value) {
+    rosterError.value = rosterErrorText("limit");
+    return;
+  }
+  const title = memberRosterTitle(member);
+  const taken = new Set(rosterDraft.value.map((entry) => entry.id));
+  const entry: TeamRosterEntry = {
+    id: botRosterId(member.id, taken),
+    title,
+    responsibility: groupMemberResponsibility(title),
+    memberId: member.id,
+  };
+  await persistRoster([...rosterDraft.value.map((item) => ({ ...item })), entry], t("team.roster.saved"));
 }
 
 async function addBot(bot: Thread): Promise<void> {
@@ -693,6 +749,11 @@ async function toggleBots(): Promise<void> {
       && entry.id !== scope.threadId
       && entry.kind === "direct"
       && entry.status !== "archived"
+      && entry.status !== "deleted"
+      && entry.status !== "deleting"
+      // A Bot executed on another machine cannot be imported as this instance's
+      // local partner: only local, active, enabled Bots are offered.
+      && !isRemoteTeamThread(entry, scope.instanceId)
       && !botDisabled(entry, []));
     botsLoaded.value = true;
   } catch (error) {
@@ -1686,6 +1747,31 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+          <div v-if="groupMembers.length" class="team-roster-block" data-test="team-roster-thread-members">
+            <p class="team-roster-label">{{ t("team.roster.threadMembers") }}</p>
+            <p class="team-muted" data-test="team-roster-thread-members-hint">{{ t("team.roster.threadMembersHint") }}</p>
+            <div class="team-roster-bots">
+              <ul class="team-roster-bot-list">
+                <li
+                  v-for="member in groupMembers"
+                  :key="member.id"
+                  class="team-roster-bot"
+                  data-test="team-roster-thread-member"
+                  :data-member-id="member.id"
+                >
+                  <span class="team-roster-bot-title">{{ memberRosterTitle(member) }}</span>
+                  <button
+                    type="button"
+                    class="team-inline-button"
+                    :data-test="`team-roster-thread-member-add-${member.id}`"
+                    :disabled="rosterBusy || groupMemberAdded(member)"
+                    @click="addGroupMember(member)"
+                  >{{ groupMemberAdded(member) ? t("team.roster.added") : t("team.roster.add") }}</button>
+                </li>
+              </ul>
+            </div>
+          </div>
+
           <div class="team-roster-block">
             <button
               type="button"
@@ -1694,6 +1780,7 @@ onBeforeUnmount(() => {
               :aria-expanded="botsOpen"
               @click="toggleBots"
             >{{ botsOpen ? t("team.roster.botsHide") : t("team.roster.addPartner") }}</button>
+            <p class="team-muted" data-test="team-roster-import-hint">{{ t("team.roster.importPartnerHint") }}</p>
             <div v-if="botsOpen" class="team-roster-bots" data-test="team-roster-bots">
               <p v-if="botsLoading" class="team-muted">{{ t("team.loading") }}</p>
               <p v-else-if="botsError" class="team-flow-error" role="alert">{{ botsError }}</p>

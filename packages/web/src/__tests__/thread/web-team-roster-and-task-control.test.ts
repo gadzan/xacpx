@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nextTick } from "vue";
 import { flushPromises, mount } from "@vue/test-utils";
-import type { Thread, Workspace } from "@ganglion/xacpx-relay-protocol";
+import type { Member, Thread, Workspace } from "@ganglion/xacpx-relay-protocol";
 import WorkbenchShell from "../../thread/WorkbenchShell.vue";
 import {
   addRightSidebarTab,
@@ -12,7 +12,7 @@ import {
 import { clearAllCenterTabs } from "../../lib/center-tabs";
 import { createThreadEngine } from "../../thread/store";
 import { i18n } from "../../i18n";
-import { deferred, fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
+import { deferred, fakeClient, makeMember, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
 
 const STORAGE_KEY = "xacpx.rightSidebar.v1";
 const scope = { instanceId: "i1", threadId: "t1" };
@@ -94,6 +94,7 @@ interface SetupOptions {
   templatesError?: Error;
   templates?: { templates?: unknown[]; presets?: unknown[] } | null;
   threadsList?: Thread[];
+  members?: Member[];
   cancelError?: Error;
   retryError?: Error;
   cancelDeferred?: ReturnType<typeof deferred<unknown>>;
@@ -148,6 +149,7 @@ function setup(options: SetupOptions = {}) {
       return { events: [], hasMore: false, clearEpoch: thread?.clearEpoch ?? 0, revision: thread?.revision ?? 1 };
     },
     "interactions.list": () => ({ interactions: [] }),
+    "participants.list": () => ({ members: options.members ?? [] }),
     "workspaces.list": () => ({ workspaces }),
     "plugins.list": () => ({ plugins }),
     "plugin.market.catalog": () => ({ plugins: [] }),
@@ -168,6 +170,10 @@ function setup(options: SetupOptions = {}) {
       return { progress: options.progress };
     },
     "plugin.team.flow.list": () => ({ flows: [] }),
+    "plugin.team.flow.save": (input) => {
+      const payload = input as Record<string, any>;
+      return { flow: { flowId: "f1", name: payload.name, description: payload.description ?? "", roleCount: 1, taskCount: 1, version: 1, updatedAt: "2026-12-04T00:00:00.000Z", lastRunAt: null, lastRunStatus: null, instanceId: "i1", executionWorkspaceId: null, roles: [], tasks: [], createdAt: "2026-12-04T00:00:00.000Z", lastGoalId: null, lastBatchSeq: null } };
+    },
     "plugin.team.templates.list": (input) => {
       templatesCalls.push(input as Record<string, any>);
       if (options.templatesError) throw options.templatesError;
@@ -243,6 +249,9 @@ function setup(options: SetupOptions = {}) {
   for (const [key, thread] of threads) {
     const [instanceId, ...rest] = key.split(":");
     store.ensurePane({ instanceId, threadId: rest.join(":") }).thread = thread;
+  }
+  if (options.members) {
+    store.pane(scope)!.members = options.members;
   }
   return {
     fake,
@@ -583,6 +592,116 @@ describe("team roster: templates, formations and existing partners", () => {
     await settle();
     expect(fixture.updates).toHaveLength(1);
     wrapper.unmount();
+  });
+
+  it("binds a conversation member directly and imports only local partners", async () => {
+    addRightSidebarTab("i1:t1", "team");
+    const fixture = setup({
+      kind: "group",
+      settings: { teamMode: true },
+      members: [
+        makeMember("t1", { id: "mb-lead", profileId: "pf-lead", role: "lead" }),
+        makeMember("t1", { id: "mb-dev", profileId: "pf-dev", role: "member" }),
+        makeMember("t1", { id: "mb-watch", profileId: "pf-watch", role: "observer" }),
+        makeMember("t1", { id: "mb-off", profileId: "pf-off", role: "member", enabled: false }),
+      ],
+      threadsList: [
+        makeThread({ id: "bot-local", title: "Local Partner", kind: "direct", profileId: "pf-lead", workspaceId: "w1" }),
+        makeThread({ id: "bot-remote", title: "Remote Partner", kind: "direct", workspaceId: "w1", executionInstanceId: "i-remote" } as never),
+      ],
+    });
+    const wrapper = await mountShell(fixture);
+    await settle();
+    await settle();
+
+    // Only real working members of this conversation are offered; only enabled
+    // members even carry a direct-binding row.
+    const memberRows = wrapper.findAll('[data-test="team-roster-thread-member"]');
+    expect(memberRows.map((row) => row.attributes("data-member-id"))).toEqual(["mb-lead", "mb-dev"]);
+    expect(wrapper.get('[data-test="team-roster-thread-members-hint"]').text()).toContain("binds the role directly");
+
+    await wrapper.get('[data-test="team-roster-thread-member-add-mb-dev"]').trigger("click");
+    await settle();
+    expect(fixture.updates).toHaveLength(1);
+    // The kernel only runs this role on that exact member when memberId is set.
+    expect(fixture.updates[0]!.settings.teamRoster).toEqual([
+      {
+        id: "bot-mb-dev",
+        title: "pf-dev",
+        responsibility: expect.stringContaining("binds the role directly"),
+        memberId: "mb-dev",
+      },
+    ]);
+
+    // A remote Bot is never offered as a local partner import.
+    await wrapper.get('[data-test="team-roster-bots-open"]').trigger("click");
+    await settle();
+    expect(wrapper.findAll('[data-test="team-roster-bot"]').map((bot) => bot.attributes("data-bot-id"))).toEqual(["bot-local"]);
+    // The import path is labelled honestly: it shapes a role, it does not bind.
+    expect(wrapper.get('[data-test="team-roster-import-hint"]').text()).toContain("does not bind");
+    await wrapper.get('[data-test="team-roster-bot-add-bot-local"]').trigger("click");
+    await settle();
+    expect(fixture.updates).toHaveLength(2);
+    expect(fixture.updates[1]!.settings.teamRoster.at(-1)).not.toHaveProperty("memberId");
+    wrapper.unmount();
+  });
+
+  it("never offers a retry button on a blocked task the kernel refuses to retry", async () => {
+    const fixture = setup({ goals: [makeGoal()], progress: makeProgress() });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    const row = wrapper.findAll('[data-test="team-progress-task"]')
+      .find((entry) => entry.attributes("data-task-id") === "human-review")!;
+    expect(row.attributes("data-task-id")).toBe("human-review");
+    // The kernel answers task-not-retryable for blocked work, so no dead control.
+    expect(row.find('[data-test="team-task-retry"]').exists()).toBe(false);
+    expect(row.find('[data-test="team-task-cancel"]').exists()).toBe(false);
+    expect(row.find('[data-test="team-task-actions"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("renders one flow notice per panel, with and without a goal", async () => {
+    const withGoal = setup({ goals: [makeGoal()], progress: makeProgress() });
+    const goalWrapper = await mountShell(withGoal);
+    await openTeam(goalWrapper);
+    expect(goalWrapper.findAll('[data-test="team-flow-success"]').length).toBeLessThanOrEqual(1);
+    expect(goalWrapper.findAll('[data-test="team-flow-error"]').length).toBeLessThanOrEqual(1);
+    await goalWrapper.get('[data-test="team-flow-save-open"]').trigger("click");
+    await goalWrapper.get('[data-test="team-flow-save-name"]').setValue("Only once");
+    await goalWrapper.get('[data-test="team-flow-save-form"]').trigger("submit");
+    await settle();
+    await settle();
+    expect(goalWrapper.findAll('[data-test="team-flow-success"]')).toHaveLength(1);
+    goalWrapper.unmount();
+
+    addRightSidebarTab("i1:t1", "team");
+    const without = setup({ settings: { teamMode: false }, goals: [] });
+    const blankWrapper = await mountShell(without);
+    await settle();
+    await settle();
+    expect(blankWrapper.findAll('[data-test="team-flow-success"]')).toHaveLength(0);
+    expect(blankWrapper.findAll('[data-test="team-flow-error"]')).toHaveLength(0);
+    expect(blankWrapper.find('[data-test="team-flow-board"]').exists()).toBe(false);
+    blankWrapper.unmount();
+  });
+
+  it("closes a session whose only tab was retired instead of leaving it open", async () => {
+    const accountKey = `${STORAGE_KEY}.v2.${encodeURIComponent("local")}`;
+    localStorage.setItem(accountKey, JSON.stringify({
+      version: 2,
+      width: 420,
+      sessions: {
+        "i1:t1": { tabs: [{ id: "collab-1", kind: "collab", state: {} }], activeTabId: "collab-1", open: true, width: 420 },
+      },
+    }));
+    resetRightSidebarStore();
+    setRightSidebarAccount("local");
+    const session = rightSidebarSession("i1:t1");
+    expect(session.tabs).toEqual([]);
+    // Nothing left to show, so the panel must not stay marked open.
+    expect(session.open).toBe(false);
+    const stored = JSON.parse(localStorage.getItem(accountKey)!);
+    expect(stored.sessions["i1:t1"].open).toBe(false);
   });
 
   it("falls back to the built-in catalog quietly when the backend answers unknown-rpc", async () => {

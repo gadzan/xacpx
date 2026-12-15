@@ -104,12 +104,13 @@ function applySessions(stored: Record<string, unknown>): boolean {
     if (!value || typeof value !== "object") continue;
     const entry = value as Partial<RightSidebarSession>;
     const rawTabs = Array.isArray(entry.tabs) ? entry.tabs : [];
+    let sessionPruned = false;
     const tabs = rawTabs
       .map((tab) => {
         const parsed = readTab(tab);
         if (parsed === null) {
           const kind = tab && typeof tab === "object" ? (tab as { kind?: unknown }).kind : undefined;
-          if (typeof kind === "string" && RETIRED_KINDS.has(kind)) pruned = true;
+          if (typeof kind === "string" && RETIRED_KINDS.has(kind)) sessionPruned = true;
         }
         return parsed;
       })
@@ -120,13 +121,17 @@ function applySessions(stored: Record<string, unknown>): boolean {
         && (tab as { id?: unknown }).id === entry.activeTabId
         && typeof (tab as { kind?: unknown }).kind === "string"
         && RETIRED_KINDS.has((tab as { kind: string }).kind));
-    if (activeRetired) pruned = true;
+    if (activeRetired) sessionPruned = true;
+    if (sessionPruned) pruned = true;
+    // A session emptied by the prune must not stay "open": a later global-only
+    // tab (e.g. Terminal) would otherwise pop the panel open unprompted.
+    const open = sessionPruned && tabs.length === 0 ? false : entry.open === true;
     sessions[key] = {
       tabs,
       activeTabId: typeof entry.activeTabId === "string" && tabs.some((tab) => tab.id === entry.activeTabId)
         ? entry.activeTabId
         : tabs[0]?.id ?? null,
-      open: entry.open === true,
+      open,
       width: clampRightSidebarWidth(
         typeof entry.width === "number" && Number.isFinite(entry.width) ? entry.width : lastWidth,
         rightSidebarViewport.value,
