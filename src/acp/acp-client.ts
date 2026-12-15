@@ -331,19 +331,42 @@ export class AcpClient {
   async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
     const response = await this.connection.agent.request(AGENT_METHODS.session_new, params);
     this.rememberSession(response.sessionId, params.cwd, response.configOptions);
+    await this.announceResponseCommands(response.sessionId, response);
     return response;
   }
 
   async loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse> {
     const response = await this.connection.agent.request(AGENT_METHODS.session_load, params);
     this.rememberSession(params.sessionId, params.cwd, response?.configOptions);
+    await this.announceResponseCommands(params.sessionId, response);
     return response;
   }
 
   async resumeSession(params: ResumeSessionRequest): Promise<ResumeSessionResponse> {
     const response = await this.connection.agent.request(AGENT_METHODS.session_resume, params);
     this.rememberSession(params.sessionId, params.cwd, response.configOptions);
+    await this.announceResponseCommands(params.sessionId, response);
     return response;
+  }
+
+  /** ACP session setup responses (new/load/resume) may carry initial
+   *  `availableCommands`. Surface them exactly like the matching session
+   *  notification so the host cache and command palette learn them before the
+   *  first prompt instead of waiting for a later `available_commands_update`. */
+  private async announceResponseCommands(sessionId: string, response: unknown): Promise<void> {
+    const availableCommands = response && typeof response === "object"
+      ? (response as { availableCommands?: unknown }).availableCommands
+      : undefined;
+    if (!Array.isArray(availableCommands)) return;
+    const notification = {
+      sessionId,
+      update: { sessionUpdate: "available_commands_update", availableCommands },
+    } as unknown as SessionNotification;
+    try {
+      await this.handleSessionUpdate(notification);
+    } catch {
+      // A command advertisement must never fail an otherwise valid session.
+    }
   }
 
   async listSessions(params: ListSessionsRequest = {}): Promise<ListSessionsResponse> {
@@ -650,6 +673,17 @@ function normalizeUsageBreakdown(value: unknown): Record<string, number> | undef
     }
   }
   return Object.keys(result).length > 0 ? result : undefined;
+}
+
+export function mapAvailableCommands(raw: unknown): Array<{
+  name: string; description?: string; hasInput?: boolean; kind?: "command" | "skill";
+}> | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const mapped = mapAcpSessionUpdate({
+    sessionUpdate: "available_commands_update",
+    availableCommands: raw,
+  } as unknown as SessionUpdate);
+  return mapped && mapped.type === "status" ? mapped.availableCommands : undefined;
 }
 
 export function mapAcpSessionUpdate(update: SessionUpdate): AcpRuntimeEvent | undefined {

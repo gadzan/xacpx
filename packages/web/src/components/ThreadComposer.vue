@@ -162,6 +162,9 @@ const allCommands = computed<CompletionCommand[]>(() => {
       if (existing.hasInput === undefined && command.hasInput !== undefined) existing.hasInput = command.hasInput;
       if (!existing.kind && command.kind) existing.kind = command.kind;
       if (!existing.sourcePluginId && command.sourcePluginId) existing.sourcePluginId = command.sourcePluginId;
+      if (command.aliases?.length) {
+        existing.aliases = [...new Set([...(existing.aliases ?? []), ...command.aliases])];
+      }
       return;
     }
     merged.set(name.toLowerCase(), {
@@ -409,22 +412,71 @@ const completionContext = computed<CompletionContext>(() => {
 });
 
 const completion = ref<{ query: CompletionQuery; items: CompletionItem[] } | null>(null);
+const activeCompletionQuery = ref<CompletionQuery | null>(null);
 const activeCompletion = ref(0);
 const completionDismissed = ref(false);
+const composing = ref(false);
+const completionPending = ref(false);
 let completionEpoch = 0;
+let slashWarmKey = "";
+let peerWarmKey = "";
+
+const slashCatalogLoading = computed(() => {
+  if (!props.store || !props.scope) return false;
+  return props.store.capabilitiesLoadingFor(props.scope)
+    || props.store.commandsLoadingFor(props.scope.instanceId);
+});
+
+const completionLoading = computed(() => {
+  const query = completion.value?.query;
+  const catalog = query?.trigger === "/" && slashCatalogLoading.value;
+  const pending = completionPending.value && (!query || query.trigger === "/" || query.query.trim().length > 0);
+  return Boolean(pending || catalog);
+});
 
 const completionOpen = computed(() =>
   !props.disabled
+  && !composing.value
   && !completionDismissed.value
-  && Boolean(completion.value?.items.length),
+  && completion.value !== null
+  && (completion.value.items.length > 0
+    || completionLoading.value
+    || completion.value.query.query.trim().length > 0),
 );
 
 function completionKey(query: CompletionQuery): string {
   return `${query.trigger}\u0000${query.start}\u0000${query.query}`;
 }
 
+function warmSlashCatalog(query: CompletionQuery): void {
+  if (query.trigger !== "/") return;
+  const thread = props.thread as {
+    switchTarget?: { agent?: string };
+    executionDriver?: string;
+    workspaceId?: string;
+    executionInstanceId?: string;
+  } | undefined;
+  const key = [
+    props.scope?.instanceId ?? "", props.scope?.threadId ?? "",
+    thread?.switchTarget?.agent ?? thread?.executionDriver ?? "",
+    thread?.workspaceId ?? "", thread?.executionInstanceId ?? "",
+  ].join("\u0000");
+  if (slashWarmKey === key) return;
+  slashWarmKey = key;
+  if (props.store && props.scope) void props.store.loadCapabilities(props.scope).catch(() => {});
+}
+
+function dismissCompletion(clear: boolean): void {
+  completionEpoch += 1;
+  completionPending.value = false;
+  completionDismissed.value = true;
+  if (clear) completion.value = null;
+}
+
 async function syncCompletion(): Promise<void> {
-  if (props.disabled) {
+  if (props.disabled || composing.value) {
+    activeCompletionQuery.value = null;
+    completionPending.value = false;
     completion.value = null;
     return;
   }
@@ -437,13 +489,26 @@ async function syncCompletion(): Promise<void> {
     : rawCaret;
   const query = completionQueryAt(text.value, caret, completionRegistry.triggers());
   if (!query) {
+    activeCompletionQuery.value = null;
     completion.value = null;
     completionDismissed.value = false;
+    completionPending.value = false;
+    slashWarmKey = "";
+    peerWarmKey = "";
     return;
   }
+  activeCompletionQuery.value = query;
   // Opening `@` is the moment peers become useful; fetch the per-kind lists
-  // once if the workbench has not loaded them yet.
-  if (query.trigger === "@") warmPeerLists();
+  // once if the workbench has not loaded them yet. Store updates while the
+  // same `@` query is open must not retry a failed warm-up.
+  if (query.trigger === "@") {
+    const warmKey = `${props.scope?.instanceId ?? ""}\u0000${props.scope?.threadId ?? ""}`;
+    if (peerWarmKey !== warmKey) {
+      peerWarmKey = warmKey;
+      warmPeerLists();
+    }
+  }
+  if (query.trigger === "/") warmSlashCatalog(query);
   const key = completionKey(query);
   if (!completion.value || completionKey(completion.value.query) !== key) {
     completionDismissed.value = false;
@@ -451,6 +516,12 @@ async function syncCompletion(): Promise<void> {
   }
   if (completionDismissed.value) return;
   const epoch = ++completionEpoch;
+  const previous = completion.value;
+  const stillSameBefore = previous && completionKey(previous.query) === key;
+  completionPending.value = true;
+  completion.value = stillSameBefore
+    ? { query, items: previous.items }
+    : { query, items: [] };
   try {
     const items = await completionRegistry.complete(
       query.trigger,
@@ -460,7 +531,9 @@ async function syncCompletion(): Promise<void> {
       query.end,
     );
     if (epoch !== completionEpoch) return;
-    if (!items.length) {
+    completionPending.value = false;
+    const catalogLoading = query.trigger === "/" && slashCatalogLoading.value;
+    if (!items.length && query.query.trim().length === 0 && !catalogLoading) {
       completion.value = null;
       return;
     }
@@ -483,9 +556,12 @@ async function syncCompletion(): Promise<void> {
       if (relocated >= 0) activeCompletion.value = relocated;
     }
     if (!stillSame) activeCompletion.value = 0;
-    if (activeCompletion.value >= items.length) activeCompletion.value = items.length - 1;
+    if (activeCompletion.value >= items.length) activeCompletion.value = Math.max(0, items.length - 1);
   } catch {
-    if (epoch === completionEpoch) completion.value = null;
+    if (epoch === completionEpoch) {
+      completionPending.value = false;
+      completion.value = null;
+    }
   }
 }
 
@@ -496,19 +572,34 @@ function scheduleCompletion(): void {
 function chooseCompletion(index: number): void {
   const open = completion.value;
   const item = open?.items[index];
-  if (!open || !item) return;
+  if (!open || !item || composing.value) return;
   const next = applyCompletion(text.value, open.query, item);
   text.value = normalizeComposerNewlines(next.text);
-  completion.value = null;
-  completionDismissed.value = true;
+  dismissCompletion(true);
   void nextTick(() => {
     textarea.value?.focus();
     textarea.value?.setSelectionRange(next.caret, next.caret);
   });
 }
 
-watch(() => completionRegistry.revision.value, () => { if (completion.value) scheduleCompletion(); });
-watch([allCommands, completionMembers, completionPeers], () => { if (completion.value) scheduleCompletion(); });
+function onCompositionStart(): void {
+  composing.value = true;
+  completionEpoch += 1;
+  completionPending.value = false;
+  completion.value = null;
+}
+
+function onCompositionEnd(): void {
+  composing.value = false;
+  scheduleCompletion();
+}
+
+watch(() => completionRegistry.revision.value, () => {
+  if (completion.value || activeCompletionQuery.value) scheduleCompletion();
+});
+watch([allCommands, completionMembers, completionPeers, slashCatalogLoading], () => {
+  if (completion.value || activeCompletionQuery.value) scheduleCompletion();
+});
 
 // Commands can arrive after the first `/`; ask once, then use the Agent's
 // advertised skills as soon as the runtime probes succeed.
@@ -1012,7 +1103,7 @@ function caretOnLastLine(): boolean {
 }
 
 function onKeydown(event: KeyboardEvent): void {
-  if (event.isComposing) return;
+  if (event.isComposing || event.keyCode === 229 || composing.value) return;
   if (completionOpen.value) {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
@@ -1024,40 +1115,47 @@ function onKeydown(event: KeyboardEvent): void {
       return;
     }
     if (event.key === "Tab" || isSubmitKey(event)) {
-      event.preventDefault();
-      if (isSubmitKey(event)) {
-        const query = completion.value?.query;
-        const exact = query
-          ? completion.value?.items.find((item) =>
-            (item.kind === "command" || item.kind === "skill")
-            && item.insert.toLowerCase() === `/${query.query}`.toLowerCase())
-          : undefined;
-        if (exact && exact.hasInput === true) {
-          // `/skill ` expects an argument. Enter commits the command and adds
-          // the separating space instead of sending an incomplete prompt.
-          chooseCompletion(completion.value!.items.indexOf(exact));
-          return;
+      const count = completion.value?.items.length ?? 0;
+      if (!count) {
+        dismissCompletion(true);
+        // Nothing matched yet (for example a raw `/etc/hosts`, an unknown
+        // command, or a pending refresh): let Enter submit the text and Tab
+        // move focus normally instead of trapping the key.
+        if (event.key === "Tab") return;
+      } else {
+        event.preventDefault();
+        if (isSubmitKey(event)) {
+          const query = completion.value?.query;
+          const exact = query
+            ? completion.value?.items.find((item) =>
+              (item.kind === "command" || item.kind === "skill")
+              && item.insert.toLowerCase() === `/${query.query}`.toLowerCase())
+            : undefined;
+          if (exact && exact.hasInput === true) {
+            // `/skill ` expects an argument. Enter commits the command and adds
+            // the separating space instead of sending an incomplete prompt.
+            chooseCompletion(completion.value!.items.indexOf(exact));
+            return;
+          }
+          if (exact) {
+            dismissCompletion(true);
+            submit();
+            return;
+          }
         }
-        if (exact) {
-          completion.value = null;
-          completionDismissed.value = true;
-          submit();
-          return;
-        }
+        chooseCompletion(activeCompletion.value);
+        return;
       }
-      chooseCompletion(activeCompletion.value);
-      return;
     }
     if (event.key === "Escape") {
       event.preventDefault();
-      completionDismissed.value = true;
+      dismissCompletion(false);
       return;
     }
   }
   if (event.key === "Escape" && completion.value) {
     event.preventDefault();
-    completionDismissed.value = true;
-    completion.value = null;
+    dismissCompletion(true);
     return;
   }
   if (event.key === "Escape" && editingQueueItem.value && !editingSaving.value) {
@@ -1191,6 +1289,7 @@ function onTextInput(): void {
 }
 
 function onCaretMove(): void {
+  if (composing.value) return;
   scheduleCompletion();
 }
 
@@ -1708,6 +1807,7 @@ onBeforeUnmount(() => {
           :open="completionOpen"
           :items="completion?.items ?? []"
           :active-index="activeCompletion"
+          :loading="completionLoading"
           :title="t('commands')"
           option-id-prefix="thread-composer-completion"
           test-id="thread-completion-menu"
@@ -1753,6 +1853,8 @@ onBeforeUnmount(() => {
           @click="onCaretMove"
           @keyup="onCaretMove"
           @keydown="onKeydown"
+          @compositionstart="onCompositionStart"
+          @compositionend="onCompositionEnd"
           @paste="onPaste"
           @focus="onFocus"
           @blur="onBlur"

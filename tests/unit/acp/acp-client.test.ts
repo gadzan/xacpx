@@ -106,7 +106,12 @@ async function handle(message) {
     case "session/new": {
       const sessionId = "acp-" + nextSession++;
       sessions.set(sessionId, { cwd: params.cwd, title: "Session " + sessionId });
-      respond(id, { sessionId, modes, configOptions: [modelOption, effortOption] });
+      respond(id, {
+        sessionId,
+        modes,
+        configOptions: [modelOption, effortOption],
+        ...(Array.isArray(params._meta?.responseCommands) ? { availableCommands: params._meta.responseCommands } : {}),
+      });
       if (params._meta?.advertiseCommands) {
         update(sessionId, {
           sessionUpdate: "available_commands_update",
@@ -117,11 +122,19 @@ async function handle(message) {
     }
     case "session/load":
       sessions.set(params.sessionId, { cwd: params.cwd, title: "Loaded" });
-      respond(id, { modes, configOptions: [modelOption, effortOption] });
+      respond(id, {
+        modes,
+        configOptions: [modelOption, effortOption],
+        ...(Array.isArray(params._meta?.responseCommands) ? { availableCommands: params._meta.responseCommands } : {}),
+      });
       return;
     case "session/resume":
       sessions.set(params.sessionId, { cwd: params.cwd, title: "Resumed" });
-      respond(id, { modes, configOptions: [modelOption, effortOption] });
+      respond(id, {
+        modes,
+        configOptions: [modelOption, effortOption],
+        ...(Array.isArray(params._meta?.responseCommands) ? { availableCommands: params._meta.responseCommands } : {}),
+      });
       return;
     case "session/list":
       respond(id, {
@@ -676,6 +689,31 @@ test("forwards initial available_commands_update advertisements during newSessio
     tag: "commands",
     availableCommands: [{ name: "review", description: "Review", hasInput: true, kind: "skill" }],
   });
+});
+
+test("surfaces availableCommands carried on session/new, load and resume setup responses", async () => {
+  const seen: AcpRuntimeEvent[] = [];
+  const { client, directory } = await startClient({
+    onSessionUpdate: (event) => { seen.push(event); },
+  });
+  await client.initialize({});
+  const responseCommands = (name: string) => [{
+    name,
+    description: `${name} description`,
+    input: { hint: "arg" },
+    _meta: { kind: "skill" },
+  }];
+  await client.newSession({ cwd: directory, mcpServers: [], _meta: { responseCommands: responseCommands("deploy") } } as never);
+  await client.loadSession({ sessionId: "loaded-1", cwd: directory, mcpServers: [], _meta: { responseCommands: responseCommands("load-skill") } } as never);
+  await client.resumeSession({ sessionId: "resumed-1", cwd: directory, mcpServers: [], _meta: { responseCommands: responseCommands("resume-cmd") } } as never);
+  const advertised = seen
+    .filter((event): event is Extract<AcpRuntimeEvent, { type: "status"; tag: "commands" }> => event.type === "status" && event.tag === "commands")
+    .map((event) => event.availableCommands?.[0]);
+  expect(advertised).toEqual([
+    { name: "deploy", description: "deploy description", hasInput: true, kind: "skill" },
+    { name: "load-skill", description: "load-skill description", hasInput: true, kind: "skill" },
+    { name: "resume-cmd", description: "resume-cmd description", hasInput: true, kind: "skill" },
+  ]);
 });
 
 test("maps available command skill metadata and usage token breakdown", () => {

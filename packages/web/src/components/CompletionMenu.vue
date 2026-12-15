@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Command, Hash, SearchX, Sparkles, UserRound } from "lucide-vue-next";
+import { Command, Hash, LoaderCircle, SearchX, Sparkles, UserRound } from "lucide-vue-next";
 import type { CompletionItem, CompletionItemKind } from "../lib/completion-registry";
 import BotAvatar from "./BotAvatar.vue";
 
@@ -12,10 +12,12 @@ const props = withDefaults(defineProps<{
   title?: string;
   testId?: string;
   optionIdPrefix?: string;
+  loading?: boolean;
 }>(), {
   title: "Completions",
   testId: "completion-menu",
   optionIdPrefix: "completion-option",
+  loading: false,
 });
 
 const emit = defineEmits<{
@@ -43,6 +45,20 @@ const emptyCopy = computed(() => (zh.value
   ? { title: "没有匹配项", hint: "换个名称或命令试试。" }
   : { title: "No matches", hint: "Try another name or command." }));
 
+const loadingCopy = computed(() => (zh.value ? "正在加载命令…" : "Loading commands…"));
+
+const activeItem = computed(() => (
+  props.activeIndex >= 0 && props.activeIndex < props.items.length
+    ? props.items[props.activeIndex]
+    : undefined
+));
+const activeDetail = computed(() => {
+  const item = activeItem.value;
+  if (!item || item.kind === "member") return "";
+  return uniqueParts([item.description, item.detail]).join(" · ");
+});
+const showActiveDetail = computed(() => activeDetail.value.length > 56);
+
 const groups = computed(() => {
   const order: CompletionItemKind[] = ["command", "skill", "member", "custom"];
   const buckets = new Map<CompletionItemKind, Array<{ item: CompletionItem; index: number }>>();
@@ -69,14 +85,48 @@ function setOptionRef(element: unknown, index: number): void {
   else delete optionElements.value[index];
 }
 
+const menuElement = ref<HTMLElement | null>(null);
+const menuMaxHeight = ref<number | undefined>(undefined);
+
+function updateMaxHeight(): void {
+  const menu = menuElement.value;
+  if (!menu) return;
+  const viewport = window.visualViewport;
+  const viewHeight = viewport?.height ?? window.innerHeight;
+  const visibleTop = viewport?.offsetTop ?? 0;
+  const composer = menu.closest(".thread-composer") ?? menu.parentElement;
+  const composerTop = composer?.getBoundingClientRect().top ?? viewHeight;
+  const available = Math.max(120, Math.floor(composerTop - visibleTop - 12));
+  const cap = window.innerWidth <= 640
+    ? Math.min(Math.floor(viewHeight * 0.46), 320)
+    : Math.min(Math.floor(viewHeight * 0.52), 352);
+  menuMaxHeight.value = Math.min(available, cap);
+}
+
+function bindViewportListeners(): void {
+  window.addEventListener("resize", updateMaxHeight);
+  window.visualViewport?.addEventListener("resize", updateMaxHeight);
+  window.visualViewport?.addEventListener("scroll", updateMaxHeight);
+}
+
+function unbindViewportListeners(): void {
+  window.removeEventListener("resize", updateMaxHeight);
+  window.visualViewport?.removeEventListener("resize", updateMaxHeight);
+  window.visualViewport?.removeEventListener("scroll", updateMaxHeight);
+}
+
 watch(
   [() => props.open, () => props.activeIndex, () => props.items],
   async ([open, index]) => {
     if (!open) {
       optionElements.value = [];
+      menuMaxHeight.value = undefined;
+      unbindViewportListeners();
       return;
     }
     await nextTick();
+    updateMaxHeight();
+    bindViewportListeners();
     const element = optionElements.value[index];
     if (element && typeof element.scrollIntoView === "function") {
       element.scrollIntoView({ block: "nearest" });
@@ -84,6 +134,8 @@ watch(
   },
   { flush: "post" },
 );
+
+onBeforeUnmount(unbindViewportListeners);
 
 function iconFor(kind: CompletionItemKind | undefined) {
   if (kind === "member") return UserRound;
@@ -110,11 +162,14 @@ function fullTitle(item: CompletionItem): string {
   <div
     v-if="open"
     :id="testId"
+    ref="menuElement"
     :data-test="testId"
     class="completion-menu"
     role="listbox"
     :aria-label="title"
     :aria-activedescendant="activeOptionId"
+    :aria-busy="loading || undefined"
+    :style="menuMaxHeight ? { maxHeight: `${menuMaxHeight}px` } : undefined"
   >
     <div data-test="thread-command-menu">
       <section
@@ -168,7 +223,25 @@ function fullTitle(item: CompletionItem): string {
         </button>
       </section>
       <div
-        v-if="!items.length"
+        v-if="loading && !items.length"
+        class="completion-loading"
+        role="status"
+        data-test="completion-menu-loading"
+      >
+        <LoaderCircle :size="16" class="completion-spinner" aria-hidden="true" />
+        <span>{{ loadingCopy }}</span>
+      </div>
+      <div
+        v-if="loading && items.length"
+        class="completion-loading is-inline"
+        role="status"
+        data-test="completion-menu-refreshing"
+      >
+        <LoaderCircle :size="13" class="completion-spinner" aria-hidden="true" />
+        <span>{{ loadingCopy }}</span>
+      </div>
+      <div
+        v-if="!items.length && !loading"
         class="completion-empty"
         role="status"
         :data-test="`${testId}-empty`"
@@ -178,6 +251,14 @@ function fullTitle(item: CompletionItem): string {
           <strong>{{ emptyCopy.title }}</strong>
           <span>{{ emptyCopy.hint }}</span>
         </span>
+      </div>
+      <div
+        v-if="showActiveDetail && activeDetail"
+        class="completion-active-detail"
+        data-test="completion-active-detail"
+      >
+        <span class="completion-active-detail-label">{{ activeItem?.label }}</span>
+        <span class="completion-active-detail-copy">{{ activeDetail }}</span>
       </div>
     </div>
   </div>
@@ -192,9 +273,12 @@ function fullTitle(item: CompletionItem): string {
   bottom: calc(100% + 0.4rem);
   max-width: 100%;
   max-height: min(22rem, 52vh);
+  max-height: min(22rem, 52dvh);
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  -webkit-overflow-scrolling: touch;
   border: 1px solid var(--border);
   border-radius: 0.75rem;
   background: var(--surface);
@@ -232,6 +316,8 @@ function fullTitle(item: CompletionItem): string {
   font-size: 0.8125rem;
   text-align: left;
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 .completion-option.is-active {
   background: var(--accent-soft);
@@ -304,14 +390,58 @@ function fullTitle(item: CompletionItem): string {
   color: var(--fg-muted);
 }
 .completion-detail {
+  display: -webkit-box;
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow-wrap: anywhere;
   color: var(--fg-muted);
   font-size: 0.6875rem;
   line-height: 1.3;
+}
+.completion-loading {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.625rem 0.5rem;
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+}
+.completion-loading.is-inline {
+  margin-top: 0.125rem;
+  border-top: 1px solid var(--border);
+  padding: 0.375rem 0.5rem;
+  font-size: 0.6875rem;
+}
+.completion-spinner {
+  flex: 0 0 auto;
+  animation: completion-spin 900ms linear infinite;
+}
+.completion-active-detail {
+  display: grid;
+  gap: 0.125rem;
+  margin-top: 0.25rem;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  padding: 0.5rem 0.625rem;
+  border-radius: 0 0 0.5rem 0.5rem;
+}
+.completion-active-detail-label {
+  color: var(--fg-muted);
+  font-size: 0.625rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  overflow-wrap: anywhere;
+}
+.completion-active-detail-copy {
+  color: var(--fg);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 .completion-empty {
   display: flex;
@@ -341,16 +471,40 @@ function fullTitle(item: CompletionItem): string {
 @media (max-width: 640px) {
   .completion-menu {
     max-height: min(20rem, 46vh);
+    max-height: min(20rem, 46dvh);
+    padding-bottom: max(0.25rem, env(safe-area-inset-bottom));
   }
   .completion-option {
     min-height: 2.75rem;
+    padding-top: 0.4375rem;
+    padding-bottom: 0.4375rem;
   }
   .completion-detail {
     max-width: 100%;
   }
+  .completion-group-label {
+    padding-top: 0.3125rem;
+  }
+  .completion-active-detail {
+    padding: 0.5625rem 0.625rem;
+  }
+}
+@media (max-width: 360px) {
+  .completion-option {
+    gap: 0.375rem;
+    padding-left: 0.375rem;
+    padding-right: 0.375rem;
+  }
+  .completion-menu {
+    border-radius: 0.625rem;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .completion-menu { animation: none; }
+  .completion-spinner { animation: none; }
+}
+@keyframes completion-spin {
+  to { transform: rotate(360deg); }
 }
 @keyframes completion-in {
   from { opacity: 0; transform: translateY(0.25rem); }

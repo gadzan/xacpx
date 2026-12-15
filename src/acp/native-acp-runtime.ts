@@ -13,6 +13,7 @@ import type {
 
 import {
   createAcpClient,
+  mapAvailableCommands,
   normalizeTextMeta,
   type AcpClient,
   type AcpClientOptions,
@@ -22,6 +23,7 @@ import { createAgentRegistry } from "./agent-registry";
 import { stripAgentHandoff } from "./strip-agent-handoff";
 import type { AgentCommandRegistry } from "../config/agent-catalog";
 import { AcpSessionStore, type AcpSessionMessage, type AcpSessionMessagePart } from "./acp-session-store";
+import type { AgentCommand } from "../transport/types";
 import type {
   XacpxConfigSnapshot,
   XacpxNonInteractivePermissions,
@@ -176,6 +178,7 @@ interface NativeSessionState {
   agentCommand: string[];
   cwd: string;
   configOptions?: SessionConfigOption[];
+  availableCommands?: AgentCommand[];
   model?: string;
   modeId?: string;
   closed: boolean;
@@ -204,6 +207,11 @@ interface AgentSessionCapabilities {
   list: boolean;
   /** Standard HTTP MCP servers advertised by the agent (`mcpCapabilities.http`). */
   mcpHttp: boolean;
+}
+
+function availableCommandsFromResponse(response: unknown): AgentCommand[] | undefined {
+  if (!response || typeof response !== "object") return undefined;
+  return mapAvailableCommands((response as { availableCommands?: unknown }).availableCommands);
 }
 
 function readAgentSessionCapabilities(
@@ -327,6 +335,7 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
           ? (() => { throw new Error("native ACP agent returned no sessionId for the new session"); })()
           : resumeSessionId!);
       const configOptions = response.configOptions ?? undefined;
+      const initialCommands = availableCommandsFromResponse(response);
       state = {
         client: created,
         handle: {
@@ -339,6 +348,7 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
         agentCommand: launch.argv,
         cwd,
         configOptions,
+        ...(initialCommands !== undefined ? { availableCommands: initialCommands } : {}),
         closed: false,
         capabilities,
         teamPlanScope,
@@ -438,6 +448,7 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
         ? await created.resumeSession({ sessionId, cwd: state.cwd, mcpServers })
         : await created.loadSession({ sessionId, cwd: state.cwd, mcpServers });
       const agentSessionId = (attach as { sessionId?: string }).sessionId ?? sessionId;
+      const refreshedCommands = availableCommandsFromResponse(attach);
       next = {
         client: created,
         handle: { ...state.handle, agentSessionId },
@@ -445,6 +456,9 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
         agentCommand: state.agentCommand,
         cwd: state.cwd,
         configOptions: (attach as { configOptions?: SessionConfigOption[] }).configOptions ?? state.configOptions,
+        ...(refreshedCommands !== undefined
+          ? { availableCommands: refreshedCommands }
+          : state.availableCommands !== undefined ? { availableCommands: state.availableCommands } : {}),
         closed: false,
         capabilities,
         teamPlanScope: scope,
@@ -573,6 +587,7 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
       acpxRecordId: state.handle.acpxRecordId,
       backendSessionId: state.handle.agentSessionId,
       agentSessionId: state.handle.agentSessionId,
+      ...(state.availableCommands !== undefined ? { availableCommands: state.availableCommands } : {}),
       ...(models ? { models: {
         availableModelIds: models.availableModels.map((model) => model.modelId),
         availableModels: models.availableModels,
@@ -696,6 +711,10 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
       onSessionUpdate: (event, notification) => {
         if (notification.update.sessionUpdate === "config_option_update") {
           onSessionUpdate(notification.sessionId, notification.update.configOptions);
+        }
+        if (event.type === "status" && "availableCommands" in event && Array.isArray(event.availableCommands)) {
+          const live = this.sessions.get(sessionKey);
+          if (live) live.availableCommands = event.availableCommands as AgentCommand[];
         }
         currentTranscript()?.observe(event as NativeAcpRuntimeEvent);
         return this.options.onSessionUpdate?.(event, notification);

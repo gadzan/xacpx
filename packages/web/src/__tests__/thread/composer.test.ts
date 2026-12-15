@@ -343,6 +343,102 @@ describe("ThreadComposer completions", () => {
     expect((textarea.element as HTMLTextAreaElement).value).toBe("/help ");
     expect(wrapper.emitted("send")).toBeUndefined();
   });
+
+  it("waits for IME composition to end before opening or accepting the slash menu", async () => {
+    const wrapper = mount(ThreadComposer, {
+      props: {
+        adapter: adapterFor("session"),
+        commands: [{ name: "/help", aliases: [], description: "Help" }],
+      },
+    });
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    await textarea.trigger("compositionstart");
+    await textarea.setValue("/he");
+    await nextTick();
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-completion-menu"]').exists()).toBe(false);
+    await textarea.trigger("keydown", { key: "Enter", isComposing: true });
+    expect(wrapper.emitted("send")).toBeUndefined();
+
+    await textarea.trigger("compositionend");
+    await nextTick();
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-completion-menu"]').exists()).toBe(true);
+    expect(wrapper.findAll('[data-test="thread-command-item"]')[0]?.text()).toContain("/help");
+  });
+
+  it("does not trigger on URL or file-path slashes, but triggers after whitespace", async () => {
+    const wrapper = mount(ThreadComposer, {
+      props: {
+        adapter: adapterFor("session"),
+        commands: [{ name: "/help", aliases: [], description: "Help" }],
+      },
+    });
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    for (const value of ["https://example.com/foo", "src/foo/bar", "./scripts/run"]) {
+      await textarea.setValue(value);
+      await nextTick();
+      await flushPromises();
+      expect(wrapper.find('[data-test="thread-completion-menu"]').exists()).toBe(false);
+    }
+    await textarea.setValue("hello /he");
+    await nextTick();
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-completion-menu"]').exists()).toBe(true);
+    expect(wrapper.findAll('[data-test="thread-command-item"]')[0]?.text()).toContain("/help");
+  });
+
+  it("allows Enter to submit an unmatched slash query instead of trapping it in the empty state", async () => {
+    const wrapper = mount(ThreadComposer, {
+      props: {
+        adapter: adapterFor("session"),
+        commands: [{ name: "/help", aliases: [], description: "Help" }],
+      },
+    });
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    await textarea.setValue("/unknown");
+    await nextTick();
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-completion-menu-empty"]').exists()).toBe(true);
+    await textarea.trigger("keydown", { key: "Enter" });
+    expect(wrapper.emitted("send")?.[0]?.[0]).toMatchObject({ text: "/unknown" });
+  });
+
+  it("shows a loading state while agent commands are pending, then renders the real catalog", async () => {
+    const capabilities = deferred<unknown>();
+    const { store } = setupStore({
+      "threads.get": () => ({
+        thread: makeThread({ id: "t1", executionDriver: "codex", workspaceId: "w1" }),
+      }),
+      "runtime.capabilities.get": () => capabilities.promise,
+    });
+    await store.loadThread(scope);
+    const wrapper = mount(ThreadComposer, {
+      props: {
+        adapter: adapterFor("session"),
+        scope,
+        store,
+        thread: store.pane(scope)?.thread,
+      },
+    });
+    await flushPromises();
+    await wrapper.get('[data-test="thread-composer-text"]').setValue("/de");
+    await nextTick();
+    await flushPromises();
+    expect(wrapper.find('[data-test="completion-menu-loading"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-completion-menu-empty"]').exists()).toBe(false);
+
+    capabilities.resolve({
+      models: [],
+      efforts: {},
+      commands: { items: [{ name: "deploy", description: "Deploy the app", kind: "skill", hasInput: true }] },
+    });
+    await flushPromises();
+    await nextTick();
+    await flushPromises();
+    expect(wrapper.find('[data-test="completion-menu-loading"]').exists()).toBe(false);
+    expect(wrapper.findAll('[data-test="thread-command-item"]').some((item) => item.text().includes("/deploy"))).toBe(true);
+  });
 });
 
 describe("ThreadComposer surface", () => {

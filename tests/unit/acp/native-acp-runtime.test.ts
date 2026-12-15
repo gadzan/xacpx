@@ -52,6 +52,8 @@ function effortOption(currentValue = "medium"): SessionConfigOption {
 interface MockClientOptions {
   configOptions?: SessionConfigOption[];
   sessionId?: string;
+  /** Commands an Agent includes directly in its setup responses. */
+  initialCommands?: unknown[];
   /** Advertised ACP capabilities; the runtime never assumes a session method. */
   agentCapabilities?: Record<string, unknown>;
   prompt?: (params: unknown) => { result: Promise<never> | Promise<{ stopReason: "end_turn" | "cancelled"; _meta?: Record<string, unknown> }>; events: AsyncIterable<AcpRuntimeEvent> };
@@ -80,15 +82,27 @@ function makeClient(options: MockClientOptions = {}) {
     },
     newSession: async (params: unknown) => {
       calls.newSession!.push([params]);
-      return { sessionId: options.sessionId ?? "acp-session-1", configOptions };
+      return {
+        sessionId: options.sessionId ?? "acp-session-1",
+        configOptions,
+        ...(options.initialCommands !== undefined ? { availableCommands: options.initialCommands } : {}),
+      };
     },
     resumeSession: async (params: unknown) => {
       calls.resumeSession!.push([params]);
-      return { sessionId: (params as { sessionId: string }).sessionId, configOptions };
+      return {
+        sessionId: (params as { sessionId: string }).sessionId,
+        configOptions,
+        ...(options.initialCommands !== undefined ? { availableCommands: options.initialCommands } : {}),
+      };
     },
     loadSession: async (params: unknown) => {
       calls.loadSession!.push([params]);
-      return { sessionId: (params as { sessionId: string }).sessionId, configOptions };
+      return {
+        sessionId: (params as { sessionId: string }).sessionId,
+        configOptions,
+        ...(options.initialCommands !== undefined ? { availableCommands: options.initialCommands } : {}),
+      };
     },
     prompt: (params: unknown) => {
       calls.prompt!.push([params]);
@@ -164,6 +178,38 @@ describe("NativeAcpRuntime", () => {
     expect(second).toBe(first);
     expect(factoryOptions).toHaveLength(1);
     expect(calls.newSession).toHaveLength(1);
+  });
+
+  test("reports availableCommands carried by session setup responses", async () => {
+    const rawCommands = [
+      { name: "deploy", description: "Deploy the app", input: { hint: "env" }, _meta: { kind: "skill" } },
+      { name: "status", description: "Show status" },
+    ];
+    const cold = await makeRuntime({ initialCommands: rawCommands });
+    const handle = await cold.runtime.ensure({
+      sessionKey: "commands-cold",
+      agent: "mock",
+      cwd: "/workspace",
+    });
+    expect(await cold.runtime.getStatus(handle)).toMatchObject({
+      availableCommands: [
+        { name: "deploy", description: "Deploy the app", hasInput: true, kind: "skill" },
+        { name: "status", description: "Show status", hasInput: false },
+      ],
+    });
+
+    const resumed = await makeRuntime({ initialCommands: [{ name: "resume-skill", description: "Resumed skill", input: { hint: "x" }, _meta: { kind: "skill" } }] });
+    const resumedHandle = await resumed.runtime.ensure({
+      sessionKey: "commands-resumed",
+      agent: "mock",
+      cwd: "/workspace",
+      resumeSessionId: "native-existing",
+    });
+    expect(resumed.calls.newSession).toHaveLength(0);
+    expect(resumed.calls.resumeSession).toHaveLength(1);
+    expect(await resumed.runtime.getStatus(resumedHandle)).toMatchObject({
+      availableCommands: [{ name: "resume-skill", description: "Resumed skill", hasInput: true, kind: "skill" }],
+    });
   });
 
   test("resumes an explicit native session id on a cold ensure", async () => {

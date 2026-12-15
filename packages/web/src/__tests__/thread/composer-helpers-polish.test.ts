@@ -142,6 +142,47 @@ describe("CompletionMenu", () => {
     expect(wrapper.findAll('[role="option"]')).toHaveLength(0);
   });
 
+  it("shows an honest loading state instead of an empty match while commands arrive", () => {
+    i18n.global.locale.value = "zh-CN";
+    const wrapper = mount(CompletionMenu, {
+      props: { open: true, items: [], activeIndex: 0, loading: true },
+    });
+    expect(wrapper.get('[role="listbox"]').attributes("aria-busy")).toBe("true");
+    expect(wrapper.get('[data-test="completion-menu-loading"]').text()).toContain("正在加载命令");
+    expect(wrapper.find('[data-test="completion-menu-empty"]').exists()).toBe(false);
+    const localized = mount(CompletionMenu, {
+      props: { open: true, items: [], activeIndex: 0, loading: true },
+    });
+    i18n.global.locale.value = "en";
+    const english = mount(CompletionMenu, {
+      props: { open: true, items: [], activeIndex: 0, loading: true },
+    });
+    expect(english.get('[data-test="completion-menu-loading"]').text()).toContain("Loading commands");
+    localized.unmount();
+    english.unmount();
+  });
+
+  it("keeps long command descriptions readable in the active detail card", () => {
+    const description = "Deploys the current branch to the selected staging cluster after running the complete verification suite and waiting for every approval.";
+    const wrapper = mount(CompletionMenu, {
+      props: {
+        open: true,
+        activeIndex: 0,
+        items: [completionItem({
+          id: "command:deploy",
+          label: "/deploy",
+          insert: "/deploy",
+          kind: "command",
+          description,
+        })],
+      },
+    });
+    const detail = wrapper.get('[data-test="completion-active-detail"]');
+    expect(detail.text()).toContain("/deploy");
+    expect(detail.text()).toContain(description);
+    expect(wrapper.get('.completion-detail').attributes("title")).toBe(description);
+  });
+
   it("localizes group labels without changing the original test hooks", () => {
     i18n.global.locale.value = "zh-CN";
     const wrapper = mount(CompletionMenu, {

@@ -174,11 +174,98 @@ describe("completion query helpers", () => {
       end: 3,
     });
     expect(completionQueryAt("hello\n/he", 9, ["/"])).toMatchObject({ trigger: "/", query: "he", start: 6 });
-    expect(completionQueryAt("hello /he", 9, ["/"])).toBeNull();
+    // A slash token after whitespace is a command, not a path.
+    expect(completionQueryAt("hello /he", 9, ["/"])).toMatchObject({ trigger: "/", query: "he", start: 6 });
+    expect(completionQueryAt("use /help now", 13, ["/"])).toBeNull();
+    // URLs and relative paths never open the slash menu.
+    expect(completionQueryAt("https://example.com", 20, ["/"])).toBeNull();
+    expect(completionQueryAt("src/foo/bar", 11, ["/"])).toBeNull();
+    expect(completionQueryAt("./scripts/run", 13, ["/"])).toBeNull();
+    expect(completionQueryAt("/etc/hosts", 10, ["/"])).toBeNull();
     expect(completionQueryAt("hi @rev", 7, ["@"])).toMatchObject({ trigger: "@", query: "rev", start: 3 });
     expect(completionQueryAt("mail@example", 12, ["@"])).toBeNull();
-    expect(completionQueryAt("use /help now", 13, ["/"])).toBeNull();
     expect(completionQueryAt("tag #one", 8, ["#"])).toMatchObject({ trigger: "#", query: "one" });
+  });
+
+  it("tiers exact, alias, prefix, boundary, substring, fuzzy and description matches", async () => {
+    const registry = new CompletionRegistry();
+    const commands = [
+      { name: "statusbar", description: "Prefix match" },
+      { name: "guide", description: "Print help for commands" },
+      { name: "autohelp", description: "Substring match" },
+      { name: "assist", aliases: ["help"], description: "Alias match" },
+      { name: "my-help", description: "Boundary match" },
+      { name: "helper", description: "Prefix row" },
+      { name: "h_e_l_p", description: "Fuzzy match" },
+      { name: "help", description: "Exact row" },
+    ];
+    const items = await registry.complete("/", "help", { commands }, 0, 5);
+    expect(items.map((item) => item.label.replace(/^\//, ""))).toEqual([
+      "help",
+      "assist",
+      "helper",
+      "my-help",
+      "autohelp",
+      "h_e_l_p",
+      "guide",
+    ]);
+  });
+
+  it("supports Chinese and English name and description search across sources", async () => {
+    const registry = new CompletionRegistry();
+    const items = await registry.complete("/", "摘要", {
+      commands: [
+        { name: "总结", description: "梳理当前会话要点" },
+        { name: "digest", description: "生成中文摘要并附引用" },
+        { name: "review", description: "Review code without touching files" },
+      ],
+    }, 0, 2);
+    expect(items.map((item) => item.label)).toEqual(["/digest"]);
+    const english = await registry.complete("/", "review", {
+      commands: [{ name: "audit", description: "Review code without touching files" }],
+    }, 0, 2);
+    expect(english.map((item) => item.label)).toEqual(["/audit"]);
+    const chineseName = await registry.complete("/", "总结", {
+      commands: [{ name: "总结", description: "梳理当前会话要点" }],
+    }, 0, 2);
+    expect(chineseName.map((item) => item.label)).toEqual(["/总结"]);
+  });
+
+  it("does not truncate a large catalog at 24 rows", async () => {
+    const registry = new CompletionRegistry();
+    const commands = Array.from({ length: 30 }, (_, index) => ({
+      name: `cmd-${String(index).padStart(2, "0")}`,
+      description: `Command ${index}`,
+    }));
+    const items = await registry.complete("/", "cmd", { commands }, 0, 4);
+    expect(items).toHaveLength(30);
+  });
+
+  it("does not let a short Latin query match every description", async () => {
+    const registry = new CompletionRegistry();
+    const items = await registry.complete("/", "d", {
+      commands: [
+        { name: "deploy", description: "Ship the app" },
+        { name: "help", description: "List every registered command" },
+        { name: "status", description: "Show the bound Thread and runtime health" },
+      ],
+    }, 0, 2);
+    expect(items.map((item) => item.label)).toEqual(["/deploy"]);
+    const short = await registry.complete("/", "he", {
+      commands: [
+        { name: "help", description: "List every registered command" },
+        { name: "status", description: "Show the bound Thread and runtime health" },
+      ],
+    }, 0, 2);
+    expect(short.map((item) => item.label)).toEqual(["/help"]);
+  });
+
+  it("preserves equal-score catalog order for display", async () => {
+    const registry = new CompletionRegistry();
+    const items = await registry.complete("/", "", {
+      commands: [{ name: "beta" }, { name: "alpha" }, { name: "gamma" }],
+    }, 0, 1);
+    expect(items.map((item) => item.label)).toEqual(["/beta", "/alpha", "/gamma"]);
   });
 
   it("replaces only the active token and adds a space only when the item wants one", () => {

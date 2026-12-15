@@ -1601,6 +1601,84 @@ describe("thread store slash commands", () => {
     release();
     await pending;
   });
+
+  it("keeps per-agent capabilities and loading state isolated on one execution instance", async () => {
+    const gate = deferred<{ models: []; efforts: {}; commands: Record<string, unknown> }>();
+    let calls = 0;
+    const fake = fakeClient({
+      "threads.get": (input) => {
+        const { threadId } = input as { threadId: string };
+        return {
+          thread: makeThread({
+            id: threadId,
+            executionDriver: threadId === "t1" ? "codex" : "claude",
+            workspaceId: "w1",
+          }),
+        };
+      },
+      "runtime.capabilities.get": (input) => {
+        const agent = (input as { agent: string }).agent;
+        if (agent === "codex" && !calls++) return gate.promise;
+        return {
+          models: [],
+          efforts: {},
+          commands: { items: [{ name: `${agent}-cmd`, description: agent }] },
+        };
+      },
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scopeA);
+    await store.loadThread(scopeB);
+    const pending = store.loadCapabilities(scopeA, { agent: "codex", workspace: "w1" });
+    expect(store.capabilitiesLoadingFor(scopeA)).toBe(true);
+    expect(store.capabilitiesLoadingFor(scopeB)).toBe(false);
+    expect(store.capabilitiesFor(scopeA)).toBeUndefined();
+    gate.resolve({ models: [], efforts: {}, commands: { items: [{ name: "codex-cmd", description: "codex" }] } });
+    await pending;
+    expect(store.capabilitiesLoadingFor(scopeA)).toBe(false);
+
+    await store.loadCapabilities(scopeB, { agent: "claude", workspace: "w1" });
+    expect(store.capabilitiesFor(scopeA)?.commands).toMatchObject({ items: [{ name: "codex-cmd" }] });
+    expect(store.capabilitiesFor(scopeB)?.commands).toMatchObject({ items: [{ name: "claude-cmd" }] });
+  });
+
+  it("refreshes agent commands when a live prompt.commands trace arrives", async () => {
+    let calls = 0;
+    const fake = fakeClient({
+      "threads.get": () => ({
+        thread: makeThread({ id: "t1", executionDriver: "codex", workspaceId: "w1" }),
+      }),
+      "runtime.capabilities.get": () => {
+        calls += 1;
+        return {
+          models: [],
+          efforts: {},
+          commands: { items: [{ name: calls === 1 ? "old" : "fresh", description: "cmd" }] },
+        };
+      },
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scopeA);
+    await store.loadCapabilities(scopeA, { agent: "codex", workspace: "w1" });
+    expect(store.capabilitiesFor(scopeA)?.commands).toMatchObject({ items: [{ name: "old" }] });
+
+    store.ingest({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "t1",
+      seq: 1,
+      event: makeEvent("t1", 1, {
+        kind: "trace",
+        payload: { stream: { type: "prompt.commands", commands: [{ name: "fresh", description: "cmd" }] } },
+      }),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await nextTick();
+    expect(calls).toBe(2);
+    expect(fake.calls.filter((entry) => entry.name === "runtime.capabilities.get").at(-1)?.input)
+      .toMatchObject({ refresh: true, agent: "codex", workspace: "w1" });
+    expect(store.capabilitiesFor(scopeA)?.commands).toMatchObject({ items: [{ name: "fresh" }] });
+  });
 });
 
 describe("thread store driver resolution", () => {
