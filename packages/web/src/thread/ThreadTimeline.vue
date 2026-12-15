@@ -411,10 +411,20 @@ function renderedGroupKey(event: ThreadEvent): string | null {
 }
 function isRenderedMessage(event: ThreadEvent): boolean { return event.kind === "message" && !messageOwn(event); }
 
+/** One open group of interleaved trace/message events that belong to the same
+ *  member of the same turn. Concurrent group turns arrive interleaved
+ *  (B thought, B tool, A thought, A tool, B tool, A answer, B answer), so
+ *  grouping only adjacent events would split each member into several ghost
+ *  rows. A group holds its first position in the timeline and keeps collecting
+ *  its member's later events until a real boundary closes it. */
+interface PendingGroup {
+  key: string;
+  events: ThreadEvent[];
+}
+
 function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
-  const rows: TimelineRow[] = [];
-  let group: ThreadEvent[] = [];
-  let groupKey = "";
+  const slots: Array<{ row?: TimelineRow; group?: PendingGroup }> = [];
+  const open = new Map<string, PendingGroup>();
   const revisedByTurn = new Map<string, string>();
   for (const event of events) {
     const data = payload(event);
@@ -430,45 +440,69 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
   // `switch.set` is configuration, not a mid-conversation handoff, so only a
   // switch after real dialogue earns a divider.
   let hasConversation = false;
-  const flush = (): void => {
-    if (group.length === 0) return;
-    const last = group[group.length - 1]!;
-    const messages = group.filter(isRenderedMessage);
-    const traces = group.filter((event) => event.kind === "trace" && DISPLAY_TRACE_TYPES.has(timelinePart(event).streamType ?? ""));
+  const pushRow = (row: TimelineRow): void => {
+    slots.push({ row });
+  };
+  const buildGroupRow = (group: PendingGroup): TimelineRow | undefined => {
+    const { events: groupEvents, key: groupKey } = group;
+    if (groupEvents.length === 0) return undefined;
+    const last = groupEvents[groupEvents.length - 1]!;
+    const messages = groupEvents.filter(isRenderedMessage);
+    const traces = groupEvents.filter((event) => event.kind === "trace" && DISPLAY_TRACE_TYPES.has(timelinePart(event).streamType ?? ""));
     const streamType = timelinePart(last).streamType;
     const streamActive = messages.length === 0 && last.id === props.events.at(-1)?.id
       && (streamType === "prompt.segment" || streamType === "prompt.thought");
     const parts = turnPartsFromEvents(traces, streamActive)
       .filter((part) => part.type !== "usage" && part.type !== "unknown");
-    if (parts.length === 0 && messages.length === 0) return;
+    if (parts.length === 0 && messages.length === 0) return undefined;
     const event = messages.at(-1) ?? last;
-    rows.push({
-      key: `group:${groupKey}:${group[0]!.id}`,
+    return {
+      key: `group:${groupKey}:${groupEvents[0]!.id}`,
       kind: messages.length > 0 ? "message" : "trace",
       event,
-      events: group,
+      events: groupEvents,
       parts,
       context: contextFor(event),
       display: messages.length > 0 ? (parts.length > 0 ? "merged" : "message") : "parts",
       own: false,
-    });
-    hasConversation = true;
-    group = [];
-    groupKey = "";
+    };
+  };
+  /** A real boundary (own message, plugin card, switch, failure, summary)
+   *  settles every open group in place; later events for the same member start
+   *  a new group after it. */
+  const closeGroups = (): void => {
+    if (open.size === 0) return;
+    for (const slot of slots) {
+      if (!slot.group) continue;
+      const row = buildGroupRow(slot.group);
+      if (row) {
+        slot.row = row;
+        hasConversation = true;
+      }
+      delete slot.group;
+    }
+    open.clear();
+  };
+  const groupFor = (key: string): void => {
+    const existing = open.get(key);
+    if (existing) return;
+    const group: PendingGroup = { key, events: [] };
+    open.set(key, group);
+    slots.push({ group });
   };
   for (const event of events) {
     const context = contextFor(event);
     const card = failedPluginCards.value.has(event.id) ? null : pluginHost?.matchTimelineCard(event, context) ?? null;
     if (card) {
-      flush();
-      rows.push({ key: `plugin:${event.id}:${card.id}`, kind: event.kind, event, card, context });
+      closeGroups();
+      pushRow({ key: `plugin:${event.id}:${card.id}`, kind: event.kind, event, card, context });
       if (event.kind === "message" || DISPLAY_TRACE_TYPES.has(context.streamType ?? "")) hasConversation = true;
       continue;
     }
     if (event.kind === "message") {
       const own = messageOwn(event);
       if (own) {
-        flush();
+        closeGroups();
         const turnId = turnIdForEvent(event);
         const revisedText = turnId ? revisedByTurn.get(turnId) : undefined;
         const effectiveEvent = revisedText !== undefined
@@ -479,7 +513,7 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
         const measure = collapsible && needsMeasurementFor(effectiveEvent)
           ? collapseMeasurementFor(effectiveEvent)
           : null;
-        rows.push({
+        pushRow({
           key: `event:${event.id}`,
           kind: "message",
           event: effectiveEvent,
@@ -496,14 +530,13 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
       }
       const key = renderedGroupKey(event);
       if (!key || pluginHost?.hasOverride("message", true)) {
-        flush();
-        rows.push({ key: `event:${event.id}`, kind: "message", event, context, display: "message", own: false });
+        closeGroups();
+        pushRow({ key: `event:${event.id}`, kind: "message", event, context, display: "message", own: false });
         hasConversation = true;
         continue;
       }
-      if (group.length > 0 && groupKey !== key) flush();
-      if (group.length === 0) groupKey = key;
-      group.push(event);
+      groupFor(key);
+      open.get(key)!.events.push(event);
       continue;
     }
     // Settled questions keep their place in the timeline after the card is
@@ -520,22 +553,22 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
       // drawn, and the surrounding message group is left unbroken because no
       // timeline row appears at this position.
       if (closed.id === props.settledInteractionId) continue;
-      flush();
-      rows.push({ key: `event:${event.id}`, kind: "interaction", event, context, display: "question-closed", closed, own: false });
+      closeGroups();
+      pushRow({ key: `event:${event.id}`, kind: "interaction", event, context, display: "question-closed", closed, own: false });
       hasConversation = true;
       continue;
     }
     if (event.kind === "switch") {
-      flush();
+      closeGroups();
       const target = switchTarget(event);
       if (hasConversation && target) {
-        rows.push({ key: `event:${event.id}`, kind: "switch", event, context, display: "switch", own: false });
+        pushRow({ key: `event:${event.id}`, kind: "switch", event, context, display: "switch", own: false });
       }
       continue;
     }
     if (isFailureEvent(event)) {
-      flush();
-      rows.push({ key: `event:${event.id}`, kind: event.kind, event, context, display: "failure", own: false, retryDraft: retryDraftFor(event) });
+      closeGroups();
+      pushRow({ key: `event:${event.id}`, kind: event.kind, event, context, display: "failure", own: false, retryDraft: retryDraftFor(event) });
       hasConversation = true;
       continue;
     }
@@ -549,34 +582,32 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
       if (DISPLAY_TRACE_TYPES.has(streamType)) {
         const key = renderedGroupKey(event);
         if (key && !pluginHost?.hasOverride("trace", true)) {
-          if (group.length > 0 && key !== groupKey) flush();
-          if (group.length === 0) groupKey = key;
-          group.push(event);
+          groupFor(key);
+          open.get(key)!.events.push(event);
           continue;
         }
         const traceKey = `${event.turnId ?? "turn"}\0${memberIdForEvent(event) ?? ""}\0${event.workItemId ?? ""}`;
-        if (group.length > 0 && traceKey !== groupKey) flush();
-        if (group.length === 0) groupKey = traceKey;
-        group.push(event);
+        groupFor(traceKey);
+        open.get(traceKey)!.events.push(event);
         continue;
       }
       const title = explicitTitle(event);
       if (title) {
-        flush();
-        rows.push({ key: `event:${event.id}`, kind: "trace", event, context, display: "summary", own: false });
+        closeGroups();
+        pushRow({ key: `event:${event.id}`, kind: "trace", event, context, display: "summary", own: false });
         hasConversation = true;
       }
       continue;
     }
     const title = explicitTitle(event);
     if (title) {
-      flush();
-      rows.push({ key: `event:${event.id}`, kind: event.kind, event, context, display: "summary", own: false });
+      closeGroups();
+      pushRow({ key: `event:${event.id}`, kind: event.kind, event, context, display: "summary", own: false });
       hasConversation = true;
     }
   }
-  flush();
-  return rows;
+  closeGroups();
+  return slots.flatMap((slot) => slot.row ? [slot.row] : []);
 }
 const rows = computed(() => {
   void pluginHost?.revision.value;

@@ -555,3 +555,75 @@ describe("real stream regression", () => {
     expect(replyRow.get('[data-test="timeline-worked-label"]').text()).toBe("已工作 7 秒");
   });
 });
+
+describe("interleaved concurrent group stream", () => {
+  it("keeps exactly two replies when two members' events interleave", async () => {
+    // The real concurrent order a two-member group produces: each member's
+    // thought/tool/answer frames arrive interleaved, not in two clean blocks.
+    const events = realStreamLike([
+      started("turn-g", 1, 0, "w-a"),
+      started("turn-g", 2, 1, "w-b"),
+      trace("turn-g", 3, 2, { type: "prompt.thought", text: "B thinking" }, "w-b", "member-b"),
+      trace("turn-g", 4, 3, {
+        type: "prompt.tool_event",
+        event: { toolCallId: "tool-b1", title: "Read b.ts", kind: "read", status: "running" },
+      }, "w-b", "member-b"),
+      trace("turn-g", 5, 4, { type: "prompt.thought", text: "A thinking" }, "w-a", "member-a"),
+      trace("turn-g", 6, 5, {
+        type: "prompt.tool_event",
+        event: { toolCallId: "tool-a1", title: "Read a.ts", kind: "read", status: "running" },
+      }, "w-a", "member-a"),
+      trace("turn-g", 7, 6, {
+        type: "prompt.tool_event",
+        event: { toolCallId: "tool-b2", title: "Run b tests", kind: "shell", status: "success" },
+      }, "w-b", "member-b"),
+      trace("turn-g", 8, 7, { type: "prompt.segment", text: "A final answer" }, "w-a", "member-a"),
+      settled("turn-g", 9, 8, { workItemId: "w-a", turnTerminal: false, status: "running" }),
+      trace("turn-g", 10, 9, { type: "prompt.segment", text: "B final answer" }, "w-b", "member-b"),
+      settled("turn-g", 11, 12, { workItemId: "w-b", turnTerminal: true }),
+    ]);
+    const wrapper = mountTimeline(events, { kind: "group", locale: "zh" });
+    const replies = wrapper.findAll('[data-test="timeline-agent-reply"]');
+    expect(replies).toHaveLength(2);
+
+    // Collapsed by default: each row shows only its own answer plus its own
+    // duration, and no ghost row carries a duplicated label.
+    for (const reply of replies) {
+      expect(reply.findAll('[data-test="timeline-worked-label"]')).toHaveLength(1);
+      expect(reply.get('[data-test="timeline-work-process"]').isVisible()).toBe(false);
+    }
+    // Rows hold the position of their member's first event: B's first frame is
+    // seq 3, so B's row comes first and A's follows.
+    const bReply = replies[0]!;
+    const aReply = replies[1]!;
+    const labels = replies.map((reply) => reply.get('[data-test="timeline-worked-label"]').text());
+    expect(labels).toEqual(["已工作 11 秒", "已工作 8 秒"]);
+    expect(bReply.text()).toContain("B final answer");
+    expect(bReply.text()).not.toContain("A final answer");
+    expect(aReply.text()).toContain("A final answer");
+    expect(aReply.text()).not.toContain("B final answer");
+
+    // Expanded: each member keeps its own thought and tool history.
+    for (const reply of replies) await reply.get('[data-test="timeline-work-divider"]').trigger("click");
+    const bProcess = bReply.get('[data-test="timeline-work-process"]');
+    expect(bProcess.text()).toContain("Read b.ts");
+    expect(bProcess.text()).toContain("Run b tests");
+    expect(bProcess.text()).not.toContain("A thinking");
+    expect(bProcess.text()).not.toContain("Read a.ts");
+    const aProcess = aReply.get('[data-test="timeline-work-process"]');
+    expect(aProcess.text()).toContain("Read a.ts");
+    expect(aProcess.text()).not.toContain("B thinking");
+    expect(aProcess.text()).not.toContain("Run b tests");
+    // Each member's thought text lives in its own reasoning body.
+    await bProcess.get('[data-test="reasoning-toggle"]').trigger("click");
+    await aProcess.get('[data-test="reasoning-toggle"]').trigger("click");
+    expect(bProcess.get('[data-test="reasoning-body"]').text()).toBe("B thinking");
+    expect(aProcess.get('[data-test="reasoning-body"]').text()).toBe("A thinking");
+  });
+
+  /** Identity helper: the interleaved fixture above is already ordered as the
+   *  real stream delivers it. */
+  function realStreamLike(events: ThreadEvent[]): ThreadEvent[] {
+    return events;
+  }
+});
