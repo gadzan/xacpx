@@ -5,6 +5,7 @@ import { workspace, agent, config } from "./workspace";
 import { orchestration, coordinatorPrompt, workerPrompt, later, scheduledRender } from "./orchestration";
 import { cli, cliUpdate, channelCli, pluginCli, migrate, misc } from "./cli";
 import { help } from "./help";
+import { team } from "./team";
 
 export const zh = {
   common,
@@ -31,4 +32,5 @@ export const zh = {
   migrate,
   misc,
   help,
+  team,
 } satisfies Messages;
