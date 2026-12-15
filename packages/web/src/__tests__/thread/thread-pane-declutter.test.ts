@@ -83,9 +83,13 @@ describe("thread pane declutter", () => {
     expect(wrapper.find('[data-test="thread-policy"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="thread-policy-panel"]').exists()).toBe(false);
     expect(wrapper.find(".thread-pane-panel").exists()).toBe(false);
-    // The two Bot actions explain themselves.
-    expect(wrapper.get('[data-test="bot-glance-button"]').text()).toContain("Overview");
-    expect(wrapper.get('[data-test="thread-persona"]').text()).toContain("Settings");
+    // The two Bot actions explain themselves on hover and to assistive tech.
+    expect(wrapper.get('[data-test="bot-glance-button"]').text()).toBe("");
+    expect(wrapper.get('[data-test="bot-glance-button"]').attributes("title")).toBe("Bot overview");
+    expect(wrapper.get('[data-test="bot-glance-button"]').attributes("aria-label")).toBe("Bot overview");
+    expect(wrapper.get('[data-test="thread-persona"]').text()).toBe("");
+    expect(wrapper.get('[data-test="thread-persona"]').attributes("title")).toBe("Bot settings");
+    expect(wrapper.get('[data-test="thread-persona"]').attributes("aria-label")).toBe("Bot settings");
   });
 
   it("opens the worktree as a body-level drawer and closes it with Escape or the backdrop", async () => {
@@ -162,7 +166,8 @@ describe("thread pane declutter", () => {
     await flushPromises();
     expect(fake.calls.some((call) => call.name === "threads.get" && (call.input as { threadId?: string })?.threadId === "group-1")).toBe(true);
     expect(fake.calls.some((call) => call.name === "participants.list")).toBe(true);
-    expect(wrapper.get('[data-test="thread-members"]').text()).toContain("Members");
+    expect(wrapper.get('[data-test="thread-members"]').attributes("title")).toContain("Members");
+    expect(wrapper.get('[data-test="thread-members"]').attributes("aria-label")).toContain("Members");
     void pane;
     await wrapper.get('[data-test="thread-members"]').trigger("click");
     await flushPromises();

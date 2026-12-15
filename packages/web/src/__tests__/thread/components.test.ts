@@ -189,8 +189,12 @@ describe("ThreadHeader", () => {
         adapter: adapterFor("group"),
       },
     });
-    expect(wrapper.get('[data-test="thread-members"]').text()).toContain("Members 0");
-    expect(wrapper.get('[data-test="thread-policy"]').text()).toContain("Settings");
+    expect(wrapper.get('[data-test="thread-members"]').text()).toBe("");
+    expect(wrapper.get('[data-test="thread-members"]').attributes("title")).toBe("Members 0");
+    expect(wrapper.get('[data-test="thread-members"]').attributes("aria-label")).toBe("Members 0");
+    expect(wrapper.get('[data-test="thread-policy"]').text()).toBe("");
+    expect(wrapper.get('[data-test="thread-policy"]').attributes("title")).toBe("Group settings");
+    expect(wrapper.get('[data-test="thread-policy"]').attributes("aria-label")).toBe("Group settings");
     expect(wrapper.find('[data-test="group-avatar-stack"]').exists()).toBe(true);
     await wrapper.get('[data-test="thread-more-toggle"]').trigger("click");
     await nextTick();
@@ -209,7 +213,9 @@ describe("ThreadHeader", () => {
         adapter: adapterFor("direct"),
       },
     });
-    expect(wrapper.get('[data-test="thread-persona"]').text()).toContain("Settings");
+    expect(wrapper.get('[data-test="thread-persona"]').text()).toBe("");
+    expect(wrapper.get('[data-test="thread-persona"]').attributes("title")).toBe("Bot settings");
+    expect(wrapper.get('[data-test="thread-persona"]').attributes("aria-label")).toBe("Bot settings");
     expect(wrapper.find('[data-test="topic-switcher"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="thread-worktree"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="thread-policy"]').exists()).toBe(false);

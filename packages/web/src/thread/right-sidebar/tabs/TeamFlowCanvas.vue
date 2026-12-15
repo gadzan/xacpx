@@ -279,6 +279,7 @@ function closeModal(): void {
               class="team-flow-modal-close"
               data-test="team-flow-board-modal-close"
               :aria-label="t('team.flow.close')"
+              :title="t('team.flow.close')"
               @click="closeModal"
             >
               <X :size="15" aria-hidden="true" />

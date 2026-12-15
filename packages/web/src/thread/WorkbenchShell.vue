@@ -344,7 +344,7 @@ const moreMenu = ref<HTMLElement | null>(null);
 const ui = (zh: string, en: string): string => (activeLocale.value === "zh" ? zh : en);
 const commandShortcut = computed(() => (isApplePlatform.value ? "⌘K" : "Ctrl+K"));
 const helpShortcut = computed(() => (isApplePlatform.value ? "⌘/" : "Ctrl+/"));
-const commandTitle = computed(() => ui("搜索与快速跳转", "Search and quick jump"));
+const commandTitle = computed(() => `${ui("搜索与快速跳转", "Search and quick jump")} (${commandShortcut.value})`);
 const moreTitle = computed(() => ui("更多工具与偏好", "More tools & preferences"));
 const inboxTitle = computed(() => ui("待你处理", "Needs you"));
 const inboxCount = computed(() => inbox.entries.value.length);
@@ -1992,7 +1992,8 @@ onBeforeUnmount(() => {
         </PluginSlot>
 
         <div class="workbench-toolbar-group workbench-toolbar-actions">
-          <!-- Search / quick jump: the one control that is never a bare glyph. -->
+          <!-- Icon-first chrome: every action is a compact glyph with a native
+               title + aria-label; conversation identity stays as text. -->
           <button
             type="button"
             class="workbench-capsule workbench-command"
@@ -2001,9 +2002,7 @@ onBeforeUnmount(() => {
             :aria-label="commandTitle"
             @click="openPalette"
           >
-            <Search :size="14" />
-            <span class="workbench-capsule-label">{{ ui('跳转', 'Jump') }}</span>
-            <kbd class="workbench-kbd">{{ commandShortcut }}</kbd>
+            <Search :size="16" aria-hidden="true" />
           </button>
 
           <!-- Needs you only takes a topbar slot while it has something to say. -->
@@ -2018,14 +2017,13 @@ onBeforeUnmount(() => {
             :aria-pressed="inboxOpen"
             @click="inboxOpen = !inboxOpen"
           >
-            <Inbox :size="14" />
-            <span class="workbench-capsule-label">{{ ui('待处理', 'Needs you') }}</span>
-            <span v-if="inboxCount" class="workbench-count" data-test="workbench-inbox-count">
+            <Inbox :size="16" aria-hidden="true" />
+            <span v-if="inboxCount" class="workbench-count" data-test="workbench-inbox-count" aria-hidden="true">
               <Transition name="ui-badge-pop" mode="out-in"><span :key="inboxCount">{{ inboxCount }}</span></Transition>
             </span>
           </button>
 
-          <!-- The tools this conversation needs right now, each one saying what it is. -->
+          <!-- The tools this conversation needs right now, each one naming itself on hover. -->
           <button
             v-if="activeScope"
             type="button"
@@ -2036,7 +2034,7 @@ onBeforeUnmount(() => {
             :aria-label="(isMobile ? filesOpen : filesTabOpen) ? t('hideFiles') : t('showFiles')"
             :aria-pressed="isMobile ? filesOpen : filesTabOpen"
             @click="toggleFiles"
-          ><FolderTree :size="14" /><span class="workbench-capsule-label">{{ ui('文件', 'Files') }}</span></button>
+          ><FolderTree :size="16" aria-hidden="true" /></button>
           <button
             v-if="activeScope || $slots.terminal"
             type="button"
@@ -2047,7 +2045,7 @@ onBeforeUnmount(() => {
             :aria-label="t('toggleTerminal')"
             :aria-pressed="isMobile ? tool === 'terminal' : terminalTabOpen"
             @click="toggleTerminal"
-          ><TerminalSquare :size="14" /><span class="workbench-capsule-label">{{ ui('终端', 'Terminal') }}</span></button>
+          ><TerminalSquare :size="16" aria-hidden="true" /></button>
           <!-- Desktop stays in the menu until it is open; then it lights up here
                and one more press takes it back down. -->
           <button
@@ -2059,7 +2057,7 @@ onBeforeUnmount(() => {
             :aria-label="t('toggleDesktop')"
             aria-pressed="true"
             @click="openTool('desktop')"
-          ><Monitor :size="14" /><span class="workbench-capsule-label">{{ ui('桌面', 'Desktop') }}</span></button>
+          ><Monitor :size="16" aria-hidden="true" /></button>
           <!-- One control for the docked panel that holds files, terminals and
                (later waves) reviews beside the conversation. -->
           <button
@@ -2073,9 +2071,8 @@ onBeforeUnmount(() => {
             :aria-pressed="rsbOpen"
             @click="toggleRightSidebar"
           >
-            <PanelRightClose v-if="rsbOpen" :size="14" />
-            <PanelRightOpen v-else :size="14" />
-            <span class="workbench-capsule-label">{{ ui('侧栏', 'Panel') }}</span>
+            <PanelRightClose v-if="rsbOpen" :size="16" aria-hidden="true" />
+            <PanelRightOpen v-else :size="16" aria-hidden="true" />
           </button>
 
           <div ref="moreWrap" class="workbench-more">
@@ -2223,11 +2220,18 @@ onBeforeUnmount(() => {
             :aria-label="pwaUpdateLabel"
             @click="applyPwaUpdate"
           >
-            <RefreshCw :size="15" />
-            <span class="workbench-pwa-update-label">{{ pwaUpdateLabel }}</span>
+            <RefreshCw :size="16" aria-hidden="true" />
           </button>
-          <button v-if="defaultCreateKind" type="button" class="workbench-new" data-test="workbench-new" @click="openCreate(defaultCreateKind)">
-            <Plus :size="15" /> {{ t('newThread') }}
+          <button
+            v-if="defaultCreateKind"
+            type="button"
+            class="workbench-new"
+            data-test="workbench-new"
+            :title="t('newThreadAria')"
+            :aria-label="t('newThreadAria')"
+            @click="openCreate(defaultCreateKind)"
+          >
+            <Plus :size="16" aria-hidden="true" />
           </button>
           <PluginSlot name="topbar.right" :context="workbenchContext" />
         </div>
@@ -2279,10 +2283,11 @@ onBeforeUnmount(() => {
         type="button"
         class="mobile-new-fab"
         data-test="workbench-new"
-        :aria-label="t('newThread')"
+        :title="t('newThreadAria')"
+        :aria-label="t('newThreadAria')"
         @click="openCreate(defaultCreateKind)"
       >
-        <Plus :size="19" /><span>{{ t('newThread') }}</span>
+        <Plus :size="19" aria-hidden="true" />
       </button>
 
       <PluginSlot name="workbench.view" :context="workbenchContext">
@@ -2352,6 +2357,7 @@ onBeforeUnmount(() => {
                     type="button"
                     class="workbench-icon danger"
                     :data-test="`workbench-pane-close-${index}`"
+                    :title="t('closePane')"
                     :aria-label="t('closePane')"
                     @click.stop="closePane(index)"
                   ><X :size="14" /></button>
@@ -2380,7 +2386,7 @@ onBeforeUnmount(() => {
               <section v-if="tool && (isMobile || tool === 'desktop')" class="workbench-tool-panel" :tabindex="isMobile ? -1 : undefined" :data-test="`workbench-tool-panel-${tool}`">
                 <header class="workbench-tool-panel-header">
                   <strong>{{ tool === 'terminal' ? t('terminal') : t('desktop') }}</strong>
-                  <button type="button" class="workbench-icon" :data-test="isMobile ? `workbench-tool-${tool}` : undefined" :aria-label="t('closeTool')" @click="tool = null"><X :size="14" /></button>
+                  <button type="button" class="workbench-icon" :data-test="isMobile ? `workbench-tool-${tool}` : undefined" :title="t('closeTool')" :aria-label="t('closeTool')" @click="tool = null"><X :size="14" /></button>
                 </header>
                 <div v-if="tool === 'terminal'" class="workbench-terminal-tabs" data-test="workbench-terminal-tabs" role="tablist" :aria-label="t('terminal')">
                   <div
@@ -2990,23 +2996,21 @@ onBeforeUnmount(() => {
   color: var(--fg);
 }
 
-/* A labelled capsule: icon + word (+ an optional shortcut). It reads as a
-   control even before you point at it, which is the whole point of the bar. */
+/* Icon-first toolbar control: one 30px glyph, with its explanation on hover
+   (native title) and for assistive tech (aria-label). */
 .workbench-capsule {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
+  position: relative;
+  display: inline-grid;
+  width: 1.875rem;
+  height: 1.875rem;
   min-height: 1.875rem;
   flex: none;
+  place-items: center;
   border: 0;
-  border-radius: var(--r-pill);
+  border-radius: 0.5rem;
   background: transparent;
   color: var(--fg-muted);
-  padding: 0 0.5625rem;
-  font: inherit;
-  font-size: 0.75rem;
-  font-weight: 600;
-  white-space: nowrap;
+  padding: 0;
   cursor: pointer;
   transition:
     background-color var(--dur-fast) var(--ease),
@@ -3016,7 +3020,6 @@ onBeforeUnmount(() => {
 .workbench-capsule:hover { background: var(--fill-hover); color: var(--fg); }
 .workbench-capsule.active { background: var(--accent-soft); color: var(--accent); }
 .workbench-capsule:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.workbench-capsule-label { line-height: 1; }
 .workbench-kbd {
   flex: none;
   padding: 0.0625rem 0.3125rem;
@@ -3026,7 +3029,6 @@ onBeforeUnmount(() => {
   font: 600 0.625rem/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
   letter-spacing: -0.02em;
 }
-.workbench-capsule.active .workbench-kbd { background: transparent; color: var(--accent); }
 
 .workbench-icon {
   display: inline-grid;
@@ -3152,55 +3154,43 @@ onBeforeUnmount(() => {
 }
 @media (max-width: 1220px) {
   .workbench-title { max-width: 9rem; }
-  .workbench-command .workbench-capsule-label { display: none; }
 }
 
 .workbench-count {
+  position: absolute;
+  top: -0.25rem;
+  right: -0.25rem;
   display: inline-grid;
-  min-width: 1.125rem;
-  height: 1.125rem;
+  min-width: 1rem;
+  height: 1rem;
   place-items: center;
-  padding: 0 0.3125rem;
+  padding: 0 0.25rem;
   border-radius: 999px;
   background: var(--accent);
+  box-shadow: 0 0 0 2px var(--raised);
   color: var(--on-accent);
-  font-size: 0.625rem;
+  font-size: 0.5625rem;
   font-weight: 700;
   line-height: 1;
 }
 .workbench-pwa-update {
-  display: inline-flex;
-  width: auto;
-  gap: 0.375rem;
-  padding: 0 0.5rem;
   color: var(--success);
-  font-size: 0.75rem;
 }
 .workbench-pwa-update:hover {
   color: var(--fg);
 }
-@media (max-width: 1023px) {
-  .workbench-pwa-update {
-    width: 1.875rem;
-    padding: 0;
-  }
-  .workbench-pwa-update-label {
-    display: none;
-  }
-}
 .workbench-new {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3125rem;
+  display: inline-grid;
+  width: 1.875rem;
+  height: 1.875rem;
   min-height: 1.875rem;
+  place-items: center;
+  flex: none;
   border: 0;
   border-radius: 0.5rem;
   background: var(--accent-soft);
   color: var(--accent);
-  padding: 0 0.625rem;
-  font: inherit;
-  font-size: 0.75rem;
-  font-weight: 600;
+  padding: 0;
   cursor: pointer;
   transition:
     background-color var(--dur-fast) var(--ease),

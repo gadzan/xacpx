@@ -386,7 +386,7 @@ const overrideContextKey = computed(() => [
             :aria-label="copy('Bot settings', 'Bot 设置')"
             :title="copy('Bot settings', 'Bot 设置')"
             @click="emit('persona')"
-          ><Settings2 :size="15" aria-hidden="true" /><span>{{ copy("Settings", "设置") }}</span></button>
+          ><Settings2 :size="15" aria-hidden="true" /></button>
           <button
             v-if="showMembers"
             type="button"
@@ -395,7 +395,7 @@ const overrideContextKey = computed(() => [
             :aria-label="membersLabel"
             :title="membersLabel"
             @click="emit('members')"
-          ><Users :size="15" aria-hidden="true" /><span>{{ membersLabel }}</span></button>
+          ><Users :size="15" aria-hidden="true" /><span v-if="memberCount" class="thread-header-badge" data-test="thread-members-count" aria-hidden="true">{{ memberCount }}</span></button>
           <button
             v-if="showPolicy"
             type="button"
@@ -404,7 +404,7 @@ const overrideContextKey = computed(() => [
             :aria-label="copy('Group settings', '群设置')"
             :title="copy('Group settings', '群设置')"
             @click="emit('policy')"
-          ><Settings2 :size="15" aria-hidden="true" /><span>{{ copy("Settings", "设置") }}</span></button>
+          ><Settings2 :size="15" aria-hidden="true" /></button>
           <button
             v-if="teamAvailable && thread"
             type="button"
@@ -416,7 +416,7 @@ const overrideContextKey = computed(() => [
             :title="teamModeOn ? copy('Team · Ready', '团队 · 就绪') : copy('Team · Off', '团队 · 已退出')"
             :aria-pressed="teamModeOn"
             @click="emit('team')"
-          ><UsersRound :size="15" aria-hidden="true" /><span>{{ copy("Team", "团队") }}</span></button>
+          ><UsersRound :size="15" aria-hidden="true" /></button>
           <button
             ref="moreTrigger"
             type="button"
@@ -575,16 +575,18 @@ const overrideContextKey = computed(() => [
   display: contents;
 }
 .thread-header-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
   min-height: 1.75rem;
   min-width: 1.75rem;
+  flex: none;
   border: 1px solid transparent;
   border-radius: 0.4375rem;
   background: transparent;
   color: var(--fg-muted);
-  padding: 0 0.375rem;
+  padding: 0;
   font: inherit;
   font-size: 0.8125rem;
   cursor: pointer;
@@ -601,28 +603,48 @@ const overrideContextKey = computed(() => [
   color: var(--fg);
 }
 .thread-header-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
+  position: relative;
+  display: inline-grid;
+  width: 1.75rem;
+  height: 1.75rem;
   min-height: 1.75rem;
-  border: 1px solid var(--hairline);
-  border-radius: 999px;
+  min-width: 1.75rem;
+  flex: none;
+  place-items: center;
+  gap: 0;
+  border: 1px solid transparent;
+  border-radius: 0.4375rem;
   background: transparent;
   color: var(--fg-muted);
-  padding: 0 0.625rem;
+  padding: 0;
   font: inherit;
-  font-size: 0.75rem;
-  font-weight: 550;
-  white-space: nowrap;
   cursor: pointer;
   transition: color 120ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), background-color 120ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color 120ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .thread-header-pill:hover {
   color: var(--fg);
   background: var(--fill-hover);
-  border-color: var(--hairline-strong);
+  border-color: var(--hairline);
 }
 .thread-header-pill.is-active { border-color: color-mix(in srgb, var(--accent) 40%, var(--hairline)); color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.thread-header-badge {
+  position: absolute;
+  top: -0.3125rem;
+  right: -0.3125rem;
+  display: inline-grid;
+  min-width: 1rem;
+  height: 1rem;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--fill-strong, var(--fill-hover));
+  box-shadow: 0 0 0 2px var(--raised);
+  padding: 0 0.25rem;
+  color: var(--fg-muted);
+  font-size: 0.5625rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
 .thread-header-pill:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;

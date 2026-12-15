@@ -541,7 +541,9 @@ describe("WorkbenchShell", () => {
     pwaUpdateReady.value = true;
     await flushPromises();
     const button = wrapper.get('[data-test="workbench-pwa-update"]');
-    expect(button.text()).toContain("New version available");
+    expect(button.text()).toBe("");
+    expect(button.attributes("title")).toBe("New version available — refresh");
+    expect(button.attributes("aria-label")).toBe("New version available — refresh");
     await button.trigger("click");
     expect(applyPwaUpdate).toHaveBeenCalledTimes(1);
   });

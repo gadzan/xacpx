@@ -342,6 +342,7 @@ onBeforeUnmount(() => {
             type="button"
             class="rsb-icon-btn"
             :aria-label="localized('Clear filter', '清除过滤')"
+            :title="localized('Clear filter', '清除过滤')"
             data-test="review-search-clear"
             @click="clearQuery"
           >

@@ -43,7 +43,7 @@ watch(() => props.active, (active) => { if (active !== undefined) expanded.value
 </script>
 
 <template>
-  <div v-if="entries.length" data-test="plan-panel" :data-plan-variant="variant" :class="['rounded-sm text-sm', variant === 'stack' ? 'max-h-[min(40vh,20rem)] overflow-hidden rounded-2xl border border-hairline bg-bg/75 px-2 pt-2 backdrop-blur-md dark:bg-white/[0.04]' : 'p-2']">
+  <div v-if="entries.length" data-test="plan-panel" :data-plan-variant="variant" :class="['rounded-sm text-[12.5px]', variant === 'stack' ? 'max-h-[min(40vh,20rem)] overflow-hidden rounded-2xl border border-hairline bg-bg/75 px-2 pt-2 backdrop-blur-md dark:bg-white/[0.04]' : 'p-2']">
     <button
       type="button"
       data-test="plan-toggle"

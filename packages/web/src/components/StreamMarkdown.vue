@@ -381,29 +381,32 @@ onBeforeUnmount(() => {
   margin-bottom: 0;
 }
 .stream-md p {
-  margin: 0.5em 0;
-  line-height: 1.5;
+  margin: 0.45em 0;
+  line-height: 1.6;
 }
 .stream-md h1,
 .stream-md h2,
 .stream-md h3,
 .stream-md h4 {
-  margin: 0.8em 0 0.4em;
-  font-weight: 600;
-  line-height: 1.3;
+  margin: 0.7em 0 0.32em;
+  font-weight: 650;
+  line-height: 1.35;
 }
 .stream-md h1 {
-  font-size: 1.3em;
+  font-size: 1.16em;
 }
 .stream-md h2 {
-  font-size: 1.2em;
+  font-size: 1.08em;
 }
 .stream-md h3 {
-  font-size: 1.1em;
+  font-size: 1em;
+}
+.stream-md h4 {
+  font-size: 0.93em;
 }
 .stream-md ul,
 .stream-md ol {
-  margin: 0.5em 0;
+  margin: 0.45em 0;
   padding-left: 1.4em;
 }
 .stream-md ul {
@@ -413,7 +416,7 @@ onBeforeUnmount(() => {
   list-style: decimal;
 }
 .stream-md li {
-  margin: 0.2em 0;
+  margin: 0.16em 0;
 }
 .stream-md a {
   /* Clickability lives in the underline, always on: prose, emphasis and inline code
@@ -444,7 +447,7 @@ onBeforeUnmount(() => {
   border-radius: 4px;
   padding: 0.1em 0.35em;
   font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13px;
+  font-size: 12.5px;
   /* The bubble's width is the budget: an unbroken token wraps inside the pill
      instead of widening the timeline scroller. .stream-md already sets this on
      the block, and an inline code span is also the element that a long token
@@ -480,8 +483,8 @@ onBeforeUnmount(() => {
   padding: 0;
   border-radius: 0;
   color: inherit;
-  font-size: 13px;
-  line-height: 1.6;
+  font-size: 12.5px;
+  line-height: 1.55;
 }
 /* Fenced code block shell: one quiet header (language + copy) above the code. The
    shell owns the frame so the <pre> inside it is just the scrolling body. */
@@ -768,8 +771,8 @@ onBeforeUnmount(() => {
   background: transparent;
   padding: 0;
   color: inherit;
-  font-size: 13px;
-  line-height: 1.6;
+  font-size: 12.5px;
+  line-height: 1.55;
 }
 .stream-md .mmd-controls {
   position: absolute;

@@ -284,34 +284,39 @@ describe("member collage and peer chips", () => {
 });
 
 describe("jump to latest polish", () => {
-  it("shows a capped unread badge and clear copy while keeping the arrow first", () => {
+  it("shows a capped corner badge with no copy beside the single arrow", () => {
     const wrapper = track(mount(TranscriptJumpLatest, {
       props: { visible: true, unread: 120 },
       global: { stubs: { Transition: true } },
     }));
     const button = wrapper.get('[data-test="jump-latest"]');
     expect(button.element.firstElementChild?.tagName.toLowerCase()).toBe("svg");
-    expect(button.element.firstElementChild?.getAttribute("width")).toBe("14");
+    expect(button.element.firstElementChild?.getAttribute("width")).toBe("16");
     expect(wrapper.get('[data-test="jump-latest-count"]').text()).toBe("99+");
-    expect(wrapper.get('[data-test="jump-latest-new"]').text()).toBe("new");
+    expect(wrapper.find('[data-test="jump-latest-new"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="jump-latest-label"]').exists()).toBe(false);
-    expect(button.attributes("aria-label")).toContain("120");
+    expect(button.text()).toBe("99+");
+    expect(button.attributes("aria-label")).toBe("120 new messages · Back to bottom");
+    expect(button.attributes("title")).toBe("120 new messages · Back to bottom");
   });
 
-  it("localizes the resting and unread copy from the locale prop", () => {
+  it("localizes the resting and unread hover copy from the locale prop", () => {
     const unread = track(mount(TranscriptJumpLatest, {
       props: { visible: true, unread: 2, locale: "zh" },
       global: { stubs: { Transition: true } },
     }));
-    expect(unread.get('[data-test="jump-latest-new"]').text()).toBe("新消息");
-    expect(unread.get('[data-test="jump-latest"]').attributes("aria-label")).toBe("2 条新消息");
+    expect(unread.find('[data-test="jump-latest-new"]').exists()).toBe(false);
+    expect(unread.get('[data-test="jump-latest"]').attributes("aria-label")).toBe("2 条新消息 · 回到底部");
+    expect(unread.get('[data-test="jump-latest"]').attributes("title")).toBe("2 条新消息 · 回到底部");
 
     const resting = track(mount(TranscriptJumpLatest, {
       props: { visible: true, locale: "zh" },
       global: { stubs: { Transition: true } },
     }));
-    expect(resting.get('[data-test="jump-latest-label"]').text()).toBe("回到底部");
+    expect(resting.find('[data-test="jump-latest-label"]').exists()).toBe(false);
+    expect(resting.get('[data-test="jump-latest"]').text()).toBe("");
     expect(resting.get('[data-test="jump-latest"]').attributes("aria-label")).toBe("回到底部");
+    expect(resting.get('[data-test="jump-latest"]').attributes("title")).toBe("回到底部");
   });
 });
 

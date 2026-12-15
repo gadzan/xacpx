@@ -8,6 +8,7 @@ import {
   Pencil,
   Plus,
   Square,
+  SquareX,
 } from "lucide-vue-next";
 import type { ThreadEvent, WorkItem } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadKindAdapter } from "../thread/kind-adapters";
@@ -16,7 +17,6 @@ import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey 
 import PluginSlot from "../thread/PluginSlot.vue";
 import CompletionMenu from "./CompletionMenu.vue";
 import QueueStrip from "./QueueStrip.vue";
-import ComposerQuickActions from "./ComposerQuickActions.vue";
 import ComposerAttachments from "./ComposerAttachments.vue";
 import ComposerPastedSnippets from "./ComposerPastedSnippets.vue";
 import AttachmentViewer from "./AttachmentViewer.vue";
@@ -51,13 +51,7 @@ import {
   normalizeComposerNewlines,
   type TextareaListEdit,
 } from "../lib/composer-list";
-import {
-  readQuickActionChoices,
-  reconcileQuickActionChoices,
-  writeQuickActionChoices,
-  type QuickActionChoice,
-  type QuickActionEntry,
-} from "../lib/quick-actions";
+import type { QuickActionEntry } from "../lib/quick-actions";
 import { isStatusCommandName, pinsOfficialStatus } from "../lib/status-executor";
 import { completionPeerHandle, type CompletionPeer } from "../lib/completion-registry";
 import { COMPLETION_PEER_KINDS, peerOfThread, peerThreadsFor } from "../lib/completion-peers";
@@ -287,102 +281,18 @@ function warmPeerLists(): void {
   }
 }
 
-const quickActionChoices = ref<Record<string, QuickActionChoice>>({});
-
-/** Official and plugin chips share one registry; this thread's choice pins one. */
+/**
+ * Read-only registry lookup kept for the `/` discovery contract (see
+ * allCommands). Recommended-command chips are no longer rendered above the
+ * input; only the current `/status` winner feeds the slash menu.
+ */
 const quickActions = computed<QuickActionEntry[]>(() => {
   const registry = pluginHost?.quickActionRegistry;
   if (!registry) return [];
-  // Reading the revision keeps the row live through enable, replace and undo.
+  // Reading the revision keeps the discovery live through enable, replace and undo.
   void registry.revision.value;
-  return registry.list(pluginHost.getState(), quickActionChoices.value);
+  return registry.list(pluginHost.getState());
 });
-
-/**
- * Hint overrides for the chip row. A chip's own copy belongs to whoever
- * registered it, but its insert can resolve to a different handler in a
- * conversation that pinned the official one. The pinned sentence is used only
- * when the chip's insert really is the `/status` command (same first-token
- * rule the slash menu uses), so a chip that inserts something else keeps its
- * own promise.
- */
-const quickActionHints = computed<Record<string, string>>(() => {
-  const hints: Record<string, string> = {};
-  const copy = officialStatusCopy.value;
-  if (!copy) return hints;
-  const winner = quickActions.value.find((action) => action.id === STATUS_DISCOVERY_ACTION_ID);
-  if (!winner) return hints;
-  const firstToken = winner.text.trim().split(/\s+/, 1)[0]?.toLowerCase();
-  if (firstToken !== "/status") return hints;
-  hints[STATUS_DISCOVERY_ACTION_ID] = copy;
-  return hints;
-});
-
-/** Only actions with more than one live implementation get a chooser. */
-const quickActionProviders = computed<Record<string, QuickActionEntry[]>>(() => {
-  const registry = pluginHost?.quickActionRegistry;
-  if (!registry) return {};
-  void registry.revision.value;
-  const state = pluginHost.getState();
-  const providers: Record<string, QuickActionEntry[]> = {};
-  for (const action of quickActions.value) {
-    const rivals = registry.providers(action.id, state);
-    if (rivals.length > 1) providers[action.id] = rivals;
-  }
-  return providers;
-});
-
-function chooseQuickAction(id: string, choice: QuickActionChoice): void {
-  if (props.disabled) return;
-  if (choice === "fallback") {
-    const { [id]: _removed, ...rest } = quickActionChoices.value;
-    quickActionChoices.value = rest;
-  } else {
-    quickActionChoices.value = { ...quickActionChoices.value, [id]: choice };
-  }
-  writeQuickActionChoices(namespace.value ?? "", props.draftKey, quickActionChoices.value);
-}
-
-// When a provider disappears its pinned choice stops being honoured and is
-// dropped, so the chip reverts to the live winner and no dead state survives.
-watch(quickActionProviders, (providers) => {
-  const registry = pluginHost?.quickActionRegistry;
-  if (!registry) return;
-  const state = pluginHost.getState();
-  const all: Record<string, QuickActionEntry[]> = {};
-  const fallbackOwner: Record<string, string | undefined> = {};
-  for (const id of Object.keys(quickActionChoices.value)) {
-    all[id] = registry.providers(id, state);
-    fallbackOwner[id] = all[id][0]?.pluginId;
-  }
-  const reconciled = reconcileQuickActionChoices(quickActionChoices.value, all, fallbackOwner);
-  if (Object.keys(reconciled).length !== Object.keys(quickActionChoices.value).length) {
-    quickActionChoices.value = reconciled;
-    writeQuickActionChoices(namespace.value ?? "", props.draftKey, reconciled);
-  }
-}, { immediate: true });
-
-/** Insert at the caret like a completion: an existing draft is never replaced. */
-function pickQuickAction(action: QuickActionEntry): void {
-  if (props.disabled) return;
-  const element = textarea.value;
-  const start = element?.selectionStart ?? text.value.length;
-  const end = element?.selectionEnd ?? start;
-  const prefix = text.value.slice(0, start);
-  const suffix = text.value.slice(end);
-  const lead = prefix.length > 0 && !/[\s\n]$/.test(prefix) ? " " : "";
-  const trail = suffix.length > 0 && !/^[\s\n]/.test(suffix) ? " " : "";
-  const insertion = normalizeComposerNewlines(`${lead}${action.text}${trail}`);
-  text.value = normalizeComposerNewlines(prefix + insertion + suffix);
-  void nextTick(() => {
-    const next = textarea.value;
-    if (!next) return;
-    next.focus();
-    const caret = start + insertion.length;
-    next.setSelectionRange(caret, caret);
-    applyHeight();
-  });
-}
 
 const completionContext = computed<CompletionContext>(() => {
   const thread = props.thread as {
@@ -566,7 +476,6 @@ watch([namespace, () => props.draftKey], () => {
   queueClearing.value = false;
   stashedDraftBeforeEdit.value = null;
   reloadHistory();
-  quickActionChoices.value = readQuickActionChoices(namespace.value ?? "", props.draftKey);
   applyingHistory = true;
   text.value = readDraft();
   pastedSnippets.value = readPastedDraft();
@@ -1627,16 +1536,6 @@ onBeforeUnmount(() => {
   >
     <div class="thread-composer-inner">
       <PluginSlot name="composer.above" :context="composerContext" />
-      <ComposerQuickActions
-        :actions="quickActions"
-        :providers="quickActionProviders"
-        :choices="quickActionChoices"
-        :hints="quickActionHints"
-        :locale="locale"
-        :disabled="disabled"
-        @pick="pickQuickAction"
-        @choose="chooseQuickAction"
-      />
       <QueueStrip
         v-if="queue?.length || queuePaused"
         :items="queue ?? []"
@@ -1827,8 +1726,7 @@ onBeforeUnmount(() => {
               :title="t('stopAll')"
               @click="emit('stopAll')"
             >
-              <Square :size="8" fill="currentColor" />
-              <span class="thread-composer-stop-all-label">{{ t('stopAll') }}</span>
+              <SquareX :size="14" :stroke-width="2" aria-hidden="true" />
             </button>
             <button
               v-if="streaming"
@@ -2034,6 +1932,7 @@ onBeforeUnmount(() => {
     order: 5;
   }
   .thread-composer-icon-button,
+  .thread-composer-stop-all,
   .thread-composer-stop,
   .thread-composer-send {
     width: 1.875rem;
@@ -2186,20 +2085,16 @@ onBeforeUnmount(() => {
   animation: composer-spin 900ms linear infinite;
 }
 .thread-composer-stop-all {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.25rem;
+  display: inline-grid;
+  place-items: center;
+  width: 1.75rem;
   height: 1.75rem;
   flex: none;
   border: 1px solid color-mix(in srgb, var(--danger) 24%, transparent);
   border-radius: 999px;
   background: color-mix(in srgb, var(--danger) 8%, transparent);
   color: var(--danger);
-  padding: 0 0.5rem;
-  font: inherit;
-  font-size: 0.6875rem;
-  font-weight: 600;
+  padding: 0;
   cursor: pointer;
   transition: background-color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
@@ -2620,11 +2515,8 @@ onBeforeUnmount(() => {
     height: 2rem;
   }
   .thread-composer-stop-all {
+    width: 2rem;
     height: 2rem;
-    padding: 0 0.375rem;
-  }
-  .thread-composer-stop-all-label {
-    display: none;
   }
   :deep(.thread-composer-controls > *) {
     flex: none;

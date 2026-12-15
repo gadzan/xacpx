@@ -98,6 +98,19 @@ const threadAvatar = computed(() => props.thread ? avatarForThread(props.thread,
 const scrollEl = ref<HTMLElement | null>(null);
 const atBottom = ref(true);
 const unread = ref(0);
+/** Scroll-intent visibility for the floating jump-to-bottom disc. Reading upward
+ *  lowers the curtain; a downward scroll (past the 1px dead zone) raises it for
+ *  two seconds, paused while the pointer or keyboard focus is on the disc. */
+const JUMP_INTENT_DEAD_ZONE_PX = 1;
+const JUMP_INTENT_IDLE_MS = 2000;
+const jumpIntentVisible = ref(false);
+let jumpHideTimer: ReturnType<typeof setTimeout> | null = null;
+let jumpHideDeadline = 0;
+let jumpHideRemaining = JUMP_INTENT_IDLE_MS;
+let jumpPointerInside = false;
+let jumpFocusInside = false;
+let lastScrollTop = 0;
+const jumpLatestVisible = computed(() => !atBottom.value && (jumpIntentVisible.value || unread.value > 0));
 const failedPluginCards = ref(new Set<string>());
 let previousEvents: ThreadEvent[] = [...props.events];
 /**
@@ -932,12 +945,64 @@ function quoteRow(row: TimelineRow): void {
 function distanceFromBottom(element: HTMLElement): number {
   return element.scrollHeight - element.clientHeight - element.scrollTop;
 }
+function clearJumpHideTimer(): void {
+  if (!jumpHideTimer) return;
+  clearTimeout(jumpHideTimer);
+  jumpHideTimer = null;
+}
+function clearJumpIntent(): void {
+  clearJumpHideTimer();
+  jumpIntentVisible.value = false;
+  jumpHideRemaining = JUMP_INTENT_IDLE_MS;
+  jumpPointerInside = false;
+  jumpFocusInside = false;
+}
+function pauseJumpAutoHide(): void {
+  if (!jumpHideTimer) return;
+  clearJumpHideTimer();
+  // Remember exactly what was left so leaving resumes the fade, not a fresh wait.
+  jumpHideRemaining = Math.max(0, jumpHideDeadline - Date.now());
+}
+function scheduleJumpAutoHide(delay = JUMP_INTENT_IDLE_MS): void {
+  clearJumpHideTimer();
+  jumpHideRemaining = delay;
+  if (!jumpIntentVisible.value || unread.value > 0 || jumpPointerInside || jumpFocusInside) return;
+  jumpHideDeadline = Date.now() + delay;
+  jumpHideTimer = setTimeout(() => {
+    jumpHideTimer = null;
+    if (jumpIntentVisible.value && unread.value === 0 && !jumpPointerInside && !jumpFocusInside) {
+      jumpIntentVisible.value = false;
+    }
+  }, delay);
+}
+function resumeJumpAutoHide(): void {
+  if (!jumpIntentVisible.value || unread.value > 0 || jumpPointerInside || jumpFocusInside) return;
+  scheduleJumpAutoHide(jumpHideRemaining);
+}
+function onJumpPointerEnter(): void {
+  jumpPointerInside = true;
+  pauseJumpAutoHide();
+}
+function onJumpPointerLeave(): void {
+  jumpPointerInside = false;
+  resumeJumpAutoHide();
+}
+function onJumpFocusIn(): void {
+  jumpFocusInside = true;
+  pauseJumpAutoHide();
+}
+function onJumpFocusOut(): void {
+  jumpFocusInside = false;
+  resumeJumpAutoHide();
+}
 function scrollToBottom(): void {
   const element = scrollEl.value;
   if (!element) return;
   element.scrollTop = element.scrollHeight;
+  lastScrollTop = element.scrollTop;
   atBottom.value = true;
   unread.value = 0;
+  clearJumpIntent();
 }
 function savePosition(): void {
   if (!props.scope || !scrollEl.value) return;
@@ -954,9 +1019,22 @@ function scheduleSave(): void {
 function onScroll(): void {
   const element = scrollEl.value;
   if (!element) return;
+  const top = element.scrollTop;
+  const delta = top - lastScrollTop;
+  lastScrollTop = top;
   const bottom = distanceFromBottom(element) <= 48;
   atBottom.value = bottom;
-  if (bottom) unread.value = 0;
+  if (bottom) {
+    unread.value = 0;
+    clearJumpIntent();
+  } else if (delta < -JUMP_INTENT_DEAD_ZONE_PX) {
+    // Scrolling back up to read is not a call to jump forward: retire the disc.
+    clearJumpIntent();
+  } else if (delta > JUMP_INTENT_DEAD_ZONE_PX) {
+    jumpIntentVisible.value = true;
+    if (unread.value > 0) clearJumpHideTimer();
+    else scheduleJumpAutoHide(JUMP_INTENT_IDLE_MS);
+  }
   maybeAutoLoadOlder(element);
   scheduleSave();
   schedulePrevMeasure();
@@ -1194,7 +1272,11 @@ function settlePrependAnchor(): void {
       .find((child) => child.getAttribute("data-event-seq") === anchor.seq) as HTMLElement | undefined;
     if (row) {
       const drift = (row.getBoundingClientRect().top - top) - anchor.offset;
-      if (Math.abs(drift) >= 0.5) element.scrollTop += drift;
+      if (Math.abs(drift) >= 0.5) {
+        element.scrollTop += drift;
+        // Keep the anchor's own compensation out of the reader's scroll intent.
+        lastScrollTop = element.scrollTop;
+      }
     }
     if (performance.now() >= deadline) { prependAnchor = null; return; }
     anchorFrame = requestAnimationFrame(step);
@@ -1317,8 +1399,10 @@ function restorePosition(): void {
       return;
     }
     scrollEl.value.scrollTop = Math.min(saved.top, Math.max(0, scrollEl.value.scrollHeight - scrollEl.value.clientHeight));
+    lastScrollTop = scrollEl.value.scrollTop;
     atBottom.value = distanceFromBottom(scrollEl.value) <= 48;
     unread.value = 0;
+    clearJumpIntent();
   });
 }
 
@@ -1388,6 +1472,8 @@ watch(
     prependAnchor = null;
     unread.value = 0;
     atBottom.value = true;
+    lastScrollTop = 0;
+    clearJumpIntent();
     processExpandedOverrides.value = {};
     restorePosition();
   },
@@ -1439,6 +1525,7 @@ onBeforeUnmount(() => {
   document.removeEventListener("keydown", onTimelineKeydown);
   if (saveTimer) clearTimeout(saveTimer);
   if (findScrollTimer) clearTimeout(findScrollTimer);
+  clearJumpHideTimer();
   clearPrevOwn();
   savePosition();
 });
@@ -1509,7 +1596,7 @@ onBeforeUnmount(() => {
               </template>
               <div
                 v-if="row.own"
-                class="timeline-user-bubble relative min-w-0 max-w-full rounded-2xl rounded-br-[4px] border border-accent/20 bg-accent-soft px-3.5 py-2 text-sm leading-relaxed text-fg shadow-press"
+                class="timeline-user-bubble relative min-w-0 max-w-full rounded-2xl rounded-br-[4px] border border-accent/20 bg-accent-soft px-3.5 py-2 text-sm leading-[1.6] text-fg shadow-press"
                 data-test="timeline-user-bubble"
               >
                 <template v-if="row.own && row.schedulerSourced === true">
@@ -1791,12 +1878,20 @@ onBeforeUnmount(() => {
     <SelectionQuoteButton :container="scrollEl" :locale="locale" @quote="emit('quote', $event)" />
     <PrevMessageJumpChip
       :visible="prevOwnPick !== null"
-      :jump-latest-visible="!atBottom || unread > 0"
+      :jump-latest-visible="jumpLatestVisible"
       :label="prevChipLabel"
       :title="prevOwnPick?.preview || prevChipLabel"
       @jump="jumpToPreviousOwn"
     />
-    <TranscriptJumpLatest :visible="!atBottom || unread > 0" :unread="unread" @jump="jumpLatest" />
+    <TranscriptJumpLatest
+      :visible="jumpLatestVisible"
+      :unread="unread"
+      @jump="jumpLatest"
+      @pointer-enter="onJumpPointerEnter"
+      @pointer-leave="onJumpPointerLeave"
+      @focus="onJumpFocusIn"
+      @blur="onJumpFocusOut"
+    />
   </div>
 </template>
 
