@@ -139,7 +139,9 @@ describe("ThreadSidebar teammate view", () => {
 
     const grid = wrapper.get('[data-test="bots-grid"]');
     expect(grid.find('[data-test="thread-row-bot-direct"] [data-test="bot-avatar"]').exists()).toBe(true);
+    expect(grid.get('[data-test="thread-row-bot-direct"] [data-test="bot-avatar"]').attributes("style")).toContain("width: 32px; height: 32px;");
     expect(grid.find('[data-test="thread-row-group-thread"] [data-test="group-avatar-stack"]').exists()).toBe(true);
+    expect(grid.get('[data-test="thread-row-group-thread"] [data-test="group-avatar-stack"]').attributes("style")).toContain("width: 32px; height: 32px;");
     expect(grid.find('[data-test="thread-row-topic-thread"]').exists()).toBe(false);
 
     await wrapper.get('[data-test="thread-sidebar-search"]').setValue("Review");
@@ -348,6 +350,104 @@ describe("ThreadSidebar teammate status dots", () => {
     expect(wrapper.find('[data-test="thread-row-bot-ext"][data-layout="grid"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="custom-plugin-badge"]').exists()).toBe(false);
     wrapper.unmount();
+  });
+});
+
+describe("ThreadSidebar compact teammate grid", () => {
+  async function mountBotsGrid(options: { activeId?: string } = {}) {
+    const threads = Array.from({ length: 7 }, (_, index) => bot(`bot-${index + 1}`, `Bot ${index + 1}`, {
+      updatedAt: `2026-12-0${7 - index}T00:00:00.000Z`,
+      nextSeq: 1,
+    }));
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1", { online: true, name: "Laptop" })] }),
+      "threads.list": (input) => ((input as { kind?: string }).kind === "direct" ? { items: threads } : { items: [] }),
+      "workspaces.list": () => ({ workspaces: [{ ...makeWorkspace("w1"), name: "repo" }] }),
+      "interactions.list": () => ({ interactions: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    saveBotsViewMode("grid");
+    const wrapper = mount(ThreadSidebar, {
+      props: { store, locale: "en", ...(options.activeId ? { activeScope: { instanceId: "i1", threadId: options.activeId } } : {}) },
+    });
+    await flushPromises();
+    await flushPromises();
+    await nextTick();
+    return { wrapper, threads };
+  }
+
+  it("uses 32px avatars and folds a single row to the default five slots with a round +N toggle", async () => {
+    const { wrapper } = await mountBotsGrid();
+    const grid = wrapper.get('[data-test="bots-grid"]');
+    expect(grid.findAll(".thread-row-grid")).toHaveLength(4);
+    const firstAvatar = grid.get('[data-test="thread-row-bot-1"] [data-test="bot-avatar"]');
+    expect(firstAvatar.attributes("style")).toContain("width: 32px; height: 32px;");
+    expect(grid.find('[data-test="thread-row-bot-1"] .thread-row-grid-avatar').exists()).toBe(true);
+    const toggle = grid.get('[data-test="bots-grid-overflow"]');
+    expect(toggle.text()).toBe("+3");
+    expect(toggle.attributes("aria-expanded")).toBe("false");
+    expect(toggle.classes()).toContain("thread-bots-overflow-btn");
+
+    await toggle.trigger("click");
+    await nextTick();
+    expect(wrapper.get('[data-test="bots-grid"]').findAll(".thread-row-grid")).toHaveLength(7);
+    const expandedToggle = wrapper.get('[data-test="bots-grid-overflow"]');
+    expect(expandedToggle.attributes("aria-expanded")).toBe("true");
+    expect(expandedToggle.attributes("aria-label")).toBe("Collapse");
+    expect(wrapper.get('[data-test="bots-grid"]').classes()).toContain("is-expanded");
+
+    await expandedToggle.trigger("click");
+    await nextTick();
+    expect(wrapper.get('[data-test="bots-grid"]').findAll(".thread-row-grid")).toHaveLength(4);
+    expect(wrapper.get('[data-test="bots-grid-overflow"]').text()).toBe("+3");
+  });
+
+  it("keeps the active teammate visible when it sits in the hidden overflow range", async () => {
+    const { wrapper } = await mountBotsGrid({ activeId: "bot-7" });
+    const grid = wrapper.get('[data-test="bots-grid"]');
+    expect(grid.findAll(".thread-row-grid")).toHaveLength(4);
+    expect(grid.find('[data-test="thread-row-bot-4"]').exists()).toBe(false);
+    const active = grid.get('[data-test="thread-row-bot-7"]');
+    expect(active.classes()).toContain("active");
+    expect(grid.get('[data-test="bots-grid-overflow"]').text()).toBe("+3");
+
+    await grid.get('[data-test="bots-grid-overflow"]').trigger("click");
+    await nextTick();
+    expect(wrapper.get('[data-test="bots-grid"]').find('[data-test="thread-row-bot-4"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="bots-grid"]').find('[data-test="thread-row-bot-7"]').classes()).toContain("active");
+  });
+
+  it("recomputes visible slots from ResizeObserver width", async () => {
+    class MockResizeObserver {
+      static instances: MockResizeObserver[] = [];
+      observed: Element[] = [];
+      constructor(private callback: ResizeObserverCallback) { MockResizeObserver.instances.push(this); }
+      observe(target: Element): void { this.observed.push(target); }
+      unobserve(target: Element): void { this.observed = this.observed.filter((entry) => entry !== target); }
+      disconnect(): void { this.observed = []; }
+      trigger(width: number): void {
+        this.callback(this.observed.map((target) => ({ target, contentRect: { width } } as unknown as ResizeObserverEntry)), this as unknown as ResizeObserver);
+      }
+    }
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+    try {
+      const { wrapper } = await mountBotsGrid();
+      const observer = MockResizeObserver.instances.at(-1)!;
+      expect(observer.observed).toHaveLength(1);
+      expect(observer.observed[0]!.getAttribute("data-grid-instance")).toBe("i1");
+      expect(wrapper.get('[data-test="bots-grid-overflow"]').text()).toBe("+3");
+      observer.trigger(120);
+      await nextTick();
+      expect(wrapper.get('[data-test="bots-grid"]').findAll(".thread-row-grid")).toHaveLength(2);
+      expect(wrapper.get('[data-test="bots-grid-overflow"]').text()).toBe("+5");
+      observer.trigger(300);
+      await nextTick();
+      expect(wrapper.get('[data-test="bots-grid"]').findAll(".thread-row-grid")).toHaveLength(7);
+      expect(wrapper.find('[data-test="bots-grid-overflow"]').exists()).toBe(false);
+    } finally {
+      globalThis.ResizeObserver = original;
+    }
   });
 });
 

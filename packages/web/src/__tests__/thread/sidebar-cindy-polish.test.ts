@@ -194,6 +194,33 @@ describe("ThreadSidebarRow motion and geometry", () => {
     expect(rowSource).toContain("height: 2.75rem;");
     expect(rowSource).toContain('display: flex;\n    opacity: 1;');
   });
+
+  it("keeps compact grid avatars background-free on hover, with a restrained scale, active ring, and reduced-motion fallback", () => {
+    expect(rowSource).toMatch(/\.thread-row-grid:hover \{ background: transparent; \}/);
+    expect(rowSource).toMatch(/\.thread-row-grid-main:hover \{ background: transparent; \}/);
+    expect(rowSource).toContain("@media (hover: hover) and (prefers-reduced-motion: no-preference)");
+    expect(rowSource).toContain("transform: scale(1.06);");
+    expect(rowSource).toMatch(/\.thread-row-grid\.active \.thread-row-grid-avatar \{([^}]*)\}/);
+    const activeAvatar = rowSource.match(/\.thread-row-grid\.active \.thread-row-grid-avatar \{([^}]*)\}/)?.[1] ?? "";
+    expect(activeAvatar).toContain("box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px");
+    expect(rowSource).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\.thread-row-grid-avatar \{ transition: none; \}/);
+    expect(rowSource).not.toContain("minmax(4.25rem");
+    expect(rowSource).toContain("width: 2rem;");
+    expect(rowSource).toContain("height: 2rem;");
+  });
+
+  it("tightens list rows and session glyphs without shrinking the mobile tap target", () => {
+    const base = rowSource.match(/\.thread-row \{([^}]*)\}/)?.[1] ?? "";
+    expect(base).toContain("border-radius: 8px;");
+    expect(base).toContain("padding: 0.0625rem 1.75rem 0.0625rem 0.0625rem;");
+    const main = rowSource.match(/(?:^|\n)\.thread-row-main \{([^}]*)\}/)?.[1] ?? "";
+    expect(main).toContain("padding: 0.3125rem 0.375rem;");
+    const glyph = rowSource.match(/\.thread-row-session-glyph \{([^}]*)\}/)?.[1] ?? "";
+    expect(glyph).toContain("width: 1.75rem;");
+    expect(glyph).toContain("height: 1.75rem;");
+    expect(glyph).toContain("background: transparent;");
+    expect(rowSource).toContain("min-height: 3.25rem;");
+  });
 });
 
 describe("ThreadSidebar folded groups and overrides", () => {
@@ -210,16 +237,16 @@ describe("ThreadSidebar folded groups and overrides", () => {
     });
     await nextTick();
 
-    await wrapper.get('[data-test="session-group-toggle"][data-group-key="w1:codex"]').trigger("click");
+    await wrapper.get('[data-test="session-group-toggle"][data-group-key="w1"]').trigger("click");
     await nextTick();
 
     const folded = wrapper.get('[data-test="collapsed-attention"]');
-    expect(folded.attributes("data-group-key")).toBe("w1:codex");
+    expect(folded.attributes("data-group-key")).toBe("w1");
     expect(folded.find('[data-test="thread-row-session-hot"]').exists()).toBe(true);
     expect(folded.find('[data-test="thread-row-session-idle"]').exists()).toBe(false);
     expect(folded.find('[data-test="thread-status-running"]').exists()).toBe(true);
 
-    await wrapper.get('[data-test="session-group-toggle"][data-group-key="w1:codex"]').trigger("click");
+    await wrapper.get('[data-test="session-group-toggle"][data-group-key="w1"]').trigger("click");
     await nextTick();
     expect(wrapper.find('[data-test="collapsed-attention"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="thread-row-session-idle"]').exists()).toBe(true);
@@ -252,7 +279,7 @@ describe("ThreadSidebar folded groups and overrides", () => {
       event: makeEvent("session-hot", 4, { kind: "lifecycle", turnId: "turn-hot", payload: { attemptId: "attempt-hot" } }),
     });
     await nextTick();
-    await wrapper.get('[data-test="session-group-toggle"][data-group-key="w1:codex"]').trigger("click");
+    await wrapper.get('[data-test="session-group-toggle"][data-group-key="w1"]').trigger("click");
     await nextTick();
 
     const row = wrapper.get('[data-test="collapsed-attention"] [data-test="thread-row-session-hot"]');

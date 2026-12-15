@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Archive, Bell, Check, CheckCheck, ChevronRight, FolderTree, LayoutGrid, LayoutList, Plus, RefreshCw, Search } from "lucide-vue-next";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch, type Directive } from "vue";
+import { Archive, Bell, Check, CheckCheck, ChevronRight, ChevronUp, LayoutGrid, LayoutList, Plus, RefreshCw, Search } from "lucide-vue-next";
 import type { Thread, ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope } from "./store";
 import { useThreadStore } from "./store";
@@ -23,11 +23,10 @@ import GroupRemovalDialog from "../components/GroupRemovalDialog.vue";
 type SessionGroup = {
   key: string;
   workspace: string;
-  agent: string;
   active: Thread[];
-  archived: Thread[];
 };
 type BotEntry = { thread: Thread; depth: number; disabled: boolean };
+type ArchivedSessionEntry = { instanceId: string; thread: Thread };
 type RemovalTarget = { instanceId: string; thread: Thread };
 
 const props = defineProps<{
@@ -58,7 +57,9 @@ const search = ref("");
 const attentionOnly = ref(false);
 const expanded = ref<Record<string, boolean>>({});
 const groupExpanded = ref<Record<string, boolean>>({});
-const archiveExpanded = ref<Record<string, boolean>>({});
+const archiveExpanded = ref(false);
+const gridExpanded = ref<Record<string, boolean>>({});
+const gridWidths = ref<Record<string, number>>({});
 const disabledExpanded = ref<Record<string, boolean>>({});
 const botViewMode = ref<SidebarBotViewMode>(loadBotsViewMode());
 const removalFor = ref<RemovalTarget | null>(null);
@@ -261,12 +262,64 @@ function toggleGroup(key: string): void {
   groupExpanded.value = { ...groupExpanded.value, [key]: !isGroupExpanded(key) };
 }
 
-function isArchiveExpanded(key: string): boolean {
-  return archiveExpanded.value[key] === true;
+const DEFAULT_GRID_SLOTS = 5;
+const GRID_AVATAR_PX = 32;
+const GRID_GAP_PX = 6;
+const gridLists = new Map<string, HTMLElement>();
+let gridResizeObserver: ResizeObserver | undefined;
+
+function setGridWidth(instanceId: string, width: number): void {
+  const previous = gridWidths.value[instanceId] ?? 0;
+  if (Math.abs(previous - width) < 1) return;
+  gridWidths.value = { ...gridWidths.value, [instanceId]: width };
 }
 
-function toggleArchiveGroup(key: string): void {
-  archiveExpanded.value = { ...archiveExpanded.value, [key]: !isArchiveExpanded(key) };
+function measureGridList(instanceId: string, element: HTMLElement): void {
+  setGridWidth(instanceId, element.getBoundingClientRect().width);
+}
+
+function attachGridList(instanceId: string, element: HTMLElement): void {
+  const previous = gridLists.get(instanceId);
+  if (previous === element) return;
+  if (previous) gridResizeObserver?.unobserve(previous);
+  gridLists.set(instanceId, element);
+  gridResizeObserver?.observe(element);
+  measureGridList(instanceId, element);
+}
+
+function detachGridList(instanceId: string, element: HTMLElement): void {
+  if (gridLists.get(instanceId) !== element) return;
+  gridResizeObserver?.unobserve(element);
+  gridLists.delete(instanceId);
+  setGridWidth(instanceId, 0);
+}
+
+const vGridMeasure: Directive<HTMLElement, string> = {
+  mounted(element, binding) {
+    attachGridList(binding.value, element);
+  },
+  updated(element, binding) {
+    if (!binding.oldValue || binding.value === binding.oldValue) return;
+    detachGridList(binding.oldValue, element);
+    attachGridList(binding.value, element);
+  },
+  unmounted(element, binding) {
+    detachGridList(binding.value, element);
+  },
+};
+
+function measureGridLists(): void {
+  for (const [instanceId, element] of gridLists) measureGridList(instanceId, element);
+}
+
+function gridSlotCount(instanceId: string): number {
+  const width = gridWidths.value[instanceId] ?? 0;
+  if (width <= 0) return DEFAULT_GRID_SLOTS;
+  return Math.max(2, Math.floor((width + GRID_GAP_PX) / (GRID_AVATAR_PX + GRID_GAP_PX)));
+}
+
+function toggleGridExpanded(instanceId: string): void {
+  gridExpanded.value = { ...gridExpanded.value, [instanceId]: gridExpanded.value[instanceId] !== true };
 }
 
 function workspaceLabel(instanceId: string, thread: Thread): string {
@@ -286,9 +339,8 @@ function groupSlotContext(instanceId: string, group: SessionGroup) {
     mode: "sessions" as const,
     groupKey: group.key,
     workspace: group.workspace,
-    agent: group.agent,
     activeCount: group.active.length,
-    archivedCount: group.archived.length,
+    archivedCount: 0,
     expanded: isGroupExpanded(key),
     actions: {
       setMode: (_mode: "sessions" | "bots") => { /* See sidebarActions.setMode. */ },
@@ -300,7 +352,7 @@ function groupSlotContext(instanceId: string, group: SessionGroup) {
 }
 
 function groupSlotKey(instanceId: string, group: SessionGroup): string {
-  return `${instanceId}:${group.key}:${group.active.length}:${group.archived.length}:${isGroupExpanded(`${instanceId}:${group.key}`)}`;
+  return `${instanceId}:${group.key}:${group.active.length}:${isGroupExpanded(`${instanceId}:${group.key}`)}`;
 }
 
 function pinRank(instanceId: string, thread: Thread): number {
@@ -320,25 +372,49 @@ function sortThreads(instanceId: string, threads: Thread[], byName = false): Thr
 
 function sessionGroups(instanceId: string): SessionGroup[] {
   const groups = new Map<string, SessionGroup>();
-  for (const thread of visibleThreads(instanceId).filter((entry) => isSessionKind(entry.kind))) {
+  for (const thread of visibleThreads(instanceId).filter((entry) => isSessionKind(entry.kind) && entry.status !== "archived")) {
     const workspace = workspaceLabel(instanceId, thread);
-    const agent = agentLabel(thread);
-    const key = `${thread.workspaceId ?? "*"}:${agent}`;
+    const key = thread.workspaceId ?? "*";
     let group = groups.get(key);
     if (!group) {
-      group = { key, workspace, agent, active: [], archived: [] };
+      group = { key, workspace, active: [] };
       groups.set(key, group);
     }
-    group[thread.status === "archived" ? "archived" : "active"].push(thread);
+    group.active.push(thread);
   }
   return [...groups.values()]
-    .map((group) => ({
-      ...group,
-      active: sortThreads(instanceId, group.active),
-      archived: sortThreads(instanceId, group.archived),
-    }))
-    .sort((left, right) => left.workspace.localeCompare(right.workspace, undefined, { sensitivity: "base" })
-      || left.agent.localeCompare(right.agent, undefined, { sensitivity: "base" }));
+    .map((group) => ({ ...group, active: sortThreads(instanceId, group.active) }))
+    .sort((left, right) => left.workspace.localeCompare(right.workspace, undefined, { sensitivity: "base" }));
+}
+
+const singleInstance = computed(() => instanceIds.value.length <= 1);
+const multiInstance = computed(() => instanceIds.value.length > 1);
+const singleInstanceId = computed(() => instanceIds.value.length === 1 ? instanceIds.value[0]! : null);
+const singleOffline = computed(() => singleInstanceId.value !== null && !onlineIds.value.has(singleInstanceId.value));
+const archivedSessionEntries = computed<ArchivedSessionEntry[]>(() => {
+  const entries: ArchivedSessionEntry[] = [];
+  for (const instanceId of instanceIds.value) {
+    const archived = visibleThreads(instanceId).filter((thread) => isSessionKind(thread.kind) && thread.status === "archived");
+    for (const thread of archived) entries.push({ instanceId, thread });
+  }
+  return entries.sort((left, right) => {
+    const leftRank = pinRank(left.instanceId, left.thread);
+    const rightRank = pinRank(right.instanceId, right.thread);
+    if (leftRank !== rightRank) return leftRank - rightRank;
+    const byUpdated = right.thread.updatedAt.localeCompare(left.thread.updatedAt);
+    if (byUpdated !== 0) return byUpdated;
+    const byInstance = left.instanceId.localeCompare(right.instanceId);
+    return byInstance !== 0 ? byInstance : left.thread.id.localeCompare(right.thread.id);
+  });
+});
+const archivedSessionsLabel = computed(() => isZh()
+  ? `已归档 (${archivedSessionEntries.value.length})`
+  : `Archived (${archivedSessionEntries.value.length})`);
+
+function archivedSessionHint(entry: ArchivedSessionEntry): string {
+  const workspace = workspaceLabel(entry.instanceId, entry.thread);
+  const instance = displayInstanceName(store, entry.instanceId);
+  return multiInstance.value ? `${instance} · ${workspace}` : workspace;
 }
 
 function botEntries(instanceId: string): BotEntry[] {
@@ -396,6 +472,30 @@ function visibleBotEntries(instanceId: string): BotEntry[] {
 function chooseBotView(mode: SidebarBotViewMode): void {
   botViewMode.value = mode;
   saveBotsViewMode(mode);
+}
+
+type BotGridState = { entries: BotEntry[]; overflow: number; expanded: boolean; collapsible: boolean };
+
+function botGridState(instanceId: string): BotGridState {
+  const entries = visibleBotEntries(instanceId);
+  const slots = gridSlotCount(instanceId);
+  const collapsible = entries.length > slots;
+  const expanded = gridExpanded.value[instanceId] === true;
+  if (!collapsible) return { entries, overflow: 0, expanded: false, collapsible: false };
+  if (expanded) return { entries, overflow: 0, expanded: true, collapsible: true };
+  const keep = slots - 1;
+  const visible = entries.slice(0, keep);
+  const activeIndex = entries.findIndex((entry) => isActive(instanceId, entry.thread));
+  if (activeIndex >= keep) {
+    if (keep <= 1) visible.splice(0, visible.length, entries[activeIndex]!);
+    else visible.splice(keep - 1, 1, entries[activeIndex]!);
+  }
+  return { entries: visible, overflow: entries.length - visible.length, expanded: false, collapsible: true };
+}
+
+function botGridToggleLabel(state: BotGridState): string {
+  if (state.expanded) return isZh() ? "收起" : "Collapse";
+  return isZh() ? `展开其余 ${state.overflow} 个伙伴` : `Show ${state.overflow} more bots`;
 }
 
 const isZh = () => resolveThreadLocale(props.locale) === "zh";
@@ -618,9 +718,12 @@ function open(instanceId: string, thread: Thread, split: boolean): void {
 }
 
 const visibleSessionThreads = computed(() => allThreads.value.filter((entry) => isSessionKind(entry.thread.kind) && matchesVisible(entry.instanceId, entry.thread)));
+const visibleActiveSessionCount = computed(() => visibleSessionThreads.value.filter((entry) => entry.thread.status !== "archived").length);
 const visibleBotThreads = computed(() => allThreads.value.filter((entry) => isBotKind(entry.thread.kind) && botMatchesVisible(entry.instanceId, entry.thread)));
 const botInstanceIds = computed(() => instanceIds.value.filter((instanceId) => botCountFor(instanceId) > 0));
-const sessionInstanceIds = computed(() => instanceIds.value.filter((instanceId) => sessionCountFor(instanceId) > 0));
+const sessionInstanceIds = computed(() => instanceIds.value.filter((instanceId) =>
+  visibleThreads(instanceId).some((thread) => isSessionKind(thread.kind)) || sessionHasMore(instanceId),
+));
 const hasSearchQuery = computed(() => search.value.trim().length > 0);
 const noSearchResults = computed(() => hasSearchQuery.value && visibleBotThreads.value.length === 0 && visibleSessionThreads.value.length === 0);
 const attentionSessionCount = computed(() => sessionThreads.value.filter((entry) => countsTowardAttentionBadge(entry)).length);
@@ -673,13 +776,16 @@ const sectionCreateInstanceId = computed(() => instanceIds.value.length === 1 ? 
 const emptyBotInstanceIds = computed(() => instanceIds.value.filter(
   (instanceId) => store.threadsForKinds(instanceId, SIDEBAR_KINDS).every((thread) => !isBotKind(thread.kind)),
 ));
+const hasBotCreateEntries = computed(() => Boolean(directCreateEntry.value || groupCreateEntry.value));
+const showBotsSection = computed(() => visibleBotThreads.value.length > 0
+  || (quietEmptyBotInstanceIds.value.length > 0 && (!singleInstance.value || hasBotCreateEntries.value)));
 
 function botCountFor(instanceId: string): number {
   return visibleThreads(instanceId).filter((thread) => isBotKind(thread.kind)).length;
 }
 
 function sessionCountFor(instanceId: string): number {
-  return visibleThreads(instanceId).filter((thread) => isSessionKind(thread.kind)).length;
+  return visibleThreads(instanceId).filter((thread) => isSessionKind(thread.kind) && thread.status !== "archived").length;
 }
 
 function beginRename(instanceId: string, thread: Thread): void {
@@ -852,11 +958,30 @@ function onStorage(event: StorageEvent): void {
 }
 
 onMounted(() => {
+  if (typeof ResizeObserver !== "undefined") {
+    gridResizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const element = entry.target as HTMLElement;
+        const instanceId = element.dataset.gridInstance;
+        if (!instanceId || gridLists.get(instanceId) !== element) continue;
+        const width = entry.contentRect && entry.contentRect.width > 0
+          ? entry.contentRect.width
+          : element.getBoundingClientRect().width;
+        setGridWidth(instanceId, width);
+      }
+    });
+    for (const element of gridLists.values()) gridResizeObserver.observe(element);
+  }
+  window.addEventListener("resize", measureGridLists);
   window.addEventListener("storage", onStorage);
   void ensureInstanceNames(store);
   void refresh();
 });
 onBeforeUnmount(() => {
+  gridResizeObserver?.disconnect();
+  gridResizeObserver = undefined;
+  gridLists.clear();
+  window.removeEventListener("resize", measureGridLists);
   window.removeEventListener("storage", onStorage);
   document.removeEventListener("keydown", onBotsMenuKeydown, true);
   document.removeEventListener("pointerdown", onBotsMenuPointerDown, true);
@@ -954,9 +1079,9 @@ defineExpose({ refresh });
           <button type="button" data-test="sidebar-filter-attention-reset" @click="attentionOnly = false">{{ hasSearchQuery ? (resolveThreadLocale(locale) === 'zh' ? '关闭待处理筛选' : 'Turn off attention filter') : (resolveThreadLocale(locale) === 'zh' ? '显示全部' : 'Show all') }}</button>
         </div>
         <p v-else-if="noSearchResults" class="thread-sidebar-empty" data-test="thread-sidebar-no-results">{{ t('noSearchResults') }}</p>
-        <template v-if="visibleBotThreads.length || quietEmptyBotInstanceIds.length">
+        <template v-if="showBotsSection">
           <div class="thread-sidebar-section-head">
-            <h3 class="thread-sidebar-section-title" data-test="sidebar-bots-title">{{ t('sidebarListBots') }}<span class="thread-instance-count" data-test="bots-tab-count">{{ visibleBotThreads.length }}</span></h3>
+            <h3 class="thread-sidebar-section-title" data-test="sidebar-bots-title">{{ t('sidebarListBots') }}<span v-if="singleOffline" class="thread-instance-dot" role="img" :title="offlineLabel" :aria-label="offlineLabel" /><span class="thread-instance-count" data-test="bots-tab-count">{{ visibleBotThreads.length }}</span></h3>
             <div class="thread-sidebar-section-actions">
               <span v-if="visibleBotThreads.length" class="thread-sidebar-menu-root" data-sidebar-bots-menu-root>
                 <Tooltip :text="isZh() ? '切换视图' : 'Switch view'" placement="bottom">
@@ -987,7 +1112,7 @@ defineExpose({ refresh });
             </div>
           </div>
           <section v-for="instanceId in botInstanceIds" :key="`bots:${instanceId}`" class="thread-instance" :data-instance-id="instanceId" data-sidebar-section="bots">
-            <div class="thread-instance-header">
+            <div v-if="!singleInstance" class="thread-instance-header">
               <button type="button" class="thread-instance-toggle" @click="toggleInstance(`bots:${instanceId}`)">
                 <ChevronRight :size="13" class="thread-instance-chevron" :class="{ open: isExpanded(`bots:${instanceId}`) }" />
                 <span v-if="!onlineIds.has(instanceId)" class="thread-instance-dot" role="img" :title="offlineLabel" :aria-label="offlineLabel" />
@@ -1009,14 +1134,20 @@ defineExpose({ refresh });
               </span>
             </div>
 
-            <template v-if="isExpanded(`bots:${instanceId}`)">
+            <template v-if="singleInstance || isExpanded(`bots:${instanceId}`)">
               <p v-if="!botEntries(instanceId).length" class="thread-instance-empty">{{ t('noBotsMatch') }}</p>
               <p v-else-if="!enabledBotEntries(instanceId).length && !disabledRootCount(instanceId)" class="thread-instance-empty">{{ t('noBotsMatch') }}</p>
               <p v-else-if="!enabledBotEntries(instanceId).length" class="thread-instance-empty" data-test="all-bots-disabled">{{ t('allBotsDisabled') }}</p>
               <p v-else-if="botViewMode === 'grid' && !visibleBotEntries(instanceId).length" class="thread-instance-empty">{{ t('noBotsMatch') }}</p>
-              <ul class="thread-list" :class="{ 'thread-bot-grid': botViewMode === 'grid' }" :data-test="botViewMode === 'grid' ? 'bots-grid' : undefined">
+              <ul
+                v-grid-measure="instanceId"
+                class="thread-list"
+                :data-grid-instance="instanceId"
+                :class="{ 'thread-bot-grid': botViewMode === 'grid', 'is-expanded': botViewMode === 'grid' && botGridState(instanceId).expanded }"
+                :data-test="botViewMode === 'grid' ? 'bots-grid' : undefined"
+              >
                 <ThreadSidebarRow
-                  v-for="entry in visibleBotEntries(instanceId)"
+                  v-for="entry in (botViewMode === 'grid' ? botGridState(instanceId).entries : visibleBotEntries(instanceId))"
                   :key="entry.thread.id"
                   :instance-id="instanceId"
                   :thread="entry.thread"
@@ -1051,6 +1182,20 @@ defineExpose({ refresh });
                   @pin="togglePin(instanceId, entry.thread)"
                   @mark-read="markThreadRead(instanceId, entry.thread)"
                 />
+                <li v-if="botViewMode === 'grid' && botGridState(instanceId).collapsible" class="thread-bot-grid-more">
+                  <button
+                    type="button"
+                    class="thread-bots-overflow-btn"
+                    data-test="bots-grid-overflow"
+                    :aria-expanded="botGridState(instanceId).expanded"
+                    :aria-label="botGridToggleLabel(botGridState(instanceId))"
+                    :title="botGridToggleLabel(botGridState(instanceId))"
+                    @click="toggleGridExpanded(instanceId)"
+                  >
+                    <ChevronUp v-if="botGridState(instanceId).expanded" :size="14" aria-hidden="true" />
+                    <template v-else>+{{ botGridState(instanceId).overflow }}</template>
+                  </button>
+                </li>
               </ul>
               <div v-if="disabledRootCount(instanceId)" class="thread-disabled-bots" data-test="disabled-bots">
                 <button
@@ -1099,35 +1244,48 @@ defineExpose({ refresh });
               >{{ t('loadMore') }}</button>
             </template>
           </section>
-          <div
-            v-for="instanceId in quietEmptyBotInstanceIds"
-            :key="`empty-bots:${instanceId}`"
-            class="thread-sidebar-empty-bot"
-            :data-instance-id="instanceId"
-            data-sidebar-empty-bots
-          >
-            <span v-if="!onlineIds.has(instanceId)" class="thread-instance-dot" role="img" :title="offlineLabel" :aria-label="offlineLabel" />
-            <span class="thread-instance-name" :title="instanceId">{{ displayInstanceName(store, instanceId) }}</span>
-            <span v-if="(directCreateEntry || groupCreateEntry) && sectionCreateInstanceId !== instanceId" class="thread-sidebar-menu-root" data-sidebar-bots-menu-root>
-              <Tooltip :text="isZh() ? '新建' : 'New'" placement="bottom">
-                <button
-                  type="button"
-                  class="thread-sidebar-icon thread-sidebar-menu-trigger"
-                  :data-test="`sidebar-bots-create-trigger-${instanceId}`"
-                  aria-haspopup="menu"
-                  :aria-expanded="botsMenu?.kind === 'create' && botsMenu.instanceId === instanceId"
-                  :aria-label="isZh() ? '新建' : 'New'"
-                  @click="toggleBotsMenu({ kind: 'create', instanceId }, $event)"
-                ><Plus :size="15" /></button>
-              </Tooltip>
-            </span>
-          </div>
+          <template v-for="instanceId in quietEmptyBotInstanceIds" :key="`empty-bots:${instanceId}`">
+            <div
+              v-if="!singleInstance"
+              class="thread-sidebar-empty-bot"
+              :data-instance-id="instanceId"
+              data-sidebar-empty-bots
+            >
+              <span v-if="!onlineIds.has(instanceId)" class="thread-instance-dot" role="img" :title="offlineLabel" :aria-label="offlineLabel" />
+              <span class="thread-instance-name" :title="instanceId">{{ displayInstanceName(store, instanceId) }}</span>
+              <span v-if="(directCreateEntry || groupCreateEntry) && sectionCreateInstanceId !== instanceId" class="thread-sidebar-menu-root" data-sidebar-bots-menu-root>
+                <Tooltip :text="isZh() ? '新建' : 'New'" placement="bottom">
+                  <button
+                    type="button"
+                    class="thread-sidebar-icon thread-sidebar-menu-trigger"
+                    :data-test="`sidebar-bots-create-trigger-${instanceId}`"
+                    aria-haspopup="menu"
+                    :aria-expanded="botsMenu?.kind === 'create' && botsMenu.instanceId === instanceId"
+                    :aria-label="isZh() ? '新建' : 'New'"
+                    @click="toggleBotsMenu({ kind: 'create', instanceId }, $event)"
+                  ><Plus :size="15" /></button>
+                </Tooltip>
+              </span>
+            </div>
+          </template>
         </template>
 
-        <template v-if="visibleSessionThreads.length">
-          <h3 class="thread-sidebar-section-title" data-test="sidebar-sessions-title">{{ t('sidebarListSessions') }}<span class="thread-instance-count" data-test="sessions-tab-count">{{ visibleSessionThreads.length }}</span></h3>
+        <template v-if="sessionInstanceIds.length || archivedSessionEntries.length">
+          <div class="thread-sidebar-section-head">
+            <h3 class="thread-sidebar-section-title" data-test="sidebar-sessions-title">{{ t('sidebarListSessions') }}<span v-if="singleOffline" class="thread-instance-dot" role="img" :title="offlineLabel" :aria-label="offlineLabel" /><span class="thread-instance-count" data-test="sessions-tab-count">{{ visibleActiveSessionCount }}</span></h3>
+            <div v-if="sectionCreateInstanceId && sessionCreateEntry" class="thread-sidebar-section-actions">
+              <button
+                type="button"
+                class="thread-sidebar-icon"
+                :data-test="`thread-sidebar-new-${sectionCreateInstanceId}`"
+                :aria-label="createActionLabel(sessionCreateEntry, 'newSession')"
+                :title="createActionLabel(sessionCreateEntry, 'newSession')"
+                @click="chooseCreate(sectionCreateInstanceId, 'session')"
+              ><Plus :size="15" /></button>
+            </div>
+          </div>
           <section v-for="instanceId in sessionInstanceIds" :key="`sessions:${instanceId}`" class="thread-instance" :data-instance-id="instanceId" data-sidebar-section="sessions">
-            <div class="thread-instance-header">
+            <div v-if="!singleInstance" class="thread-instance-header">
               <button type="button" class="thread-instance-toggle" @click="toggleInstance(`sessions:${instanceId}`)">
                 <ChevronRight :size="13" class="thread-instance-chevron" :class="{ open: isExpanded(`sessions:${instanceId}`) }" />
                 <span v-if="!onlineIds.has(instanceId)" class="thread-instance-dot" role="img" :title="offlineLabel" :aria-label="offlineLabel" />
@@ -1145,8 +1303,8 @@ defineExpose({ refresh });
               ><Plus :size="15" /></button>
             </div>
 
-            <template v-if="isExpanded(`sessions:${instanceId}`)">
-              <p v-if="!sessionGroups(instanceId).length" class="thread-instance-empty">{{ t('noThreadsMatch') }}</p>
+            <template v-if="singleInstance || isExpanded(`sessions:${instanceId}`)">
+              <p v-if="!sessionGroups(instanceId).length && !sessionHasMore(instanceId) && !archivedSessionEntries.some((entry) => entry.instanceId === instanceId)" class="thread-instance-empty">{{ t('noThreadsMatch') }}</p>
               <section
                 v-for="group in sessionGroups(instanceId)"
                 :key="`${instanceId}:${group.key}`"
@@ -1154,7 +1312,7 @@ defineExpose({ refresh });
                 :data-group-key="group.key"
               >
                 <PluginSlot
-                  :key="`${instanceId}:${group.key}:${group.active.length}:${group.archived.length}`"
+                  :key="`${instanceId}:${group.key}:${group.active.length}:${isGroupExpanded(`${instanceId}:${group.key}`)}`"
                   :context-key="groupSlotKey(instanceId, group)"
                   name="sidebar.group.header"
                   :context="groupSlotContext(instanceId, group)"
@@ -1168,12 +1326,10 @@ defineExpose({ refresh });
                   @click="toggleGroup(`${instanceId}:${group.key}`)"
                 >
                   <ChevronRight :size="12" class="thread-instance-chevron" :class="{ open: isGroupExpanded(`${instanceId}:${group.key}`) }" />
-                  <FolderTree :size="13" />
-                  <span class="thread-session-group-label" :title="`${group.workspace} · ${group.agent}`">
+                  <span class="thread-session-group-label" :title="group.workspace">
                     <span>{{ group.workspace }}</span>
-                    <span class="thread-session-group-agent">{{ group.agent }}</span>
                   </span>
-                  <span class="thread-instance-count">{{ group.active.length + group.archived.length }}</span>
+                  <span class="thread-instance-count">{{ group.active.length }}</span>
                 </button>
                 </PluginSlot>
 
@@ -1214,57 +1370,6 @@ defineExpose({ refresh });
                       @mark-read="markThreadRead(instanceId, thread)"
                     />
                   </ul>
-
-                  <template v-if="isGroupExpanded(`${instanceId}:${group.key}`)">
-                  <div v-if="group.archived.length" class="thread-archive-group">
-                    <button
-                      type="button"
-                      class="thread-archive-toggle"
-                      data-test="archive-toggle"
-                      :data-group-key="group.key"
-                      :aria-expanded="isArchiveExpanded(`${instanceId}:${group.key}`)"
-                      @click="toggleArchiveGroup(`${instanceId}:${group.key}`)"
-                    >
-                      <ChevronRight :size="12" class="thread-instance-chevron" :class="{ open: isArchiveExpanded(`${instanceId}:${group.key}`) }" />
-                      <Archive :size="12" />
-                      <span>{{ t('archivedSessions') }}</span>
-                      <span class="thread-instance-count">{{ group.archived.length }}</span>
-                    </button>
-                    <ul v-if="isArchiveExpanded(`${instanceId}:${group.key}`)" class="thread-list">
-                      <ThreadSidebarRow
-                        v-for="thread in group.archived"
-                        :key="thread.id"
-                        :instance-id="instanceId"
-                        :thread="thread"
-                        :store="store"
-                        :active="isActive(instanceId, thread)"
-                        :pinned="isPinned(instanceId, thread)"
-                        :kind-label="kindLabel(thread.kind)"
-                        :avatar="avatarForThread(thread, threadEvents(instanceId, thread))"
-                        :members="groupMembers(instanceId, thread)"
-                        :unread="unreadCount(instanceId, thread)"
-                        :needs-you="needsYouCount(instanceId, thread)"
-                        :running="isRunning(instanceId, thread)"
-                        :queued="hasQueuedTurn(instanceId, thread)"
-                        :started-at="activityStartedAt(instanceId, thread)"
-                        :renaming="renamingKey === threadKey(instanceId, thread)"
-                        :rename-draft="renameDraft"
-                        :delete-confirm="deleteKey === threadKey(instanceId, thread)"
-                        :locale="locale"
-                        @open="open(instanceId, thread, $event)"
-                        @rename="beginRename(instanceId, thread)"
-                        @rename-update="renameDraft = $event"
-                        @rename-commit="commitRename(instanceId, thread)"
-                        @rename-cancel="renamingKey = null"
-                        @archive="toggleArchive(instanceId, thread)"
-                        @delete="confirmDelete(instanceId, thread)"
-                        @delete-cancel="deleteKey = null"
-                        @pin="togglePin(instanceId, thread)"
-                      @mark-read="markThreadRead(instanceId, thread)"
-                      />
-                    </ul>
-                  </div>
-                </template>
               </section>
 
               <button
@@ -1278,6 +1383,55 @@ defineExpose({ refresh });
             </template>
           </section>
         </template>
+        <div v-if="archivedSessionEntries.length" class="thread-archived-sessions" data-test="archived-sessions">
+          <button
+            type="button"
+            class="thread-archive-toggle"
+            data-test="archive-toggle"
+            :aria-expanded="archiveExpanded"
+            :aria-label="archiveExpanded ? t('hideArchived') : t('showArchived')"
+            :title="archiveExpanded ? t('hideArchived') : t('showArchived')"
+            @click="archiveExpanded = !archiveExpanded"
+          >
+            <ChevronRight :size="12" class="thread-instance-chevron" :class="{ open: archiveExpanded }" />
+            <Archive :size="12" />
+            <span class="thread-archive-label">{{ archivedSessionsLabel }}</span>
+          </button>
+          <ul v-if="archiveExpanded" class="thread-list thread-archived-list" data-test="archived-sessions-list">
+            <ThreadSidebarRow
+              v-for="entry in archivedSessionEntries"
+              :key="`${entry.instanceId}:${entry.thread.id}`"
+              :instance-id="entry.instanceId"
+              :thread="entry.thread"
+              :store="store"
+              :active="isActive(entry.instanceId, entry.thread)"
+              :pinned="isPinned(entry.instanceId, entry.thread)"
+              :kind-label="kindLabel(entry.thread.kind)"
+              :avatar="avatarForThread(entry.thread, threadEvents(entry.instanceId, entry.thread))"
+              :members="groupMembers(entry.instanceId, entry.thread)"
+              :unread="unreadCount(entry.instanceId, entry.thread)"
+              :needs-you="needsYouCount(entry.instanceId, entry.thread)"
+              :running="isRunning(entry.instanceId, entry.thread)"
+              :queued="hasQueuedTurn(entry.instanceId, entry.thread)"
+              :started-at="activityStartedAt(entry.instanceId, entry.thread)"
+              :subtitle="archivedSessionHint(entry)"
+              :renaming="renamingKey === threadKey(entry.instanceId, entry.thread)"
+              :rename-draft="renameDraft"
+              :delete-confirm="deleteKey === threadKey(entry.instanceId, entry.thread)"
+              :locale="locale"
+              @open="open(entry.instanceId, entry.thread, $event)"
+              @rename="beginRename(entry.instanceId, entry.thread)"
+              @rename-update="renameDraft = $event"
+              @rename-commit="commitRename(entry.instanceId, entry.thread)"
+              @rename-cancel="renamingKey = null"
+              @archive="toggleArchive(entry.instanceId, entry.thread)"
+              @delete="confirmDelete(entry.instanceId, entry.thread)"
+              @delete-cancel="deleteKey = null"
+              @pin="togglePin(entry.instanceId, entry.thread)"
+              @mark-read="markThreadRead(entry.instanceId, entry.thread)"
+            />
+          </ul>
+        </div>
       </div>
     </PluginSlot>
     <PluginSlot name="sidebar.bottom" :context="{ scope: activeScope ?? undefined }" />
@@ -1678,17 +1832,9 @@ defineExpose({ refresh });
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.thread-session-group-agent {
-  flex: none;
-  max-width: 45%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--fg-muted);
-  font-family: var(--font-mono, monospace);
-  font-size: 0.625rem;
-}
-.thread-archive-group { margin-left: 0.625rem; }
+.thread-archived-sessions { margin-top: 0.375rem; padding-top: 0.25rem; border-top: 1px solid var(--hairline); }
+.thread-archived-list { margin-top: 0.125rem; }
+.thread-archive-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thread-archive-toggle {
   display: flex;
   align-items: center;
@@ -1707,10 +1853,43 @@ defineExpose({ refresh });
 .thread-archive-toggle:hover { background: var(--fill-hover); color: var(--fg); }
 .thread-list { list-style: none; margin: 0; padding: 0; }
 .thread-bot-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(4.25rem, 1fr));
-  gap: 0.125rem;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0.375rem;
   padding: 0.125rem 0.0625rem;
+}
+.thread-bot-grid.is-expanded { flex-wrap: wrap; align-content: flex-start; }
+.thread-bot-grid-more {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+}
+.thread-bots-overflow-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-muted);
+  padding: 0;
+  font: inherit;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.thread-bots-overflow-btn:hover { background: var(--fill-hover); color: var(--fg); }
+.thread-bots-overflow-btn:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent);
 }
 .thread-load-more {
   display: block;
@@ -1780,7 +1959,6 @@ defineExpose({ refresh });
     min-height: 2.5rem;
     padding: 0.5rem 0.75rem;
   }
-  .thread-bot-grid { grid-template-columns: repeat(auto-fill, minmax(4.75rem, 1fr)); }
   .thread-instance-toggle {
     min-height: 2.5rem;
     font-size: 0.75rem;
@@ -1805,7 +1983,7 @@ defineExpose({ refresh });
 }
 @media (prefers-reduced-motion: reduce) {
   .thread-sidebar-attention-filter, .thread-sidebar-mark-all-read, .thread-sidebar-attention-empty button { transition: none; }
-  .thread-instance-chevron, .thread-sidebar-menu-trigger, .thread-sidebar-menu-panel, .thread-session-group-toggle, .thread-archive-toggle, .thread-disabled-toggle, .thread-load-more { transition: none; }
+  .thread-instance-chevron, .thread-sidebar-menu-trigger, .thread-sidebar-menu-panel, .thread-session-group-toggle, .thread-archive-toggle, .thread-disabled-toggle, .thread-load-more, .thread-bots-overflow-btn { transition: none; }
   .thread-sidebar-menu-panel { animation: none; }
   .spinning { animation: none; }
 }

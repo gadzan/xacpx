@@ -89,7 +89,6 @@ const status = computed<"running" | "needs" | "queued" | "unread" | null>(() => 
 const inlineRunning = computed(() => !grid.value && botRow.value && props.running);
 const trailingStatus = computed(() => inlineRunning.value ? null : status.value);
 const hasSubtitle = computed(() => !grid.value
-  && botRow.value
   && (inlineRunning.value || Boolean(props.subtitle?.trim())));
 const queuedLabel = computed(() => resolveThreadLocale(props.locale) === "zh" ? "排队中" : "Queued");
 const needsYouLabel = computed(() => `${t("needsYou")}: ${props.needsYou}`);
@@ -305,8 +304,8 @@ const actionsKey = computed(() => [
       @keydown="onContextKeydown"
     >
       <span class="thread-row-grid-avatar">
-        <BotAvatar v-if="thread.kind === 'direct'" :avatar="avatar" :driver="driver" :name="thread.title || thread.profileId" :size="40" static />
-        <GroupAvatarStack v-else :bots="members ?? []" :size="40" :name="thread.title || kindLabel" :total-count="members?.length ?? 0" :disabled-count="disabledMembers" decorative />
+        <BotAvatar v-if="thread.kind === 'direct'" :avatar="avatar" :driver="driver" :name="thread.title || thread.profileId" :size="32" static />
+        <GroupAvatarStack v-else :bots="members ?? []" :size="32" :name="thread.title || kindLabel" :total-count="members?.length ?? 0" :disabled-count="disabledMembers" decorative />
       </span>
       <input
         v-if="renaming"
@@ -477,8 +476,8 @@ const actionsKey = computed(() => [
   align-items: center;
   gap: 0.25rem;
   border: 0;
-  border-radius: 10px;
-  padding: 0.125rem 1.75rem 0.125rem 0.125rem;
+  border-radius: 8px;
+  padding: 0.0625rem 1.75rem 0.0625rem 0.0625rem;
   transition: background-color 120ms ease, box-shadow 120ms ease;
 }
 .thread-row:hover { background: var(--fill-hover); }
@@ -516,22 +515,24 @@ const actionsKey = computed(() => [
 .thread-row:hover .thread-row-avatar { --avatar-ring: rgb(var(--c-surface-2)); }
 .thread-row.active .thread-row-avatar { --avatar-ring: color-mix(in srgb, var(--fg) 8%, var(--bg)); }
 .thread-row-session-glyph {
-  border-radius: 0.5rem;
-  background: var(--surface);
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 0.4375rem;
+  background: transparent;
   color: var(--fg-muted);
 }
-.thread-row.active .thread-row-session-glyph { background: color-mix(in srgb, var(--fg) 10%, var(--surface)); color: var(--fg); }
+.thread-row.active .thread-row-session-glyph { background: color-mix(in srgb, var(--fg) 8%, transparent); color: var(--fg); }
 .thread-row-main {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 0.4375rem;
+  gap: 0.375rem;
   min-width: 0;
   flex: 1;
   border: 0;
   background: transparent;
   color: var(--fg);
-  padding: 0.4375rem 0.4375rem;
+  padding: 0.3125rem 0.375rem;
   font: inherit;
   font-size: 0.8125rem;
   text-align: left;
@@ -596,33 +597,38 @@ const actionsKey = computed(() => [
 }
 .thread-row-grid {
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  min-width: 0;
-  min-height: 3.25rem;
-  border-radius: 12px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  min-width: 2rem;
+  min-height: 2rem;
+  border-radius: 999px;
   padding: 0;
   animation: thread-grid-in var(--dur-overlay-in) var(--ease);
 }
-.thread-row-grid:hover { background: var(--fill-hover); }
+.thread-row-grid:hover { background: transparent; }
+.thread-row-grid-main:hover { background: transparent; }
 .thread-row-grid.active {
   background: transparent;
   box-shadow: none;
 }
 .thread-row-grid-main {
+  position: relative;
   display: flex;
-  flex: 1;
+  flex: none;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 0;
-  width: 100%;
-  min-width: 0;
+  width: 2rem;
+  height: 2rem;
   border: 0;
-  border-radius: 12px;
+  border-radius: 999px;
   background: transparent;
   color: var(--fg);
-  padding: 0.375rem 0.25rem;
+  padding: 0;
   font: inherit;
   font-size: 0.75rem;
   cursor: pointer;
@@ -636,11 +642,18 @@ const actionsKey = computed(() => [
   display: grid;
   flex: none;
   place-items: center;
-  width: 2.5rem;
-  height: 2.5rem;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 999px;
   --avatar-ring: rgb(var(--c-bg));
+  transition: transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 140ms ease;
 }
-.thread-row-grid:hover .thread-row-grid-avatar { --avatar-ring: rgb(var(--c-raised)); }
+.thread-row-grid.active .thread-row-grid-avatar {
+  box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px color-mix(in srgb, var(--accent) 78%, transparent);
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .thread-row-grid:not(.active):hover .thread-row-grid-avatar { transform: scale(1.06); }
+}
 .thread-row-grid.disabled .thread-row-grid-main { opacity: 0.55; }
 .thread-grid-rename { width: 100%; font-size: 0.75rem; }
 .thread-row-badges {
@@ -811,8 +824,8 @@ const actionsKey = computed(() => [
     min-height: 2.75rem;
     font-size: 0.8125rem;
   }
-  .thread-row-grid { min-height: 3.25rem; padding: 0; }
-  .thread-row-grid-main { padding: 0.375rem 0.25rem; }
+  .thread-row-grid { width: 2rem; height: 2rem; min-width: 2rem; min-height: 2rem; padding: 0; }
+  .thread-row-grid-main { width: 2rem; height: 2rem; padding: 0; }
 }
 @media (hover: none) {
   /* Wide touch screens have no hover to reveal the row menu, so keep the
@@ -826,6 +839,7 @@ const actionsKey = computed(() => [
   .thread-row-menu-panel { animation: none; }
   .thread-row-spinner svg { animation: none; }
   .thread-row-grid { animation: none; }
+  .thread-row-grid-avatar { transition: none; }
   .thread-row-subtitle :deep(.live-turn-pulse) { animation: none; }
 }
 </style>
