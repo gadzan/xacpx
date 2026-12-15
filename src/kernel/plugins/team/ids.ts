@@ -14,6 +14,8 @@ export interface TeamRole {
   goalId: string;
   key: string;
   title: string;
+  /** Structured responsibility from a submitted plan or goal role input. */
+  responsibility?: string;
   /** Explicit existing member binding; never resolved from a title or @ mention. */
   memberId?: string;
   /** Internal execution thread created (or attachable) for this role. */
@@ -21,6 +23,26 @@ export interface TeamRole {
   execution?: TeamRoleExecution;
   createdAt: string;
   updatedAt: string;
+}
+
+export type TeamGoalTaskStatus = "planned";
+
+/** One planned assignment and its dependencies; never a dispatch record. */
+export interface TeamGoalTask {
+  id: string;
+  title: string;
+  roleId: string;
+  dependsOn: string[];
+  status: TeamGoalTaskStatus;
+}
+
+export interface TeamGoalPlan {
+  /** Host-authoritative stable source derived only from the authorized active turn. */
+  source: string;
+  status: "planned";
+  turnId?: string;
+  attemptId?: string;
+  submittedAt: string;
 }
 
 export interface TeamGoal {
@@ -32,6 +54,10 @@ export interface TeamGoal {
   /** Verified project the goal executes in; inherited from the Lead or explicitly chosen. */
   executionWorkspaceId: string;
   roles: TeamRole[];
+  /** Structured work division; empty for a goal without a trusted plan. */
+  tasks: TeamGoalTask[];
+  /** Present only when a host-authorized in-flight Lead recorded a plan. */
+  plan?: TeamGoalPlan;
   createdAt: string;
   updatedAt: string;
 }
@@ -39,11 +65,43 @@ export interface TeamGoal {
 export interface TeamRoleInput {
   key: string;
   title?: string;
+  responsibility?: string;
   memberId?: string;
   agent?: string;
   model?: string;
   effort?: string;
 }
 
+export interface TeamPlanAssignmentInput {
+  id: string;
+  title: string;
+  roleId: string;
+  dependsOn: string[];
+}
+
+/** Host-validated active execution attribution; never accepted from a public RPC payload. */
+export interface TrustedTeamPlanExecution {
+  turnId: string;
+  attemptId: string;
+}
+
+/** In-process request only reachable through the team plugin's registered writer. */
+export interface TrustedTeamPlanRecord {
+  instanceId: string;
+  leadThreadId: string;
+  goalKey: string;
+  title: string;
+  workspaceId: string;
+  roles: readonly TeamRoleInput[];
+  execution: TrustedTeamPlanExecution;
+  assignments: readonly TeamPlanAssignmentInput[];
+}
+
+export interface TeamPlanWriter {
+  recordPlan(input: TrustedTeamPlanRecord): Promise<{ goal: TeamGoal; created: boolean }>;
+}
+
 export const MAX_TEAM_ROLES = 8;
+export const MAX_TEAM_PLAN_ASSIGNMENTS = 64;
+export const MAX_TEAM_PLAN_DEPENDENCIES = 32;
 export const TEAM_INTERNAL_USAGE = "team-internal" as const;

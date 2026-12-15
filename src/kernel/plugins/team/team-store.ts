@@ -1,5 +1,11 @@
 import type { PluginSqliteDb } from "../../plugin-storage.js";
-import type { TeamGoal, TeamRole, TeamRoleExecution } from "./ids.js";
+import type {
+  TeamGoal,
+  TeamGoalPlan,
+  TeamGoalTask,
+  TeamRole,
+  TeamRoleExecution,
+} from "./ids.js";
 
 interface GoalRow {
   id: string;
@@ -17,11 +23,30 @@ interface RoleRow {
   goal_id: string;
   role_key: string;
   title: string;
+  responsibility: string | null;
   member_id: string | null;
   execution_thread_id: string | null;
   execution_json: string | null;
   created_at: string;
   updated_at: string;
+}
+
+interface PlanRow {
+  goal_id: string;
+  source: string;
+  status: string;
+  turn_id: string | null;
+  attempt_id: string | null;
+  submitted_at: string;
+}
+
+interface PlanTaskRow {
+  goal_id: string;
+  task_id: string;
+  title: string;
+  role_key: string;
+  depends_on_json: string;
+  status: string;
 }
 
 const SCHEMA = `
@@ -42,6 +67,7 @@ CREATE TABLE IF NOT EXISTS team_roles (
   goal_id TEXT NOT NULL,
   role_key TEXT NOT NULL,
   title TEXT NOT NULL,
+  responsibility TEXT,
   member_id TEXT,
   execution_thread_id TEXT,
   execution_json TEXT,
@@ -50,7 +76,33 @@ CREATE TABLE IF NOT EXISTS team_roles (
   UNIQUE(goal_id, role_key)
 );
 CREATE INDEX IF NOT EXISTS idx_team_roles_goal ON team_roles(goal_id);
+CREATE TABLE IF NOT EXISTS team_plans (
+  goal_id TEXT PRIMARY KEY,
+  source TEXT NOT NULL,
+  status TEXT NOT NULL,
+  turn_id TEXT,
+  attempt_id TEXT,
+  submitted_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS team_plan_tasks (
+  goal_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  role_key TEXT NOT NULL,
+  depends_on_json TEXT NOT NULL,
+  status TEXT NOT NULL,
+  PRIMARY KEY(goal_id, task_id)
+);
 `;
+
+function parseDependsOn(raw: string): string[] {
+  try {
+    const value = JSON.parse(raw) as unknown;
+    return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
+  } catch {
+    return [];
+  }
+}
 
 function parseExecution(raw: string | null): TeamRoleExecution | undefined {
   if (!raw) return undefined;
@@ -75,6 +127,7 @@ function toRole(row: RoleRow): TeamRole {
     goalId: row.goal_id,
     key: row.role_key,
     title: row.title,
+    ...(row.responsibility ? { responsibility: row.responsibility } : {}),
     ...(row.member_id ? { memberId: row.member_id } : {}),
     ...(row.execution_thread_id ? { executionThreadId: row.execution_thread_id } : {}),
     ...(execution ? { execution } : {}),
@@ -84,8 +137,10 @@ function toRole(row: RoleRow): TeamRole {
 }
 
 export interface InsertGoalInput {
-  goal: Omit<TeamGoal, "roles">;
+  goal: Omit<TeamGoal, "roles" | "tasks" | "plan">;
   roles: readonly TeamRole[];
+  plan?: TeamGoalPlan;
+  tasks?: readonly TeamGoalTask[];
 }
 
 export class TeamStore {
@@ -140,13 +195,14 @@ export class TeamStore {
       );
       for (const role of input.roles) {
         this.db.run(
-          `INSERT INTO team_roles(id, goal_id, role_key, title, member_id, execution_thread_id, execution_json, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO team_roles(id, goal_id, role_key, title, responsibility, member_id, execution_thread_id, execution_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             role.id,
             role.goalId,
             role.key,
             role.title,
+            role.responsibility ?? null,
             role.memberId ?? null,
             role.executionThreadId ?? null,
             role.execution ? JSON.stringify(role.execution) : null,
@@ -155,13 +211,45 @@ export class TeamStore {
           ],
         );
       }
+      this.writePlan(input.goal.id, input.plan, input.tasks ?? []);
     });
     return this.get(input.goal.instanceId, input.goal.id)!;
+  }
+
+  attachPlan(goalId: string, plan: TeamGoalPlan, responsibilities: Record<string, string>, tasks: readonly TeamGoalTask[]): void {
+    this.db.transaction(() => {
+      for (const [roleKey, responsibility] of Object.entries(responsibilities)) {
+        this.db.run(
+          "UPDATE team_roles SET responsibility = ?, updated_at = ? WHERE goal_id = ? AND role_key = ?",
+          [responsibility, plan.submittedAt, goalId, roleKey],
+        );
+      }
+      this.writePlan(goalId, plan, tasks);
+    });
+  }
+
+  private writePlan(goalId: string, plan: TeamGoalPlan | undefined, tasks: readonly TeamGoalTask[]): void {
+    if (plan) {
+      this.db.run(
+        `INSERT INTO team_plans(goal_id, source, status, turn_id, attempt_id, submitted_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [goalId, plan.source, plan.status, plan.turnId ?? null, plan.attemptId ?? null, plan.submittedAt],
+      );
+    }
+    for (const task of tasks) {
+      this.db.run(
+        `INSERT INTO team_plan_tasks(goal_id, task_id, title, role_key, depends_on_json, status)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [goalId, task.id, task.title, task.roleId, JSON.stringify(task.dependsOn), task.status],
+      );
+    }
   }
 
   delete(goalId: string): void {
     this.db.transaction(() => {
       this.db.run("DELETE FROM team_roles WHERE goal_id = ?", [goalId]);
+      this.db.run("DELETE FROM team_plans WHERE goal_id = ?", [goalId]);
+      this.db.run("DELETE FROM team_plan_tasks WHERE goal_id = ?", [goalId]);
       this.db.run("DELETE FROM team_goals WHERE id = ?", [goalId]);
     });
   }
@@ -178,6 +266,17 @@ export class TeamStore {
       "SELECT * FROM team_roles WHERE goal_id = ? ORDER BY rowid",
       [row.id],
     ).map(toRole);
+    const planRow = this.db.get<PlanRow>("SELECT * FROM team_plans WHERE goal_id = ?", [row.id]);
+    const tasks = this.db.all<PlanTaskRow>(
+      "SELECT * FROM team_plan_tasks WHERE goal_id = ? ORDER BY rowid",
+      [row.id],
+    ).map((task): TeamGoalTask => ({
+      id: task.task_id,
+      title: task.title,
+      roleId: task.role_key,
+      dependsOn: parseDependsOn(task.depends_on_json),
+      status: "planned",
+    }));
     return {
       id: row.id,
       instanceId: row.instance_id,
@@ -186,6 +285,16 @@ export class TeamStore {
       title: row.title,
       executionWorkspaceId: row.execution_workspace_id,
       roles,
+      tasks,
+      ...(planRow ? {
+        plan: {
+          source: planRow.source,
+          status: "planned" as const,
+          ...(planRow.turn_id ? { turnId: planRow.turn_id } : {}),
+          ...(planRow.attempt_id ? { attemptId: planRow.attempt_id } : {}),
+          submittedAt: planRow.submitted_at,
+        },
+      } : {}),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
