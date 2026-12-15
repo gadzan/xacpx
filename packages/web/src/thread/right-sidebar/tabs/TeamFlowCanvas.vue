@@ -8,19 +8,22 @@ import {
   layoutTeamFlow,
   type FlowBoardRole,
   type FlowBoardTask,
+  type FlowBoardTaskActionState,
 } from "../../team-flow-model";
 import TeamFlowNodeDetail from "./TeamFlowNodeDetail.vue";
 
 const props = withDefaults(defineProps<{
   tasks: FlowBoardTask[];
   roles?: FlowBoardRole[];
-  /** Compact node cards and gaps for the narrow right-sidebar slot. */
+  /** Compact node cards and gaps for the narrow right-sidebar lot. */
   compact?: boolean;
   /** Allow the one-click large-modal view. */
   expandable?: boolean;
   testId?: string;
   modalTestId?: string;
   emptyLabel?: string;
+  /** Enables cancel / retry controls for a live goal batch; omitted for previews. */
+  taskActions?: FlowBoardTaskActionState | null;
 }>(), {
   roles: () => [],
   compact: true,
@@ -28,7 +31,13 @@ const props = withDefaults(defineProps<{
   testId: "team-flow-canvas",
   modalTestId: "team-flow-board-modal",
   emptyLabel: "",
+  taskActions: null,
 });
+
+const emit = defineEmits<{
+  "task-cancel": [taskId: string];
+  "task-retry": [taskId: string, note: string];
+}>();
 
 const { t } = useI18n();
 const slotRef = ref<HTMLElement | null>(null);
@@ -137,6 +146,26 @@ function focusNode(id: string): void {
   selectedId.value = selectedId.value === id ? null : id;
 }
 
+function cancelSelected(): void {
+  if (!props.taskActions || !selected.value) return;
+  emit("task-cancel", selected.value.id);
+}
+
+function retrySelected(note: string): void {
+  if (!props.taskActions || !selected.value) return;
+  emit("task-retry", selected.value.id, note);
+}
+
+function cancelModalSelected(): void {
+  if (!props.taskActions || !modalSelected.value) return;
+  emit("task-cancel", modalSelected.value.id);
+}
+
+function retryModalSelected(note: string): void {
+  if (!props.taskActions || !modalSelected.value) return;
+  emit("task-retry", modalSelected.value.id, note);
+}
+
 function statusLabel(status: string | undefined): string {
   if (!status) return "";
   const key = status.trim().toLowerCase();
@@ -222,7 +251,15 @@ function closeModal(): void {
       </div>
     </div>
 
-    <TeamFlowNodeDetail :node="selected" :siblings="board.nodes" />
+    <TeamFlowNodeDetail
+      :node="selected"
+      :siblings="board.nodes"
+      :show-actions="Boolean(taskActions)"
+      :busy="selected ? taskActions?.busy?.[selected.id] ?? '' : ''"
+      :action-error="selected ? taskActions?.errors?.[selected.id] ?? '' : ''"
+      @cancel="cancelSelected"
+      @retry="retrySelected"
+    />
 
     <Teleport to="body">
       <div
@@ -292,7 +329,15 @@ function closeModal(): void {
             </div>
           </div>
           <div class="team-flow-modal-detail">
-            <TeamFlowNodeDetail :node="modalSelected" :siblings="modalBoard.nodes" />
+            <TeamFlowNodeDetail
+              :node="modalSelected"
+              :siblings="modalBoard.nodes"
+              :show-actions="Boolean(taskActions)"
+              :busy="modalSelected ? taskActions?.busy?.[modalSelected.id] ?? '' : ''"
+              :action-error="modalSelected ? taskActions?.errors?.[modalSelected.id] ?? '' : ''"
+              @cancel="cancelModalSelected"
+              @retry="retryModalSelected"
+            />
           </div>
         </section>
       </div>

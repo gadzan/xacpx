@@ -4,6 +4,12 @@ export interface FlowBoardRole {
   responsibility?: string;
 }
 
+/** Per-task action state forwarded from the Team panel into the board. */
+export interface FlowBoardTaskActionState {
+  busy?: Record<string, "cancel" | "retry" | "">;
+  errors?: Record<string, string>;
+}
+
 export interface FlowBoardTask {
   id: string;
   title: string;

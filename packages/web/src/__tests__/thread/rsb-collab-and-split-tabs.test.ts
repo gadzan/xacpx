@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
-import CollabTabBody from "../../thread/right-sidebar/tabs/CollabTabBody.vue";
 import SplitThreadTabBody from "../../thread/right-sidebar/tabs/SplitThreadTabBody.vue";
 import ThreadPane from "../../thread/ThreadPane.vue";
 import { createThreadEngine, type ThreadScope } from "../../thread/store";
@@ -47,14 +46,14 @@ function collabStore(extra: Record<string, (input: unknown) => unknown> = {}, th
 function mountBody(
   store: ReturnType<typeof collabStore>["store"],
   props: Record<string, unknown> = {},
-  component: typeof CollabTabBody | typeof SplitThreadTabBody = CollabTabBody,
+  component: typeof SplitThreadTabBody = SplitThreadTabBody,
 ) {
   const wrapper = mount(component as never, {
     attachTo: document.body,
     props: {
       store,
       scope,
-      tabId: "collab-1",
+      tabId: "split-1",
       active: true,
       locale: "en",
       state: {},
@@ -88,134 +87,6 @@ async function setText(element: HTMLInputElement | HTMLTextAreaElement, value: s
   element.dispatchEvent(new Event("input", { bubbles: true }));
   await flushPromises();
 }
-
-describe("CollabTabBody (right-sidebar collaboration)", () => {
-  it("dispatches to multiple selected peers and reports the returned receipt", async () => {
-    const send = vi.fn(async (_input: unknown) => ({ ok: true }));
-    const { store } = collabStore({ "plugin.collab.send": send });
-    const wrapper = mountBody(store, { tabId: "collab-multi" });
-    await flushPromises();
-
-    expect(need("collab-mode-message").getAttribute("aria-selected")).toBe("true");
-    await setChecked(need("collab-target-t-bot") as HTMLInputElement);
-    await setChecked(need("collab-target-t-session") as HTMLInputElement);
-    await setText(need("collab-hub-text") as HTMLTextAreaElement, "Ship it together");
-
-    const button = need("collab-hub-send") as HTMLButtonElement;
-    expect(button.disabled).toBe(false);
-    button.click();
-    await flushPromises();
-    await flushPromises();
-
-    expect(send).toHaveBeenCalledTimes(1);
-    expect(send.mock.calls[0]?.[0]).toMatchObject({
-      instanceId: "i1",
-      sourceThreadId: "t-self",
-      targetThreadIds: ["t-bot", "t-session"],
-      text: "Ship it together",
-      mode: "broadcast",
-    });
-    expect(need("collab-hub-notice").textContent).toContain("Sent");
-    expect((need("collab-hub-text") as HTMLTextAreaElement).value).toBe("");
-    expect(lastPatch(wrapper, "lastReceipt")).toBeNull();
-  });
-
-  it("opens the peer conversation from a record without closing anything", async () => {
-    const { store } = collabStore({
-      "plugin.collab.list": () => ({
-        envelopes: [{
-          id: "env-1",
-          mode: "message",
-          sourceThreadId: "t-self",
-          sourceTitle: "Me",
-          targetThreadId: "t-bot",
-          targetTitle: "Ada the Bot",
-          status: "sent",
-          summary: "hello",
-          createdAt: "2026-12-04T00:00:00.000Z",
-        }],
-      }),
-    });
-    const wrapper = mountBody(store);
-    await flushPromises();
-
-    (need("collab-record-peer") as HTMLButtonElement).click();
-    expect((wrapper.emitted("openScope") as unknown[][] | undefined)?.at(-1)).toEqual([{ instanceId: "i1", threadId: "t-bot" }]);
-    // The body owns no drawer chrome, so nothing may be closed here.
-    expect(wrapper.emitted("close")).toBeUndefined();
-  });
-
-  it("shows a compact notice when the collaboration plugin is unavailable", async () => {
-    const { store } = collabStore({
-      "plugin.collab.list": () => {
-        throw new Error("unknown-rpc: plugin.collab.list");
-      },
-    });
-    mountBody(store);
-    await flushPromises();
-    expect(need("collab-hub-unavailable").textContent?.trim().length).toBeGreaterThan(0);
-    expect(q("collab-hub-compose")).toBeNull();
-  });
-
-  it("scopes the compose draft to its conversation and never leaks it to another", async () => {
-    const { store } = collabStore();
-    const wrapper = mountBody(store, { tabId: "collab-draft" });
-    await flushPromises();
-    await setChecked(need("collab-target-t-bot") as HTMLInputElement);
-    await setText(need("collab-hub-text") as HTMLTextAreaElement, "Only for Ada");
-
-    const draft = lastPatch(wrapper, "draft") as { scopeKey: string; text: string; selectedIds: string[] };
-    expect(draft.scopeKey).toBe("i1::t-self");
-    expect(draft.text).toBe("Only for Ada");
-    expect(draft.selectedIds).toEqual(["t-bot"]);
-
-    wrapper.unmount();
-
-    // Same stored draft on the same conversation comes back...
-    const same = mountBody(store, { tabId: "collab-draft", state: { draft } });
-    await flushPromises();
-    expect((need("collab-hub-text") as HTMLTextAreaElement).value).toBe("Only for Ada");
-    expect((need("collab-target-t-bot") as HTMLInputElement).checked).toBe(true);
-    same.unmount();
-
-    // ...but a different conversation starts clean even with that state.
-    const other = mountBody(store, {
-      tabId: "collab-draft",
-      scope: { instanceId: "i1", threadId: "t-session" },
-      state: { draft },
-    });
-    await flushPromises();
-    expect((need("collab-hub-text") as HTMLTextAreaElement).value).toBe("");
-    expect((need("collab-target-t-bot") as HTMLInputElement).checked).toBe(false);
-  });
-
-  it("hydrates a stored draft on mount and forwards patchState on every edit", async () => {
-    const { store } = collabStore();
-    const wrapper = mountBody(store, {
-      state: {
-        draft: {
-          scopeKey: "i1::t-self",
-          mode: "delegate",
-          text: "hand this over",
-          selectedIds: ["t-bot"],
-          autoReturn: false,
-          attachCount: 7,
-        },
-      },
-    });
-    await flushPromises();
-
-    expect(need("collab-mode-delegate").getAttribute("aria-selected")).toBe("true");
-    expect((need("collab-hub-text") as HTMLTextAreaElement).value).toBe("hand this over");
-    expect((need("collab-target-t-bot") as HTMLInputElement).checked).toBe(true);
-    expect((need("collab-auto-return") as HTMLInputElement).checked).toBe(false);
-
-    await setText(need("collab-hub-text") as HTMLTextAreaElement, "hand this over now");
-    const draft = lastPatch(wrapper, "draft") as { text: string; mode: string };
-    expect(draft.text).toBe("hand this over now");
-    expect(draft.mode).toBe("delegate");
-  });
-});
 
 describe("SplitThreadTabBody (right-sidebar split conversation)", () => {
   it("offers a compact search picker, then binds the chosen conversation", async () => {

@@ -5,8 +5,6 @@ import WorkbenchShell from "../../thread/WorkbenchShell.vue";
 import ThreadPane from "../../thread/ThreadPane.vue";
 import ReviewTabBody from "../../thread/right-sidebar/tabs/ReviewTabBody.vue";
 import BackgroundTasksTabBody from "../../thread/right-sidebar/tabs/BackgroundTasksTabBody.vue";
-import SideChatTabBody from "../../thread/right-sidebar/tabs/SideChatTabBody.vue";
-import CollabTabBody from "../../thread/right-sidebar/tabs/CollabTabBody.vue";
 import SplitThreadTabBody from "../../thread/right-sidebar/tabs/SplitThreadTabBody.vue";
 import { listTabKinds, resetRightSidebarStore, rightSidebarSession } from "../../thread/right-sidebar";
 import { createThreadEngine } from "../../thread/store";
@@ -29,7 +27,7 @@ function clearSidebarStorage(): void {
     if (key === STORAGE_KEY || key.startsWith(`${STORAGE_KEY}.`)) localStorage.removeItem(key);
   }
 }
-const ALL_KINDS = ["file-browser", "review", "terminal", "background-tasks", "side-chat", "collab", "team", "split-thread"];
+const ALL_KINDS = ["file-browser", "review", "terminal", "background-tasks", "side-chat", "team", "split-thread"];
 
 function setup() {
   const fake = fakeClient({
@@ -57,8 +55,10 @@ function setup() {
     "threads.timeline": () => ({ events: [], hasMore: false }),
     "interactions.list": () => ({ interactions: [] }),
     "plugin.collab.list": () => ({ envelopes: [] }),
+    "plugin.team.templates.list": () => ({ templates: [], presets: [], roles: [], formations: [] }),
     "plugin.team.goal.list": () => ({ goals: [] }),
     "plugin.team.goal.get": () => ({ goal: null }),
+    "plugin.team.flow.list": () => ({ flows: [] }),
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
     "plugins.list": () => ({
       plugins: [
@@ -99,16 +99,6 @@ async function openPanel(wrapper: Awaited<ReturnType<typeof mountShell>>["wrappe
   await flushPromises();
 }
 
-async function openCollabFromAddMenu(
-  wrapper: Awaited<ReturnType<typeof mountShell>>["wrapper"],
-): Promise<void> {
-  if (!wrapper.find('[data-test="right-sidebar-add"]').exists()) {
-    await wrapper.get('[data-test="workbench-right-sidebar-toggle"]').trigger("click");
-    await flushPromises();
-  }
-  await addViaMenu(wrapper, "collab");
-}
-
 async function splitFromSidebar(
   wrapper: Awaited<ReturnType<typeof mountShell>>["wrapper"],
   threadId: string,
@@ -117,19 +107,6 @@ async function splitFromSidebar(
   await row.get('[data-test="thread-row-menu"]').trigger("click");
   await nextTick();
   await row.get('[data-test="thread-split"]').trigger("click");
-  await flushPromises();
-  await flushPromises();
-}
-
-/** Clicks the real header entry (··· menu → 协作中心 / Collaboration hub). */
-async function openHeaderCollab(
-  wrapper: Awaited<ReturnType<typeof mountShell>>["wrapper"],
-): Promise<void> {
-  await wrapper.get('[data-test="thread-more-toggle"]').trigger("click");
-  await flushPromises();
-  const item = document.querySelector<HTMLElement>('[data-test="thread-collab-open"]');
-  expect(item).not.toBeNull();
-  item!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
   await flushPromises();
   await flushPromises();
 }
@@ -161,7 +138,7 @@ afterEach(() => {
 });
 
 describe("right sidebar all-tab wiring", () => {
-  it("lists all seven kinds in the + menu and marks a singleton that is already open", async () => {
+  it("lists all seven kinds in the + menu, never Collab, and marks a singleton that is already open", async () => {
     const { wrapper } = await mountShell();
     await openPanel(wrapper);
     await wrapper.get('[data-test="right-sidebar-add"]').trigger("click");
@@ -169,12 +146,14 @@ describe("right sidebar all-tab wiring", () => {
     for (const kind of ALL_KINDS) {
       expect(menu.find(`[data-test="right-sidebar-add-${kind}"]`).exists()).toBe(true);
     }
+    expect(menu.find('[data-test="right-sidebar-add-collab"]').exists()).toBe(false);
     expect(menu.text()).toContain("Files");
     expect(menu.text()).toContain("Review");
     expect(menu.text()).toContain("Terminal");
     expect(menu.text()).toContain("Tasks");
     expect(menu.text()).toContain("Side chat");
-    expect(menu.text()).toContain("Collab");
+    expect(menu.text()).toContain("Team");
+    expect(menu.text()).not.toContain("Collab");
     expect(menu.text()).toContain("Split thread");
     // Files is open (the toggle opened it), so its row says so; Review does not.
     const filesRow = menu.get('[data-test="right-sidebar-add-file-browser"]');
@@ -190,18 +169,19 @@ describe("right sidebar all-tab wiring", () => {
     expect(zh.get("terminal")).toBe("终端");
     expect(zh.get("background-tasks")).toBe("后台任务");
     expect(zh.get("side-chat")).toBe("侧边追问");
-    expect(zh.get("collab")).toBe("协作");
+    expect(zh.get("team")).toBe("团队");
     expect(zh.get("split-thread")).toBe("分栏会话");
+    expect(zh.has("collab" as never)).toBe(false);
   });
 
-  it("mounts each of the five new tab bodies from the menu", async () => {
+  it("mounts each new tab body from the menu", async () => {
     const { wrapper } = await mountShell();
     await openPanel(wrapper);
     const expected: Array<[string, string]> = [
       ["review", "right-sidebar-review"],
       ["background-tasks", "right-sidebar-background-tasks"],
       ["side-chat", "right-sidebar-side-chat"],
-      ["collab", "right-sidebar-collab"],
+      ["team", "right-sidebar-team"],
       ["split-thread", "right-sidebar-split-thread"],
     ];
     for (const [kind, testId] of expected) {
@@ -209,6 +189,7 @@ describe("right sidebar all-tab wiring", () => {
       expect(wrapper.find(`[data-test="${testId}"]`).exists()).toBe(true);
     }
     expect(wrapper.findAll('[data-test="right-sidebar-tab"]')).toHaveLength(6);
+    expect(wrapper.find('[data-test="right-sidebar-collab"]').exists()).toBe(false);
     wrapper.unmount();
   });
 
@@ -216,15 +197,16 @@ describe("right sidebar all-tab wiring", () => {
     const { wrapper } = await mountShell();
     await openPanel(wrapper);
     await addViaMenu(wrapper, "review");
-    await addViaMenu(wrapper, "collab");
+    await addViaMenu(wrapper, "side-chat");
     const reviewPane = wrapper.get('[data-test="right-sidebar-review"]').element as HTMLElement;
-    const collabPane = wrapper.get('[data-test="right-sidebar-collab"]').element as HTMLElement;
+    const sidePane = wrapper.get('[data-test="right-sidebar-side-chat"]').element as HTMLElement;
     expect(reviewPane.closest(".rsb-pane")).toBeTruthy();
+    expect(sidePane.closest(".rsb-pane")).toBeTruthy();
 
     await wrapper.get('[data-test="right-sidebar-tab"][data-kind="file-browser"]').trigger("click");
     await flushPromises();
     expect(wrapper.find('[data-test="right-sidebar-review"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="right-sidebar-collab"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="right-sidebar-side-chat"]').exists()).toBe(true);
     const reviewWrapper = wrapper.get('[data-test="right-sidebar-review"]').element.parentElement as HTMLElement;
     expect(reviewWrapper.style.display).toBe("none");
     wrapper.unmount();
@@ -355,75 +337,6 @@ describe("right sidebar all-tab wiring", () => {
     wrapper.unmount();
   });
 
-  it("opens the conversation's collab tab from the thread header instead of the standalone drawer", async () => {
-    const { wrapper } = await mountShell({ attachTo: document.body });
-    await openHeaderCollab(wrapper);
-
-    const session = rightSidebarSession("i1:t1");
-    expect(session.open).toBe(true);
-    expect(session.tabs.filter((tab) => tab.kind === "collab")).toHaveLength(1);
-    expect(wrapper.find('[data-test="right-sidebar-collab"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="right-sidebar-tab"][data-kind="collab"]').classes()).toContain("is-active");
-    // The old drawer never opens alongside the tab.
-    expect(document.querySelector('[data-test="collab-hub-drawer"]')).toBeNull();
-    expect(document.querySelector('[data-test="collab-hub-backdrop"]')).toBeNull();
-    // The focus the header handed back stays on the visible trigger, never on an unmounted menu row.
-    expect(document.activeElement?.getAttribute("data-test")).toBe("thread-more-toggle");
-    wrapper.unmount();
-  });
-
-  it("keeps the collab draft when the tab is closed and reopened from the header", async () => {
-    const { wrapper } = await mountShell({ attachTo: document.body });
-    await openHeaderCollab(wrapper);
-    const textarea = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
-    (textarea.element as HTMLTextAreaElement).value = "Only for Ada";
-    await textarea.trigger("input");
-    await flushPromises();
-
-    await wrapper.get('[data-test="right-sidebar-tab"][data-kind="collab"] [data-test="right-sidebar-tab-close"]').trigger("click");
-    await flushPromises();
-    await flushPromises();
-    expect(rightSidebarSession("i1:t1").tabs.some((tab) => tab.kind === "collab")).toBe(false);
-
-    await openHeaderCollab(wrapper);
-    expect(rightSidebarSession("i1:t1").tabs.filter((tab) => tab.kind === "collab")).toHaveLength(1);
-    const again = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
-    expect((again.element as HTMLTextAreaElement).value).toBe("Only for Ada");
-    expect(document.querySelector('[data-test="collab-hub-drawer"]')).toBeNull();
-    wrapper.unmount();
-  });
-
-  it("keeps one collab tab per conversation and never leaks a draft across conversations", async () => {
-    const { wrapper } = await mountShell({ attachTo: document.body });
-    await openHeaderCollab(wrapper);
-    const first = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
-    (first.element as HTMLTextAreaElement).value = "t1 draft";
-    await first.trigger("input");
-    await flushPromises();
-
-    // Asking twice focuses the same tab instead of stacking another.
-    await openHeaderCollab(wrapper);
-    expect(rightSidebarSession("i1:t1").tabs.filter((tab) => tab.kind === "collab")).toHaveLength(1);
-
-    // Another conversation starts with its own, empty collab compose.
-    await wrapper.get('[data-test="thread-row-t2"] .thread-row-main').trigger("click");
-    await flushPromises();
-    await flushPromises();
-    expect(rightSidebarSession("i1:t2").tabs.some((tab) => tab.kind === "collab")).toBe(false);
-    await openHeaderCollab(wrapper);
-    expect(rightSidebarSession("i1:t2").tabs.filter((tab) => tab.kind === "collab")).toHaveLength(1);
-    const second = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
-    expect((second.element as HTMLTextAreaElement).value).toBe("");
-
-    // Coming back restores the first conversation's own draft.
-    await wrapper.get('[data-test="thread-row-t1"] .thread-row-main').trigger("click");
-    await flushPromises();
-    await flushPromises();
-    const back = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
-    expect((back.element as HTMLTextAreaElement).value).toBe("t1 draft");
-    wrapper.unmount();
-  });
-
   it("relays the split tab's embedded pane: scheduled tasks, a nested split and delete release", async () => {
     const { wrapper } = await mountShell();
     await splitFromSidebar(wrapper, "t2");
@@ -472,29 +385,6 @@ describe("right sidebar all-tab wiring", () => {
     wrapper.unmount();
   });
 
-  it("keeps collaboration inside a split tab bound to that split's own conversation", async () => {
-    const { wrapper } = await mountShell({ attachTo: document.body });
-    await splitFromSidebar(wrapper, "t2");
-    const split = wrapper.findComponent(SplitThreadTabBody);
-    await split.get('[data-test="thread-more-toggle"]').trigger("click");
-    await flushPromises();
-    const item = document.querySelector<HTMLElement>('[data-test="thread-collab-open"]');
-    expect(item).not.toBeNull();
-    item!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-    await flushPromises();
-    await flushPromises();
-
-    // The embedded pane keeps its own drawer, scoped to the conversation it shows.
-    expect(document.querySelector('[data-test="collab-hub-drawer"]')).not.toBeNull();
-    const drawerBody = wrapper.findComponent(CollabTabBody);
-    expect(drawerBody.exists()).toBe(true);
-    expect(drawerBody.props("scope")).toEqual({ instanceId: "i1", threadId: "t2" });
-    // Neither conversation gets a right-sidebar collab tab behind the drawer.
-    expect(rightSidebarSession("i1:t1").tabs.some((tab) => tab.kind === "collab")).toBe(false);
-    expect(rightSidebarSession("i1:t2").tabs.some((tab) => tab.kind === "collab")).toBe(false);
-    wrapper.unmount();
-  });
-
   it("lists only the global file and terminal kinds in the + menu when no conversation is open", async () => {
     const { wrapper } = await mountShell({ panes: [] });
     await wrapper.get('[data-test="workbench-right-sidebar-toggle"]').trigger("click");
@@ -503,241 +393,9 @@ describe("right sidebar all-tab wiring", () => {
     const menu = wrapper.get('[data-test="right-sidebar-add-menu"]');
     expect(menu.find('[data-test="right-sidebar-add-file-browser"]').exists()).toBe(true);
     expect(menu.find('[data-test="right-sidebar-add-terminal"]').exists()).toBe(true);
-    for (const kind of ["review", "background-tasks", "side-chat", "collab", "split-thread"]) {
+    for (const kind of ["review", "background-tasks", "side-chat", "collab", "team", "split-thread"]) {
       expect(menu.find(`[data-test="right-sidebar-add-${kind}"]`).exists()).toBe(false);
     }
-    wrapper.unmount();
-  });
-
-  it("reuses the same collab path for + and header: draft and recipients survive both ways", async () => {
-    const { wrapper, fake } = await mountShell({ attachTo: document.body });
-    await openHeaderCollab(wrapper);
-    let textarea = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
-    (textarea.element as HTMLTextAreaElement).value = "Only for Ada";
-    await textarea.trigger("input");
-    await wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t2"]').setValue(true);
-    await flushPromises();
-
-    await wrapper.get('[data-test="right-sidebar-tab"][data-kind="collab"] [data-test="right-sidebar-tab-close"]').trigger("click");
-    await flushPromises();
-    await flushPromises();
-    await openCollabFromAddMenu(wrapper);
-    textarea = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
-    expect((textarea.element as HTMLTextAreaElement).value).toBe("Only for Ada");
-    expect((wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t2"]').element as HTMLInputElement).checked).toBe(true);
-
-    (textarea.element as HTMLTextAreaElement).value = "Edited for Ada";
-    await textarea.trigger("input");
-    await wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t3"]').setValue(true);
-    await flushPromises();
-    await wrapper.get('[data-test="right-sidebar-tab"][data-kind="collab"] [data-test="right-sidebar-tab-close"]').trigger("click");
-    await flushPromises();
-    await flushPromises();
-    await openHeaderCollab(wrapper);
-    textarea = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
-    expect((textarea.element as HTMLTextAreaElement).value).toBe("Edited for Ada");
-    expect((wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t2"]').element as HTMLInputElement).checked).toBe(true);
-    expect((wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t3"]').element as HTMLInputElement).checked).toBe(true);
-    expect(rightSidebarSession("i1:t1").tabs.filter((tab) => tab.kind === "collab")).toHaveLength(1);
-    // Reopening restores the compose state but never sends anything.
-    const sent = fake.calls.filter((call) => /^plugin\.collab\.(send|delegate|handoff|reviewLoop|cancel)$/.test(call.name));
-    expect(sent).toHaveLength(0);
-    wrapper.unmount();
-  });
-
-  it("keeps A→B→A isolated across both entries with zero mis-sent calls", async () => {
-    const { wrapper, fake } = await mountShell({ attachTo: document.body });
-    await openCollabFromAddMenu(wrapper);
-    let textarea = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
-    (textarea.element as HTMLTextAreaElement).value = "t1 draft";
-    await textarea.trigger("input");
-    await wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t2"]').setValue(true);
-    await flushPromises();
-    await wrapper.get('[data-test="right-sidebar-tab"][data-kind="collab"] [data-test="right-sidebar-tab-close"]').trigger("click");
-    await flushPromises();
-    await flushPromises();
-
-    await wrapper.get('[data-test="thread-row-t2"] .thread-row-main').trigger("click");
-    await flushPromises();
-    await flushPromises();
-    expect(rightSidebarSession("i1:t2").tabs.some((tab) => tab.kind === "collab")).toBe(false);
-    await openHeaderCollab(wrapper);
-    textarea = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
-    expect((textarea.element as HTMLTextAreaElement).value).toBe("");
-    expect((wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t3"]').element as HTMLInputElement).checked).toBe(false);
-
-    (textarea.element as HTMLTextAreaElement).value = "t2 draft";
-    await textarea.trigger("input");
-    await wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t3"]').setValue(true);
-    await flushPromises();
-    await wrapper.get('[data-test="right-sidebar-tab"][data-kind="collab"] [data-test="right-sidebar-tab-close"]').trigger("click");
-    await flushPromises();
-    await flushPromises();
-
-    await wrapper.get('[data-test="thread-row-t1"] .thread-row-main').trigger("click");
-    await flushPromises();
-    await flushPromises();
-    await openCollabFromAddMenu(wrapper);
-    textarea = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
-    expect((textarea.element as HTMLTextAreaElement).value).toBe("t1 draft");
-    expect((wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t2"]').element as HTMLInputElement).checked).toBe(true);
-    expect((wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t3"]').element as HTMLInputElement).checked).toBe(false);
-
-    // Reopening B too: its own draft and recipient come back, with nothing from A.
-    await wrapper.get('[data-test="thread-row-t2"] .thread-row-main').trigger("click");
-    await flushPromises();
-    await flushPromises();
-    await openHeaderCollab(wrapper);
-    textarea = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
-    expect((textarea.element as HTMLTextAreaElement).value).toBe("t2 draft");
-    expect((wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t3"]').element as HTMLInputElement).checked).toBe(true);
-    const sent = fake.calls.filter((call) => /^plugin\.collab\.(send|delegate|handoff|reviewLoop|cancel)$/.test(call.name));
-    expect(sent).toHaveLength(0);
-    wrapper.unmount();
-  });
-
-  it("forgets the collab stash on a real namespace switch so another account never restores it", async () => {
-    const { store, wrapper } = await mountShell({ attachTo: document.body });
-    store.setRecentNamespace("relay:alice");
-    store.ensurePane({ instanceId: "i1", threadId: "t1" }).thread = makeThread({ id: "t1", title: "Ship" });
-    await flushPromises();
-    await openHeaderCollab(wrapper);
-    const textarea = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
-    (textarea.element as HTMLTextAreaElement).value = "alice only";
-    await textarea.trigger("input");
-    await wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t2"]').setValue(true);
-    await flushPromises();
-    await wrapper.get('[data-test="right-sidebar-tab"][data-kind="collab"] [data-test="right-sidebar-tab-close"]').trigger("click");
-    await flushPromises();
-    await flushPromises();
-
-    store.setRecentNamespace("relay:bob");
-    await flushPromises();
-    // The account switch resets pane threads; the conversation is reopened under the new account.
-    store.ensurePane({ instanceId: "i1", threadId: "t1" }).thread = makeThread({ id: "t1", title: "Ship" });
-    await flushPromises();
-    await openHeaderCollab(wrapper);
-    const again = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
-    expect((again.element as HTMLTextAreaElement).value).toBe("");
-    expect((wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t2"]').element as HTMLInputElement).checked).toBe(false);
-    wrapper.unmount();
-  });
-
-  it("drops an open tab's collab draft and targets when another account signs in", async () => {
-    const { store, wrapper } = await mountShell({ attachTo: document.body });
-    store.setRecentNamespace("relay:alice");
-    store.ensurePane({ instanceId: "i1", threadId: "t1" }).thread = makeThread({ id: "t1", title: "Ship" });
-    await flushPromises();
-    await openHeaderCollab(wrapper);
-    const textarea = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
-    (textarea.element as HTMLTextAreaElement).value = "alice secret";
-    await textarea.trigger("input");
-    await wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t2"]').setValue(true);
-    await flushPromises();
-
-    store.setRecentNamespace("relay:bob");
-    store.ensurePane({ instanceId: "i1", threadId: "t1" }).thread = makeThread({ id: "t1", title: "Ship" });
-    await flushPromises();
-    await flushPromises();
-
-    // The same conversation under another account starts without alice's tab.
-    expect(rightSidebarSession("i1:t1").tabs.some((tab) => tab.kind === "collab")).toBe(false);
-    expect(wrapper.find('[data-test="right-sidebar-collab"]').exists()).toBe(false);
-
-    await openHeaderCollab(wrapper);
-    const fresh = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
-    expect((fresh.element as HTMLTextAreaElement).value).toBe("");
-    expect((wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t2"]').element as HTMLInputElement).checked).toBe(false);
-    wrapper.unmount();
-  });
-
-  it("never restores another account's persisted collab tab, while the same account still reloads its own", async () => {
-    const first = await mountShell({ attachTo: document.body });
-    first.store.setRecentNamespace("relay:alice");
-    first.store.ensurePane({ instanceId: "i1", threadId: "t1" }).thread = makeThread({ id: "t1", title: "Ship" });
-    await flushPromises();
-    await openHeaderCollab(first.wrapper);
-    const textarea = first.wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
-    (textarea.element as HTMLTextAreaElement).value = "alice only";
-    await textarea.trigger("input");
-    await first.wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t2"]').setValue(true);
-    await flushPromises();
-    first.wrapper.unmount();
-
-    // Reload under another account: only this account's own sidebar may load.
-    resetRightSidebarStore();
-    const second = await mountShell({ attachTo: document.body });
-    second.store.setRecentNamespace("relay:bob");
-    second.store.ensurePane({ instanceId: "i1", threadId: "t1" }).thread = makeThread({ id: "t1", title: "Ship" });
-    await flushPromises();
-    await flushPromises();
-    expect(rightSidebarSession("i1:t1").tabs.some((tab) => tab.kind === "collab")).toBe(false);
-    await openHeaderCollab(second.wrapper);
-    const empty = second.wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
-    expect((empty.element as HTMLTextAreaElement).value).toBe("");
-    expect((second.wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t2"]').element as HTMLInputElement).checked).toBe(false);
-    second.wrapper.unmount();
-
-    // Same account reloading again gets its own draft back.
-    resetRightSidebarStore();
-    const third = await mountShell({ attachTo: document.body });
-    third.store.setRecentNamespace("relay:alice");
-    third.store.ensurePane({ instanceId: "i1", threadId: "t1" }).thread = makeThread({ id: "t1", title: "Ship" });
-    await flushPromises();
-    await flushPromises();
-    await openHeaderCollab(third.wrapper);
-    const restored = third.wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
-    expect((restored.element as HTMLTextAreaElement).value).toBe("alice only");
-    expect((third.wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-target-t2"]').element as HTMLInputElement).checked).toBe(true);
-    third.wrapper.unmount();
-  });
-
-  it("keeps the existing mobile entry: narrow screen opens the drawer, not a right-sidebar tab", async () => {
-    window.innerWidth = 390;
-    const { wrapper } = await mountShell();
-    await wrapper.get('[data-test="mobile-more"]').trigger("click");
-    await flushPromises();
-    const item = document.querySelector<HTMLElement>('[data-test="thread-collab-open"]');
-    expect(item).not.toBeNull();
-    item!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-    await flushPromises();
-    await flushPromises();
-    expect(document.querySelector('[data-test="collab-hub-drawer"]')).not.toBeNull();
-    expect(rightSidebarSession("i1:t1").tabs.some((tab) => tab.kind === "collab")).toBe(false);
-    wrapper.unmount();
-  });
-
-  it("keeps one collab, review and tasks tab when asked twice", async () => {
-    const { wrapper } = await mountShell();
-    await openPanel(wrapper);
-    for (const kind of ["collab", "review", "background-tasks"]) {
-      await addViaMenu(wrapper, kind);
-      await addViaMenu(wrapper, kind);
-    }
-    const tabs = rightSidebarSession("i1:t1").tabs;
-    for (const kind of ["collab", "review", "background-tasks"]) {
-      expect(tabs.filter((candidate) => candidate.kind === kind)).toHaveLength(1);
-    }
-    wrapper.unmount();
-  });
-
-  it("reopens the active collab tab with its draft through the panel toggle, not Files", async () => {
-    const { wrapper } = await mountShell({ attachTo: document.body });
-    await openHeaderCollab(wrapper);
-    const textarea = wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]');
-    (textarea.element as HTMLTextAreaElement).value = "Keep the follow-up draft";
-    await textarea.trigger("input");
-    await flushPromises();
-
-    await wrapper.get('[data-test="workbench-right-sidebar-toggle"]').trigger("click");
-    await flushPromises();
-    expect(wrapper.get('[data-test="workbench-right-sidebar-toggle"]').attributes("aria-pressed")).toBe("false");
-    await wrapper.get('[data-test="workbench-right-sidebar-toggle"]').trigger("click");
-    await flushPromises();
-
-    expect(rightSidebarSession("i1:t1").tabs.map((tab) => tab.kind)).toEqual(["collab"]);
-    expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="collab"]').attributes("aria-selected")).toBe("true");
-    expect((wrapper.get('[data-test="right-sidebar-collab"] [data-test="collab-hub-text"]').element as HTMLTextAreaElement).value).toBe("Keep the follow-up draft");
     wrapper.unmount();
   });
 
@@ -793,15 +451,18 @@ describe("right sidebar all-tab wiring", () => {
 
     expect(rightSidebarSession("i1:t1").tabs.some((tab) => tab.kind === "file-browser")).toBe(false);
     expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="terminal"]').attributes("aria-selected")).toBe("true");
-    expect(wrapper.get('[data-test="thread-terminal"]').isVisible()).toBe(true);
+    expect(wrapper.find('[data-test="thread-terminal"]').isVisible()).toBe(true);
     expect(opens()).toBe(1);
     expect(closes()).toBe(0);
     wrapper.unmount();
   });
 
-  it("does not carry a collapsed conversation's tab into another conversation or resurrect a closed tab", async () => {
+  it("does not carry a collapsed conversation's Team tab into another conversation or resurrect a closed tab", async () => {
     const { wrapper } = await mountShell({ attachTo: document.body });
-    await openHeaderCollab(wrapper);
+    await wrapper.get('[data-test="thread-team-toggle"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(rightSidebarSession("i1:t1").tabs.filter((tab) => tab.kind === "team")).toHaveLength(1);
     await wrapper.get('[data-test="workbench-right-sidebar-toggle"]').trigger("click");
     await flushPromises();
 
@@ -811,18 +472,17 @@ describe("right sidebar all-tab wiring", () => {
     await wrapper.get('[data-test="workbench-right-sidebar-toggle"]').trigger("click");
     await flushPromises();
     expect(rightSidebarSession("i1:t2").tabs.map((tab) => tab.kind)).toEqual(["file-browser"]);
-    expect(wrapper.find('[data-test="right-sidebar-collab"]').exists()).toBe(false);
+    expect(rightSidebarSession("i1:t2").tabs.some((tab) => tab.kind === "team")).toBe(false);
 
     await wrapper.get('[data-test="thread-row-t1"] .thread-row-main').trigger("click");
     await flushPromises();
-    expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="collab"]').attributes("aria-selected")).toBe("true");
+    expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="team"]').attributes("aria-selected")).toBe("true");
 
-    await wrapper.get('[data-test="right-sidebar-tab"][data-kind="collab"] [data-test="right-sidebar-tab-close"]').trigger("click");
+    await wrapper.get('[data-test="right-sidebar-tab"][data-kind="team"] [data-test="right-sidebar-tab-close"]').trigger("click");
     await flushPromises();
     await wrapper.get('[data-test="workbench-right-sidebar-toggle"]').trigger("click");
     await flushPromises();
-    expect(rightSidebarSession("i1:t1").tabs.some((tab) => tab.kind === "collab")).toBe(false);
-    expect(rightSidebarSession("i1:t1").tabs.map((tab) => tab.kind)).toEqual(["file-browser"]);
+    expect(rightSidebarSession("i1:t1").tabs.some((tab) => tab.kind === "team")).toBe(false);
     wrapper.unmount();
   });
 });

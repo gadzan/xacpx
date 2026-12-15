@@ -15,7 +15,9 @@ import {
   normalizeTeamProgress,
   taskDisplayStatus,
   teamModeEnabled,
+  teamModeExited,
   teamProjectState,
+  threadSettings,
   type TeamGoalView,
   type TeamProgressView,
   type TeamTaskView,
@@ -33,10 +35,30 @@ import {
   normalizeFlowList,
   type FlowBoardRole,
   type FlowBoardTask,
+  type FlowBoardTaskActionState,
   type TeamFlowDetail,
   type TeamFlowSummary,
 } from "../../team-flow-model";
+import {
+  TEAM_ROSTER_LIMIT,
+  TEAM_ROSTER_RESPONSIBILITY_MAX,
+  TEAM_ROSTER_TITLE_MAX,
+  botRosterId,
+  builtinTeamTemplates,
+  normalizeRoster,
+  normalizeTeamTemplates,
+  pickLocalized,
+  rosterEntriesFromFormation,
+  rosterEntryFromTemplate,
+  validateRoster,
+  type TeamFormationView,
+  type TeamRoleTemplateView,
+  type TeamRosterEntry,
+  type TeamTemplatesCatalog,
+} from "../../team-roster-model";
+import { botDisabled } from "../../../lib/bot-group-api";
 import TeamFlowCanvas from "./TeamFlowCanvas.vue";
+import TeamTaskActions from "./TeamTaskActions.vue";
 import { rpcCode, rpcMessage } from "../../../lib/workspace-files";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../../plugin-ui";
 import { isSafeLocation } from "../../../lib/safe-session";
@@ -110,6 +132,32 @@ let runEpoch = 0;
 let deleteEpoch = 0;
 let confirmEpoch = 0;
 
+/** Team roster: user-composed members stored in `thread.settings.teamRoster`. */
+const templatesCatalog = ref<TeamTemplatesCatalog>(builtinTeamTemplates());
+const templatesFallback = ref(false);
+const rosterDraft = ref<TeamRosterEntry[]>([]);
+const rosterDirty = ref(false);
+const rosterBusy = ref(false);
+const rosterError = ref("");
+const rosterSuccess = ref("");
+const botsOpen = ref(false);
+const botsLoading = ref(false);
+const botsLoaded = ref(false);
+const bots = ref<Thread[]>([]);
+const botsError = ref("");
+let templatesEpoch = 0;
+let rosterEpoch = 0;
+let botsEpoch = 0;
+
+/** Fused task controls: cancel a running task, send a finished/failed one back. */
+const cancellingTasks = ref<Record<string, boolean>>({});
+const retryingTasks = ref<Record<string, boolean>>({});
+const taskActionErrors = ref<Record<string, string>>({});
+const taskSuccess = ref("");
+const taskControlUnavailable = ref(false);
+const taskActionTokens = new Map<string, number>();
+let taskScopeEpoch = 0;
+
 let loadEpoch = 0;
 let goalsEpoch = 0;
 let writeEpoch = 0;
@@ -122,7 +170,30 @@ let liveQueued = false;
 const thread = computed<Thread | null>(() => (
   props.scope ? props.store.pane(props.scope)?.thread ?? null : null
 ));
-const enabled = computed(() => teamModeEnabled(thread.value));
+const project = computed(() => teamProjectState(thread.value, workspaces.value));
+const modeOptedOut = computed(() => teamModeExited(thread.value));
+/** Ready by default; a private Bot also needs its saved public project. */
+const enabled = computed(() => {
+  if (!teamModeEnabled(thread.value)) return false;
+  if (project.value.privateBot) return project.value.savedValid;
+  return true;
+});
+const modeState = computed<"ready" | "off" | "blocked">(() => {
+  if (modeOptedOut.value) return "off";
+  return enabled.value ? "ready" : "blocked";
+});
+const modeStatusLabel = computed(() => {
+  if (modeState.value === "off") return t("team.modeOff");
+  if (modeState.value === "ready") return t("team.modeReady");
+  return project.value.issue === "unavailable" ? t("team.projectUnavailable") : t("team.projectRequired");
+});
+const modeSummary = computed(() => {
+  if (modeState.value === "off") return t("team.modeOffHint");
+  if (modeState.value === "ready") return t("team.modeReadyHint");
+  return "";
+});
+const canExitTeam = computed(() => modeState.value === "ready");
+const canResumeTeam = computed(() => modeOptedOut.value);
 const remoteUnavailable = computed(() => isRemoteTeamThread(thread.value, props.scope?.instanceId));
 const pluginAvailability = computed<TeamPluginAvailability>(() => (
   safeMode.value ? "unavailable" : teamAvailabilityFor(props.scope?.instanceId)
@@ -133,7 +204,6 @@ const pluginAvailable = computed<boolean | null>(() => {
   if (pluginAvailability.value === "unavailable") return false;
   return null;
 });
-const project = computed(() => teamProjectState(thread.value, workspaces.value));
 const publicWorkspaces = computed<TeamWorkspaceOption[]>(() => project.value.publicWorkspaces);
 const selectedWorkspace = computed(() => publicWorkspaces.value.find((item) => item.id === selectedWorkspaceId.value));
 const selectedValid = computed(() => Boolean(selectedWorkspace.value));
@@ -258,13 +328,6 @@ const projectIssueLabel = computed(() => {
   if (project.value.issue === "required") return t("team.projectRequired");
   return "";
 });
-const switchDisabled = computed(() => (
-  loading.value
-  || saving.value
-  || pluginAvailable.value !== true
-  || Boolean(loadError.value)
-  || (!enabled.value && project.value.privateBot && !selectedValid.value && !project.value.savedValid)
-));
 const projectActionDisabled = computed(() => (
   saving.value
   || !selectedValid.value
@@ -278,6 +341,16 @@ const projectActionLabel = computed(() => {
   }
   return enabled.value ? t("team.updateProject") : t("team.enableWithProject");
 });
+
+/** Localized text from a template, using the panel's own locale. */
+const uiLocale = computed(() => props.locale || "en");
+function pickText(text: { zh: string; en: string } | undefined): string {
+  return pickLocalized(text, uiLocale.value);
+}
+const roleTemplates = computed<TeamRoleTemplateView[]>(() => templatesCatalog.value.templates);
+const formations = computed<TeamFormationView[]>(() => templatesCatalog.value.formations);
+const savedRoster = computed<TeamRosterEntry[]>(() => normalizeRoster(threadSettings(thread.value).teamRoster));
+const atRosterLimit = computed(() => rosterDraft.value.length >= TEAM_ROSTER_LIMIT);
 
 const canLiveRefresh = computed(() => Boolean(
   props.active
@@ -424,6 +497,370 @@ function resetFlowState(): void {
   flowSuccess.value = "";
   flowsError.value = "";
 }
+
+function resetRosterState(): void {
+  templatesEpoch += 1;
+  rosterEpoch += 1;
+  botsEpoch += 1;
+  templatesCatalog.value = builtinTeamTemplates();
+  templatesFallback.value = false;
+  rosterDraft.value = [];
+  rosterDirty.value = false;
+  rosterBusy.value = false;
+  rosterError.value = "";
+  rosterSuccess.value = "";
+  botsOpen.value = false;
+  botsLoading.value = false;
+  botsLoaded.value = false;
+  bots.value = [];
+  botsError.value = "";
+}
+
+function resetTaskActionState(): void {
+  taskScopeEpoch += 1;
+  taskActionTokens.clear();
+  cancellingTasks.value = {};
+  retryingTasks.value = {};
+  taskActionErrors.value = {};
+  taskSuccess.value = "";
+  taskControlUnavailable.value = false;
+}
+
+async function loadTemplates(scope: ThreadScope): Promise<void> {
+  const epoch = ++templatesEpoch;
+  const key = scopeKey(scope);
+  const routing = props.store.isConfirmedRelay() ? { instanceId: scope.instanceId } : undefined;
+  try {
+    const result = await props.store.rpc<unknown>("plugin.team.templates.list", {
+      instanceId: scope.instanceId,
+    }, routing);
+    if (disposed || epoch !== templatesEpoch || currentScopeKey() !== key) return;
+    const catalog = normalizeTeamTemplates(result);
+    if (catalog) {
+      templatesCatalog.value = catalog;
+      templatesFallback.value = false;
+      return;
+    }
+  } catch {
+    if (disposed || epoch !== templatesEpoch || currentScopeKey() !== key) return;
+  }
+  if (disposed || epoch !== templatesEpoch || currentScopeKey() !== key) return;
+  // Older backends answer `unknown-rpc`: fall back to the same built-in shapes quietly.
+  templatesCatalog.value = builtinTeamTemplates();
+  templatesFallback.value = true;
+}
+
+function rosterErrorText(reason: "limit" | "title" | "responsibility" | "id"): string {
+  if (reason === "limit") return t("team.roster.limit", { max: TEAM_ROSTER_LIMIT });
+  if (reason === "title") return t("team.roster.titleTooLong", { max: TEAM_ROSTER_TITLE_MAX });
+  return t("team.roster.responsibilityRequired", { max: TEAM_ROSTER_RESPONSIBILITY_MAX });
+}
+
+async function persistRoster(next: TeamRosterEntry[], success: string): Promise<boolean> {
+  const scope = props.scope;
+  const current = thread.value;
+  if (!scope || !current || rosterBusy.value) return false;
+  const validation = validateRoster(next);
+  if (!validation.ok) {
+    rosterError.value = rosterErrorText(validation.reason);
+    rosterSuccess.value = "";
+    return false;
+  }
+  const key = scopeKey(scope);
+  const epoch = ++rosterEpoch;
+  rosterBusy.value = true;
+  rosterError.value = "";
+  rosterSuccess.value = "";
+  notice.value = null;
+  try {
+    await props.store.updateThread(scope, {
+      expectedRevision: current.revision,
+      settings: { teamRoster: validation.roster } as never,
+    });
+    if (disposed || epoch !== rosterEpoch || currentScopeKey() !== key) return false;
+    rosterDraft.value = validation.roster.map((entry) => ({ ...entry }));
+    rosterDirty.value = false;
+    rosterSuccess.value = success;
+    return true;
+  } catch (error) {
+    if (disposed || epoch !== rosterEpoch || currentScopeKey() !== key) return false;
+    if (rpcCode(error) === "revision-conflict") {
+      await props.store.loadThread(scope).catch(() => undefined);
+      if (disposed || epoch !== rosterEpoch || currentScopeKey() !== key) return false;
+      notice.value = { tone: "error", kind: "conflict", text: t("team.conflict") };
+    } else {
+      rosterError.value = rpcMessage(error) || t("team.roster.saveFailed");
+    }
+    return false;
+  } finally {
+    if (!disposed && epoch === rosterEpoch && currentScopeKey() === key) rosterBusy.value = false;
+  }
+}
+
+function templateSelected(templateId: string): boolean {
+  return rosterDraft.value.some((entry) => entry.id === templateId || entry.templateId === templateId);
+}
+
+async function applyFormation(formation: TeamFormationView): Promise<void> {
+  const next = rosterEntriesFromFormation(formation, uiLocale.value);
+  await persistRoster(next, t("team.roster.saved"));
+}
+
+async function toggleTemplate(template: TeamRoleTemplateView): Promise<void> {
+  if (rosterBusy.value) return;
+  const exists = templateSelected(template.id);
+  const next = exists
+    ? rosterDraft.value.filter((entry) => entry.id !== template.id && entry.templateId !== template.id)
+    : [...rosterDraft.value.map((entry) => ({ ...entry })), rosterEntryFromTemplate(template, uiLocale.value)];
+  await persistRoster(next, t("team.roster.saved"));
+}
+
+async function removeRosterMember(entryId: string): Promise<void> {
+  const next = rosterDraft.value.filter((entry) => entry.id !== entryId).map((entry) => ({ ...entry }));
+  await persistRoster(next, t("team.roster.saved"));
+}
+
+async function clearRoster(): Promise<void> {
+  await persistRoster([], t("team.roster.cleared"));
+}
+
+function markRosterDirty(): void {
+  rosterDirty.value = true;
+  rosterError.value = "";
+  rosterSuccess.value = "";
+}
+
+async function saveRosterDraft(): Promise<void> {
+  if (!rosterDirty.value) return;
+  await persistRoster(rosterDraft.value.map((entry) => ({ ...entry })), t("team.roster.saved"));
+}
+
+function botBaseId(botId: string): string {
+  return botRosterId(botId, new Set());
+}
+
+function botAdded(bot: Thread): boolean {
+  const base = botBaseId(bot.id);
+  return rosterDraft.value.some((entry) => entry.id === base || entry.id.startsWith(`${base}-`));
+}
+
+function botResponsibility(title: string): string {
+  const text = uiLocale.value.toLowerCase().startsWith("zh")
+    ? `已有的本地伙伴“${title}”，在任务匹配时把它的专长纳入团队。`
+    : `Existing local Bot partner “${title}”; bring its strengths into the team when a task fits.`;
+  return text.slice(0, TEAM_ROSTER_RESPONSIBILITY_MAX);
+}
+
+async function addBot(bot: Thread): Promise<void> {
+  if (rosterBusy.value || botAdded(bot)) return;
+  if (atRosterLimit.value) {
+    rosterError.value = rosterErrorText("limit");
+    return;
+  }
+  const title = (bot.title?.trim() || bot.id).slice(0, TEAM_ROSTER_TITLE_MAX);
+  const taken = new Set(rosterDraft.value.map((entry) => entry.id));
+  const entry: TeamRosterEntry = {
+    id: botRosterId(bot.id, taken),
+    title,
+    responsibility: botResponsibility(title),
+  };
+  await persistRoster([...rosterDraft.value.map((item) => ({ ...item })), entry], t("team.roster.saved"));
+}
+
+async function toggleBots(): Promise<void> {
+  if (botsOpen.value) {
+    botsOpen.value = false;
+    return;
+  }
+  botsOpen.value = true;
+  if (botsLoaded.value || botsLoading.value) return;
+  const scope = props.scope;
+  if (!scope) return;
+  const key = scopeKey(scope);
+  const epoch = ++botsEpoch;
+  botsLoading.value = true;
+  botsError.value = "";
+  const routing = props.store.isConfirmedRelay() ? { instanceId: scope.instanceId } : undefined;
+  try {
+    const result = await props.store.rpc<{ items?: Thread[] }>("threads.list", {
+      instanceId: scope.instanceId,
+      kind: "direct",
+      limit: 100,
+    }, routing);
+    if (disposed || epoch !== botsEpoch || currentScopeKey() !== key) return;
+    const items = Array.isArray(result?.items) ? result.items : [];
+    bots.value = items.filter((entry) => Boolean(entry)
+      && entry.id !== scope.threadId
+      && entry.kind === "direct"
+      && entry.status !== "archived"
+      && !botDisabled(entry, []));
+    botsLoaded.value = true;
+  } catch (error) {
+    if (disposed || epoch !== botsEpoch || currentScopeKey() !== key) return;
+    botsError.value = rpcMessage(error) || t("team.roster.botsFailed");
+  } finally {
+    if (!disposed && epoch === botsEpoch && currentScopeKey() === key) botsLoading.value = false;
+  }
+}
+
+function taskKey(batchSeq: number, taskId: string): string {
+  return `${batchSeq}:${taskId}`;
+}
+
+function taskBusy(batchSeq: number, taskId: string): "cancel" | "retry" | "" {
+  const key = taskKey(batchSeq, taskId);
+  if (cancellingTasks.value[key]) return "cancel";
+  if (retryingTasks.value[key]) return "retry";
+  return "";
+}
+
+function taskError(batchSeq: number, taskId: string): string {
+  return taskActionErrors.value[taskKey(batchSeq, taskId)] ?? "";
+}
+
+function progressTaskBusy(batchSeq: number, taskId: string): "cancel" | "retry" | "" {
+  return taskBusy(batchSeq, taskId);
+}
+
+function progressTaskError(batchSeq: number, taskId: string): string {
+  return taskError(batchSeq, taskId);
+}
+
+function taskActionErrorText(error: unknown): { text: string; unavailable: boolean } {
+  const code = rpcCode(error).toLowerCase();
+  if (code === "unknown-rpc" || code === "plugin-disabled" || code === "method-not-found") {
+    return { text: t("team.task.unavailable"), unavailable: true };
+  }
+  if (code === "task-not-running") return { text: t("team.task.notRunning"), unavailable: false };
+  if (code === "task-running") return { text: t("team.task.stillRunning"), unavailable: false };
+  if (code === "task-not-retryable") return { text: t("team.task.notRetryable"), unavailable: false };
+  if (code === "not-found") return { text: t("team.task.notFound"), unavailable: false };
+  if (code === "invalid-retry") return { text: rpcMessage(error) || t("team.task.invalidNote"), unavailable: false };
+  if (code === "retry-request-conflict") return { text: t("team.task.conflict"), unavailable: false };
+  return { text: rpcMessage(error) || t("team.task.failed"), unavailable: false };
+}
+
+function taskToken(action: "cancel" | "retry", batchSeq: number, taskId: string): number {
+  const key = `${action}:${taskKey(batchSeq, taskId)}`;
+  const next = (taskActionTokens.get(key) ?? 0) + 1;
+  taskActionTokens.set(key, next);
+  return next;
+}
+
+function isTaskActionStale(action: "cancel" | "retry", batchSeq: number, taskId: string, scopeEpoch: number, token: number): boolean {
+  return disposed
+    || scopeEpoch !== taskScopeEpoch
+    || taskActionTokens.get(`${action}:${taskKey(batchSeq, taskId)}`) !== token;
+}
+
+async function cancelTask(batchSeq: number, taskId: string): Promise<void> {
+  const scope = props.scope;
+  const goal = activeGoal.value;
+  if (!scope || !goal?.id || taskControlUnavailable.value) return;
+  const key = taskKey(batchSeq, taskId);
+  if (cancellingTasks.value[key]) return;
+  const scopeEpoch = taskScopeEpoch;
+  const token = taskToken("cancel", batchSeq, taskId);
+  cancellingTasks.value = { ...cancellingTasks.value, [key]: true };
+  const { [key]: _previous, ...restErrors } = taskActionErrors.value;
+  taskActionErrors.value = restErrors;
+  taskSuccess.value = "";
+  const routing = props.store.isConfirmedRelay() ? { instanceId: scope.instanceId } : undefined;
+  try {
+    const result = await props.store.rpc<{ cancelled?: boolean }>("plugin.team.task.cancel", {
+      instanceId: scope.instanceId,
+      goalId: goal.id,
+      batchSeq,
+      taskId,
+    }, routing);
+    if (isTaskActionStale("cancel", batchSeq, taskId, scopeEpoch, token)) return;
+    taskSuccess.value = result?.cancelled === false ? t("team.task.cancelNoop") : t("team.task.cancelled");
+    await loadGoalsFor(scope, { light: true });
+  } catch (error) {
+    if (isTaskActionStale("cancel", batchSeq, taskId, scopeEpoch, token)) return;
+    const mapped = taskActionErrorText(error);
+    if (mapped.unavailable) taskControlUnavailable.value = true;
+    taskActionErrors.value = { ...taskActionErrors.value, [key]: mapped.text };
+  } finally {
+    if (!isTaskActionStale("cancel", batchSeq, taskId, scopeEpoch, token)) {
+      const { [key]: _done, ...remaining } = cancellingTasks.value;
+      cancellingTasks.value = remaining;
+    }
+  }
+}
+
+function newTaskRequestId(): string {
+  return `retry-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+async function retryTask(batchSeq: number, taskId: string, note = ""): Promise<void> {
+  const scope = props.scope;
+  const goal = activeGoal.value;
+  if (!scope || !goal?.id || taskControlUnavailable.value) return;
+  const key = taskKey(batchSeq, taskId);
+  if (retryingTasks.value[key]) return;
+  const trimmed = note.trim();
+  if (trimmed.length > 500) {
+    taskActionErrors.value = { ...taskActionErrors.value, [key]: t("team.task.invalidNote") };
+    return;
+  }
+  const scopeEpoch = taskScopeEpoch;
+  const token = taskToken("retry", batchSeq, taskId);
+  retryingTasks.value = { ...retryingTasks.value, [key]: true };
+  const { [key]: _previous, ...restErrors } = taskActionErrors.value;
+  taskActionErrors.value = restErrors;
+  taskSuccess.value = "";
+  const routing = props.store.isConfirmedRelay() ? { instanceId: scope.instanceId } : undefined;
+  try {
+    await props.store.rpc("plugin.team.task.retry", {
+      instanceId: scope.instanceId,
+      goalId: goal.id,
+      batchSeq,
+      taskId,
+      ...(trimmed ? { note: trimmed } : {}),
+      requestId: newTaskRequestId(),
+    }, routing);
+    if (isTaskActionStale("retry", batchSeq, taskId, scopeEpoch, token)) return;
+    taskSuccess.value = t("team.task.retried");
+    await loadGoalsFor(scope, { light: true });
+  } catch (error) {
+    if (isTaskActionStale("retry", batchSeq, taskId, scopeEpoch, token)) return;
+    const mapped = taskActionErrorText(error);
+    if (mapped.unavailable) taskControlUnavailable.value = true;
+    taskActionErrors.value = { ...taskActionErrors.value, [key]: mapped.text };
+  } finally {
+    if (!isTaskActionStale("retry", batchSeq, taskId, scopeEpoch, token)) {
+      const { [key]: _done, ...remaining } = retryingTasks.value;
+      retryingTasks.value = remaining;
+    }
+  }
+}
+
+async function onBoardCancel(taskId: string): Promise<void> {
+  const batchSeq = boardBatch.value?.batchSeq;
+  if (batchSeq === undefined) return;
+  await cancelTask(batchSeq, taskId);
+}
+
+async function onBoardRetry(taskId: string, note: string): Promise<void> {
+  const batchSeq = boardBatch.value?.batchSeq;
+  if (batchSeq === undefined) return;
+  await retryTask(batchSeq, taskId, note);
+}
+
+const boardTaskActions = computed<FlowBoardTaskActionState | null>(() => {
+  const batchSeq = boardBatch.value?.batchSeq;
+  if (batchSeq === undefined || taskControlUnavailable.value || !activeGoal.value) return null;
+  const busy: Record<string, "cancel" | "retry" | ""> = {};
+  const errors: Record<string, string> = {};
+  for (const task of boardTasks.value) {
+    const state = taskBusy(batchSeq, task.id);
+    if (state) busy[task.id] = state;
+    const message = taskError(batchSeq, task.id);
+    if (message) errors[task.id] = message;
+  }
+  return { busy, errors };
+});
 
 async function loadFlows(): Promise<void> {
   const scope = props.scope;
@@ -797,12 +1234,13 @@ async function writeTeam(mode: boolean, targetWorkspaceId?: string): Promise<voi
   }
 }
 
-async function onToggle(): Promise<void> {
-  if (switchDisabled.value || !props.scope || !thread.value) return;
-  if (enabled.value) {
-    await writeTeam(false);
-    return;
-  }
+async function exitTeam(): Promise<void> {
+  if (saving.value || !canExitTeam.value) return;
+  await writeTeam(false);
+}
+
+async function resumeTeam(): Promise<void> {
+  if (saving.value || !canResumeTeam.value || !props.scope || !thread.value) return;
   if (project.value.privateBot) {
     const goalWorkspace = activeGoal.value?.executionWorkspaceId;
     const target = goalWorkspace && publicWorkspaces.value.some((workspace) => workspace.id === goalWorkspace)
@@ -841,6 +1279,10 @@ async function retryPlugin(): Promise<void> {
   await refreshTeamAvailability(props.store, scope.instanceId, { threadId: scope.threadId });
 }
 
+/**
+ * A host entry click only opens the panel. The panel never silently overrides
+ * a mode the user explicitly chose — resuming Team is an explicit button.
+ */
 async function maybeAutoActivate(): Promise<void> {
   const token = props.activationToken;
   if (token === null || token === undefined) return;
@@ -850,20 +1292,7 @@ async function maybeAutoActivate(): Promise<void> {
   handledActivation = key;
   if (typeof token === "number") emit("activation-consumed", { tabId: props.tabId, token });
   if (remoteUnavailable.value || pluginAvailable.value !== true || !thread.value || !props.scope || loadError.value) return;
-  if (enabled.value) return;
-  if (project.value.privateBot) {
-    const goalWorkspace = activeGoal.value?.executionWorkspaceId;
-    const target = goalWorkspace && publicWorkspaces.value.some((workspace) => workspace.id === goalWorkspace)
-      ? goalWorkspace
-      : project.value.savedValid ? project.value.savedWorkspaceId : undefined;
-    if (!target) {
-      syncSelectedWorkspace();
-      return;
-    }
-    await writeTeam(true, target);
-    return;
-  }
-  await writeTeam(true);
+  syncSelectedWorkspace();
 }
 
 async function refreshLive(): Promise<void> {
@@ -966,6 +1395,8 @@ async function loadAll(options: { probe?: boolean } = {}): Promise<void> {
     syncSelectedWorkspace(true);
     await loadGoalsFor(scope);
     if (isLoadStale(epoch, key)) return;
+    await loadTemplates(scope);
+    if (isLoadStale(epoch, key)) return;
     loading.value = false;
     await maybeAutoActivate();
     await loadFlows();
@@ -991,6 +1422,8 @@ watch(
       confirmEpoch += 1;
       saving.value = false;
       resetFlowState();
+      resetRosterState();
+      resetTaskActionState();
       flows.value = [];
       goals.value = [];
       workspaces.value = [];
@@ -1025,6 +1458,8 @@ watch(
       workspaces.value = [];
       progress.value = null;
       resetFlowState();
+      resetRosterState();
+      resetTaskActionState();
       flows.value = [];
       flowsUnavailable.value = false;
       notice.value = null;
@@ -1060,6 +1495,12 @@ watch(
   () => { syncSelectedWorkspace(); },
 );
 
+/** Follow remote roster changes while the user has no unsaved edit of their own. */
+watch(savedRoster, (next) => {
+  if (rosterBusy.value || rosterDirty.value) return;
+  rosterDraft.value = next.map((entry) => ({ ...entry }));
+}, { immediate: true });
+
 onBeforeUnmount(() => {
   const token = props.activationToken;
   if (token !== null && token !== undefined && handledActivation !== String(token) && typeof token === "number") {
@@ -1071,6 +1512,8 @@ onBeforeUnmount(() => {
   writeEpoch += 1;
   confirmEpoch += 1;
   resetFlowState();
+  resetRosterState();
+  resetTaskActionState();
   clearLiveTimers();
 });
 </script>
@@ -1085,20 +1528,14 @@ onBeforeUnmount(() => {
           <p>{{ t("team.subtitle") }}</p>
         </div>
       </div>
-      <button
+      <span
         v-if="!remoteUnavailable && pluginAvailable !== false"
-        type="button"
-        role="switch"
-        class="team-switch"
-        :class="{ 'is-on': enabled }"
-        data-test="team-toggle"
-        :aria-checked="enabled"
-        :aria-label="t('team.toggle')"
-        :disabled="switchDisabled"
-        @click="onToggle"
-      >
-        <span class="team-switch-knob" aria-hidden="true" />
-      </button>
+        class="team-mode-badge"
+        :class="`is-${modeState}`"
+        data-test="team-mode-status"
+        :data-team-mode="modeState"
+        role="status"
+      >{{ modeStatusLabel }}</span>
     </header>
 
     <p v-if="remoteUnavailable" class="team-unavailable" data-test="team-remote-unavailable" role="status">
@@ -1119,6 +1556,30 @@ onBeforeUnmount(() => {
           :data-test="notice.kind === 'conflict' ? 'team-conflict' : 'team-notice'"
           :role="notice.tone === 'error' ? 'alert' : 'status'"
         >{{ notice.text }}</p>
+
+        <div
+          v-if="!remoteUnavailable && !loading"
+          class="team-mode-bar"
+          data-test="team-mode-bar"
+        >
+          <p v-if="modeSummary" class="team-mode-summary" data-test="team-mode-summary">{{ modeSummary }}</p>
+          <button
+            v-if="canExitTeam"
+            type="button"
+            class="team-mode-action"
+            data-test="team-mode-action"
+            :disabled="saving"
+            @click="exitTeam"
+          >{{ t("team.exit") }}</button>
+          <button
+            v-else-if="canResumeTeam"
+            type="button"
+            class="team-mode-action is-primary"
+            data-test="team-mode-action"
+            :disabled="saving"
+            @click="resumeTeam"
+          >{{ t("team.resume") }}</button>
+        </div>
 
         <section v-if="loadError" class="team-card team-load-error" data-test="team-load-error" role="alert">
           <p>{{ loadError }}</p>
@@ -1179,18 +1640,129 @@ onBeforeUnmount(() => {
           </template>
         </section>
 
-        <section v-if="!enabled && !activeGoal" class="team-off-guide" data-test="team-off-guide">
-          <p>{{ t("team.offHint") }}</p>
+        <section v-if="thread" class="team-card team-roster" data-test="team-roster">
+          <header class="team-roster-head">
+            <div class="team-roster-head-text">
+              <h3>{{ t("team.roster.title") }}</h3>
+              <p class="team-hint">{{ t("team.roster.hint") }}</p>
+            </div>
+            <span class="team-roster-count" data-test="team-roster-count">{{ t("team.roster.count", { count: rosterDraft.length, max: TEAM_ROSTER_LIMIT }) }}</span>
+          </header>
+
+          <div class="team-roster-block" data-test="team-roster-formations">
+            <p class="team-roster-label">{{ t("team.roster.formations") }}</p>
+            <div class="team-roster-formations">
+              <button
+                v-for="formation in formations"
+                :key="formation.id"
+                type="button"
+                class="team-formation-button"
+                :data-test="`team-roster-formation-${formation.id}`"
+                :disabled="rosterBusy"
+                :title="pickText(formation.description)"
+                @click="applyFormation(formation)"
+              >
+                <strong>{{ pickText(formation.name) }}</strong>
+                <span>{{ pickText(formation.description) }}</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="team-roster-block" data-test="team-roster-templates">
+            <p class="team-roster-label">{{ t("team.roster.templates") }}</p>
+            <div class="team-roster-templates">
+              <button
+                v-for="template in roleTemplates"
+                :key="template.id"
+                type="button"
+                class="team-template-chip"
+                :class="{ 'is-on': templateSelected(template.id) }"
+                :aria-pressed="templateSelected(template.id)"
+                :data-test="`team-roster-template-${template.id}`"
+                :disabled="rosterBusy"
+                :title="pickText(template.description)"
+                @click="toggleTemplate(template)"
+              >{{ pickText(template.name) }}</button>
+            </div>
+          </div>
+
+          <div class="team-roster-block">
+            <button
+              type="button"
+              class="team-inline-action"
+              data-test="team-roster-bots-open"
+              :aria-expanded="botsOpen"
+              @click="toggleBots"
+            >{{ botsOpen ? t("team.roster.botsHide") : t("team.roster.addPartner") }}</button>
+            <div v-if="botsOpen" class="team-roster-bots" data-test="team-roster-bots">
+              <p v-if="botsLoading" class="team-muted">{{ t("team.loading") }}</p>
+              <p v-else-if="botsError" class="team-flow-error" role="alert">{{ botsError }}</p>
+              <p v-else-if="!bots.length" class="team-muted" data-test="team-roster-bots-empty">{{ t("team.roster.botsEmpty") }}</p>
+              <ul v-else class="team-roster-bot-list">
+                <li v-for="bot in bots" :key="bot.id" class="team-roster-bot" data-test="team-roster-bot" :data-bot-id="bot.id">
+                  <span class="team-roster-bot-title">{{ bot.title?.trim() || bot.id }}</span>
+                  <button
+                    type="button"
+                    class="team-inline-button"
+                    :data-test="`team-roster-bot-add-${bot.id}`"
+                    :disabled="rosterBusy || botAdded(bot)"
+                    @click="addBot(bot)"
+                  >{{ botAdded(bot) ? t("team.roster.added") : t("team.roster.add") }}</button>
+                </li>
+              </ul>
+            </div>
+          </div>
+
+          <p class="team-roster-label">{{ t("team.roster.members") }}</p>
+          <p v-if="!rosterDraft.length" class="team-muted" data-test="team-roster-empty">{{ t("team.roster.empty") }}</p>
+          <ul v-else class="team-roster-list">
+            <li v-for="entry in rosterDraft" :key="entry.id" class="team-roster-member" data-test="team-roster-member" :data-member-id="entry.id">
+              <div class="team-roster-member-head">
+                <strong>{{ entry.title }}</strong>
+                <button
+                  type="button"
+                  class="team-inline-action"
+                  :data-test="`team-roster-remove-${entry.id}`"
+                  :disabled="rosterBusy"
+                  @click="removeRosterMember(entry.id)"
+                >{{ t("team.roster.remove") }}</button>
+              </div>
+              <label class="team-roster-duty-field">
+                <input
+                  v-model="entry.responsibility"
+                  type="text"
+                  class="team-roster-duty"
+                  :data-test="`team-roster-responsibility-${entry.id}`"
+                  :aria-label="t('team.roster.responsibility')"
+                  :title="entry.title"
+                  :disabled="rosterBusy"
+                  maxlength="500"
+                  @input="markRosterDirty"
+                >
+              </label>
+            </li>
+          </ul>
+          <p v-if="rosterError" class="team-flow-error" data-test="team-roster-error" role="alert">{{ rosterError }}</p>
+          <p v-if="rosterSuccess" class="team-flow-success" data-test="team-roster-success" role="status">{{ rosterSuccess }}</p>
+          <div class="team-roster-actions">
+            <button type="button" class="team-inline-button" data-test="team-roster-save" :disabled="rosterBusy || !rosterDirty" @click="saveRosterDraft">
+              {{ rosterBusy ? t("team.roster.saving") : t("team.roster.save") }}
+            </button>
+            <button type="button" class="team-inline-action" data-test="team-roster-clear" :disabled="rosterBusy || !rosterDraft.length" @click="clearRoster">
+              {{ t("team.roster.clear") }}
+            </button>
+          </div>
+          <p class="team-hint">{{ t("team.roster.clearHint") }}</p>
         </section>
 
-        <template v-else>
+        <template v-if="enabled || activeGoal">
           <div v-if="goalsError" class="team-notice is-error" data-test="team-goals-error" role="alert">
             <span>{{ goalsError }}</span>
             <button type="button" class="team-inline-action" data-test="team-refresh" @click="refresh">{{ t("team.retry") }}</button>
           </div>
 
           <template v-else>
-          <section v-if="!hasPlan && !activeGoal" class="team-card team-ready" data-test="team-ready">
+          <section v-if="enabled && !hasPlan && !activeGoal" class="team-card team-ready" data-test="team-ready">
             <div class="team-ready-head">
               <h3>{{ t("team.readyTitle") }}</h3>
               <button type="button" class="team-inline-button" data-test="team-refresh" :disabled="goalsLoading" :aria-label="t('team.refresh')" @click="refresh">
@@ -1325,13 +1897,19 @@ onBeforeUnmount(() => {
               <TeamFlowCanvas
                 :tasks="boardTasks"
                 :roles="boardRoles"
+                :task-actions="boardTaskActions"
                 test-id="team-flow-canvas"
                 :empty-label="t('team.flow.empty')"
+                @task-cancel="onBoardCancel"
+                @task-retry="onBoardRetry"
               />
+              <p v-if="taskControlUnavailable" class="team-hint is-warning" data-test="team-flow-task-unavailable">{{ t("team.task.unavailable") }}</p>
             </section>
 
             <section v-if="activeProgressBatches.length" class="team-card team-progress" data-test="team-progress">
               <h3>{{ t("team.progress") }}</h3>
+              <p v-if="taskSuccess" class="team-flow-success" data-test="team-task-success" role="status">{{ taskSuccess }}</p>
+              <p v-if="taskControlUnavailable" class="team-hint is-warning" data-test="team-task-unavailable">{{ t("team.task.unavailable") }}</p>
               <ul class="team-progress-list">
                 <li
                   v-for="batch in activeProgressBatches"
@@ -1370,6 +1948,14 @@ onBeforeUnmount(() => {
                         <span>{{ t("team.progressResult") }}:</span> {{ task.resultSummary }}
                       </p>
                       <p v-if="task.error" class="team-progress-error" data-test="team-progress-error">{{ task.error }}</p>
+                      <TeamTaskActions
+                        v-if="!taskControlUnavailable && activeGoal"
+                        :status="task.status"
+                        :busy="progressTaskBusy(batch.batchSeq, task.id)"
+                        :error="progressTaskError(batch.batchSeq, task.id)"
+                        @cancel="cancelTask(batch.batchSeq, task.id)"
+                        @retry="(note) => retryTask(batch.batchSeq, task.id, note)"
+                      />
                     </li>
                   </ul>
                 </li>
@@ -1590,8 +2176,6 @@ onBeforeUnmount(() => {
 .team-primary:active:not(:disabled) { transform: scale(0.985); }
 .team-primary:disabled { opacity: 0.45; cursor: default; }
 .team-primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.team-off-guide { padding: 0 0.125rem; color: var(--fg-muted); font-size: 0.75rem; line-height: 1.5; }
-.team-off-guide p { margin: 0; }
 .team-unavailable, .team-muted {
   margin: 0;
   color: var(--fg-muted);
@@ -1777,12 +2361,151 @@ onBeforeUnmount(() => {
 }
 .team-status-badge.is-completed { background: color-mix(in srgb, var(--success, #2f855a) 12%, transparent); color: var(--success, #2f855a); }
 .team-status-badge.is-failed, .team-status-badge.is-blocked, .team-status-badge.is-cancelled { background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--danger); }
+.team-mode-badge {
+  flex: none;
+  max-width: 60%;
+  border-radius: 999px;
+  padding: 0.1875rem 0.5rem;
+  background: var(--fill-hover);
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.team-mode-badge.is-ready {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+.team-mode-badge.is-blocked {
+  background: color-mix(in srgb, var(--warning, #b7791f) 14%, transparent);
+  color: var(--warning, #b7791f);
+}
+.team-mode-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  border: 1px solid var(--hairline);
+  border-radius: 0.875rem;
+  background: var(--raised);
+  padding: 0.5rem 0.625rem;
+  min-width: 0;
+}
+.team-mode-summary {
+  flex: 1 1 10rem;
+  min-width: 0;
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+.team-mode-action {
+  flex: none;
+  min-height: 2rem;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg);
+  padding: 0 0.75rem;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--dur-fast, 140ms) ease, opacity var(--dur-fast, 140ms) ease;
+}
+.team-mode-action:hover { background: var(--fill-hover); }
+.team-mode-action.is-primary { border-color: transparent; background: var(--accent); color: var(--on-accent); }
+.team-mode-action:disabled { opacity: 0.5; cursor: default; }
+.team-mode-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.team-roster { display: grid; gap: 0.5rem; min-width: 0; }
+.team-roster-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.5rem; min-width: 0; }
+.team-roster-head-text { min-width: 0; }
+.team-roster-head .team-hint { margin-top: 0.1875rem; }
+.team-roster-count {
+  flex: none;
+  border-radius: 999px;
+  background: var(--fill-hover);
+  padding: 0.0625rem 0.4375rem;
+  color: var(--fg-muted);
+  font-size: 0.625rem;
+  font-weight: 600;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.team-roster-block { display: grid; gap: 0.3125rem; min-width: 0; }
+.team-roster-label { margin: 0; color: var(--fg-muted); font-size: 0.6875rem; font-weight: 600; }
+.team-roster-formations { display: grid; gap: 0.375rem; min-width: 0; }
+.team-formation-button {
+  display: grid;
+  gap: 0.125rem;
+  min-width: 0;
+  border: 1px solid var(--hairline);
+  border-radius: 0.625rem;
+  background: var(--surface);
+  padding: 0.4375rem 0.5rem;
+  color: var(--fg);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: border-color var(--dur-fast, 140ms) ease, background-color var(--dur-fast, 140ms) ease;
+}
+.team-formation-button strong { font-size: 0.75rem; font-weight: 600; }
+.team-formation-button span { color: var(--fg-muted); font-size: 0.6875rem; line-height: 1.4; }
+.team-formation-button:hover { border-color: var(--accent); background: var(--fill-hover); }
+.team-formation-button:disabled { opacity: 0.5; cursor: default; }
+.team-formation-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.team-roster-templates { display: flex; flex-wrap: wrap; gap: 0.3125rem; min-width: 0; }
+.team-template-chip {
+  flex: none;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg);
+  padding: 0.1875rem 0.5rem;
+  font: inherit;
+  font-size: 0.6875rem;
+  cursor: pointer;
+  transition: background-color var(--dur-fast, 140ms) ease, border-color var(--dur-fast, 140ms) ease, color var(--dur-fast, 140ms) ease;
+}
+.team-template-chip.is-on { border-color: transparent; background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.team-template-chip:disabled { opacity: 0.5; cursor: default; }
+.team-template-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.team-roster-bots { display: grid; gap: 0.3125rem; margin-top: 0.375rem; border: 1px solid var(--hairline); border-radius: 0.625rem; background: var(--surface); padding: 0.4375rem 0.5rem; }
+.team-roster-bot-list { display: grid; gap: 0.3125rem; margin: 0; padding: 0; list-style: none; }
+.team-roster-bot { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; min-width: 0; }
+.team-roster-bot-title { min-width: 0; font-size: 0.75rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.team-roster-list { display: grid; gap: 0.4375rem; margin: 0; padding: 0; list-style: none; }
+.team-roster-member { display: grid; gap: 0.25rem; min-width: 0; border: 1px solid var(--hairline); border-radius: 0.625rem; padding: 0.4375rem 0.5rem; }
+.team-roster-member-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; min-width: 0; }
+.team-roster-member-head strong { min-width: 0; font-size: 0.75rem; font-weight: 600; overflow-wrap: anywhere; }
+.team-roster-duty-field { display: block; min-width: 0; }
+.team-roster-duty {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid transparent;
+  border-radius: 0.4375rem;
+  background: transparent;
+  padding: 0.25rem 0.375rem;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 0.6875rem;
+  line-height: 1.45;
+}
+.team-roster-duty:hover { border-color: var(--hairline); }
+.team-roster-duty:focus-visible { border-color: var(--accent); background: var(--surface); color: var(--fg); outline: none; }
+.team-roster-duty:disabled { opacity: 0.6; }
+.team-roster-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.375rem; }
+.team-roster-actions .team-inline-button { background: var(--fill-hover); padding: 0.3125rem 0.625rem; }
+.team-roster-actions .team-inline-button:hover { background: var(--fill-active, var(--fill-hover)); }
+.team-roster-actions .team-inline-action.is-danger, .team-roster-actions .team-inline-action { color: var(--fg-muted); }
 @media (max-width: 390px) {
   .team-panel { padding: 0.625rem 0.625rem 0.875rem; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .team-switch, .team-switch-knob, .team-primary { transition: none; }
-  .team-primary:active:not(:disabled) { transform: none; }
+  .team-mode-action, .team-formation-button, .team-template-chip { transition: none; }
   .team-icon-button svg.is-spinning, .team-inline-button svg.is-spinning { animation: none; }
 }
 </style>

@@ -40,8 +40,6 @@ import type { AvatarMember } from "../components/GroupAvatarStack.vue";
 import type { CompletionPeer } from "../lib/completion-registry";
 import { COMPLETION_PEER_KINDS, peerOfThread, peerThreadsFor } from "../lib/completion-peers";
 import BotSettingsDrawer from "../components/BotSettingsDrawer.vue";
-import CollabHubDrawer from "../components/CollabHubDrawer.vue";
-import { COLLAB_HOST_KEY } from "./collab-host";
 import { TEAM_HOST_KEY } from "./team-host";
 import { ensureTeamAvailability, teamAvailabilityFor } from "./team-availability";
 import { isSafeLocation } from "../lib/safe-session";
@@ -80,9 +78,6 @@ const emit = defineEmits<{
 
 const store: ThreadEngine = props.store ?? useThreadStore();
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
-/** When the workbench shell can host collaboration in a right-sidebar tab it
- *  provides this; the pane then never opens its own drawer beside it. */
-const openCollabInHost = inject(COLLAB_HOST_KEY, null);
 const openTeamInHost = inject(TEAM_HOST_KEY, null);
 const composerError = ref<string | null>(null);
 /** Turn whose failed-prompt retry is in flight; non-null blocks a second. */
@@ -93,12 +88,6 @@ let retryOpToken: symbol | null = null;
 const interactionForm = ref<InstanceType<typeof ThreadInteractionForm> | null>(null);
 const groupSettingsView = ref<"members" | "policy" | "roundtable" | null>(null);
 const showPersona = ref(false);
-const showCollab = ref(false);
-/** Last returned collab round's classified verdict (ids + total only),
- *  kept by this pane — which outlives the drawer's v-if — so reopening the
- *  drawer can show it read-only. Component state only: unmount, a scope
- *  change, or an account switch drops it; nothing is persisted. */
-const lastCollabReceipt = ref<{ provenIds: string[]; unconfirmedIds: string[]; total: number } | null>(null);
 const showWorktree = ref(false);
 const showTrace = ref(false);
 const showRemoval = ref(false);
@@ -689,17 +678,9 @@ watch(
     statusExecutorBusy.value = false;
     retryingTurnId.value = null;
     retryOpToken = null;
-    lastCollabReceipt.value = null;
     void refresh();
     void resolveParentKind();
   },
-);
-
-// A mounted pane stays warm across an account switch (see store), so the
-// previous account's collab receipt must not survive into the new one.
-watch(
-  () => store.recentNamespace(),
-  () => { lastCollabReceipt.value = null; },
 );
 
 let unsubscribeEvents: (() => void) | null = null;
@@ -1027,21 +1008,6 @@ function openTeam(): void {
   openTeamInHost?.(props.scope);
 }
 
-function openCollab(): void {
-  if (!pane.value?.thread) return;
-  if (openCollabInHost?.(props.scope) === true) {
-    // The host owns it now: the old drawer must never sit open beside or behind.
-    showCollab.value = false;
-    return;
-  }
-  showCollab.value = true;
-}
-
-function leaveCollabForPeer(target: ThreadScope): void {
-  showCollab.value = false;
-  emit("open", target);
-}
-
 /** Group surfaces live in the shared drawer; they open once the parent is
  *  known to be a Group (see resolveParentKind). */
 function openGroupView(view: "members" | "policy" | "roundtable"): void {
@@ -1139,7 +1105,6 @@ function openMobileConversationAction(action: MobileConversationAction): void {
       case "persona": togglePersona(); return;
       case "worktree": openWorktree(); return;
       case "roundtable": openGroupView("roundtable"); return;
-      case "collab": openCollab(); return;
       case "export-markdown": exportMarkdown(); return;
       case "copy-markdown": void copyMarkdown(); return;
     }
@@ -1194,7 +1159,6 @@ function botRemoved(): void {
       @worktree="openWorktree"
       @roundtable="openGroupView('roundtable')"
       @trace="openTrace()"
-      @collab="openCollab"
       @team="openTeam"
       @export-markdown="exportMarkdown"
       @copy-markdown="copyMarkdown"
@@ -1486,18 +1450,6 @@ function botRemoved(): void {
       :locale="locale"
       @close="showPersona = false"
       @remove="showRemoval = true"
-    />
-
-    <CollabHubDrawer
-      v-if="showCollab && pane?.thread"
-      :scope="scope"
-      :store="store"
-      :thread="pane.thread"
-      :locale="locale"
-      :last-receipt="lastCollabReceipt"
-      @close="showCollab = false"
-      @open="leaveCollabForPeer"
-      @receipt="lastCollabReceipt = $event"
     />
 
     <BotRemovalDialog

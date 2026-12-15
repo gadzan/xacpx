@@ -40,8 +40,9 @@ const zh = computed(() => props.locale.startsWith("zh"));
 const pageLabel = computed(() => props.pageCount > 1 ? `${props.pageIndex + 1} / ${props.pageCount}` : "");
 const disabledMembers = computed(() => (props.members ?? []).filter((member) => member.enabled === false || member.retired === true).length);
 const labels = computed(() => zh.value
-  ? { back: "返回", switch: "快速切换会话", search: "快速跳转", inbox: "待你处理", more: "更多操作", team: "团队", running: "正在运行", pending: "等待确认" }
-  : { back: "Back", switch: "Quick switch conversation", search: "Quick jump", inbox: "Needs you", more: "More actions", team: "Team", running: "Running", pending: "Needs confirmation" });
+  ? { back: "返回", switch: "快速切换会话", search: "快速跳转", inbox: "待你处理", more: "更多操作", team: "团队", ready: "团队 · 就绪", off: "团队 · 已退出", running: "正在运行", pending: "等待确认" }
+  : { back: "Back", switch: "Quick switch conversation", search: "Quick jump", inbox: "Needs you", more: "More actions", team: "Team", ready: "Team · Ready", off: "Team · Off", running: "Running", pending: "Needs confirmation" });
+const teamStateLabel = computed(() => (props.teamEnabled ? labels.value.ready : labels.value.off));
 const activityLabel = computed(() => props.activity === "running" ? labels.value.running : labels.value.pending);
 </script>
 
@@ -150,8 +151,9 @@ const activityLabel = computed(() => props.activity === "running" ? labels.value
           class="glass-control mobile-session-circle mobile-session-team"
           :class="{ 'is-active': teamEnabled }"
           data-test="mobile-team-open"
+          :data-team-mode="teamEnabled ? 'ready' : 'off'"
           :aria-label="labels.team"
-          :title="labels.team"
+          :title="teamStateLabel"
           :aria-pressed="teamEnabled"
           @click="emit('team')"
         ><UsersRound :size="19" /></button>

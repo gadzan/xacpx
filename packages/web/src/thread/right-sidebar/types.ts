@@ -7,7 +7,6 @@ export type RightSidebarTabKind =
   | "file-browser"
   | "terminal"
   | "split-thread"
-  | "collab"
   | "team"
   | "review"
   | "background-tasks"
