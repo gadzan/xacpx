@@ -1818,6 +1818,11 @@ export class RuntimeEngine implements RuntimeEngineContract {
           ...(effectivePolicy !== undefined ? { permissionPolicy: effectivePolicy } : {}),
         });
       }
+      // Setup-response commands exist only in this session's status; report
+      // them right after the session accepts so every business op (a turn, a
+      // mode change, a catalog read) sees them even when the Agent never emits
+      // `available_commands_update`.
+      await this.reportSetupCommands(input, client);
       return handle;
     } finally {
       // Guarded: a concurrent newer ensure may have published its own
@@ -1988,10 +1993,6 @@ export class RuntimeEngine implements RuntimeEngineContract {
       const attemptInput: EngineSessionInput = { ...input, model: overrides.model, effort: overrides.effort };
       return this.withSession(attemptInput, async (client, agentProcessEnv) => {
         await this.ensureSessionHandle(attemptInput, client, agentProcessEnv, options);
-        // Setup-response commands exist only in this session's status; report
-        // them before the turn so the `/` menu and the kernel cache see them
-        // even when the Agent never emits `available_commands_update`.
-        await this.reportSetupCommands(attemptInput, client);
         return await run(client, agentProcessEnv);
       });
     };
