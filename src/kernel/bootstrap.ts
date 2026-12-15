@@ -76,6 +76,8 @@ export interface BootXacpxKernelOptions {
    * means no execution is designated and no session receives the tool.
    */
   teamPlan?: TeamPlanHostOptions;
+  /** Team execution wiring; a newly recorded batch auto-advances unless disabled. */
+  teamExecution?: { autoExecute?: boolean };
   /** Test/host seam for cold model discovery; production uses the native ACP inspector. */
   capabilityProbe?: (input: AgentCapabilityProbeRequest) => Promise<AgentCapabilityProbeResult>;
   config?: AppConfig;
@@ -491,7 +493,12 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           ...(autoUpdateService ? { autoUpdateService } : {}),
         }),
         ...officialWave17PluginDefinitions({ getInstanceId: () => currentInstanceId, stateDir }),
-        ...officialTeamPluginDefinitions({ getInstanceId: () => currentInstanceId }),
+        ...officialTeamPluginDefinitions({
+          getInstanceId: () => currentInstanceId,
+          ...(options.teamExecution?.autoExecute !== undefined
+            ? { autoExecute: options.teamExecution.autoExecute }
+            : {}),
+        }),
         ...officialRunReceiptsPluginDefinitions({
           getInstanceId: () => currentInstanceId,
           ...(options.runReceipts?.provider ? { provider: options.runReceipts.provider } : {}),

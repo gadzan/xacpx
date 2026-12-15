@@ -166,6 +166,18 @@ async function runDirectHttp(sessionId, payload) {
   return { ok: true, status: response.status, body };
 }
 
+function currentPromptContent(prompt) {
+  if (typeof prompt !== "string") return "";
+  let content = prompt;
+  const memoryEnd = "[End conversation memory]\n\n";
+  const memoryIndex = content.lastIndexOf(memoryEnd);
+  if (memoryIndex !== -1) content = content.slice(memoryIndex + memoryEnd.length);
+  const personaEnd = "[END BOT PERSONA]\n\n";
+  const personaIndex = content.lastIndexOf(personaEnd);
+  if (personaIndex !== -1) content = content.slice(personaIndex + personaEnd.length);
+  return content;
+}
+
 function latestMarker(prompt) {
   if (typeof prompt !== "string") return { kind: null, payload: undefined };
   const markers = [
@@ -203,9 +215,21 @@ async function handlePrompt(id, params) {
   session.turnMarker = parseTurnMarker(contextBlock?.text);
   const markerAtPrompt = session.turnMarker;
   trace({ event: "prompt", sessionId, text: typeof prompt === "string" ? prompt : "<non-text>", mcpServers: redactServers(session.mcpServers), hasTurnMarker: markerAtPrompt !== null });
-  const current = latestMarker(prompt);
+  const currentContent = currentPromptContent(prompt);
+  const current = latestMarker(currentContent);
+  const taskMatch = current.kind === null
+    ? /^\[Team task\]\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63}):\s*([^\n]+)/m.exec(currentContent)
+    : null;
   let text;
-  if (current.kind === "direct") {
+  if (taskMatch) {
+    const taskTitle = taskMatch[2].trim();
+    text = `task-result:${taskMatch[1]}:${taskTitle}`;
+    if (taskTitle.includes("[emit-credential]")) {
+      text = `${text} api_key=test-credential-abc123 sk-testsecret123456 ${"x".repeat(600)}`;
+    }
+  } else if (current.kind === null && /^\[Team result\]/m.test(currentContent)) {
+    text = "lead-report-ack";
+  } else if (current.kind === "direct") {
     let payload;
     try {
       payload = JSON.parse(current.payload);

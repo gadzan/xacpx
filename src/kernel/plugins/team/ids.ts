@@ -103,6 +103,80 @@ export interface TeamPlanWriter {
   recordPlan(input: TrustedTeamPlanRecord): Promise<{ goal: TeamGoal; created: boolean }>;
 }
 
+export type TeamTaskRunBinding = "manual" | "auto";
+
+/** Durable execution state for one planned task; terminal states are never retried automatically. */
+export type TeamTaskRunStatus = "dispatching" | "dispatched" | "succeeded" | "failed" | "blocked";
+
+export interface TeamTaskRun {
+  goalId: string;
+  /** Trusted plan batch source (`plan.source`); task ids are local to a batch. */
+  planSource: string;
+  taskId: string;
+  roleKey: string;
+  bindingKind: TeamTaskRunBinding;
+  requestId: string;
+  status: TeamTaskRunStatus;
+  targetThreadId?: string;
+  targetMemberId?: string;
+  turnId?: string;
+  workItemId?: string;
+  resultText?: string;
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type TeamGoalOutcome = "completed" | "failed";
+export type TeamGoalReportStatus = "reported" | "unreturned";
+
+/** Final result report state; the authoritative initiator is resolved from plan.attemptId. */
+export interface TeamGoalReport {
+  goalId: string;
+  /** Trusted plan batch source (`plan.source`) this report belongs to. */
+  planSource: string;
+  outcome: TeamGoalOutcome;
+  status: TeamGoalReportStatus;
+  requestId: string;
+  turnId?: string;
+  workItemId?: string;
+  reason?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type TeamTaskProgressStatus = "pending" | TeamTaskRunStatus;
+export type TeamBatchProgressStatus = "planned" | "running" | "completed" | "failed";
+export type TeamBatchReportProgressStatus = "pending" | TeamGoalReportStatus;
+
+export interface TeamTaskProgress {
+  id: string;
+  title: string;
+  roleId: string;
+  dependsOn: string[];
+  status: TeamTaskProgressStatus;
+  /** Bounded, credential-redacted summary of the stored task result. */
+  resultSummary?: string;
+  error?: string;
+}
+
+export interface TeamBatchProgress {
+  /** Opaque per-goal batch order identifier; internal plan/turn sources stay host-side. */
+  batchSeq: number;
+  status: TeamBatchProgressStatus;
+  submittedAt: string;
+  tasks: TeamTaskProgress[];
+  reportStatus: TeamBatchReportProgressStatus;
+  reportOutcome?: TeamGoalOutcome;
+  reportReason?: string;
+}
+
+/** Read-only, batch-scoped projection for Web progress display. */
+export interface TeamGoalProgress {
+  goalId: string;
+  batches: TeamBatchProgress[];
+}
+
 export const MAX_TEAM_ROLES = 8;
 export const MAX_TEAM_PLAN_ASSIGNMENTS = 64;
 export const MAX_TEAM_PLAN_DEPENDENCIES = 32;

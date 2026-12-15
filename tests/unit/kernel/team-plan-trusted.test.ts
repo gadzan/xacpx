@@ -90,6 +90,8 @@ async function bootAt(stateDir: string, traceFile: string, selectLead: SelectLea
     marketPlugin: false,
     webShellPlugin: false,
     autoUpdate: false,
+    // Storage/plan-tool tests opt out of the host execution trigger explicitly.
+    teamExecution: { autoExecute: false },
     teamPlan: { selectLead },
   };
   return await bootXacpxKernel(options);

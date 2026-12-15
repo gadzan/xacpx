@@ -323,14 +323,16 @@ await client.rpc("plugins.set", { pluginId: "plugin-memory", enabled: false });
 
 #### 团队模式插件与目标执行项目
 
-`plugin-team-mode` 是官方默认启用的 Plugin Host 条目（RPC 前缀 `plugin.team.*`；可用 `plugins.set({ pluginId: "plugin-team-mode", enabled: false })` 停用）。它只记录组队与分工身份，不调度也不派发 Turn，不注册 MCP 工具。
+`plugin-team-mode` 是官方默认启用的 Plugin Host 条目（RPC 前缀 `plugin.team.*`；可用 `plugins.set({ pluginId: "plugin-team-mode", enabled: false })` 停用）。它负责团队目标、角色/计划与宿主专用执行服务；新的可信计划批次写入后会异步触发该服务（宿主可显式关闭）。它自身不注册 MCP 工具（受限团队计划工具属于计划协调器）。
 
 - `plugin.team.goal.ensure { instanceId, leadThreadId, goalKey, title?, workspaceId?, roles? }` 返回 `{ goal, created }`。目标 ID 由 `(instanceId, leadThreadId, goalKey)` 派生；同键重复提交返回已保存的目标、角色、执行项目与会话（`created: false`），重启后亦然；同名但不同键是另一个目标。对已有目标显式传入不同的 `workspaceId` 会以 `goal-project-conflict` 拒绝。
 - `plugin.team.goal.get { instanceId, goalId }` 返回 `{ goal }`；`plugin.team.goal.list { instanceId, leadThreadId?, limit? }` 返回 `{ goals }`。
+- `plugin.team.goal.progress { instanceId, goalId }` 返回 `{ progress: { goalId, batches: [...] } }`。批次按不透明的 `batchSeq` 排序，只含 `status`（`planned` / `running` / `completed` / `failed`）、`submittedAt`、每任务 `status` 与有界 `resultSummary`/`error`，以及批次 `reportStatus`（`pending` / `reported` / `unreturned` 及 outcome/reason）。它不写状态，省略 `leadThreadId`、`goalKey`、`title` 与批次 `source`，确保真实 Lead/内部线程与 turn id 绝不出现，并脱敏摘要中疑似凭据文本，重启后保持一致。批次按宿主侧可信计划来源相互独立：不同批次的就绪任务可在 scheduler/队列并发运行（同一成员/线程仍串行），失败、依赖摘要与报告绝不跨批混淆。
+- `team.submit_plan`（宿主绑定的 MCP 工具，不是公共 RPC）只接收数据：角色、分配、依赖与回显的当轮标记；它绝不选择调用者身份、权限或路由。宿主按会话的团队执行策略自动派发已记录的计划批次并将报告返回 Lead；工具回执只确认计划已记录。
 - `goal.executionWorkspaceId` 按目标以 `NOT NULL` 持久保存。公共 Lead 项目继承自 Lead Thread；私有 Bot Lead 可显式传入公共 `workspaceId`。服务端按实际工作区和原 session 权限边界核准，绝不从路径、linkedWorkspaces、列表首项、模型输入或文本推断。私有 Lead 未选择项目时，自动补齐角色仍以 `dedicated-workspace-restricted` 拒绝；简单目标无需选择。
 - 角色是显式结构化记录。手工绑定只接受同一 Lead Thread 下显式、已启用、非 observer 的成员；绝不由标题、`@` 文本或父 Thread 猜测身份。未手工绑定的角色各自在 `goal.executionWorkspaceId` 创建一个内部执行会话（`usage: "team-internal"`）；这些会话不会出现在默认 `threads.list` 与 relay 终端目录投影中。手工成员不会因此获得执行项目权限。
 
-后续经授权的派发接入角色的 `executionThreadId`；本插件只创建目标与分工身份。
+派发前逐任务重新校验项目访问、本地执行、目标资格与 unrestricted 权限。协调器提交新的可信计划批次后，宿主在事务提交后异步触发执行服务，不阻塞计划工具返回；默认 kernel 启动/`buildApp` 启用该闭环，仅测存储的单测显式传入 `teamExecution: { autoExecute: false }`。任务运行与报告按 `(goalId, plan.source)` 隔离并使用带批次区分的幂等键；依赖摘要与失败阻断限定在同批次内，任务提示与报告使用该批次 `team_plan_batch_roles` 快照中的标题/职责，成员与执行绑定仍取目标角色；每批报告按自己的 `turnId`/`attemptId` 重新校验发起 Lead。
 
 #### 运行回执插件
 

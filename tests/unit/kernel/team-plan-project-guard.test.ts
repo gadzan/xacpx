@@ -106,6 +106,8 @@ test("existing goal project is revalidated before redraw/plan attach and can ret
     marketPlugin: false,
     webShellPlugin: false,
     autoUpdate: false,
+    // Storage/plan-tool tests opt out of the host execution trigger explicitly.
+    teamExecution: { autoExecute: false },
     teamPlan: { selectLead },
   };
   kernel = await bootXacpxKernel(options);
