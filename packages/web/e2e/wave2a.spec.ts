@@ -83,3 +83,40 @@ test("renders structured trace cards and follows new messages only at the bottom
   await expect(disc).toHaveAttribute("aria-label", "Back to bottom");
   await expect(disc.locator('[data-test="jump-latest-label"]')).toHaveCount(0);
 });
+
+test("a real mouse wheel down reveals the jump disc and scrim after reading up", async ({ page, hub }) => {
+  await boot(page);
+  await openThread(page);
+  for (let index = 0; index < 30; index += 1) {
+    hub.emitThread("t1", "message", { text: `Wheel history line ${index}`, role: "assistant" });
+  }
+  await expect(page.getByTestId("thread-timeline")).toContainText("Wheel history line 29");
+
+  const timeline = page.getByTestId("thread-timeline");
+  await expect.poll(() => timeline.evaluate((element) => element.scrollHeight > element.clientHeight + 300)).toBe(true);
+  // Start pinned at the live bottom so the wheel has room to read upward.
+  await timeline.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+    element.dispatchEvent(new Event("scroll"));
+  });
+  await expect(page.getByTestId("jump-latest")).toHaveCount(0);
+
+  const box = await timeline.boundingBox();
+  if (!box) throw new Error("timeline has no box");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, -400);
+  await expect.poll(() => timeline.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop)).toBeGreaterThan(100);
+  await expect(page.getByTestId("jump-latest")).toHaveCount(0);
+  await expect(page.locator(".jump-scrim")).toHaveCount(0);
+
+  // +90 real Chromium wheel delta: the passive armAutoLoad callback runs after
+  // scrollTop already advanced, so it must not re-base lastScrollTop.
+  await page.mouse.wheel(0, 90);
+  await expect(page.getByTestId("jump-latest")).toBeVisible();
+  await expect(page.locator(".jump-scrim")).toBeVisible();
+  const disc = page.getByTestId("jump-latest");
+  await expect(disc).toHaveText("");
+  await expect(disc.locator("svg")).toHaveCount(1);
+  await expect(disc).toHaveAttribute("title", "Back to bottom");
+  await expect(disc).toHaveAttribute("aria-label", "Back to bottom");
+});

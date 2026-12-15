@@ -1346,14 +1346,16 @@ let readerScrolled = false;
  *  from that moment: a frame still pulling `scrollTop` back to the anchor would
  *  cancel their scroll outright. */
 function releasePrependAnchor(): void {
+  const hadActiveAnchor = prependAnchor !== null || anchorFrame !== null;
   if (anchorFrame !== null) {
     cancelAnimationFrame(anchorFrame);
     anchorFrame = null;
   }
   prependAnchor = null;
-  // Re-base after dropping an unfinished anchor frame so its uncompensated
-  // layout movement is not charged to the reader's next scroll.
-  if (scrollEl.value) lastScrollTop = scrollEl.value.scrollTop;
+  // Re-base only when an unfinished anchor actually moved the viewport.
+  // An ordinary wheel/touch/pointer/key gesture has no anchor to drop, and
+  // re-basing here would erase the delta before onScroll sees it.
+  if (hadActiveAnchor && scrollEl.value) lastScrollTop = scrollEl.value.scrollTop;
 }
 /** A real gesture re-arms the chain; a prepend that anchors the viewport
  *  further down would otherwise disable auto-load until the next page turn. */
