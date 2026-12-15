@@ -12,8 +12,8 @@ import type { KernelExtensionRegistry } from "../../kernel/extensions";
 import type { DbService } from "../db";
 import { aggregateTurnStatus, assertTurnTransition, isTurnTerminal } from "../transitions";
 import type { Attempt, Claim, Thread, ThreadService, Turn, WorkItem, ThreadWorkItemSettledEvent } from "../types";
-import { emitInteractionUpdated, emitThreadEvent } from "./realtime";
-import { appendEvent, attempt, latestEvent, memberProfile, messagePayload, recordValue, threadOfTurn, turn, workspace } from "./store";
+import { emitInteractionUpdated, emitThreadEvent, threadEventWasEmitted } from "./realtime";
+import { appendEvent, attempt, eventsAfterSeq, memberProfile, messagePayload, recordValue, threadOfTurn, turn, workspace } from "./store";
 import { toRpcEvent, toRpcInteraction, type InteractionPayload, type OfferedPermissionOutcome } from "./protocol";
 const PERMISSION_OUTCOMES = ["allow_once", "allow_always", "reject_once", "reject_always", "cancel"] as const;
 const OFFERED_PERMISSION_KINDS = ["allow_once", "allow_always", "reject_once", "reject_always"] as const;
@@ -183,10 +183,12 @@ export class TurnScheduler {
         "SELECT id FROM turns WHERE status = 'accepted' ORDER BY created_at, id LIMIT 20",
       ), "deferred");
       for (const row of rows) {
+        const threadBefore = this.threadForTurn(row.id);
+        const before = threadBefore ? this.latestSeq(threadBefore.id) : 0;
         try { await this.options.threads.route(row.id); } catch (error) {
           this.options.ctx.logger.warn(error);
           this.options.threads.cancel(row.id, error instanceof Error ? error.message : String(error));
-          this.emitLatest(this.threadForTurn(row.id));
+          this.emitPending(this.threadForTurn(row.id), before);
         }
       }
       while (!this.stopped && this.active.size < this.maxConcurrent) {
@@ -200,14 +202,15 @@ export class TurnScheduler {
   }
   async cancel(turnId: string): Promise<Turn | undefined> {
     const infos = [...this.contexts.values()].filter((info) => info.turn.id === turnId);
+    const thread = infos[0]?.thread ?? this.threadForTurn(turnId);
+    const before = thread ? this.latestSeq(thread.id) : 0;
     this.options.threads.cancel(turnId);
     for (const info of infos) {
       this.resolvePending(info.thread.id, turnId, "cancel");
       await this.cancelRuntime(info);
       await this.notifyWorkItem(info, "cancelled").catch((error) => this.options.ctx.logger.debug(error));
     }
-    const thread = infos[0]?.thread ?? this.threadForTurn(turnId);
-    this.emitLatest(thread);
+    this.emitPending(thread, before);
     return this.options.db.transaction((db) => turn(db, turnId), "deferred");
   }
   async cancelActiveThread(threadId: string, olderThanEpoch: number): Promise<void> {
@@ -221,6 +224,8 @@ export class TurnScheduler {
   /** Cancel one member's work without cancelling sibling members of the same turn. */
   async cancelWorkItem(turnId: string, workItemId: string): Promise<boolean> {
     const info = [...this.contexts.values()].find((entry) => entry.turn.id === turnId && entry.workItem.id === workItemId);
+    const thread = info?.thread ?? this.threadForTurn(turnId);
+    const before = thread ? this.latestSeq(thread.id) : 0;
     const applied = this.options.db.transaction((db) => {
       const foundTurn = turn(db, turnId);
       if (!foundTurn) return false;
@@ -252,7 +257,7 @@ export class TurnScheduler {
       await this.cancelRuntime(info);
       await this.notifyWorkItem(info, "cancelled").catch((error) => this.options.ctx.logger.debug(error));
     }
-    this.emitLatest(info?.thread ?? this.threadForTurn(turnId));
+    this.emitPending(info?.thread ?? this.threadForTurn(turnId), before);
     return true;
   }
   private async notifyWorkItem(
@@ -302,8 +307,14 @@ export class TurnScheduler {
   }
   private async execute(claim: Claim): Promise<void> {
     this.claims.set(claim.attemptId, claim);
+    const beforeStart = this.latestSeq(claim.threadId);
     let started: Attempt;
-    try { started = await this.options.threads.start(claim); } catch (error) { this.claims.delete(claim.attemptId); this.options.ctx.logger.debug(error); return; }
+    try { started = await this.options.threads.start(claim); } catch (error) {
+      this.claims.delete(claim.attemptId);
+      this.options.ctx.logger.debug(error);
+      this.emitPending(this.threadForTurn(claim.turnId), beforeStart);
+      return;
+    }
     this.claims.delete(claim.attemptId);
     const info = this.executionContext(claim, started);
     if (!info) { await this.settleFailure(claim, { error: "execution context is unavailable" }); return; }
@@ -333,7 +344,7 @@ export class TurnScheduler {
     const key = this.contextKey(info);
     this.contexts.set(key, info);
     const stopHeartbeat = this.heartbeat(claim);
-    this.emitLatest(info.thread);
+    this.emitPending(info.thread, beforeStart);
     try {
       const media = info.input.media === undefined ? [] : Array.isArray(info.input.media) ? info.input.media : [info.input.media];
       if (media.length > 0) {
@@ -409,10 +420,11 @@ export class TurnScheduler {
       turn: turn(db, claim.turnId), attempt: attempt(db, claim.attemptId),
     }), "deferred");
     if (!current.turn || !current.attempt || current.attempt.status === "cancelled" || current.turn.status === "cancelled") return;
+    const before = this.latestSeq(info.thread.id);
     try {
       await this.options.threads.settle({ claim, status, result });
       await this.notifyWorkItem(info, status).catch((error) => this.options.ctx.logger.debug(error));
-      this.emitLatest(info.thread);
+      this.emitPending(info.thread, before);
     } catch (error) { this.options.ctx.logger.debug(error); }
   }
   private executionContext(claim: Claim, started?: Attempt): ExecutionContext | undefined {
@@ -523,6 +535,8 @@ export class TurnScheduler {
           ...(typeof target.effort === "string" ? { effort: target.effort } : member.profile.effort ? { effort: member.profile.effort } : {}),
           ...(media.length > 0 ? { media } : {}),
           interactionId: `${thread.id}:${foundTurn.id}:${work.id}`,
+          toolEventMode: "structured",
+          toolEvents: true,
           text: typeof annotations.text === "string" ? annotations.text : typeof payload.text === "string" ? payload.text : "",
         },
       };
@@ -613,7 +627,8 @@ export class TurnScheduler {
       return;
     }
     const inserted = this.options.db.transaction((db) => appendEvent(db, info.thread.id, {
-      turnId: info.turn.id, workItemId: info.workItem.id, kind: "trace", actor: "runtime", payload: { stream: event },
+      turnId: info.turn.id, workItemId: info.workItem.id, kind: "trace", actor: "runtime",
+      payload: { stream: event, memberId: info.workItem.memberId },
     }), "deferred");
     this.emitEvent(info.instanceId, inserted);
   }
@@ -647,14 +662,28 @@ export class TurnScheduler {
       });
     } catch (error) { this.options.ctx.logger.debug(error); }
   }
-  private emitLatest(thread: Thread | undefined): void {
+  /** Highest durable seq for a thread, used as the start of a publish window. */
+  private latestSeq(threadId: string): number {
+    return this.options.db.transaction((db) => db.get<{ seq: number | null }>(
+      "SELECT MAX(seq) AS seq FROM events WHERE thread_id = ?", [threadId],
+    )?.seq ?? 0, "deferred");
+  }
+  /** Publish every event written after `afterSeq`, in seq order. Concurrent
+   *  writers may finish out of order, so a single `latestEvent` read can be
+   *  overtaken by a sibling's write and drop a lifecycle frame; this window
+   *  covers all of them, and the emitted-seq registry skips frames an earlier
+   *  publisher (another member, a direct RPC emit, or a trace write) sent. */
+  private emitPending(thread: Thread | undefined, afterSeq: number): void {
     if (!thread) return;
-    const event = this.options.db.transaction((db) => latestEvent(db, thread.id), "deferred");
-    if (event) {
-      const instanceId = typeof thread.policy.instanceId === "string"
-        ? thread.policy.instanceId
-        : this.currentInstanceId();
-      this.emitEvent(this.normalizeInstance(instanceId), event);
+    const events = this.options.db.transaction((db) => eventsAfterSeq(db, thread.id, afterSeq), "deferred");
+    if (events.length === 0) return;
+    const instanceId = typeof thread.policy.instanceId === "string"
+      ? thread.policy.instanceId
+      : this.currentInstanceId();
+    const normalized = this.normalizeInstance(instanceId);
+    for (const event of events) {
+      if (threadEventWasEmitted(this.options.ctx, thread.id, event.seq)) continue;
+      this.emitEvent(normalized, event);
     }
   }
   private emitEvent(instanceId: string, event: Parameters<typeof toRpcEvent>[0]): void {

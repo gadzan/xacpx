@@ -42,6 +42,10 @@ export function latestEvent(db: DbSession, threadId: string, kind?: string): Thr
     : db.get<EventRow>("SELECT * FROM events WHERE thread_id = ? ORDER BY seq DESC LIMIT 1", [threadId]);
   return row ? eventFromRow(row) : undefined;
 }
+export function eventsAfterSeq(db: DbSession, threadId: string, afterSeq: number): ThreadEvent[] {
+  return db.all<EventRow>("SELECT * FROM events WHERE thread_id = ? AND seq > ? ORDER BY seq ASC", [threadId, afterSeq])
+    .map(eventFromRow);
+}
 export function latestTurnEvent(db: DbSession, turnId: string, kind?: string): ThreadEvent | undefined {
   const row = kind
     ? db.get<EventRow>("SELECT * FROM events WHERE turn_id = ? AND kind = ? ORDER BY seq DESC LIMIT 1", [turnId, kind])

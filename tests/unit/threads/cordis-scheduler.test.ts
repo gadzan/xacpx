@@ -105,7 +105,64 @@ test("scheduler keeps a long prompt leased and forwards target, media, and one d
   expect(prompts[0]?.effort).toBe("high");
   expect(prompts[0]?.interactionId).toContain(`${threadId}:${sent.turn.id}`);
   expect(prompts[0]?.media).toEqual([{ type: "image", filePath: join(process.cwd(), "AGENTS.md"), mimeType: "image/png", fileName: "image.png" }]);
+  // The scheduler is a structured consumer: tool calls must arrive as
+  // prompt.tool_event frames instead of being folded into markdown segments.
+  expect(prompts[0]?.toolEventMode).toBe("structured");
+  expect(prompts[0]?.toolEvents).toBe(true);
   expect(trace.recordingState).toBe("complete");
+});
+
+test("concurrent roundtable members publish every turn.started and turn.settled frame exactly once", async () => {
+  const waiting = new Map<string, () => void>();
+  const engine = runtimeEngine({
+    prompt: async (input: EnginePromptInput, onEvent?: (event: unknown) => void) => {
+      onEvent?.({ type: "prompt.segment", text: `work:${input.agent}` });
+      await new Promise<void>((resolve) => {
+        waiting.set(input.agent, resolve);
+        if (waiting.size === 2) setTimeout(() => { for (const release of [...waiting.values()]) release(); }, 0);
+      });
+      onEvent?.({ type: "prompt.segment", text: `done:${input.agent}` });
+      return { text: `ok:${input.agent}` };
+    },
+  });
+  const { kernel } = await setup(engine, { maxConcurrent: 2 });
+  // Hold both settle notifications open so the two settle commits interleave
+  // before either writer publishes, reproducing the real concurrent race.
+  kernel.on("thread/work-item.settled", async () => { await Bun.sleep(10); });
+  const frames: Array<{
+    type: string;
+    event: { kind: string; seq: number; workItemId?: string; payload?: Record<string, unknown> };
+  }> = [];
+  kernel.on("thread.event", (event) => { frames.push(event as never); });
+  const created = await kernel.rpc.dispatch("threads.create", { instanceId: "i1", kind: "group", agent: "alpha" }) as { thread: { id: string } };
+  const threadId = created.thread.id;
+  await kernel.rpc.dispatch("participants.mutate", { instanceId: "i1", threadId, action: "add", botId: "beta" });
+  await kernel.rpc.dispatch("policies.update", { instanceId: "i1", threadId, collaboration: "roundtable" });
+  const sent = await send(kernel, threadId, "roundtable", "concurrent-frames-1");
+  await waitTerminal(kernel, threadId, sent.turn.id);
+  const threadEvents = () => frames.filter((frame) => frame.type === "thread.event").map((frame) => frame.event);
+  for (let index = 0; index < 100; index += 1) {
+    const settled = threadEvents().filter((event) => event.kind === "lifecycle" && event.payload?.action === "turn.settled");
+    if (settled.length >= 2) break;
+    await Bun.sleep(5);
+  }
+  const events = threadEvents();
+  const startedFrames = events.filter((event) => event.kind === "lifecycle" && event.payload?.action === "turn.started");
+  const settledFrames = events.filter((event) => event.kind === "lifecycle" && event.payload?.action === "turn.settled");
+  expect(startedFrames).toHaveLength(2);
+  expect(new Set(startedFrames.map((event) => event.workItemId)).size).toBe(2);
+  expect(settledFrames).toHaveLength(2);
+  expect(new Set(settledFrames.map((event) => event.workItemId)).size).toBe(2);
+  const traces = events.filter((event) => event.kind === "trace");
+  const streamTexts = traces.flatMap((event) => {
+    const stream = (event.payload?.stream ?? {}) as { text?: unknown };
+    return typeof stream.text === "string" ? [stream.text] : [];
+  });
+  expect(streamTexts).toEqual(expect.arrayContaining(["work:alpha", "work:beta", "done:alpha", "done:beta"]));
+  const seqs = events.map((event) => event.seq);
+  expect(new Set(seqs).size).toBe(seqs.length);
+  // Trace payloads name their member so live and historical rows agree.
+  expect(traces.every((event) => typeof event.payload?.memberId === "string" && event.payload.memberId.length > 0)).toBe(true);
 });
 
 test("a direct thread with two leads still runs one prompt", async () => {

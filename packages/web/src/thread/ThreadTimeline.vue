@@ -402,7 +402,12 @@ function turnIdForEvent(event: ThreadEvent): string | undefined {
 }
 function renderedGroupKey(event: ThreadEvent): string | null {
   const turnId = turnIdForEvent(event);
-  return turnId ? `${turnId}\0${speakerKey(event)}` : null;
+  if (!turnId) return null;
+  // Older group traces carry no memberId; the work item still names which
+  // member produced the row, so two members' work never merge into one row.
+  const speaker = speakerKey(event)
+    || (typeof event.workItemId === "string" && event.workItemId ? `wi:${event.workItemId}` : "");
+  return `${turnId}\0${speaker}`;
 }
 function isRenderedMessage(event: ThreadEvent): boolean { return event.kind === "message" && !messageOwn(event); }
 
@@ -1502,7 +1507,7 @@ onBeforeUnmount(() => {
               </div>
               <template v-if="!row.own && row.display === 'parts'">
                 <div
-                  v-if="workedForRow(row)?.running && workedForRow(row)?.label"
+                  v-if="workedForRow(row)?.running && workedForRow(row)?.label && !partsRowHasDivider(row)"
                   class="timeline-work-live"
                   data-test="timeline-worked-live"
                 >

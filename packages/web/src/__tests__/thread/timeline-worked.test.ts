@@ -514,4 +514,44 @@ describe("real stream regression", () => {
     expect(replies[0]!.get('[data-test="timeline-worked-label"]').text()).toBe("已工作 6 秒");
     expect(replies[1]!.get('[data-test="timeline-worked-label"]').text()).toBe("已工作 10 秒");
   });
+
+  it("splits a group turn by workItemId when legacy events carry no memberId", async () => {
+    const events = realStream([
+      started("turn-g", 1, 0, "w-a"),
+      started("turn-g", 2, 1, "w-b"),
+      trace("turn-g", 3, 3, { type: "prompt.thought", text: "A thinks" }, "w-a"),
+      trace("turn-g", 4, 5, { type: "prompt.segment", text: "A answer" }, "w-a"),
+      settled("turn-g", 5, 6, { workItemId: "w-a", turnTerminal: false, status: "running" }),
+      trace("turn-g", 6, 7, { type: "prompt.thought", text: "B thinks" }, "w-b"),
+      trace("turn-g", 7, 9, { type: "prompt.segment", text: "B answer" }, "w-b"),
+      settled("turn-g", 8, 11, { workItemId: "w-b", turnTerminal: true }),
+    ]);
+    const wrapper = mountTimeline(events, { kind: "group" });
+    const replies = wrapper.findAll('[data-test="timeline-agent-reply"]');
+    expect(replies).toHaveLength(2);
+    expect(replies[0]!.text()).toContain("A answer");
+    expect(replies[1]!.text()).toContain("B answer");
+    expect(replies[0]!.get('[data-test="timeline-worked-label"]').text()).toBe("已工作 6 秒");
+    expect(replies[1]!.get('[data-test="timeline-worked-label"]').text()).toBe("已工作 10 秒");
+  });
+
+  it("shows a single worked-time label while a running process row has a divider", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(at(6)));
+    const wrapper = mountTimeline([
+      started("turn-g", 1, 0, "w-a"),
+      trace("turn-g", 2, 3, { type: "prompt.thought", text: "Thinking" }, "w-a"),
+      trace("turn-g", 3, 4, { type: "prompt.segment", text: "Partial answer" }, "w-a"),
+    ], { kind: "group", activeTurnId: "turn-g", locale: "zh" });
+    const replyRow = wrapper.get('[data-test="timeline-agent-reply"]');
+    const labels = replyRow.findAll('[data-test="timeline-worked-label"]');
+    expect(labels).toHaveLength(1);
+    expect(labels[0]!.text()).toBe("已工作 6 秒");
+    expect(replyRow.find('[data-test="timeline-worked-live"]').exists()).toBe(false);
+    expect(replyRow.get('[data-test="timeline-work-divider"]').attributes("data-state")).toBe("running");
+    expect(replyRow.get('[data-test="timeline-work-divider"]').attributes("aria-expanded")).toBe("true");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(replyRow.findAll('[data-test="timeline-worked-label"]')).toHaveLength(1);
+    expect(replyRow.get('[data-test="timeline-worked-label"]').text()).toBe("已工作 7 秒");
+  });
 });
