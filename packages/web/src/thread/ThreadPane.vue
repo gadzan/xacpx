@@ -42,6 +42,7 @@ import { COMPLETION_PEER_KINDS, peerOfThread, peerThreadsFor } from "../lib/comp
 import BotSettingsDrawer from "../components/BotSettingsDrawer.vue";
 import CollabHubDrawer from "../components/CollabHubDrawer.vue";
 import { COLLAB_HOST_KEY } from "./collab-host";
+import { TEAM_HOST_KEY } from "./team-host";
 import BotRemovalDialog from "../components/BotRemovalDialog.vue";
 import BotEmptyState from "../components/BotEmptyState.vue";
 import GroupSettingsDrawer from "../components/GroupSettingsDrawer.vue";
@@ -58,6 +59,7 @@ const props = defineProps<{
   mobileDetailsOpen?: boolean;
   inboxCount?: number;
   canCreate?: boolean;
+  teamAvailable?: boolean;
   /** Whether this pane owns conversation shortcuts (Ctrl+F, jump-latest).
    *  Unset keeps the workbench rule: the focused `.workbench-pane` decides. An
    *  embedded pane with no workbench ancestor passes its own focus answer so a
@@ -79,6 +81,7 @@ const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 /** When the workbench shell can host collaboration in a right-sidebar tab it
  *  provides this; the pane then never opens its own drawer beside it. */
 const openCollabInHost = inject(COLLAB_HOST_KEY, null);
+const openTeamInHost = inject(TEAM_HOST_KEY, null);
 const composerError = ref<string | null>(null);
 /** Turn whose failed-prompt retry is in flight; non-null blocks a second. */
 const retryingTurnId = ref<string | null>(null);
@@ -1001,6 +1004,11 @@ function togglePersona(): void {
   showPersona.value = !showPersona.value;
 }
 
+function openTeam(): void {
+  if (!pane.value?.thread) return;
+  openTeamInHost?.(props.scope);
+}
+
 function openCollab(): void {
   if (!pane.value?.thread) return;
   if (openCollabInHost?.(props.scope) === true) {
@@ -1153,6 +1161,7 @@ function botRemoved(): void {
       :usage-source="usageSource"
       :group-topic="isGroupTopic"
       :group-unknown="kind === 'topic' && !parentResolved"
+      :team-available="teamAvailable"
       @usage="toggleUsage"
       @switch="switchTo"
       @cancel-switch="cancelSwitch"
@@ -1168,6 +1177,7 @@ function botRemoved(): void {
       @roundtable="openGroupView('roundtable')"
       @trace="openTrace()"
       @collab="openCollab"
+      @team="openTeam"
       @export-markdown="exportMarkdown"
       @copy-markdown="copyMarkdown"
       :locale="locale"

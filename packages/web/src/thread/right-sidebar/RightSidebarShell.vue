@@ -13,11 +13,16 @@ const props = withDefaults(defineProps<{
   locale?: string;
   /** False while no conversation is open: scope-bound kinds leave the add entries. */
   hasScope?: boolean;
-}>(), { hasScope: true });
+  /** Kinds whose plugin gate is closed: they leave the add entries, while an
+   *  already-restored tab still renders its own unavailable body. */
+  hiddenKinds?: RightSidebarTabKind[];
+}>(), { hasScope: true, hiddenKinds: () => [] });
 
 /** Kinds the add entries may offer right now. Global kinds (files, terminals)
  *  always stay; the rest need a host conversation to act on. */
-const availableKinds = computed(() => listTabKinds().filter((meta) => !meta.requiresScope || props.hasScope));
+const availableKinds = computed(() => listTabKinds().filter((meta) => (
+  (!meta.requiresScope || props.hasScope) && !props.hiddenKinds.includes(meta.kind)
+)));
 
 const emit = defineEmits<{
   activate: [tabId: string];

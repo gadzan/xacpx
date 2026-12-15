@@ -1,4 +1,4 @@
-import { Columns2, FileDiff, Files, ListChecks, MessagesSquare, TerminalSquare, Users } from "lucide-vue-next";
+import { Columns2, FileDiff, Files, ListChecks, MessagesSquare, TerminalSquare, Users, UsersRound } from "lucide-vue-next";
 import type { RightSidebarTabKind, RightSidebarTabKindMeta } from "./types";
 
 const kinds = new Map<RightSidebarTabKind, RightSidebarTabKindMeta>();
@@ -87,6 +87,18 @@ registerTabKind({
   labelEn: "Collab",
   icon: Users,
   order: 60,
+  singleton: true,
+  enabled: true,
+  requiresScope: true,
+  defaultState: () => ({}),
+});
+
+registerTabKind({
+  kind: "team",
+  labelZh: "团队",
+  labelEn: "Team",
+  icon: UsersRound,
+  order: 65,
   singleton: true,
   enabled: true,
   requiresScope: true,

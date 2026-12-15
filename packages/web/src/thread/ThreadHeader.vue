@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, type Component } from "vue";
 import { useI18n } from "vue-i18n";
-import { ArrowLeftRight, Activity, Archive, ArchiveRestore, Copy, Download, GitBranch, GitFork, MessagesSquare, MoreHorizontal, RotateCcw, Settings2, Trash2, Users } from "lucide-vue-next";
+import { ArrowLeftRight, Activity, Archive, ArchiveRestore, Copy, Download, GitBranch, GitFork, MessagesSquare, MoreHorizontal, RotateCcw, Settings2, Trash2, Users, UsersRound } from "lucide-vue-next";
 import AgentIcon from "../components/AgentIcon.vue";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 
@@ -43,6 +43,8 @@ const props = defineProps<{
   groupTopic?: boolean;
   /** A Topic whose parent kind is still being resolved keeps its group entries hidden. */
   groupUnknown?: boolean;
+  /** Confirmed `plugin-team-mode` availability on this instance; hidden until true. */
+  teamAvailable?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -62,6 +64,7 @@ const emit = defineEmits<{
   trace: [];
   usage: [];
   collab: [];
+  team: [];
   "export-markdown": [];
   "copy-markdown": [];
 }>();
@@ -99,6 +102,10 @@ const agentDriver = computed(() => {
   return explicit || props.store.driverForThread(props.thread, props.scope.instanceId) || "";
 });
 const canDelete = computed(() => kind.value === "topic" || kind.value === "session");
+const teamModeOn = computed(() => {
+  const settings = props.thread?.settings;
+  return Boolean(settings && typeof settings === "object" && !Array.isArray(settings) && (settings as Record<string, unknown>).teamMode === true);
+});
 const { t: i18nT } = useI18n();
 
 interface MenuItem {
@@ -123,6 +130,9 @@ const toolItems = computed<MenuItem[]>(() => {
   }
   if (adapter.value.capabilities.fork) {
     items.push({ id: "fork", testId: "thread-fork", label: copy("Fork conversation", "分叉会话"), icon: GitFork, run: () => emit("fork") });
+  }
+  if (props.thread && props.teamAvailable) {
+    items.push({ id: "team", testId: "thread-team-open", label: copy("Team", "团队"), icon: UsersRound, run: () => emit("team") });
   }
   if (props.thread) {
     items.push({ id: "collab", testId: "thread-collab-open", label: copy("Collaboration hub", "协作中心"), icon: ArrowLeftRight, run: () => emit("collab") });
@@ -402,6 +412,17 @@ const overrideContextKey = computed(() => [
             @click="emit('policy')"
           ><Settings2 :size="15" aria-hidden="true" /><span>{{ copy("Settings", "设置") }}</span></button>
           <button
+            v-if="teamAvailable && thread"
+            type="button"
+            class="thread-header-pill thread-team-pill"
+            :class="{ 'is-active': teamModeOn }"
+            data-test="thread-team-toggle"
+            :aria-label="copy('Team', '团队')"
+            :title="copy('Team', '团队')"
+            :aria-pressed="teamModeOn"
+            @click="emit('team')"
+          ><UsersRound :size="15" aria-hidden="true" /><span>{{ copy("Team", "团队") }}</span></button>
+          <button
             ref="moreTrigger"
             type="button"
             class="thread-header-button thread-more-toggle"
@@ -606,6 +627,7 @@ const overrideContextKey = computed(() => [
   background: var(--fill-hover);
   border-color: var(--hairline-strong);
 }
+.thread-header-pill.is-active { border-color: color-mix(in srgb, var(--accent) 40%, var(--hairline)); color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .thread-header-pill:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;

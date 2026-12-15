@@ -42,7 +42,7 @@ describe("MobileSessionBar", () => {
   it("keeps the title capsule and all touch targets usable on narrow phones", () => {
     const sheet = source("MobileSessionBar.vue");
     expect(sheet).toContain("min-height: 2.75rem");
-    expect(sheet).toContain("grid-template-columns: 2.75rem minmax(0, 1fr) 2.75rem");
+    expect(sheet).toContain("grid-template-columns: 2.75rem minmax(0, 1fr) auto");
     expect(sheet).toContain("env(safe-area-inset-top, 0px)");
     expect(sheet).toContain("max-width: 100vw");
     expect(sheet).toContain("text-align: center");

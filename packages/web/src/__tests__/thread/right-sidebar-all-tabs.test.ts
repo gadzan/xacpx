@@ -29,7 +29,7 @@ function clearSidebarStorage(): void {
     if (key === STORAGE_KEY || key.startsWith(`${STORAGE_KEY}.`)) localStorage.removeItem(key);
   }
 }
-const ALL_KINDS = ["file-browser", "review", "terminal", "background-tasks", "side-chat", "collab", "split-thread"];
+const ALL_KINDS = ["file-browser", "review", "terminal", "background-tasks", "side-chat", "collab", "team", "split-thread"];
 
 function setup() {
   const fake = fakeClient({
@@ -57,9 +57,14 @@ function setup() {
     "threads.timeline": () => ({ events: [], hasMore: false }),
     "interactions.list": () => ({ interactions: [] }),
     "plugin.collab.list": () => ({ envelopes: [] }),
+    "plugin.team.goal.list": () => ({ goals: [] }),
+    "plugin.team.goal.get": () => ({ goal: null }),
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
     "plugins.list": () => ({
-      plugins: [{ id: "plugin-files-explorer", name: "Files", version: "1.0.0", enabled: true, revision: 1, rpcs: [] }],
+      plugins: [
+        { id: "plugin-files-explorer", name: "Files", version: "1.0.0", enabled: true, revision: 1, rpcs: [] },
+        { id: "plugin-team-mode", name: "Team", version: "1.0.0", enabled: true, revision: 1, rpcs: [] },
+      ],
     }),
     "plugin.files.tree": () => ({ workspaceId: "repo", root: "/repo", path: "", depth: 1, entries: [], skipped: [], truncated: false }),
     "files.read": (input) => ({ path: (input as { path: string }).path, content: "# hi\n", revision: 4 }),
