@@ -754,6 +754,15 @@ export class RuntimeEngine implements RuntimeEngineContract {
     this.teamPlanHost = host;
   }
 
+  /** Attach the host's command sink after construction. A daemon may build the
+   *  engine before the kernel exists (`src/main.ts` passes `createEngine`), so
+   *  the kernel's default `onAgentCommands` only reaches it through here. A
+   *  callback supplied at construction always wins. */
+  setOnAgentCommands(handler: RuntimeEngineOptions["onAgentCommands"]): void {
+    if (!handler || this.options.onAgentCommands) return;
+    this.options.onAgentCommands = handler;
+  }
+
   /** Explicit service lifecycle: construction is inert until start(). */
   start(): this {
     if (this.lifecycle === "disposed") {
