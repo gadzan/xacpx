@@ -41,6 +41,11 @@ interface PlanRow {
   submitted_at: string;
 }
 
+interface PlanBatchRow extends PlanRow {
+  batch_seq: number;
+  tasks_json: string;
+}
+
 interface PlanTaskRow {
   goal_id: string;
   task_id: string;
@@ -105,7 +110,44 @@ CREATE TABLE IF NOT EXISTS team_plan_tasks (
   status TEXT NOT NULL,
   PRIMARY KEY(goal_id, task_id)
 );
+CREATE TABLE IF NOT EXISTS team_plan_batches (
+  goal_id TEXT NOT NULL,
+  batch_seq INTEGER NOT NULL,
+  source TEXT NOT NULL,
+  status TEXT NOT NULL,
+  turn_id TEXT,
+  attempt_id TEXT,
+  submitted_at TEXT NOT NULL,
+  tasks_json TEXT NOT NULL,
+  PRIMARY KEY(goal_id, batch_seq)
+);
 `;
+
+function toPlan(row: PlanRow): TeamGoalPlan {
+  return {
+    source: row.source,
+    status: "planned",
+    ...(row.turn_id ? { turnId: row.turn_id } : {}),
+    ...(row.attempt_id ? { attemptId: row.attempt_id } : {}),
+    submittedAt: row.submitted_at,
+  };
+}
+
+function parseTasks(raw: string): TeamGoalTask[] {
+  try {
+    const value = JSON.parse(raw) as unknown;
+    if (!Array.isArray(value)) return [];
+    return value.filter((entry): entry is TeamGoalTask =>
+      typeof entry === "object" && entry !== null
+      && typeof (entry as { id?: unknown }).id === "string"
+      && typeof (entry as { title?: unknown }).title === "string"
+      && typeof (entry as { roleId?: unknown }).roleId === "string"
+      && Array.isArray((entry as { dependsOn?: unknown }).dependsOn)
+      && (entry as { status?: unknown }).status === "planned");
+  } catch {
+    return [];
+  }
+}
 
 function parseDependsOn(raw: string): string[] {
   try {
@@ -246,12 +288,104 @@ export class TeamStore {
     });
   }
 
+  /** Append one independent plan batch without overwriting earlier plan metadata or tasks. */
+  appendPlan(goalId: string, plan: TeamGoalPlan, tasks: readonly TeamGoalTask[]): void {
+    this.db.transaction(() => {
+      const previousPlan = this.db.get<PlanRow>("SELECT * FROM team_plans WHERE goal_id = ?", [goalId]);
+      const batches = this.db.all<PlanBatchRow>(
+        "SELECT * FROM team_plan_batches WHERE goal_id = ? ORDER BY batch_seq",
+        [goalId],
+      );
+      if (batches.length === 0 && previousPlan) {
+        this.db.run(
+          `INSERT INTO team_plan_batches(goal_id, batch_seq, source, status, turn_id, attempt_id, submitted_at, tasks_json)
+           VALUES (?, 1, ?, ?, ?, ?, ?, ?)`,
+          [
+            goalId,
+            previousPlan.source,
+            previousPlan.status,
+            previousPlan.turn_id,
+            previousPlan.attempt_id,
+            previousPlan.submitted_at,
+            JSON.stringify(this.tasksForGoal(goalId)),
+          ],
+        );
+      }
+      const nextSeq = (batches.at(-1)?.batch_seq ?? (previousPlan ? 1 : 0)) + 1;
+      this.db.run(
+        `INSERT INTO team_plan_batches(goal_id, batch_seq, source, status, turn_id, attempt_id, submitted_at, tasks_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          goalId,
+          nextSeq,
+          plan.source,
+          plan.status,
+          plan.turnId ?? null,
+          plan.attemptId ?? null,
+          plan.submittedAt,
+          JSON.stringify(tasks),
+        ],
+      );
+      this.db.run(
+        `UPDATE team_plans SET source = ?, status = ?, turn_id = ?, attempt_id = ?, submitted_at = ?
+         WHERE goal_id = ?`,
+        [plan.source, plan.status, plan.turnId ?? null, plan.attemptId ?? null, plan.submittedAt, goalId],
+      );
+      for (const task of tasks) {
+        this.db.run(
+          `INSERT INTO team_plan_tasks(goal_id, task_id, title, role_key, depends_on_json, status)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [goalId, task.id, task.title, task.roleId, JSON.stringify(task.dependsOn), task.status],
+        );
+      }
+    });
+  }
+
+  /** Batches with their own task sets, for idempotent resubmission checks and read-only inspection. */
+  planBatches(goalId: string): Array<{ plan: TeamGoalPlan; tasks: TeamGoalTask[] }> {
+    const batches = this.db.all<PlanBatchRow>(
+      "SELECT * FROM team_plan_batches WHERE goal_id = ? ORDER BY batch_seq",
+      [goalId],
+    );
+    if (batches.length > 0) {
+      return batches.map((row) => ({ plan: toPlan(row), tasks: parseTasks(row.tasks_json) }));
+    }
+    const row = this.db.get<PlanRow>("SELECT * FROM team_plans WHERE goal_id = ?", [goalId]);
+    return row ? [{ plan: toPlan(row), tasks: this.tasksForGoal(goalId) }] : [];
+  }
+
+  private tasksForGoal(goalId: string): TeamGoalTask[] {
+    return this.db.all<PlanTaskRow>(
+      "SELECT * FROM team_plan_tasks WHERE goal_id = ? ORDER BY rowid",
+      [goalId],
+    ).map((task): TeamGoalTask => ({
+      id: task.task_id,
+      title: task.title,
+      roleId: task.role_key,
+      dependsOn: parseDependsOn(task.depends_on_json),
+      status: "planned",
+    }));
+  }
+
   private writePlan(goalId: string, plan: TeamGoalPlan | undefined, tasks: readonly TeamGoalTask[]): void {
     if (plan) {
       this.db.run(
         `INSERT INTO team_plans(goal_id, source, status, turn_id, attempt_id, submitted_at)
          VALUES (?, ?, ?, ?, ?, ?)`,
         [goalId, plan.source, plan.status, plan.turnId ?? null, plan.attemptId ?? null, plan.submittedAt],
+      );
+      this.db.run(
+        `INSERT INTO team_plan_batches(goal_id, batch_seq, source, status, turn_id, attempt_id, submitted_at, tasks_json)
+         VALUES (?, 1, ?, ?, ?, ?, ?, ?)`,
+        [
+          goalId,
+          plan.source,
+          plan.status,
+          plan.turnId ?? null,
+          plan.attemptId ?? null,
+          plan.submittedAt,
+          JSON.stringify(tasks),
+        ],
       );
     }
     for (const task of tasks) {
@@ -269,6 +403,7 @@ export class TeamStore {
       this.db.run("DELETE FROM team_plan_roles WHERE goal_id = ?", [goalId]);
       this.db.run("DELETE FROM team_plans WHERE goal_id = ?", [goalId]);
       this.db.run("DELETE FROM team_plan_tasks WHERE goal_id = ?", [goalId]);
+      this.db.run("DELETE FROM team_plan_batches WHERE goal_id = ?", [goalId]);
       this.db.run("DELETE FROM team_goals WHERE id = ?", [goalId]);
     });
   }
@@ -295,16 +430,11 @@ export class TeamStore {
         : role;
     });
     const planRow = this.db.get<PlanRow>("SELECT * FROM team_plans WHERE goal_id = ?", [row.id]);
-    const tasks = this.db.all<PlanTaskRow>(
-      "SELECT * FROM team_plan_tasks WHERE goal_id = ? ORDER BY rowid",
+    const batches = this.db.all<PlanBatchRow>(
+      "SELECT * FROM team_plan_batches WHERE goal_id = ? ORDER BY batch_seq",
       [row.id],
-    ).map((task): TeamGoalTask => ({
-      id: task.task_id,
-      title: task.title,
-      roleId: task.role_key,
-      dependsOn: parseDependsOn(task.depends_on_json),
-      status: "planned",
-    }));
+    );
+    const tasks = this.tasksForGoal(row.id);
     return {
       id: row.id,
       instanceId: row.instance_id,
@@ -314,15 +444,8 @@ export class TeamStore {
       executionWorkspaceId: row.execution_workspace_id,
       roles,
       tasks,
-      ...(planRow ? {
-        plan: {
-          source: planRow.source,
-          status: "planned" as const,
-          ...(planRow.turn_id ? { turnId: planRow.turn_id } : {}),
-          ...(planRow.attempt_id ? { attemptId: planRow.attempt_id } : {}),
-          submittedAt: planRow.submitted_at,
-        },
-      } : {}),
+      ...(planRow ? { plan: toPlan(planRow) } : {}),
+      ...(batches.length > 1 ? { plans: batches.map((batch) => toPlan(batch)) } : {}),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };

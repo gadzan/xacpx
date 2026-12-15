@@ -73,8 +73,9 @@ const goalSchema = s.object({
   title: s.string().min(1).max(500),
   executionWorkspaceId: idField,
   roles: s.array(roleSchema).max(MAX_TEAM_ROLES),
-  tasks: s.array(taskSchema).max(MAX_TEAM_PLAN_ASSIGNMENTS),
+  tasks: s.array(taskSchema).max(MAX_TEAM_PLAN_ASSIGNMENTS * 16),
   plan: goalPlanSchema.optional(),
+  plans: s.array(goalPlanSchema).max(1024).optional(),
   createdAt: s.string(),
   updatedAt: s.string(),
 });
@@ -249,38 +250,6 @@ function makePlan(execution: TrustedTeamPlanExecution, submittedAt: string): Tea
   };
 }
 
-function planRolesMatch(
-  existing: TeamGoal,
-  roles: readonly TeamRoleInput[],
-  responsibilities: Record<string, string>,
-): boolean {
-  if (existing.roles.length !== roles.length) return false;
-  const expected = new Map(roles.map((role) => [role.key, {
-    title: role.title ?? role.key,
-    responsibility: responsibilities[role.key],
-  }]));
-  return existing.roles.every((role) => {
-    const spec = expected.get(role.key);
-    return spec !== undefined
-      && spec.title === role.title
-      && spec.responsibility === role.responsibility;
-  });
-}
-
-function planMatches(
-  existing: TeamGoal,
-  roles: readonly TeamRoleInput[],
-  responsibilities: Record<string, string>,
-  plan: TeamGoalPlan,
-  tasks: readonly TeamGoalTask[],
-): boolean {
-  return existing.plan !== undefined
-    && existing.plan.source === plan.source
-    && existing.plan.turnId === plan.turnId
-    && canonicalTasks(existing.tasks) === canonicalTasks(tasks)
-    && planRolesMatch(existing, roles, responsibilities);
-}
-
 function executionOf(input: TeamRoleInput): TeamRole["execution"] {
   const execution = {
     ...(input.agent ? { agent: input.agent } : {}),
@@ -437,11 +406,23 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
       const roleKeys = goal.roles.map((role) => role.key);
       const tasks = buildPlanTasks(input.plan.assignments, roleKeys);
       if (goal.plan) {
-        const candidate = makePlan(input.plan.execution, goal.plan.submittedAt);
-        if (!planMatches(goal, planRoles, responsibilities, candidate, tasks)) {
-          throw new RpcError("goal-plan-conflict", `goal ${goal.id} already has a different plan`);
+        const existingRoleKeys = new Set(roleKeys);
+        if (planRoles.length !== roleKeys.length || planRoles.some((role) => !existingRoleKeys.has(role.key))) {
+          throw new RpcError("goal-plan-conflict", `goal ${goal.id} roles do not match the submitted plan`);
         }
-        return { goal: redrawExecutionThreads(goal), created: false };
+        const batches = store.planBatches(goal.id);
+        if (batches.some((batch) => canonicalTasks(batch.tasks) === canonicalTasks(tasks))) {
+          return { goal: redrawExecutionThreads(goal), created: false };
+        }
+        const existingTaskIds = new Set(goal.tasks.map((task) => task.id));
+        const collision = tasks.find((task) => existingTaskIds.has(task.id));
+        if (collision) {
+          throw new RpcError("goal-plan-conflict", `goal ${goal.id} already has task ${collision.id}`);
+        }
+        redrawExecutionThreads(goal);
+        const plan = makePlan(input.plan.execution, now());
+        store.appendPlan(goal.id, plan, tasks);
+        return { goal: store.get(goal.instanceId, goal.id) ?? goal, created: false };
       }
 
       const expected = new Map(planRoles.map((role) => [role.key, {
