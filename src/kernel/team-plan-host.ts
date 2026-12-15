@@ -261,6 +261,13 @@ export class TeamPlanCoordinator extends Service {
 
     const { thread, member, turn, attempt } = state;
     const policy = policyOf(thread.policy_json);
+    // A stale tool endpoint may survive a failed warm switch, but turning the
+    // conversation toggle off (or never opting in on the default host) must
+    // deny every later write from that old tool. A host selectLead callback
+    // owns designation until the user explicitly writes teamMode:false.
+    const settings = recordOf(policy.settings);
+    if (settings.teamMode === false) return undefined;
+    if (!this.options.selectLead && settings.teamMode !== true) return undefined;
     const policyInstance = typeof policy.instanceId === "string"
       ? (policy.instanceId === "local" ? localInstance : policy.instanceId)
       : localInstance;

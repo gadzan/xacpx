@@ -14,6 +14,16 @@ const tracePath = argv.find((arg) => !arg.startsWith("--"));
 const mcpHttp = !argv.includes("--no-http-mcp");
 const loadOnly = argv.includes("--load-only");
 const persistSessions = argv.includes("--persist-sessions");
+const failAttachAtArg = argv.find((arg) => arg.startsWith("--fail-attach-at="));
+const failAttachAt = failAttachAtArg ? Number(failAttachAtArg.slice("--fail-attach-at=".length)) : undefined;
+let attachCalls = 0;
+if (failAttachAtArg && tracePath && existsSync(tracePath)) {
+  try {
+    attachCalls = readFileSync(tracePath, "utf8").split("\n").filter(Boolean)
+      .map((line) => JSON.parse(line))
+      .filter((event) => event?.event === "session/resume" || event?.event === "session/load").length;
+  } catch {}
+}
 const sessionsFile = tracePath ? `${tracePath}.sessions.json` : undefined;
 const sessions = new Map();
 if (persistSessions && sessionsFile && existsSync(sessionsFile)) {
@@ -357,6 +367,12 @@ rl.on("line", async (line) => {
       }
       case "session/load": {
         const sessionId = typeof params?.sessionId === "string" ? params.sessionId : `mock-load-${randomUUID()}`;
+        attachCalls += 1;
+        if (failAttachAt !== undefined && attachCalls === failAttachAt) {
+          trace({ event: "session/load", sessionId, failed: true });
+          respondError(id, { code: -32000, message: "load failed once" });
+          break;
+        }
         const session = sessionOf(sessionId);
         if (params?.mcpServers !== undefined) session.mcpServers = params.mcpServers;
         saveSessions();
@@ -366,6 +382,12 @@ rl.on("line", async (line) => {
       }
       case "session/resume": {
         const sessionId = typeof params?.sessionId === "string" ? params.sessionId : `mock-resume-${randomUUID()}`;
+        attachCalls += 1;
+        if (failAttachAt !== undefined && attachCalls === failAttachAt) {
+          trace({ event: "session/resume", sessionId, failed: true });
+          respondError(id, { code: -32000, message: "resume failed once" });
+          break;
+        }
         const session = sessionOf(sessionId);
         if (params?.mcpServers !== undefined) session.mcpServers = params.mcpServers;
         saveSessions();

@@ -54,6 +54,7 @@ type TraceEvent = {
   history?: Array<{ role: string; text: string }>;
   error?: unknown;
   stage?: string;
+  failed?: boolean;
   call?: { content?: Array<{ text?: string }>; error?: unknown; isError?: boolean };
   list?: unknown;
   result?: unknown;
@@ -73,7 +74,7 @@ async function waitTrace(traceFile: string, predicate: (events: TraceEvent[]) =>
   throw new Error("trace condition was not reached");
 }
 
-async function bootAt(stateDir: string, traceFile: string): Promise<BootedXacpxKernel> {
+async function bootAt(stateDir: string, traceFile: string, agentArgs: string[] = []): Promise<BootedXacpxKernel> {
   mkdirSync(join(stateDir, "home"), { recursive: true });
   const options: BootXacpxKernelOptions = {
     instanceId: INSTANCE,
@@ -81,7 +82,7 @@ async function bootAt(stateDir: string, traceFile: string): Promise<BootedXacpxK
     dbPath: join(stateDir, "xacpx.sqlite"),
     workspaces: [{ name: "home", cwd: join(stateDir, "home") }],
     config: {
-      agents: { mock: { driver: "mock", argv: [process.execPath, MOCK_AGENT, traceFile, "--persist-sessions"] } },
+      agents: { mock: { driver: "mock", argv: [process.execPath, MOCK_AGENT, traceFile, "--persist-sessions", ...agentArgs] } },
       transport: {},
       channel: { ownerIds: [] },
       channels: [],
@@ -313,6 +314,83 @@ test("enabling during an active turn does not interrupt the current answer or cl
   expect(goals[0]?.tasks.map((task) => task.id)).toEqual(["queued-next-implement", "queued-next-review"]);
   const prompts = events.filter((event) => event.event === "prompt");
   expect(prompts.some((event) => event.text?.includes("queued-next"))).toBe(true);
+}, 30_000);
+
+test("a failed team attach leaves normal chat usable, and disabling never writes through the old tool", async () => {
+  for (const mode of ["resume", "load"] as const) {
+    root = mkdtempSync(join(tmpdir(), `xacpx-team-toggle-fail-${mode}-`));
+    const traceFile = join(root, "trace.ndjson");
+    kernel = await bootAt(root, traceFile, ["--fail-attach-at=1", ...(mode === "load" ? ["--load-only"] : [])]);
+    const { threadId } = await createThread();
+    const warm = await sendTurn(threadId, `warm before failed ${mode}`, `toggle-warm-${mode}`);
+    await waitTerminal(threadId, warm.turn.id);
+    const warmEvents = readTrace(traceFile);
+    const warmSession = warmEvents.find((event) => event.event === "session/new");
+    expect(warmSession?.sessionId).toBeTruthy();
+    const warmPid = warmSession?.pid;
+
+    await setTeamMode(threadId, true);
+    const failedEnable = await sendTurn(threadId, `team-plan:${JSON.stringify(plan("failed-enable"))}`, `toggle-enable-${mode}`);
+    await waitTerminal(threadId, failedEnable.turn.id);
+    let events = readTrace(traceFile);
+    expect(events.some((event) => event.event === `session/${mode}` && event.failed === true)).toBe(true);
+    expect(await listGoals(threadId)).toHaveLength(0);
+    expect(events.filter((event) => event.event === "session/new")).toHaveLength(1);
+    expect(events.filter((event) => event.event === "prompt" && event.text?.includes("failed-enable"))).toHaveLength(1);
+
+    const disabled = await setTeamMode(threadId, false);
+    expect(disabled.settings?.teamMode).toBe(false);
+    const normal = await sendTurn(threadId, "normal message after a failed team toggle", `toggle-normal-${mode}`);
+    await waitTerminal(threadId, normal.turn.id);
+    events = readTrace(traceFile);
+    expect(events.filter((event) => event.event === "session/new")).toHaveLength(1);
+    const lastPrompt = events.filter((event) => event.event === "prompt").at(-1);
+    expect(lastPrompt?.text).toContain("normal message after a failed team toggle");
+    expect(lastPrompt?.pid).toBe(warmPid);
+    expect(await listGoals(threadId)).toHaveLength(0);
+
+    await kernel.stop();
+    kernel = undefined;
+    await cleanupState(root);
+    root = "";
+  }
+}, 30_000);
+
+test("disabling after a failed detach keeps chat on the same session and rejects stale tool writes", async () => {
+  root = mkdtempSync(join(tmpdir(), "xacpx-team-toggle-detach-"));
+  const traceFile = join(root, "trace.ndjson");
+  // The first attach enables team; the second attach attempts to detach it and fails.
+  kernel = await bootAt(root, traceFile, ["--fail-attach-at=2"]);
+  const { threadId } = await createThread();
+  const warm = await sendTurn(threadId, "warm before enabling team", "detach-warm");
+  await waitTerminal(threadId, warm.turn.id);
+  await setTeamMode(threadId, true);
+  const enabled = await sendTurn(threadId, `team-plan:${JSON.stringify(plan("before-detach"))}`, "detach-enable");
+  await waitTerminal(threadId, enabled.turn.id);
+  const before = await listGoals(threadId);
+  expect(before).toHaveLength(1);
+  expect(before[0]?.tasks.map((task) => task.id)).toEqual(["before-detach-implement", "before-detach-review"]);
+  const beforeDisable = readTrace(traceFile);
+  const attach = beforeDisable.filter((event) => event.event === "session/resume" || event.event === "session/load").at(-1);
+  expect(attach).toBeDefined();
+  const currentPid = attach?.pid;
+
+  await setTeamMode(threadId, false);
+  const hold = await sendTurn(threadId, `team-plan-hold:${JSON.stringify({ delayMs: 160, arguments: plan("after-detach") })}`, "detach-hold");
+  await waitTrace(traceFile, (events) => events.some((event) => event.event === "team-plan-hold-scheduled"));
+  await waitTerminal(threadId, hold.turn.id);
+  const events = readTrace(traceFile);
+  expect(events.some((event) => (event.event === "session/resume" || event.event === "session/load") && event.failed === true)).toBe(true);
+  const holdResult = events.filter((event) => event.event === "team-plan-hold-result").at(-1);
+  expect(JSON.stringify(holdResult ?? {})).toContain("team_plan_denied");
+  expect(events.filter((event) => event.event === "session/new")).toHaveLength(1);
+  const prompts = events.filter((event) => event.event === "prompt");
+  expect(prompts.filter((event) => event.text?.includes("after-detach"))).toHaveLength(1);
+  const goals = await listGoals(threadId);
+  expect(goals).toHaveLength(1);
+  expect(goals[0]?.plan).toMatchObject({ source: `turn:${enabled.turn.id}` });
+  expect(goals[0]?.tasks.map((task) => task.id)).toEqual(["before-detach-implement", "before-detach-review"]);
+  expect(prompts.at(-1)?.pid).toBe(currentPid);
 }, 30_000);
 
 test("a per-attempt turn marker rejects an old late plan call during a newer active round with zero writes", async () => {

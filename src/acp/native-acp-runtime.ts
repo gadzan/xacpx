@@ -381,7 +381,14 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
       const authorized = await currentScope?.binding?.authorize();
       if (authorized?.ok) return;
     }
-    await this.reconfigureTeamPlan(state);
+    try {
+      await this.reconfigureTeamPlan(state);
+    } catch {
+      // A failed team-server switch must not fail ordinary chat. The previous
+      // warm client (and its ACP history) is still open because the new client
+      // is only adopted after a successful attach; the host refuses any stale
+      // tool writes while the desired binding is unavailable.
+    }
   }
 
   /** Resume the same ACP session with the desired MCP server set, never starting a new session. */
@@ -413,8 +420,6 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
       if (!capabilities.resume && !capabilities.load) {
         throw new Error("cannot update team plan access: ACP agent does not support session/resume or session/load");
       }
-      if (state.teamPlanScope) await closeTeamPlanScope(state.teamPlanScope);
-      await state.client.close().catch(() => {});
       const binding = this.resolveTeamPlanBinding(
         { sessionKey: state.handle.sessionKey, agent: state.agent } as XacpxEnsureInput,
         capabilities,
@@ -449,6 +454,11 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
       if (state.modeId) await created.setMode({ sessionId: agentSessionId, modeId: state.modeId }).catch(() => {});
       if (state.model) await this.applyModel(next, state.model, false).catch(() => {});
       await this.save(next);
+      // The replacement is fully attached on the same ACP session id and saved;
+      // only now retire the previous warm client. If anything above failed, the
+      // old client and its history remain untouched and usable for normal chat.
+      if (state.teamPlanScope) await closeTeamPlanScope(state.teamPlanScope);
+      await state.client.close().catch(() => {});
       this.sessions.set(state.handle.sessionKey, next);
     } catch (error) {
       await closeTeamPlanScope(scope);
