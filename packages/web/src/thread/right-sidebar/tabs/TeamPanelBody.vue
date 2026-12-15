@@ -288,7 +288,7 @@ const runWorkspaceId = computed<string | undefined>(() => {
   // A goal locks the execution project: send it explicitly so the kernel cannot
   // answer goal-project-conflict for a flow that saved a different project.
   if (activeGoal.value) return activeGoal.value.executionWorkspaceId;
-  // A private Bot may only run in the public project its user picked or saved.
+  // A private Bot may only run in the public project its user picked.
   if (project.value.privateBot) {
     // A project the user just picked in the dropdown is not saved yet, so the
     // kernel cannot derive it: send exactly that one.
