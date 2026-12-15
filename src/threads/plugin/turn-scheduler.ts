@@ -106,7 +106,7 @@ interface ExecutionContext {
   input: EnginePromptInput;
   instanceId: string;
   nativeAgentSessionId?: string;
-  member: { profile: { id: string } };
+  member: { profile: { id: string }; member: { role: string } };
   sessionKey: string;
   localExecution: boolean;
   effectiveExecutionInstanceId: string;
@@ -310,6 +310,13 @@ export class TurnScheduler {
     this.claims.delete(claim.attemptId);
     const info = this.executionContext(claim, started);
     if (!info) { await this.settleFailure(claim, { error: "execution context is unavailable" }); return; }
+    if (info.turn.directedMemberId !== undefined && info.member.member.role === "observer") {
+      await this.settleFailure(claim, {
+        error: "directed target is not a qualified working member (observer)",
+        code: "member-not-qualified",
+      });
+      return;
+    }
     const extensions = this.options.ctx.get("kernelExtensions", false) as KernelExtensionRegistry | undefined;
     try {
       await extensions?.validateThreadMemberDispatch({
@@ -431,7 +438,25 @@ export class TurnScheduler {
       const annotations = recordValue(recordValue(foundAttempt.result).annotations);
       const payload = messagePayload(db, foundTurn.id);
       const metadata = recordValue(payload.metadata);
-      const target = { ...recordValue(thread.switchTarget), ...recordValue(metadata.target) };
+      const switchTarget = recordValue(thread.switchTarget);
+      // A host-directed turn belongs to its persisted target member. Its
+      // runtime identity (agent/model/effort) comes from that member's profile,
+      // while the thread's execution location (and restrictive permissions
+      // resolved below) stays in force rather than silently becoming local.
+      const directed = foundTurn.directedMemberId !== undefined;
+      if (directed && foundTurn.directedMemberId !== work.member_id) {
+        throw new Error("directed work item does not match its persisted target member");
+      }
+      const target: Record<string, unknown> = directed
+        ? {
+            ...(member.profile.agent ? { agent: member.profile.agent } : {}),
+            ...(member.profile.model ? { model: member.profile.model } : {}),
+            ...(member.profile.effort ? { effort: member.profile.effort } : {}),
+            ...(typeof switchTarget.executionInstanceId === "string"
+              ? { executionInstanceId: switchTarget.executionInstanceId }
+              : {}),
+          }
+        : { ...switchTarget, ...recordValue(metadata.target) };
       const sessionId = thread.clearEpoch > 0
         ? `${thread.id}:${work.member_id}:clear:${thread.clearEpoch}`
         : `${thread.id}:${work.member_id}`;
