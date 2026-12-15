@@ -13,9 +13,15 @@ export type TeamPluginAvailability = "unknown" | "available" | "unavailable";
 const states = reactive<Record<string, TeamPluginAvailability>>({});
 const epochs = new Map<string, number>();
 const inFlight = new Map<string, Promise<TeamPluginAvailability>>();
+/** Rescue/safe mode never loads plugin assets or probes plugin/team RPCs. */
+let probingBlocked = false;
+
+export function setTeamAvailabilityBlocked(blocked: boolean): void {
+  probingBlocked = blocked;
+}
 
 export function teamAvailabilityFor(instanceId: string | null | undefined): TeamPluginAvailability {
-  if (!instanceId) return "unavailable";
+  if (!instanceId || probingBlocked) return "unavailable";
   return states[instanceId] ?? "unknown";
 }
 
@@ -42,7 +48,24 @@ export function resetTeamAvailability(): void {
   inFlight.clear();
 }
 
+/** Manifest state cached in the store for this instance; undefined when no
+ *  directory has been loaded yet and a probe still needs to fetch it. */
+export function cachedTeamManifestSignature(store: ThreadEngine, instanceId: string): string | undefined {
+  if (store.isConfirmedRelay()) {
+    const cell = store.data.pluginsByInstance[instanceId];
+    return cell === undefined ? undefined : teamManifestSignature(cell);
+  }
+  const live = store.data.pluginStates[TEAM_PLUGIN_ID];
+  const manifest = store.data.plugins.find((plugin) => plugin.id === TEAM_PLUGIN_ID);
+  if (live && (live.revision ?? -1) >= (manifest?.revision ?? -1)) {
+    return `${live.enabled ? "on" : "off"}:${live.revision ?? ""}`;
+  }
+  return store.data.plugins.length > 0 ? teamManifestSignature(store.data.plugins) : undefined;
+}
+
 async function probeInstance(store: ThreadEngine, instanceId: string, threadId?: string): Promise<boolean> {
+  const cached = cachedTeamManifestSignature(store, instanceId);
+  if (cached !== undefined) return teamManifestAvailability(cached) === "available";
   const routing = store.isConfirmedRelay() ? { instanceId } : undefined;
   try {
     const plugins = await store.listPlugins(routing);
@@ -68,7 +91,7 @@ export async function refreshTeamAvailability(
   instanceId: string | null | undefined,
   options: { threadId?: string } = {},
 ): Promise<TeamPluginAvailability> {
-  if (!instanceId) return "unavailable";
+  if (!instanceId || probingBlocked) return "unavailable";
   const epoch = (epochs.get(instanceId) ?? 0) + 1;
   epochs.set(instanceId, epoch);
   if (states[instanceId] === undefined) states[instanceId] = "unknown";
@@ -83,7 +106,7 @@ export function ensureTeamAvailability(
   instanceId: string | null | undefined,
   threadId?: string,
 ): Promise<TeamPluginAvailability> {
-  if (!instanceId) return Promise.resolve("unavailable");
+  if (!instanceId || probingBlocked) return Promise.resolve("unavailable");
   const current = teamAvailabilityFor(instanceId);
   if (current !== "unknown") return Promise.resolve(current);
   const existing = inFlight.get(instanceId);

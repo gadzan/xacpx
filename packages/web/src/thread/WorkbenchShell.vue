@@ -15,15 +15,17 @@ import PluginsPanel from "./PluginsPanel.vue";
 import PluginSlot from "./PluginSlot.vue";
 import { COLLAB_HOST_KEY } from "./collab-host";
 import { TEAM_HOST_KEY } from "./team-host";
-import { TEAM_PLUGIN_ID, isRemoteTeamThread, teamModeEnabled } from "./team-model";
+import { isSafeLocation } from "../lib/safe-session";
+import { isRemoteTeamThread, teamModeEnabled } from "./team-model";
 import {
+  cachedTeamManifestSignature,
   ensureTeamAvailability,
   refreshTeamAvailability,
   resetTeamAvailability,
   setTeamAvailability,
+  setTeamAvailabilityBlocked,
   teamAvailabilityFor,
   teamManifestAvailability,
-  teamManifestSignature,
 } from "./team-availability";
 import { PluginUIHost, PLUGIN_UI_HOST_KEY, ensureSharedPluginUIHost, type WorkbenchState } from "./plugin-ui";
 import { applyHostMetadata } from "./host-metadata";
@@ -158,6 +160,14 @@ const authGate = computed(() => Boolean(
 const canManageInstances = computed(() => Boolean(
   runtime?.config.hostMode === "relay" && runtime.config.capabilities.pairing,
 ));
+/** Host-level safe mode or the URL rescue path; set before any watcher/probe
+ *  runs so rescue/safe mode never requests plugin assets or Team RPCs. */
+const safeMode = props.safeMode || (typeof window !== "undefined" && isSafeLocation(
+  window.location.pathname,
+  new URLSearchParams(window.location.search).get("safe"),
+));
+resetTeamAvailability();
+setTeamAvailabilityBlocked(safeMode);
 
 function applyTheme(next: boolean): void {
   dark.value = next;
@@ -715,6 +725,7 @@ const teamAvailable = computed(() => activeTeamAvailability.value === "available
 
 const probedTeamInstances = new Set<string>();
 watch(teamInstances, (ids) => {
+  if (safeMode) return;
   for (const instanceId of ids) {
     if (probedTeamInstances.has(instanceId)) continue;
     probedTeamInstances.add(instanceId);
@@ -723,44 +734,35 @@ watch(teamInstances, (ids) => {
 }, { immediate: true });
 
 const unsubscribeTeamReconnect = store.onReconnect(() => {
-  const scope = activeScope.value;
+  if (safeMode) return;
+  // The store's resync and PluginUIHost already refresh plugins.list and update
+  // the manifest cells; consume any cached manifest without a redundant probe.
+  // Refreshed cells flow through teamManifestStates below.
   for (const instanceId of teamInstances.value) {
-    void refreshTeamAvailability(store, instanceId, { threadId: scope?.threadId });
+    const signature = cachedTeamManifestSignature(store, instanceId);
+    if (signature !== undefined) setTeamAvailability(instanceId, teamManifestAvailability(signature));
   }
 });
 onBeforeUnmount(() => {
   unsubscribeTeamReconnect();
+  setTeamAvailabilityBlocked(false);
   resetTeamAvailability();
 });
 
 watch(() => activeScope.value?.instanceId, (instanceId) => {
-  if (instanceId) void refreshTeamAvailability(store, instanceId, { threadId: activeScope.value?.threadId });
+  if (instanceId && !safeMode) void refreshTeamAvailability(store, instanceId, { threadId: activeScope.value?.threadId });
 });
 
 const teamManifestStates = computed<Record<string, string>>(() => {
   const states: Record<string, string> = {};
-  // Direct-local plugin.changed mutates the shallow array in place and updates
-  // this reactive cell; touch it so the manifest signature recomputes live.
-  const live = store.data.pluginStates[TEAM_PLUGIN_ID];
   for (const instanceId of teamInstances.value) {
-    if (!store.isConfirmedRelay() && live) {
-      const plugins = store.data.plugins;
-      const manifest = plugins.find((plugin) => plugin.id === TEAM_PLUGIN_ID);
-      if ((live.revision ?? -1) >= (manifest?.revision ?? -1)) {
-        states[instanceId] = `${live.enabled ? "on" : "off"}:${live.revision ?? ""}`;
-        continue;
-      }
-    }
-    const plugins = store.isConfirmedRelay()
-      ? store.pluginsForInstance(instanceId)
-      : store.data.plugins;
-    states[instanceId] = teamManifestSignature(plugins);
+    states[instanceId] = cachedTeamManifestSignature(store, instanceId) ?? "missing";
   }
   return states;
 });
 
 watch(teamManifestStates, (next, previous) => {
-  if (!previous) return;
+  if (safeMode || !previous) return;
   for (const instanceId of teamInstances.value) {
     if (next[instanceId] === previous[instanceId]) continue;
     setTeamAvailability(instanceId, teamManifestAvailability(next[instanceId] ?? "missing"));
@@ -770,6 +772,7 @@ watch(teamManifestStates, (next, previous) => {
 watch(() => store.recentNamespace(), () => {
   teamActivation.value = {};
   mobileTeamToken.value = null;
+  if (safeMode) return;
   for (const instanceId of teamInstances.value) void ensureTeamAvailability(store, instanceId, activeScope.value?.threadId);
 });
 
@@ -806,7 +809,7 @@ function closeMobileTeamSheet(): void {
 }
 
 function openTeamHost(scope: ThreadScope): boolean {
-  if (!panes.value.some((pane) => sameScope(pane, scope))) return false;
+  if (safeMode || !panes.value.some((pane) => sameScope(pane, scope))) return false;
   const key = scopeKey(scope);
   if (isMobile.value) {
     if (!activeScope.value || scopeKey(activeScope.value) !== key) openScope(scope);
@@ -830,7 +833,7 @@ function openTeamHost(scope: ThreadScope): boolean {
 provide(TEAM_HOST_KEY, openTeamHost);
 
 function openActiveTeam(): void {
-  if (!activeScope.value) return;
+  if (!activeScope.value || safeMode) return;
   openTeamHost(activeScope.value);
 }
 
@@ -1080,11 +1083,6 @@ const mobileHomeList = computed(() => mobileHomeIdle.value
 const showHomeEmpty = computed(() => isMobile.value ? homeEmptySurface.value : !mobileHomeList.value);
 const sidebarVisible = computed(() => isMobile.value ? mobileHomeList.value || mobileSidebarOpen.value : !sidebarCollapsed.value);
 const mobileBarVisible = computed(() => isMobile.value && (mobileChrome.value || !hasPanes.value));
-const safeMode = props.safeMode || (typeof window !== "undefined" && (
-  new URLSearchParams(window.location.search).get("safe") === "1"
-  || window.location.pathname === "/__rescue"
-  || window.location.pathname.startsWith("/__rescue/")
-));
 const rollbackParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : new URLSearchParams();
 const showWebShellRollback = computed(() => safeMode && rollbackParams.get("webShellRollback") === "1");
 const rollbackReason = rollbackParams.get("reason") ?? "";

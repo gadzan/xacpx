@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, inject, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { RefreshCw, UsersRound } from "lucide-vue-next";
 import type { Thread, Workspace } from "@ganglion/xacpx-relay-protocol";
@@ -29,6 +29,8 @@ import {
   type TeamPluginAvailability,
 } from "../../team-availability";
 import { rpcCode, rpcMessage } from "../../../lib/workspace-files";
+import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../../plugin-ui";
+import { isSafeLocation } from "../../../lib/safe-session";
 
 const props = withDefaults(defineProps<{
   store: ThreadEngine;
@@ -52,6 +54,14 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
+const safeMode = computed(() => (
+  pluginHost?.safeMode === true
+  || (typeof window !== "undefined" && isSafeLocation(
+    window.location.pathname,
+    new URLSearchParams(window.location.search).get("safe"),
+  ))
+));
 const TEAM_LIVE_REFRESH_MS = 1000;
 
 const loading = ref(true);
@@ -80,9 +90,11 @@ const thread = computed<Thread | null>(() => (
 ));
 const enabled = computed(() => teamModeEnabled(thread.value));
 const remoteUnavailable = computed(() => isRemoteTeamThread(thread.value, props.scope?.instanceId));
-const pluginAvailability = computed<TeamPluginAvailability>(() => teamAvailabilityFor(props.scope?.instanceId));
+const pluginAvailability = computed<TeamPluginAvailability>(() => (
+  safeMode.value ? "unavailable" : teamAvailabilityFor(props.scope?.instanceId)
+));
 const pluginAvailable = computed<boolean | null>(() => {
-  if (remoteUnavailable.value) return false;
+  if (remoteUnavailable.value || safeMode.value) return false;
   if (pluginAvailability.value === "available") return true;
   if (pluginAvailability.value === "unavailable") return false;
   return null;
@@ -433,12 +445,13 @@ async function applyProject(): Promise<void> {
 }
 
 async function refresh(): Promise<void> {
+  if (safeMode.value) return;
   await loadAll({ probe: true });
 }
 
 async function retryPlugin(): Promise<void> {
   const scope = props.scope;
-  if (!scope) return;
+  if (!scope || safeMode.value) return;
   await refreshTeamAvailability(props.store, scope.instanceId, { threadId: scope.threadId });
 }
 
@@ -520,6 +533,10 @@ async function loadAll(options: { probe?: boolean } = {}): Promise<void> {
   progress.value = null;
   selectedWorkspaceId.value = "";
   if (!scope) {
+    loading.value = false;
+    return;
+  }
+  if (safeMode.value) {
     loading.value = false;
     return;
   }

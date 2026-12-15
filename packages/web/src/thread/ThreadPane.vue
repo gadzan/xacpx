@@ -44,6 +44,7 @@ import CollabHubDrawer from "../components/CollabHubDrawer.vue";
 import { COLLAB_HOST_KEY } from "./collab-host";
 import { TEAM_HOST_KEY } from "./team-host";
 import { ensureTeamAvailability, teamAvailabilityFor } from "./team-availability";
+import { isSafeLocation } from "../lib/safe-session";
 import { isRemoteTeamThread } from "./team-model";
 import BotRemovalDialog from "../components/BotRemovalDialog.vue";
 import BotEmptyState from "../components/BotEmptyState.vue";
@@ -122,12 +123,21 @@ const copy = (en: string, zhText: string) => (zh.value ? zhText : en);
 const { t: i18nT } = useI18n();
 
 const pane = computed(() => store.pane(props.scope));
+/** Rescue/safe mode never probes Team availability or exposes Team entries. */
+const teamProbingDisabled = computed(() => (
+  pluginHost?.safeMode === true
+  || (typeof window !== "undefined" && isSafeLocation(
+    window.location.pathname,
+    new URLSearchParams(window.location.search).get("safe"),
+  ))
+));
 const teamEntryAvailable = computed(() => (
-  teamAvailabilityFor(props.scope.instanceId) === "available"
+  !teamProbingDisabled.value
+  && teamAvailabilityFor(props.scope.instanceId) === "available"
   && !isRemoteTeamThread(pane.value?.thread, props.scope.instanceId)
 ));
 watch(() => props.scope.instanceId, (instanceId) => {
-  if (instanceId) void ensureTeamAvailability(store, instanceId, props.scope.threadId);
+  if (instanceId && !teamProbingDisabled.value) void ensureTeamAvailability(store, instanceId, props.scope.threadId);
 }, { immediate: true });
 const switchError = computed(() => pane.value?.switchError ?? pane.value?.error ?? null);
 const commands = computed<ThreadCommandSummary[]>(() => store.commandsFor(props.scope.instanceId));

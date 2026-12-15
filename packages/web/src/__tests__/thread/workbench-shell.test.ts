@@ -681,6 +681,7 @@ describe("WorkbenchShell", () => {
     await flushPromises();
 
     expect(fake.calls.some((call) => call.name === "plugins.list")).toBe(false);
+    expect(fake.calls.some((call) => call.name === "plugin.team.goal.list")).toBe(false);
     expect(wrapper.find('[data-test="root-app"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="workbench-safe-mode"]').exists()).toBe(true);
   });
