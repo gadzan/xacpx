@@ -556,6 +556,7 @@ export class RuntimeSession {
   ): Promise<{ result: XacpxTurnResult; finalText: string }> {
     const adapter = this.requireAdapter();
     const handle = this.requireHandle();
+    if (adapter.syncTeamPlan) await adapter.syncTeamPlan(handle);
     const requestId = randomUUID();
     const onElicitation: XacpxElicitationHandler = async (request, context) => {
       if (context.signal.aborted) throw new Error("elicitation cancelled");

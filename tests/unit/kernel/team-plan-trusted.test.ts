@@ -636,7 +636,7 @@ test("a permission downgrade or plugin disable during the active turn denies the
   expect(goals[0]?.tasks.map((task) => task.id)).toEqual(["mid-retry-implement", "mid-retry-review"]);
 }, 30_000);
 
-test("cross-turn rewrites are rejected and a rejected plan can be retried correctly under the same goal key", async () => {
+test("cross-turn batches append without overwriting and a rejected plan can be retried under the same goal key", async () => {
   root = mkdtempSync(join(tmpdir(), "xacpx-team-plan-retry-"));
   const traceFile = join(root, "trace.ndjson");
   const fixedKeys = new Map<string, string>();
@@ -654,16 +654,51 @@ test("cross-turn rewrites are rejected and a rejected plan can be retried correc
   expect(goal.plan?.source).toBe(`turn:${first.turn.id}`);
   expect(goal.tasks.map((task) => task.id)).toEqual(["cross-one-implement", "cross-one-review"]);
 
-  // A new turn under the same host-selected key must not rewrite an accepted plan.
+  // A later independent batch under the same key appends tasks without replacing roles, project, or history.
   const before = readTrace(traceFile).filter((event) => event.event === "team-plan-flow").length;
   const second = await sendTurn(lead.threadId, `team-plan:${JSON.stringify(plan("cross-two"))}`, "cross-2");
-  await waitTerminal(lead.threadId, second.turn.id);
+  const secondRun = await waitTerminal(lead.threadId, second.turn.id);
   let flows = readTrace(traceFile).filter((event) => event.event === "team-plan-flow");
   expect(flows).toHaveLength(before + 1);
-  expect(flowErrored(flows.at(-1)!)).toBe(true);
-  const unchanged = await getGoal(goal.id);
-  expect(unchanged.plan?.source).toBe(`turn:${first.turn.id}`);
-  expect(unchanged.tasks.map((task) => task.id)).toEqual(["cross-one-implement", "cross-one-review"]);
+  expect(flowErrored(flows.at(-1)!)).toBe(false);
+  const appended = await getGoal(goal.id);
+  expect(appended.plan).toMatchObject({
+    source: `turn:${second.turn.id}`,
+    turnId: second.turn.id,
+    attemptId: secondRun.attempts[0]?.id,
+  });
+  expect(appended.roles).toEqual(goal.roles);
+  expect(appended.executionWorkspaceId).toBe(goal.executionWorkspaceId);
+  expect(appended.tasks.map((task) => task.id)).toEqual([
+    "cross-one-implement", "cross-one-review", "cross-two-implement", "cross-two-review",
+  ]);
+  expect(appended.tasks.slice(0, 2)).toEqual(goal.tasks);
+  expect(appended.plans?.map((plan) => plan.source)).toEqual([`turn:${first.turn.id}`, `turn:${second.turn.id}`]);
+  expect(await listGoals(lead.threadId)).toHaveLength(1);
+
+  // A later user turn reusing a local task id with different content is its own batch; earlier batches stay intact.
+  const rewrite = {
+    roles: [
+      { id: "lead", title: "Lead", responsibility: "rewrite: lead" },
+      { id: "dev", title: "Developer", responsibility: "rewrite: dev" },
+    ],
+    assignments: [{ id: "cross-one-implement", title: "Rewrite existing task", roleId: "dev", dependsOn: [] }],
+  };
+  const rewritten = await sendTurn(lead.threadId, `team-plan:${JSON.stringify(rewrite)}`, "cross-3");
+  await waitTerminal(lead.threadId, rewritten.turn.id);
+  flows = readTrace(traceFile).filter((event) => event.event === "team-plan-flow");
+  expect(flows).toHaveLength(before + 2);
+  expect(flowErrored(flows.at(-1)!)).toBe(false);
+  const afterNewBatch = await getGoal(goal.id);
+  expect(afterNewBatch.plan).toMatchObject({ source: `turn:${rewritten.turn.id}`, turnId: rewritten.turn.id });
+  expect(afterNewBatch.plans?.map((entry) => entry.source)).toEqual([
+    `turn:${first.turn.id}`, `turn:${second.turn.id}`, `turn:${rewritten.turn.id}`,
+  ]);
+  expect(afterNewBatch.tasks.slice(0, 4)).toEqual(appended.tasks);
+  expect(afterNewBatch.tasks.at(-1)).toEqual({
+    id: "cross-one-implement", title: "Rewrite existing task", roleId: "dev", dependsOn: [], status: "planned",
+  });
+  expect(afterNewBatch.roles).toEqual(appended.roles);
   expect(await listGoals(lead.threadId)).toHaveLength(1);
 
   // A rejected plan (roles don't match the pre-created goal) can be corrected on a later turn.

@@ -194,6 +194,11 @@ export interface XacpxRuntimeAdapter {
     handle: XacpxRuntimeSessionHandle,
     options?: { discardPersistentState?: boolean },
   ): Promise<void>;
+  /**
+   * Reconfigure the restricted team plan MCP server on a warm session between
+   * turns by resuming the same ACP session id; never called while a turn runs.
+   */
+  syncTeamPlan?(handle: XacpxRuntimeSessionHandle): Promise<void>;
   /** Agent-advertised session list (ACP `session/list`). */
   listSessions(
     handle: XacpxRuntimeSessionHandle,
@@ -289,6 +294,7 @@ export function createXacpxRuntimeAdapter(
     getStatus: (handle) => runtime.getStatus(handle),
     cancel: (handle) => runtime.cancel(handle),
     close: (handle, closeOptions) => runtime.close(handle, closeOptions),
+    ...(runtime.syncTeamPlan ? { syncTeamPlan: (handle) => runtime.syncTeamPlan!(handle) } : {}),
     listSessions: (handle, params) => runtime.listSessions(handle, params),
   };
 }

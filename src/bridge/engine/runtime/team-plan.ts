@@ -14,6 +14,7 @@ export const TEAM_PLAN_DEPENDENCY_LIMIT = 32;
 export const TEAM_PLAN_STRING_LIMIT = 500;
 
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
+const TURN_MARKER_PATTERN = /^[A-Za-z0-9_-]{8,64}$/u;
 
 export interface TeamPlanRole {
   id: string;
@@ -60,6 +61,8 @@ export interface TeamPlanReceiptInput {
   plan: TeamPlan;
   bindingId: string;
   turn: TeamPlanTurnContext;
+  /** Echoed per-attempt correlation marker; compared by equality at the real write boundary. */
+  turnMarker: string;
 }
 
 /**
@@ -77,6 +80,12 @@ export interface TeamPlanSessionBinding {
    * turn/attempt attribution, or a denial reason.
    */
   authorize(): TeamPlanAuthorization | Promise<TeamPlanAuthorization>;
+  /**
+   * Host-issued ephemeral model context for the current attempt, containing a
+   * short correlation marker (not an ID or credential). Absent for ordinary
+   * sessions; called once before each prompt when this binding is delivered.
+   */
+  attemptContext?(): string | undefined;
   /** Replaceable host plan receiver. */
   receive(input: TeamPlanReceiptInput): Promise<unknown> | unknown;
 }
@@ -84,17 +93,29 @@ export interface TeamPlanSessionBinding {
 export interface TeamPlanHost {
   /** Host resolution at ACP ensure; `undefined` keeps ordinary sessions untouched. */
   resolveSessionBinding(input: { sessionKey: string; agent: string }): TeamPlanSessionBinding | undefined;
+  /**
+   * Whether an existing warm binding is still opted in for this conversation.
+   * Permission/plugin failures return true so calls keep failing closed at the
+   * host boundary; turning conversation team mode off returns false to withdraw it.
+   */
+  sessionBindingRetained?(input: { sessionKey: string; agent: string }): boolean;
 }
 
 export const TEAM_PLAN_TOOL_DEFINITION = {
   name: TEAM_PLAN_TOOL_NAME,
   description:
-    "Submit the Lead's structured work-division plan: roles, assignments, and task dependencies. This only records the plan for the host and does not dispatch or start work. Host supplies caller identity.",
+    "Submit the Lead's structured work-division plan: roles, assignments, and task dependencies. This only records the plan for the host and does not dispatch or start work. Echo the short turnMarker supplied in this turn's host context; never invent or reuse a prior turn's marker. Host supplies caller identity.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
-    required: ["roles", "assignments"],
+    required: ["turnMarker", "roles", "assignments"],
     properties: {
+      turnMarker: {
+        type: "string",
+        pattern: TURN_MARKER_PATTERN.source,
+        minLength: 8,
+        maxLength: 64,
+      },
       roles: {
         type: "array",
         minItems: 1,
@@ -136,7 +157,7 @@ export const TEAM_PLAN_TOOL_DEFINITION = {
 } as const;
 
 export type TeamPlanParseResult =
-  | { ok: true; plan: TeamPlan }
+  | { ok: true; plan: TeamPlan; turnMarker: string }
   | { ok: false; message: string };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -168,8 +189,11 @@ function parseText(value: unknown, label: string, maxLength: number): { ok: true
  */
 export function parseTeamPlanInput(raw: unknown): TeamPlanParseResult {
   if (!isRecord(raw)) return { ok: false, message: "arguments must be an object" };
-  const extra = unknownKeys(raw, ["roles", "assignments"]);
+  const extra = unknownKeys(raw, ["turnMarker", "roles", "assignments"]);
   if (extra) return { ok: false, message: `unknown field: ${extra}` };
+  if (typeof raw.turnMarker !== "string" || !TURN_MARKER_PATTERN.test(raw.turnMarker)) {
+    return { ok: false, message: "turnMarker must be the 8-64 char marker supplied in this turn's host context" };
+  }
   if (!Array.isArray(raw.roles)) return { ok: false, message: "roles must be an array" };
   if (!Array.isArray(raw.assignments)) return { ok: false, message: "assignments must be an array" };
   if (raw.roles.length < 1 || raw.roles.length > TEAM_PLAN_ROLE_LIMIT) {
@@ -252,7 +276,7 @@ export function parseTeamPlanInput(raw: unknown): TeamPlanParseResult {
   }
   if (visited !== assignments.length) return { ok: false, message: "task dependencies contain a cycle" };
 
-  return { ok: true, plan: { roles, assignments } };
+  return { ok: true, plan: { roles, assignments }, turnMarker: raw.turnMarker };
 }
 
 function isCallerIdentity(value: unknown): value is TeamPlanCaller {
@@ -385,6 +409,7 @@ export async function handleTeamPlanMcpMessage(input: HandleTeamPlanMcpInput): P
         plan: parsed.plan,
         bindingId: binding.bindingId,
         turn,
+        turnMarker: parsed.turnMarker,
       });
       return toolOk(receipt);
     } catch (error) {

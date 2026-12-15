@@ -56,8 +56,10 @@ export interface TeamGoal {
   roles: TeamRole[];
   /** Structured work division; empty for a goal without a trusted plan. */
   tasks: TeamGoalTask[];
-  /** Present only when a host-authorized in-flight Lead recorded a plan. */
+  /** Latest host-authorized plan batch recorded for this goal. */
   plan?: TeamGoalPlan;
+  /** All plan batches in submission order once more than one batch exists. */
+  plans?: TeamGoalPlan[];
   createdAt: string;
   updatedAt: string;
 }

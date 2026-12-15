@@ -364,10 +364,119 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
     }
   }
 
+  async syncTeamPlan(handle: XacpxRuntimeSessionHandle): Promise<void> {
+    const state = this.requireSession(handle);
+    const desired = this.resolveTeamPlanBinding(
+      { sessionKey: handle.sessionKey, agent: state.agent } as XacpxEnsureInput,
+      state.capabilities,
+    );
+    const currentScope = state.teamPlanScope;
+    const hasCurrent = currentScope?.endpoint !== undefined;
+    if (!hasCurrent && !desired) return;
+    if (hasCurrent && !desired) {
+      const input = { sessionKey: handle.sessionKey, agent: state.agent };
+      if (this.options.teamPlanHost?.sessionBindingRetained?.(input) === true) return;
+    }
+    if (hasCurrent && desired) {
+      const authorized = await currentScope?.binding?.authorize();
+      if (authorized?.ok && currentScope?.binding?.bindingId === desired.bindingId) return;
+    }
+    try {
+      await this.reconfigureTeamPlan(state);
+    } catch {
+      // A failed team-server switch must not fail ordinary chat. The previous
+      // warm client (and its ACP history) is still open because the new client
+      // is only adopted after a successful attach; the host refuses any stale
+      // tool writes while the desired binding is unavailable.
+    }
+  }
+
+  /** Resume the same ACP session with the desired MCP server set, never starting a new session. */
+  private async reconfigureTeamPlan(state: NativeSessionState): Promise<void> {
+    const sessionId = state.handle.agentSessionId;
+    if (!sessionId) throw new Error("cannot update team plan access: ACP session id missing");
+    if (!state.capabilities.resume && !state.capabilities.load) {
+      throw new Error("cannot update team plan access: ACP agent does not support session/resume or session/load");
+    }
+    const [command, ...args] = state.agentCommand;
+    const scope: TeamPlanScope = { active: true, sessionKey: state.handle.sessionKey, abort: new AbortController() };
+    let next: NativeSessionState | undefined;
+    let client: NativeAcpClient | undefined;
+    try {
+      const created = await this.createClient(
+        command!,
+        args,
+        state.cwd,
+        state.handle.sessionKey,
+        (sid, configOptions) => {
+          if (next?.handle.agentSessionId === sid && configOptions) next.configOptions = configOptions;
+        },
+        () => next?.onElicitation,
+        () => next?.transcript,
+      );
+      client = created;
+      const initialized = await created.initialize();
+      const capabilities = readAgentSessionCapabilities(initialized);
+      if (!capabilities.resume && !capabilities.load) {
+        throw new Error("cannot update team plan access: ACP agent does not support session/resume or session/load");
+      }
+      const binding = this.resolveTeamPlanBinding(
+        { sessionKey: state.handle.sessionKey, agent: state.agent } as XacpxEnsureInput,
+        capabilities,
+      );
+      if (binding) {
+        scope.binding = binding;
+        scope.endpoint = await createTeamPlanHttpEndpoint({
+          binding,
+          sessionKey: state.handle.sessionKey,
+          isActive: () => scope.active,
+          signal: scope.abort.signal,
+        });
+      }
+      const mcpServers = this.buildMcpServers(scope.endpoint);
+      const attach = capabilities.resume
+        ? await created.resumeSession({ sessionId, cwd: state.cwd, mcpServers })
+        : await created.loadSession({ sessionId, cwd: state.cwd, mcpServers });
+      const agentSessionId = (attach as { sessionId?: string }).sessionId ?? sessionId;
+      next = {
+        client: created,
+        handle: { ...state.handle, agentSessionId },
+        agent: state.agent,
+        agentCommand: state.agentCommand,
+        cwd: state.cwd,
+        configOptions: (attach as { configOptions?: SessionConfigOption[] }).configOptions ?? state.configOptions,
+        closed: false,
+        capabilities,
+        teamPlanScope: scope,
+        ...(state.model ? { model: state.model } : {}),
+        ...(state.modeId ? { modeId: state.modeId } : {}),
+      };
+      if (state.modeId) await created.setMode({ sessionId: agentSessionId, modeId: state.modeId }).catch(() => {});
+      if (state.model) await this.applyModel(next, state.model, false).catch(() => {});
+      await this.save(next);
+      // The replacement is fully attached on the same ACP session id and saved;
+      // only now retire the previous warm client. If anything above failed, the
+      // old client and its history remain untouched and usable for normal chat.
+      if (state.teamPlanScope) await closeTeamPlanScope(state.teamPlanScope);
+      await state.client.close().catch(() => {});
+      this.sessions.set(state.handle.sessionKey, next);
+    } catch (error) {
+      await closeTeamPlanScope(scope);
+      await client?.close().catch(() => {});
+      throw error;
+    }
+  }
+
   startTurn({ handle, text, attachments, signal, _meta, onElicitation }: NativeAcpStartTurnInput): NativeAcpTurnHandle {
     const state = this.requireSession(handle);
     const requestId = `xacpx-${Date.now()}-${randomUUID()}`;
     const prompt: ContentBlock[] = [{ type: "text", text }];
+    // Ephemeral, host-issued per-attempt context (never user text, timeline,
+    // draft, receipt, transcript or log data). Separate assistant-audience block.
+    const attemptContext = state.teamPlanScope?.binding?.attemptContext?.();
+    if (attemptContext) {
+      prompt.push({ type: "text", text: attemptContext, annotations: { audience: ["assistant"] } });
+    }
     for (const attachment of attachments ?? []) {
       const mediaType = attachment.mediaType.split("/", 1)[0];
       if (mediaType === "image" || mediaType === "audio") {

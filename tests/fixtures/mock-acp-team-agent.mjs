@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -13,7 +13,37 @@ const argv = process.argv.slice(2);
 const tracePath = argv.find((arg) => !arg.startsWith("--"));
 const mcpHttp = !argv.includes("--no-http-mcp");
 const loadOnly = argv.includes("--load-only");
+const persistSessions = argv.includes("--persist-sessions");
+const failAttachAtArg = argv.find((arg) => arg.startsWith("--fail-attach-at="));
+const failAttachAt = failAttachAtArg ? Number(failAttachAtArg.slice("--fail-attach-at=".length)) : undefined;
+let attachCalls = 0;
+if (failAttachAtArg && tracePath && existsSync(tracePath)) {
+  try {
+    attachCalls = readFileSync(tracePath, "utf8").split("\n").filter(Boolean)
+      .map((line) => JSON.parse(line))
+      .filter((event) => event?.event === "session/resume" || event?.event === "session/load").length;
+  } catch {}
+}
+const sessionsFile = tracePath ? `${tracePath}.sessions.json` : undefined;
 const sessions = new Map();
+if (persistSessions && sessionsFile && existsSync(sessionsFile)) {
+  try {
+    const stored = JSON.parse(readFileSync(sessionsFile, "utf8"));
+    for (const [sessionId, session] of Object.entries(stored)) {
+      if (!session || typeof session !== "object") continue;
+      sessions.set(sessionId, {
+        messages: Array.isArray(session.messages) ? session.messages : [],
+        mcpServers: [],
+      });
+    }
+  } catch {}
+}
+function saveSessions() {
+  if (!persistSessions || !sessionsFile) return;
+  try {
+    writeFileSync(sessionsFile, JSON.stringify(Object.fromEntries(sessions)));
+  } catch {}
+}
 
 function trace(event) {
   if (!tracePath) return;
@@ -69,12 +99,16 @@ function errorInfo(error) {
   };
 }
 
-async function runTeamPlanFlow(sessionId, args) {
+async function runTeamPlanFlow(sessionId, args, markerOverride) {
   const session = sessionOf(sessionId);
   const server = teamMcpServer(session);
   if (!server || typeof server.url !== "string") {
     return { ok: false, error: "NO_TEAM_SERVER", mcpServers: redactServers(session.mcpServers) };
   }
+  const marker = markerOverride !== undefined
+    ? markerOverride
+    : (args && Object.hasOwn(args, "turnMarker") ? args.turnMarker : session.turnMarker);
+  const callArgs = marker === null || marker === undefined ? args : { ...args, turnMarker: marker };
   const client = new Client({ name: "mock-acp-team-agent", version: "1.0.0" });
   const transport = new StreamableHTTPClientTransport(new URL(server.url), {
     requestInit: { headers: headersToObject(server.headers) },
@@ -95,7 +129,7 @@ async function runTeamPlanFlow(sessionId, args) {
       list = { error: errorInfo(error) };
     }
     try {
-      call = await client.callTool({ name: "team.submit_plan", arguments: args });
+      call = await client.callTool({ name: "team.submit_plan", arguments: callArgs });
     } catch (error) {
       call = { error: errorInfo(error) };
     }
@@ -136,9 +170,11 @@ function latestMarker(prompt) {
   if (typeof prompt !== "string") return { kind: null, payload: undefined };
   const markers = [
     ["direct", "team-plan-direct:"],
+    ["change", "team-plan-change:"],
     ["twice", "team-plan-twice:"],
     ["after", "team-plan-after:"],
     ["hold", "team-plan-hold:"],
+    ["history", "history-check:"],
     ["plan", "team-plan:"],
   ];
   let best;
@@ -149,11 +185,24 @@ function latestMarker(prompt) {
   return best ? { kind: best.kind, payload: prompt.slice(best.index + best.length) } : { kind: null, payload: undefined };
 }
 
+function parseTurnMarker(context) {
+  if (typeof context !== "string") return null;
+  const match = /^Turn marker:\s*([A-Za-z0-9_-]{8,64})$/m.exec(context);
+  return match ? match[1] : null;
+}
+
 async function handlePrompt(id, params) {
   const sessionId = params?.sessionId;
-  const prompt = params?.prompt?.[0]?.text ?? params?.text ?? "";
+  const blocks = Array.isArray(params?.prompt) ? params.prompt : [];
+  const userBlock = blocks.find((block) => block && block.type === "text"
+    && !(Array.isArray(block.annotations?.audience) && block.annotations.audience.includes("assistant"))) ?? blocks[0];
+  const prompt = userBlock?.text ?? params?.text ?? "";
+  const contextBlock = blocks.find((block) => block && block.type === "text" && block !== userBlock
+    && Array.isArray(block.annotations?.audience) && block.annotations.audience.includes("assistant"));
   const session = sessionOf(sessionId);
-  trace({ event: "prompt", sessionId, text: typeof prompt === "string" ? prompt : "<non-text>", mcpServers: redactServers(session.mcpServers) });
+  session.turnMarker = parseTurnMarker(contextBlock?.text);
+  const markerAtPrompt = session.turnMarker;
+  trace({ event: "prompt", sessionId, text: typeof prompt === "string" ? prompt : "<non-text>", mcpServers: redactServers(session.mcpServers), hasTurnMarker: markerAtPrompt !== null });
   const current = latestMarker(prompt);
   let text;
   if (current.kind === "direct") {
@@ -168,6 +217,19 @@ async function handlePrompt(id, params) {
     }
     const result = await runDirectHttp(sessionId, payload);
     text = JSON.stringify(result);
+  } else if (current.kind === "change") {
+    let payload;
+    try {
+      payload = JSON.parse(current.payload);
+    } catch (error) {
+      text = JSON.stringify({ ok: false, error: `bad payload: ${error instanceof Error ? error.message : String(error)}` });
+      sessionUpdate(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+      respond(id, { stopReason: "end_turn" });
+      return;
+    }
+    const first = await runTeamPlanFlow(sessionId, payload?.first ?? {});
+    const second = await runTeamPlanFlow(sessionId, payload?.second ?? {});
+    text = JSON.stringify({ ok: true, first, second });
   } else if (current.kind === "twice") {
     let args;
     try {
@@ -196,7 +258,13 @@ async function handlePrompt(id, params) {
     respond(id, { stopReason: "end_turn" });
     trace({ event: "team-plan-after-scheduled", sessionId, delayMs });
     setTimeout(() => {
-      void runTeamPlanFlow(sessionId, payload?.arguments ?? {}).then((result) => {
+      const run = async () => {
+        if (typeof payload?.barrierFile === "string") {
+          while (!existsSync(payload.barrierFile)) await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        return await runTeamPlanFlow(sessionId, payload?.arguments ?? {}, markerAtPrompt);
+      };
+      void run().then((result) => {
         trace({ event: "team-plan-late", sessionId, result });
       }, (error) => {
         trace({ event: "team-plan-late", sessionId, error: errorInfo(error) });
@@ -221,7 +289,7 @@ async function handlePrompt(id, params) {
         sessionUpdate(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: output } });
         respond(id, { stopReason: "end_turn" });
       };
-      void runTeamPlanFlow(sessionId, payload?.arguments ?? {}).then((result) => {
+      void runTeamPlanFlow(sessionId, payload?.arguments ?? {}, markerAtPrompt).then((result) => {
         trace({ event: "team-plan-hold-result", sessionId, result });
         finish(result);
       }, (error) => {
@@ -230,6 +298,10 @@ async function handlePrompt(id, params) {
       });
     }, delayMs);
     return;
+  } else if (current.kind === "history") {
+    const history = sessionOf(sessionId).messages ?? [];
+    trace({ event: "history-check", sessionId, history });
+    text = JSON.stringify({ history });
   } else if (current.kind === "plan") {
     let args;
     try {
@@ -243,6 +315,12 @@ async function handlePrompt(id, params) {
     text = JSON.stringify(await runTeamPlanFlow(sessionId, args));
   } else {
     text = `reply=${prompt}`;
+  }
+  if (persistSessions) {
+    const session = sessionOf(sessionId);
+    session.messages.push({ role: "user", text: typeof prompt === "string" ? prompt : "<non-text>" });
+    session.messages.push({ role: "agent", text });
+    saveSessions();
   }
   sessionUpdate(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
   respond(id, { stopReason: "end_turn" });
@@ -281,23 +359,38 @@ rl.on("line", async (line) => {
         break;
       case "session/new": {
         const sessionId = `mock-team-${randomUUID()}`;
-        sessions.set(sessionId, { messages: [], mcpServers: params?.mcpServers ?? [] });
+        if (!sessions.has(sessionId)) sessions.set(sessionId, { messages: [], mcpServers: params?.mcpServers ?? [] });
+        saveSessions();
         trace({ event: "session/new", sessionId, mcpServers: redactServers(params?.mcpServers) });
         respond(id, { sessionId });
         break;
       }
       case "session/load": {
         const sessionId = typeof params?.sessionId === "string" ? params.sessionId : `mock-load-${randomUUID()}`;
+        attachCalls += 1;
+        if (failAttachAt !== undefined && attachCalls === failAttachAt) {
+          trace({ event: "session/load", sessionId, failed: true });
+          respondError(id, { code: -32000, message: "load failed once" });
+          break;
+        }
         const session = sessionOf(sessionId);
         if (params?.mcpServers !== undefined) session.mcpServers = params.mcpServers;
+        saveSessions();
         trace({ event: "session/load", sessionId, mcpServers: redactServers(params?.mcpServers) });
         respond(id, { sessionId, messages: session.messages });
         break;
       }
       case "session/resume": {
         const sessionId = typeof params?.sessionId === "string" ? params.sessionId : `mock-resume-${randomUUID()}`;
+        attachCalls += 1;
+        if (failAttachAt !== undefined && attachCalls === failAttachAt) {
+          trace({ event: "session/resume", sessionId, failed: true });
+          respondError(id, { code: -32000, message: "resume failed once" });
+          break;
+        }
         const session = sessionOf(sessionId);
         if (params?.mcpServers !== undefined) session.mcpServers = params.mcpServers;
+        saveSessions();
         trace({ event: "session/resume", sessionId, mcpServers: redactServers(params?.mcpServers) });
         respond(id, { sessionId });
         break;
