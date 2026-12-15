@@ -90,6 +90,38 @@ export interface TeamBatchReportView {
   summary?: string;
 }
 
+export interface TeamProgressTaskView {
+  id: string;
+  title?: string;
+  roleId?: string;
+  dependsOn: string[];
+  status?: string;
+  resultSummary?: string;
+  error?: string;
+}
+
+export interface TeamProgressBatchView {
+  batchSeq: number;
+  status?: string;
+  submittedAt?: string;
+  reportStatus?: string;
+  reportOutcome?: string;
+  reportReason?: string;
+  tasks: TeamProgressTaskView[];
+}
+
+export interface TeamProgressView {
+  goalId?: string;
+  batches: TeamProgressBatchView[];
+}
+
+export function isRemoteTeamThread(
+  thread: Pick<Thread, "executionInstanceId"> | null | undefined,
+  scopeInstanceId: string | undefined,
+): boolean {
+  return Boolean(thread?.executionInstanceId && scopeInstanceId && thread.executionInstanceId !== scopeInstanceId);
+}
+
 function recordOf(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>
@@ -369,4 +401,59 @@ export function goalBatchReports(goal: TeamGoalView | null | undefined): TeamBat
     ...normalizeReportCollection(goal.reports),
     ...normalizeReportCollection(goal.batches),
   ];
+}
+
+function normalizeProgressTask(raw: unknown): TeamProgressTaskView | null {
+  const record = recordOf(raw);
+  const id = trimmedString(record.id) ?? trimmedString(record.key);
+  if (!id) return null;
+  return {
+    id,
+    ...(trimmedString(record.title) ? { title: trimmedString(record.title) } : {}),
+    ...(trimmedString(record.roleId ?? record.role) ? { roleId: trimmedString(record.roleId ?? record.role) } : {}),
+    dependsOn: stringArray(record.dependsOn ?? record.depends_on),
+    ...(trimmedString(record.status ?? record.state) ? { status: trimmedString(record.status ?? record.state) } : {}),
+    ...(trimmedString(record.resultSummary ?? record.result_summary) ? { resultSummary: trimmedString(record.resultSummary ?? record.result_summary) } : {}),
+    ...(trimmedString(record.error) ? { error: trimmedString(record.error) } : {}),
+  };
+}
+
+/** Normalize the finalized read-only `plugin.team.goal.progress` shape (batchSeq only). */
+export function normalizeTeamProgress(raw: unknown): TeamProgressView | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const record = recordOf(raw);
+  const batchesRaw = Array.isArray(record.batches) ? record.batches : [];
+  const batches = batchesRaw.flatMap((entry, index) => {
+    const batch = recordOf(entry);
+    const batchSeq = typeof batch.batchSeq === "number" && Number.isFinite(batch.batchSeq)
+      ? batch.batchSeq
+      : index + 1;
+    const tasks = Array.isArray(batch.tasks)
+      ? batch.tasks.flatMap((task) => {
+        const normalized = normalizeProgressTask(task);
+        return normalized ? [normalized] : [];
+      })
+      : [];
+    return [{
+      batchSeq,
+      ...(trimmedString(batch.status) ? { status: trimmedString(batch.status) } : {}),
+      ...(trimmedString(batch.submittedAt) ? { submittedAt: trimmedString(batch.submittedAt) } : {}),
+      ...(trimmedString(batch.reportStatus) ? { reportStatus: trimmedString(batch.reportStatus) } : {}),
+      ...(trimmedString(batch.reportOutcome) ? { reportOutcome: trimmedString(batch.reportOutcome) } : {}),
+      ...(trimmedString(batch.reportReason) ? { reportReason: trimmedString(batch.reportReason) } : {}),
+      tasks,
+    }];
+  });
+  return {
+    ...(trimmedString(record.goalId) ? { goalId: trimmedString(record.goalId) } : {}),
+    batches,
+  };
+}
+
+export function goalProgressIsActive(progress: TeamProgressView | null | undefined): boolean {
+  return Boolean(progress?.batches.some((batch) => (
+    batch.status === "planned"
+    || batch.status === "running"
+    || batch.reportStatus === "pending"
+  )));
 }

@@ -43,6 +43,8 @@ import BotSettingsDrawer from "../components/BotSettingsDrawer.vue";
 import CollabHubDrawer from "../components/CollabHubDrawer.vue";
 import { COLLAB_HOST_KEY } from "./collab-host";
 import { TEAM_HOST_KEY } from "./team-host";
+import { ensureTeamAvailability, teamAvailabilityFor } from "./team-availability";
+import { isRemoteTeamThread } from "./team-model";
 import BotRemovalDialog from "../components/BotRemovalDialog.vue";
 import BotEmptyState from "../components/BotEmptyState.vue";
 import GroupSettingsDrawer from "../components/GroupSettingsDrawer.vue";
@@ -59,7 +61,6 @@ const props = defineProps<{
   mobileDetailsOpen?: boolean;
   inboxCount?: number;
   canCreate?: boolean;
-  teamAvailable?: boolean;
   /** Whether this pane owns conversation shortcuts (Ctrl+F, jump-latest).
    *  Unset keeps the workbench rule: the focused `.workbench-pane` decides. An
    *  embedded pane with no workbench ancestor passes its own focus answer so a
@@ -121,6 +122,13 @@ const copy = (en: string, zhText: string) => (zh.value ? zhText : en);
 const { t: i18nT } = useI18n();
 
 const pane = computed(() => store.pane(props.scope));
+const teamEntryAvailable = computed(() => (
+  teamAvailabilityFor(props.scope.instanceId) === "available"
+  && !isRemoteTeamThread(pane.value?.thread, props.scope.instanceId)
+));
+watch(() => props.scope.instanceId, (instanceId) => {
+  if (instanceId) void ensureTeamAvailability(store, instanceId, props.scope.threadId);
+}, { immediate: true });
 const switchError = computed(() => pane.value?.switchError ?? pane.value?.error ?? null);
 const commands = computed<ThreadCommandSummary[]>(() => store.commandsFor(props.scope.instanceId));
 const kind = computed(() => pane.value?.thread?.kind ?? "session");
@@ -1161,7 +1169,7 @@ function botRemoved(): void {
       :usage-source="usageSource"
       :group-topic="isGroupTopic"
       :group-unknown="kind === 'topic' && !parentResolved"
-      :team-available="teamAvailable"
+      :team-available="teamEntryAvailable"
       @usage="toggleUsage"
       @switch="switchTo"
       @cancel-switch="cancelSwitch"
