@@ -503,7 +503,32 @@ function toggleRightSidebar(): void {
     collapseRightSidebarPanel();
     return;
   }
+  // Reopen the tab that was active before collapse when it is still valid for
+  // this conversation. Scope tabs already live in this conversation's store;
+  // terminal tabs are global, so only this conversation's own terminal counts
+  // here. A closed or missing target falls back to the existing Files default.
+  const ownTerminal = terminalTabs.value.find((tab) => tab.id === `terminal:${rsbKey.value}`);
+  if (ownTerminal && activeTerminalId.value === ownTerminal.id) {
+    openRightSidebarPanel();
+    return;
+  }
   activeTerminalId.value = null;
+  const activeScopeId = rsbSession.value.activeTabId;
+  if (activeScopeId && scopeTabs.value.some((tab) => tab.id === activeScopeId)) {
+    openRightSidebarPanel();
+    return;
+  }
+  const firstScopeTab = scopeTabs.value[0];
+  if (firstScopeTab) {
+    activateRightSidebarTab(rsbKey.value, firstScopeTab.id);
+    openRightSidebarPanel();
+    return;
+  }
+  if (ownTerminal) {
+    activeTerminalId.value = ownTerminal.id;
+    openRightSidebarPanel();
+    return;
+  }
   addOrFocusSingletonTab(rsbKey.value, "file-browser");
   openRightSidebarPanel();
 }
