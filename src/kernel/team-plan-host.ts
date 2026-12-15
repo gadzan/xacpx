@@ -2,13 +2,15 @@ import { randomBytes } from "node:crypto";
 
 import { Service } from "cordis";
 
-import type {
-  TeamPlanAuthorization,
-  TeamPlanCaller,
-  TeamPlanHost,
-  TeamPlanReceiptInput,
-  TeamPlanSessionBinding,
-  TeamPlanTurnContext,
+import {
+  parseTeamRoster,
+  type TeamPlanAuthorization,
+  type TeamPlanCaller,
+  type TeamPlanHost,
+  type TeamPlanReceiptInput,
+  type TeamPlanSessionBinding,
+  type TeamPlanTurnContext,
+  type TeamRosterEntry,
 } from "../bridge/engine/runtime/team-plan";
 import type { PermissionMode } from "../config/types";
 import type { DbService } from "../threads/db";
@@ -104,6 +106,7 @@ interface MemberStateRow {
   id: string;
   role: string;
   enabled: number;
+  removal_phase?: string | null;
 }
 
 interface TurnStateRow {
@@ -134,7 +137,11 @@ interface ActiveLeadContext {
   selection: TeamPlanLeadSelection;
   workspaceId: string;
   threadTitle: string;
+  /** Validated user-composed roster; invalid member bindings are dropped before context/write. */
+  roster: TeamRosterEntry[];
 }
+
+const REMOVAL_BARRIERS = new Set(["deleting", "indeterminate", "retired"]);
 
 function recordOf(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -150,14 +157,29 @@ function policyOf(raw: string): Record<string, unknown> {
   }
 }
 
-/** Short-lived per-attempt model context; contains only a random correlation marker. */
-function attemptContextFor(marker: string): string {
-  return [
+function rosterCell(value: string): string {
+  return value.replace(/\s+/gu, " ").replace(/\|/gu, "\\|").trim();
+}
+
+/** Short-lived per-attempt model context; correlation marker plus optional user roster table. */
+function attemptContextFor(marker: string, roster: readonly TeamRosterEntry[]): string {
+  const lines = [
     "[Team plan delivery context]",
     `Turn marker: ${marker}`,
     "When calling team.submit_plan, set turnMarker to this exact value. This marker only associates the plan call with this turn; it is not a credential or identity and must never be reused from another turn.",
-    "[End team plan delivery context]",
-  ].join("\n");
+  ];
+  if (roster.length > 0) {
+    lines.push(
+      "[Current team roster]",
+      "The user composed this team for the conversation. Prefer these roles and responsibilities for matching plan roles; only add temporary roles when needed, within the 8-role limit.",
+      "| id | title | responsibility | templateId | memberId |",
+      "| --- | --- | --- | --- | --- |",
+      ...roster.map((entry) => `| ${rosterCell(entry.id)} | ${rosterCell(entry.title)} | ${rosterCell(entry.responsibility)} | ${entry.templateId ? rosterCell(entry.templateId) : ""} | ${entry.memberId ? rosterCell(entry.memberId) : ""} |`),
+      "[End current team roster]",
+    );
+  }
+  lines.push("[End team plan delivery context]");
+  return lines.join("\n");
 }
 
 function validSelection(value: unknown): TeamPlanLeadSelection | undefined {
@@ -225,10 +247,11 @@ export class TeamPlanCoordinator extends Service {
     return runtime?.engine?.currentPermissionMode?.() === "approve-all";
   }
 
-  /** Production opt-in: conversation settings `teamMode: true`, host-confirmed project. */
+  /** Production default: ready unless explicitly opted out with `teamMode: false`; host-confirmed project. */
   private defaultSelection(thread: ThreadStateRow, policy: Record<string, unknown>): TeamPlanLeadSelection | undefined {
     const settings = recordOf(policy.settings);
-    if (settings.teamMode !== true) return undefined;
+    if (settings.teamMode === false) return undefined;
+    if (!parseTeamRoster(settings.teamRoster).ok) return undefined;
     const core = this.threadsHost()?.core;
     if (!core) return undefined;
     const workspace = resolveTeamPlanWorkspace({
@@ -272,7 +295,9 @@ export class TeamPlanCoordinator extends Service {
       );
       if (!thread) return undefined;
       const members = session.all<MemberStateRow>(
-        "SELECT id, role, enabled FROM members WHERE thread_id = ? AND enabled = 1",
+        `SELECT m.id AS id, m.role AS role, m.enabled AS enabled, p.removal_phase AS removal_phase
+         FROM members m LEFT JOIN profiles p ON p.id = m.profile_id
+         WHERE m.thread_id = ? AND m.enabled = 1`,
         [snapshot.threadId],
       );
       const member = members.find((entry) => entry.id === snapshot.memberId);
@@ -296,12 +321,22 @@ export class TeamPlanCoordinator extends Service {
       );
       if (!attempt || attempt.work_item_id !== snapshot.workItemId || attempt.status !== "started"
         || attempt.generation !== snapshot.attemptGeneration) return undefined;
-      return { thread, member, turn, attempt };
+      return { thread, member, turn, attempt, members };
     }, "deferred");
     if (!state) return undefined;
 
-    const { thread, member, turn, attempt } = state;
+    const { thread, member, turn, attempt, members } = state;
     const policy = policyOf(thread.policy_json);
+    const parsedRoster = parseTeamRoster(recordOf(policy.settings).teamRoster);
+    if (!parsedRoster.ok) return undefined;
+    const validMemberIds = new Set(members
+      .filter((entry) => entry.role !== "observer" && !REMOVAL_BARRIERS.has(entry.removal_phase ?? ""))
+      .map((entry) => entry.id));
+    const roster = parsedRoster.roster.map((entry): TeamRosterEntry => {
+      if (!entry.memberId || validMemberIds.has(entry.memberId)) return entry;
+      const { memberId: _invalid, ...rest } = entry;
+      return rest;
+    });
     // A stale tool endpoint may survive a failed warm switch, but turning the
     // conversation toggle off, or an invalidated/missing selected project, must
     // deny every later write from that old tool. A host selectLead callback
@@ -346,6 +381,7 @@ export class TeamPlanCoordinator extends Service {
       selection,
       workspaceId: selection.workspaceId ?? thread.workspace_id,
       threadTitle: thread.title,
+      roster,
     };
   }
 
@@ -377,7 +413,7 @@ export class TeamPlanCoordinator extends Service {
         }
         const existing = this.attemptMarkers.get(input.sessionKey);
         if (existing && existing.turnId === current.turn.turnId && existing.attemptId === current.turn.attemptId) {
-          return attemptContextFor(existing.marker);
+          return attemptContextFor(existing.marker, current.roster);
         }
         const marker = randomBytes(9).toString("base64url");
         this.attemptMarkers.set(input.sessionKey, {
@@ -385,7 +421,7 @@ export class TeamPlanCoordinator extends Service {
           attemptId: current.turn.attemptId,
           marker,
         });
-        return attemptContextFor(marker);
+        return attemptContextFor(marker, current.roster);
       },
       receive: async (receipt: TeamPlanReceiptInput) => {
         if (receipt.bindingId !== bindingId) throw new Error("team_plan_not_recorded:binding");
@@ -416,6 +452,14 @@ export class TeamPlanCoordinator extends Service {
         if (!writer) throw new Error("team_plan_not_recorded:unavailable");
         const goalKey = current.selection.goalKey ?? `turn:${current.turn.turnId}`;
         const title = (current.selection.title ?? current.threadTitle.trim() ?? "").slice(0, 500) || goalKey.slice(0, 500);
+        const rosterById = new Map(current.roster.map((entry) => [entry.id, entry] as const));
+        const templateCounts = new Map<string, number>();
+        for (const entry of current.roster) {
+          if (entry.templateId) templateCounts.set(entry.templateId, (templateCounts.get(entry.templateId) ?? 0) + 1);
+        }
+        const rosterByTemplate = new Map(current.roster
+          .filter((entry) => entry.templateId && templateCounts.get(entry.templateId) === 1)
+          .map((entry) => [entry.templateId!, entry] as const));
         try {
           const result = await writer.recordPlan({
             instanceId: current.caller.instanceId,
@@ -423,11 +467,15 @@ export class TeamPlanCoordinator extends Service {
             goalKey,
             title,
             workspaceId: current.workspaceId,
-            roles: receipt.plan.roles.map((role) => ({
-              key: role.id,
-              title: role.title,
-              responsibility: role.responsibility,
-            })),
+            roles: receipt.plan.roles.map((role) => {
+              const binding = rosterById.get(role.id) ?? rosterByTemplate.get(role.id);
+              return {
+                key: role.id,
+                title: role.title,
+                responsibility: role.responsibility,
+                ...(binding?.memberId ? { memberId: binding.memberId } : {}),
+              };
+            }),
             execution: { turnId: current.turn.turnId, attemptId: current.turn.attemptId },
             assignments: receipt.plan.assignments.map((assignment) => ({
               id: assignment.id,

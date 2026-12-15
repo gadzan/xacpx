@@ -14,6 +14,7 @@ import type {
   TeamFlowRole,
   TeamFlowRunReceipt,
   TeamFlowTask,
+  TeamTaskRetryReceipt,
   TeamRole,
   TeamRoleExecution,
   TeamTaskRun,
@@ -166,6 +167,18 @@ interface FlowRunRow {
   created_at: string;
 }
 
+interface TaskRetryRow {
+  instance_id: string;
+  request_id: string;
+  goal_id: string;
+  from_batch_seq: number;
+  task_id: string;
+  to_batch_seq: number;
+  plan_source: string;
+  note: string | null;
+  created_at: string;
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS team_goals (
   id TEXT PRIMARY KEY,
@@ -305,6 +318,19 @@ CREATE TABLE IF NOT EXISTS team_flow_runs (
   PRIMARY KEY(instance_id, request_id)
 );
 CREATE INDEX IF NOT EXISTS idx_team_flow_runs_flow ON team_flow_runs(instance_id, flow_id);
+CREATE TABLE IF NOT EXISTS team_task_retries (
+  instance_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  goal_id TEXT NOT NULL,
+  from_batch_seq INTEGER NOT NULL,
+  task_id TEXT NOT NULL,
+  to_batch_seq INTEGER NOT NULL,
+  plan_source TEXT NOT NULL,
+  note TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(instance_id, request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_team_task_retries_batch ON team_task_retries(goal_id, plan_source, task_id);
 `;
 
 function toPlan(row: PlanRow): TeamGoalPlan {
@@ -493,6 +519,7 @@ const PROGRESS_SECRET_PATTERNS: readonly RegExp[] = [
 
 const PROGRESS_INTERNAL_PATTERNS: readonly RegExp[] = [
   /\bflow:[A-Za-z0-9][A-Za-z0-9._-]*:[A-Za-z0-9][A-Za-z0-9._-]*/gu,
+  /\bretry:[^\s]+/gu,
   /\bteam-(?:task|report):[^\s]+/gu,
   /\b(?:th|mb|tu|at|pf|trole|tgoal|tflow|fr)_[A-Za-z0-9_-]{6,}\b/gu,
 ];
@@ -1053,6 +1080,55 @@ export class TeamStore {
       );
     });
     return this.flowRun(input.instanceId, input.requestId)!;
+  }
+
+  retryReceipt(instanceId: string, requestId: string): TeamTaskRetryReceipt | undefined {
+    const row = this.db.get<TaskRetryRow>(
+      "SELECT * FROM team_task_retries WHERE instance_id = ? AND request_id = ?",
+      [instanceId, requestId],
+    );
+    return row ? {
+      instanceId: row.instance_id,
+      requestId: row.request_id,
+      goalId: row.goal_id,
+      fromBatchSeq: row.from_batch_seq,
+      taskId: row.task_id,
+      toBatchSeq: row.to_batch_seq,
+      planSource: row.plan_source,
+      note: row.note,
+      createdAt: row.created_at,
+    } : undefined;
+  }
+
+  recordRetry(input: {
+    instanceId: string;
+    requestId: string;
+    goalId: string;
+    fromBatchSeq: number;
+    taskId: string;
+    toBatchSeq: number;
+    planSource: string;
+    note: string | null;
+    now: string;
+  }): TeamTaskRetryReceipt {
+    this.db.run(
+      `INSERT INTO team_task_retries(
+        instance_id, request_id, goal_id, from_batch_seq, task_id, to_batch_seq, plan_source, note, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        input.instanceId, input.requestId, input.goalId, input.fromBatchSeq, input.taskId,
+        input.toBatchSeq, input.planSource, input.note, input.now,
+      ],
+    );
+    return this.retryReceipt(input.instanceId, input.requestId)!;
+  }
+
+  retryNote(goalId: string, planSource: string, taskId: string): string | undefined {
+    const row = this.db.get<{ note: string | null }>(
+      "SELECT note FROM team_task_retries WHERE goal_id = ? AND plan_source = ? AND task_id = ? ORDER BY created_at DESC LIMIT 1",
+      [goalId, planSource, taskId],
+    );
+    return row?.note ?? undefined;
   }
 
   /** Read-only batch-scoped execution projection for Web display; never mutates state. */

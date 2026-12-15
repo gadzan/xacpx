@@ -145,7 +145,7 @@ export class TurnScheduler {
     await Promise.allSettled([...this.contexts.values()].map(async (info) => {
       this.options.threads.cancel(info.turn.id);
       this.resolvePending(info.thread.id, info.turn.id, "cancel");
-      await this.cancelRuntime(this.targetOf(info));
+      await this.cancelRuntime(info);
     }));
     await Promise.race([
       Promise.allSettled([...this.active]),
@@ -203,7 +203,7 @@ export class TurnScheduler {
     this.options.threads.cancel(turnId);
     for (const info of infos) {
       this.resolvePending(info.thread.id, turnId, "cancel");
-      await this.cancelRuntime(this.targetOf(info));
+      await this.cancelRuntime(info);
       await this.notifyWorkItem(info, "cancelled").catch((error) => this.options.ctx.logger.debug(error));
     }
     const thread = infos[0]?.thread ?? this.threadForTurn(turnId);
@@ -214,7 +214,7 @@ export class TurnScheduler {
     for (const info of [...this.contexts.values()]) {
       if (info.thread.id !== threadId || info.turn.clearEpoch >= olderThanEpoch) continue;
       this.resolvePending(threadId, info.turn.id, "cancel");
-      await this.cancelRuntime(this.targetOf(info));
+      await this.cancelRuntime(info);
       await this.notifyWorkItem(info, "cancelled").catch((error) => this.options.ctx.logger.debug(error));
     }
   }
@@ -249,7 +249,7 @@ export class TurnScheduler {
     if (!applied) return false;
     if (info) {
       this.resolvePending(info.thread.id, turnId, "cancel");
-      await this.cancelRuntime(this.targetOf(info));
+      await this.cancelRuntime(info);
       await this.notifyWorkItem(info, "cancelled").catch((error) => this.options.ctx.logger.debug(error));
     }
     this.emitLatest(info?.thread ?? this.threadForTurn(turnId));
@@ -265,9 +265,6 @@ export class TurnScheduler {
       clearEpoch: info.turn.clearEpoch, attemptGeneration: info.attempt.generation, status,
     };
     await this.options.ctx.parallel("thread/work-item.settled", event);
-  }
-  private targetOf(info: ExecutionContext): { thread: Thread; memberId?: string; profileAgent?: string; driver?: string; cwd?: string } {
-    return { thread: info.thread, memberId: info.workItem.memberId, profileAgent: info.input.agent, driver: info.input.driver, cwd: info.input.cwd };
   }
   private threadForTurn(turnId: string): Thread | undefined {
     return this.options.db.transaction((db) => { const found = turn(db, turnId); return found ? threadOfTurn(db, found.id) : undefined; }, "deferred");

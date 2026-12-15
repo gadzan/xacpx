@@ -52,6 +52,8 @@ type TraceEvent = {
   sessionId?: string;
   mcpServers?: Array<{ type?: string; name?: string }>;
   text?: string;
+  contextGenerated?: boolean;
+  contextRoster?: string | null;
   history?: Array<{ role: string; text: string }>;
   error?: unknown;
   stage?: string;
@@ -219,39 +221,31 @@ function readTextTree(dir: string): string {
   return text;
 }
 
-test("default boot: an original conversation opts into team via thread settings CAS; a warm session gains the tool next turn, preserves ACP history, and loses the tool after disabling", async () => {
+test("default boot: an original conversation is team-ready with zero switches; normal Q&A stays untouched, ACP history is preserved, and explicit teamMode:false withdraws the tool", async () => {
   root = mkdtempSync(join(tmpdir(), "xacpx-team-conv-enable-"));
   const traceFile = join(root, "trace.ndjson");
   kernel = await bootAt(root, traceFile);
   const { threadId, revision } = await createThread();
 
-  // First turn: ordinary warm session with no team server.
-  const warmup = await sendTurn(threadId, "warmup before opt-in", "warmup-1");
+  // First turn: default-ready conversation gets the team server without any settings write.
+  const warmup = await sendTurn(threadId, "ordinary question before any team switch", "warmup-1");
   await waitTerminal(threadId, warmup.turn.id);
   let events = readTrace(traceFile);
   const initialNew = events.find((event) => event.event === "session/new");
   expect(initialNew).toBeDefined();
-  expect(hasTeamServer(initialNew!)).toBe(false);
+  expect(hasTeamServer(initialNew!)).toBe(true);
   const initialSessionId = initialNew!.sessionId;
   const initialPid = initialNew!.pid;
   expect(initialSessionId).toBeTruthy();
+  // Normal Q&A does not call the plan tool and writes no goal.
+  expect(events.filter((event) => event.event === "team-plan-flow")).toHaveLength(0);
+  expect(await listGoals(threadId)).toHaveLength(0);
+  const firstPrompt = events.filter((event) => event.event === "prompt").at(-1);
+  expect(firstPrompt?.text).toBe("ordinary question before any team switch");
+  expect(firstPrompt?.text).not.toContain("Turn marker:");
+  expect(firstPrompt?.contextGenerated).toBe(true);
 
-  // Authorized thread settings CAS is the opt-in shape; stale CAS is rejected.
-  const stale = await kernel.rpc.dispatch("threads.update", {
-    instanceId: INSTANCE,
-    threadId,
-    expectedRevision: revision - 1,
-    settings: { teamMode: true },
-  }).catch((error) => error);
-  expect(stale).toMatchObject({ code: "revision-conflict" });
-  const enabledThread = await setTeamMode(threadId, true);
-  expect(enabledThread.settings?.teamMode).toBe(true);
-  const readThread = await kernel.rpc.dispatch("threads.get", { instanceId: INSTANCE, threadId }) as {
-    thread: { settings?: { teamMode?: boolean } };
-  };
-  expect(readThread.thread.settings?.teamMode).toBe(true);
-
-  // Next turn on the same warm conversation gets the tool and a real plan is recorded.
+  // The team tool is already usable on the same warm conversation with no opt-in CAS.
   const enabled = await sendTurn(threadId, `team-plan:${JSON.stringify(plan("warm-enabled"))}`, "enabled-1");
   await waitTerminal(threadId, enabled.turn.id);
   events = readTrace(traceFile);
@@ -263,11 +257,8 @@ test("default boot: an original conversation opts into team via thread settings 
   expect(goals[0]?.plan).toMatchObject({ source: `turn:${enabled.turn.id}`, turnId: enabled.turn.id });
   expect(goals[0]?.tasks.map((task) => task.id)).toEqual(["warm-enabled-implement", "warm-enabled-review"]);
 
-  // The warm ACP session was resumed with the team server, not rebuilt per turn, and kept its ACP history.
-  const attachEvents = events.filter((event) => event.event === "session/resume" || event.event === "session/load");
-  expect(attachEvents).toHaveLength(1);
-  expect(attachEvents[0]?.sessionId).toBe(initialSessionId);
-  expect(hasTeamServer(attachEvents[0]!)).toBe(true);
+  // Same warm ACP session is reused (no new process or attach) and keeps history.
+  expect(events.filter((event) => event.event === "session/resume" || event.event === "session/load")).toHaveLength(0);
   expect(events.filter((event) => event.event === "session/new")).toHaveLength(1);
   const enabledPids = new Set(events.map((event) => event.pid).filter((pid) => pid !== undefined));
   expect(enabledPids.size).toBeLessThanOrEqual(2);
@@ -276,27 +267,38 @@ test("default boot: an original conversation opts into team via thread settings 
   const history = await sendTurn(threadId, "history-check:", "history-1");
   await waitTerminal(threadId, history.turn.id);
   events = readTrace(traceFile);
-  expect(events.filter((event) => event.event === "session/resume" || event.event === "session/load")).toHaveLength(1);
+  expect(events.filter((event) => event.event === "session/resume" || event.event === "session/load")).toHaveLength(0);
   expect(events.filter((event) => event.event === "session/new")).toHaveLength(1);
   const lastHistory = events.filter((event) => event.event === "history-check").at(-1);
-  expect(lastHistory?.history?.some((entry) => entry.role === "user" && entry.text.includes("warmup before opt-in"))).toBe(true);
+  expect(lastHistory?.history?.some((entry) => entry.role === "user" && entry.text.includes("ordinary question before any team switch"))).toBe(true);
   expect(lastHistory?.history?.some((entry) => entry.role === "user" && entry.text.includes("warm-enabled"))).toBe(true);
   const stablePids = new Set(events.map((event) => event.pid).filter((pid) => pid !== undefined));
   expect(stablePids.size).toBeLessThanOrEqual(2);
 
-  // Disable via CAS: next turn withdraws the tool on the same warm conversation, records nothing new.
+  // Stale CAS is still rejected when the user explicitly opts out.
+  const stale = await kernel.rpc.dispatch("threads.update", {
+    instanceId: INSTANCE,
+    threadId,
+    expectedRevision: revision - 1,
+    settings: { teamMode: false },
+  }).catch((error) => error);
+  expect(stale).toMatchObject({ code: "revision-conflict" });
+
+  // Explicit opt-out via CAS: next turn withdraws the tool on the same warm session and records nothing new.
   const disabledThread = await setTeamMode(threadId, false);
   expect(disabledThread.settings?.teamMode).toBe(false);
   const disabled = await sendTurn(threadId, `team-plan:${JSON.stringify(plan("after-disable"))}`, "disabled-1");
   await waitTerminal(threadId, disabled.turn.id);
   events = readTrace(traceFile);
   const detachEvents = events.filter((event) => event.event === "session/resume" || event.event === "session/load");
-  expect(detachEvents).toHaveLength(2);
-  expect(detachEvents[1]?.sessionId).toBe(initialSessionId);
-  expect(hasTeamServer(detachEvents[1]!)).toBe(false);
+  expect(detachEvents).toHaveLength(1);
+  expect(detachEvents[0]?.sessionId).toBe(initialSessionId);
+  expect(hasTeamServer(detachEvents[0]!)).toBe(false);
   expect(events.filter((event) => event.event === "session/new")).toHaveLength(1);
   const afterDisableFlows = events.filter((event) => event.event === "team-plan-flow");
   expect(afterDisableFlows).toHaveLength(1);
+  const disabledResult = events.filter((event) => event.event === "prompt").at(-1);
+  expect(disabledResult?.text).toContain("after-disable");
   const goalsAfterDisable = await listGoals(threadId);
   expect(goalsAfterDisable).toHaveLength(1);
   expect(goalsAfterDisable[0]?.plan?.source).toBe(`turn:${enabled.turn.id}`);
@@ -306,11 +308,15 @@ test("default boot: an original conversation opts into team via thread settings 
   const stillDisabled = await sendTurn(threadId, "history-check:", "history-2");
   await waitTerminal(threadId, stillDisabled.turn.id);
   events = readTrace(traceFile);
-  expect(events.filter((event) => event.event === "session/resume" || event.event === "session/load")).toHaveLength(2);
+  expect(events.filter((event) => event.event === "session/resume" || event.event === "session/load")).toHaveLength(1);
   const tailHistory = events.filter((event) => event.event === "history-check").at(-1);
-  expect(tailHistory?.history?.some((entry) => entry.role === "user" && entry.text.includes("warmup before opt-in"))).toBe(true);
+  expect(tailHistory?.history?.some((entry) => entry.role === "user" && entry.text.includes("ordinary question before any team switch"))).toBe(true);
   expect(events.filter((event) => event.event === "session/new")).toHaveLength(1);
   expect(initialPid).toBeDefined();
+  const readThread = await kernel.rpc.dispatch("threads.get", { instanceId: INSTANCE, threadId }) as {
+    thread: { settings?: { teamMode?: boolean } };
+  };
+  expect(readThread.thread.settings?.teamMode).toBe(false);
 }, 30_000);
 
 test("enabling during an active turn does not interrupt the current answer or clear the queue, and the next turn gets the tool", async () => {
@@ -319,7 +325,8 @@ test("enabling during an active turn does not interrupt the current answer or cl
   kernel = await bootAt(root, traceFile);
   const { threadId } = await createThread();
 
-  // Warm the session without team mode.
+  // Explicitly opt out so the warm session starts without the team server.
+  await setTeamMode(threadId, false);
   const warmup = await sendTurn(threadId, "warmup active", "active-warmup");
   await waitTerminal(threadId, warmup.turn.id);
 
@@ -363,6 +370,7 @@ test("a failed team attach leaves normal chat usable, and disabling never writes
     const traceFile = join(root, "trace.ndjson");
     kernel = await bootAt(root, traceFile, ["--fail-attach-at=1", ...(mode === "load" ? ["--load-only"] : [])]);
     const { threadId } = await createThread();
+    await setTeamMode(threadId, false);
     const warm = await sendTurn(threadId, `warm before failed ${mode}`, `toggle-warm-${mode}`);
     await waitTerminal(threadId, warm.turn.id);
     const warmEvents = readTrace(traceFile);
@@ -403,6 +411,7 @@ test("disabling after a failed detach keeps chat on the same session and rejects
   // The first attach enables team; the second attach attempts to detach it and fails.
   kernel = await bootAt(root, traceFile, ["--fail-attach-at=2"]);
   const { threadId } = await createThread();
+  await setTeamMode(threadId, false);
   const warm = await sendTurn(threadId, "warm before enabling team", "detach-warm");
   await waitTerminal(threadId, warm.turn.id);
   await setTeamMode(threadId, true);
@@ -645,23 +654,7 @@ test("main.ts buildApp default boot reaches conversation opt-in with no extra te
       title: "Production conversation",
     }) as { thread: { id: string; revision: number } };
     const threadId = created.thread.id;
-    const createdTurn = await kernel.rpc.dispatch("turns.send", {
-      instanceId: localInstance,
-      threadId,
-      text: "warm main.ts",
-      requestId: "main-warm",
-    }) as { turn: { id: string } };
-    await waitTerminal(threadId, createdTurn.turn.id, localInstance);
-    const current = await kernel.rpc.dispatch("threads.get", {
-      instanceId: localInstance,
-      threadId,
-    }) as { thread: { revision: number } };
-    await kernel.rpc.dispatch("threads.update", {
-      instanceId: localInstance,
-      threadId,
-      expectedRevision: current.thread.revision,
-      settings: { teamMode: true },
-    });
+    // First turn already has the team tool by default; no settings CAS needed.
     const enabledTurn = await kernel.rpc.dispatch("turns.send", {
       instanceId: localInstance,
       threadId,

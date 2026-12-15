@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 
 import {
   parseTeamPlanInput,
+  parseTeamRoster,
   TEAM_PLAN_ROLE_LIMIT,
   TEAM_PLAN_TOOL_DEFINITION,
 } from "../../../../../src/bridge/engine/runtime/team-plan";
@@ -43,4 +44,35 @@ test("team.submit_plan describes data-only plan submission while host policy dis
   expect(description).toContain("report");
   expect(description).not.toContain("does not dispatch or start work");
   expect(description).not.toMatch(/submits? and dispatches/i);
+  expect(description).toContain("simple questions");
+  expect(description).toContain("single-step requests");
+  expect(description).toContain("without calling this tool");
+});
+
+test("teamRoster reuses team-plan id, length and data-only validation", () => {
+  expect(parseTeamRoster(undefined)).toEqual({ ok: true, roster: [] });
+  expect(parseTeamRoster([
+    { id: "dev", title: "Developer", responsibility: "Implement", templateId: "developer", memberId: "mb_member-1" },
+    { id: "review", title: "Reviewer", responsibility: "Read-only review" },
+  ])).toEqual({
+    ok: true,
+    roster: [
+      { id: "dev", title: "Developer", responsibility: "Implement", templateId: "developer", memberId: "mb_member-1" },
+      { id: "review", title: "Reviewer", responsibility: "Read-only review" },
+    ],
+  });
+  expect(parseTeamRoster(Array.from({ length: 9 }, (_, index) => ({
+    id: `role-${index}`,
+    title: `Role ${index}`,
+    responsibility: "Do work",
+  }))).ok).toBe(false);
+  expect(parseTeamRoster([{ id: "dev", title: "Dev", responsibility: "Do", prompt: "extra" }]).ok).toBe(false);
+  expect(parseTeamRoster([
+    { id: "dev", title: "Dev", responsibility: "Do" },
+    { id: "dev", title: "Again", responsibility: "Again" },
+  ]).ok).toBe(false);
+  expect(parseTeamRoster([{ id: "dev", title: "Dev", responsibility: "x".repeat(501) }]).ok).toBe(false);
+  expect(parseTeamRoster([{ id: "bad id", title: "Dev", responsibility: "Do" }]).ok).toBe(false);
+  expect(parseTeamRoster([{ id: "dev", title: "Dev", responsibility: "Do", memberId: "not valid" }]).ok).toBe(false);
+  expect(parseTeamRoster({ id: "dev" }).ok).toBe(false);
 });
