@@ -23,7 +23,8 @@ interface RoleRow {
   goal_id: string;
   role_key: string;
   title: string;
-  responsibility: string | null;
+  /** Present only in databases created before responsibility moved to team_plan_roles. */
+  responsibility?: string | null;
   member_id: string | null;
   execution_thread_id: string | null;
   execution_json: string | null;
@@ -49,6 +50,12 @@ interface PlanTaskRow {
   status: string;
 }
 
+interface PlanRoleRow {
+  goal_id: string;
+  role_key: string;
+  responsibility: string;
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS team_goals (
   id TEXT PRIMARY KEY,
@@ -67,7 +74,6 @@ CREATE TABLE IF NOT EXISTS team_roles (
   goal_id TEXT NOT NULL,
   role_key TEXT NOT NULL,
   title TEXT NOT NULL,
-  responsibility TEXT,
   member_id TEXT,
   execution_thread_id TEXT,
   execution_json TEXT,
@@ -76,6 +82,12 @@ CREATE TABLE IF NOT EXISTS team_roles (
   UNIQUE(goal_id, role_key)
 );
 CREATE INDEX IF NOT EXISTS idx_team_roles_goal ON team_roles(goal_id);
+CREATE TABLE IF NOT EXISTS team_plan_roles (
+  goal_id TEXT NOT NULL,
+  role_key TEXT NOT NULL,
+  responsibility TEXT NOT NULL,
+  PRIMARY KEY(goal_id, role_key)
+);
 CREATE TABLE IF NOT EXISTS team_plans (
   goal_id TEXT PRIMARY KEY,
   source TEXT NOT NULL,
@@ -195,14 +207,13 @@ export class TeamStore {
       );
       for (const role of input.roles) {
         this.db.run(
-          `INSERT INTO team_roles(id, goal_id, role_key, title, responsibility, member_id, execution_thread_id, execution_json, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO team_roles(id, goal_id, role_key, title, member_id, execution_thread_id, execution_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             role.id,
             role.goalId,
             role.key,
             role.title,
-            role.responsibility ?? null,
             role.memberId ?? null,
             role.executionThreadId ?? null,
             role.execution ? JSON.stringify(role.execution) : null,
@@ -210,6 +221,12 @@ export class TeamStore {
             role.updatedAt,
           ],
         );
+        if (role.responsibility !== undefined) {
+          this.db.run(
+            "INSERT INTO team_plan_roles(goal_id, role_key, responsibility) VALUES (?, ?, ?)",
+            [input.goal.id, role.key, role.responsibility],
+          );
+        }
       }
       this.writePlan(input.goal.id, input.plan, input.tasks ?? []);
     });
@@ -220,8 +237,9 @@ export class TeamStore {
     this.db.transaction(() => {
       for (const [roleKey, responsibility] of Object.entries(responsibilities)) {
         this.db.run(
-          "UPDATE team_roles SET responsibility = ?, updated_at = ? WHERE goal_id = ? AND role_key = ?",
-          [responsibility, plan.submittedAt, goalId, roleKey],
+          `INSERT INTO team_plan_roles(goal_id, role_key, responsibility) VALUES (?, ?, ?)
+           ON CONFLICT(goal_id, role_key) DO NOTHING`,
+          [goalId, roleKey, responsibility],
         );
       }
       this.writePlan(goalId, plan, tasks);
@@ -248,6 +266,7 @@ export class TeamStore {
   delete(goalId: string): void {
     this.db.transaction(() => {
       this.db.run("DELETE FROM team_roles WHERE goal_id = ?", [goalId]);
+      this.db.run("DELETE FROM team_plan_roles WHERE goal_id = ?", [goalId]);
       this.db.run("DELETE FROM team_plans WHERE goal_id = ?", [goalId]);
       this.db.run("DELETE FROM team_plan_tasks WHERE goal_id = ?", [goalId]);
       this.db.run("DELETE FROM team_goals WHERE id = ?", [goalId]);
@@ -262,10 +281,19 @@ export class TeamStore {
   }
 
   private withRoles(row: GoalRow): TeamGoal {
+    const planRoles = new Map(this.db.all<PlanRoleRow>(
+      "SELECT * FROM team_plan_roles WHERE goal_id = ?",
+      [row.id],
+    ).map((entry) => [entry.role_key, entry.responsibility] as const));
     const roles = this.db.all<RoleRow>(
       "SELECT * FROM team_roles WHERE goal_id = ? ORDER BY rowid",
       [row.id],
-    ).map(toRole);
+    ).map(toRole).map((role) => {
+      const responsibility = planRoles.get(role.key);
+      return responsibility !== undefined && responsibility !== role.responsibility
+        ? { ...role, responsibility }
+        : role;
+    });
     const planRow = this.db.get<PlanRow>("SELECT * FROM team_plans WHERE goal_id = ?", [row.id]);
     const tasks = this.db.all<PlanTaskRow>(
       "SELECT * FROM team_plan_tasks WHERE goal_id = ? ORDER BY rowid",
