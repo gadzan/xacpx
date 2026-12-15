@@ -175,7 +175,7 @@ describe("ThreadSidebar attention filter", () => {
 
   it("keeps a queued-only session visible in a folded group preview", async () => {
     const { wrapper } = await mountSidebar();
-    await wrapper.get('[data-test="session-group-toggle"][data-group-key="w1:codex"]').trigger("click");
+    await wrapper.get('[data-test="session-group-toggle"][data-group-key="w1"]').trigger("click");
     await flushPromises();
     expect(wrapper.find('[data-test="thread-row-queued-session"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="thread-row-quiet-session"]').exists()).toBe(false);

@@ -394,15 +394,17 @@ describe("ThreadSidebar navigation", () => {
     expect(wrapper.get('[data-test="thread-delete"]').text()).toContain("Delete thread");
   });
 
-  it("groups sessions by machine, workspace and Agent, with independent archive and pagination controls", async () => {
+  it("groups sessions by machine and workspace, without splitting one project by Agent", async () => {
     const { wrapper } = await mountSidebar({ paginateSessions: true });
 
     const machine = wrapper.get('[data-sidebar-section="sessions"][data-instance-id="i1"]');
     expect(machine.get(".thread-instance-name").text()).toBe("Laptop");
     expect(machine.findAll('[data-test="session-group-toggle"]')).toHaveLength(1);
-    expect(machine.get('[data-test="session-group-toggle"]').attributes("data-group-key")).toBe("w1:codex");
-    expect(machine.text()).toContain("repo");
-    expect(machine.text()).toContain("codex");
+    expect(machine.get('[data-test="session-group-toggle"]').attributes("data-group-key")).toBe("w1");
+    const groupHeader = machine.get('[data-test="session-group-toggle"]');
+    expect(groupHeader.text()).toContain("repo");
+    expect(groupHeader.text()).not.toContain("codex");
+    expect(groupHeader.find(".thread-session-group-agent").exists()).toBe(false);
     expect(wrapper.find('[data-test="thread-row-session-old"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="thread-row-session-new"]').exists()).toBe(false);
 
@@ -425,19 +427,25 @@ describe("ThreadSidebar navigation", () => {
     expect(machine.find('[data-test="session-load-more"]').exists()).toBe(false);
   });
 
-  it("keeps archived sessions collapsed behind a per-group control and can collapse a group", async () => {
+  it("collects archived sessions into one collapsed bottom row independent of project groups", async () => {
     const { wrapper } = await mountSidebar();
 
     expect(wrapper.findAll('[data-test="session-group-toggle"]').length).toBe(3);
     expect(wrapper.text()).toContain("repo");
     expect(wrapper.text()).toContain("docs");
+    const bottom = wrapper.get('[data-test="archived-sessions"]');
+    expect(bottom.text()).toContain("Archived (1)");
     expect(wrapper.find('[data-test="thread-row-session-archived"]').exists()).toBe(false);
 
-    await wrapper.get('[data-test="archive-toggle"][data-group-key="w1:codex"]').trigger("click");
+    await wrapper.get('[data-test="archive-toggle"]').trigger("click");
+    expect(wrapper.find('[data-test="thread-row-session-archived"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="thread-row-session-archived"]').text()).toContain("Laptop · repo");
+
+    await wrapper.get('[data-test="session-group-toggle"][data-group-key="w1"]').trigger("click");
+    expect(wrapper.find('[data-test="thread-row-session-old"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="thread-row-session-archived"]').exists()).toBe(true);
 
-    await wrapper.get('[data-test="session-group-toggle"][data-group-key="w1:codex"]').trigger("click");
-    expect(wrapper.find('[data-test="thread-row-session-old"]').exists()).toBe(false);
+    await wrapper.get('[data-test="archive-toggle"]').trigger("click");
     expect(wrapper.find('[data-test="thread-row-session-archived"]').exists()).toBe(false);
   });
 
@@ -838,11 +846,11 @@ describe("ThreadSidebar pins and badges", () => {  it("pins a session first, per
     await wrapper.get('[data-test="plugin-badge"]').trigger("click");
     expect(wrapper.emitted("open")).toBeUndefined();
 
-    await wrapper.get('[data-test="plugin-group-toggle"][data-group-key="w1:codex"]').trigger("click");
+    await wrapper.get('[data-test="plugin-group-toggle"][data-group-key="w1"]').trigger("click");
     await flushPromises();
     await nextTick();
     expect(wrapper.find('[data-test="thread-row-session-old"]').exists()).toBe(true);
-    expect(wrapper.get('[data-test="plugin-group-toggle"][data-group-key="w1:codex"]').text()).toBe("group:false");
+    expect(wrapper.get('[data-test="plugin-group-toggle"][data-group-key="w1"]').text()).toBe("group:false");
 
     await wrapper.get('[data-test="plugin-mode"]').trigger("click");
     await nextTick();
@@ -882,5 +890,85 @@ describe("ThreadSidebar pins and badges", () => {  it("pins a session first, per
     const action = row.get('[data-test="plugin-thread-action"]');
     expect(action.element.closest('[data-test="thread-row-menu-panel"]')).not.toBeNull();
     host.dispose();
+  });
+});
+
+describe("ThreadSidebar Cindy-style session structure", () => {
+  async function mountWithThreads(threads: ReturnType<typeof makeThread>[], instances = [makeRuntimeStatus("i1", { online: true, name: "Laptop" })], workspaces = [{ ...makeWorkspace("w1"), name: "repo" }, { ...makeWorkspace("w2"), name: "docs" }]) {
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances }),
+      "threads.list": (input) => {
+        const kind = (input as { kind?: string }).kind;
+        return { items: threads.filter((thread) => thread.kind === kind) };
+      },
+      "workspaces.list": () => ({ workspaces }),
+      "interactions.list": () => ({ interactions: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadSidebar, { props: { store, locale: "en" } });
+    wrappers.push(wrapper);
+    await flushPromises();
+    await flushPromises();
+    return { wrapper, fake, store };
+  }
+
+  it("drops redundant instance headers for a single machine and moves session creation into the section head", async () => {
+    const { wrapper } = await mountWithThreads([
+      makeThread({ id: "single-session", title: "Single session", kind: "session", workspaceId: "w1", nextSeq: 1 }),
+      makeThread({ id: "single-bot", title: "Single bot", kind: "direct", profileId: "codex", workspaceId: "w1", nextSeq: 1 }),
+    ]);
+
+    expect(wrapper.find('.thread-instance-toggle').exists()).toBe(false);
+    expect(wrapper.find('[data-sidebar-section="bots"] .thread-instance-header').exists()).toBe(false);
+    expect(wrapper.find('[data-sidebar-section="sessions"] .thread-instance-header').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-row-single-bot"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-row-single-session"]').exists()).toBe(true);
+
+    const create = wrapper.get('[data-test="thread-sidebar-new-i1"]');
+    expect(create.element.closest(".thread-sidebar-section-head")).not.toBeNull();
+    await create.trigger("click");
+    expect(wrapper.emitted("create")?.at(-1)?.[0]).toEqual({ instanceId: "i1", kind: "session" });
+    expect(wrapper.find('[data-test="sidebar-bots-create-trigger"]').element.closest(".thread-sidebar-section-head")).not.toBeNull();
+  });
+
+  it("keeps lightweight instance headers for multiple machines", async () => {
+    const { wrapper } = await mountSidebar();
+    const bots = wrapper.get('[data-sidebar-section="bots"][data-instance-id="i1"]');
+    const sessions = wrapper.get('[data-sidebar-section="sessions"][data-instance-id="i1"]');
+    expect(bots.find(".thread-instance-toggle").exists()).toBe(true);
+    expect(sessions.find(".thread-instance-toggle").exists()).toBe(true);
+    expect(sessions.get(".thread-instance-name").text()).toBe("Laptop");
+    expect(sessions.get('[data-test="thread-sidebar-new-i1"]').element.closest(".thread-instance-header")).not.toBeNull();
+  });
+
+  it("merges one project across Agents, drops archived-only projects from active groups, and collects archives at the bottom", async () => {
+    const { wrapper } = await mountWithThreads([
+      makeThread({ id: "s-codex", title: "Codex work", kind: "session", workspaceId: "w1", executionDriver: "codex", updatedAt: "2026-12-05T00:00:00.000Z", nextSeq: 1 }),
+      makeThread({ id: "s-claude", title: "Claude work", kind: "session", workspaceId: "w1", switchTarget: { agent: "claude" }, updatedAt: "2026-12-04T00:00:00.000Z", nextSeq: 1 }),
+      makeThread({ id: "s-arch-repo", title: "Repo archive", kind: "session", status: "archived", workspaceId: "w1", updatedAt: "2026-12-03T00:00:00.000Z", nextSeq: 1 }),
+      makeThread({ id: "s-arch-docs", title: "Docs archive", kind: "session", status: "archived", workspaceId: "w2", updatedAt: "2026-12-02T00:00:00.000Z", nextSeq: 1 }),
+    ]);
+
+    const groups = wrapper.findAll('[data-test="session-group-toggle"]');
+    expect(groups).toHaveLength(1);
+    expect(groups[0]!.attributes("data-group-key")).toBe("w1");
+    expect(groups[0]!.text()).toContain("repo");
+    expect(groups[0]!.text()).toContain("2");
+    expect(groups[0]!.text()).not.toContain("codex");
+    expect(groups[0]!.text()).not.toContain("claude");
+    expect(wrapper.find('.thread-session-group[data-group-key="w2"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-row-s-codex"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-row-s-claude"]').exists()).toBe(true);
+
+    const archived = wrapper.get('[data-test="archived-sessions"]');
+    expect(archived.text()).toContain("Archived (2)");
+    expect(wrapper.find('[data-test="thread-row-s-arch-repo"]').exists()).toBe(false);
+    await wrapper.get('[data-test="archive-toggle"]').trigger("click");
+    const archivedList = wrapper.get('[data-test="archived-sessions-list"]');
+    expect(archivedList.find('[data-test="thread-row-s-arch-repo"]').exists()).toBe(true);
+    expect(archivedList.find('[data-test="thread-row-s-arch-docs"]').exists()).toBe(true);
+    expect(archivedList.get('[data-test="thread-row-s-arch-docs"]').text()).toContain("docs");
+    const scrollChildren = Array.from(wrapper.get(".thread-sidebar-scroll").element.children);
+    expect(scrollChildren.at(-1)?.textContent).toContain("Archived (2)");
   });
 });
