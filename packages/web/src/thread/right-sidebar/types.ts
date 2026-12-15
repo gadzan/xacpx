@@ -8,6 +8,7 @@ export type RightSidebarTabKind =
   | "terminal"
   | "split-thread"
   | "collab"
+  | "team"
   | "review"
   | "background-tasks"
   | "side-chat";

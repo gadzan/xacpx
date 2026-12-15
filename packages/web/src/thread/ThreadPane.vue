@@ -42,6 +42,10 @@ import { COMPLETION_PEER_KINDS, peerOfThread, peerThreadsFor } from "../lib/comp
 import BotSettingsDrawer from "../components/BotSettingsDrawer.vue";
 import CollabHubDrawer from "../components/CollabHubDrawer.vue";
 import { COLLAB_HOST_KEY } from "./collab-host";
+import { TEAM_HOST_KEY } from "./team-host";
+import { ensureTeamAvailability, teamAvailabilityFor } from "./team-availability";
+import { isSafeLocation } from "../lib/safe-session";
+import { isRemoteTeamThread } from "./team-model";
 import BotRemovalDialog from "../components/BotRemovalDialog.vue";
 import BotEmptyState from "../components/BotEmptyState.vue";
 import GroupSettingsDrawer from "../components/GroupSettingsDrawer.vue";
@@ -79,6 +83,7 @@ const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 /** When the workbench shell can host collaboration in a right-sidebar tab it
  *  provides this; the pane then never opens its own drawer beside it. */
 const openCollabInHost = inject(COLLAB_HOST_KEY, null);
+const openTeamInHost = inject(TEAM_HOST_KEY, null);
 const composerError = ref<string | null>(null);
 /** Turn whose failed-prompt retry is in flight; non-null blocks a second. */
 const retryingTurnId = ref<string | null>(null);
@@ -118,6 +123,22 @@ const copy = (en: string, zhText: string) => (zh.value ? zhText : en);
 const { t: i18nT } = useI18n();
 
 const pane = computed(() => store.pane(props.scope));
+/** Rescue/safe mode never probes Team availability or exposes Team entries. */
+const teamProbingDisabled = computed(() => (
+  pluginHost?.safeMode === true
+  || (typeof window !== "undefined" && isSafeLocation(
+    window.location.pathname,
+    new URLSearchParams(window.location.search).get("safe"),
+  ))
+));
+const teamEntryAvailable = computed(() => (
+  !teamProbingDisabled.value
+  && teamAvailabilityFor(props.scope.instanceId) === "available"
+  && !isRemoteTeamThread(pane.value?.thread, props.scope.instanceId)
+));
+watch(() => props.scope.instanceId, (instanceId) => {
+  if (instanceId && !teamProbingDisabled.value) void ensureTeamAvailability(store, instanceId, props.scope.threadId);
+}, { immediate: true });
 const switchError = computed(() => pane.value?.switchError ?? pane.value?.error ?? null);
 const commands = computed<ThreadCommandSummary[]>(() => store.commandsFor(props.scope.instanceId));
 const kind = computed(() => pane.value?.thread?.kind ?? "session");
@@ -1001,6 +1022,11 @@ function togglePersona(): void {
   showPersona.value = !showPersona.value;
 }
 
+function openTeam(): void {
+  if (!pane.value?.thread) return;
+  openTeamInHost?.(props.scope);
+}
+
 function openCollab(): void {
   if (!pane.value?.thread) return;
   if (openCollabInHost?.(props.scope) === true) {
@@ -1153,6 +1179,7 @@ function botRemoved(): void {
       :usage-source="usageSource"
       :group-topic="isGroupTopic"
       :group-unknown="kind === 'topic' && !parentResolved"
+      :team-available="teamEntryAvailable"
       @usage="toggleUsage"
       @switch="switchTo"
       @cancel-switch="cancelSwitch"
@@ -1168,6 +1195,7 @@ function botRemoved(): void {
       @roundtable="openGroupView('roundtable')"
       @trace="openTrace()"
       @collab="openCollab"
+      @team="openTeam"
       @export-markdown="exportMarkdown"
       @copy-markdown="copyMarkdown"
       :locale="locale"

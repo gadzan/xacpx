@@ -14,6 +14,19 @@ import ThreadDialog from "./ThreadDialog.vue";
 import PluginsPanel from "./PluginsPanel.vue";
 import PluginSlot from "./PluginSlot.vue";
 import { COLLAB_HOST_KEY } from "./collab-host";
+import { TEAM_HOST_KEY } from "./team-host";
+import { isSafeLocation } from "../lib/safe-session";
+import { isRemoteTeamThread, teamModeEnabled } from "./team-model";
+import {
+  cachedTeamManifestSignature,
+  ensureTeamAvailability,
+  refreshTeamAvailability,
+  resetTeamAvailability,
+  setTeamAvailability,
+  setTeamAvailabilityBlocked,
+  teamAvailabilityFor,
+  teamManifestAvailability,
+} from "./team-availability";
 import { PluginUIHost, PLUGIN_UI_HOST_KEY, ensureSharedPluginUIHost, type WorkbenchState } from "./plugin-ui";
 import { applyHostMetadata } from "./host-metadata";
 import ThreadTerminal from "./ThreadTerminal.vue";
@@ -23,6 +36,7 @@ import ReviewTabBody from "./right-sidebar/tabs/ReviewTabBody.vue";
 import BackgroundTasksTabBody from "./right-sidebar/tabs/BackgroundTasksTabBody.vue";
 import SideChatTabBody from "./right-sidebar/tabs/SideChatTabBody.vue";
 import CollabTabBody from "./right-sidebar/tabs/CollabTabBody.vue";
+import TeamPanelBody from "./right-sidebar/tabs/TeamPanelBody.vue";
 import SplitThreadTabBody from "./right-sidebar/tabs/SplitThreadTabBody.vue";
 import {
   RightSidebarShell,
@@ -146,6 +160,14 @@ const authGate = computed(() => Boolean(
 const canManageInstances = computed(() => Boolean(
   runtime?.config.hostMode === "relay" && runtime.config.capabilities.pairing,
 ));
+/** Host-level safe mode or the URL rescue path; set before any watcher/probe
+ *  runs so rescue/safe mode never requests plugin assets or Team RPCs. */
+const safeMode = props.safeMode || (typeof window !== "undefined" && isSafeLocation(
+  window.location.pathname,
+  new URLSearchParams(window.location.search).get("safe"),
+));
+resetTeamAvailability();
+setTeamAvailabilityBlocked(safeMode);
 
 function applyTheme(next: boolean): void {
   dark.value = next;
@@ -198,6 +220,7 @@ const collabStash = new Map<string, { draft?: unknown; lastReceipt?: unknown }>(
 watch(() => store.recentNamespace(), () => {
   clearAllCenterTabs();
   collabStash.clear();
+  resetTeamAvailability();
 });
 
 onMounted(async () => {
@@ -233,6 +256,8 @@ const sidebarCollapsed = ref(false);
 const mobileSidebarOpen = ref(false);
 const mobileActionsOpen = ref(false);
 const mobileDetailsOpen = ref(false);
+const mobileTeamOpen = ref(false);
+const mobileTeamToken = ref<number | null>(null);
 const shellRoot = ref<HTMLElement | null>(null);
 const detailsDrawer = ref<"sessions" | "files" | ToolKind | null>(null);
 const detailsDrawerOpen = computed(() => {
@@ -544,6 +569,7 @@ function onRsbActivate(tabId: string): void {
 }
 
 function onRsbClose(tabId: string): void {
+  clearTeamActivation(tabId);
   if (tabId.startsWith("terminal:")) {
     closeTerminalTabById(tabId);
     return;
@@ -678,6 +704,138 @@ function openCollabTab(scope: ThreadScope): boolean {
   return true;
 }
 provide(COLLAB_HOST_KEY, openCollabTab);
+
+/** Conversation-level Team entry: one right-sidebar tab on desktop, one
+ *  bottom sheet on mobile. A click hands the panel a one-shot activation token;
+ *  the host clears it once consumed, the scope changes, or the surface closes. */
+const teamActivation = ref<Record<string, number>>({});
+let teamActivationSeq = 0;
+
+const teamInstances = computed(() => {
+  const ids = new Set<string>();
+  const active = activeScope.value;
+  if (active) ids.add(active.instanceId);
+  for (const pane of panes.value) ids.add(pane.instanceId);
+  return [...ids];
+});
+const activeTeamAvailability = computed(() => teamAvailabilityFor(activeScope.value?.instanceId));
+const activeTeamThread = computed(() => activeScope.value ? store.pane(activeScope.value)?.thread ?? null : null);
+const activeTeamRemote = computed(() => isRemoteTeamThread(activeTeamThread.value, activeScope.value?.instanceId));
+const teamAvailable = computed(() => activeTeamAvailability.value === "available" && !activeTeamRemote.value);
+
+const probedTeamInstances = new Set<string>();
+watch(teamInstances, (ids) => {
+  if (safeMode) return;
+  for (const instanceId of ids) {
+    if (probedTeamInstances.has(instanceId)) continue;
+    probedTeamInstances.add(instanceId);
+    void refreshTeamAvailability(store, instanceId, { threadId: activeScope.value?.threadId });
+  }
+}, { immediate: true });
+
+const unsubscribeTeamReconnect = store.onReconnect(() => {
+  if (safeMode) return;
+  // The store's resync and PluginUIHost already refresh plugins.list and update
+  // the manifest cells; consume any cached manifest without a redundant probe.
+  // Refreshed cells flow through teamManifestStates below.
+  for (const instanceId of teamInstances.value) {
+    const signature = cachedTeamManifestSignature(store, instanceId);
+    if (signature !== undefined) setTeamAvailability(instanceId, teamManifestAvailability(signature));
+  }
+});
+onBeforeUnmount(() => {
+  unsubscribeTeamReconnect();
+  setTeamAvailabilityBlocked(false);
+  resetTeamAvailability();
+});
+
+watch(() => activeScope.value?.instanceId, (instanceId) => {
+  if (instanceId && !safeMode) void refreshTeamAvailability(store, instanceId, { threadId: activeScope.value?.threadId });
+});
+
+const teamManifestStates = computed<Record<string, string>>(() => {
+  const states: Record<string, string> = {};
+  for (const instanceId of teamInstances.value) {
+    states[instanceId] = cachedTeamManifestSignature(store, instanceId) ?? "missing";
+  }
+  return states;
+});
+
+watch(teamManifestStates, (next, previous) => {
+  if (safeMode || !previous) return;
+  for (const instanceId of teamInstances.value) {
+    if (next[instanceId] === previous[instanceId]) continue;
+    setTeamAvailability(instanceId, teamManifestAvailability(next[instanceId] ?? "missing"));
+  }
+}, { deep: true });
+
+watch(() => store.recentNamespace(), () => {
+  teamActivation.value = {};
+  mobileTeamToken.value = null;
+  if (safeMode) return;
+  for (const instanceId of teamInstances.value) void ensureTeamAvailability(store, instanceId, activeScope.value?.threadId);
+});
+
+watch(
+  () => (activeScope.value ? scopeKey(activeScope.value) : ""),
+  (next, previous) => {
+    if (previous === undefined || next === previous) return;
+    teamActivation.value = {};
+    mobileTeamToken.value = null;
+  },
+  { flush: "sync" },
+);
+
+function clearTeamActivation(tabId: string, token?: number): void {
+  if (tabId === "mobile-team") {
+    if (token === undefined || mobileTeamToken.value === token) mobileTeamToken.value = null;
+    return;
+  }
+  const current = teamActivation.value[tabId];
+  if (current === undefined || (token !== undefined && current !== token)) return;
+  const next = { ...teamActivation.value };
+  delete next[tabId];
+  teamActivation.value = next;
+}
+
+function onTeamActivationConsumed(payload: { tabId: string; token: number }): void {
+  clearTeamActivation(payload.tabId, payload.token);
+}
+
+function closeMobileTeamSheet(): void {
+  clearTeamActivation("mobile-team");
+  mobileTeamToken.value = null;
+  mobileTeamOpen.value = false;
+}
+
+function openTeamHost(scope: ThreadScope): boolean {
+  if (safeMode || !panes.value.some((pane) => sameScope(pane, scope))) return false;
+  const key = scopeKey(scope);
+  if (isMobile.value) {
+    if (!activeScope.value || scopeKey(activeScope.value) !== key) openScope(scope);
+    activeTerminalId.value = null;
+    teamActivationSeq += 1;
+    mobileTeamToken.value = teamActivationSeq;
+    mobileTeamOpen.value = true;
+    return true;
+  }
+  if (!activeScope.value || scopeKey(activeScope.value) !== key) openScope(scope);
+  activeTerminalId.value = null;
+  const existing = rightSidebarSession(key).tabs.find((tab) => tab.kind === "team");
+  const tabId = existing
+    ? (activateRightSidebarTab(key, existing.id), existing.id)
+    : addRightSidebarTab(key, "team").id;
+  teamActivationSeq += 1;
+  teamActivation.value = { ...teamActivation.value, [tabId]: teamActivationSeq };
+  openRightSidebarPanel();
+  return true;
+}
+provide(TEAM_HOST_KEY, openTeamHost);
+
+function openActiveTeam(): void {
+  if (!activeScope.value || safeMode) return;
+  openTeamHost(activeScope.value);
+}
 
 function onRsbResize(width: number): void {
   // Streaming a drag: update memory only, one storage write per drag.
@@ -925,11 +1083,6 @@ const mobileHomeList = computed(() => mobileHomeIdle.value
 const showHomeEmpty = computed(() => isMobile.value ? homeEmptySurface.value : !mobileHomeList.value);
 const sidebarVisible = computed(() => isMobile.value ? mobileHomeList.value || mobileSidebarOpen.value : !sidebarCollapsed.value);
 const mobileBarVisible = computed(() => isMobile.value && (mobileChrome.value || !hasPanes.value));
-const safeMode = props.safeMode || (typeof window !== "undefined" && (
-  new URLSearchParams(window.location.search).get("safe") === "1"
-  || window.location.pathname === "/__rescue"
-  || window.location.pathname.startsWith("/__rescue/")
-));
 const rollbackParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : new URLSearchParams();
 const showWebShellRollback = computed(() => safeMode && rollbackParams.get("webShellRollback") === "1");
 const rollbackReason = rollbackParams.get("reason") ?? "";
@@ -2140,10 +2293,13 @@ onBeforeUnmount(() => {
         :avatar="activeAvatar"
         :members="activeMembers"
         :back-disabled="backInFlight"
+        :team-available="teamAvailable"
+        :team-enabled="activeThread ? teamModeEnabled(activeThread) : false"
         @back="navigateBack"
         @quick-switch="mobileActionsOpen = false; quickSwitchOpen = true"
         @search="openPalette"
         @inbox="mobileActionsOpen = false; inboxOpen = !inboxOpen"
+        @team="openActiveTeam"
         @more="hasPanes ? (mobileDetailsOpen = true) : (mobileActionsOpen = true)"
       />
       <MobileConnStrip v-if="isMobile && mobileChrome" :status="connection.status.value" :locale="activeLocale" :retry="retryConnection" />
@@ -2330,6 +2486,7 @@ onBeforeUnmount(() => {
             :maximized="rsbMaximized"
             :locale="activeLocale"
             :has-scope="Boolean(activeScope)"
+            :hidden-kinds="teamAvailable ? [] : ['team']"
             @activate="onRsbActivate"
             @close="onRsbClose"
             @close-others="onRsbCloseOthers"
@@ -2419,6 +2576,18 @@ onBeforeUnmount(() => {
                   @patch-state="patchState"
                   @title-change="changeTitle"
                   @open-scope="openScope($event)"
+                />
+              </div>
+              <div v-else-if="tab.kind === 'team'" class="rsb-tab-body" data-test="right-sidebar-team">
+                <TeamPanelBody
+                  :store="store"
+                  :scope="activeScope"
+                  :tab-id="tab.id"
+                  :active="tab.id === rsbActiveTabId"
+                  :locale="activeLocale"
+                  :state="tab.state"
+                  :activation-token="teamActivation[tab.id] ?? null"
+                  @activation-consumed="onTeamActivationConsumed"
                 />
               </div>
               <div v-else-if="tab.kind === 'split-thread'" class="rsb-tab-body" data-test="right-sidebar-split-thread">
@@ -2513,6 +2682,24 @@ onBeforeUnmount(() => {
     <ScheduledTasksPanel v-if="tasksOpen" :store="store" :locale="activeLocale" :instance-id="activeScope?.instanceId" @close="tasksOpen = false" @open-thread="openScope($event); tasksOpen = false" />
     <ManageInstanceDialog v-if="manageInstanceId" :store="store" :instance-id="manageInstanceId" :locale="activeLocale" :initial-tab="manageInitialTab" :relay-managed="canManageInstances" @close="manageInstanceId = null" @changed="instanceChanged" @removed="instanceRemoved" />
     <QuickSwitchSheet v-if="quickSwitchOpen" :store="store" :locale="activeLocale" :active-scope="activeScope" @close="quickSwitchOpen = false" @select-scope="openScope($event); quickSwitchOpen = false" />
+    <MobileSheet
+      v-if="isMobile && mobileTeamOpen && activeScope"
+      :title="activeLocale === 'zh' ? '团队' : 'Team'"
+      test-id="mobile-team-sheet"
+      :locale="activeLocale"
+      @close="closeMobileTeamSheet"
+    >
+      <TeamPanelBody
+        :store="store"
+        :scope="activeScope"
+        tab-id="mobile-team"
+        :active="true"
+        :locale="activeLocale"
+        :activation-token="mobileTeamToken"
+        @activation-consumed="onTeamActivationConsumed"
+      />
+    </MobileSheet>
+
     <MobileSheet
       v-if="isMobile && !hasPanes && mobileActionsOpen"
       :title="activeLocale === 'zh' ? '快捷操作' : 'Quick actions'"

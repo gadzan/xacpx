@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { ArrowLeft, ChevronDown, Inbox, MoreHorizontal, Search } from "lucide-vue-next";
+import { ArrowLeft, ChevronDown, Inbox, MoreHorizontal, Search, UsersRound } from "lucide-vue-next";
 import type { BotAvatarConfig } from "../lib/bot-avatar/types";
 import AgentIcon from "./AgentIcon.vue";
 import BotAvatar from "./BotAvatar.vue";
@@ -31,14 +31,17 @@ const props = withDefaults(defineProps<{
   members?: AvatarMember[];
   /** Per-conversation activity; connection status above describes the instance. */
   activity?: "idle" | "running" | "pending";
-}>(), { locale: "en", pageIndex: 0, pageCount: 1, inboxCount: 0, backDisabled: false, home: false, status: "online", activity: "idle" });
-const emit = defineEmits<{ back: []; "quick-switch": []; search: []; inbox: []; more: [] }>();
+  /** Confirmed team plugin availability; hides the entry when false. */
+  teamAvailable?: boolean;
+  teamEnabled?: boolean;
+}>(), { locale: "en", pageIndex: 0, pageCount: 1, inboxCount: 0, backDisabled: false, home: false, status: "online", activity: "idle", teamAvailable: false, teamEnabled: false });
+const emit = defineEmits<{ back: []; "quick-switch": []; search: []; inbox: []; more: []; team: [] }>();
 const zh = computed(() => props.locale.startsWith("zh"));
 const pageLabel = computed(() => props.pageCount > 1 ? `${props.pageIndex + 1} / ${props.pageCount}` : "");
 const disabledMembers = computed(() => (props.members ?? []).filter((member) => member.enabled === false || member.retired === true).length);
 const labels = computed(() => zh.value
-  ? { back: "返回", switch: "快速切换会话", search: "快速跳转", inbox: "待你处理", more: "更多操作", running: "正在运行", pending: "等待确认" }
-  : { back: "Back", switch: "Quick switch conversation", search: "Quick jump", inbox: "Needs you", more: "More actions", running: "Running", pending: "Needs confirmation" });
+  ? { back: "返回", switch: "快速切换会话", search: "快速跳转", inbox: "待你处理", more: "更多操作", team: "团队", running: "正在运行", pending: "等待确认" }
+  : { back: "Back", switch: "Quick switch conversation", search: "Quick jump", inbox: "Needs you", more: "More actions", team: "Team", running: "Running", pending: "Needs confirmation" });
 const activityLabel = computed(() => props.activity === "running" ? labels.value.running : labels.value.pending);
 </script>
 
@@ -142,6 +145,17 @@ const activityLabel = computed(() => props.activity === "running" ? labels.value
       </button>
       <span class="mobile-session-trailing">
         <button
+          v-if="teamAvailable"
+          type="button"
+          class="glass-control mobile-session-circle mobile-session-team"
+          :class="{ 'is-active': teamEnabled }"
+          data-test="mobile-team-open"
+          :aria-label="labels.team"
+          :title="labels.team"
+          :aria-pressed="teamEnabled"
+          @click="emit('team')"
+        ><UsersRound :size="19" /></button>
+        <button
           type="button"
           class="glass-control mobile-session-circle"
           data-test="mobile-more"
@@ -172,7 +186,7 @@ const activityLabel = computed(() => props.activity === "running" ? labels.value
 }
 .mobile-session-bar.is-conversation {
   display: grid;
-  grid-template-columns: 2.75rem minmax(0, 1fr) 2.75rem;
+  grid-template-columns: 2.75rem minmax(0, 1fr) auto;
   min-width: 0;
 }
 .mobile-session-bar.is-conversation .mobile-session-title { width: 100%; }
@@ -322,12 +336,16 @@ const activityLabel = computed(() => props.activity === "running" ? labels.value
 .mobile-session-trailing {
   display: flex;
   flex: none;
-  width: 2.75rem;
+  width: auto;
   min-width: 2.75rem;
   align-items: center;
-  justify-content: center;
-  gap: 0.375rem;
+  justify-content: flex-end;
+  gap: 0.25rem;
   pointer-events: none;
+}
+.mobile-session-team.is-active {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
 }
 .mobile-session-trailing > * { pointer-events: auto; }
 .mobile-session-page {

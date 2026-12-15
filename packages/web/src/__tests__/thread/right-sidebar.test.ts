@@ -65,7 +65,7 @@ afterEach(() => {
 });
 
 describe("right sidebar registry", () => {
-  it("registers all seven kinds in menu order with the right singleton rules", () => {
+  it("registers all eight kinds in menu order with the right singleton rules", () => {
     const kinds = listTabKinds();
     expect(kinds.map((meta) => meta.kind)).toEqual([
       "file-browser",
@@ -74,14 +74,16 @@ describe("right sidebar registry", () => {
       "background-tasks",
       "side-chat",
       "collab",
+      "team",
       "split-thread",
     ]);
-    expect(kinds.map((meta) => meta.order)).toEqual([10, 20, 30, 40, 50, 60, 70]);
+    expect(kinds.map((meta) => meta.order)).toEqual([10, 20, 30, 40, 50, 60, 65, 70]);
     expect(kinds.filter((meta) => meta.singleton).map((meta) => meta.kind)).toEqual([
       "file-browser",
       "review",
       "background-tasks",
       "collab",
+      "team",
     ]);
     for (const meta of kinds) {
       expect(meta.labelEn.length).toBeGreaterThan(0);
@@ -93,6 +95,8 @@ describe("right sidebar registry", () => {
     expect(getTabKind("background-tasks")?.labelEn).toBe("Tasks");
     expect(getTabKind("side-chat")?.labelEn).toBe("Side chat");
     expect(getTabKind("collab")?.labelEn).toBe("Collab");
+    expect(getTabKind("team")?.labelEn).toBe("Team");
+    expect(getTabKind("team")?.labelZh).toBe("团队");
     expect(getTabKind("split-thread")?.labelEn).toBe("Split thread");
   });
 });

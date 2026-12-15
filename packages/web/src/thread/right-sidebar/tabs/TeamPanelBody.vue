@@ -1,0 +1,1214 @@
+<script setup lang="ts">
+import { computed, inject, onBeforeUnmount, ref, watch } from "vue";
+import { useI18n } from "vue-i18n";
+import { RefreshCw, UsersRound } from "lucide-vue-next";
+import type { Thread, Workspace } from "@ganglion/xacpx-relay-protocol";
+import { scopeKey, type ThreadEngine, type ThreadScope } from "../../store";
+import {
+  goalBatchReports,
+  goalForThread,
+  goalPlanSummaries,
+  goalProgressIsActive,
+  goalRoles,
+  goalTasks,
+  isRemoteTeamThread,
+  normalizeTeamProgress,
+  taskDisplayStatus,
+  teamModeEnabled,
+  teamProjectState,
+  type TeamGoalView,
+  type TeamProgressView,
+  type TeamTaskView,
+  type TeamWorkspaceOption,
+} from "../../team-model";
+import {
+  markTeamAvailable,
+  markTeamUnavailable,
+  refreshTeamAvailability,
+  teamAvailabilityFor,
+  type TeamPluginAvailability,
+} from "../../team-availability";
+import { rpcCode, rpcMessage } from "../../../lib/workspace-files";
+import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../../plugin-ui";
+import { isSafeLocation } from "../../../lib/safe-session";
+
+const props = withDefaults(defineProps<{
+  store: ThreadEngine;
+  scope: ThreadScope | null;
+  tabId?: string;
+  active?: boolean;
+  locale?: string;
+  state?: Record<string, unknown>;
+  /** A host entry click asks the fresh panel to perform the one-step enable. */
+  activationToken?: string | number | null;
+}>(), {
+  tabId: "team",
+  active: true,
+  locale: "en",
+  state: () => ({}),
+  activationToken: null,
+});
+
+const emit = defineEmits<{
+  "activation-consumed": [payload: { tabId: string; token: number }];
+}>();
+
+const { t } = useI18n();
+const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
+const safeMode = computed(() => (
+  pluginHost?.safeMode === true
+  || (typeof window !== "undefined" && isSafeLocation(
+    window.location.pathname,
+    new URLSearchParams(window.location.search).get("safe"),
+  ))
+));
+const TEAM_LIVE_REFRESH_MS = 1000;
+
+const loading = ref(true);
+const saving = ref(false);
+const goalsLoading = ref(false);
+const goalsError = ref("");
+const loadError = ref("");
+const workspaces = ref<Workspace[]>([]);
+const goals = ref<TeamGoalView[]>([]);
+const progress = ref<TeamProgressView | null>(null);
+const progressUnavailable = ref(false);
+const selectedWorkspaceId = ref("");
+const notice = ref<{ tone: "error" | "info"; kind?: "conflict" | "generic"; text: string } | null>(null);
+
+let loadEpoch = 0;
+let goalsEpoch = 0;
+let writeEpoch = 0;
+let disposed = false;
+let handledActivation: string | null = null;
+let liveTimer: ReturnType<typeof setInterval> | null = null;
+let liveInFlight = false;
+let liveQueued = false;
+
+const thread = computed<Thread | null>(() => (
+  props.scope ? props.store.pane(props.scope)?.thread ?? null : null
+));
+const enabled = computed(() => teamModeEnabled(thread.value));
+const remoteUnavailable = computed(() => isRemoteTeamThread(thread.value, props.scope?.instanceId));
+const pluginAvailability = computed<TeamPluginAvailability>(() => (
+  safeMode.value ? "unavailable" : teamAvailabilityFor(props.scope?.instanceId)
+));
+const pluginAvailable = computed<boolean | null>(() => {
+  if (remoteUnavailable.value || safeMode.value) return false;
+  if (pluginAvailability.value === "available") return true;
+  if (pluginAvailability.value === "unavailable") return false;
+  return null;
+});
+const project = computed(() => teamProjectState(thread.value, workspaces.value));
+const publicWorkspaces = computed<TeamWorkspaceOption[]>(() => project.value.publicWorkspaces);
+const selectedWorkspace = computed(() => publicWorkspaces.value.find((item) => item.id === selectedWorkspaceId.value));
+const selectedValid = computed(() => Boolean(selectedWorkspace.value));
+const savedWorkspaceId = computed(() => project.value.savedWorkspaceId ?? "");
+
+const activeGoal = computed<TeamGoalView | null>(() => goalForThread(goals.value, props.scope?.threadId ?? ""));
+const activeRoles = computed(() => goalRoles(activeGoal.value));
+const activeTasks = computed(() => goalTasks(activeGoal.value));
+const planSummaries = computed(() => goalPlanSummaries(activeGoal.value));
+const batchReports = computed(() => goalBatchReports(activeGoal.value));
+const activeProgressBatches = computed(() => progress.value?.batches ?? []);
+const hasPlan = computed(() => (
+  activeTasks.value.length > 0
+  || planSummaries.value.length > 0
+  || batchReports.value.length > 0
+  || activeProgressBatches.value.length > 0
+));
+const goalProjectLocked = computed(() => Boolean(activeGoal.value));
+const currentProjectLabel = computed(() => {
+  if (activeGoal.value?.executionWorkspaceId) return workspaceLabel(activeGoal.value.executionWorkspaceId);
+  return workspaceLabel(project.value.targetWorkspaceId ?? thread.value?.workspaceId);
+});
+const goalProjectLabel = computed(() => workspaceLabel(activeGoal.value?.executionWorkspaceId));
+const projectIssueLabel = computed(() => {
+  if (project.value.issue === "unavailable") return t("team.projectUnavailable");
+  if (project.value.issue === "required") return t("team.projectRequired");
+  return "";
+});
+const switchDisabled = computed(() => (
+  loading.value
+  || saving.value
+  || pluginAvailable.value !== true
+  || Boolean(loadError.value)
+  || (!enabled.value && project.value.privateBot && !selectedValid.value && !project.value.savedValid)
+));
+const projectActionDisabled = computed(() => (
+  saving.value
+  || !selectedValid.value
+  || goalProjectLocked.value
+  || (enabled.value && project.value.savedValid && selectedWorkspaceId.value === savedWorkspaceId.value)
+));
+const projectActionLabel = computed(() => {
+  if (goalProjectLocked.value) return t("team.projectLockedLabel");
+  if (enabled.value && project.value.savedValid && selectedWorkspaceId.value === savedWorkspaceId.value) {
+    return t("team.projectSaved");
+  }
+  return enabled.value ? t("team.updateProject") : t("team.enableWithProject");
+});
+
+const canLiveRefresh = computed(() => Boolean(
+  props.active
+  && enabled.value
+  && pluginAvailable.value === true
+  && !remoteUnavailable.value
+  && !loading.value
+  && !loadError.value
+  && props.scope,
+));
+const waitingForFirstPlan = computed(() => !hasPlan.value);
+const hasRunningBatch = computed(() => (
+  progress.value ? goalProgressIsActive(progress.value) : false
+));
+const shouldPoll = computed(() => Boolean(
+  canLiveRefresh.value
+  && !goalsError.value
+  && !goalsLoading.value
+  && (waitingForFirstPlan.value || hasRunningBatch.value),
+));
+
+const liveSignature = computed(() => {
+  const scope = props.scope;
+  if (!scope) return "";
+  const pane = props.store.pane(scope);
+  const turn = props.store.activeTurn(scope);
+  const events = pane?.events ?? [];
+  const last = events[events.length - 1];
+  const turns = pane?.turns ?? [];
+  return [
+    props.active ? "active" : "inactive",
+    enabled.value ? "enabled" : "off",
+    pluginAvailability.value,
+    String(pane?.thread?.revision ?? 0),
+    turn?.turnId ?? "",
+    turn?.state ?? "",
+    String(turn?.startedSeq ?? ""),
+    String(events.length),
+    String(last?.seq ?? 0),
+    last?.kind ?? "",
+    turns.map((entry) => `${entry.id}:${entry.state}`).join(","),
+  ].join("|");
+});
+
+function workspaceLabel(workspaceId: string | undefined): string {
+  if (!workspaceId) return t("team.noProject");
+  const match = workspaces.value.find((workspace) => workspace.id === workspaceId)
+    ?? publicWorkspaces.value.find((workspace) => workspace.id === workspaceId);
+  if (match) return match.name?.trim() || match.id;
+  return workspaceId;
+}
+
+function roleTitle(roleId: string | undefined): string {
+  if (!roleId) return t("team.unassignedRole");
+  const role = activeRoles.value.find((entry) => (entry.key ?? entry.id) === roleId || entry.id === roleId);
+  return role?.title?.trim() || role?.key?.trim() || roleId;
+}
+
+function dependsLabel(task: TeamTaskView): string {
+  return task.dependsOn.map((dependency) => {
+    const target = activeTasks.value.find((entry) => entry.id === dependency);
+    return target?.title?.trim() || dependency;
+  }).join(", ");
+}
+
+function statusLabel(status: string | undefined): string {
+  if (!status) return "";
+  const key = status.trim().toLowerCase();
+  const known = new Set([
+    "planned", "queued", "pending", "running", "dispatching", "dispatched", "succeeded",
+    "completed", "failed", "blocked", "cancelled", "idle",
+  ]);
+  return known.has(key) ? t(`team.status.${key}`) : status;
+}
+
+function reportStatusLabel(status: string | undefined): string {
+  if (!status) return "";
+  const key = status.trim().toLowerCase();
+  const known = new Set(["pending", "reported", "unreturned"]);
+  return known.has(key) ? t(`team.reportStatus.${key}`) : status;
+}
+
+function taskStatus(task: TeamTaskView): string | undefined {
+  return taskDisplayStatus(activeGoal.value, task);
+}
+
+function currentScopeKey(): string {
+  return props.scope ? scopeKey(props.scope) : "";
+}
+
+function isLoadStale(epoch: number, key: string): boolean {
+  return disposed || epoch !== loadEpoch || currentScopeKey() !== key;
+}
+
+function isGoalsStale(epoch: number, key: string): boolean {
+  return disposed || epoch !== goalsEpoch || currentScopeKey() !== key;
+}
+
+function clearLiveTimers(): void {
+  if (liveTimer !== null) {
+    clearInterval(liveTimer);
+    liveTimer = null;
+  }
+}
+
+function invalidateScopeWork(): void {
+  loadEpoch += 1;
+  goalsEpoch += 1;
+  writeEpoch += 1;
+  clearLiveTimers();
+  liveQueued = false;
+  liveInFlight = false;
+  loading.value = false;
+  saving.value = false;
+  goalsLoading.value = false;
+}
+
+function syncSelectedWorkspace(forceSaved = false): void {
+  const saved = project.value.privateBot && project.value.savedValid ? project.value.savedWorkspaceId ?? "" : "";
+  if (forceSaved && saved) {
+    selectedWorkspaceId.value = saved;
+    return;
+  }
+  if (!publicWorkspaces.value.some((item) => item.id === selectedWorkspaceId.value)) {
+    selectedWorkspaceId.value = saved;
+  }
+}
+
+async function loadProgressFor(
+  scope: ThreadScope,
+  goal: TeamGoalView,
+  epoch: number,
+  key: string,
+  routing: { instanceId: string } | undefined,
+): Promise<void> {
+  if (!goal.id) {
+    progress.value = null;
+    return;
+  }
+  if (progress.value?.goalId && progress.value.goalId !== goal.id) progress.value = null;
+  try {
+    const result = await props.store.rpc<{ progress?: unknown }>("plugin.team.goal.progress", {
+      instanceId: scope.instanceId,
+      goalId: goal.id,
+    }, routing);
+    if (isGoalsStale(epoch, key)) return;
+    progress.value = normalizeTeamProgress(result?.progress);
+    progressUnavailable.value = false;
+  } catch (error) {
+    if (isGoalsStale(epoch, key)) return;
+    const code = rpcCode(error).toLowerCase();
+    progress.value = null;
+    progressUnavailable.value = true;
+    if (code === "plugin-disabled") markTeamUnavailable(scope.instanceId);
+  }
+}
+
+async function loadGoalsFor(scope: ThreadScope, options: { light?: boolean } = {}): Promise<void> {
+  const epoch = ++goalsEpoch;
+  const key = scopeKey(scope);
+  const light = options.light === true;
+  if (!light) goalsLoading.value = true;
+  goalsError.value = "";
+  const routing = props.store.isConfirmedRelay() ? { instanceId: scope.instanceId } : undefined;
+  try {
+    const result = await props.store.rpc<{ goals?: TeamGoalView[] }>("plugin.team.goal.list", {
+      instanceId: scope.instanceId,
+      leadThreadId: scope.threadId,
+      limit: 50,
+    }, routing);
+    if (isGoalsStale(epoch, key)) return;
+    if (teamAvailabilityFor(scope.instanceId) !== "available") markTeamAvailable(scope.instanceId);
+    const list = Array.isArray(result?.goals) ? result.goals : [];
+    const picked = goalForThread(list, scope.threadId);
+    if (!picked) {
+      goals.value = [];
+      progress.value = null;
+      progressUnavailable.value = false;
+      return;
+    }
+    let detailGoal = picked;
+    try {
+      const detail = await props.store.rpc<{ goal?: TeamGoalView }>("plugin.team.goal.get", {
+        instanceId: scope.instanceId,
+        goalId: picked.id,
+      }, routing);
+      if (isGoalsStale(epoch, key)) return;
+      detailGoal = detail?.goal ?? picked;
+    } catch (error) {
+      if (isGoalsStale(epoch, key)) return;
+      const code = rpcCode(error).toLowerCase();
+      if (code === "unknown-rpc" || code === "plugin-disabled") {
+        markTeamUnavailable(scope.instanceId);
+        goals.value = [];
+        progress.value = null;
+        return;
+      }
+      detailGoal = picked;
+    }
+    goals.value = [detailGoal];
+    await loadProgressFor(scope, detailGoal, epoch, key, routing);
+  } catch (error) {
+    if (isGoalsStale(epoch, key)) return;
+    const code = rpcCode(error).toLowerCase();
+    if (code === "unknown-rpc" || code === "plugin-disabled" || code === "method-not-found" || code === "not-found") {
+      markTeamUnavailable(scope.instanceId);
+      goals.value = [];
+      progress.value = null;
+    } else {
+      goalsError.value = rpcMessage(error) || t("team.goalsLoadFailed");
+    }
+  } finally {
+    if (!isGoalsStale(epoch, key) && !light) goalsLoading.value = false;
+  }
+}
+
+async function writeTeam(mode: boolean, targetWorkspaceId?: string): Promise<void> {
+  const scope = props.scope;
+  const current = thread.value;
+  if (!scope || !current || saving.value) return;
+  const key = scopeKey(scope);
+  const epoch = ++writeEpoch;
+  const state = project.value;
+  if (mode && state.privateBot) {
+    const target = targetWorkspaceId?.trim();
+    if (!target || !publicWorkspaces.value.some((workspace) => workspace.id === target)) {
+      notice.value = {
+        tone: "error",
+        text: state.savedWorkspaceId ? t("team.projectUnavailable") : t("team.projectRequired"),
+      };
+      return;
+    }
+    if (activeGoal.value?.executionWorkspaceId && target !== activeGoal.value.executionWorkspaceId) {
+      notice.value = { tone: "error", text: t("team.projectLocked") };
+      return;
+    }
+  }
+  const settings: Record<string, unknown> = { teamMode: mode };
+  if (mode && state.privateBot) settings.teamWorkspaceId = targetWorkspaceId;
+  saving.value = true;
+  notice.value = null;
+  try {
+    await props.store.updateThread(scope, {
+      expectedRevision: current.revision,
+      settings: settings as never,
+    });
+    if (disposed || epoch !== writeEpoch || currentScopeKey() !== key) return;
+    if (mode && state.privateBot && targetWorkspaceId) selectedWorkspaceId.value = targetWorkspaceId;
+    await loadGoalsFor(scope);
+  } catch (error) {
+    if (disposed || epoch !== writeEpoch || currentScopeKey() !== key) return;
+    if (rpcCode(error) === "revision-conflict") {
+      await props.store.loadThread(scope).catch(() => undefined);
+      if (disposed || epoch !== writeEpoch || currentScopeKey() !== key) return;
+      notice.value = { tone: "error", kind: "conflict", text: t("team.conflict") };
+    } else {
+      notice.value = { tone: "error", text: rpcMessage(error) || t("team.saveFailed") };
+    }
+  } finally {
+    if (!disposed && epoch === writeEpoch && currentScopeKey() === key) saving.value = false;
+  }
+}
+
+async function onToggle(): Promise<void> {
+  if (switchDisabled.value || !props.scope || !thread.value) return;
+  if (enabled.value) {
+    await writeTeam(false);
+    return;
+  }
+  if (project.value.privateBot) {
+    const goalWorkspace = activeGoal.value?.executionWorkspaceId;
+    const target = goalWorkspace && publicWorkspaces.value.some((workspace) => workspace.id === goalWorkspace)
+      ? goalWorkspace
+      : selectedValid.value
+        ? selectedWorkspaceId.value
+        : project.value.savedValid
+          ? project.value.savedWorkspaceId
+          : undefined;
+    if (!target) {
+      notice.value = {
+        tone: "error",
+        text: project.value.savedWorkspaceId ? t("team.projectUnavailable") : t("team.projectRequired"),
+      };
+      return;
+    }
+    await writeTeam(true, target);
+    return;
+  }
+  await writeTeam(true);
+}
+
+async function applyProject(): Promise<void> {
+  if (projectActionDisabled.value || goalProjectLocked.value) return;
+  await writeTeam(true, selectedWorkspaceId.value);
+}
+
+async function refresh(): Promise<void> {
+  if (safeMode.value) return;
+  await loadAll({ probe: true });
+}
+
+async function retryPlugin(): Promise<void> {
+  const scope = props.scope;
+  if (!scope || safeMode.value) return;
+  await refreshTeamAvailability(props.store, scope.instanceId, { threadId: scope.threadId });
+}
+
+async function maybeAutoActivate(): Promise<void> {
+  const token = props.activationToken;
+  if (token === null || token === undefined) return;
+  const key = String(token);
+  if (handledActivation === key) return;
+  if (loading.value) return;
+  handledActivation = key;
+  if (typeof token === "number") emit("activation-consumed", { tabId: props.tabId, token });
+  if (remoteUnavailable.value || pluginAvailable.value !== true || !thread.value || !props.scope || loadError.value) return;
+  if (enabled.value) return;
+  if (project.value.privateBot) {
+    const goalWorkspace = activeGoal.value?.executionWorkspaceId;
+    const target = goalWorkspace && publicWorkspaces.value.some((workspace) => workspace.id === goalWorkspace)
+      ? goalWorkspace
+      : project.value.savedValid ? project.value.savedWorkspaceId : undefined;
+    if (!target) {
+      syncSelectedWorkspace();
+      return;
+    }
+    await writeTeam(true, target);
+    return;
+  }
+  await writeTeam(true);
+}
+
+async function refreshLive(): Promise<void> {
+  if (!canLiveRefresh.value || goalsError.value) return;
+  if (liveInFlight) {
+    liveQueued = true;
+    return;
+  }
+  const scope = props.scope;
+  if (!scope) return;
+  liveInFlight = true;
+  try {
+    await loadGoalsFor(scope, { light: true });
+  } finally {
+    liveInFlight = false;
+    if (liveQueued) {
+      liveQueued = false;
+      if (canLiveRefresh.value && !goalsError.value) void refreshLive();
+    }
+  }
+}
+
+function syncPolling(): void {
+  if (!shouldPoll.value) {
+    clearLiveTimers();
+    return;
+  }
+  if (liveTimer !== null) return;
+  liveTimer = setInterval(() => {
+    if (!shouldPoll.value) {
+      clearLiveTimers();
+      return;
+    }
+    void refreshLive();
+  }, TEAM_LIVE_REFRESH_MS);
+}
+
+async function loadAll(options: { probe?: boolean } = {}): Promise<void> {
+  const scope = props.scope;
+  const epoch = ++loadEpoch;
+  goalsEpoch += 1;
+  clearLiveTimers();
+  liveQueued = false;
+  liveInFlight = false;
+  const key = scope ? scopeKey(scope) : "";
+  loading.value = true;
+  notice.value = null;
+  loadError.value = "";
+  goalsError.value = "";
+  progressUnavailable.value = false;
+  goals.value = [];
+  workspaces.value = [];
+  progress.value = null;
+  selectedWorkspaceId.value = "";
+  if (!scope) {
+    loading.value = false;
+    return;
+  }
+  if (safeMode.value) {
+    loading.value = false;
+    return;
+  }
+  if (remoteUnavailable.value) {
+    loading.value = false;
+    await maybeAutoActivate();
+    return;
+  }
+  const availability = teamAvailabilityFor(scope.instanceId);
+  if (options.probe !== false && availability !== "available") {
+    const result = await refreshTeamAvailability(props.store, scope.instanceId, { threadId: scope.threadId });
+    if (isLoadStale(epoch, key)) return;
+    if (result !== "available") {
+      loading.value = false;
+      await maybeAutoActivate();
+      return;
+    }
+  }
+  try {
+    if (!props.store.pane(scope)?.thread) {
+      await props.store.loadThread(scope);
+      if (isLoadStale(epoch, key)) return;
+      if (remoteUnavailable.value) {
+        loading.value = false;
+        await maybeAutoActivate();
+        return;
+      }
+    }
+    const target = props.store.executionInstanceIdFor(scope);
+    if (target !== scope.instanceId) {
+      loading.value = false;
+      await maybeAutoActivate();
+      return;
+    }
+    const wsResult = await props.store.rpc<{ workspaces?: Workspace[] }>("workspaces.list", {
+      instanceId: scope.instanceId,
+      ...(target !== scope.instanceId ? { executionInstanceId: target } : {}),
+    });
+    if (isLoadStale(epoch, key)) return;
+    workspaces.value = Array.isArray(wsResult?.workspaces) ? wsResult.workspaces : [];
+    syncSelectedWorkspace(true);
+    await loadGoalsFor(scope);
+    if (isLoadStale(epoch, key)) return;
+    loading.value = false;
+    await maybeAutoActivate();
+  } catch (error) {
+    if (isLoadStale(epoch, key)) return;
+    loadError.value = rpcMessage(error) || t("team.loadFailed");
+    loading.value = false;
+    await maybeAutoActivate();
+  }
+}
+
+watch(
+  () => (props.scope ? scopeKey(props.scope) : ""),
+  (next, previous) => {
+    if (previous !== undefined && next !== previous) {
+      const oldToken = props.activationToken;
+      if (oldToken !== null && oldToken !== undefined) {
+        handledActivation = String(oldToken);
+        if (typeof oldToken === "number") emit("activation-consumed", { tabId: props.tabId, token: oldToken });
+      }
+      writeEpoch += 1;
+      goalsEpoch += 1;
+      saving.value = false;
+      goals.value = [];
+      workspaces.value = [];
+      progress.value = null;
+      notice.value = null;
+      loadError.value = "";
+      goalsError.value = "";
+      clearLiveTimers();
+    }
+    void loadAll();
+  },
+  { immediate: true },
+);
+
+watch(
+  () => props.activationToken,
+  () => { void maybeAutoActivate(); },
+  { immediate: true },
+);
+
+watch(
+  () => [pluginAvailability.value, remoteUnavailable.value] as const,
+  ([availability, remote], previous) => {
+    if (!previous) return;
+    if (remote) {
+      invalidateScopeWork();
+      return;
+    }
+    if (availability === "unavailable") {
+      invalidateScopeWork();
+      goals.value = [];
+      workspaces.value = [];
+      progress.value = null;
+      notice.value = null;
+      loadError.value = "";
+      goalsError.value = "";
+      return;
+    }
+    if (availability === "available" && (previous[0] === "unavailable" || previous[1] === true)) {
+      if (!loading.value) void loadAll({ probe: false });
+    }
+  },
+);
+
+watch(
+  () => props.active,
+  (active, previous) => {
+    if (active && previous === false && props.scope && pluginAvailable.value === true) {
+      void loadAll({ probe: false });
+    }
+  },
+);
+
+watch(liveSignature, (next, previous) => {
+  if (previous === undefined || next === previous) return;
+  if (!props.active || !canLiveRefresh.value || goalsError.value) return;
+  void refreshLive();
+});
+
+watch(shouldPoll, () => { syncPolling(); }, { immediate: true });
+
+watch(
+  () => [project.value.privateBot, project.value.savedWorkspaceId, project.value.savedValid, thread.value?.workspaceId] as const,
+  () => { syncSelectedWorkspace(); },
+);
+
+onBeforeUnmount(() => {
+  const token = props.activationToken;
+  if (token !== null && token !== undefined && handledActivation !== String(token) && typeof token === "number") {
+    emit("activation-consumed", { tabId: props.tabId, token });
+  }
+  disposed = true;
+  loadEpoch += 1;
+  goalsEpoch += 1;
+  writeEpoch += 1;
+  clearLiveTimers();
+});
+</script>
+
+<template>
+  <div class="team-panel thin-scroll" data-test="team-panel" :data-tab-id="tabId">
+    <header class="team-panel-head">
+      <div class="team-panel-title">
+        <span class="team-panel-mark" aria-hidden="true"><UsersRound :size="16" /></span>
+        <div>
+          <h2>{{ t("team.title") }}</h2>
+          <p>{{ t("team.subtitle") }}</p>
+        </div>
+      </div>
+      <button
+        v-if="!remoteUnavailable && pluginAvailable !== false"
+        type="button"
+        role="switch"
+        class="team-switch"
+        :class="{ 'is-on': enabled }"
+        data-test="team-toggle"
+        :aria-checked="enabled"
+        :aria-label="t('team.toggle')"
+        :disabled="switchDisabled"
+        @click="onToggle"
+      >
+        <span class="team-switch-knob" aria-hidden="true" />
+      </button>
+    </header>
+
+    <p v-if="remoteUnavailable" class="team-unavailable" data-test="team-remote-unavailable" role="status">
+      {{ t("team.remoteUnavailable") }}
+    </p>
+    <div v-else-if="pluginAvailable === false" class="team-unavailable" data-test="team-unavailable" role="status">
+      <p>{{ t("team.unavailable") }}</p>
+      <button type="button" class="team-inline-action" data-test="team-plugin-retry" @click="retryPlugin">{{ t("team.retry") }}</button>
+    </div>
+
+    <template v-else>
+      <p v-if="loading" class="team-muted" data-test="team-loading">{{ t("team.loading") }}</p>
+      <template v-else>
+        <p
+          v-if="notice"
+          class="team-notice"
+          :class="`is-${notice.tone}`"
+          :data-test="notice.kind === 'conflict' ? 'team-conflict' : 'team-notice'"
+          :role="notice.tone === 'error' ? 'alert' : 'status'"
+        >{{ notice.text }}</p>
+
+        <section v-if="loadError" class="team-card team-load-error" data-test="team-load-error" role="alert">
+          <p>{{ loadError }}</p>
+          <button type="button" class="team-inline-action" data-test="team-load-retry" @click="refresh">{{ t("team.retry") }}</button>
+        </section>
+
+        <template v-else>
+        <section class="team-card team-project-card" data-test="team-project">
+          <div class="team-card-head">
+            <h3>{{ t("team.project") }}</h3>
+            <span v-if="goalProjectLocked" class="team-project-state is-locked" data-test="team-project-state">
+              {{ t("team.projectLockedLabel") }}
+            </span>
+            <span v-else-if="project.privateBot && project.issue !== 'none'" class="team-project-state" data-test="team-project-state">
+              {{ projectIssueLabel }}
+            </span>
+          </div>
+          <p class="team-project-current" data-test="team-project-current">{{ currentProjectLabel }}</p>
+          <p v-if="goalProjectLocked" class="team-hint is-warning" data-test="team-project-locked">
+            {{ t("team.projectLocked") }}
+          </p>
+          <p v-else-if="project.privateBot && project.issue === 'required'" class="team-hint is-warning" data-test="team-project-required">
+            {{ t("team.projectRequired") }}
+          </p>
+          <p v-else-if="project.privateBot && project.issue === 'unavailable'" class="team-hint is-error" data-test="team-project-unavailable">
+            {{ t("team.projectUnavailable") }}
+          </p>
+
+          <template v-if="project.privateBot">
+            <p v-if="!goalProjectLocked && !publicWorkspaces.length" class="team-hint is-error" data-test="team-no-projects">
+              {{ t("team.noPublicProjects") }}
+            </p>
+            <template v-else-if="publicWorkspaces.length">
+              <label class="team-select-field">
+                <span>{{ t("team.selectProject") }}</span>
+                <select
+                  v-model="selectedWorkspaceId"
+                  class="team-select"
+                  data-test="team-project-select"
+                  :disabled="saving || goalProjectLocked"
+                >
+                  <option value="" disabled>{{ t("team.selectProjectPlaceholder") }}</option>
+                  <option v-for="workspace in publicWorkspaces" :key="workspace.id" :value="workspace.id">
+                    {{ workspace.name }}
+                  </option>
+                </select>
+              </label>
+              <button
+                type="button"
+                class="team-primary"
+                data-test="team-project-apply"
+                :disabled="projectActionDisabled"
+                @click="applyProject"
+              >
+                {{ projectActionLabel }}
+              </button>
+            </template>
+          </template>
+        </section>
+
+        <section v-if="!enabled" class="team-off-guide" data-test="team-off-guide">
+          <p>{{ t("team.offHint") }}</p>
+        </section>
+
+        <template v-else>
+          <div v-if="goalsError" class="team-notice is-error" data-test="team-goals-error" role="alert">
+            <span>{{ goalsError }}</span>
+            <button type="button" class="team-inline-action" data-test="team-refresh" @click="refresh">{{ t("team.retry") }}</button>
+          </div>
+
+          <template v-else>
+          <section v-if="!hasPlan" class="team-card team-ready" data-test="team-ready">
+            <div class="team-ready-head">
+              <h3>{{ t("team.readyTitle") }}</h3>
+              <button type="button" class="team-inline-button" data-test="team-refresh" :disabled="goalsLoading" :aria-label="t('team.refresh')" @click="refresh">
+                <RefreshCw :size="14" :class="{ 'is-spinning': goalsLoading }" aria-hidden="true" />
+                <span>{{ t("team.refresh") }}</span>
+              </button>
+            </div>
+            <p>{{ t("team.readyBody") }}</p>
+            <p class="team-ready-project">
+              <span>{{ t("team.project") }}</span>
+              <strong>{{ currentProjectLabel }}</strong>
+            </p>
+          </section>
+
+          <section v-else-if="activeGoal" class="team-goal" data-test="team-goal">
+            <header class="team-card team-goal-head">
+              <div>
+                <h3 data-test="team-goal-title">{{ activeGoal.title || t("team.goal") }}</h3>
+                <p class="team-goal-project" data-test="team-goal-project">
+                  <span>{{ t("team.project") }}</span>
+                  <strong>{{ goalProjectLabel }}</strong>
+                </p>
+              </div>
+              <button type="button" class="team-icon-button" data-test="team-refresh" :aria-label="t('team.refresh')" :title="t('team.refresh')" :disabled="goalsLoading" @click="refresh">
+                <RefreshCw :size="14" :class="{ 'is-spinning': goalsLoading }" aria-hidden="true" />
+              </button>
+            </header>
+
+            <div v-if="planSummaries.length" class="team-plan-meta" data-test="team-plan-meta">
+              <div class="team-plan-chips" data-test="team-plans">
+                <span v-for="(plan, index) in planSummaries" :key="`${plan.source ?? 'plan'}-${index}`" class="team-plan-chip">
+                  <span>{{ plan.source || plan.title || t("team.plan") }}</span>
+                  <em v-if="plan.status">{{ statusLabel(plan.status) }}</em>
+                </span>
+              </div>
+              <span v-if="planSummaries.length > 1" class="team-batch-count" data-test="team-plan-batches">
+                {{ t("team.batchCount", { count: planSummaries.length }) }}
+              </span>
+            </div>
+
+            <section class="team-card team-roles" data-test="team-roles">
+              <h3>{{ t("team.roles") }}</h3>
+              <p v-if="goalsLoading && !activeRoles.length" class="team-muted">{{ t("team.loading") }}</p>
+              <p v-else-if="!activeRoles.length" class="team-muted" data-test="team-no-roles">{{ t("team.noRoles") }}</p>
+              <ul v-else class="team-role-list">
+                <li v-for="(role, index) in activeRoles" :key="role.id ?? role.key ?? index" class="team-role-row" data-test="team-role" :data-role-key="role.key ?? role.id">
+                  <div class="team-role-head">
+                    <strong>{{ role.title?.trim() || role.key || role.id }}</strong>
+                    <span v-if="role.key && role.title" class="team-role-key">{{ role.key }}</span>
+                  </div>
+                  <p v-if="role.responsibility" class="team-role-duty" data-test="team-role-responsibility">{{ role.responsibility }}</p>
+                </li>
+              </ul>
+            </section>
+
+            <section class="team-card team-tasks" data-test="team-tasks">
+              <h3>{{ t("team.tasks") }}</h3>
+              <p v-if="goalsLoading && !activeTasks.length" class="team-muted">{{ t("team.loading") }}</p>
+              <p v-else-if="!activeTasks.length" class="team-muted" data-test="team-no-tasks">{{ t("team.noTasks") }}</p>
+              <ul v-else class="team-task-list">
+                <li v-for="(task, index) in activeTasks" :key="`${task.id}:${index}`" class="team-task-row" data-test="team-task" :data-task-id="task.id">
+                  <div class="team-task-head">
+                    <strong>{{ task.title?.trim() || task.id }}</strong>
+                    <span v-if="taskStatus(task)" class="team-status-badge" :class="`is-${String(taskStatus(task)).toLowerCase()}`" data-test="team-task-status">
+                      {{ statusLabel(taskStatus(task)) }}
+                    </span>
+                  </div>
+                  <p class="team-task-meta">{{ t("team.role") }} · {{ roleTitle(task.roleId) }}</p>
+                  <p class="team-task-deps" data-test="team-task-deps">
+                    <template v-if="task.dependsOn.length">{{ t("team.dependsOn") }}: {{ dependsLabel(task) }}</template>
+                    <template v-else>{{ t("team.noDependencies") }}</template>
+                  </p>
+                </li>
+              </ul>
+            </section>
+
+            <section v-if="activeProgressBatches.length" class="team-card team-progress" data-test="team-progress">
+              <h3>{{ t("team.progress") }}</h3>
+              <ul class="team-progress-list">
+                <li
+                  v-for="batch in activeProgressBatches"
+                  :key="`batch:${batch.batchSeq}`"
+                  class="team-progress-batch"
+                  data-test="team-progress-batch"
+                  :data-batch-seq="String(batch.batchSeq)"
+                >
+                  <div class="team-progress-head">
+                    <strong>{{ t("team.batch") }} {{ batch.batchSeq }}</strong>
+                    <span v-if="batch.status" class="team-status-badge" :class="`is-${batch.status.toLowerCase()}`" data-test="team-progress-status">
+                      {{ statusLabel(batch.status) }}
+                    </span>
+                  </div>
+                  <p v-if="batch.reportStatus" class="team-progress-report" data-test="team-progress-report-status">
+                    {{ reportStatusLabel(batch.reportStatus) }}
+                    <template v-if="batch.reportOutcome"> · {{ statusLabel(batch.reportOutcome) }}</template>
+                  </p>
+                  <p v-if="batch.reportReason" class="team-progress-reason" data-test="team-progress-report-reason">{{ batch.reportReason }}</p>
+                  <ul class="team-progress-tasks">
+                    <li
+                      v-for="task in batch.tasks"
+                      :key="`batch:${batch.batchSeq}:task:${task.id}`"
+                      class="team-progress-task"
+                      data-test="team-progress-task"
+                      :data-task-id="task.id"
+                      :data-batch-seq="String(batch.batchSeq)"
+                    >
+                      <div class="team-task-head">
+                        <strong>{{ task.title?.trim() || task.id }}</strong>
+                        <span v-if="task.status" class="team-status-badge" :class="`is-${task.status.toLowerCase()}`" data-test="team-progress-task-status">
+                          {{ statusLabel(task.status) }}
+                        </span>
+                      </div>
+                      <p v-if="task.resultSummary" class="team-progress-summary" data-test="team-progress-summary">
+                        <span>{{ t("team.progressResult") }}:</span> {{ task.resultSummary }}
+                      </p>
+                      <p v-if="task.error" class="team-progress-error" data-test="team-progress-error">{{ task.error }}</p>
+                    </li>
+                  </ul>
+                </li>
+              </ul>
+            </section>
+
+            <section v-if="batchReports.length" class="team-card team-reports" data-test="team-reports">
+              <h3>{{ t("team.batchReports") }}</h3>
+              <ul class="team-report-list">
+                <li v-for="(report, index) in batchReports" :key="report.id ?? index" class="team-report-row" data-test="team-batch-report">
+                  <div class="team-report-head">
+                    <strong>{{ report.title || report.source || report.id || t("team.batch") }}</strong>
+                    <span v-if="report.status" class="team-status-badge" data-test="team-batch-status">{{ statusLabel(report.status) }}</span>
+                  </div>
+                  <p v-if="report.summary" class="team-report-summary" data-test="team-batch-summary">{{ report.summary }}</p>
+                </li>
+              </ul>
+            </section>
+          </section>
+          </template>
+        </template>
+        </template>
+      </template>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.team-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+  max-width: 100%;
+  flex: 1 1 auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 0.75rem 0.75rem 1rem;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.team-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-width: 0;
+}
+.team-panel-title { display: flex; align-items: flex-start; gap: 0.625rem; min-width: 0; }
+.team-panel-mark {
+  display: grid;
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  place-items: center;
+  border-radius: 0.625rem;
+  background: var(--fill-hover);
+  color: var(--fg-muted);
+}
+.team-panel-title h2 { margin: 0; font-size: 0.9375rem; line-height: 1.3; font-weight: 650; }
+.team-panel-title p { margin: 0.1875rem 0 0; color: var(--fg-muted); font-size: 0.75rem; line-height: 1.4; }
+.team-switch {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  width: 2.75rem;
+  height: 1.625rem;
+  align-items: center;
+  padding: 0.1875rem;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: var(--fill-track, var(--fill-hover));
+  cursor: pointer;
+  transition: background-color var(--dur-fast, 140ms) var(--ease, cubic-bezier(0.2, 0.8, 0.2, 1)), border-color var(--dur-fast, 140ms) var(--ease, cubic-bezier(0.2, 0.8, 0.2, 1));
+}
+.team-switch.is-on { border-color: transparent; background: var(--accent); }
+.team-switch:disabled { cursor: default; opacity: 0.5; }
+.team-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.team-switch-knob {
+  width: 1.125rem;
+  height: 1.125rem;
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 18%);
+  transition: transform var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.team-switch.is-on .team-switch-knob { transform: translateX(1.125rem); }
+.team-card {
+  border: 1px solid var(--hairline);
+  border-radius: 0.875rem;
+  background: var(--raised);
+  padding: 0.75rem;
+  min-width: 0;
+}
+.team-card h3 { margin: 0; font-size: 0.8125rem; font-weight: 600; }
+.team-card-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.team-project-state {
+  border-radius: 999px;
+  padding: 0.0625rem 0.4375rem;
+  background: color-mix(in srgb, var(--warning, #b7791f) 14%, transparent);
+  color: var(--warning, #b7791f);
+  font-size: 0.625rem;
+  font-weight: 600;
+}
+.team-project-current { margin: 0.375rem 0 0; font-size: 0.8125rem; font-weight: 550; }
+.team-hint { margin: 0.375rem 0 0; font-size: 0.75rem; line-height: 1.45; color: var(--fg-muted); }
+.team-hint.is-warning { color: var(--warning, #b7791f); }
+.team-hint.is-error { color: var(--danger); }
+.team-select-field { display: grid; gap: 0.3125rem; margin-top: 0.625rem; font-size: 0.75rem; color: var(--fg-muted); }
+.team-select {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 2.5rem;
+  border: 1px solid var(--hairline);
+  border-radius: 0.625rem;
+  background: var(--bg);
+  color: var(--fg);
+  padding: 0 0.5rem;
+  font: inherit;
+  font-size: 0.8125rem;
+}
+.team-select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.team-primary {
+  width: 100%;
+  min-height: 2.5rem;
+  margin-top: 0.625rem;
+  border: 0;
+  border-radius: 0.625rem;
+  background: var(--accent);
+  color: var(--on-accent);
+  padding: 0 0.75rem;
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity var(--dur-fast, 140ms) ease, transform var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.team-primary:active:not(:disabled) { transform: scale(0.985); }
+.team-primary:disabled { opacity: 0.45; cursor: default; }
+.team-primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.team-off-guide { padding: 0 0.125rem; color: var(--fg-muted); font-size: 0.75rem; line-height: 1.5; }
+.team-off-guide p { margin: 0; }
+.team-unavailable, .team-muted {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+.team-unavailable {
+  border: 1px dashed var(--hairline);
+  border-radius: 0.875rem;
+  padding: 0.75rem;
+  background: var(--surface);
+}
+.team-unavailable p { margin: 0; }
+.team-unavailable .team-inline-action { margin-top: 0.5rem; }
+.team-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin: 0;
+  border-radius: 0.75rem;
+  padding: 0.5rem 0.625rem;
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+.team-notice.is-error { background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--danger); }
+.team-notice.is-info { background: var(--fill-hover); color: var(--fg-muted); }
+.team-inline-action, .team-icon-button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+.team-inline-action { flex: none; text-decoration: underline; font-size: 0.75rem; }
+.team-icon-button {
+  display: grid;
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  place-items: center;
+  border-radius: 999px;
+  color: var(--fg-muted);
+}
+.team-icon-button:hover { background: var(--fill-hover); color: var(--fg); }
+.team-icon-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.team-icon-button:disabled { opacity: 0.5; cursor: default; }
+.team-icon-button svg.is-spinning { animation: team-spin 0.9s linear infinite; }
+@keyframes team-spin { to { transform: rotate(360deg); } }
+.team-ready-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.team-ready h3 { margin: 0; font-size: 0.875rem; }
+.team-ready p { margin: 0.375rem 0 0; color: var(--fg-muted); font-size: 0.75rem; line-height: 1.5; }
+.team-ready-project { display: flex; flex-wrap: wrap; gap: 0.25rem; align-items: baseline; }
+.team-ready-project strong { color: var(--fg); font-weight: 550; }
+.team-inline-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.25rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-muted);
+  padding: 0.25rem 0.375rem;
+  font: inherit;
+  font-size: 0.6875rem;
+  cursor: pointer;
+}
+.team-inline-button:hover { background: var(--fill-hover); color: var(--fg); }
+.team-inline-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.team-inline-button:disabled { opacity: 0.5; cursor: default; }
+.team-inline-button svg.is-spinning { animation: team-spin 0.9s linear infinite; }
+.team-project-state.is-locked {
+  background: color-mix(in srgb, var(--fg-muted) 14%, transparent);
+  color: var(--fg-muted);
+}
+.team-load-error { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.team-load-error p { margin: 0; color: var(--danger); font-size: 0.75rem; line-height: 1.45; }
+.team-progress h3 { margin: 0 0 0.5rem; }
+.team-progress-list, .team-progress-tasks { display: grid; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+.team-progress-batch { min-width: 0; }
+.team-progress-batch + .team-progress-batch { border-top: 1px solid var(--hairline); padding-top: 0.5rem; }
+.team-progress-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; min-width: 0; }
+.team-progress-head strong { min-width: 0; font-size: 0.8125rem; font-weight: 600; }
+.team-progress-report, .team-progress-reason, .team-progress-summary, .team-progress-error {
+  margin: 0.25rem 0 0;
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+.team-progress-summary span { color: var(--fg); font-weight: 550; }
+.team-progress-error { color: var(--danger); }
+.team-progress-tasks { margin-top: 0.5rem; }
+.team-progress-task { min-width: 0; border-top: 1px solid var(--hairline); padding-top: 0.375rem; }
+.team-goal { display: grid; gap: 0.625rem; min-width: 0; }
+.team-goal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.5rem; }
+.team-goal-head > div { min-width: 0; }
+.team-goal-head h3 { margin: 0; font-size: 0.875rem; }
+.team-goal-project { display: flex; flex-wrap: wrap; gap: 0.25rem; margin: 0.25rem 0 0; color: var(--fg-muted); font-size: 0.75rem; }
+.team-goal-project strong { color: var(--fg); font-weight: 550; }
+.team-plan-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem; }
+.team-plan-chips { display: flex; flex-wrap: wrap; gap: 0.3125rem; min-width: 0; }
+.team-plan-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  max-width: 100%;
+  border-radius: 999px;
+  background: var(--fill-hover);
+  padding: 0.125rem 0.5rem;
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+}
+.team-plan-chip span { overflow: hidden; text-overflow: ellipsis; }
+.team-plan-chip em { font-style: normal; color: var(--fg-subtle, var(--fg-muted)); }
+.team-batch-count { color: var(--fg-muted); font-size: 0.6875rem; }
+.team-roles h3, .team-tasks h3, .team-reports h3 { margin: 0 0 0.5rem; }
+.team-role-list, .team-task-list, .team-report-list { display: grid; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+.team-role-row, .team-task-row, .team-report-row { min-width: 0; }
+.team-role-row + .team-role-row, .team-task-row + .team-task-row, .team-report-row + .team-report-row {
+  border-top: 1px solid var(--hairline);
+  padding-top: 0.5rem;
+}
+.team-role-head, .team-task-head, .team-report-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; min-width: 0; }
+.team-role-head strong, .team-task-head strong, .team-report-head strong { min-width: 0; font-size: 0.8125rem; font-weight: 600; }
+.team-role-key { flex: none; color: var(--fg-subtle, var(--fg-muted)); font-size: 0.6875rem; }
+.team-role-duty, .team-task-meta, .team-task-deps, .team-report-summary {
+  margin: 0.25rem 0 0;
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+.team-status-badge {
+  flex: none;
+  border-radius: 999px;
+  padding: 0.0625rem 0.4375rem;
+  background: var(--fill-hover);
+  color: var(--fg-muted);
+  font-size: 0.625rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.team-status-badge.is-running, .team-status-badge.is-queued, .team-status-badge.is-pending {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+.team-status-badge.is-completed { background: color-mix(in srgb, var(--success, #2f855a) 12%, transparent); color: var(--success, #2f855a); }
+.team-status-badge.is-failed, .team-status-badge.is-blocked, .team-status-badge.is-cancelled { background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--danger); }
+@media (max-width: 390px) {
+  .team-panel { padding: 0.625rem 0.625rem 0.875rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .team-switch, .team-switch-knob, .team-primary { transition: none; }
+  .team-primary:active:not(:disabled) { transform: none; }
+  .team-icon-button svg.is-spinning, .team-inline-button svg.is-spinning { animation: none; }
+}
+</style>
