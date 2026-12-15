@@ -389,13 +389,23 @@ function sessionGroups(instanceId: string): SessionGroup[] {
 
 const singleInstance = computed(() => instanceIds.value.length <= 1);
 const multiInstance = computed(() => instanceIds.value.length > 1);
+const singleInstanceId = computed(() => instanceIds.value.length === 1 ? instanceIds.value[0]! : null);
+const singleOffline = computed(() => singleInstanceId.value !== null && !onlineIds.value.has(singleInstanceId.value));
 const archivedSessionEntries = computed<ArchivedSessionEntry[]>(() => {
   const entries: ArchivedSessionEntry[] = [];
   for (const instanceId of instanceIds.value) {
     const archived = visibleThreads(instanceId).filter((thread) => isSessionKind(thread.kind) && thread.status === "archived");
-    for (const thread of sortThreads(instanceId, archived)) entries.push({ instanceId, thread });
+    for (const thread of archived) entries.push({ instanceId, thread });
   }
-  return entries;
+  return entries.sort((left, right) => {
+    const leftRank = pinRank(left.instanceId, left.thread);
+    const rightRank = pinRank(right.instanceId, right.thread);
+    if (leftRank !== rightRank) return leftRank - rightRank;
+    const byUpdated = right.thread.updatedAt.localeCompare(left.thread.updatedAt);
+    if (byUpdated !== 0) return byUpdated;
+    const byInstance = left.instanceId.localeCompare(right.instanceId);
+    return byInstance !== 0 ? byInstance : left.thread.id.localeCompare(right.thread.id);
+  });
 });
 const archivedSessionsLabel = computed(() => isZh()
   ? `已归档 (${archivedSessionEntries.value.length})`
@@ -708,9 +718,12 @@ function open(instanceId: string, thread: Thread, split: boolean): void {
 }
 
 const visibleSessionThreads = computed(() => allThreads.value.filter((entry) => isSessionKind(entry.thread.kind) && matchesVisible(entry.instanceId, entry.thread)));
+const visibleActiveSessionCount = computed(() => visibleSessionThreads.value.filter((entry) => entry.thread.status !== "archived").length);
 const visibleBotThreads = computed(() => allThreads.value.filter((entry) => isBotKind(entry.thread.kind) && botMatchesVisible(entry.instanceId, entry.thread)));
 const botInstanceIds = computed(() => instanceIds.value.filter((instanceId) => botCountFor(instanceId) > 0));
-const sessionInstanceIds = computed(() => instanceIds.value.filter((instanceId) => sessionGroups(instanceId).length > 0));
+const sessionInstanceIds = computed(() => instanceIds.value.filter((instanceId) =>
+  visibleThreads(instanceId).some((thread) => isSessionKind(thread.kind)) || sessionHasMore(instanceId),
+));
 const hasSearchQuery = computed(() => search.value.trim().length > 0);
 const noSearchResults = computed(() => hasSearchQuery.value && visibleBotThreads.value.length === 0 && visibleSessionThreads.value.length === 0);
 const attentionSessionCount = computed(() => sessionThreads.value.filter((entry) => countsTowardAttentionBadge(entry)).length);
@@ -763,6 +776,9 @@ const sectionCreateInstanceId = computed(() => instanceIds.value.length === 1 ? 
 const emptyBotInstanceIds = computed(() => instanceIds.value.filter(
   (instanceId) => store.threadsForKinds(instanceId, SIDEBAR_KINDS).every((thread) => !isBotKind(thread.kind)),
 ));
+const hasBotCreateEntries = computed(() => Boolean(directCreateEntry.value || groupCreateEntry.value));
+const showBotsSection = computed(() => visibleBotThreads.value.length > 0
+  || (quietEmptyBotInstanceIds.value.length > 0 && (!singleInstance.value || hasBotCreateEntries.value)));
 
 function botCountFor(instanceId: string): number {
   return visibleThreads(instanceId).filter((thread) => isBotKind(thread.kind)).length;
@@ -1063,9 +1079,9 @@ defineExpose({ refresh });
           <button type="button" data-test="sidebar-filter-attention-reset" @click="attentionOnly = false">{{ hasSearchQuery ? (resolveThreadLocale(locale) === 'zh' ? '关闭待处理筛选' : 'Turn off attention filter') : (resolveThreadLocale(locale) === 'zh' ? '显示全部' : 'Show all') }}</button>
         </div>
         <p v-else-if="noSearchResults" class="thread-sidebar-empty" data-test="thread-sidebar-no-results">{{ t('noSearchResults') }}</p>
-        <template v-if="visibleBotThreads.length || quietEmptyBotInstanceIds.length">
+        <template v-if="showBotsSection">
           <div class="thread-sidebar-section-head">
-            <h3 class="thread-sidebar-section-title" data-test="sidebar-bots-title">{{ t('sidebarListBots') }}<span class="thread-instance-count" data-test="bots-tab-count">{{ visibleBotThreads.length }}</span></h3>
+            <h3 class="thread-sidebar-section-title" data-test="sidebar-bots-title">{{ t('sidebarListBots') }}<span v-if="singleOffline" class="thread-instance-dot" role="img" :title="offlineLabel" :aria-label="offlineLabel" /><span class="thread-instance-count" data-test="bots-tab-count">{{ visibleBotThreads.length }}</span></h3>
             <div class="thread-sidebar-section-actions">
               <span v-if="visibleBotThreads.length" class="thread-sidebar-menu-root" data-sidebar-bots-menu-root>
                 <Tooltip :text="isZh() ? '切换视图' : 'Switch view'" placement="bottom">
@@ -1254,9 +1270,9 @@ defineExpose({ refresh });
           </template>
         </template>
 
-        <template v-if="visibleSessionThreads.length || archivedSessionEntries.length">
+        <template v-if="sessionInstanceIds.length || archivedSessionEntries.length">
           <div class="thread-sidebar-section-head">
-            <h3 class="thread-sidebar-section-title" data-test="sidebar-sessions-title">{{ t('sidebarListSessions') }}<span class="thread-instance-count" data-test="sessions-tab-count">{{ visibleSessionThreads.length }}</span></h3>
+            <h3 class="thread-sidebar-section-title" data-test="sidebar-sessions-title">{{ t('sidebarListSessions') }}<span v-if="singleOffline" class="thread-instance-dot" role="img" :title="offlineLabel" :aria-label="offlineLabel" /><span class="thread-instance-count" data-test="sessions-tab-count">{{ visibleActiveSessionCount }}</span></h3>
             <div v-if="sectionCreateInstanceId && sessionCreateEntry" class="thread-sidebar-section-actions">
               <button
                 type="button"
@@ -1288,7 +1304,7 @@ defineExpose({ refresh });
             </div>
 
             <template v-if="singleInstance || isExpanded(`sessions:${instanceId}`)">
-              <p v-if="!sessionGroups(instanceId).length" class="thread-instance-empty">{{ t('noThreadsMatch') }}</p>
+              <p v-if="!sessionGroups(instanceId).length && !sessionHasMore(instanceId) && !archivedSessionEntries.some((entry) => entry.instanceId === instanceId)" class="thread-instance-empty">{{ t('noThreadsMatch') }}</p>
               <section
                 v-for="group in sessionGroups(instanceId)"
                 :key="`${instanceId}:${group.key}`"

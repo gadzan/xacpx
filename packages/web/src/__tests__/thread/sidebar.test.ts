@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount, type DOMWrapper, type VueWrapper } from "@vue/test-utils";
-import { nextTick } from "vue";
+import { nextTick, ref } from "vue";
 import type { Interaction } from "@ganglion/xacpx-relay-protocol";
 import ThreadSidebar from "../../thread/ThreadSidebar.vue";
 import BotAvatar from "../../components/BotAvatar.vue";
 import GroupAvatarStack from "../../components/GroupAvatarStack.vue";
 import { PLUGIN_UI_HOST_KEY, PluginUIHost, type WebPluginManifest } from "../../thread/plugin-ui";
 import { createThreadEngine } from "../../thread/store";
-import { loadPinnedThreads } from "../../lib/sidebar-prefs";
+import { loadPinnedThreads, THREAD_PINS_STORAGE_KEY } from "../../lib/sidebar-prefs";
 import {
   fakeClient,
   makeEvent,
@@ -175,7 +175,7 @@ describe("ThreadSidebar navigation", () => {
 
     expect(wrapper.find('[data-test="sidebar-tab-sessions"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="sidebar-tab-bots"]').exists()).toBe(false);
-    expect(wrapper.get('[data-test="sessions-tab-count"]').text()).toBe("5");
+    expect(wrapper.get('[data-test="sessions-tab-count"]').text()).toBe("4");
     expect(wrapper.get('[data-test="bots-tab-count"]').text()).toBe("3");
     expect(wrapper.find('[data-test="sidebar-bots-title"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="sidebar-sessions-title"]').exists()).toBe(true);
@@ -970,5 +970,159 @@ describe("ThreadSidebar Cindy-style session structure", () => {
     expect(archivedList.get('[data-test="thread-row-s-arch-docs"]').text()).toContain("docs");
     const scrollChildren = Array.from(wrapper.get(".thread-sidebar-scroll").element.children);
     expect(scrollChildren.at(-1)?.textContent).toContain("Archived (2)");
+  });
+});
+
+describe("ThreadSidebar closeout: offline single machine, archived-only paging and active count", () => {
+  function mountWithListing(
+    list: (input: { instanceId?: string; kind?: string; cursor?: string }) => { items: ReturnType<typeof makeThread>[]; nextCursor?: string },
+    instances: ReturnType<typeof makeRuntimeStatus>[],
+    options: { creatableKinds?: Array<{ kind: "session" | "direct" | "group" | "topic"; label: string; pluginId: string }> } = {},
+  ) {
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances }),
+      "threads.list": (input) => list(input as { instanceId?: string; kind?: string; cursor?: string }),
+      "workspaces.list": () => ({ workspaces: [{ ...makeWorkspace("w1"), name: "repo" }] }),
+      "interactions.list": () => ({ interactions: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    const host = options.creatableKinds
+      ? {
+          revision: ref(1),
+          creatableKinds: ref(options.creatableKinds),
+          hasOverride: () => false,
+          adapterFor: () => ({ fallbackTitle: "New session" }),
+          getState: () => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "dark" }),
+          render: () => () => {},
+        }
+      : undefined;
+    const wrapper = mount(ThreadSidebar, {
+      props: { store, locale: "en" },
+      ...(host ? { global: { provide: { [PLUGIN_UI_HOST_KEY as symbol]: host } } } : {}),
+    });
+    wrappers.push(wrapper);
+    return { wrapper, fake, store };
+  }
+
+  it("shows the offline dot in both single-machine section titles", async () => {
+    const { wrapper } = mountWithListing(
+      (input) => input.kind === "session"
+        ? { items: [makeThread({ id: "single-session", title: "Session", kind: "session", workspaceId: "w1" })] }
+        : input.kind === "direct"
+          ? { items: [makeThread({ id: "single-bot", title: "Bot", kind: "direct", profileId: "codex", workspaceId: "w1" })] }
+          : { items: [] },
+      [makeRuntimeStatus("i1", { online: false, name: "Laptop" })],
+    );
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.find(".thread-instance-toggle").exists()).toBe(false);
+    for (const title of ["sidebar-bots-title", "sidebar-sessions-title"]) {
+      const dot = wrapper.get(`[data-test="${title}"] .thread-instance-dot`);
+      expect(dot.attributes("title")).toBe("Offline");
+      expect(dot.attributes("aria-label")).toBe("Offline");
+    }
+  });
+
+  it("omits a bare Bots 0 heading when a single machine has no bots and no bot create entry", async () => {
+    const { wrapper } = mountWithListing(
+      (input) => input.kind === "session"
+        ? { items: [makeThread({ id: "only-session", title: "Session", kind: "session", workspaceId: "w1" })] }
+        : { items: [] },
+      [makeRuntimeStatus("i1", { online: true, name: "Laptop" })],
+      { creatableKinds: [{ kind: "session", label: "New session", pluginId: "builtin" }] },
+    );
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.find('[data-test="sidebar-sessions-title"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="sidebar-bots-title"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="bots-tab-count"]').exists()).toBe(false);
+  });
+
+  it("keeps load-more and the active-only count for an archived-only single machine", async () => {
+    const archived = makeThread({ id: "arch-only", title: "Archived only", kind: "session", status: "archived", workspaceId: "w1", updatedAt: "2026-12-03T00:00:00.000Z" });
+    const active = makeThread({ id: "active-later", title: "Active later", kind: "session", workspaceId: "w1", updatedAt: "2026-12-04T00:00:00.000Z" });
+    const { wrapper } = mountWithListing(
+      (input) => {
+        if (input.kind !== "session") return { items: [] };
+        return input.cursor === "next-page" ? { items: [active] } : { items: [archived], nextCursor: "next-page" };
+      },
+      [makeRuntimeStatus("i1", { online: false, name: "Laptop" })],
+    );
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="sessions-tab-count"]').text()).toBe("0");
+    expect(wrapper.get('[data-test="sidebar-sessions-title"] .thread-instance-dot').attributes("title")).toBe("Offline");
+    expect(wrapper.get('[data-test="archived-sessions"]').text()).toContain("Archived (1)");
+    expect(wrapper.find('[data-test="session-load-more"]').exists()).toBe(true);
+
+    await wrapper.get('[data-test="session-load-more"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-row-active-later"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="session-load-more"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="sessions-tab-count"]').text()).toBe("1");
+  });
+
+  it("keeps the multi-machine session header, + action and offline dot for an archived-only instance", async () => {
+    const archive = makeThread({ id: "i2-archive", title: "Archived on Studio", kind: "session", status: "archived", workspaceId: "w1", updatedAt: "2026-12-02T00:00:00.000Z" });
+    const loaded = makeThread({ id: "i2-active", title: "Loaded later", kind: "session", workspaceId: "w1", updatedAt: "2026-12-05T00:00:00.000Z" });
+    const { wrapper } = mountWithListing(
+      (input) => {
+        if (input.instanceId === "i1") {
+          return input.kind === "session"
+            ? { items: [makeThread({ id: "i1-active", title: "Laptop session", kind: "session", workspaceId: "w1" })] }
+            : { items: [] };
+        }
+        if (input.kind !== "session") return { items: [] };
+        return input.cursor === "i2-next" ? { items: [loaded] } : { items: [archive], nextCursor: "i2-next" };
+      },
+      [makeRuntimeStatus("i1", { online: true, name: "Laptop" }), makeRuntimeStatus("i2", { online: false, name: "Studio" })],
+    );
+    await flushPromises();
+    await flushPromises();
+
+    const i2 = wrapper.get('[data-sidebar-section="sessions"][data-instance-id="i2"]');
+    expect(i2.find('.thread-instance-toggle').exists()).toBe(true);
+    expect(i2.get('.thread-instance-toggle .thread-instance-dot').attributes("title")).toBe("Offline");
+    expect(i2.find('[data-test="thread-sidebar-new-i2"]').exists()).toBe(true);
+    expect(i2.find('[data-test="session-load-more"]').exists()).toBe(true);
+
+    await i2.get('[data-test="session-load-more"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-row-i2-active"]').exists()).toBe(true);
+    expect(i2.find('[data-test="session-load-more"]').exists()).toBe(false);
+  });
+
+  it("sorts the cross-instance archived drawer by pinned then updatedAt", async () => {
+    localStorage.setItem(THREAD_PINS_STORAGE_KEY, JSON.stringify(["i2:arch-pinned"]));
+    const { wrapper } = mountWithListing(
+      (input) => {
+        if (input.kind !== "session") return { items: [] };
+        if (input.instanceId === "i1") {
+          return { items: [
+            makeThread({ id: "arch-new", kind: "session", status: "archived", workspaceId: "w1", updatedAt: "2026-12-05T00:00:00.000Z" }),
+            makeThread({ id: "arch-old", kind: "session", status: "archived", workspaceId: "w1", updatedAt: "2026-12-01T00:00:00.000Z" }),
+          ] };
+        }
+        return { items: [
+          makeThread({ id: "arch-pinned", kind: "session", status: "archived", workspaceId: "w1", updatedAt: "2026-11-01T00:00:00.000Z" }),
+          makeThread({ id: "arch-mid", kind: "session", status: "archived", workspaceId: "w1", updatedAt: "2026-12-03T00:00:00.000Z" }),
+        ] };
+      },
+      [makeRuntimeStatus("i1", { online: true, name: "Laptop" }), makeRuntimeStatus("i2", { online: true, name: "Studio" })],
+    );
+    await flushPromises();
+    await flushPromises();
+
+    await wrapper.get('[data-test="archive-toggle"]').trigger("click");
+    const list = wrapper.get('[data-test="archived-sessions-list"]');
+    expect(list.findAll('[data-test^="thread-row-arch-"]').map((row) => row.attributes("data-test"))).toEqual([
+      "thread-row-arch-pinned",
+      "thread-row-arch-new",
+      "thread-row-arch-mid",
+      "thread-row-arch-old",
+    ]);
   });
 });
