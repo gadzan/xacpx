@@ -3,6 +3,8 @@ import type { KernelPluginDefinition } from "../../plugin-host.js";
 import { teamPlugin, type TeamPluginOptions } from "./team-plugin.js";
 
 export {
+  MAX_TEAM_PLAN_ASSIGNMENTS,
+  MAX_TEAM_PLAN_DEPENDENCIES,
   MAX_TEAM_ROLES,
   OFFICIAL_TEAM_PLUGIN_IDS,
   TEAM_INTERNAL_USAGE,
@@ -10,9 +12,16 @@ export {
 } from "./ids.js";
 export type {
   TeamGoal,
+  TeamGoalPlan,
+  TeamGoalTask,
+  TeamGoalTaskStatus,
+  TeamPlanAssignmentInput,
+  TeamPlanWriter,
   TeamRole,
   TeamRoleExecution,
   TeamRoleInput,
+  TrustedTeamPlanExecution,
+  TrustedTeamPlanRecord,
 } from "./ids.js";
 export { teamPlugin, type TeamPluginOptions } from "./team-plugin.js";
 export { TeamStore } from "./team-store.js";

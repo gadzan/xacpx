@@ -28,6 +28,7 @@ import type { PromptMediaInput } from "../../transport/types.js";
 import { mapRuntimeError, type XacpxRuntimeEvent, type XacpxTurnResult, type RuntimeErrorCode } from "./runtime/runtime-contract";
 import { RuntimeSession } from "./runtime/runtime-session";
 import { RuntimeSessionPool } from "./runtime/runtime-session-pool";
+import type { TeamPlanHost } from "./runtime/team-plan";
 import { RuntimeSessionCrashError, RuntimeSessionRpcError, RuntimeSessionBootstrapError, RuntimeSessionTeardownPendingError } from "./runtime/runtime-session-errors";
 import { RuntimeQueueStore } from "./runtime/runtime-queue";
 import type { RuntimeQueueRecord } from "./runtime/runtime-queue";
@@ -353,6 +354,8 @@ export interface RuntimeEngineOptions {
 
   /** Test/Cordis seam: replace the ACP client factory (no child process in tests). */
   clientFactory?: AcpClientFactory;
+  /** Host-owned Lead plan tool binding; absent keeps ordinary sessions untouched. */
+  teamPlanHost?: TeamPlanHost;
   /** Observe every agent advertisement, including the first ensure/newSession. */
   onAgentCommands?: (input: EngineSessionInput, commands: AgentCommand[]) => void;
   /** Idle TTL in seconds for warm sessions (plan §16). Set to 0 to disable. */
@@ -427,6 +430,7 @@ export { physicalFenceKeyForSession } from "./runtime/physical-session-identity"
 export class RuntimeEngine implements RuntimeEngineContract {
   readonly kind = "runtime" as const;
   private readonly manager: RuntimeSessionPool;
+  private teamPlanHost?: TeamPlanHost;
   private readonly activeTurns = new Map<string, number>();
   private readonly inFlightBusinessOps = new Map<string, number>();
   private hasActiveTurn(key: string): boolean { return (this.activeTurns.get(key) ?? 0) > 0; }
@@ -714,9 +718,11 @@ export class RuntimeEngine implements RuntimeEngineContract {
 
   constructor(private readonly options: RuntimeEngineOptions) {
     this.idleTtlMs = options.idleTtlMs ?? (options.queueOwnerTtlSeconds !== undefined ? options.queueOwnerTtlSeconds * 1000 : 60_000);
+    this.teamPlanHost = options.teamPlanHost;
     this.manager = new RuntimeSessionPool({
       resolvePermissionRequest: (payload) => this.handlePermissionRequest(payload),
       resolveElicitationRequest: (payload, signal) => this.handleElicitationRequest(payload, signal),
+      getTeamPlanHost: () => this.teamPlanHost,
       onSessionUpdate: (logicalSessionId, event) => {
         if (event.type !== "status" || !("availableCommands" in event) || !event.availableCommands) return;
         const input = this.sessionCatalog.get(logicalSessionId);
@@ -730,6 +736,16 @@ export class RuntimeEngine implements RuntimeEngineContract {
         this.queueStore = new RuntimeQueueStore(join(this.durableRoot(), "runtime-queue"));
       } catch {}
     }
+  }
+
+  /** Current engine-level default permission mode (thread overrides still apply per turn). */
+  currentPermissionMode(): PermissionMode {
+    return this.options.permissionMode;
+  }
+
+  /** Host wiring seam for a preconstructed engine owned outside RuntimeService. */
+  setTeamPlanHost(host: TeamPlanHost | undefined): void {
+    this.teamPlanHost = host;
   }
 
   /** Explicit service lifecycle: construction is inert until start(). */

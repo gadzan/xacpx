@@ -1,6 +1,7 @@
 import { Service } from "cordis";
 
 import { RuntimeEngine, type RuntimeEngineOptions } from "../bridge/engine/runtime-engine.js";
+import type { TeamPlanHost } from "../bridge/engine/runtime/team-plan.js";
 import type { Context } from "./context.js";
 
 export interface RuntimeEngineLike {
@@ -28,10 +29,22 @@ export class RuntimeService extends Service {
   constructor(ctx: Context, options: RuntimeServiceOptions = {}) {
     super(ctx, "runtimeEngine");
     const { createEngine = (engineOptions) => new RuntimeEngine(engineOptions), ...engineOptions } = options;
+    const defaultHost: TeamPlanHost = {
+      resolveSessionBinding: (input) => {
+        const coordinator = ctx.get("teamPlanCoordinator", false) as {
+          resolveSessionBinding?: TeamPlanHost["resolveSessionBinding"];
+        } | undefined;
+        return coordinator?.resolveSessionBinding?.(input);
+      },
+    };
+    const teamPlanHost = engineOptions.teamPlanHost ?? defaultHost;
     this.engine = createEngine({
       ...engineOptions,
+      teamPlanHost,
       permissionMode: engineOptions.permissionMode ?? "approve-all",
     });
+    const hostAwareEngine = this.engine as { setTeamPlanHost?: (host: TeamPlanHost) => void };
+    hostAwareEngine.setTeamPlanHost?.(teamPlanHost);
     this.engine.start();
     ctx.effect(() => () => this.dispose(), "runtime-service");
   }

@@ -66,6 +66,28 @@ export interface SchedulerRuntime {
   prompt(input: EnginePromptInput, onEvent?: (event: unknown) => void): Promise<{ text: string }>;
   cancel?(input: EngineSessionInput): Promise<unknown>;
   respondInteraction?(interactionId: string, answer: unknown): Promise<unknown> | unknown;
+  /** Current engine-level default permission mode; optional for fake engines. */
+  currentPermissionMode?(): import("../../config/types").PermissionMode;
+}
+
+/** In-memory identity of one live scheduler execution; never persisted or exposed over RPC. */
+export interface ActiveExecutionSnapshot {
+  sessionKey: string;
+  instanceId: string;
+  threadId: string;
+  memberId: string;
+  turnId: string;
+  workItemId: string;
+  attemptId: string;
+  attemptGeneration: number;
+  clearEpoch: number;
+  /** Member profile agent name (host-facing). */
+  agent: string;
+  /** Runtime launch agent identity passed to ACP ensure/host resolution. */
+  runtimeAgent: string;
+  /** Effective execution is local under this turn's scheduler resolution. */
+  localExecution: boolean;
+  effectiveExecutionInstanceId: string;
 }
 export interface TurnSchedulerConfig { intervalMs?: number; leaseMs?: number; maxConcurrent?: number }
 export interface SchedulerOptions extends TurnSchedulerConfig {
@@ -75,7 +97,20 @@ export interface SchedulerOptions extends TurnSchedulerConfig {
   config?: AppConfig;
   runtimeRoot?: string;
 }
-interface ExecutionContext { thread: Thread; turn: Turn; workItem: WorkItem; attempt: Attempt; runtime: SchedulerRuntime; input: EnginePromptInput; instanceId: string; nativeAgentSessionId?: string; member: { profile: { id: string } } }
+interface ExecutionContext {
+  thread: Thread;
+  turn: Turn;
+  workItem: WorkItem;
+  attempt: Attempt;
+  runtime: SchedulerRuntime;
+  input: EnginePromptInput;
+  instanceId: string;
+  nativeAgentSessionId?: string;
+  member: { profile: { id: string } };
+  sessionKey: string;
+  localExecution: boolean;
+  effectiveExecutionInstanceId: string;
+}
 /** Drains the physical `attempts` queue; route/start settle all invariants in `ctx.threads`. */
 export class TurnScheduler {
   private readonly ownerId: string;
@@ -118,6 +153,28 @@ export class TurnScheduler {
     ]);
   }
   kick(): void { void this.tick(); }
+
+  /** Read-only lookup for the in-process team-plan host; never exposes credentials. */
+  activeExecution(sessionKey: string): ActiveExecutionSnapshot | undefined {
+    const matches = [...this.contexts.values()].filter((info) => info.sessionKey === sessionKey);
+    if (matches.length !== 1) return undefined;
+    const info = matches[0]!;
+    return {
+      sessionKey,
+      instanceId: this.normalizeInstance(info.instanceId),
+      threadId: info.thread.id,
+      memberId: info.workItem.memberId,
+      turnId: info.turn.id,
+      workItemId: info.workItem.id,
+      attemptId: info.attempt.id,
+      attemptGeneration: info.attempt.generation,
+      clearEpoch: info.turn.clearEpoch,
+      agent: info.input.agent,
+      runtimeAgent: info.input.acpxAgent ?? info.input.agent,
+      localExecution: info.localExecution,
+      effectiveExecutionInstanceId: info.effectiveExecutionInstanceId,
+    };
+  }
   async tick(): Promise<void> {
     if (this.stopped || this.ticking) return;
     this.ticking = true;
@@ -415,6 +472,9 @@ export class TurnScheduler {
       const effectiveSessionId = annotatedLogicalSessionId ?? sessionId;
       return {
         thread, turn: foundTurn, attempt: foundAttempt, runtime, member,
+        sessionKey: effectiveSessionId,
+        localExecution: !remoteExecution,
+        effectiveExecutionInstanceId: normalizedTargetInstanceId ?? currentInstanceId,
         instanceId: this.normalizeInstance(
           typeof thread.policy.instanceId === "string" ? thread.policy.instanceId : currentInstanceId,
         ),

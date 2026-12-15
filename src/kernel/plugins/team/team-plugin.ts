@@ -8,11 +8,19 @@ import type { Thread, ThreadService } from "../../../threads/types.js";
 import type { Context } from "../../context.js";
 import { assertLocalInstance, type KernelPlugin } from "../shared.js";
 import {
+  MAX_TEAM_PLAN_ASSIGNMENTS,
+  MAX_TEAM_PLAN_DEPENDENCIES,
   MAX_TEAM_ROLES,
   TEAM_INTERNAL_USAGE,
   type TeamGoal,
+  type TeamGoalPlan,
+  type TeamGoalTask,
+  type TeamPlanAssignmentInput,
+  type TeamPlanWriter,
   type TeamRole,
   type TeamRoleInput,
+  type TrustedTeamPlanExecution,
+  type TrustedTeamPlanRecord,
 } from "./ids.js";
 import { TeamStore } from "./team-store.js";
 
@@ -33,11 +41,28 @@ const roleSchema = s.object({
   goalId: idField,
   key: s.string().min(1).max(200),
   title: s.string().min(1).max(200),
+  responsibility: s.string().min(1).max(500).optional(),
   memberId: idField.optional(),
   executionThreadId: idField.optional(),
   execution: executionSchema.optional(),
   createdAt: s.string(),
   updatedAt: s.string(),
+});
+
+const taskSchema = s.object({
+  id: s.string().min(1).max(64),
+  title: s.string().min(1).max(200),
+  roleId: s.string().min(1).max(64),
+  dependsOn: s.array(s.string().min(1).max(64)).max(MAX_TEAM_PLAN_DEPENDENCIES),
+  status: s.enum("planned"),
+});
+
+const goalPlanSchema = s.object({
+  source: s.string().min(1).max(200),
+  status: s.enum("planned"),
+  turnId: idField.optional(),
+  attemptId: idField.optional(),
+  submittedAt: s.string(),
 });
 
 const goalSchema = s.object({
@@ -48,6 +73,8 @@ const goalSchema = s.object({
   title: s.string().min(1).max(500),
   executionWorkspaceId: idField,
   roles: s.array(roleSchema).max(MAX_TEAM_ROLES),
+  tasks: s.array(taskSchema).max(MAX_TEAM_PLAN_ASSIGNMENTS),
+  plan: goalPlanSchema.optional(),
   createdAt: s.string(),
   updatedAt: s.string(),
 });
@@ -55,6 +82,7 @@ const goalSchema = s.object({
 const roleInputSchema = s.object({
   key: s.string().min(1).max(200),
   title: s.string().min(1).max(200).optional(),
+  responsibility: s.string().min(1).max(500).optional(),
   memberId: idField.optional(),
   agent: s.string().min(1).max(200).optional(),
   model: s.string().min(1).max(200).optional(),
@@ -106,6 +134,152 @@ const roleIdFor = (goalId: string, key: string): string =>
   `trole_${digest("role", goalId, key).slice(0, 24)}`;
 const executionThreadIdFor = (roleId: string): string =>
   `th_team_${digest("thread", roleId).slice(0, 24)}`;
+
+const PLAN_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
+
+function responsibilitiesFor(roles: readonly TeamRoleInput[]): Record<string, string> {
+  const responsibilities: Record<string, string> = {};
+  for (const role of roles) {
+    if (role.responsibility === undefined) continue;
+    const responsibility = role.responsibility.trim();
+    if (!responsibility) throw new RpcError("invalid-plan", `role ${role.key} responsibility must not be blank`);
+    responsibilities[role.key] = responsibility;
+  }
+  return responsibilities;
+}
+
+function planResponsibilitiesFor(roles: readonly TeamRoleInput[]): Record<string, string> {
+  const seen = new Set<string>();
+  for (const role of roles) {
+    if (seen.has(role.key)) throw new RpcError("invalid-plan", `duplicate role key: ${role.key}`);
+    seen.add(role.key);
+  }
+  const responsibilities = responsibilitiesFor(roles);
+  for (const role of roles) {
+    if (responsibilities[role.key] === undefined) {
+      throw new RpcError("invalid-plan", `role ${role.key} responsibility is required`);
+    }
+  }
+  return responsibilities;
+}
+
+function buildPlanTasks(
+  assignments: readonly TeamPlanAssignmentInput[],
+  roleKeys: readonly string[],
+): TeamGoalTask[] {
+  if (assignments.length === 0 || assignments.length > MAX_TEAM_PLAN_ASSIGNMENTS) {
+    throw new RpcError("invalid-plan", `assignments must contain 1-${MAX_TEAM_PLAN_ASSIGNMENTS} entries`);
+  }
+  const roles = new Set(roleKeys);
+  const ids = new Set<string>();
+  const tasks: TeamGoalTask[] = [];
+  for (const assignment of assignments) {
+    if (!PLAN_ID_PATTERN.test(assignment.id)) throw new RpcError("invalid-plan", `invalid assignment id: ${assignment.id}`);
+    if (ids.has(assignment.id)) throw new RpcError("invalid-plan", `duplicate assignment id: ${assignment.id}`);
+    if (!roles.has(assignment.roleId)) {
+      throw new RpcError("invalid-plan", `assignment ${assignment.id} references unknown role: ${assignment.roleId}`);
+    }
+    if (assignment.dependsOn.length > MAX_TEAM_PLAN_DEPENDENCIES) {
+      throw new RpcError("invalid-plan", `assignment ${assignment.id} has too many dependencies`);
+    }
+    const title = assignment.title.trim();
+    if (!title) throw new RpcError("invalid-plan", `assignment ${assignment.id} title must not be blank`);
+    const dependsOn: string[] = [];
+    for (const dep of assignment.dependsOn) {
+      if (!PLAN_ID_PATTERN.test(dep)) throw new RpcError("invalid-plan", `invalid dependency id: ${dep}`);
+      if (dep === assignment.id) throw new RpcError("invalid-plan", `assignment ${assignment.id} cannot depend on itself`);
+      if (dependsOn.includes(dep)) throw new RpcError("invalid-plan", `duplicate dependency id: ${dep}`);
+      dependsOn.push(dep);
+    }
+    ids.add(assignment.id);
+    tasks.push({
+      id: assignment.id,
+      title,
+      roleId: assignment.roleId,
+      dependsOn,
+      status: "planned",
+    });
+  }
+  for (const task of tasks) {
+    for (const dep of task.dependsOn) {
+      if (!ids.has(dep)) throw new RpcError("invalid-plan", `assignment ${task.id} depends on unknown task: ${dep}`);
+    }
+  }
+  const indegree = new Map<string, number>();
+  for (const task of tasks) indegree.set(task.id, task.dependsOn.length);
+  const queue = tasks.filter((task) => task.dependsOn.length === 0).map((task) => task.id);
+  let visited = 0;
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+    visited += 1;
+    for (const task of tasks) {
+      if (!task.dependsOn.includes(id)) continue;
+      const next = (indegree.get(task.id) ?? 0) - 1;
+      indegree.set(task.id, next);
+      if (next === 0) queue.push(task.id);
+    }
+  }
+  if (visited !== tasks.length) throw new RpcError("invalid-plan", "task dependencies contain a cycle");
+  return tasks;
+}
+
+function canonicalTasks(tasks: readonly TeamGoalTask[]): string {
+  return JSON.stringify(tasks
+    .map((task) => ({
+      id: task.id,
+      title: task.title,
+      roleId: task.roleId,
+      dependsOn: [...task.dependsOn].sort(),
+      status: task.status,
+    }))
+    .sort((left, right) => left.id.localeCompare(right.id)));
+}
+
+function makePlan(execution: TrustedTeamPlanExecution, submittedAt: string): TeamGoalPlan {
+  const turnId = execution.turnId.trim();
+  const attemptId = execution.attemptId.trim();
+  if (!turnId || turnId.length > 190) throw new RpcError("invalid-plan", "plan turn attribution is invalid");
+  if (!attemptId || attemptId.length > 200) throw new RpcError("invalid-plan", "plan attempt attribution is invalid");
+  return {
+    source: `turn:${turnId}`,
+    status: "planned",
+    turnId,
+    attemptId,
+    submittedAt,
+  };
+}
+
+function planRolesMatch(
+  existing: TeamGoal,
+  roles: readonly TeamRoleInput[],
+  responsibilities: Record<string, string>,
+): boolean {
+  if (existing.roles.length !== roles.length) return false;
+  const expected = new Map(roles.map((role) => [role.key, {
+    title: role.title ?? role.key,
+    responsibility: responsibilities[role.key],
+  }]));
+  return existing.roles.every((role) => {
+    const spec = expected.get(role.key);
+    return spec !== undefined
+      && spec.title === role.title
+      && spec.responsibility === role.responsibility;
+  });
+}
+
+function planMatches(
+  existing: TeamGoal,
+  roles: readonly TeamRoleInput[],
+  responsibilities: Record<string, string>,
+  plan: TeamGoalPlan,
+  tasks: readonly TeamGoalTask[],
+): boolean {
+  return existing.plan !== undefined
+    && existing.plan.source === plan.source
+    && existing.plan.turnId === plan.turnId
+    && canonicalTasks(existing.tasks) === canonicalTasks(tasks)
+    && planRolesMatch(existing, roles, responsibilities);
+}
 
 function executionOf(input: TeamRoleInput): TeamRole["execution"] {
   const execution = {
@@ -213,10 +387,26 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
   const redrawExecutionThreads = (goal: TeamGoal): TeamGoal => {
     const lead = readLeadThread(goal.instanceId, goal.leadThreadId);
     const roles = goal.roles.map((role) => ensureExecutionThread(goal, role, lead));
-    return { ...goal, roles: store.get(goal.instanceId, goal.id)?.roles ?? roles };
+    return store.get(goal.instanceId, goal.id) ?? { ...goal, roles };
   };
 
-  ctx.rpc.register(ensureRpc, async (input) => {
+  interface TrustedPlanWrite {
+    execution: TrustedTeamPlanExecution;
+    assignments: readonly TeamPlanAssignmentInput[];
+  }
+
+  interface EnsureGoalInput {
+    instanceId: string;
+    leadThreadId: string;
+    goalKey: string;
+    title?: string;
+    workspaceId?: string;
+    roles?: readonly TeamRoleInput[];
+    /** In-process only: never part of the public goal.ensure RPC schema. */
+    plan?: TrustedPlanWrite;
+  }
+
+  const ensureGoal = (input: EnsureGoalInput): { goal: TeamGoal; created: boolean } => {
     assertLocalInstance(input.instanceId, local());
     const instanceId = local();
     const lead = readLeadThread(instanceId, input.leadThreadId);
@@ -228,7 +418,48 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
           `goal ${goal.id} is bound to workspace ${goal.executionWorkspaceId}`,
         );
       }
-      return { goal: redrawExecutionThreads(goal), created: false };
+      // Existing goals keep their stored project. Read-only reuse returns the stored
+      // record; only operations that write a plan, create/attach internal execution
+      // threads, or explicitly select the project re-check execution access.
+      const needsThreadWrite = goal.roles.some((role) => !role.memberId && !role.executionThreadId);
+      if (input.plan || needsThreadWrite || input.workspaceId !== undefined) {
+        assertProjectWorkspace(goal.executionWorkspaceId);
+      }
+      if (!input.plan) {
+        return { goal: needsThreadWrite ? redrawExecutionThreads(goal) : goal, created: false };
+      }
+
+      const planRoles = input.roles ? [...input.roles] : [];
+      const responsibilities = planResponsibilitiesFor(planRoles);
+      if (planRoles.length === 0 || goal.roles.length === 0) {
+        throw new RpcError("goal-plan-conflict", `goal ${goal.id} roles do not match the submitted plan`);
+      }
+      const roleKeys = goal.roles.map((role) => role.key);
+      const tasks = buildPlanTasks(input.plan.assignments, roleKeys);
+      if (goal.plan) {
+        const candidate = makePlan(input.plan.execution, goal.plan.submittedAt);
+        if (!planMatches(goal, planRoles, responsibilities, candidate, tasks)) {
+          throw new RpcError("goal-plan-conflict", `goal ${goal.id} already has a different plan`);
+        }
+        return { goal: redrawExecutionThreads(goal), created: false };
+      }
+
+      const expected = new Map(planRoles.map((role) => [role.key, {
+        title: role.title ?? role.key,
+        responsibility: responsibilities[role.key],
+      }]));
+      if (planRoles.length !== goal.roles.length || !goal.roles.every((role) => {
+        const spec = expected.get(role.key);
+        return spec !== undefined
+          && spec.title === role.title
+          && (role.responsibility === undefined || role.responsibility === spec.responsibility);
+      })) {
+        throw new RpcError("goal-plan-conflict", `goal ${goal.id} roles do not match the submitted plan`);
+      }
+      redrawExecutionThreads(goal);
+      const plan = makePlan(input.plan.execution, now());
+      store.attachPlan(goal.id, plan, responsibilities, tasks);
+      return { goal: store.get(goal.instanceId, goal.id) ?? goal, created: false };
     };
 
     const existing = store.find(instanceId, lead.id, input.goalKey);
@@ -241,6 +472,7 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
       seen.add(spec.key);
       if (spec.memberId) assertMember(lead.id, spec.memberId);
     }
+    const responsibilities = input.plan ? planResponsibilitiesFor(specs) : responsibilitiesFor(specs);
 
     // An explicit project must exist and be usable by a normal session under the
     // original permission rules; otherwise inherit the Lead's own workspace.
@@ -253,13 +485,21 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
 
     const goalId = goalIdFor(instanceId, lead.id, input.goalKey);
     const timestamp = now();
+    const planDetails = input.plan
+      ? {
+          plan: makePlan(input.plan.execution, timestamp),
+          tasks: buildPlanTasks(input.plan.assignments, specs.map((spec) => spec.key)),
+        }
+      : { plan: undefined, tasks: [] };
     const roles: TeamRole[] = specs.map((spec) => {
       const execution = executionOf(spec);
+      const responsibility = responsibilities[spec.key];
       return {
         id: roleIdFor(goalId, spec.key),
         goalId,
         key: spec.key,
         title: spec.title ?? spec.key,
+        ...(responsibility !== undefined ? { responsibility } : {}),
         ...(spec.memberId ? { memberId: spec.memberId } : {}),
         ...(execution ? { execution } : {}),
         createdAt: timestamp,
@@ -281,6 +521,8 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
           updatedAt: timestamp,
         },
         roles,
+        ...(planDetails.plan ? { plan: planDetails.plan } : {}),
+        tasks: planDetails.tasks,
       });
     } catch (error) {
       const raced = store.find(instanceId, lead.id, input.goalKey);
@@ -294,7 +536,28 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
       store.delete(goalId);
       throw error;
     }
-  });
+  };
+
+  // Trusted plan writes arrive only through this in-process writer, never as RPC input.
+  const coordinator = ctx.get("teamPlanCoordinator", false) as {
+    registerPlanWriter?: (writer: TeamPlanWriter) => () => void;
+  } | undefined;
+  if (coordinator?.registerPlanWriter) {
+    const writer: TeamPlanWriter = {
+      recordPlan: async (input: TrustedTeamPlanRecord) => ensureGoal({
+        instanceId: input.instanceId,
+        leadThreadId: input.leadThreadId,
+        goalKey: input.goalKey,
+        title: input.title,
+        workspaceId: input.workspaceId,
+        roles: input.roles,
+        plan: { execution: input.execution, assignments: input.assignments },
+      }),
+    };
+    ctx.effect(() => coordinator.registerPlanWriter!(writer), "team-plan-writer");
+  }
+
+  ctx.rpc.register(ensureRpc, async (input) => ensureGoal(input));
 
   ctx.rpc.register(getRpc, async (input) => ({ goal: requireGoal(input.instanceId, input.goalId) }));
 

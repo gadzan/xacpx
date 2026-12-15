@@ -39,6 +39,7 @@ import type {
   RuntimeSessionPromptParams,
 } from "./runtime-session-types";
 import type { XacpxTurnResult } from "./runtime-contract";
+import type { TeamPlanHost } from "./team-plan";
 
 export type RuntimeSessionLifecycle = "starting" | "ready" | "busy" | "idle" | "cooling" | "stopped" | "failed";
 
@@ -65,6 +66,8 @@ export interface RuntimeSessionHost {
     signal: AbortSignal,
   ): Promise<RuntimeElicitationDecision>;
   onSessionUpdate?(logicalSessionId: string, event: AcpRuntimeEvent): void;
+  /** Host-owned Lead plan binding; read once when the ACP adapter is created. */
+  getTeamPlanHost?(): TeamPlanHost | undefined;
 }
 
 export class RuntimeSessionError extends RuntimeSessionRpcError {
@@ -364,6 +367,7 @@ export class RuntimeSession {
       generation: () => this.state.workerGeneration,
       store: this.state.agentLeases,
     });
+    const teamPlanHost = this.host.getTeamPlanHost?.();
     this.state.adapter = createXacpxRuntimeAdapter({
       stateDir: params.stateDir,
       permissionMode: params.permissionMode,
@@ -376,6 +380,7 @@ export class RuntimeSession {
       ...(params.agentProcessEnvBlock !== undefined ? { agentProcessEnvBlock: params.agentProcessEnvBlock } : {}),
       ...(params.elicitationModes ? { elicitationModes: params.elicitationModes } : {}),
       ...(mcpServers ? { mcpServers } : {}),
+      ...(teamPlanHost ? { teamPlanHost } : {}),
       ...(this.clientFactory ? { clientFactory: this.clientFactory } : {}),
       onPermissionRequest: (req, ctx) => this.handlePermissionRequest(req, ctx),
       onSessionUpdate: (event) => this.host.onSessionUpdate?.(this.ref.logicalSessionId, event),

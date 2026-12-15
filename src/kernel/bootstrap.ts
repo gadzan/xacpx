@@ -16,6 +16,7 @@ import type { EngineSessionInput } from "../bridge/engine/runtime-engine-contrac
 import type { DesktopHost } from "./plugins/desktop-plugin";
 import type { SettingsStore } from "./plugins/settings-plugin";
 import type { RuntimeServiceOptions } from "./runtime-service";
+import { TeamPlanCoordinator, type TeamPlanHostOptions } from "./team-plan-host";
 import { AutoUpdateService, autoUpdateResultFilePath, type AutoUpdateServiceDeps } from "../updater/auto-update-service.js";
 import { Context, type XacpxKernel } from "./context";
 import { createXacpxKernel } from "./index";
@@ -70,6 +71,11 @@ export interface BootXacpxKernelOptions {
   /** Defaults to `<stateDir>/xacpx.sqlite`; tests pass `:memory:`. */
   dbPath?: string;
   runtime?: RuntimeServiceOptions;
+  /**
+   * Minimal host-only team Lead selection for the restricted plan tool. Absent
+   * means no execution is designated and no session receives the tool.
+   */
+  teamPlan?: TeamPlanHostOptions;
   /** Test/host seam for cold model discovery; production uses the native ACP inspector. */
   capabilityProbe?: (input: AgentCapabilityProbeRequest) => Promise<AgentCapabilityProbeResult>;
   config?: AppConfig;
@@ -448,6 +454,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
     storage: { rootDir: join(stateDir, "plugin-data"), ephemeral: dbPath === ":memory:" },
     setup: async (ctx: Context) => {
       await ctx.plugin(DbPlugin, { path: dbPath });
+      new TeamPlanCoordinator(ctx, options.teamPlan ?? {});
       await ctx.plugin(ThreadsPlugin, {
         instanceId: currentInstanceId,
         getInstanceId: () => currentInstanceId,
