@@ -404,6 +404,39 @@ describe("ThreadComposer completions", () => {
     expect(wrapper.emitted("send")?.[0]?.[0]).toMatchObject({ text: "/unknown" });
   });
 
+  it("re-opening the slash menu for an already loaded catalog does not re-probe", async () => {
+    let calls = 0;
+    const { store } = setupStore({
+      "threads.get": () => ({
+        thread: makeThread({ id: "t1", executionDriver: "codex", workspaceId: "w1" }),
+      }),
+      "runtime.capabilities.get": () => {
+        calls += 1;
+        return {
+          models: [],
+          efforts: {},
+          commands: { items: [{ name: "deploy", description: "Deploy the app", kind: "skill" }] },
+        };
+      },
+    });
+    await store.loadThread(scope);
+    const wrapper = mount(ThreadComposer, {
+      props: { adapter: adapterFor("session"), scope, store, thread: store.pane(scope)?.thread },
+    });
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    for (let round = 0; round < 4; round += 1) {
+      await textarea.setValue("/");
+      await nextTick();
+      await flushPromises();
+      expect(wrapper.findAll('[data-test="thread-command-item"]').length).toBeGreaterThan(0);
+      await textarea.setValue("");
+      await nextTick();
+      await flushPromises();
+      expect(wrapper.find('[data-test="thread-completion-menu"]').exists()).toBe(false);
+    }
+    expect(calls).toBe(1);
+  });
+
   it("shows a loading state while agent commands are pending, then renders the real catalog", async () => {
     const capabilities = deferred<unknown>();
     const { store } = setupStore({

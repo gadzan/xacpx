@@ -450,20 +450,23 @@ function completionKey(query: CompletionQuery): string {
 
 function warmSlashCatalog(query: CompletionQuery): void {
   if (query.trigger !== "/") return;
-  const thread = props.thread as {
-    switchTarget?: { agent?: string };
-    executionDriver?: string;
-    workspaceId?: string;
-    executionInstanceId?: string;
-  } | undefined;
+  const resolvedAgent = props.store && props.scope ? props.store.agentForThread(props.scope) : undefined;
   const key = [
     props.scope?.instanceId ?? "", props.scope?.threadId ?? "",
-    thread?.switchTarget?.agent ?? thread?.executionDriver ?? "",
-    thread?.workspaceId ?? "", thread?.executionInstanceId ?? "",
+    resolvedAgent
+      ?? (props.thread as { switchTarget?: { agent?: string } } | undefined)?.switchTarget?.agent
+      ?? (props.thread as { executionDriver?: string } | undefined)?.executionDriver
+      ?? "",
+    (props.thread as { workspaceId?: string } | undefined)?.workspaceId ?? "",
   ].join("\u0000");
   if (slashWarmKey === key) return;
   slashWarmKey = key;
-  if (props.store && props.scope) void props.store.loadCapabilities(props.scope).catch(() => {});
+  if (!props.store || !props.scope) return;
+  // A `/` menu opened again after clearing the input must not re-probe a
+  // catalog this Thread already has; a new Thread, Agent, or workspace gets
+  // its own key and loads normally.
+  if (props.store.capabilitiesFor(props.scope) !== undefined) return;
+  void props.store.loadCapabilities(props.scope).catch(() => {});
 }
 
 function dismissCompletion(clear: boolean): void {

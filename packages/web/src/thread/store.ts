@@ -478,9 +478,23 @@ export function createThreadEngine(client: ThreadClient) {
     return pane(scope)?.thread
       ?? threadsFor(scope.instanceId).find((entry) => entry.id === scope.threadId);
   }
+  /** The Agent this Thread runs, when it has exactly one. A Thread created
+   *  from the dialog may carry only its profile id (the Agent name it was
+   *  created with), so that id is the fallback once no switch target or
+   *  driver is recorded. A group runs several Agents and never picks one. */
   function threadAgentFor(scope: ThreadScope): string | undefined {
     const thread = threadForScope(scope);
-    return thread?.switchTarget?.agent ?? thread?.executionDriver;
+    if (!thread) return undefined;
+    const explicit = thread.switchTarget?.agent?.trim() || thread.executionDriver?.trim();
+    if (explicit) return explicit;
+    if (thread.kind !== "session" && thread.kind !== "direct") return undefined;
+    const profileId = thread.profileId?.trim();
+    if (!profileId) return undefined;
+    const known = data.remoteAgents[executionInstanceIdFor(scope)];
+    // Once this machine's Agents are known, only a real Agent name qualifies;
+    // an opaque Bot profile id must not probe a nonexistent Agent.
+    if (known && known.length > 0) return known.some((entry) => entry.name === profileId) ? profileId : undefined;
+    return driverForThread(thread, scope.instanceId);
   }
   function threadWorkspaceFor(scope: ThreadScope): string | undefined {
     return threadForScope(scope)?.workspaceId;
@@ -2172,7 +2186,7 @@ export function createThreadEngine(client: ThreadClient) {
     const p = ensurePane(scope);
     const executionInstanceId = executionInstanceIdFor(scope);
     const runtime = ensureRuntime(executionInstanceId);
-    const agent = options.agent ?? p.thread?.switchTarget?.agent ?? p.thread?.executionDriver;
+    const agent = options.agent ?? threadAgentFor(scope);
     const workspace = options.workspace ?? p.thread?.workspaceId;
     if (!agent || !workspace) {
       runtime.models = [];
@@ -2217,7 +2231,7 @@ export function createThreadEngine(client: ThreadClient) {
     const p = ensurePane(scope);
     const executionInstanceId = executionInstanceIdFor(scope);
     const runtime = ensureRuntime(executionInstanceId);
-    const agent = options.agent ?? p.thread?.switchTarget?.agent ?? p.thread?.executionDriver;
+    const agent = options.agent ?? threadAgentFor(scope);
     const workspace = options.workspace ?? p.thread?.workspaceId;
     if (!agent || !workspace) {
       if (options.refresh !== true) runtime.capabilities = undefined;
@@ -2719,6 +2733,7 @@ export function createThreadEngine(client: ThreadClient) {
     loadCapabilities,
     capabilitiesLoadingFor,
     commandsLoadingFor,
+    agentForThread: threadAgentFor,
     cachedModelsFor,
     cachedCapabilitiesFor,
     loadHealth,

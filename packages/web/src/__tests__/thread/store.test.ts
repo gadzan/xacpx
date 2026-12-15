@@ -1642,6 +1642,71 @@ describe("thread store slash commands", () => {
     expect(store.capabilitiesFor(scopeB)?.commands).toMatchObject({ items: [{ name: "claude-cmd" }] });
   });
 
+  it("loads Agent commands for a dialog-created session that only carries profileId", async () => {
+    const fake = fakeClient({
+      "threads.get": () => ({
+        thread: makeThread({ id: "t1", kind: "session", profileId: "codex", workspaceId: "w1" }),
+      }),
+      "runtime.capabilities.get": (input) => ({
+        models: [],
+        efforts: {},
+        commands: { items: [{ name: `${(input as { agent: string }).agent}-cmd` }] },
+      }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scopeA);
+    expect(store.pane(scopeA)?.thread?.switchTarget).toBeUndefined();
+    expect(store.pane(scopeA)?.thread?.executionDriver).toBeUndefined();
+    expect(store.agentForThread(scopeA)).toBe("codex");
+
+    await store.loadCapabilities(scopeA);
+    const calls = fake.calls.filter((entry) => entry.name === "runtime.capabilities.get");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.input).toMatchObject({ agent: "codex", workspace: "w1" });
+    expect(store.capabilitiesFor(scopeA)?.commands).toMatchObject({ items: [{ name: "codex-cmd" }] });
+
+    // A live advertisement from the same profile-only Thread still lands.
+    store.ingest({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "t1",
+      seq: 1,
+      event: makeEvent("t1", 1, {
+        kind: "trace",
+        payload: { stream: { type: "prompt.commands", commands: [{ name: "live", description: "live" }] } },
+      }),
+    });
+    await nextTick();
+    expect(store.capabilitiesFor(scopeA)?.commands).toMatchObject({ items: [{ name: "live" }] });
+  });
+
+  it("never treats a group or an unknown profile id as the Thread's single Agent", async () => {
+    const fake = fakeClient({
+      "threads.get": (input) => {
+        const { threadId } = input as { threadId: string };
+        return {
+          thread: makeThread({
+            id: threadId,
+            kind: threadId === "t1" ? "group" : "session",
+            profileId: threadId === "t1" ? "reviewer-bot" : "opaque-bot-profile",
+            workspaceId: "w1",
+          }),
+        };
+      },
+      "remote.agents.list": () => ({ agents: [{ name: "codex", driver: "codex" }] }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scopeA);
+    await store.loadThread(scopeB);
+    await store.loadRemoteAgents("i1");
+    expect(store.agentForThread(scopeA)).toBeUndefined();
+    expect(store.agentForThread(scopeB)).toBeUndefined();
+
+    await store.loadCapabilities(scopeA);
+    await store.loadCapabilities(scopeB);
+    expect(fake.calls.filter((entry) => entry.name === "runtime.capabilities.get")).toHaveLength(0);
+  });
+
   it("applies live prompt.commands traces directly to cached capabilities without re-probing models/efforts", async () => {
     let calls = 0;
     const fake = fakeClient({
