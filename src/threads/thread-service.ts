@@ -451,6 +451,9 @@ export class SqliteThreadService implements ThreadService {
         const member = this.requireMember(db, memberId);
         if (member.threadId !== thread.id) throw new Error("route member does not belong to thread");
         this.assertUsable(db, thread, member);
+        if (turn.directedMemberId !== undefined && member.role === "observer") {
+          throw new Error("directed target is not a qualified working member (observer)");
+        }
         const found = existing.get(memberId);
         if (found) {
           workItemIds.push(found.id);

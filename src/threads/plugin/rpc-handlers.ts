@@ -35,21 +35,27 @@ export class ThreadRpcHandlers {
   async deliverDirectedMember(input: DirectedDeliveryInput): Promise<DirectedDeliveryResult> {
     const thread = this.requireThread(input.threadId, input.instanceId);
     const target = this.deps.db.transaction((db) => {
-      const member = db.get<{ id: string; profile_id: string; enabled: number }>(
-        "SELECT id, profile_id, enabled FROM members WHERE id = ? AND thread_id = ?",
+      const member = db.get<{ id: string; profile_id: string; role: string; enabled: number }>(
+        "SELECT id, profile_id, role, enabled FROM members WHERE id = ? AND thread_id = ?",
         [input.memberId, thread.id],
       );
       if (!member) return undefined;
-      const targetProfile = db.get<{ removal_phase: string }>(
-        "SELECT removal_phase FROM profiles WHERE id = ?", [member.profile_id],
+      const targetProfile = db.get<{ removal_phase: string; agent: string }>(
+        "SELECT removal_phase, agent FROM profiles WHERE id = ?", [member.profile_id],
       );
       return { member, profile: targetProfile };
     }, "deferred");
     if (!target || target.member.enabled !== 1) {
       throw new RpcError("invalid-target-member", "directed target is not an enabled member of this thread");
     }
+    if (target.member.role !== "lead" && target.member.role !== "member") {
+      throw new RpcError("member-not-qualified", "observer is not a qualified directed target");
+    }
     if (!target.profile || ["deleting", "indeterminate", "retired"].includes(target.profile.removal_phase)) {
       throw new RpcError("invalid-target-member", "directed target profile is no longer usable");
+    }
+    if (!target.profile.agent || target.profile.agent.trim().length === 0) {
+      throw new RpcError("invalid-target-member", "directed target profile has no agent identity");
     }
     const extensions = this.deps.ctx.get("kernelExtensions", false) as KernelExtensionRegistry | undefined;
     await extensions?.validateThreadDispatch({

@@ -38,6 +38,15 @@ let root = "";
 let kernel: Booted;
 let dbPath = "";
 const prompts: string[] = [];
+const promptIdentities: Array<{
+  agent: string;
+  model?: string;
+  effort?: string;
+  driver?: string;
+  permissionMode?: string;
+  permissionPolicy?: unknown;
+  text: string;
+}> = [];
 
 async function bootAt(stateDir: string, handler: PromptHandler, options: { scheduler?: false | { intervalMs?: number } } = {}): Promise<Booted> {
   dbPath = join(stateDir, "xacpx.sqlite");
@@ -57,9 +66,15 @@ async function bootAt(stateDir: string, handler: PromptHandler, options: { sched
 
 async function bootWith(handler: PromptHandler, options: { scheduler?: false | { intervalMs?: number } } = {}): Promise<void> {
   prompts.length = 0;
+  promptIdentities.length = 0;
   root = mkdtempSync(join(tmpdir(), "xacpx-directed-"));
   kernel = await bootAt(root, async (input) => {
     prompts.push(input.text);
+    promptIdentities.push({
+      agent: input.agent, model: input.model, effort: input.effort, driver: input.driver,
+      permissionMode: input.permissionMode, permissionPolicy: input.permissionPolicy,
+      text: input.text,
+    });
     return await handler(input);
   }, options);
 }
@@ -125,6 +140,14 @@ function turnRow(turnId: string): { status: string } | undefined {
 
 const TERMINAL = ["completed", "failed", "cancelled", "indeterminate"];
 
+async function waitForItem(turnId: string, status: string): Promise<void> {
+  for (let attempt = 0; attempt < 600; attempt += 1) {
+    if (workItems(turnId).some((item) => item.status === status)) return;
+    await Bun.sleep(10);
+  }
+  throw new Error(`turn ${turnId} did not reach item status ${status}`);
+}
+
 async function waitTurnSettled(turnId: string): Promise<void> {
   for (let attempt = 0; attempt < 600; attempt += 1) {
     const turn = turnRow(turnId);
@@ -148,6 +171,7 @@ describe("host directed member dispatch", () => {
     }
     dbPath = "";
     prompts.length = 0;
+    promptIdentities.length = 0;
   });
 
   test("reproduction: collab auto-return into a group is misrouted by @codex, duplicate names and multiple leads", async () => {
@@ -384,6 +408,112 @@ describe("host directed member dispatch", () => {
     const b2Index = prompts.findIndex((text) => text.endsWith("B2"));
     expect(b1Index).toBeGreaterThanOrEqual(0);
     expect(b2Index).toBeGreaterThan(b1Index);
+  });
+
+  test("an enabled observer is not a qualified directed target and receives no task", async () => {
+    await bootWith(async () => ({ text: "should not run" }));
+    const group = await createGroup("Observer target");
+    const observer = await addMember(group.threadId, "observer-bot", "observer");
+    const outcome = await delivery().deliver({
+      instanceId: INSTANCE, threadId: group.threadId, memberId: observer,
+      text: "observer direct", requestId: "observer-1", source: "team",
+    }).then(
+      async (result) => {
+        await waitTurnSettled(result.turnId);
+        return { result, prompts: [...prompts], promptIdentities: [...promptIdentities] };
+      },
+      (error) => ({ error: error as { code?: string; message?: string } }),
+    );
+    expect(outcome).toMatchObject({ error: { code: "member-not-qualified" } });
+    expect(rows("SELECT id FROM turns WHERE thread_id = ?", [group.threadId])).toEqual([]);
+    expect(prompts).toEqual([]);
+  });
+
+  test("a directed target demoted to observer between accept and route is rejected at routing", async () => {
+    await bootWith(async () => ({ text: "should not run" }), { scheduler: false });
+    const group = await createGroup("Demoted target");
+    const target = await addMember(group.threadId, "demote-bot");
+    const delivered = await delivery().deliver({
+      instanceId: INSTANCE, threadId: group.threadId, memberId: target,
+      text: "demote me", requestId: "demote-1", source: "team",
+    });
+    // Real role-update path: the member is demoted after accept, before route.
+    await rpc("plugin.groups.update", {
+      threadId: group.threadId, members: [{ participantId: target, role: "observer" }],
+    });
+    const role = rows<{ role: string }>("SELECT role FROM members WHERE id = ?", [target])[0];
+    expect(role?.role).toBe("observer");
+    const core = (kernel as unknown as { threads: { core: { route(turnId: string): Promise<unknown> } } }).threads.core;
+    await expect(core.route(delivered.turnId)).rejects.toThrow(/observer|not a working member|not qualified/i);
+    expect(workItems(delivered.turnId).map((row) => row.member_id)).toEqual([target]);
+    expect(prompts).toEqual([]);
+  });
+
+  test("directed delivery pins final runtime input agent/model/effort to the target member while preserving thread permissions and execution location", async () => {
+    await bootWith(async () => ({ text: "ok" }));
+    const group = await createGroup("Agent mismatch");
+    const codex = await addMember(group.threadId, "codex");
+    exec("UPDATE profiles SET model = 'member-model', effort = 'low' WHERE id = 'codex'");
+    await rpc("threads.update", {
+      threadId: group.threadId, settings: { permissionMode: "plan" },
+    });
+    await rpc("threads.switch.set", {
+      threadId: group.threadId,
+      target: { agent: "claude", model: "thread-model", effort: "high", executionInstanceId: "remote-node" },
+    });
+    const delivered = await delivery().deliver({
+      instanceId: INSTANCE, threadId: group.threadId, memberId: codex,
+      text: "execute as codex", requestId: "agent-mismatch-1", source: "team",
+    });
+    await waitTurnSettled(delivered.turnId);
+    expect(workItems(delivered.turnId).map((row) => row.member_id)).toEqual([codex]);
+    expect(promptIdentities).toHaveLength(1);
+    expect(promptIdentities[0]).toMatchObject({
+      agent: "codex",
+      model: "member-model",
+      effort: "low",
+      driver: undefined,
+      permissionMode: "approve-reads",
+      permissionPolicy: { autoApprove: ["read", "search"], defaultAction: "deny" },
+      text: "execute as codex",
+    });
+  });
+
+  test("a directed target demoted to observer after routing but before claim never executes", async () => {
+    let releaseB1!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseB1 = resolve; });
+    let markB1Started!: () => void;
+    const b1Started = new Promise<void>((resolve) => { markB1Started = resolve; });
+    await bootWith(async (input) => {
+      if (input.text.endsWith("B1")) {
+        markB1Started();
+        await gate;
+      }
+      return { text: `done:${input.text}` };
+    });
+    const group = await createGroup("Post-route observer");
+    const target = await addMember(group.threadId, "post-route-bot");
+    const b1 = await delivery().deliver({
+      instanceId: INSTANCE, threadId: group.threadId, memberId: target,
+      text: "B1", requestId: "post-observer-1", source: "team",
+    });
+    await b1Started;
+    const b2 = await delivery().deliver({
+      instanceId: INSTANCE, threadId: group.threadId, memberId: target,
+      text: "B2", requestId: "post-observer-2", source: "team",
+    });
+    await waitForItem(b2.turnId, "queued");
+    await rpc("plugin.groups.update", {
+      threadId: group.threadId, members: [{ participantId: target, role: "observer" }],
+    });
+    releaseB1();
+    await waitTurnSettled(b1.turnId);
+    await waitTurnSettled(b2.turnId);
+    const b2Turn = turnRow(b2.turnId);
+    expect(b2Turn?.status).toBe("failed");
+    expect(workItems(b2.turnId).map((row) => row.member_id)).toEqual([target]);
+    expect(prompts.filter((text) => text.endsWith("B2"))).toEqual([]);
+    expect(promptIdentities.find((entry) => entry.text.endsWith("B2"))).toBeUndefined();
   });
 
   test("ordinary human @-mention routing and replies stay unchanged", async () => {
