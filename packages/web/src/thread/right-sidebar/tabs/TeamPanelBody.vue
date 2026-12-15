@@ -102,8 +102,12 @@ const previewError = ref("");
 const runningFlowId = ref<string | null>(null);
 const confirmingFlowId = ref<string | null>(null);
 const deletingFlowId = ref<string | null>(null);
+/** One epoch per flow action: a second action must never clear another's busy flag. */
 let flowsEpoch = 0;
-let flowActionEpoch = 0;
+let saveEpoch = 0;
+let previewEpoch = 0;
+let runEpoch = 0;
+let deleteEpoch = 0;
 let confirmEpoch = 0;
 
 let loadEpoch = 0;
@@ -183,9 +187,9 @@ const boardTasks = computed<FlowBoardTask[]>(() => {
     status: taskStatus(task) ?? "planned",
   }));
 });
+/** Flows are instance data: usable in a blank conversation and with Team mode off. */
 const canLoadFlows = computed(() => Boolean(
   props.scope
-  && enabled.value
   && pluginAvailable.value === true
   && !remoteUnavailable.value
   && !loading.value
@@ -211,22 +215,29 @@ const previewTasks = computed<FlowBoardTask[]>(() => (previewFlow.value?.tasks ?
   status: "planned",
 })));
 const runWorkspaceId = computed<string | undefined>(() => {
+  // A goal locks the execution project: send it explicitly so the kernel cannot
+  // answer goal-project-conflict for a flow that saved a different project.
+  if (activeGoal.value) return activeGoal.value.executionWorkspaceId;
+  // A private Bot may only run in the public project its user picked or saved.
   if (project.value.privateBot) {
     if (project.value.savedValid && savedWorkspaceId.value) return savedWorkspaceId.value;
     if (selectedValid.value) return selectedWorkspaceId.value;
-    return undefined;
   }
-  return thread.value?.workspaceId;
+  // Otherwise omit it: the kernel resolves flow.executionWorkspaceId first, then
+  // the conversation's own project. Sending the current project would silently
+  // override the project the flow was saved with.
+  return undefined;
 });
-const runBlockedReason = computed(() => {
-  if (remoteUnavailable.value) return t("team.flow.runRemoteBlocked");
-  if (project.value.privateBot && !runWorkspaceId.value) {
-    return project.value.savedWorkspaceId
-      ? t("team.flow.runProjectUnavailable")
-      : t("team.flow.runProjectRequired");
-  }
-  return "";
+/** A hint only; Run stays clickable so the kernel can resolve the flow's own project. */
+const runProjectHint = computed(() => {
+  if (activeGoal.value || !project.value.privateBot || runWorkspaceId.value) return "";
+  return project.value.savedWorkspaceId
+    ? t("team.flow.runProjectUnavailable")
+    : t("team.flow.runProjectRequired");
 });
+const runBlockedReason = computed(() => (
+  remoteUnavailable.value ? t("team.flow.runRemoteBlocked") : ""
+));
 const goalProjectLocked = computed(() => Boolean(activeGoal.value));
 const currentProjectLabel = computed(() => {
   if (activeGoal.value?.executionWorkspaceId) return workspaceLabel(activeGoal.value.executionWorkspaceId);
@@ -261,14 +272,16 @@ const projectActionLabel = computed(() => {
 
 const canLiveRefresh = computed(() => Boolean(
   props.active
-  && enabled.value
+  // A goal can exist with Team mode off: a flow run creates one on demand. Keep
+  // the board live so its nodes light up.
+  && (enabled.value || activeGoal.value)
   && pluginAvailable.value === true
   && !remoteUnavailable.value
   && !loading.value
   && !loadError.value
   && props.scope,
 ));
-const waitingForFirstPlan = computed(() => !hasPlan.value);
+const waitingForFirstPlan = computed(() => enabled.value && !hasPlan.value);
 const hasRunningBatch = computed(() => (
   progress.value ? goalProgressIsActive(progress.value) : false
 ));
@@ -344,6 +357,8 @@ function taskStatus(task: TeamTaskView): string | undefined {
   return taskDisplayStatus(activeGoal.value, task);
 }
 
+const FLOW_NAME_MAX = 120;
+
 function flowStatusLabel(status: string | null): string {
   if (!status) return t("team.flow.neverRun");
   return statusLabel(status);
@@ -356,6 +371,48 @@ function flowUnavailableError(error: unknown): boolean {
 
 function newRequestId(): string {
   return `flowrun-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** A run failure must tell the user what to fix in their own language. */
+function runErrorText(error: unknown): string {
+  const code = rpcCode(error).toLowerCase();
+  if (code === "goal-project-conflict") return t("team.flow.runProjectConflict");
+  if (code === "project-required") return t("team.flow.runProjectRequired");
+  if (code === "project-unavailable" || code === "workspace-not-found") {
+    return t("team.flow.runProjectUnavailable");
+  }
+  if (code === "flow-run-conflict") return t("team.flow.runConflict");
+  if (code === "unknown-rpc" || code === "plugin-disabled" || code === "method-not-found") {
+    return t("team.flow.unavailable");
+  }
+  return rpcMessage(error) || t("team.flow.runFailed");
+}
+
+/**
+ * Drops every flow action, including their in-flight epochs, so no stale
+ * `finally` can touch the next scope. Busy flags are cleared here, not in a
+ * guard, because a superseded action's `finally` deliberately does nothing.
+ */
+function resetFlowState(): void {
+  saveEpoch += 1;
+  previewEpoch += 1;
+  runEpoch += 1;
+  deleteEpoch += 1;
+  flowsEpoch += 1;
+  saveOpen.value = false;
+  saveBusy.value = false;
+  saveError.value = "";
+  saveName.value = "";
+  saveDescription.value = "";
+  previewFlowId.value = null;
+  previewFlow.value = null;
+  previewLoading.value = false;
+  previewError.value = "";
+  runningFlowId.value = null;
+  confirmingFlowId.value = null;
+  deletingFlowId.value = null;
+  flowSuccess.value = "";
+  flowsError.value = "";
 }
 
 async function loadFlows(): Promise<void> {
@@ -388,11 +445,11 @@ async function loadFlows(): Promise<void> {
 }
 
 function openSaveFlow(): void {
-  if (!canSaveFlow.value) return;
+  if (!canSaveFlow.value || saveBusy.value) return;
   saveOpen.value = true;
   saveError.value = "";
   flowSuccess.value = "";
-  saveName.value = activeGoal.value?.title?.trim() ?? "";
+  saveName.value = (activeGoal.value?.title ?? "").trim().slice(0, FLOW_NAME_MAX);
   saveDescription.value = "";
 }
 
@@ -410,8 +467,12 @@ async function submitSaveFlow(): Promise<void> {
     saveError.value = t("team.flow.nameRequired");
     return;
   }
+  if (name.length > FLOW_NAME_MAX) {
+    saveError.value = t("team.flow.nameTooLong", { max: FLOW_NAME_MAX });
+    return;
+  }
   const key = scopeKey(scope);
-  const epoch = ++flowActionEpoch;
+  const epoch = ++saveEpoch;
   saveBusy.value = true;
   saveError.value = "";
   flowSuccess.value = "";
@@ -425,29 +486,31 @@ async function submitSaveFlow(): Promise<void> {
       fromGoalId: activeGoal.value?.id,
       ...(saveBatchSeq.value ? { batchSeq: saveBatchSeq.value } : {}),
     }, routing);
-    if (disposed || epoch !== flowActionEpoch || currentScopeKey() !== key) return;
+    if (disposed || epoch !== saveEpoch || currentScopeKey() !== key) return;
     saveOpen.value = false;
     flowSuccess.value = t("team.flow.saved", { name });
     await loadFlows();
   } catch (error) {
-    if (disposed || epoch !== flowActionEpoch || currentScopeKey() !== key) return;
+    if (disposed || epoch !== saveEpoch || currentScopeKey() !== key) return;
     saveError.value = rpcMessage(error) || t("team.flow.saveFailed");
   } finally {
-    if (!disposed && epoch === flowActionEpoch && currentScopeKey() === key) saveBusy.value = false;
+    if (!disposed && epoch === saveEpoch && currentScopeKey() === key) saveBusy.value = false;
   }
 }
 
 async function toggleFlowPreview(flowId: string): Promise<void> {
   if (previewFlowId.value === flowId) {
+    previewEpoch += 1;
     previewFlowId.value = null;
     previewFlow.value = null;
     previewError.value = "";
+    previewLoading.value = false;
     return;
   }
   const scope = props.scope;
   if (!scope) return;
   const key = scopeKey(scope);
-  const epoch = ++flowActionEpoch;
+  const epoch = ++previewEpoch;
   previewFlowId.value = flowId;
   previewFlow.value = null;
   previewError.value = "";
@@ -458,21 +521,21 @@ async function toggleFlowPreview(flowId: string): Promise<void> {
       instanceId: scope.instanceId,
       flowId,
     }, routing);
-    if (disposed || epoch !== flowActionEpoch || currentScopeKey() !== key) return;
+    if (disposed || epoch !== previewEpoch || currentScopeKey() !== key) return;
     previewFlow.value = normalizeFlowDetail(result?.flow);
   } catch (error) {
-    if (disposed || epoch !== flowActionEpoch || currentScopeKey() !== key) return;
+    if (disposed || epoch !== previewEpoch || currentScopeKey() !== key) return;
     previewError.value = rpcMessage(error) || t("team.flow.previewFailed");
   } finally {
-    if (!disposed && epoch === flowActionEpoch && currentScopeKey() === key) previewLoading.value = false;
+    if (!disposed && epoch === previewEpoch && currentScopeKey() === key) previewLoading.value = false;
   }
 }
 
 async function runFlow(flowId: string): Promise<void> {
   const scope = props.scope;
-  if (!scope || runningFlowId.value || !enabled.value || runBlockedReason.value) return;
+  if (!scope || runningFlowId.value || runBlockedReason.value) return;
   const key = scopeKey(scope);
-  const epoch = ++flowActionEpoch;
+  const epoch = ++runEpoch;
   runningFlowId.value = flowId;
   flowSuccess.value = "";
   flowsError.value = "";
@@ -485,7 +548,7 @@ async function runFlow(flowId: string): Promise<void> {
       ...(runWorkspaceId.value ? { workspaceId: runWorkspaceId.value } : {}),
       requestId: newRequestId(),
     }, routing);
-    if (disposed || epoch !== flowActionEpoch || currentScopeKey() !== key) return;
+    if (disposed || epoch !== runEpoch || currentScopeKey() !== key) return;
     const batch = typeof result?.batchSeq === "number" ? result.batchSeq : null;
     flowSuccess.value = batch === null
       ? t("team.flow.runStartedNoBatch")
@@ -493,10 +556,10 @@ async function runFlow(flowId: string): Promise<void> {
     await loadGoalsFor(scope);
     await loadFlows();
   } catch (error) {
-    if (disposed || epoch !== flowActionEpoch || currentScopeKey() !== key) return;
-    flowsError.value = rpcMessage(error) || t("team.flow.runFailed");
+    if (disposed || epoch !== runEpoch || currentScopeKey() !== key) return;
+    flowsError.value = runErrorText(error);
   } finally {
-    if (!disposed && epoch === flowActionEpoch && currentScopeKey() === key) runningFlowId.value = null;
+    if (!disposed && epoch === runEpoch && currentScopeKey() === key) runningFlowId.value = null;
   }
 }
 
@@ -514,7 +577,7 @@ async function deleteFlow(flowId: string): Promise<void> {
   const scope = props.scope;
   if (!scope || deletingFlowId.value || confirmingFlowId.value !== flowId) return;
   const key = scopeKey(scope);
-  const epoch = ++flowActionEpoch;
+  const epoch = ++deleteEpoch;
   const confirmation = ++confirmEpoch;
   deletingFlowId.value = flowId;
   flowsError.value = "";
@@ -524,20 +587,24 @@ async function deleteFlow(flowId: string): Promise<void> {
       instanceId: scope.instanceId,
       flowId,
     }, routing);
-    if (disposed || epoch !== flowActionEpoch || currentScopeKey() !== key) return;
+    if (disposed || epoch !== deleteEpoch || currentScopeKey() !== key) return;
     if (confirmation === confirmEpoch) confirmingFlowId.value = null;
     if (previewFlowId.value === flowId) {
+      previewEpoch += 1;
       previewFlowId.value = null;
       previewFlow.value = null;
+      previewLoading.value = false;
+      previewError.value = "";
     }
     flows.value = flows.value.filter((flow) => flow.flowId !== flowId);
+    flowSuccess.value = t("team.flow.deleted");
     await loadFlows();
   } catch (error) {
-    if (disposed || epoch !== flowActionEpoch || currentScopeKey() !== key) return;
+    if (disposed || epoch !== deleteEpoch || currentScopeKey() !== key) return;
     if (confirmation === confirmEpoch) confirmingFlowId.value = null;
     flowsError.value = rpcMessage(error) || t("team.flow.deleteFailed");
   } finally {
-    if (!disposed && epoch === flowActionEpoch && currentScopeKey() === key) deletingFlowId.value = null;
+    if (!disposed && epoch === deleteEpoch && currentScopeKey() === key) deletingFlowId.value = null;
   }
 }
 
@@ -704,6 +771,8 @@ async function writeTeam(mode: boolean, targetWorkspaceId?: string): Promise<voi
     if (disposed || epoch !== writeEpoch || currentScopeKey() !== key) return;
     if (mode && state.privateBot && targetWorkspaceId) selectedWorkspaceId.value = targetWorkspaceId;
     await loadGoalsFor(scope);
+    // Turning Team on must leave the saved-flow list current, not stale.
+    if (!disposed && currentScopeKey() === key) await loadFlows();
   } catch (error) {
     if (disposed || epoch !== writeEpoch || currentScopeKey() !== key) return;
     if (rpcCode(error) === "revision-conflict") {
@@ -909,22 +978,10 @@ watch(
       }
       writeEpoch += 1;
       goalsEpoch += 1;
-      flowsEpoch += 1;
-      flowActionEpoch += 1;
       confirmEpoch += 1;
       saving.value = false;
-      saveBusy.value = false;
-      runningFlowId.value = null;
-      deletingFlowId.value = null;
-      confirmingFlowId.value = null;
-      saveOpen.value = false;
-      saveError.value = "";
-      flowSuccess.value = "";
-      flowsError.value = "";
+      resetFlowState();
       flows.value = [];
-      previewFlowId.value = null;
-      previewFlow.value = null;
-      previewError.value = "";
       goals.value = [];
       workspaces.value = [];
       progress.value = null;
@@ -957,9 +1014,9 @@ watch(
       goals.value = [];
       workspaces.value = [];
       progress.value = null;
+      resetFlowState();
       flows.value = [];
       flowsUnavailable.value = false;
-      flowsError.value = "";
       notice.value = null;
       loadError.value = "";
       goalsError.value = "";
@@ -1002,9 +1059,8 @@ onBeforeUnmount(() => {
   loadEpoch += 1;
   goalsEpoch += 1;
   writeEpoch += 1;
-  flowsEpoch += 1;
-  flowActionEpoch += 1;
   confirmEpoch += 1;
+  resetFlowState();
   clearLiveTimers();
 });
 </script>
@@ -1113,7 +1169,7 @@ onBeforeUnmount(() => {
           </template>
         </section>
 
-        <section v-if="!enabled" class="team-off-guide" data-test="team-off-guide">
+        <section v-if="!enabled && !activeGoal" class="team-off-guide" data-test="team-off-guide">
           <p>{{ t("team.offHint") }}</p>
         </section>
 
@@ -1124,7 +1180,7 @@ onBeforeUnmount(() => {
           </div>
 
           <template v-else>
-          <section v-if="!hasPlan" class="team-card team-ready" data-test="team-ready">
+          <section v-if="!hasPlan && !activeGoal" class="team-card team-ready" data-test="team-ready">
             <div class="team-ready-head">
               <h3>{{ t("team.readyTitle") }}</h3>
               <button type="button" class="team-inline-button" data-test="team-refresh" :disabled="goalsLoading" :aria-label="t('team.refresh')" @click="refresh">
@@ -1212,6 +1268,7 @@ onBeforeUnmount(() => {
                   type="button"
                   class="team-inline-button"
                   data-test="team-flow-save-open"
+                  :disabled="saveBusy"
                   @click="openSaveFlow"
                 >{{ t("team.flow.save") }}</button>
               </header>
@@ -1264,80 +1321,6 @@ onBeforeUnmount(() => {
                 test-id="team-flow-canvas"
                 :empty-label="t('team.flow.empty')"
               />
-            </section>
-
-            <section v-if="canLoadFlows && !flowsUnavailable" class="team-card team-flows" data-test="team-flows">
-              <header class="team-flow-head">
-                <h3>{{ t("team.flow.flows") }}</h3>
-                <button
-                  type="button"
-                  class="team-icon-button"
-                  data-test="team-flows-refresh"
-                  :aria-label="t('team.refresh')"
-                  :disabled="flowsLoading"
-                  @click="loadFlows"
-                >
-                  <RefreshCw :size="14" :class="{ 'is-spinning': flowsLoading }" aria-hidden="true" />
-                </button>
-              </header>
-              <p v-if="flowsLoading && !flows.length" class="team-muted" data-test="team-flows-loading">{{ t("team.flow.loading") }}</p>
-              <p v-else-if="!flows.length" class="team-muted" data-test="team-flows-empty">{{ t("team.flow.flowsEmpty") }}</p>
-              <ul v-else class="team-flow-list">
-                <li v-for="flow in flows" :key="flow.flowId" class="team-flow-card" data-test="team-flow-card" :data-flow-id="flow.flowId">
-                  <div class="team-flow-card-head">
-                    <strong>{{ flow.name }}</strong>
-                    <span class="team-flow-card-state">{{ flowStatusLabel(flow.lastRunStatus) }}</span>
-                  </div>
-                  <p v-if="flow.description" class="team-flow-card-desc">{{ flow.description }}</p>
-                  <p class="team-flow-card-meta">
-                    <span data-test="team-flow-card-nodes">{{ t("team.flow.nodesShort", { count: flow.taskCount }) }}</span>
-                    <span data-test="team-flow-card-roles">{{ t("team.flow.rolesShort", { count: flow.roleCount }) }}</span>
-                  </p>
-                  <div class="team-flow-card-actions">
-                    <button type="button" class="team-inline-action" data-test="team-flow-preview" @click="toggleFlowPreview(flow.flowId)">
-                      {{ previewFlowId === flow.flowId ? t("team.flow.previewHide") : t("team.flow.preview") }}
-                    </button>
-                    <button
-                      type="button"
-                      class="team-inline-button"
-                      data-test="team-flow-run"
-                      :disabled="Boolean(runBlockedReason) || runningFlowId === flow.flowId"
-                      :title="runBlockedReason || undefined"
-                      @click="runFlow(flow.flowId)"
-                    >
-                      {{ runningFlowId === flow.flowId ? t("team.flow.running") : t("team.flow.run") }}
-                    </button>
-                    <button type="button" class="team-inline-action is-danger" data-test="team-flow-delete" @click="askDeleteFlow(flow.flowId)">
-                      {{ t("team.flow.delete") }}
-                    </button>
-                  </div>
-                  <p v-if="runBlockedReason" class="team-hint is-warning" data-test="team-flow-run-blocked">{{ runBlockedReason }}</p>
-
-                  <div v-if="confirmingFlowId === flow.flowId" class="team-flow-confirm" data-test="team-flow-delete-confirm">
-                    <p>{{ t("team.flow.deleteConfirm") }}</p>
-                    <div class="team-flow-form-actions">
-                      <button type="button" class="team-inline-action" data-test="team-flow-delete-cancel" :disabled="deletingFlowId === flow.flowId" @click="cancelDeleteFlow">
-                        {{ t("team.flow.deleteCancel") }}
-                      </button>
-                      <button type="button" class="team-inline-button is-danger" data-test="team-flow-delete-confirm-button" :disabled="deletingFlowId === flow.flowId" @click="deleteFlow(flow.flowId)">
-                        {{ t("team.flow.deleteConfirmAction") }}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div v-if="previewFlowId === flow.flowId" class="team-flow-preview">
-                    <p v-if="previewLoading" class="team-muted">{{ t("team.loading") }}</p>
-                    <p v-else-if="previewError" class="team-flow-error" data-test="team-flow-preview-error" role="alert">{{ previewError }}</p>
-                    <TeamFlowCanvas
-                      v-else-if="previewFlow"
-                      :tasks="previewTasks"
-                      :roles="previewRoles"
-                      :expandable="false"
-                      test-id="team-flow-preview-panel"
-                    />
-                  </div>
-                </li>
-              </ul>
             </section>
 
             <section v-if="activeProgressBatches.length" class="team-card team-progress" data-test="team-progress">
@@ -1399,9 +1382,85 @@ onBeforeUnmount(() => {
               </ul>
             </section>
           </section>
+
           </template>
+
         </template>
         </template>
+        <section v-if="canLoadFlows && !flowsUnavailable" class="team-card team-flows" data-test="team-flows">
+          <header class="team-flow-head">
+            <h3>{{ t("team.flow.flows") }}</h3>
+            <button
+              type="button"
+              class="team-icon-button"
+              data-test="team-flows-refresh"
+              :aria-label="t('team.refresh')"
+              :disabled="flowsLoading"
+              @click="loadFlows"
+            >
+              <RefreshCw :size="14" :class="{ 'is-spinning': flowsLoading }" aria-hidden="true" />
+            </button>
+          </header>
+          <p v-if="flowsLoading && !flows.length" class="team-muted" data-test="team-flows-loading">{{ t("team.flow.loading") }}</p>
+          <p v-else-if="!flows.length" class="team-muted" data-test="team-flows-empty">{{ t("team.flow.flowsEmpty") }}</p>
+          <ul v-else class="team-flow-list">
+            <li v-for="flow in flows" :key="flow.flowId" class="team-flow-card" data-test="team-flow-card" :data-flow-id="flow.flowId">
+              <div class="team-flow-card-head">
+                <strong>{{ flow.name }}</strong>
+                <span class="team-flow-card-state">{{ flowStatusLabel(flow.lastRunStatus) }}</span>
+              </div>
+              <p v-if="flow.description" class="team-flow-card-desc">{{ flow.description }}</p>
+              <p class="team-flow-card-meta">
+                <span data-test="team-flow-card-nodes">{{ t("team.flow.nodesShort", { count: flow.taskCount }) }}</span>
+                <span data-test="team-flow-card-roles">{{ t("team.flow.rolesShort", { count: flow.roleCount }) }}</span>
+              </p>
+              <div class="team-flow-card-actions">
+                <button type="button" class="team-inline-action" data-test="team-flow-preview" @click="toggleFlowPreview(flow.flowId)">
+                  {{ previewFlowId === flow.flowId ? t("team.flow.previewHide") : t("team.flow.preview") }}
+                </button>
+                <button
+                  type="button"
+                  class="team-inline-button"
+                  data-test="team-flow-run"
+                  :disabled="Boolean(runBlockedReason) || runningFlowId === flow.flowId"
+                  :title="runBlockedReason || undefined"
+                  @click="runFlow(flow.flowId)"
+                >
+                  {{ runningFlowId === flow.flowId ? t("team.flow.running") : t("team.flow.run") }}
+                </button>
+                <button type="button" class="team-inline-action is-danger" data-test="team-flow-delete" @click="askDeleteFlow(flow.flowId)">
+                  {{ t("team.flow.delete") }}
+                </button>
+              </div>
+              <p v-if="runBlockedReason" class="team-hint is-warning" data-test="team-flow-run-blocked">{{ runBlockedReason }}</p>
+              <p v-else-if="runProjectHint" class="team-hint is-warning" data-test="team-flow-run-hint">{{ runProjectHint }}</p>
+
+              <div v-if="confirmingFlowId === flow.flowId" class="team-flow-confirm" data-test="team-flow-delete-confirm">
+                <p>{{ t("team.flow.deleteConfirm") }}</p>
+                <div class="team-flow-form-actions">
+                  <button type="button" class="team-inline-action" data-test="team-flow-delete-cancel" :disabled="deletingFlowId === flow.flowId" @click="cancelDeleteFlow">
+                    {{ t("team.flow.deleteCancel") }}
+                  </button>
+                  <button type="button" class="team-inline-button is-danger" data-test="team-flow-delete-confirm-button" :disabled="deletingFlowId === flow.flowId" @click="deleteFlow(flow.flowId)">
+                    {{ t("team.flow.deleteConfirmAction") }}
+                  </button>
+                </div>
+              </div>
+
+              <div v-if="previewFlowId === flow.flowId" class="team-flow-preview">
+                <p v-if="previewLoading" class="team-muted">{{ t("team.loading") }}</p>
+                <p v-else-if="previewError" class="team-flow-error" data-test="team-flow-preview-error" role="alert">{{ previewError }}</p>
+                <TeamFlowCanvas
+                  v-else-if="previewFlow"
+                  :tasks="previewTasks"
+                  :roles="previewRoles"
+                  :expandable="false"
+                  test-id="team-flow-preview-panel"
+                />
+              </div>
+            </li>
+          </ul>
+        </section>
       </template>
     </template>
   </div>

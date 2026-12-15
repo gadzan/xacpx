@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Maximize2, X } from "lucide-vue-next";
 import { lockBodyScroll, pushModal, unlockBodyScroll } from "../../../lib/mobile-back";
 import {
+  flowStatusTone,
   layoutTeamFlow,
   type FlowBoardRole,
   type FlowBoardTask,
 } from "../../team-flow-model";
+import TeamFlowNodeDetail from "./TeamFlowNodeDetail.vue";
 
 const props = withDefaults(defineProps<{
   tasks: FlowBoardTask[];
@@ -50,13 +52,27 @@ const modalOpen = ref(false);
 
 let slotObserver: ResizeObserver | null = null;
 let modalObserver: ResizeObserver | null = null;
+let bodyLocked = false;
+
+function lockBody(): void {
+  if (bodyLocked) return;
+  bodyLocked = true;
+  lockBodyScroll();
+}
+
+function unlockBody(): void {
+  if (!bodyLocked) return;
+  bodyLocked = false;
+  unlockBodyScroll();
+}
 
 function measure(ref: HTMLElement | null, target: typeof slotWidth): void {
   const width = ref?.clientWidth ?? 0;
   if (width > 0 && Math.abs(width - target.value) > 1) target.value = width;
 }
 
-function watchWidth(element: HTMLElement | null, target: typeof slotWidth): ResizeObserver | null {
+/** Rebinds on every element swap: the stage only exists once the board has nodes. */
+function observeWidth(element: HTMLElement | null, target: typeof slotWidth): ResizeObserver | null {
   measure(element, target);
   if (typeof ResizeObserver === "undefined" || !element) return null;
   const observer = new ResizeObserver(() => { measure(element, target); });
@@ -64,9 +80,13 @@ function watchWidth(element: HTMLElement | null, target: typeof slotWidth): Resi
   return observer;
 }
 
-onMounted(() => {
-  slotObserver = watchWidth(slotRef.value, slotWidth);
-});
+watch(slotRef, (element, previous) => {
+  if (element !== previous) {
+    slotObserver?.disconnect();
+    slotObserver = null;
+  }
+  slotObserver = observeWidth(element, slotWidth);
+}, { immediate: true, flush: "post" });
 
 let releaseBack: (() => void) | null = null;
 let modalLayerId = 0;
@@ -77,14 +97,20 @@ watch(modalOpen, async (open) => {
   if (!open) {
     releaseBack?.();
     releaseBack = null;
-    unlockBodyScroll();
+    unlockBody();
     return;
   }
-  lockBodyScroll();
+  lockBody();
   modalLayerId += 1;
-  releaseBack = pushModal({ id: `team-flow-modal-${modalLayerId}`, close: closeModal });
+  const id = `team-flow-modal-${modalLayerId}`;
+  const release = pushModal({ id, close: closeModal });
+  releaseBack = () => {
+    // A stale release from a superseded open must never drop the current layer.
+    if (releaseBack !== release) return;
+    release();
+  };
   await nextTick();
-  modalObserver = watchWidth(modalRef.value, modalWidth);
+  if (modalOpen.value) modalObserver = observeWidth(modalRef.value, modalWidth);
 });
 
 onBeforeUnmount(() => {
@@ -94,18 +120,12 @@ onBeforeUnmount(() => {
   modalObserver = null;
   releaseBack?.();
   releaseBack = null;
-  if (modalOpen.value) unlockBodyScroll();
+  modalOpen.value = false;
+  unlockBody();
 });
 
 const selected = computed(() => board.value.nodes.find((node) => node.id === selectedId.value) ?? null);
-const upstream = computed(() => {
-  const node = selected.value;
-  if (!node) return [];
-  return node.dependsOn
-    .map((dep) => board.value.nodes.find((entry) => entry.id === dep))
-    .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
-    .map((entry) => entry.title);
-});
+const modalSelected = computed(() => modalBoard.value.nodes.find((node) => node.id === selectedId.value) ?? null);
 
 const KNOWN_STATUS = new Set([
   "planned", "queued", "pending", "running", "dispatching", "dispatched", "succeeded",
@@ -183,7 +203,7 @@ function closeModal(): void {
           :key="node.id"
           type="button"
           class="team-flow-node"
-          :class="[`is-${node.status ?? 'planned'}`, { 'is-selected': selectedId === node.id }]"
+          :class="[`is-${flowStatusTone(node.status)}`, { 'is-selected': selectedId === node.id }]"
           data-test="team-flow-node"
           :data-task-id="node.id"
           :data-layer="String(node.layer)"
@@ -195,33 +215,13 @@ function closeModal(): void {
           <span class="team-flow-node-title">{{ node.title }}</span>
           <span class="team-flow-node-foot">
             <span class="team-flow-node-role">{{ node.roleTitle }}</span>
-            <span class="team-status-badge" :class="`is-${node.status ?? 'planned'}`">{{ statusLabel(node.status) }}</span>
+            <span class="team-status-badge" :class="`is-${flowStatusTone(node.status)}`">{{ statusLabel(node.status) }}</span>
           </span>
         </button>
       </div>
     </div>
 
-    <section v-if="selected" class="team-flow-node-detail" data-test="team-flow-node-detail">
-      <header class="team-flow-detail-head">
-        <strong>{{ selected.title }}</strong>
-        <span class="team-status-badge" :class="`is-${selected.status ?? 'planned'}`">{{ statusLabel(selected.status) }}</span>
-      </header>
-      <p class="team-flow-detail-role">
-        <span>{{ t("team.role") }}</span>
-        <strong data-test="team-flow-detail-role">{{ selected.roleTitle }}</strong>
-      </p>      <p v-if="selected.roleResponsibility" class="team-flow-detail-duty" data-test="team-flow-detail-responsibility">
-        {{ selected.roleResponsibility }}
-      </p>
-      <p class="team-flow-detail-upstream" data-test="team-flow-detail-upstream">
-        <span>{{ t("team.dependsOn") }}:</span>
-        <template v-if="upstream.length"> {{ upstream.join(", ") }}</template>
-        <template v-else> {{ t("team.noDependencies") }}</template>
-      </p>
-      <p v-if="selected.resultSummary" class="team-flow-detail-summary" data-test="team-flow-detail-summary">
-        <span>{{ t("team.progressResult") }}:</span> {{ selected.resultSummary }}
-      </p>
-      <p v-if="selected.error" class="team-flow-detail-error" data-test="team-flow-detail-error">{{ selected.error }}</p>
-    </section>
+    <TeamFlowNodeDetail :node="selected" :siblings="board.nodes" />
 
     <Teleport to="body">
       <div
@@ -274,7 +274,7 @@ function closeModal(): void {
                 :key="`modal-${node.id}`"
                 type="button"
                 class="team-flow-node"
-                :class="[`is-${node.status ?? 'planned'}`, { 'is-selected': selectedId === node.id }]"
+                :class="[`is-${flowStatusTone(node.status)}`, { 'is-selected': selectedId === node.id }]"
                 data-test="team-flow-node"
                 :data-task-id="node.id"
                 :data-layer="String(node.layer)"
@@ -285,10 +285,13 @@ function closeModal(): void {
                 <span class="team-flow-node-title">{{ node.title }}</span>
                 <span class="team-flow-node-foot">
                   <span class="team-flow-node-role">{{ node.roleTitle }}</span>
-                  <span class="team-status-badge" :class="`is-${node.status ?? 'planned'}`">{{ statusLabel(node.status) }}</span>
+                  <span class="team-status-badge" :class="`is-${flowStatusTone(node.status)}`">{{ statusLabel(node.status) }}</span>
                 </span>
               </button>
             </div>
+          </div>
+          <div class="team-flow-modal-detail">
+            <TeamFlowNodeDetail :node="modalSelected" :siblings="modalBoard.nodes" />
           </div>
         </section>
       </div>
@@ -454,7 +457,7 @@ function closeModal(): void {
 }
 .team-flow-modal {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
   width: min(960px, 100%);
   max-height: min(78vh, 720px);
   overflow: hidden;
@@ -462,6 +465,7 @@ function closeModal(): void {
   background: var(--bg);
   box-shadow: 0 24px 60px rgb(0 0 0 / 32%);
 }
+.team-flow-modal-detail { border-top: 1px solid var(--hairline); padding: 0.625rem 0.75rem; overflow-y: auto; }
 .team-flow-modal-head {
   display: flex;
   align-items: center;

@@ -8,6 +8,7 @@ import { addRightSidebarTab, resetRightSidebarStore } from "../../thread/right-s
 import { clearAllCenterTabs } from "../../lib/center-tabs";
 import { createThreadEngine } from "../../thread/store";
 import { i18n } from "../../i18n";
+import TeamFlowCanvas from "../../thread/right-sidebar/tabs/TeamFlowCanvas.vue";
 import { deferred, fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
 
 const STORAGE_KEY = "xacpx.rightSidebar.v1";
@@ -63,6 +64,8 @@ interface SetupOptions {
   flowRunDeferred?: ReturnType<typeof deferred<unknown>>;
   flowDeleteDeferred?: ReturnType<typeof deferred<unknown>>;
   flowRunProgress?: Record<string, any> | ((input: unknown) => Record<string, any>);
+  /** The goal a successful flow run creates, so goal.list can return it afterwards. */
+  flowRunGoal?: Record<string, any>;
   skipInitialThread?: boolean;
 }
 
@@ -205,8 +208,11 @@ function setup(options: SetupOptions = {}) {
       if (options.flowRunProgress) {
         progress = typeof options.flowRunProgress === "function" ? options.flowRunProgress(payload) : options.flowRunProgress;
       }
+      if (options.flowRunGoal && !goals.some((entry) => entry.id === options.flowRunGoal!.id)) {
+        goals.push({ ...options.flowRunGoal });
+      }
       const batchSeq = (typeof progress === "function" ? undefined : progress)?.batches?.at(-1)?.batchSeq ?? 2;
-      return { flowId: payload.flowId, goalId: goals[0]?.id ?? "g1", batchSeq, started: true };
+      return { flowId: payload.flowId, goalId: goals.at(-1)?.id ?? "g1", batchSeq, started: true };
     },
     "plugin.team.flow.delete": async (input) => {
       const payload = input as Record<string, any>;
@@ -603,9 +609,53 @@ describe("team flow DAG board", () => {
     expect(fixture.progressCalls.length).toBe(afterUnmount);
   });
 
-  it("disables Run with an explicit reason for a private Bot without a valid project, and hides flow actions on remote threads", async () => {
+  it("runs in the locked goal project, omits workspaceId otherwise, and surfaces project conflicts", async () => {
     const flow = makeFlow();
+    // Ordinary session with a goal: the goal locks the execution project.
     const goal = makeGoal();
+    const lockedFixture = setup({
+      settings: { teamMode: true },
+      goals: [goal],
+      progress: makeProgress(),
+      flows: [summaryOf(flow)],
+      flowDetails: { f1: flow },
+    });
+    const lockedWrapper = await mountShell(lockedFixture);
+    await openTeam(lockedWrapper);
+    await lockedWrapper.get('[data-test="team-flow-run"]').trigger("click");
+    await settle();
+    await settle();
+    expect(lockedFixture.flowRunCalls).toHaveLength(1);
+    expect(lockedFixture.flowRunCalls[0]).toMatchObject({
+      workspaceId: goal.executionWorkspaceId,
+      leadThreadId: "t1",
+    });
+    lockedWrapper.unmount();
+
+    // Ordinary session with no goal: omit workspaceId so the kernel resolves the
+    // flow's saved project instead of the conversation's current one.
+    const openFixture = setup({
+      settings: { teamMode: true },
+      workspaceId: "w-other",
+      workspaces: [
+        makeWorkspace("w1", { name: "Repo", cwd: "/repo" }),
+        makeWorkspace("w-other", { name: "Other", cwd: "/other" }),
+      ],
+      goals: [],
+      flows: [summaryOf(flow)],
+      flowDetails: { f1: flow },
+    });
+    const openWrapper = await mountShell(openFixture);
+    await openTeam(openWrapper);
+    await openWrapper.get('[data-test="team-flow-run"]').trigger("click");
+    await settle();
+    await settle();
+    expect(openFixture.flowRunCalls).toHaveLength(1);
+    expect(openFixture.flowRunCalls[0]).not.toHaveProperty("workspaceId");
+    openWrapper.unmount();
+
+    // Private Bot without a valid project: Run stays clickable and the kernel
+    // resolves the flow's saved project; the hint explains it, it does not block.
     const privateFixture = setup({
       kind: "direct",
       workspaceId: "w-private",
@@ -614,20 +664,22 @@ describe("team flow DAG board", () => {
         makeWorkspace("w-private", { name: "Private root", kind: "dedicated", cwd: "/private" }),
         makeWorkspace("w-pub", { name: "Public", cwd: "/public" }),
       ],
-      goals: [goal],
-      progress: makeProgress(),
+      goals: [],
       flows: [summaryOf(flow)],
       flowDetails: { f1: flow },
     });
     const privateWrapper = await mountShell(privateFixture);
     await openTeam(privateWrapper);
     const flowsSection = privateWrapper.get('[data-test="team-flows"]');
-    const blocked = flowsSection.get('[data-test="team-flow-run-blocked"]');
-    expect(blocked.text().toLowerCase()).toContain("project");
+    const hint = flowsSection.get('[data-test="team-flow-run-hint"]');
+    expect(hint.text().toLowerCase()).toContain("project");
     const runButton = flowsSection.get('[data-test="team-flow-run"]');
-    expect(runButton.attributes("disabled")).toBeDefined();
+    expect(runButton.attributes("disabled")).toBeUndefined();
     await runButton.trigger("click");
-    expect(privateFixture.flowRunCalls).toHaveLength(0);
+    await settle();
+    await settle();
+    expect(privateFixture.flowRunCalls).toHaveLength(1);
+    expect(privateFixture.flowRunCalls[0]).not.toHaveProperty("workspaceId");
     privateWrapper.unmount();
 
     const staleFixture = setup({
@@ -639,15 +691,33 @@ describe("team flow DAG board", () => {
         teamWorkspaceId: "w-gone",
       },
       workspaces: [makeWorkspace("w-private", { name: "Private root", kind: "dedicated", cwd: "/private" })],
-      goals: [goal],
+      goals: [],
       flows: [summaryOf(flow)],
       flowDetails: { f1: flow },
     });
     const staleWrapper = await mountShell(staleFixture);
     await openTeam(staleWrapper);
-    expect(staleWrapper.get('[data-test="team-flow-run-blocked"]').text().toLowerCase()).toContain("unavailable");
-    expect(staleWrapper.get('[data-test="team-flow-run"]').attributes("disabled")).toBeDefined();
+    expect(staleWrapper.get('[data-test="team-flow-run-hint"]').text().toLowerCase()).toContain("unavailable");
+    expect(staleWrapper.get('[data-test="team-flow-run"]').attributes("disabled")).toBeUndefined();
     staleWrapper.unmount();
+
+    // goal-project-conflict surfaces a clear, localized error instead of a raw code.
+    for (const [locale, needle] of [["en", "different project"], ["zh-CN", "另一个项目"]] as const) {
+      const conflictFixture = setup({
+        settings: { teamMode: true },
+        goals: [goal],
+        flows: [summaryOf(flow)],
+        flowDetails: { f1: flow },
+        flowRunError: RPC("goal-project-conflict", "goal already uses another workspace"),
+      });
+      const conflictWrapper = await mountShell(conflictFixture, locale === "zh-CN" ? { locale } : {});
+      await openTeam(conflictWrapper);
+      await conflictWrapper.get('[data-test="team-flow-run"]').trigger("click");
+      await settle();
+      await settle();
+      expect(conflictWrapper.get('[data-test="team-flow-error"]').text()).toContain(needle);
+      conflictWrapper.unmount();
+    }
 
     const remoteThread = makeThread({
       id: "t1",
@@ -795,5 +865,286 @@ describe("team flow DAG board", () => {
     expect(canvasSource).toContain("overflow-x: auto");
     expect(canvasSource).toContain("max-width: 100%");
     expect(panelSource).toContain("prefers-reduced-motion: reduce");
+  });
+
+  it("keeps saved flows visible and runnable in a blank conversation with Team mode off, then lights up the board", async () => {
+    const flow = makeFlow();
+    const runGoal = makeGoal({
+      id: "g-flow",
+      title: "Release flow",
+      roles: [
+        { key: "lead", title: "Lead", responsibility: "Plan and review" },
+        { key: "dev", title: "Developer", responsibility: "Build the slice" },
+      ],
+      tasks: [
+        { id: "plan", title: "Plan", roleId: "lead", dependsOn: [], status: "planned" },
+        { id: "ship", title: "Ship", roleId: "dev", dependsOn: ["plan"], status: "planned" },
+      ],
+      plans: [{ source: "flow:f1", status: "planned", submittedAt: "2026-12-04T02:00:00.000Z" }],
+      plan: { source: "flow:f1", status: "planned", submittedAt: "2026-12-04T02:00:00.000Z" },
+    });
+    const runProgress = makeProgress({
+      batches: [{
+        batchSeq: 1,
+        status: "running",
+        submittedAt: "2026-12-04T02:00:00.000Z",
+        reportStatus: "pending",
+        tasks: [
+          { id: "plan", title: "Plan", roleId: "lead", dependsOn: [], status: "succeeded", resultSummary: "Plan done" },
+          { id: "ship", title: "Ship", roleId: "dev", dependsOn: ["plan"], status: "running" },
+        ],
+      }],
+    });
+    addRightSidebarTab("i1:t1", "team");
+    const fixture = setup({
+      settings: {},
+      goals: [],
+      flows: [summaryOf(flow)],
+      flowDetails: { f1: flow },
+      flowRunGoal: runGoal,
+      flowRunProgress: runProgress,
+    });
+    const wrapper = await mountShell(fixture);
+    await settle();
+    await settle();
+    expect(wrapper.get('[data-test="team-toggle"]').attributes("aria-checked")).toBe("false");
+
+    const flows = wrapper.get('[data-test="team-flows"]');
+    expect(flows.findAll('[data-test="team-flow-card"]')).toHaveLength(1);
+    const runButton = flows.get('[data-test="team-flow-run"]');
+    expect(runButton.attributes("disabled")).toBeUndefined();
+
+    const goalListBefore = fixture.goalListCalls.length;
+    const progressBefore = fixture.progressCalls.length;
+    await runButton.trigger("click");
+    await settle();
+    await settle();
+    expect(fixture.flowRunCalls).toHaveLength(1);
+    expect(fixture.flowRunCalls[0]).toMatchObject({ instanceId: "i1", flowId: "f1", leadThreadId: "t1" });
+    expect(fixture.flowRunCalls[0]).not.toHaveProperty("workspaceId");
+    expect(fixture.goalListCalls.length).toBeGreaterThan(goalListBefore);
+    expect(fixture.progressCalls.length).toBeGreaterThan(progressBefore);
+    // Team mode stays off, yet the goal the run created is shown with its live board.
+    expect(fixture.updates).toHaveLength(0);
+    expect(wrapper.get('[data-test="team-goal-title"]').text()).toBe("Release flow");
+    const board = wrapper.get('[data-test="team-flow-board"]');
+    const ship = board.findAll('[data-test="team-flow-node"]').find((node) => node.attributes("data-task-id") === "ship");
+    expect(ship?.attributes("data-status")).toBe("running");
+    expect(ship?.classes()).toContain("is-running");
+
+    const beforePoll = fixture.progressCalls.length;
+    await new Promise((resolve) => setTimeout(resolve, 1150));
+    await settle();
+    expect(fixture.progressCalls.length).toBeGreaterThan(beforePoll);
+    wrapper.unmount();
+    const afterUnmount = fixture.progressCalls.length;
+    await new Promise((resolve) => setTimeout(resolve, 1150));
+    expect(fixture.progressCalls.length).toBe(afterUnmount);
+  });
+
+  it("refreshes the saved-flow list when Team mode is turned on inside the panel", async () => {
+    const flow = makeFlow();
+    addRightSidebarTab("i1:t1", "team");
+    const fixture = setup({
+      settings: {},
+      goals: [],
+      flows: [summaryOf(flow)],
+      flowDetails: { f1: flow },
+    });
+    const wrapper = await mountShell(fixture);
+    await settle();
+    await settle();
+    expect(wrapper.get('[data-test="team-toggle"]').attributes("aria-checked")).toBe("false");
+    const listBefore = fixture.flowListCalls.length;
+    await wrapper.get('[data-test="team-toggle"]').trigger("click");
+    await settle();
+    await settle();
+    expect(fixture.updates).toHaveLength(1);
+    expect(fixture.updates[0]).toMatchObject({ threadId: "t1", settings: { teamMode: true } });
+    expect(fixture.flowListCalls.length).toBeGreaterThan(listBefore);
+    expect(wrapper.get('[data-test="team-flows"]').findAll('[data-test="team-flow-card"]')).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("keeps each flow action's busy state alive when another action overlaps it", async () => {
+    const flow = makeFlow();
+    const goal = makeGoal();
+
+    // Run overlaps a preview: the preview must not leave the run button stuck.
+    const runPending = deferred<unknown>();
+    const runFixture = setup({
+      settings: { teamMode: true },
+      goals: [goal],
+      progress: makeProgress(),
+      flows: [summaryOf(flow)],
+      flowDetails: { f1: flow },
+      flowRunDeferred: runPending,
+    });
+    const runWrapper = await mountShell(runFixture);
+    await openTeam(runWrapper);
+    const runFlows = runWrapper.get('[data-test="team-flows"]');
+    await runFlows.get('[data-test="team-flow-run"]').trigger("click");
+    await runFlows.get('[data-test="team-flow-preview"]').trigger("click");
+    await settle();
+    expect(runFlows.find('[data-test="team-flow-preview-panel"]').exists()).toBe(true);
+    runPending.resolve(undefined);
+    await settle();
+    await settle();
+    expect(runFixture.flowRunCalls).toHaveLength(1);
+    expect(runWrapper.get('[data-test="team-flow-success"]').text()).toContain("Batch");
+    expect(runFlows.get('[data-test="team-flow-run"]').attributes("disabled")).toBeUndefined();
+    runWrapper.unmount();
+
+    // Save overlaps a preview: the save must still finish and close its form.
+    const savePending = deferred<unknown>();
+    const saveFixture = setup({
+      settings: { teamMode: true },
+      goals: [goal],
+      progress: makeProgress(),
+      flows: [summaryOf(flow)],
+      flowDetails: { f1: flow },
+      flowSaveDeferred: savePending,
+    });
+    const saveWrapper = await mountShell(saveFixture);
+    await openTeam(saveWrapper);
+    const saveBoard = saveWrapper.get('[data-test="team-flow-board"]');
+    await saveBoard.get('[data-test="team-flow-save-open"]').trigger("click");
+    await saveBoard.get('[data-test="team-flow-save-name"]').setValue("Overlap flow");
+    await saveBoard.get('[data-test="team-flow-save-form"]').trigger("submit");
+    await saveWrapper.get('[data-test="team-flow-preview"]').trigger("click");
+    await settle();
+    expect(saveWrapper.get('[data-test="team-flow-save-open"]').attributes("disabled")).toBeDefined();
+    savePending.resolve(undefined);
+    await settle();
+    await settle();
+    expect(saveFixture.flowSaveCalls).toHaveLength(1);
+    expect(saveWrapper.get('[data-test="team-flow-success"]').text()).toContain("Overlap flow");
+    expect(saveWrapper.find('[data-test="team-flow-save-form"]').exists()).toBe(false);
+    expect(saveWrapper.get('[data-test="team-flow-save-open"]').attributes("disabled")).toBeUndefined();
+    expect(saveWrapper.get('[data-test="team-flows"]').findAll('[data-test="team-flow-card"]')).toHaveLength(2);
+    saveWrapper.unmount();
+
+    // Delete overlaps a run: the run must not block the delete from settling.
+    const deletePending = deferred<unknown>();
+    const deleteFixture = setup({
+      settings: { teamMode: true },
+      goals: [goal],
+      progress: makeProgress(),
+      flows: [summaryOf(flow)],
+      flowDetails: { f1: flow },
+      flowDeleteDeferred: deletePending,
+    });
+    const deleteWrapper = await mountShell(deleteFixture);
+    await openTeam(deleteWrapper);
+    const deleteFlows = deleteWrapper.get('[data-test="team-flows"]');
+    await deleteFlows.get('[data-test="team-flow-delete"]').trigger("click");
+    await deleteFlows.get('[data-test="team-flow-delete-confirm-button"]').trigger("click");
+    await deleteFlows.get('[data-test="team-flow-run"]').trigger("click");
+    await settle();
+    deletePending.resolve(undefined);
+    await settle();
+    await settle();
+    expect(deleteFixture.flowDeleteCalls).toHaveLength(1);
+    expect(deleteFlows.findAll('[data-test="team-flow-card"]')).toHaveLength(0);
+    expect(deleteFlows.find('[data-test="team-flow-delete-confirm"]').exists()).toBe(false);
+    expect(deleteWrapper.get('[data-test="team-flow-success"]').text()).toContain("Flow deleted");
+    deleteWrapper.unmount();
+  });
+
+  it("caps the flow name prefill at 120 characters and rejects longer names", async () => {
+    const goal = makeGoal({ title: "G".repeat(180) });
+    const fixture = setup({
+      settings: { teamMode: true },
+      goals: [goal],
+      progress: makeProgress(),
+      flows: [],
+    });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    const board = wrapper.get('[data-test="team-flow-board"]');
+    await board.get('[data-test="team-flow-save-open"]').trigger("click");
+    const nameInput = board.get('[data-test="team-flow-save-name"]');
+    expect((nameInput.element as HTMLInputElement).value).toHaveLength(120);
+    await nameInput.setValue("X".repeat(150));
+    await board.get('[data-test="team-flow-save-form"]').trigger("submit");
+    await settle();
+    expect(fixture.flowSaveCalls).toHaveLength(0);
+    expect(board.get('[data-test="team-flow-save-error"]').text()).toContain("120");
+    wrapper.unmount();
+  });
+
+  it("tints pending and dispatching nodes consistently with their edges", async () => {
+    const goal = makeGoal();
+    const progress = makeProgress({
+      batches: [{
+        batchSeq: 2,
+        status: "running",
+        submittedAt: "2026-12-04T01:00:00.000Z",
+        reportStatus: "pending",
+        tasks: [
+          { id: "design", title: "Design", roleId: "lead", dependsOn: [], status: "pending" },
+          { id: "build", title: "Build", roleId: "dev", dependsOn: ["design"], status: "dispatching" },
+        ],
+      }],
+    });
+    const fixture = setup({ settings: { teamMode: true }, goals: [goal], progress });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    const canvas = wrapper.get('[data-test="team-flow-canvas"]');
+    const design = canvas.findAll('[data-test="team-flow-node"]').find((node) => node.attributes("data-task-id") === "design")!;
+    const build = canvas.findAll('[data-test="team-flow-node"]').find((node) => node.attributes("data-task-id") === "build")!;
+    expect(design.classes()).toContain("is-planned");
+    expect(build.classes()).toContain("is-running");
+    const edge = canvas.findAll('[data-test="team-flow-edge"]').find((item) => item.attributes("data-to") === "build")!;
+    expect(edge.classes()).toContain("is-running");
+    await build.trigger("click");
+    const detail = canvas.get('[data-test="team-flow-node-detail"]');
+    expect(detail.html()).toContain("is-running");
+    wrapper.unmount();
+  });
+
+  it("rebinds the width observer when tasks appear later and shows node detail inside the modal", async () => {
+    const observed: Element[] = [];
+    const OriginalRO = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+    class TrackingObserver {
+      observe(element: Element): void { observed.push(element); }
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    (globalThis as { ResizeObserver?: unknown }).ResizeObserver = TrackingObserver;
+    try {
+      const wrapper = mount(TeamFlowCanvas, {
+        props: { tasks: [], roles: [] },
+        global: { plugins: [i18n] },
+        attachTo: document.body,
+      });
+      await settle();
+      expect(observed).toHaveLength(0);
+      const goal = makeGoal();
+      await wrapper.setProps({ tasks: goal.tasks, roles: goal.roles });
+      await settle();
+      expect(observed.length).toBeGreaterThan(0);
+      expect(observed.at(-1)?.classList.contains("team-flow-scroll")).toBe(true);
+
+      await wrapper.get('[data-test="team-flow-board-expand"]').trigger("click");
+      await settle();
+      const modal = document.body.querySelector<HTMLElement>('[data-test="team-flow-board-modal"]')!;
+      expect(modal).not.toBeNull();
+      const modalNodes = modal.querySelectorAll<HTMLElement>('[data-test="team-flow-node"]');
+      expect(modalNodes).toHaveLength(2);
+      modalNodes[1]!.click();
+      await settle();
+      const detail = modal.querySelector('[data-test="team-flow-node-detail"]');
+      expect(detail).not.toBeNull();
+      expect(detail!.textContent).toContain("Build");
+      expect(detail!.textContent).toContain("Build the slice");
+      expect(document.body.style.overflow).toBe("hidden");
+      wrapper.unmount();
+      await settle();
+      expect(document.body.style.overflow).toBe("");
+      expect(document.body.querySelector('[data-test="team-flow-board-modal"]')).toBeNull();
+    } finally {
+      (globalThis as { ResizeObserver?: unknown }).ResizeObserver = OriginalRO;
+    }
   });
 });
