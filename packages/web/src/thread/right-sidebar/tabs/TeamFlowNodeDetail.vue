@@ -46,9 +46,7 @@ function statusLabel(status: string | undefined): string {
       {{ node.roleResponsibility }}
     </p>
     <p class="team-flow-detail-upstream" data-test="team-flow-detail-upstream">
-      <span>{{ t("team.dependsOn") }}:</span>
-      <template v-if="upstream.length"> {{ upstream.join(", ") }}</template>
-      <template v-else> {{ t("team.noDependencies") }}</template>
+      <span>{{ t("team.dependsOn") }}:</span> {{ upstream.length ? upstream.join(", ") : t("team.noDependencies") }}
     </p>
     <p v-if="node.resultSummary" class="team-flow-detail-summary" data-test="team-flow-detail-summary">
       <span>{{ t("team.progressResult") }}:</span> {{ node.resultSummary }}
