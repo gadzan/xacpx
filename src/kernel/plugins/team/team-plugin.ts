@@ -418,6 +418,8 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
           `goal ${goal.id} is bound to workspace ${goal.executionWorkspaceId}`,
         );
       }
+      // Existing goals keep their stored project; re-check it before any redraw or plan attach write.
+      assertProjectWorkspace(goal.executionWorkspaceId);
       if (!input.plan) return { goal: redrawExecutionThreads(goal), created: false };
 
       const planRoles = input.roles ? [...input.roles] : [];
