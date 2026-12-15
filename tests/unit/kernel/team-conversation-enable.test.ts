@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -167,6 +167,16 @@ function flowAccepted(flow: TraceEvent | undefined): boolean {
   return true;
 }
 
+function readTextTree(dir: string): string {
+  let text = "";
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) text += readTextTree(path);
+    else text += readFileSync(path, "utf8");
+  }
+  return text;
+}
+
 test("default boot: an original conversation opts into team via thread settings CAS; a warm session gains the tool next turn, preserves ACP history, and loses the tool after disabling", async () => {
   root = mkdtempSync(join(tmpdir(), "xacpx-team-conv-enable-"));
   const traceFile = join(root, "trace.ndjson");
@@ -303,6 +313,122 @@ test("enabling during an active turn does not interrupt the current answer or cl
   expect(goals[0]?.tasks.map((task) => task.id)).toEqual(["queued-next-implement", "queued-next-review"]);
   const prompts = events.filter((event) => event.event === "prompt");
   expect(prompts.some((event) => event.text?.includes("queued-next"))).toBe(true);
+}, 30_000);
+
+test("a per-attempt turn marker rejects an old late plan call during a newer active round with zero writes", async () => {
+  root = mkdtempSync(join(tmpdir(), "xacpx-team-marker-late-"));
+  const traceFile = join(root, "trace.ndjson");
+  kernel = await bootAt(root, traceFile);
+  const { threadId } = await createThread();
+  await setTeamMode(threadId, true);
+  const barrierFile = join(root, "release-old-call");
+  const firstText = `team-plan-after:${JSON.stringify({ delayMs: 20, barrierFile, arguments: plan("old-round") })}`;
+  const first = await sendTurn(threadId, firstText, "marker-1");
+  await waitTerminal(threadId, first.turn.id);
+  expect(await listGoals(threadId)).toHaveLength(0);
+
+  const secondText = `team-plan-hold:${JSON.stringify({ delayMs: 600, arguments: plan("new-round") })}`;
+  const second = await sendTurn(threadId, secondText, "marker-2");
+  await waitTrace(traceFile, (events) => events.some((event) => event.event === "team-plan-hold-scheduled"));
+  // Deterministic barrier: the old turn's delayed request is released while the
+  // newer turn is active, carrying the marker from its own prompt only.
+  writeFileSync(barrierFile, "go");
+  const eventsAfterLate = await waitTrace(traceFile, (events) => events.some((event) => event.event === "team-plan-late"));
+  const late = eventsAfterLate.filter((event) => event.event === "team-plan-late").at(-1);
+  expect(JSON.stringify(late?.result ?? {})).toContain("turn-marker");
+  expect(await listGoals(threadId)).toHaveLength(0);
+
+  await waitTerminal(threadId, second.turn.id);
+  const goals = await listGoals(threadId);
+  expect(goals).toHaveLength(1);
+  expect(goals[0]?.plan).toMatchObject({ source: `turn:${second.turn.id}` });
+  expect(goals[0]?.tasks.map((task) => task.id)).toEqual(["new-round-implement", "new-round-review"]);
+
+  const events = readTrace(traceFile);
+  const flows = events.filter((event) => event.event === "team-plan-flow");
+  expect(flows).toHaveLength(2);
+  expect(flows.filter(flowAccepted)).toHaveLength(1);
+  expect(events.filter((event) => event.event === "session/new")).toHaveLength(1);
+  const prompts = events.filter((event) => event.event === "prompt");
+  expect(prompts).toHaveLength(2);
+  expect(prompts[0]?.text).toBe(firstText);
+  expect(prompts[1]?.text).toContain(secondText);
+  expect(prompts.every((event) => !event.text?.includes("Turn marker:"))).toBe(true);
+  const pids = new Set(events.map((event) => event.pid).filter((pid) => pid !== undefined));
+  expect(pids.size).toBe(1);
+  const persisted = readTextTree(root);
+  expect(persisted).not.toContain("Turn marker:");
+  expect(JSON.stringify(goals)).not.toContain("Turn marker:");
+}, 30_000);
+
+test("a late plan call arriving after its turn ended writes nothing", async () => {
+  root = mkdtempSync(join(tmpdir(), "xacpx-team-marker-ended-"));
+  const traceFile = join(root, "trace.ndjson");
+  kernel = await bootAt(root, traceFile);
+  const { threadId } = await createThread();
+  await setTeamMode(threadId, true);
+  const turn = await sendTurn(threadId, `team-plan-after:${JSON.stringify({ delayMs: 80, arguments: plan("after-ended") })}`, "ended-1");
+  await waitTerminal(threadId, turn.turn.id);
+  const events = await waitTrace(traceFile, (seen) => seen.some((event) => event.event === "team-plan-late"));
+  const late = events.filter((event) => event.event === "team-plan-late").at(-1);
+  expect(JSON.stringify(late?.result ?? {})).toContain("team_plan_denied");
+  expect(await listGoals(threadId)).toHaveLength(0);
+}, 30_000);
+
+test("demoting the Lead during an active turn denies its plan call with zero writes", async () => {
+  root = mkdtempSync(join(tmpdir(), "xacpx-team-marker-demote-"));
+  const traceFile = join(root, "trace.ndjson");
+  kernel = await bootAt(root, traceFile);
+  const { threadId } = await createThread();
+  await setTeamMode(threadId, true);
+  const hold = await sendTurn(threadId, `team-plan-hold:${JSON.stringify({ delayMs: 160, arguments: plan("demoted") })}`, "demote-1");
+  await waitTrace(traceFile, (events) => events.some((event) => event.event === "team-plan-hold-scheduled"));
+  const participants = await kernel.rpc.dispatch("participants.list", {
+    instanceId: INSTANCE,
+    threadId,
+  }) as { members: Array<{ id: string; role?: string }> };
+  const lead = participants.members.find((member) => member.role === "lead");
+  expect(lead).toBeDefined();
+  await kernel.rpc.dispatch("participants.mutate", {
+    instanceId: INSTANCE,
+    threadId,
+    action: "update",
+    participantId: lead!.id,
+    role: "member",
+  });
+  await waitTerminal(threadId, hold.turn.id);
+  const events = readTrace(traceFile);
+  const result = events.filter((event) => event.event === "team-plan-hold-result").at(-1);
+  expect(JSON.stringify(result ?? {})).toContain("team_plan_denied");
+  expect(await listGoals(threadId)).toHaveLength(0);
+}, 30_000);
+
+test("restart control keeps earlier batches and requires a fresh marker for the new round", async () => {
+  root = mkdtempSync(join(tmpdir(), "xacpx-team-marker-restart-"));
+  const traceFile = join(root, "trace.ndjson");
+  kernel = await bootAt(root, traceFile);
+  const { threadId } = await createThread();
+  await setTeamMode(threadId, true);
+  const first = await sendTurn(threadId, `team-plan:${JSON.stringify(plan("before-restart"))}`, "restart-1");
+  await waitTerminal(threadId, first.turn.id);
+  const before = await listGoals(threadId);
+  expect(before).toHaveLength(1);
+  expect(before[0]?.plan).toMatchObject({ source: `turn:${first.turn.id}` });
+  expect(before[0]?.tasks.map((task) => task.id)).toEqual(["before-restart-implement", "before-restart-review"]);
+
+  await kernel.stop();
+  kernel = await bootAt(root, traceFile);
+  const second = await sendTurn(threadId, `team-plan:${JSON.stringify(plan("after-restart"))}`, "restart-2");
+  await waitTerminal(threadId, second.turn.id);
+  const after = await listGoals(threadId);
+  expect(after).toHaveLength(1);
+  expect(after[0]?.plan).toMatchObject({ source: `turn:${second.turn.id}` });
+  expect(after[0]?.tasks.map((task) => task.id)).toEqual([
+    "before-restart-implement",
+    "before-restart-review",
+    "after-restart-implement",
+    "after-restart-review",
+  ]);
 }, 30_000);
 
 test("main.ts buildApp default boot reaches conversation opt-in with no extra teamPlan option", async () => {

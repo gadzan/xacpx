@@ -90,6 +90,7 @@ function makeHost(
   let resolveCalls = 0;
   const binding: TeamPlanSessionBinding = {
     bindingId,
+    attemptContext: () => "[Team plan delivery context]\nTurn marker: fixture-marker-1\nEcho this marker.\n[End team plan delivery context]",
     authorize: () => {
       state.authorizeCalls += 1;
       if (options?.authorize) return options.authorize(state, state.authorizeCalls);
@@ -142,8 +143,13 @@ async function directCall(
   adapter: XacpxRuntimeAdapter,
   handle: XacpxRuntimeSessionHandle,
   payload: Record<string, unknown>,
+  marker: string | null = "fixture-marker-1",
 ): Promise<{ status: number; body: any }> {
-  const turn = await runPrompt(adapter, handle, `team-plan-direct:${JSON.stringify(payload)}`);
+  const args = payload.arguments;
+  const withMarker = marker === null || typeof args !== "object" || args === null || Array.isArray(args) || Object.hasOwn(args, "turnMarker")
+    ? payload
+    : { ...payload, arguments: { ...(args as Record<string, unknown>), turnMarker: marker } };
+  const turn = await runPrompt(adapter, handle, `team-plan-direct:${JSON.stringify(withMarker)}`);
   expect(turn.status).toBe("completed");
   const parsed = JSON.parse(turn.text);
   return parsed;
@@ -179,6 +185,7 @@ test("Lead session gets team.submit_plan over standard HTTP MCP and reuses it ac
     expect(fixture.received[0].turn).toEqual({ turnId: "turn-1", attemptId: "attempt-1" });
     expect(fixture.received[0].caller).toEqual(fixture.state.caller);
     expect(fixture.received[0].bindingId).toBe("lead-binding-1");
+    expect(fixture.received[0].turnMarker).toBe("fixture-marker-1");
     expect(fixture.received[0].plan).toEqual(plan);
 
     // Second round on the same warm handle: same URL/secret and no restart;
@@ -492,6 +499,11 @@ test("tool parameters stay data-only: spoofed caller/turn, unknown fields and in
     expect(dangling.body.error.message).toContain("unknown task");
     expect(fixture.received).toHaveLength(0);
 
+    const missingMarker = await directCall(adapter, handle, { arguments: validPlan() }, null);
+    expect(missingMarker.body.error).toMatchObject({ code: TEAM_PLAN_MCP_INVALID_PARAMS_CODE });
+    expect(missingMarker.body.error.message).toContain("turnMarker");
+    expect(fixture.received).toHaveLength(0);
+
     fixture.state.turn = { turnId: "turn-params", attemptId: "attempt-params" };
     const ok = await directCall(adapter, handle, { arguments: validPlan() });
     expect(ok.body.result).toMatchObject({ isError: false });
@@ -587,7 +599,7 @@ test("a plan call whose authorization finishes after the session ended does not 
     handle = await adapter.ensure({ sessionKey: "lead-session-race", agent: "mock", cwd: stateDir });
     const turn = adapter.startTurn({
       handle,
-      text: `team-plan-direct:${JSON.stringify({ arguments: validPlan() })}`,
+      text: `team-plan-direct:${JSON.stringify({ arguments: { ...validPlan(), turnMarker: "fixture-marker-1" } })}`,
     });
     await turn.promptStarted;
     await authHit.promise;

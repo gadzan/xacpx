@@ -89,12 +89,16 @@ function errorInfo(error) {
   };
 }
 
-async function runTeamPlanFlow(sessionId, args) {
+async function runTeamPlanFlow(sessionId, args, markerOverride) {
   const session = sessionOf(sessionId);
   const server = teamMcpServer(session);
   if (!server || typeof server.url !== "string") {
     return { ok: false, error: "NO_TEAM_SERVER", mcpServers: redactServers(session.mcpServers) };
   }
+  const marker = markerOverride !== undefined
+    ? markerOverride
+    : (args && Object.hasOwn(args, "turnMarker") ? args.turnMarker : session.turnMarker);
+  const callArgs = marker === null || marker === undefined ? args : { ...args, turnMarker: marker };
   const client = new Client({ name: "mock-acp-team-agent", version: "1.0.0" });
   const transport = new StreamableHTTPClientTransport(new URL(server.url), {
     requestInit: { headers: headersToObject(server.headers) },
@@ -115,7 +119,7 @@ async function runTeamPlanFlow(sessionId, args) {
       list = { error: errorInfo(error) };
     }
     try {
-      call = await client.callTool({ name: "team.submit_plan", arguments: args });
+      call = await client.callTool({ name: "team.submit_plan", arguments: callArgs });
     } catch (error) {
       call = { error: errorInfo(error) };
     }
@@ -171,11 +175,24 @@ function latestMarker(prompt) {
   return best ? { kind: best.kind, payload: prompt.slice(best.index + best.length) } : { kind: null, payload: undefined };
 }
 
+function parseTurnMarker(context) {
+  if (typeof context !== "string") return null;
+  const match = /^Turn marker:\s*([A-Za-z0-9_-]{8,64})$/m.exec(context);
+  return match ? match[1] : null;
+}
+
 async function handlePrompt(id, params) {
   const sessionId = params?.sessionId;
-  const prompt = params?.prompt?.[0]?.text ?? params?.text ?? "";
+  const blocks = Array.isArray(params?.prompt) ? params.prompt : [];
+  const userBlock = blocks.find((block) => block && block.type === "text"
+    && !(Array.isArray(block.annotations?.audience) && block.annotations.audience.includes("assistant"))) ?? blocks[0];
+  const prompt = userBlock?.text ?? params?.text ?? "";
+  const contextBlock = blocks.find((block) => block && block.type === "text" && block !== userBlock
+    && Array.isArray(block.annotations?.audience) && block.annotations.audience.includes("assistant"));
   const session = sessionOf(sessionId);
-  trace({ event: "prompt", sessionId, text: typeof prompt === "string" ? prompt : "<non-text>", mcpServers: redactServers(session.mcpServers) });
+  session.turnMarker = parseTurnMarker(contextBlock?.text);
+  const markerAtPrompt = session.turnMarker;
+  trace({ event: "prompt", sessionId, text: typeof prompt === "string" ? prompt : "<non-text>", mcpServers: redactServers(session.mcpServers), hasTurnMarker: markerAtPrompt !== null });
   const current = latestMarker(prompt);
   let text;
   if (current.kind === "direct") {
@@ -231,7 +248,13 @@ async function handlePrompt(id, params) {
     respond(id, { stopReason: "end_turn" });
     trace({ event: "team-plan-after-scheduled", sessionId, delayMs });
     setTimeout(() => {
-      void runTeamPlanFlow(sessionId, payload?.arguments ?? {}).then((result) => {
+      const run = async () => {
+        if (typeof payload?.barrierFile === "string") {
+          while (!existsSync(payload.barrierFile)) await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        return await runTeamPlanFlow(sessionId, payload?.arguments ?? {}, markerAtPrompt);
+      };
+      void run().then((result) => {
         trace({ event: "team-plan-late", sessionId, result });
       }, (error) => {
         trace({ event: "team-plan-late", sessionId, error: errorInfo(error) });
@@ -256,7 +279,7 @@ async function handlePrompt(id, params) {
         sessionUpdate(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: output } });
         respond(id, { stopReason: "end_turn" });
       };
-      void runTeamPlanFlow(sessionId, payload?.arguments ?? {}).then((result) => {
+      void runTeamPlanFlow(sessionId, payload?.arguments ?? {}, markerAtPrompt).then((result) => {
         trace({ event: "team-plan-hold-result", sessionId, result });
         finish(result);
       }, (error) => {

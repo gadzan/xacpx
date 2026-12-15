@@ -461,6 +461,12 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
     const state = this.requireSession(handle);
     const requestId = `xacpx-${Date.now()}-${randomUUID()}`;
     const prompt: ContentBlock[] = [{ type: "text", text }];
+    // Ephemeral, host-issued per-attempt context (never user text, timeline,
+    // draft, receipt, transcript or log data). Separate assistant-audience block.
+    const attemptContext = state.teamPlanScope?.binding?.attemptContext?.();
+    if (attemptContext) {
+      prompt.push({ type: "text", text: attemptContext, annotations: { audience: ["assistant"] } });
+    }
     for (const attachment of attachments ?? []) {
       const mediaType = attachment.mediaType.split("/", 1)[0];
       if (mediaType === "image" || mediaType === "audio") {

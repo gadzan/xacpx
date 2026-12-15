@@ -8,6 +8,7 @@ import {
 
 function planWithRoles(count: number) {
   return {
+    turnMarker: "marker-contract-1",
     roles: Array.from({ length: count }, (_, index) => ({
       id: `role-${index + 1}`,
       title: `Role ${index + 1}`,
@@ -28,6 +29,9 @@ test("team plan role cap matches the 8-role team limit in both declaration and p
   const overLimit = parseTeamPlanInput(planWithRoles(9));
   expect(overLimit.ok).toBe(false);
   if (!overLimit.ok) expect(overLimit.message).toContain("1-8");
+  const missingMarker = parseTeamPlanInput({ roles: planWithRoles(1).roles, assignments: planWithRoles(1).assignments });
+  expect(missingMarker.ok).toBe(false);
+  if (!missingMarker.ok) expect(missingMarker.message).toContain("turnMarker");
 });
 
 test("team.submit_plan only promises plan submission, never dispatch or execution", () => {

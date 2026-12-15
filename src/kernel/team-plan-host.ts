@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+
 import { Service } from "cordis";
 
 import type {
@@ -117,6 +119,16 @@ function policyOf(raw: string): Record<string, unknown> {
   }
 }
 
+/** Short-lived per-attempt model context; contains only a random correlation marker. */
+function attemptContextFor(marker: string): string {
+  return [
+    "[Team plan delivery context]",
+    `Turn marker: ${marker}`,
+    "When calling team.submit_plan, set turnMarker to this exact value. This marker only associates the plan call with this turn; it is not a credential or identity and must never be reused from another turn.",
+    "[End team plan delivery context]",
+  ].join("\n");
+}
+
 function validSelection(value: unknown): TeamPlanLeadSelection | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
@@ -144,6 +156,7 @@ function validSelection(value: unknown): TeamPlanLeadSelection | undefined {
  */
 export class TeamPlanCoordinator extends Service {
   private planWriter?: TeamPlanWriter;
+  private readonly attemptMarkers = new Map<string, { turnId: string; attemptId: string; marker: string }>();
 
   constructor(ctx: Context, private readonly options: TeamPlanHostOptions = {}) {
     super(ctx, "teamPlanCoordinator");
@@ -303,6 +316,24 @@ export class TeamPlanCoordinator extends Service {
         }
         return { ok: true, caller: { ...current.caller }, turn: { ...current.turn } };
       },
+      attemptContext: (): string | undefined => {
+        const current = this.activeLead(input.sessionKey, input.agent);
+        if (!current) {
+          this.attemptMarkers.delete(input.sessionKey);
+          return undefined;
+        }
+        const existing = this.attemptMarkers.get(input.sessionKey);
+        if (existing && existing.turnId === current.turn.turnId && existing.attemptId === current.turn.attemptId) {
+          return attemptContextFor(existing.marker);
+        }
+        const marker = randomBytes(9).toString("base64url");
+        this.attemptMarkers.set(input.sessionKey, {
+          turnId: current.turn.turnId,
+          attemptId: current.turn.attemptId,
+          marker,
+        });
+        return attemptContextFor(marker);
+      },
       receive: async (receipt: TeamPlanReceiptInput) => {
         if (receipt.bindingId !== bindingId) throw new Error("team_plan_not_recorded:binding");
         const current = this.activeLead(input.sessionKey, input.agent);
@@ -317,6 +348,16 @@ export class TeamPlanCoordinator extends Service {
         }
         if (receipt.turn.turnId !== current.turn.turnId || receipt.turn.attemptId !== current.turn.attemptId) {
           throw new Error("team_plan_not_recorded:turn");
+        }
+        // Equality only against the marker issued for the current active attempt;
+        // the marker never selects turn, identity, or permission.
+        const issued = this.attemptMarkers.get(input.sessionKey);
+        if (!issued
+          || issued.turnId !== current.turn.turnId
+          || issued.attemptId !== current.turn.attemptId
+          || typeof receipt.turnMarker !== "string"
+          || receipt.turnMarker !== issued.marker) {
+          throw new Error("team_plan_not_recorded:turn-marker");
         }
         const writer = this.planWriter;
         if (!writer) throw new Error("team_plan_not_recorded:unavailable");
