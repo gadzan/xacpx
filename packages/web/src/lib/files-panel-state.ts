@@ -27,6 +27,8 @@ export interface FilesPanelSnapshot {
   visibleCount: number;
   treeScrollTop: number;
   resultsScrollTop: number;
+  /** True when a search was typed or still in flight as the panel was left. */
+  searchPending?: boolean;
 }
 
 /** Compact, JSON-serialisable state a tab may persist across a page reload. */

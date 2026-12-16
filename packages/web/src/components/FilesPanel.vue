@@ -551,6 +551,7 @@ function snapshotFilesState(context: { workspaceKey: string }): FilesPanelSnapsh
     visibleCount: visibleCount.value,
     treeScrollTop,
     resultsScrollTop,
+    searchPending: state.searching || searchInput.value.trim() !== state.query.trim(),
   };
 }
 
@@ -657,9 +658,11 @@ async function settleRestore(visible?: number): Promise<void> {
 
 function emitPatch(): void {
   if (disposed || !activeReady || !activeContext || !activeContext.workspaceKey) return;
-  // activeContext only lives from activation until resetForContext(), so a
-  // patch always describes the conversation it was built for (including a
-  // flush on the way out, before the new scope is activated).
+  // A reused instance can be handed a new scope before the pre-flush watcher
+  // resets it; never deliver the previous conversation's payload to the new
+  // listener. While leaving, the scroll position still reaches the LRU via
+  // saveActiveContext().
+  if (currentScopeKey() !== activeContext.scopeKey) return;
   const typedQuery = searchInput.value.trim();
   const patch: Record<string, unknown> = {
     workspaceKey: activeContext.workspaceKey,
@@ -747,21 +750,22 @@ async function activate(epoch: number, instanceId: string, threadId: string): Pr
   if (memory && memory.showHidden === showHidden.value) {
     restoreSnapshot(memory);
     void loadGitStatuses();
-    activeReady = true;
     // A visit cut short can leave folders open whose listing never arrived,
-    // or a typed query whose debounced search never ran. Finish both here so
-    // the restored scene heals instead of staying half-empty.
+    // or a typed query whose debounced/in-flight search never finished.
+    // Finish both here so the restored scene heals instead of staying
+    // half-empty, and only then publish the patch for this scope.
     const missingFolders = [...state.expanded].some((dir) => state.tree[dir] === undefined);
     if (missingFolders) {
       await restoreExpanded([...memory.expanded], stale);
       if (stale()) return;
     }
-    const pendingSearch = searchInput.value.trim() !== state.query.trim();
+    const pendingSearch = memory.searchPending === true || searchInput.value.trim() !== state.query.trim();
     if (pendingSearch && filesEnabled.value) {
       visibleCount.value = 20;
       await files.search(searchInput.value);
       if (stale()) return;
     }
+    activeReady = true;
     emitPatch();
     await settleRestore(memory.visibleCount);
     return;
@@ -812,7 +816,13 @@ watch(
   () => [props.scope?.instanceId, props.scope?.threadId, workspace.value?.id, workspace.value?.cwd, workspace.value?.name, props.store.recentNamespace(), gitEnabled] as const,
   async ([instanceId, threadId]) => {
     const epoch = ++loadEpoch;
-    flushScrollPatch();
+    // Drop a pending scroll patch: its payload belongs to the scope being
+    // left and must not reach the next listener. saveActiveContext() below
+    // still records the latest scroll position in the memory snapshot.
+    if (scrollPatchTimer) {
+      clearTimeout(scrollPatchTimer);
+      scrollPatchTimer = undefined;
+    }
     saveActiveContext();
     resetForContext();
     if (disposed || !instanceId || !threadId) return;

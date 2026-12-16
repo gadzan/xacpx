@@ -642,6 +642,78 @@ describe("FilesPanel per-conversation state", () => {
     expect(patch.searchQuery).toBe("needle");
   });
 
+  it("never sends the previous conversation's pending scroll patch to the newly opened one", async () => {
+    const { store } = setupStore();
+    const wrapper = mount(FilesPanel, { props: { store, scope } });
+    await flushPromises();
+    await flushPromises();
+    const tree = wrapper.get('[data-test="files-tree"]');
+    (tree.element as HTMLElement).scrollTop = 240;
+    await tree.trigger("scroll");
+    const before = (wrapper.emitted("patch-state") ?? []).length;
+    // Switch scope within the 200ms scroll-patch window.
+    await wrapper.setProps({ scope: secondScope });
+    await flushPromises();
+    await flushPromises();
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    const patches = (wrapper.emitted("patch-state") ?? []).slice(before)
+      .map((entry) => (entry as unknown[])[0] as Record<string, unknown>);
+    expect(patches.some((patch) => patch.treeScrollTop === 240)).toBe(false);
+    expect(loadFilesPanelState("local", "i1:t1")?.treeScrollTop).toBe(240);
+  });
+
+  it("reruns a search that was still in flight when leaving", async () => {
+    const slowSearch = deferred<unknown>();
+    let searchRequests = 0;
+    const { store } = setupStore({
+      search: () => {
+        searchRequests += 1;
+        if (searchRequests === 1) return slowSearch.promise;
+        return {
+          workspaceId: "repo",
+          query: "needle",
+          mode: "filename",
+          matches: ["src/a.ts"],
+          hits: [],
+          truncated: false,
+        };
+      },
+    });
+    const wrapper = mount(FilesPanel, { props: { store, scope } });
+    await flushPromises();
+    await flushPromises();
+    await wrapper.get('[data-test="files-search"]').setValue("needle");
+    await new Promise((resolve) => setTimeout(resolve, 280));
+    await flushPromises();
+    expect(searchRequests).toBe(1);
+    expect(wrapper.findAll('[data-test="files-result"]')).toHaveLength(0);
+
+    await wrapper.setProps({ scope: secondScope });
+    await flushPromises();
+    await flushPromises();
+    await wrapper.setProps({ scope });
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+    expect(searchRequests).toBe(2);
+    expect(wrapper.findAll('[data-test="files-result"]')).toHaveLength(1);
+    expect(wrapper.text()).toContain("src/a.ts");
+
+    // The abandoned first response must not overwrite the finished search.
+    slowSearch.resolve({
+      workspaceId: "repo",
+      query: "needle",
+      mode: "filename",
+      matches: ["src/stale.ts"],
+      hits: [],
+      truncated: false,
+    });
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.text()).toContain("src/a.ts");
+    expect(wrapper.text()).not.toContain("src/stale.ts");
+  });
+
   it("keeps explicit refresh reloading root and every open folder", async () => {
     const { fake, store } = setupStore();
     const wrapper = mount(FilesPanel, { props: { store, scope } });
