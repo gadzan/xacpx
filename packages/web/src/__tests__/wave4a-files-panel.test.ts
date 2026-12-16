@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import { flushPromises, mount } from "@vue/test-utils";
 import FilesPanel from "../components/FilesPanel.vue";
 import { createThreadEngine } from "../thread/store";
@@ -67,6 +68,14 @@ async function mountPanel(options: { enabled?: boolean; tree?: unknown; search?:
 }
 
 describe("FilesPanel", () => {
+  it("stretches the files panel to fill its file-browser flex container", () => {
+    const source = readFileSync(`${process.cwd()}/src/components/FilesPanel.vue`, "utf8");
+    const rule = source.match(/\n\.files-panel\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(rule).toContain("flex: 1;");
+    expect(rule).toContain("width: 100%;");
+    expect(rule).toContain("min-width: 0;");
+  });
+
   it("loads the session workspace root and expands a directory lazily", async () => {
     const { fake, wrapper } = await mountPanel();
     expect(fake.calls.some((call) => call.name === "plugin.files.tree")).toBe(true);
