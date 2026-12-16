@@ -493,3 +493,161 @@ test("threads.list does not scan event logs for historical threads", async () =>
   expect(page.items.length).toBeGreaterThanOrEqual(4);
   expect(eventQueries).toBe(0);
 });
+
+
+test("clear resets pending switch history so cancel never restores a pre-clear target", async () => {
+  const kernel = await setup(runtimeEngine({}));
+  const initial = { agent: "gemini", model: "m-gemini", effort: "low" };
+  const created = await kernel.rpc.dispatch("threads.create", {
+    instanceId: "i1",
+    kind: "session",
+    agent: "gemini",
+    target: initial,
+    title: "Clear boundary",
+  }) as { thread: RpcThread };
+  const first = await kernel.rpc.dispatch("turns.send", {
+    instanceId: "i1",
+    threadId: created.thread.id,
+    text: "first",
+    requestId: "clear-boundary-1",
+  }) as { turn: { id: string } };
+  await waitTerminal(kernel, created.thread.id, first.turn.id);
+  const pending = await kernel.rpc.dispatch("threads.switch.set", {
+    instanceId: "i1",
+    threadId: created.thread.id,
+    target: { agent: "beta", model: "m-beta" },
+  }) as { thread: RpcThread };
+  const cleared = await kernel.rpc.dispatch("threads.update", {
+    instanceId: "i1",
+    threadId: created.thread.id,
+    settings: { clear: true },
+    expectedRevision: pending.thread.revision,
+  }) as { thread: RpcThread };
+  expect(cleared.thread.switchTarget).toBeUndefined();
+  const cancelled = await kernel.rpc.dispatch("threads.switch.cancel", {
+    instanceId: "i1",
+    threadId: created.thread.id,
+    revision: cleared.thread.revision,
+  }) as { thread: RpcThread };
+  expect(cancelled.thread.switchTarget).toBeUndefined();
+});
+
+test("clear then a new initial target is cleared by cancel without reviving pre-clear history", async () => {
+  const kernel = await setup(runtimeEngine({}));
+  const created = await kernel.rpc.dispatch("threads.create", {
+    instanceId: "i1",
+    kind: "session",
+    agent: "gemini",
+    target: { agent: "gemini", model: "m-gemini", effort: "low" },
+    title: "Clear then initial",
+  }) as { thread: RpcThread };
+  const first = await kernel.rpc.dispatch("turns.send", {
+    instanceId: "i1",
+    threadId: created.thread.id,
+    text: "first",
+    requestId: "clear-initial-1",
+  }) as { turn: { id: string } };
+  await waitTerminal(kernel, created.thread.id, first.turn.id);
+  const pending = await kernel.rpc.dispatch("threads.switch.set", {
+    instanceId: "i1",
+    threadId: created.thread.id,
+    target: { agent: "beta", model: "m-beta" },
+  }) as { thread: RpcThread };
+  const cleared = await kernel.rpc.dispatch("threads.update", {
+    instanceId: "i1",
+    threadId: created.thread.id,
+    settings: { clear: true },
+    expectedRevision: pending.thread.revision,
+  }) as { thread: RpcThread };
+  const fresh = { agent: "claude", model: "m-claude" };
+  const reset = await kernel.rpc.dispatch("threads.switch.set", {
+    instanceId: "i1",
+    threadId: created.thread.id,
+    target: fresh,
+    expectedRevision: cleared.thread.revision,
+  }) as { thread: RpcThread };
+  expect(reset.thread.switchTarget).toEqual(fresh);
+  const cancelled = await kernel.rpc.dispatch("threads.switch.cancel", {
+    instanceId: "i1",
+    threadId: created.thread.id,
+    revision: reset.thread.revision,
+  }) as { thread: RpcThread };
+  expect(cancelled.thread.switchTarget).toBeUndefined();
+});
+
+function seedLegacySwitchEvents(
+  db: DbService,
+  threadId: string,
+  events: Array<{ kind: string; payload: Record<string, unknown> }>,
+  pendingTarget: Record<string, unknown>,
+): void {
+  db.transaction((session) => {
+    const row = session.get<{ next_seq: number }>("SELECT next_seq FROM threads WHERE id = ?", [threadId]);
+    let seq = row?.next_seq ?? 0;
+    const createdAt = new Date().toISOString();
+    for (const event of events) {
+      seq += 1;
+      session.run(
+        "INSERT INTO events(seq, thread_id, turn_id, work_item_id, kind, actor, payload_json, created_at) VALUES (?, ?, NULL, NULL, ?, 'system', ?, ?)",
+        [seq, threadId, event.kind, JSON.stringify(event.payload), createdAt],
+      );
+    }
+    session.run(
+      "UPDATE threads SET next_seq = ?, revision = revision + 1, switch_target_json = ?, policy_json = ? WHERE id = ?",
+      [seq, JSON.stringify(pendingTarget), JSON.stringify({ switch: pendingTarget }), threadId],
+    );
+  }, "immediate");
+}
+
+test("legacy pending event without previous restores the switch applied at turn.started, not the older message target", async () => {
+  let db: DbService | undefined;
+  const kernel = await setup(runtimeEngine({}), (ctx) => { db = ctx.db as unknown as DbService; });
+  const created = await kernel.rpc.dispatch("threads.create", {
+    instanceId: "i1",
+    kind: "session",
+    agent: "gemini",
+    target: { agent: "gemini", model: "m-gemini", effort: "low" },
+    title: "Legacy order",
+  }) as { thread: RpcThread };
+  expect(db).toBeDefined();
+  seedLegacySwitchEvents(db!, created.thread.id, [
+    { kind: "message", payload: { text: "M2", metadata: { target: { agent: "alpha", model: "m-a" } } } },
+    { kind: "switch.set", payload: { target: { agent: "beta", model: "m-b" } } },
+    { kind: "turn.started", payload: { attemptId: "old-attempt" } },
+    { kind: "switch.set", payload: { target: { agent: "gamma", model: "m-c" } } },
+  ], { agent: "gamma", model: "m-c" });
+  const current = await kernel.rpc.dispatch("threads.get", { instanceId: "i1", threadId: created.thread.id }) as { thread: RpcThread };
+  const cancelled = await kernel.rpc.dispatch("threads.switch.cancel", {
+    instanceId: "i1",
+    threadId: created.thread.id,
+    revision: current.thread.revision,
+  }) as { thread: RpcThread };
+  expect(cancelled.thread.switchTarget).toEqual({ agent: "beta", model: "m-b" });
+});
+
+test("legacy pending fallback does not cross a cancelled switch boundary", async () => {
+  let db: DbService | undefined;
+  const kernel = await setup(runtimeEngine({}), (ctx) => { db = ctx.db as unknown as DbService; });
+  const created = await kernel.rpc.dispatch("threads.create", {
+    instanceId: "i1",
+    kind: "session",
+    agent: "gemini",
+    target: { agent: "gemini", model: "m-gemini", effort: "low" },
+    title: "Legacy cancelled boundary",
+  }) as { thread: RpcThread };
+  expect(db).toBeDefined();
+  seedLegacySwitchEvents(db!, created.thread.id, [
+    { kind: "message", payload: { text: "M2", metadata: { target: { agent: "alpha", model: "m-a" } } } },
+    { kind: "switch.set", payload: { target: { agent: "beta", model: "m-b" } } },
+    { kind: "switch.cancelled", payload: {} },
+    { kind: "turn.started", payload: { attemptId: "old-attempt" } },
+    { kind: "switch.set", payload: { target: { agent: "gamma", model: "m-c" } } },
+  ], { agent: "gamma", model: "m-c" });
+  const current = await kernel.rpc.dispatch("threads.get", { instanceId: "i1", threadId: created.thread.id }) as { thread: RpcThread };
+  const cancelled = await kernel.rpc.dispatch("threads.switch.cancel", {
+    instanceId: "i1",
+    threadId: created.thread.id,
+    revision: current.thread.revision,
+  }) as { thread: RpcThread };
+  expect(cancelled.thread.switchTarget).toBeUndefined();
+});

@@ -95,32 +95,75 @@ interface PendingSwitchState {
   previous?: Record<string, unknown>;
 }
 
-/** Derive pending-switch state from the existing switch events. The latest
- *  applied boundary is a message or turn.started; switch events after it form
- *  the pending chain, whose first event carries the effective base target. */
-function pendingSwitchState(db: DbSession, threadId: string): PendingSwitchState {
-  const last = db.get<{ seq: number; kind: string; payload_json: string }>(
-    "SELECT seq, kind, payload_json FROM events WHERE thread_id = ? AND kind IN ('switch.set', 'switch.cancelled') ORDER BY seq DESC LIMIT 1",
-    [threadId],
+function latestMessageTarget(
+  db: DbSession,
+  threadId: string,
+  afterSeq: number,
+  beforeSeq?: number,
+): Record<string, unknown> | undefined {
+  const message = beforeSeq === undefined
+    ? db.get<{ payload_json: string }>(
+      "SELECT payload_json FROM events WHERE thread_id = ? AND kind = 'message' AND seq > ? ORDER BY seq DESC LIMIT 1",
+      [threadId, afterSeq],
+    )
+    : db.get<{ payload_json: string }>(
+      "SELECT payload_json FROM events WHERE thread_id = ? AND kind = 'message' AND seq > ? AND seq < ? ORDER BY seq DESC LIMIT 1",
+      [threadId, afterSeq, beforeSeq],
+    );
+  const metadata = objectValue(metadataValue(message?.payload_json ?? null).metadata);
+  return switchTargetValue(metadata.target);
+}
+
+/** Target in force at the latest applied boundary after the last clear. A
+ *  legacy pending event has no previous field, so recover it from the event
+ *  order without crossing clear, cancellation, or the pending chain itself. */
+function appliedTargetAfterClear(
+  db: DbSession,
+  threadId: string,
+  clearedSeq: number,
+  boundary: { seq: number; kind: string; payload_json: string },
+): Record<string, unknown> | undefined {
+  if (boundary.kind === "message") {
+    const own = switchTargetValue(objectValue(metadataValue(boundary.payload_json).metadata).target);
+    if (own) return own;
+  }
+  const latestSwitch = db.get<{ seq: number; kind: string; payload_json: string }>(
+    "SELECT seq, kind, payload_json FROM events WHERE thread_id = ? AND seq > ? AND seq < ? AND kind IN ('switch.set', 'switch.cancelled') ORDER BY seq DESC LIMIT 1",
+    [threadId, clearedSeq, boundary.seq],
   );
-  if (!last || last.kind !== "switch.set") return { pending: false, hasPrevious: false };
-  const applied = db.get<{ seq: number | null }>(
-    "SELECT MAX(seq) AS seq FROM events WHERE thread_id = ? AND (kind = 'message' OR kind = 'turn.started')",
+  if (latestSwitch?.kind === "switch.set") {
+    return switchTargetValue(metadataValue(latestSwitch.payload_json).target);
+  }
+  if (latestSwitch?.kind === "switch.cancelled") {
+    return latestMessageTarget(db, threadId, latestSwitch.seq, boundary.seq);
+  }
+  return latestMessageTarget(db, threadId, clearedSeq, boundary.seq);
+}
+
+/** Derive pending-switch state from the existing switch events after the last
+ *  clear boundary. A message or turn.started is the latest applied boundary;
+ *  switch events after it form the pending chain, whose first event carries
+ *  the effective base target. */
+function pendingSwitchState(db: DbSession, threadId: string): PendingSwitchState {
+  const cleared = db.get<{ seq: number | null }>(
+    "SELECT MAX(seq) AS seq FROM events WHERE thread_id = ? AND kind = 'thread.cleared'",
     [threadId],
   )?.seq ?? 0;
-  if (last.seq <= applied) return { pending: false, hasPrevious: false };
+  const last = db.get<{ seq: number; kind: string; payload_json: string }>(
+    "SELECT seq, kind, payload_json FROM events WHERE thread_id = ? AND seq > ? AND kind IN ('switch.set', 'switch.cancelled') ORDER BY seq DESC LIMIT 1",
+    [threadId, cleared],
+  );
+  if (!last || last.kind !== "switch.set") return { pending: false, hasPrevious: false };
+  const applied = db.get<{ seq: number; kind: string; payload_json: string }>(
+    "SELECT seq, kind, payload_json FROM events WHERE thread_id = ? AND seq > ? AND (kind = 'message' OR kind = 'turn.started') ORDER BY seq DESC LIMIT 1",
+    [threadId, cleared],
+  );
+  if (!applied || last.seq <= applied.seq) return { pending: false, hasPrevious: false };
   const payload = metadataValue(last.payload_json);
   if (Object.prototype.hasOwnProperty.call(payload, "previous")) {
     return { pending: true, hasPrevious: true, previous: switchTargetValue(payload.previous) };
   }
-  // Old pending events have no previous field: recover the last applied
-  // message target when available rather than guessing from current state.
-  const message = db.get<{ payload_json: string }>(
-    "SELECT payload_json FROM events WHERE thread_id = ? AND kind = 'message' AND seq < ? ORDER BY seq DESC LIMIT 1",
-    [threadId, last.seq],
-  );
-  const metadata = objectValue(metadataValue(message?.payload_json ?? null).metadata);
-  const previous = switchTargetValue(metadata.target);
+  const previous = appliedTargetAfterClear(db, threadId, cleared, applied);
   return { pending: true, hasPrevious: Boolean(previous), ...(previous ? { previous } : {}) };
 }
 
