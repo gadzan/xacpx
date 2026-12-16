@@ -1,11 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { flushPromises, mount } from "@vue/test-utils";
 import FilesPanel from "../components/FilesPanel.vue";
 import { createThreadEngine } from "../thread/store";
+import { resetFilesPanelState } from "../lib/files-panel-state";
 import { fakeClient, makeWorkspace } from "./thread/helpers";
 
 const scope = { instanceId: "i1", threadId: "t1" };
+
+beforeEach(() => { resetFilesPanelState(); });
 
 function manifest(enabled = true) {
   return {

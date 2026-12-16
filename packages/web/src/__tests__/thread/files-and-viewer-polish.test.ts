@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 import FilesPanel from "../../components/FilesPanel.vue";
@@ -6,6 +6,7 @@ import FileViewer from "../../components/FileViewer.vue";
 import CodeEditor from "../../components/CodeEditor.vue";
 import { createThreadEngine } from "../../thread/store";
 import { clearAllCenterTabs } from "../../lib/center-tabs";
+import { resetFilesPanelState } from "../../lib/files-panel-state";
 import { deferred, fakeClient, makeThread, makeWorkspace } from "./helpers";
 
 const scope = { instanceId: "i1", threadId: "t1" };
@@ -74,6 +75,10 @@ async function mountPanel(options: Parameters<typeof panelStore>[0] = {}, props:
 
 const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 const execCommandDescriptor = Object.getOwnPropertyDescriptor(document, "execCommand");
+
+beforeEach(() => {
+  resetFilesPanelState();
+});
 
 afterEach(() => {
   clearAllCenterTabs();

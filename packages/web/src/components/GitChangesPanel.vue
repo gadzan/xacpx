@@ -24,6 +24,11 @@ import {
   workspaceTargetFor,
   type WorkspaceTarget,
 } from "../lib/workspace-files";
+import {
+  filesPanelWorkspaceKey,
+  loadGitChangesPanelState,
+  saveGitChangesPanelState,
+} from "../lib/files-panel-state";
 
 interface GitFileStatus {
   path: string;
@@ -437,10 +442,25 @@ async function loadPlugins(): Promise<void> {
   finally { if (!disposed) pluginLoading.value = false; }
 }
 
+let activeKey: { namespace: string; scopeKey: string; workspaceKey: string } | null = null;
+let activeReady = false;
+
+/** The git tab keeps only its own view state: the filter text and which groups
+ *  the user folded shut. Everything else comes fresh from the daemon. */
+function saveGitPanelState(): void {
+  if (!activeReady || !activeKey || !activeKey.workspaceKey) return;
+  saveGitChangesPanelState(activeKey.namespace, activeKey.scopeKey, {
+    workspaceKey: activeKey.workspaceKey,
+    query: query.value,
+    collapsed: { ...collapsed.value },
+  });
+}
+
 watch(
   [() => props.scope?.instanceId, () => props.scope?.threadId, () => target.value?.instanceId,
     () => target.value?.workspace, () => target.value?.cwd, () => props.store.recentNamespace(), gitEnabled],
   () => {
+    saveGitPanelState();
     loadEpoch += 1;
     status.value = null;
     branches.value = [];
@@ -454,13 +474,31 @@ watch(
     createOpen.value = false;
     branchName.value = "";
     branchStart.value = "";
-    if (target.value && gitEnabled.value) void reload();
+    activeKey = null;
+    activeReady = false;
+    if (!target.value || !gitEnabled.value) return;
+    const key = {
+      namespace: props.store.recentNamespace() ?? "",
+      scopeKey: `${props.scope?.instanceId}:${props.scope?.threadId}`,
+      workspaceKey: filesPanelWorkspaceKey(target.value),
+    };
+    const stored = loadGitChangesPanelState(key.namespace, key.scopeKey);
+    if (stored && stored.workspaceKey === key.workspaceKey) {
+      query.value = stored.query;
+      collapsed.value = { ...stored.collapsed };
+    }
+    activeKey = key;
+    activeReady = true;
+    void reload();
   },
   { immediate: true },
 );
 
 onMounted(() => { void loadPlugins(); });
-onBeforeUnmount(() => { disposed = true; });
+onBeforeUnmount(() => {
+  saveGitPanelState();
+  disposed = true;
+});
 </script>
 
 <template>

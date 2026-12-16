@@ -29,11 +29,23 @@ import {
   type FilesSearchHit,
   type WorkspaceTarget,
 } from "../lib/workspace-files";
+import {
+  PERSISTED_EXPANDED_LIMIT,
+  filesPanelWorkspaceKey,
+  loadFilesPanelState,
+  parseFilesPanelTabState,
+  saveFilesPanelState,
+  type FilesPanelSnapshot,
+  type FilesPanelTabHint,
+} from "../lib/files-panel-state";
 
 const props = defineProps<{
   store: ThreadEngine;
   scope?: ThreadScope | null;
   locale?: string;
+  /** Compact state a tab persisted for this conversation; absent keeps the
+   *  panel self-contained (mobile drawer and older hosts). */
+  tabState?: Record<string, unknown>;
 }>();
 
 const emit = defineEmits<{
@@ -42,6 +54,7 @@ const emit = defineEmits<{
   "open-diff": [payload: { path: string; staged?: boolean }];
   "renamed-path": [payload: { from: string; to: string }];
   "deleted-path": [path: string];
+  "patch-state": [patch: Record<string, unknown>];
 }>();
 
 const { t, locale } = useI18n();
@@ -166,8 +179,17 @@ const privateWorkspaceHint = computed(() => isZh.value
   : "Only this Bot can use this private workspace");
 const retryLabel = computed(() => isZh.value ? "重试" : "Retry");
 const searchComposing = ref(false);
+const treeEl = ref<HTMLElement | null>(null);
+const resultsEl = ref<HTMLElement | null>(null);
 let loadEpoch = 0;
 let disposed = false;
+let treeScrollTop = 0;
+let resultsScrollTop = 0;
+let scrollPatchTimer: ReturnType<typeof setTimeout> | undefined;
+let lastPatchSignal = "";
+let restoring = false;
+let activeContext: { namespace: string; scopeKey: string; workspaceKey: string } | null = null;
+let activeReady = false;
 const currentScopeKey = () => props.scope ? `${props.scope.instanceId}:${props.scope.threadId}` : "";
 const workspaceName = computed(() => {
   const name = workspace.value?.name ?? "";
@@ -325,6 +347,7 @@ function queueSearch(): void {
     searchTimer = undefined;
     if (disposed || epoch !== loadEpoch || scopeKey !== currentScopeKey()) return;
     visibleCount.value = 20;
+    resultsScrollTop = 0;
     if (filesEnabled.value) void files.search(searchInput.value);
   }, 240);
 }
@@ -348,6 +371,7 @@ function onSearchEscape(event: KeyboardEvent): void {
 function useFolderScope(path: string): void {
   selectedFolder.value = path;
   state.searchRoot = path;
+  resultsScrollTop = 0;
   void nextTick(() => {
     if (!searchInput.value) {
       searchInput.value = "";
@@ -359,6 +383,7 @@ function useFolderScope(path: string): void {
 function clearFolderScope(): void {
   selectedFolder.value = "";
   state.searchRoot = "";
+  resultsScrollTop = 0;
   if (state.query.trim()) void files.search(state.query);
 }
 
@@ -495,26 +520,274 @@ function hitLine(hit: FilesSearchHit): string {
   return hit.line > 0 ? `${hit.path}:${hit.line}` : hit.path;
 }
 
+/* -------------------------------------------------------------------------
+ * Per-conversation state. The panel keeps an in-memory LRU snapshot per
+ * (account, scope) so switching back paints instantly, and mirrors the compact
+ * subset through `patch-state` so a page reload can rebuild it from `tabState`.
+ * ---------------------------------------------------------------------- */
+
+function snapshotFilesState(context: { workspaceKey: string }): FilesPanelSnapshot {
+  return {
+    workspaceKey: context.workspaceKey,
+    showHidden: showHidden.value,
+    subTab: tab.value,
+    expanded: [...state.expanded],
+    tree: { ...state.tree },
+    root: state.root,
+    truncated: state.truncated,
+    skipped: [...state.skipped],
+    gitStatuses: { ...gitStatuses.value },
+    searchInput: searchInput.value,
+    query: state.query,
+    mode: state.mode,
+    regex: state.regex,
+    caseSensitive: state.caseSensitive,
+    selectedFolder: selectedFolder.value,
+    searchRoot: state.searchRoot,
+    matches: [...state.matches],
+    hits: state.hits.map((hit) => ({ ...hit })),
+    searchTruncated: state.searchTruncated,
+    visibleCount: visibleCount.value,
+    treeScrollTop,
+    resultsScrollTop,
+  };
+}
+
+function saveActiveContext(): void {
+  if (!activeReady || !activeContext || !activeContext.workspaceKey) return;
+  // A root that never arrived (failed or still loading) is not a scene worth
+  // restoring; the next visit reloads instead of showing an empty folder.
+  if (state.tree[""] === undefined) return;
+  saveFilesPanelState(activeContext.namespace, activeContext.scopeKey, snapshotFilesState(activeContext));
+}
+
+function restoreSnapshot(snapshot: FilesPanelSnapshot): void {
+  restoring = true;
+  tab.value = snapshot.subTab;
+  state.mode = snapshot.mode;
+  state.regex = snapshot.regex;
+  state.caseSensitive = snapshot.caseSensitive;
+  selectedFolder.value = snapshot.selectedFolder;
+  state.searchRoot = snapshot.searchRoot;
+  searchInput.value = snapshot.searchInput;
+  state.root = snapshot.root;
+  state.tree = { ...snapshot.tree };
+  state.expanded = new Set(snapshot.expanded);
+  state.truncated = snapshot.truncated;
+  state.skipped = [...snapshot.skipped];
+  state.query = snapshot.query;
+  state.matches = [...snapshot.matches];
+  state.hits = snapshot.hits.map((hit) => ({ ...hit }));
+  state.searchTruncated = snapshot.searchTruncated;
+  state.searching = false;
+  gitStatuses.value = { ...snapshot.gitStatuses };
+  treeScrollTop = snapshot.treeScrollTop;
+  resultsScrollTop = snapshot.resultsScrollTop;
+  void nextTick(() => { restoring = false; });
+}
+
+/** Restore the tab, folders and search controls while the tree itself is
+ *  re-fetched (page reload, or `showHidden` changed since the snapshot). */
+function applyChrome(chrome: {
+  subTab?: FilesPanelSnapshot["subTab"];
+  expanded?: readonly string[];
+  searchMode?: FilesPanelSnapshot["mode"];
+  regex?: boolean;
+  caseSensitive?: boolean;
+  selectedFolder?: string;
+  searchQuery?: string;
+  treeScrollTop?: number;
+}): void {
+  restoring = true;
+  if (chrome.subTab) tab.value = chrome.subTab;
+  if (chrome.searchMode) state.mode = chrome.searchMode;
+  if (chrome.regex !== undefined) state.regex = chrome.regex;
+  if (chrome.caseSensitive !== undefined) state.caseSensitive = chrome.caseSensitive;
+  const folder = chrome.selectedFolder ?? "";
+  selectedFolder.value = folder;
+  state.searchRoot = folder;
+  searchInput.value = chrome.searchQuery ?? "";
+  state.query = "";
+  if (chrome.expanded) state.expanded = new Set(chrome.expanded);
+  if (chrome.treeScrollTop !== undefined) treeScrollTop = chrome.treeScrollTop;
+  void nextTick(() => { restoring = false; });
+}
+
+/** Reload every folder that was open, parent first. A directory that no
+ *  longer exists is dropped instead of failing the whole restore. */
+async function restoreExpanded(expanded: readonly string[], stale: () => boolean): Promise<void> {
+  const ordered = [...expanded].sort((a, b) => a.split("/").length - b.split("/").length);
+  const kept = new Set<string>();
+  for (const dir of ordered) {
+    if (stale()) return;
+    const parent = dir.includes("/") ? dir.slice(0, dir.lastIndexOf("/")) : "";
+    if (parent && !kept.has(parent)) continue;
+    if (!(state.tree[parent] ?? []).some((entry) => entry.relativePath === dir && entry.isDir)) continue;
+    kept.add(dir);
+    await files.loadTree(dir, { quiet: true });
+    if (stale()) return;
+  }
+  state.expanded = kept;
+}
+
+function restoreScroll(): void {
+  if (disposed) return;
+  if (showResultList.value) {
+    if (resultsEl.value) resultsEl.value.scrollTop = resultsScrollTop;
+  } else if (treeEl.value) {
+    treeEl.value.scrollTop = treeScrollTop;
+  }
+}
+
+async function settleRestore(visible?: number): Promise<void> {
+  await nextTick();
+  restoring = false;
+  if (visible !== undefined && visible !== visibleCount.value) {
+    visibleCount.value = visible;
+    await nextTick();
+  }
+  restoreScroll();
+}
+
+function emitPatch(): void {
+  if (disposed || !activeReady || !activeContext || !activeContext.workspaceKey) return;
+  if (currentScopeKey() !== activeContext.scopeKey) return;
+  const patch: Record<string, unknown> = {
+    workspaceKey: activeContext.workspaceKey,
+    subTab: tab.value,
+    expanded: [...state.expanded].slice(0, PERSISTED_EXPANDED_LIMIT),
+    searchMode: state.mode,
+    regex: state.regex,
+    caseSensitive: state.caseSensitive,
+    selectedFolder: selectedFolder.value,
+    searchQuery: state.query.trim(),
+    treeScrollTop: Math.max(0, Math.round(treeScrollTop)),
+  };
+  const signal = JSON.stringify(patch);
+  if (signal === lastPatchSignal) return;
+  lastPatchSignal = signal;
+  emit("patch-state", patch);
+}
+
+function scheduleScrollPatch(): void {
+  if (scrollPatchTimer) return;
+  scrollPatchTimer = setTimeout(() => {
+    scrollPatchTimer = undefined;
+    emitPatch();
+  }, 200);
+}
+
+function onTreeScroll(): void {
+  treeScrollTop = treeEl.value?.scrollTop ?? 0;
+  scheduleScrollPatch();
+}
+
+function onResultsScroll(): void {
+  resultsScrollTop = resultsEl.value?.scrollTop ?? 0;
+  scheduleScrollPatch();
+}
+
+function resetForContext(): void {
+  gitStatusRequest += 1;
+  gitStatuses.value = {};
+  if (searchTimer) clearTimeout(searchTimer);
+  searchTimer = undefined;
+  if (scrollPatchTimer) {
+    clearTimeout(scrollPatchTimer);
+    scrollPatchTimer = undefined;
+  }
+  files.reset();
+  searchInput.value = "";
+  selectedFolder.value = "";
+  visibleCount.value = 20;
+  state.mode = "filename";
+  state.regex = false;
+  state.caseSensitive = false;
+  treeScrollTop = 0;
+  resultsScrollTop = 0;
+  restoring = false;
+  lastPatchSignal = "";
+  activeContext = null;
+  activeReady = false;
+  rootMenuOpen.value = false;
+  cancelRootCreate();
+}
+
+async function activate(epoch: number, instanceId: string, threadId: string): Promise<void> {
+  const target = props.scope ? workspaceTargetFor(props.store, props.scope) : null;
+  const context = {
+    namespace: props.store.recentNamespace() ?? "",
+    scopeKey: `${instanceId}:${threadId}`,
+    workspaceKey: filesPanelWorkspaceKey(target),
+  };
+  activeContext = context;
+  const stale = () => disposed || epoch !== loadEpoch
+    || props.scope?.instanceId !== instanceId || props.scope?.threadId !== threadId;
+  const stored = loadFilesPanelState(context.namespace, context.scopeKey);
+  const memory = stored && stored.workspaceKey === context.workspaceKey ? stored : undefined;
+  const persisted = memory ? null : parseFilesPanelTabState(props.tabState);
+  const hint = persisted && persisted.workspaceKey === context.workspaceKey ? persisted : null;
+  if (memory && memory.showHidden === showHidden.value) {
+    restoreSnapshot(memory);
+    emitPatch();
+    void loadGitStatuses();
+    activeReady = true;
+    await settleRestore(memory.visibleCount);
+    return;
+  }
+  if (memory) {
+    applyChrome({
+      subTab: memory.subTab,
+      expanded: memory.expanded,
+      searchMode: memory.mode,
+      regex: memory.regex,
+      caseSensitive: memory.caseSensitive,
+      selectedFolder: memory.selectedFolder,
+      searchQuery: memory.query.trim() ? memory.query : memory.searchInput,
+      treeScrollTop: memory.treeScrollTop,
+    });
+  } else if (hint) {
+    applyChrome({
+      subTab: hint.subTab,
+      expanded: hint.expanded,
+      searchMode: hint.searchMode,
+      regex: hint.regex,
+      caseSensitive: hint.caseSensitive,
+      selectedFolder: hint.selectedFolder,
+      searchQuery: hint.searchQuery,
+      treeScrollTop: hint.treeScrollTop,
+    });
+  }
+  void loadGitStatuses();
+  await files.loadTree();
+  if (stale()) return;
+  if (memory || hint) {
+    if (!state.error && !state.errorCode) await restoreExpanded(memory?.expanded ?? hint?.expanded ?? [], stale);
+    if (stale()) return;
+    if (searchInput.value.trim() && filesEnabled.value) {
+      visibleCount.value = 20;
+      await files.search(searchInput.value);
+      if (stale()) return;
+    }
+  }
+  activeReady = true;
+  emitPatch();
+  await settleRestore(memory?.visibleCount);
+}
+
 watch(showHidden, (value) => writeFlag("xacpx.files.showHidden", value));
 
 watch(
   () => [props.scope?.instanceId, props.scope?.threadId, workspace.value?.id, workspace.value?.cwd, workspace.value?.name, props.store.recentNamespace(), gitEnabled] as const,
   async ([instanceId, threadId]) => {
     const epoch = ++loadEpoch;
-    gitStatusRequest += 1;
-    gitStatuses.value = {};
-    if (searchTimer) clearTimeout(searchTimer);
-    searchTimer = undefined;
-    files.reset();
-    searchInput.value = "";
-    selectedFolder.value = "";
-    visibleCount.value = 20;
+    saveActiveContext();
+    resetForContext();
     if (disposed || !instanceId || !threadId) return;
     await ensureWorkspaces(epoch);
     if (disposed || epoch !== loadEpoch || props.scope?.instanceId !== instanceId || props.scope?.threadId !== threadId) return;
     if (!workspace.value || !filesEnabled.value) return;
-    void loadGitStatuses();
-    await files.loadTree();
+    await activate(epoch, instanceId, threadId);
   },
   { immediate: true },
 );
@@ -522,13 +795,21 @@ watch(
 watch(
   () => [state.mode, state.regex, state.caseSensitive, state.searchRoot] as const,
   () => {
+    if (restoring) return;
     if (state.query.trim() && filesEnabled.value) {
       visibleCount.value = 20;
+      resultsScrollTop = 0;
       void files.search(state.query);
     }
   },
 );
 
+watch(
+  () => [tab.value, state.mode, state.regex, state.caseSensitive, selectedFolder.value, state.query, state.expanded] as const,
+  () => emitPatch(),
+  { flush: "post" },
+);
+watch([showResultList, tab], () => { void nextTick(() => restoreScroll()); });
 watch([() => state.hits, () => state.matches], () => { visibleCount.value = 20; });
 watch(tab, () => {
   rootMenuOpen.value = false;
@@ -541,11 +822,18 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  if (scrollPatchTimer) {
+    clearTimeout(scrollPatchTimer);
+    scrollPatchTimer = undefined;
+    emitPatch();
+  }
+  saveActiveContext();
   disposed = true;
   loadEpoch += 1;
   if (searchTimer) clearTimeout(searchTimer);
   searchTimer = undefined;
   searchComposing.value = false;
+  restoring = false;
   files.reset();
 });
 </script>
@@ -718,7 +1006,7 @@ onBeforeUnmount(() => {
           <button type="button" class="files-error-close" :aria-label="t('common.close')" @click="dismissError"><X :size="12" /></button>
         </div>
 
-        <div v-if="showResultList" class="files-results" data-test="files-results">
+        <div v-if="showResultList" ref="resultsEl" class="files-results" data-test="files-results" @scroll.passive="onResultsScroll">
           <div v-if="searchingNow" class="files-panel-empty compact"><Loader2 :size="15" class="spin" />{{ t("files.loading") }}</div>
           <div v-else-if="searchEmpty" class="files-search-empty" data-test="files-search-empty">
             <SearchX :size="22" />
@@ -765,7 +1053,7 @@ onBeforeUnmount(() => {
           <p v-if="state.searchTruncated" class="files-note">{{ t("files.showingFirstMatches") }}</p>
         </div>
 
-        <div v-else class="files-tree" data-test="files-tree" :class="{ muted: loading && rootEntries.length > 0 }">
+        <div v-else ref="treeEl" class="files-tree" data-test="files-tree" :class="{ muted: loading && rootEntries.length > 0 }" @scroll.passive="onTreeScroll">
           <div v-if="rootInline" class="files-root-inline">
             <input
               ref="rootInput"
