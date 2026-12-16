@@ -986,6 +986,45 @@ describe("WorkbenchShell right-sidebar file-browser state", () => {
     w3.unmount();
   });
 
+  it("keeps the saved tree scroll when the short root clamps a scroll event during restore", async () => {
+    const srcGate = deferred<unknown>();
+    const { fake, store } = setupStore({
+      tree: (input) => {
+        const path = (input as { path?: string }).path ?? "";
+        if (path === "src") return srcGate.promise;
+        return treeFor(path);
+      },
+    });
+    const wrapper = mount(FilesPanel, {
+      props: {
+        store,
+        scope,
+        tabState: {
+          workspaceKey: WORKSPACE_KEY,
+          expanded: ["src", "src/deep"],
+          treeScrollTop: 260,
+        },
+      },
+    });
+    await flushPromises();
+    await flushPromises();
+    expect(treeCalls(fake, "").length).toBe(1);
+    expect(wrapper.find('[data-test="files-tree"]').exists()).toBe(true);
+
+    // Root is showing while restoreExpanded still fetches src; the browser
+    // clamps the saved 260 to the short root container's maximum.
+    const tree = wrapper.get('[data-test="files-tree"]');
+    (tree.element as HTMLElement).scrollTop = 32;
+    await tree.trigger("scroll");
+    srcGate.resolve(treeFor("src"));
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.text()).toContain("a.ts");
+    expect((wrapper.get('[data-test="files-tree"]').element as HTMLElement).scrollTop).toBe(260);
+    wrapper.unmount();
+  });
+
   it("flushes a pending scroll patch into A's persisted tab state when leaving the conversation", async () => {
     const { wrapper } = await mountWorkbench();
     await wrapper.get('[data-test="workbench-files-toggle"]').trigger("click");

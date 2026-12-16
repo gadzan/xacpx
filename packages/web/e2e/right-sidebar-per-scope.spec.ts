@@ -336,3 +336,105 @@ test("keeps file tree and search result scroll positions across conversation swi
   await expect(page.getByTestId("files-results")).toBeVisible();
   await expect(page.getByTestId("files-results")).toHaveJSProperty("scrollTop", 229);
 });
+
+test("restores a scrolled deep tree after reload instead of clamping to the root height", async ({ page }) => {
+  test.skip(isMobile(), "desktop right sidebar");
+  const file = (name: string, relativePath: string) => ({
+    name,
+    relativePath,
+    isDir: false,
+    size: 12,
+    mtime: "2026-12-04T00:00:00.000Z",
+    mtimeMs: 1,
+    isBinary: false,
+  });
+  const dir = (name: string, relativePath: string) => ({
+    name,
+    relativePath,
+    isDir: true,
+    size: 0,
+    mtime: "2026-12-04T00:00:00.000Z",
+    mtimeMs: 1,
+    isBinary: false,
+  });
+  await page.route("**/api/rpc", async (route) => {
+    const body = JSON.parse(route.request().postData() ?? "{}") as { name?: string; input?: { path?: string } };
+    if (body.name === "plugin.files.tree") {
+      const path = body.input?.path ?? "";
+      const entries = path === "src"
+        ? [dir("kernel", "src/kernel"), file("index.ts", "src/index.ts")]
+        : path === "src/kernel"
+          ? Array.from({ length: 80 }, (_, index) => file(`kernel-${String(index).padStart(2, "0")}.ts`, `src/kernel/kernel-${String(index).padStart(2, "0")}.ts`))
+          : [
+              dir("src", "src"),
+              file("README.md", "README.md"),
+              ...Array.from({ length: 22 }, (_, index) => file(`root-${String(index).padStart(2, "0")}.ts`, `root-${String(index).padStart(2, "0")}.ts`)),
+            ];
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ok: true,
+          data: { workspaceId: "xacpx", root: "/repo/xacpx", path, depth: 1, entries, skipped: [], truncated: false },
+        }),
+      });
+      return;
+    }
+    await route.fallback();
+  });
+
+  await boot(page);
+  await openThread(page, "t1");
+  await page.getByTestId("workbench-files-toggle").click();
+  await expect(page.getByTestId("files-panel")).toBeVisible();
+  await expect(page.getByTestId("tree-node-src")).toBeVisible();
+
+  // The root alone barely overflows, so the browser will clamp a saved 260 to a small max.
+  const rootMax = await page.getByTestId("files-tree").evaluate((element) => {
+    const el = element as HTMLElement;
+    return el.scrollHeight - el.clientHeight;
+  });
+  expect(rootMax).toBeGreaterThan(0);
+  expect(rootMax).toBeLessThan(100);
+
+  await page.getByTestId("tree-node-src").getByTestId("tree-row").click();
+  await expect(page.getByTestId("tree-node-src/kernel")).toBeVisible();
+  await page.getByTestId("tree-node-src/kernel").getByTestId("tree-row").click();
+  await expect(page.getByTestId("tree-node-src/kernel/kernel-00.ts")).toBeVisible();
+
+  const beforeReload = await page.getByTestId("files-tree").evaluate((element) => {
+    const el = element as HTMLElement;
+    el.scrollTop = 260;
+    el.dispatchEvent(new Event("scroll"));
+    return { max: el.scrollHeight - el.clientHeight, top: el.scrollTop };
+  });
+  expect(beforeReload.max).toBeGreaterThan(1000);
+  expect(beforeReload.top).toBe(260);
+  await page.waitForTimeout(260);
+  const savedState = await page.evaluate(() => {
+    const entry = Object.entries(localStorage).find(([key]) => key.startsWith("xacpx.rightSidebar.v1.v2."));
+    if (!entry) return null;
+    const parsed = JSON.parse(entry[1]) as {
+      sessions?: Record<string, { tabs?: Array<{ kind?: string; state?: Record<string, unknown> }> }>;
+    };
+    return Object.values(parsed.sessions ?? {})
+      .flatMap((session) => session.tabs ?? [])
+      .find((tab) => tab.kind === "file-browser")?.state ?? null;
+  });
+  expect(savedState).toMatchObject({ expanded: ["src", "src/kernel"], treeScrollTop: 260 });
+
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.getByTestId("workbench-shell")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("thread-row-t1")).toBeAttached();
+  await openThread(page, "t1");
+  await expect(page.getByTestId("right-sidebar")).toBeVisible();
+  await expect(page.getByTestId("files-panel")).toBeVisible();
+  await expect(page.getByTestId("tree-node-src/kernel/kernel-00.ts")).toBeVisible();
+  await expect(page.getByTestId("files-tree")).toHaveJSProperty("scrollTop", 260);
+  const afterReload = await page.getByTestId("files-tree").evaluate((element) => {
+    const el = element as HTMLElement;
+    return { max: el.scrollHeight - el.clientHeight, top: el.scrollTop };
+  });
+  expect(afterReload.max).toBeGreaterThan(1000);
+  expect(afterReload.top).toBe(260);
+});
