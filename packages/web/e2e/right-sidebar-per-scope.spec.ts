@@ -165,3 +165,65 @@ test("restores sidebar tabs per conversation and lazily reopens only the active 
   await expect.poll(() => releases(hub).length).toBe(releasesBeforeClose + 1);
   await expect(page.getByTestId("thread-terminal")).toHaveCount(0);
 });
+
+test("persists each conversation's file-browser tab state across switches and a full reload", async ({ page, hub }) => {
+  test.skip(isMobile(), "desktop right sidebar");
+  await boot(page);
+  await openThread(page, "t1");
+  await page.getByTestId("workbench-files-toggle").click();
+  await expect(page.getByTestId("right-sidebar")).toBeVisible();
+  await expect(page.getByTestId("files-panel")).toBeVisible();
+
+  // A: expand a folder, then switch the file panel to its Changes subpage.
+  await page.getByTestId("tree-node-src").getByTestId("tree-row").click();
+  await expect(page.getByTestId("tree-node-src/index.ts")).toBeVisible();
+  const treeCallsBeforeLeave = calls(hub, "plugin.files.tree").length;
+  await page.getByTestId("changes-tab").click();
+  await expect(page.getByTestId("changes-tab")).toHaveAttribute("aria-selected", "true");
+
+  // B never opened the sidebar: it stays collapsed with no tabs.
+  await openThread(page, "t2");
+  await expect(page.getByTestId("right-sidebar")).toBeHidden();
+  await expect(page.getByTestId("right-sidebar-tab")).toHaveCount(0);
+
+  // Back to A: the Changes subpage and expanded folder return from memory with zero refetches.
+  await openThread(page, "t1");
+  await expect(page.getByTestId("right-sidebar")).toBeVisible();
+  await expect(page.getByTestId("changes-tab")).toHaveAttribute("aria-selected", "true");
+  expect(calls(hub, "plugin.files.tree").length).toBe(treeCallsBeforeLeave);
+  await page.getByTestId("files-tab").click();
+  await expect(page.getByTestId("tree-node-src/index.ts")).toBeVisible();
+  await page.getByTestId("changes-tab").click();
+  await expect(page.getByTestId("changes-tab")).toHaveAttribute("aria-selected", "true");
+
+  const storedState = await page.evaluate(() => {
+    const entry = Object.entries(localStorage).find(([key]) => key.startsWith("xacpx.rightSidebar.v1.v2."));
+    if (!entry) return null;
+    const parsed = JSON.parse(entry[1]) as {
+      sessions?: Record<string, { tabs?: Array<{ kind?: string; state?: Record<string, unknown> }> }>;
+    };
+    const tab = Object.values(parsed.sessions ?? {})
+      .flatMap((session) => session.tabs ?? [])
+      .find((candidate) => candidate.kind === "file-browser");
+    return tab?.state ?? null;
+  });
+  expect(storedState).toMatchObject({ subTab: "changes", expanded: ["src"] });
+
+  // Full page reload clears memory; A rebuilds the Changes subpage and expanded folder from persisted state.
+  const treeCallsBeforeReload = calls(hub, "plugin.files.tree").length;
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.getByTestId("workbench-shell")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("thread-row-t1")).toBeAttached();
+  await openThread(page, "t1");
+  await expect(page.getByTestId("right-sidebar")).toBeVisible();
+  await expect(page.getByTestId("files-panel")).toBeVisible();
+  await expect(page.getByTestId("changes-tab")).toHaveAttribute("aria-selected", "true");
+  await page.getByTestId("files-tab").click();
+  await expect(page.getByTestId("tree-node-src/index.ts")).toBeVisible();
+  expect(calls(hub, "plugin.files.tree").length).toBeGreaterThan(treeCallsBeforeReload);
+
+  // B still stays collapsed with no tabs after the reload.
+  await openThread(page, "t2");
+  await expect(page.getByTestId("right-sidebar")).toBeHidden();
+  await expect(page.getByTestId("right-sidebar-tab")).toHaveCount(0);
+});

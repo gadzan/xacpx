@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import FilesPanel from "../../components/FilesPanel.vue";
 import GitChangesPanel from "../../components/GitChangesPanel.vue";
+import WorkbenchShell from "../../thread/WorkbenchShell.vue";
 import { createThreadEngine } from "../../thread/store";
+import { resetRightSidebarStore, rightSidebarSession } from "../../thread/right-sidebar";
+import { clearAllCenterTabs } from "../../lib/center-tabs";
 import {
   PERSISTED_EXPANDED_LIMIT,
   loadFilesPanelState,
@@ -11,7 +14,7 @@ import {
   resetFilesPanelState,
   saveFilesPanelState,
 } from "../../lib/files-panel-state";
-import { deferred, fakeClient, makeThread, makeWorkspace } from "./helpers";
+import { deferred, fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
 
 const scope = { instanceId: "i1", threadId: "t1" };
 const secondScope = { instanceId: "i1", threadId: "t2" };
@@ -106,6 +109,8 @@ let scrollValues = new WeakMap<object, number>();
 
 beforeEach(() => {
   resetFilesPanelState();
+  resetRightSidebarStore();
+  clearAllCenterTabs();
   localStorage.clear();
   scrollValues = new WeakMap<object, number>();
   Object.defineProperty(Element.prototype, "scrollTop", {
@@ -121,6 +126,8 @@ beforeEach(() => {
 
 afterEach(() => {
   resetFilesPanelState();
+  resetRightSidebarStore();
+  clearAllCenterTabs();
   vi.restoreAllMocks();
   if (scrollDescriptor) Object.defineProperty(Element.prototype, "scrollTop", scrollDescriptor);
   else Reflect.deleteProperty(Element.prototype, "scrollTop");
@@ -786,5 +793,207 @@ describe("GitChangesPanel per-conversation state", () => {
     await flushPromises();
     const expanded = back.findAll(".git-group-toggle").map((toggle) => toggle.attributes("aria-expanded"));
     expect(expanded).toEqual(["true", "false"]);
+  });
+});
+
+const SIDEBAR_STORAGE_KEY = "xacpx.rightSidebar.v1";
+
+interface StoredSidebar {
+  sessions?: Record<string, { tabs: Array<{ id: string; kind: string; state: Record<string, unknown> }> }>;
+}
+
+function storedSidebar(): StoredSidebar {
+  try {
+    return JSON.parse(localStorage.getItem(`${SIDEBAR_STORAGE_KEY}.v2.local`) ?? "{}") as StoredSidebar;
+  } catch {
+    return {};
+  }
+}
+
+async function mountWorkbench() {
+  const fake = fakeClient({
+    "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1")] }),
+    "threads.list": () => ({
+      items: [
+        makeThread({ id: "t1", title: "Ship", workspaceId: "w1" }),
+        makeThread({ id: "t2", title: "Review", workspaceId: "w1" }),
+      ],
+    }),
+    "threads.get": (input) => {
+      const { threadId } = input as { threadId: string };
+      return { thread: makeThread({ id: threadId, title: threadId === "t1" ? "Ship" : "Review", workspaceId: "w1" }) };
+    },
+    "threads.timeline": () => ({ events: [], hasMore: false }),
+    "interactions.list": () => ({ interactions: [] }),
+    "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
+    "plugins.list": () => ({ plugins: [manifest(), manifest("plugin-git")] }),
+    "plugin.files.tree": (input) => treeFor((input as { path?: string }).path ?? ""),
+    "plugin.files.search": () => ({
+      workspaceId: "repo",
+      query: "needle",
+      mode: "filename",
+      matches: ["src/a.ts"],
+      hits: [],
+      truncated: false,
+    }),
+    "plugin.git.status": () => ({
+      workspaceId: "repo",
+      branch: "main",
+      detached: false,
+      ahead: 0,
+      behind: 0,
+      staged: ["README.md"],
+      unstaged: [],
+      untracked: [],
+      conflicted: [],
+      files: [{ path: "README.md", index: "M", worktree: " ", conflicted: false }],
+      truncated: false,
+    }),
+    "plugin.git.branches": () => ({ current: "main", branches: ["main"] }),
+    "plugin.collab.list": () => ({ envelopes: [] }),
+    "plugin.team.templates.list": () => ({ templates: [], presets: [], roles: [], formations: [] }),
+    "plugin.team.goal.list": () => ({ goals: [] }),
+    "plugin.team.goal.get": () => ({ goal: null }),
+    "plugin.team.flow.list": () => ({ flows: [] }),
+    "plugin.desktop_stream.status": () => ({ available: false, platform: "linux" }),
+  });
+  const store = createThreadEngine(fake.client);
+  store.ensurePane({ instanceId: "i1", threadId: "t1" }).thread = makeThread({ id: "t1", title: "Ship", workspaceId: "w1" });
+  store.ensurePane({ instanceId: "i1", threadId: "t2" }).thread = makeThread({ id: "t2", title: "Review", workspaceId: "w1" });
+  const wrapper = mount(WorkbenchShell, {
+    props: { store, initialPanes: [{ instanceId: "i1", threadId: "t1" }], autoLoad: false },
+  });
+  await flushPromises();
+  await flushPromises();
+  return { fake, store, wrapper };
+}
+
+describe("WorkbenchShell right-sidebar file-browser state", () => {
+  it("persists A's file tab state, keeps fresh B collapsed and restores A with no refetch", async () => {
+    const { fake, wrapper } = await mountWorkbench();
+    await wrapper.get('[data-test="workbench-files-toggle"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.find('[data-test="right-sidebar"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="files-panel"]').exists()).toBe(true);
+
+    // Expand a folder, scroll the tree (debounced patch), then switch subpage.
+    await wrapper.get('[data-test="tree-node-src"] [data-test="tree-row"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("a.ts");
+    const tree = wrapper.get('[data-test="files-tree"]');
+    (tree.element as HTMLElement).scrollTop = 180;
+    await tree.trigger("scroll");
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    await wrapper.get('[data-test="changes-tab"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+
+    const persistedA = storedSidebar().sessions?.["i1:t1"]?.tabs.find((tab) => tab.kind === "file-browser")?.state;
+    expect(persistedA).toMatchObject({
+      workspaceKey: WORKSPACE_KEY,
+      subTab: "changes",
+      expanded: ["src"],
+      treeScrollTop: 180,
+    });
+    expect(wrapper.get('[data-test="changes-tab"]').attributes("aria-selected")).toBe("true");
+    const callsBeforeLeave = treeCalls(fake).length;
+
+    // Fresh conversation B keeps its sidebar collapsed and gets none of A's state.
+    await wrapper.get('[data-test="thread-row-t2"] .thread-row-main').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(rightSidebarSession("i1:t2").open).toBe(false);
+    expect(rightSidebarSession("i1:t2").tabs).toEqual([]);
+    expect(wrapper.findAll('[data-test="right-sidebar-tab"]')).toHaveLength(0);
+    expect(storedSidebar().sessions?.["i1:t2"]?.tabs ?? []).toEqual([]);
+
+    // Back to A: subpage and folder return from memory with zero tree refetches.
+    await wrapper.get('[data-test="thread-row-t1"] .thread-row-main').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.get('[data-test="changes-tab"]').attributes("aria-selected")).toBe("true");
+    expect(treeCalls(fake).length).toBe(callsBeforeLeave);
+    await wrapper.get('[data-test="files-tab"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.text()).toContain("a.ts");
+    expect((wrapper.get('[data-test="files-tree"]').element as HTMLElement).scrollTop).toBe(180);
+    wrapper.unmount();
+  });
+
+  it("flushes a pending scroll patch into A's persisted tab state when leaving the conversation", async () => {
+    const { wrapper } = await mountWorkbench();
+    await wrapper.get('[data-test="workbench-files-toggle"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    const tree = wrapper.get('[data-test="files-tree"]');
+    (tree.element as HTMLElement).scrollTop = 240;
+    await tree.trigger("scroll");
+
+    // Leave A inside the 200ms debounce window.
+    await wrapper.get('[data-test="thread-row-t2"] .thread-row-main').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(storedSidebar().sessions?.["i1:t1"]?.tabs.find((tab) => tab.kind === "file-browser")?.state.treeScrollTop).toBe(240);
+    expect(storedSidebar().sessions?.["i1:t2"]?.tabs ?? []).toEqual([]);
+    wrapper.unmount();
+  });
+
+  it("rebuilds A's tab from persisted right-sidebar tab state after a reload and never leaks into B", async () => {
+    // Session A carries persisted file-browser state; B has no persisted sidebar.
+    localStorage.setItem(`${SIDEBAR_STORAGE_KEY}.v2.local`, JSON.stringify({
+      version: 2,
+      width: 420,
+      sessions: {
+        "i1:t1": {
+          tabs: [{
+            id: "files-t1",
+            kind: "file-browser",
+            state: {
+              workspaceKey: WORKSPACE_KEY,
+              subTab: "changes",
+              expanded: ["src"],
+              searchMode: "filename",
+              regex: false,
+              caseSensitive: false,
+              selectedFolder: "",
+              searchQuery: "",
+              treeScrollTop: 180,
+            },
+          }],
+          activeTabId: "files-t1",
+          open: true,
+          width: 420,
+          maximized: false,
+        },
+      },
+    }));
+    resetRightSidebarStore();
+    resetFilesPanelState();
+
+    const { fake, wrapper } = await mountWorkbench();
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.find('[data-test="right-sidebar"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="changes-tab"]').attributes("aria-selected")).toBe("true");
+    // No memory cache: root and the open folder are fetched from the tab state.
+    expect(treeCalls(fake, "").length).toBe(1);
+    expect(treeCalls(fake, "src").length).toBe(1);
+
+    await wrapper.get('[data-test="files-tab"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.text()).toContain("a.ts");
+    expect((wrapper.get('[data-test="files-tree"]').element as HTMLElement).scrollTop).toBe(180);
+
+    // Conversation B stays untouched: collapsed and with no persisted file state.
+    await wrapper.get('[data-test="thread-row-t2"] .thread-row-main').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(rightSidebarSession("i1:t2").open).toBe(false);
+    expect(rightSidebarSession("i1:t2").tabs).toEqual([]);
+    expect(storedSidebar().sessions?.["i1:t2"]?.tabs ?? []).toEqual([]);
+    wrapper.unmount();
   });
 });

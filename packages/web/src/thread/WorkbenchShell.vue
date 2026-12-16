@@ -398,6 +398,7 @@ const scopeTabs = computed(() => rsbSession.value.tabs);
 setRightSidebarAccount(store.recentNamespace());
 watch(() => store.recentNamespace(), (namespace) => {
   setRightSidebarAccount(namespace);
+  rsbTabOwners.clear();
   terminalScopes.value = [];
   liveTerminals.value = [];
 });
@@ -405,6 +406,16 @@ watch(isMobile, (mobile) => {
   if (mobile) liveTerminals.value = [];
 }, { immediate: true });
 const rsbTabs = computed<RightSidebarTabState[]>(() => scopeTabs.value);
+/** Which conversation each rendered tab belongs to, so a tab's final flush
+ *  still lands in its own scope after the shell has moved to another one. */
+const rsbTabOwners = new Map<string, string>();
+watch(
+  () => [rsbKey.value, ...rsbTabs.value.map((tab) => tab.id)] as const,
+  ([key, ...ids]) => {
+    for (const id of ids) rsbTabOwners.set(id, key);
+  },
+  { immediate: true },
+);
 const rsbActiveTabId = computed(() => {
   const active = rsbSession.value.activeTabId;
   if (active && scopeTabs.value.some((tab) => tab.id === active)) return active;
@@ -771,7 +782,11 @@ function onRsbResizeEnd(): void {
 }
 
 function onRsbPatchState(tabId: string, patch: Record<string, unknown>): void {
-  patchRightSidebarTabState(rsbKey.value, tabId, patch);
+  // A tab unmounting during a conversation switch flushes its last scroll
+  // after rsbKey already points at the new conversation: route that patch
+  // back to the scope that still owns the tab.
+  const owner = rsbTabs.value.some((tab) => tab.id === tabId) ? rsbKey.value : rsbTabOwners.get(tabId);
+  if (owner) patchRightSidebarTabState(owner, tabId, patch);
 }
 
 function onRsbTitleChange(tabId: string, title: string): void {
@@ -2406,6 +2421,8 @@ onBeforeUnmount(() => {
                   :store="store"
                   :scope="activeScope"
                   :locale="activeLocale"
+                  :tab-state="tab.state"
+                  @patch-state="patchState"
                   @open-file="openPanelFile"
                   @open-diff="openPanelDiff"
                   @close="onRsbClose(tab.id)"
