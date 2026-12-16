@@ -46,10 +46,19 @@ function storage(): Storage | null {
   }
 }
 
-/** Terminals are live processes: a restored tab would point at a session that
- *  no longer exists, so they stay session-scoped and are never persisted. */
-function persistable(tab: RightSidebarTabState): boolean {
-  return tab.kind !== "terminal";
+/** A terminal tab is durable only when it carries the identity of the
+ *  conversation that owns it. The live terminal itself is still attached or
+ *  restarted lazily after a reload; persistence only remembers the tab slot. */
+function persistable(tab: RightSidebarTabState, sessionKey: string): boolean {
+  if (tab.kind !== "terminal") return true;
+  const state = tab.state;
+  const key = state.scopeKey;
+  const instanceId = state.instanceId;
+  const threadId = state.threadId;
+  if (typeof key !== "string" || !key || key !== sessionKey) return false;
+  if (typeof instanceId !== "string" || !instanceId) return false;
+  if (typeof threadId !== "string" || !threadId) return false;
+  return key === `${instanceId}:${threadId}`;
 }
 
 function isKind(value: unknown): value is RightSidebarTabKind {
@@ -105,16 +114,20 @@ function applySessions(stored: Record<string, unknown>): boolean {
     const entry = value as Partial<RightSidebarSession>;
     const rawTabs = Array.isArray(entry.tabs) ? entry.tabs : [];
     let sessionPruned = false;
-    const tabs = rawTabs
-      .map((tab) => {
-        const parsed = readTab(tab);
-        if (parsed === null) {
-          const kind = tab && typeof tab === "object" ? (tab as { kind?: unknown }).kind : undefined;
-          if (typeof kind === "string" && RETIRED_KINDS.has(kind)) sessionPruned = true;
-        }
-        return parsed;
-      })
-      .filter((tab): tab is RightSidebarTabState => tab !== null && persistable(tab));
+    const tabs: RightSidebarTabState[] = [];
+    for (const raw of rawTabs) {
+      const parsed = readTab(raw);
+      if (parsed === null) {
+        const kind = raw && typeof raw === "object" ? (raw as { kind?: unknown }).kind : undefined;
+        if (typeof kind === "string" && RETIRED_KINDS.has(kind)) sessionPruned = true;
+        continue;
+      }
+      if (persistable(parsed, key)) {
+        tabs.push(parsed);
+      } else {
+        sessionPruned = true;
+      }
+    }
     const activeRetired = typeof entry.activeTabId === "string"
       && !tabs.some((tab) => tab.id === entry.activeTabId)
       && rawTabs.some((tab) => tab && typeof tab === "object"
@@ -171,7 +184,10 @@ function persist(): void {
       version: STORAGE_VERSION,
       width: lastWidth,
       sessions: Object.fromEntries(
-        Object.entries(sessions).map(([scope, session]) => [scope, { ...session, tabs: session.tabs.filter(persistable) }]),
+        Object.entries(sessions).map(([scope, session]) => [
+          scope,
+          { ...session, tabs: session.tabs.filter((tab) => persistable(tab, scope)) },
+        ]),
       ),
     }));
   } catch {

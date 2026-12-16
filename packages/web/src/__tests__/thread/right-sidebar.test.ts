@@ -163,7 +163,10 @@ describe("right sidebar store", () => {
 
   it("persists per conversation and restores tabs, active tab, width and collapse state", () => {
     addOrFocusSingletonTab("i1:t1", "file-browser");
-    const terminal = addRightSidebarTab("i1:t1", "terminal");
+    const terminal = addRightSidebarTab("i1:t1", "terminal", {
+      title: "Ship",
+      state: { scopeKey: "i1:t1", instanceId: "i1", threadId: "t1" },
+    });
     activateRightSidebarTab("i1:t1", terminal.id);
     setRightSidebarWidth("i1:t1", 512, 1440);
     setRightSidebarMaximized("i1:t1", true);
@@ -174,13 +177,59 @@ describe("right sidebar store", () => {
     expect(restored.width).toBe(512);
     expect(restored.maximized).toBe(true);
     expect(restored.open).toBe(true);
-    // Terminals are live processes, never restored from storage.
-    expect(restored.tabs.map((tab) => tab.kind)).toEqual(["file-browser"]);
-    expect(restored.activeTabId).toBe(restored.tabs[0]?.id);
+    expect(restored.tabs.map((tab) => tab.kind)).toEqual(["file-browser", "terminal"]);
+    expect(restored.activeTabId).toBe(terminal.id);
+    expect(restored.tabs[1]?.state).toEqual({ scopeKey: "i1:t1", instanceId: "i1", threadId: "t1" });
 
     // Another conversation starts from the last chosen width, not the default.
     expect(rightSidebarSession("i1:t2").width).toBe(512);
     expect(rightSidebarSession("i1:t2").tabs).toEqual([]);
+    expect(rightSidebarSession("i1:t2").open).toBe(false);
+  });
+
+  it("drops persisted terminal tabs without valid conversation ownership and rewrites storage", () => {
+    localStorage.setItem(`${STORAGE_KEY}.v2.local`, JSON.stringify({
+      version: 2,
+      width: 420,
+      sessions: {
+        "i1:t1": {
+          tabs: [
+            { id: "bad-self", kind: "terminal", state: { scopeKey: "i1:t1", instanceId: "i1", threadId: "t2" } },
+            { id: "bad-shape", kind: "terminal", state: { scopeKey: "i1:t1" } },
+            { id: "bad-owner", kind: "terminal", state: { scopeKey: "i1:t2", instanceId: "i1", threadId: "t2" } },
+          ],
+          activeTabId: "bad-self",
+          open: true,
+          width: 420,
+          maximized: false,
+        },
+      },
+    }));
+    resetRightSidebarStore();
+    const restored = rightSidebarSession("i1:t1");
+    expect(restored.tabs).toEqual([]);
+    expect(restored.activeTabId).toBeNull();
+    expect(restored.open).toBe(false);
+    const rewritten = JSON.parse(localStorage.getItem(`${STORAGE_KEY}.v2.local`)!);
+    expect(rewritten.sessions["i1:t1"].tabs).toEqual([]);
+  });
+
+  it("keeps terminal tabs inside each account's own bucket", () => {
+    resetRightSidebarStore();
+    setRightSidebarAccount("relay:alice");
+    const terminal = addRightSidebarTab("i1:t1", "terminal", {
+      state: { scopeKey: "i1:t1", instanceId: "i1", threadId: "t1" },
+    });
+
+    setRightSidebarAccount("relay:bob");
+    expect(rightSidebarSession("i1:t1").tabs).toEqual([]);
+
+    setRightSidebarAccount("relay:alice");
+    const restored = rightSidebarSession("i1:t1");
+    expect(restored.tabs).toHaveLength(1);
+    expect(restored.tabs[0]?.id).toBe(terminal.id);
+    expect(restored.tabs[0]?.kind).toBe("terminal");
+    expect(restored.tabs[0]?.state).toEqual({ scopeKey: "i1:t1", instanceId: "i1", threadId: "t1" });
   });
 
   it("survives corrupt storage and a throwing localStorage", () => {
@@ -523,32 +572,120 @@ describe("WorkbenchShell right sidebar integration", () => {
     wrapper.unmount();
   });
 
-  it("opens a terminal tab beside the chat and keeps earlier terminals alive across conversations", async () => {
+  it("keeps each conversation's sidebar state independent: A keeps files and terminal, B stays collapsed, A restores", async () => {
     const { fake, wrapper } = await mountShell();
     const opensFor = (threadId: string) => fake.calls.filter(
       (call) => call.name === "terminal.open" && (call.input as { threadId?: string }).threadId === threadId,
     ).length;
+    const closesFor = (threadId: string) => fake.calls.filter(
+      (call) => call.name === "terminal.close" && (call.input as { terminalId?: string }).terminalId === `term-i1-${threadId}`,
+    ).length;
 
+    await wrapper.get('[data-test="workbench-files-toggle"]').trigger("click");
+    await flushPromises();
     await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
     await flushPromises();
     await flushPromises();
-    expect(wrapper.find('[data-test="thread-terminal"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="workbench-pane-0"]').exists()).toBe(true);
+    expect(rightSidebarSession("i1:t1").open).toBe(true);
+    expect(rightSidebarSession("i1:t1").tabs.map((tab) => tab.kind)).toEqual(["file-browser", "terminal"]);
+    expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="terminal"]').attributes("aria-selected")).toBe("true");
+    expect(wrapper.find('[data-test="thread-terminal"]').isVisible()).toBe(true);
     expect(opensFor("t1")).toBe(1);
+    const terminalNode = wrapper.get('[data-test="thread-terminal"]').element;
 
     await wrapper.get('[data-test="thread-row-t2"] .thread-row-main').trigger("click");
     await flushPromises();
     await flushPromises();
+    // Never-opened B starts collapsed with no tabs and no terminal started on its behalf.
+    expect(rightSidebarSession("i1:t2").open).toBe(false);
+    expect(rightSidebarSession("i1:t2").tabs).toEqual([]);
+    expect(opensFor("t2")).toBe(0);
+    expect(closesFor("t1")).toBe(0);
+    expect((wrapper.get('[data-test="right-sidebar"]').element as HTMLElement).style.display).toBe("none");
+    expect(wrapper.findAll('[data-test="right-sidebar-tab"]')).toHaveLength(0);
+    // A's terminal stays mounted in the persistent slot, not torn down or moved.
+    expect(wrapper.findAll('[data-test="thread-terminal"]')).toHaveLength(1);
+    expect(wrapper.get('[data-test="thread-terminal"]').element).toBe(terminalNode);
+    expect(wrapper.get('[data-test="thread-terminal"]').isVisible()).toBe(false);
+
+    await wrapper.get('[data-test="thread-row-t1"] .thread-row-main').trigger("click");
+    await flushPromises();
+    expect(rightSidebarSession("i1:t1").open).toBe(true);
+    expect((wrapper.get('[data-test="right-sidebar"]').element as HTMLElement).style.display).toBe("");
+    expect(wrapper.findAll('[data-test="right-sidebar-tab"]').map((tab) => tab.attributes("data-kind")))
+      .toEqual(["file-browser", "terminal"]);
+    expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="terminal"]').attributes("aria-selected")).toBe("true");
+    expect(wrapper.get('[data-test="thread-terminal"]').element).toBe(terminalNode);
+    expect(wrapper.get('[data-test="thread-terminal"]').isVisible()).toBe(true);
+    expect(opensFor("t1")).toBe(1);
+    expect(closesFor("t1")).toBe(0);
+    wrapper.unmount();
+  });
+
+  it("restores persisted terminal tabs lazily and releases them only on explicit close", async () => {
+    localStorage.setItem(`${STORAGE_KEY}.v2.local`, JSON.stringify({
+      version: 2,
+      width: 420,
+      sessions: {
+        "i1:t1": {
+          tabs: [{ id: "term-t1", kind: "terminal", title: "Ship", state: { scopeKey: "i1:t1", instanceId: "i1", threadId: "t1" } }],
+          activeTabId: "term-t1",
+          open: true,
+          width: 420,
+          maximized: false,
+        },
+        "i1:t2": {
+          tabs: [{ id: "term-t2", kind: "terminal", title: "Review", state: { scopeKey: "i1:t2", instanceId: "i1", threadId: "t2" } }],
+          activeTabId: "term-t2",
+          open: true,
+          width: 420,
+          maximized: false,
+        },
+      },
+    }));
+    resetRightSidebarStore();
+    const { fake, wrapper } = await mountShell();
+    await flushPromises();
+    await flushPromises();
+    const opensFor = (threadId: string) => fake.calls.filter(
+      (call) => call.name === "terminal.open" && (call.input as { threadId?: string }).threadId === threadId,
+    ).length;
+    const closesFor = (threadId: string) => fake.calls.filter(
+      (call) => call.name === "terminal.close" && (call.input as { terminalId?: string }).terminalId === `term-i1-${threadId}`,
+    ).length;
+
+    // Only the active conversation's persisted terminal is mounted after reload.
+    expect(opensFor("t1")).toBe(1);
+    expect(opensFor("t2")).toBe(0);
+    expect(wrapper.findAll('[data-test="thread-terminal"]')).toHaveLength(1);
+    expect(wrapper.get('[data-test="thread-terminal"]').isVisible()).toBe(true);
+    expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="terminal"]').text()).toContain("Ship");
+
+    await wrapper.get('[data-test="thread-row-t2"] .thread-row-main').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(opensFor("t1")).toBe(1);
     expect(opensFor("t2")).toBe(1);
     expect(wrapper.findAll('[data-test="thread-terminal"]')).toHaveLength(2);
-    expect(wrapper.findAll('[data-test="right-sidebar-tab"][data-kind="terminal"]')).toHaveLength(2);
+    expect(wrapper.findAll('[data-test="thread-terminal"]').filter((el) => el.isVisible())).toHaveLength(1);
 
-    // Switching back focuses the existing terminal tab: no reopen, no teardown.
     await wrapper.get('[data-test="thread-row-t1"] .thread-row-main').trigger("click");
     await flushPromises();
     await flushPromises();
     expect(opensFor("t1")).toBe(1);
-    expect(wrapper.findAll('[data-test="thread-terminal"]')).toHaveLength(2);
+    expect(opensFor("t2")).toBe(1);
+    expect(closesFor("t1")).toBe(0);
+    expect(closesFor("t2")).toBe(0);
+
+    // The topbar toggle closes and releases only this conversation's terminal.
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(closesFor("t1")).toBe(1);
+    expect(closesFor("t2")).toBe(0);
+    expect(rightSidebarSession("i1:t1").tabs).toEqual([]);
+    expect(wrapper.findAll('[data-test="thread-terminal"]')).toHaveLength(1);
+    expect(wrapper.find('[data-test="right-sidebar"]').exists()).toBe(true);
     wrapper.unmount();
   });
 
@@ -602,7 +739,7 @@ describe("WorkbenchShell right sidebar integration", () => {
     wrapper.unmount();
   });
 
-  it("keeps the tab list per conversation while terminals stay global", async () => {
+  it("keeps each conversation's tab list separate", async () => {
     const { wrapper } = await mountShell();
     await wrapper.get('[data-test="workbench-files-toggle"]').trigger("click");
     await flushPromises();

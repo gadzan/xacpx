@@ -25,6 +25,8 @@ vi.mock("../../lib/pwa-update", async () => {
   return { pwaUpdateReady: ref(false), applyPwaUpdate: vi.fn() };
 });
 import WorkbenchShell from "../../thread/WorkbenchShell.vue";
+import ThreadPane from "../../thread/ThreadPane.vue";
+import ManageInstanceDialog from "../../components/ManageInstanceDialog.vue";
 import PluginSlot from "../../thread/PluginSlot.vue";
 import ToastHost from "../../components/ToastHost.vue";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost, type WebPluginManifest, type WorkbenchUI } from "../../thread/plugin-ui";
@@ -309,11 +311,10 @@ describe("WorkbenchShell", () => {
     expect(wrapper.find('[data-test="workbench-pane-0"]').exists()).toBe(true);
   });
 
-  it("keeps each conversation's terminal mounted when switching, and releases only when its tabs close", async () => {
+  it("keeps each conversation's terminal mounted when switching, and releases only when its tab closes", async () => {
     const { fake, wrapper } = await mountShell();
     const opensFor = (threadId: string) => fake.calls.filter((call) => call.name === "terminal.open" && (call.input as { threadId?: string }).threadId === threadId).length;
     const closesFor = (threadId: string) => fake.calls.filter((call) => call.name === "terminal.close" && (call.input as { terminalId?: string }).terminalId === `term-i1-${threadId}`).length;
-    const resizesFor = (threadId: string) => fake.calls.filter((call) => call.name === "terminal.resize" && (call.input as { terminalId?: string }).terminalId === `term-i1-${threadId}`).length;
     const visibleTerminals = () => wrapper.findAll('[data-test="thread-terminal"]').filter((el) => {
       let node: HTMLElement | null = el.element as HTMLElement;
       while (node && node !== (wrapper.element as HTMLElement)) {
@@ -323,10 +324,6 @@ describe("WorkbenchShell", () => {
       return true;
     });
     const tabs = () => wrapper.findAll('[data-test="right-sidebar-tab"][data-kind="terminal"]');
-    // Each terminal tab is keyed by the conversation it belongs to.
-    const tabFor = (threadId: string) => wrapper.get(
-      `[data-test="right-sidebar-tab"][data-tab-id="terminal:i1:${threadId}"]`,
-    );
 
     await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
     await flushPromises();
@@ -336,55 +333,69 @@ describe("WorkbenchShell", () => {
     expect(visibleTerminals()).toHaveLength(1);
     const firstTerminal = wrapper.get('[data-test="thread-terminal"]').element;
 
-    // Switch to a second conversation with the drawer still open: it gets its
-    // own tab, the first terminal stays mounted (v-show) and untouched.
+    // Switching to a never-opened conversation must not start a terminal for it.
     await wrapper.get('[data-test="thread-row-t2"] .thread-row-main').trigger("click");
     await flushPromises();
     await flushPromises();
     expect(opensFor("t1")).toBe(1);
+    expect(opensFor("t2")).toBe(0);
+    expect(tabs()).toHaveLength(0);
+    expect(wrapper.findAll('[data-test="thread-terminal"]')).toHaveLength(1);
+    expect(visibleTerminals()).toHaveLength(0);
+    expect(closesFor("t1")).toBe(0);
+    expect(closesFor("t2")).toBe(0);
+    expect((wrapper.get('[data-test="right-sidebar"]').element as HTMLElement).style.display).toBe("none");
+
+    // Opening a terminal explicitly in t2 gives t2 its own tab and keeps t1 mounted.
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(opensFor("t1")).toBe(1);
     expect(opensFor("t2")).toBe(1);
-    expect(tabs()).toHaveLength(2);
+    expect(tabs()).toHaveLength(1);
     expect(wrapper.findAll('[data-test="thread-terminal"]')).toHaveLength(2);
     expect(visibleTerminals()).toHaveLength(1);
     expect(closesFor("t1")).toBe(0);
     expect(closesFor("t2")).toBe(0);
+    expect(wrapper.get('[data-test="thread-terminal"]').element).toBe(firstTerminal);
 
-    // Clicking tabs only swaps which terminal is visible: no reopen, and the
-    // hidden terminal sends no resize.
-    const resizesBefore = resizesFor("t1");
-    await tabFor("t1").trigger("click");
-    await flushPromises();
-    await flushPromises();
-    expect(opensFor("t1")).toBe(1);
-    expect(wrapper.findAll('[data-test="thread-terminal"]')[0]?.element).toBe(firstTerminal);
-    expect(visibleTerminals()).toHaveLength(1);
-    expect(resizesFor("t1")).toBe(resizesBefore);
-    await tabFor("t2").trigger("click");
+    // Switching back focuses t1's own tab with the same DOM node and no reopen.
+    await wrapper.get('[data-test="thread-row-t1"] .thread-row-main').trigger("click");
     await flushPromises();
     await flushPromises();
     expect(opensFor("t1")).toBe(1);
     expect(opensFor("t2")).toBe(1);
+    expect(tabs()).toHaveLength(1);
+    expect(wrapper.findAll('[data-test="thread-terminal"]')).toHaveLength(2);
+    expect(visibleTerminals()).toHaveLength(1);
+    expect(wrapper.get('[data-test="thread-terminal"]').element).toBe(firstTerminal);
+    expect(closesFor("t1")).toBe(0);
+    expect(closesFor("t2")).toBe(0);
 
-    // Closing the tab on screen falls through to the first remaining tab:
-    // it is already mounted, so its open count must not grow, and exactly
-    // one terminal stays visible.
-    expect(tabFor("t2").attributes("aria-selected")).toBe("true");
-    const t1OpensBeforeClose = opensFor("t1");
-    await tabFor("t2").get('[data-test="right-sidebar-tab-close"]').trigger("click");
+    // Closing t1's tab releases only t1; t2's terminal stays mounted in the pool.
+    await tabs()[0]!.get('[data-test="right-sidebar-tab-close"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(tabs()).toHaveLength(0);
+    expect(wrapper.findAll('[data-test="thread-terminal"]')).toHaveLength(1);
+    expect(closesFor("t1")).toBe(1);
+    expect(closesFor("t2")).toBe(0);
+    expect((wrapper.get('[data-test="right-sidebar"]').element as HTMLElement).style.display).toBe("none");
+
+    // t2's own panel opens directly to its still-running terminal.
+    await wrapper.get('[data-test="thread-row-t2"] .thread-row-main').trigger("click");
     await flushPromises();
     await flushPromises();
     expect(tabs()).toHaveLength(1);
-    expect(wrapper.findAll('[data-test="thread-terminal"]')).toHaveLength(1);
-    expect(closesFor("t2")).toBe(1);
-    expect(closesFor("t1")).toBe(0);
-    expect(opensFor("t1")).toBe(t1OpensBeforeClose);
     expect(visibleTerminals()).toHaveLength(1);
-    expect(tabFor("t1").attributes("aria-selected")).toBe("true");
-    expect(tabFor("t1").get('[data-test="right-sidebar-tab-close"]').element.tagName).toBe("BUTTON");
+    expect(wrapper.get('[data-test="thread-terminal"]').isVisible()).toBe(true);
+    expect(opensFor("t1")).toBe(1);
+    expect(opensFor("t2")).toBe(1);
+    expect(closesFor("t1")).toBe(1);
+    expect(closesFor("t2")).toBe(0);
 
-    // Closing the panel's remaining tab unmounts the last terminal: only then
-    // is it released, and the sidebar folds away with nothing left to show.
-    await tabFor("t1").get('[data-test="right-sidebar-tab-close"]').trigger("click");
+    // Closing the last terminal tab on screen releases it and unmounts the shell.
+    await tabs()[0]!.get('[data-test="right-sidebar-tab-close"]').trigger("click");
     await flushPromises();
     await flushPromises();
     expect(wrapper.find('[data-test="thread-terminal"]').exists()).toBe(false);
@@ -392,6 +403,235 @@ describe("WorkbenchShell", () => {
     expect(closesFor("t1")).toBe(1);
     expect(closesFor("t2")).toBe(1);
     wrapper.unmount();
+  });
+
+  it("uses the topbar and + menu as controls for this conversation's own terminal tab", async () => {
+    const { fake, wrapper } = await mountShell();
+    const opens = () => fake.calls.filter((call) => call.name === "terminal.open").length;
+    const closes = () => fake.calls.filter((call) => call.name === "terminal.close").length;
+    const tabs = () => wrapper.findAll('[data-test="right-sidebar-tab"][data-kind="terminal"]');
+
+    await wrapper.get('[data-test="workbench-files-toggle"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(tabs()).toHaveLength(1);
+    expect(opens()).toBe(1);
+
+    // Focus Files, then topbar Terminal brings the existing tab back instead of adding another.
+    await wrapper.get('[data-test="workbench-files-toggle"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="file-browser"]').attributes("aria-selected")).toBe("true");
+    expect(tabs()).toHaveLength(1);
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(opens()).toBe(1);
+    expect(closes()).toBe(0);
+    expect(tabs()).toHaveLength(1);
+    expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="terminal"]').attributes("aria-selected")).toBe("true");
+    expect(wrapper.get('[data-test="thread-terminal"]').isVisible()).toBe(true);
+
+    // Pressing topbar Terminal while its tab is open and active closes and releases only it.
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(closes()).toBe(1);
+    expect(tabs()).toHaveLength(0);
+    expect(wrapper.find('[data-test="thread-terminal"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="right-sidebar-tab"][data-kind="file-browser"]').exists()).toBe(true);
+
+    // The + menu opens a terminal for this conversation and focuses it when called again.
+    await wrapper.get('[data-test="right-sidebar-add"]').trigger("click");
+    await wrapper.get('[data-test="right-sidebar-add-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(opens()).toBe(2);
+    expect(tabs()).toHaveLength(1);
+    await wrapper.get('[data-test="right-sidebar-add"]').trigger("click");
+    await wrapper.get('[data-test="right-sidebar-add-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(opens()).toBe(2);
+    expect(tabs()).toHaveLength(1);
+    expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="terminal"]').attributes("aria-selected")).toBe("true");
+
+    // Collapsed: pressing topbar Terminal reopens the panel on that same live terminal.
+    await wrapper.get('[data-test="right-sidebar-collapse"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    expect(opens()).toBe(2);
+    expect(closes()).toBe(1);
+    expect((wrapper.get('[data-test="right-sidebar"]').element as HTMLElement).style.display).toBe("");
+    expect(wrapper.get('[data-test="thread-terminal"]').isVisible()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("releases live terminals when close-others or close-all removes their tab", async () => {
+    const { fake, wrapper } = await mountShell();
+    const opens = () => fake.calls.filter((call) => call.name === "terminal.open").length;
+    const closes = () => fake.calls.filter((call) => call.name === "terminal.close").length;
+
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    await wrapper.get('[data-test="workbench-files-toggle"]').trigger("click");
+    await flushPromises();
+    expect(opens()).toBe(1);
+    expect(wrapper.find('[data-test="thread-terminal"]').exists()).toBe(true);
+
+    // Keeping Files closes the terminal tab: its terminal is released.
+    await wrapper.get('[data-test="right-sidebar-tab"][data-kind="file-browser"]').trigger("contextmenu", { clientX: 20, clientY: 20 });
+    await wrapper.get('[data-test="right-sidebar-menu-close-others"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(closes()).toBe(1);
+    expect(wrapper.find('[data-test="thread-terminal"]').exists()).toBe(false);
+    expect(wrapper.findAll('[data-test="right-sidebar-tab"]')).toHaveLength(1);
+
+    // Reopen a terminal, make Files active, then close-all releases that terminal too.
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(opens()).toBe(2);
+    await wrapper.get('[data-test="workbench-files-toggle"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="right-sidebar-tab"][data-kind="file-browser"]').trigger("contextmenu", { clientX: 20, clientY: 20 });
+    await wrapper.get('[data-test="right-sidebar-menu-close-all"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(closes()).toBe(2);
+    expect(wrapper.find('[data-test="thread-terminal"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="right-sidebar"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("releases the live terminal when its conversation is deleted", async () => {
+    const { fake, wrapper } = await mountShell();
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-terminal"]').exists()).toBe(true);
+
+    wrapper.findComponent(ThreadPane).vm.$emit("removed", { instanceId: "i1", threadId: "t1" });
+    await flushPromises();
+    await flushPromises();
+    expect(fake.calls.filter((call) => call.name === "terminal.close").length).toBe(1);
+    expect(wrapper.find('[data-test="thread-terminal"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="right-sidebar"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("releases only the deleted conversation's live terminal on ThreadPane deleted", async () => {
+    const { fake, wrapper } = await mountShell();
+    const opensFor = (threadId: string) => fake.calls.filter(
+      (call) => call.name === "terminal.open" && (call.input as { threadId?: string }).threadId === threadId,
+    ).length;
+    const closesFor = (terminalId: string) => fake.calls.filter(
+      (call) => call.name === "terminal.close" && (call.input as { terminalId?: string }).terminalId === terminalId,
+    ).length;
+
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    await wrapper.get('[data-test="thread-row-t2"] .thread-row-main').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="thread-terminal"]')).toHaveLength(2);
+    expect(opensFor("t1")).toBe(1);
+    expect(opensFor("t2")).toBe(1);
+
+    await wrapper.get('[data-test="thread-row-t1"] .thread-row-main').trigger("click");
+    await flushPromises();
+    wrapper.findComponent(ThreadPane).vm.$emit("deleted", { instanceId: "i1", threadId: "t1" });
+    await flushPromises();
+    await flushPromises();
+
+    expect(closesFor("term-i1-t1")).toBe(1);
+    expect(closesFor("term-i1-t2")).toBe(0);
+    expect(wrapper.findAll('[data-test="thread-terminal"]')).toHaveLength(1);
+    expect(wrapper.get('[data-test="thread-terminal"]').isVisible()).toBe(false);
+
+    // t2 keeps its own live terminal: coming back to it does not reconnect.
+    await wrapper.get('[data-test="thread-row-t2"] .thread-row-main').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(opensFor("t2")).toBe(1);
+    expect(closesFor("term-i1-t2")).toBe(0);
+    expect(wrapper.get('[data-test="thread-terminal"]').isVisible()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("releases only the removed instance's live terminals", async () => {
+    const { fake, wrapper } = await mountShell();
+    const closesFor = (terminalId: string) => fake.calls.filter(
+      (call) => call.name === "terminal.close" && (call.input as { terminalId?: string }).terminalId === terminalId,
+    ).length;
+    const opensFor = (threadId: string) => fake.calls.filter(
+      (call) => call.name === "terminal.open" && (call.input as { threadId?: string }).threadId === threadId,
+    ).length;
+
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    wrapper.findComponent(ToastHost).vm.$emit("open-scope", { instanceId: "i2", threadId: "r1" });
+    await flushPromises();
+    await flushPromises();
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(opensFor("t1")).toBe(1);
+    expect(opensFor("r1")).toBe(1);
+    expect(wrapper.findAll('[data-test="thread-terminal"]')).toHaveLength(2);
+
+    await openMore(wrapper);
+    await wrapper.get('[data-test="workbench-manage-instance"]').trigger("click");
+    await flushPromises();
+    wrapper.findComponent(ManageInstanceDialog).vm.$emit("removed", "i1");
+    await flushPromises();
+    await flushPromises();
+
+    expect(closesFor("term-i1-t1")).toBe(1);
+    expect(closesFor("term-i2-r1")).toBe(0);
+    expect(wrapper.findAll('[data-test="thread-terminal"]')).toHaveLength(1);
+    expect(wrapper.get('[data-test="thread-terminal"]').isVisible()).toBe(true);
+    expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="terminal"]').attributes("aria-selected")).toBe("true");
+    wrapper.unmount();
+  });
+
+  it("releases live terminals when the account namespace changes", async () => {
+    const account = await mountShell();
+    await account.wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(account.wrapper.find('[data-test="thread-terminal"]').exists()).toBe(true);
+    account.store.setRecentNamespace("relay:bob");
+    await flushPromises();
+    await flushPromises();
+    expect(account.fake.calls.filter((call) => call.name === "terminal.close").length).toBe(1);
+    expect(account.wrapper.find('[data-test="thread-terminal"]').exists()).toBe(false);
+    expect(account.wrapper.find('[data-test="right-sidebar"]').exists()).toBe(false);
+    account.wrapper.unmount();
+  });
+
+  it("releases live terminals when the viewport becomes mobile", async () => {
+    const mobile = await mountShell();
+    await mobile.wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(mobile.wrapper.find('[data-test="thread-terminal"]').exists()).toBe(true);
+    window.innerWidth = 800;
+    window.dispatchEvent(new Event("resize"));
+    await nextTick();
+    await flushPromises();
+    await flushPromises();
+    expect(mobile.fake.calls.filter((call) => call.name === "terminal.close").length).toBe(1);
+    expect(mobile.wrapper.find('[data-test="thread-terminal"]').exists()).toBe(false);
+    mobile.wrapper.unmount();
   });
 
   it("mounts the built-in terminal and desktop panels when no host slot overrides them", async () => {

@@ -6,7 +6,7 @@ import ThreadPane from "../../thread/ThreadPane.vue";
 import ReviewTabBody from "../../thread/right-sidebar/tabs/ReviewTabBody.vue";
 import BackgroundTasksTabBody from "../../thread/right-sidebar/tabs/BackgroundTasksTabBody.vue";
 import SplitThreadTabBody from "../../thread/right-sidebar/tabs/SplitThreadTabBody.vue";
-import { listTabKinds, resetRightSidebarStore, rightSidebarSession } from "../../thread/right-sidebar";
+import { addRightSidebarTab, listTabKinds, resetRightSidebarStore, rightSidebarSession } from "../../thread/right-sidebar";
 import { createThreadEngine } from "../../thread/store";
 import { clearAllCenterTabs, centerTabsFor } from "../../lib/center-tabs";
 import { i18n } from "../../i18n";
@@ -454,6 +454,54 @@ describe("right sidebar all-tab wiring", () => {
     expect(wrapper.find('[data-test="thread-terminal"]').isVisible()).toBe(true);
     expect(opens()).toBe(1);
     expect(closes()).toBe(0);
+    wrapper.unmount();
+  });
+
+  it("keeps A, B and C each on their own tabs and open state across switches", async () => {
+    const { wrapper } = await mountShell();
+    // C was used before: it has its own Team tab and was left open.
+    addRightSidebarTab("i1:t3", "team");
+    await flushPromises();
+
+    // A: opens Files and a terminal of its own.
+    await wrapper.get('[data-test="workbench-files-toggle"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(rightSidebarSession("i1:t1").tabs.map((tab) => tab.kind)).toEqual(["file-browser", "terminal"]);
+
+    // B: never opened before, so it stays collapsed with no tabs and no terminal.
+    await wrapper.get('[data-test="thread-row-t2"] .thread-row-main').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(rightSidebarSession("i1:t2").open).toBe(false);
+    expect(rightSidebarSession("i1:t2").tabs).toEqual([]);
+    expect((wrapper.get('[data-test="right-sidebar"]').element as HTMLElement).style.display).toBe("none");
+    expect(wrapper.findAll('[data-test="right-sidebar-tab"]')).toHaveLength(0);
+    expect(wrapper.findAll('[data-test="thread-terminal"]')).toHaveLength(1);
+    expect(wrapper.get('[data-test="thread-terminal"]').isVisible()).toBe(false);
+
+    // C: restores its own Team tab without inheriting A's Files or terminal.
+    await wrapper.get('[data-test="thread-row-t3"] .thread-row-main').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(rightSidebarSession("i1:t3").open).toBe(true);
+    expect(rightSidebarSession("i1:t3").tabs.map((tab) => tab.kind)).toEqual(["team"]);
+    expect((wrapper.get('[data-test="right-sidebar"]').element as HTMLElement).style.display).toBe("");
+    expect(wrapper.findAll('[data-test="right-sidebar-tab"]').map((tab) => tab.attributes("data-kind"))).toEqual(["team"]);
+    expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="team"]').attributes("aria-selected")).toBe("true");
+    expect(wrapper.find('[data-test="right-sidebar-team"]').exists()).toBe(true);
+
+    // Back to A: its Files and terminal tabs are intact, and its terminal is visible again.
+    await wrapper.get('[data-test="thread-row-t1"] .thread-row-main').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect((wrapper.get('[data-test="right-sidebar"]').element as HTMLElement).style.display).toBe("");
+    expect(wrapper.findAll('[data-test="right-sidebar-tab"]').map((tab) => tab.attributes("data-kind")))
+      .toEqual(["file-browser", "terminal"]);
+    expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="terminal"]').attributes("aria-selected")).toBe("true");
+    expect(wrapper.get('[data-test="thread-terminal"]').isVisible()).toBe(true);
     wrapper.unmount();
   });
 

@@ -141,6 +141,10 @@ function changeTitleFor(tabId: string, title: string): void {
           />
         </div>
       </template>
+      <!-- Persistent live surfaces (terminals) live in a stable slot so a tab
+           or conversation switch only toggles visibility, never moves or
+           remounts their DOM. -->
+      <slot name="terminals" />
     </div>
   </section>
 </template>
