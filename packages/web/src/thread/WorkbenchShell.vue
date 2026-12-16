@@ -507,26 +507,16 @@ function windowPanelIdFor(key: string): string | undefined {
 function focusCameFromWindowStrip(): boolean {
   const root = shellRoot.value?.querySelector<HTMLElement>('[data-test="workbench-window-tabs"]');
   const active = typeof document === "undefined" ? null : document.activeElement;
-  if (!active || active === document.body) return true;
-  return Boolean(root && active instanceof Node && root.contains(active));
+  return Boolean(root && active instanceof Node && (active === root || root.contains(active)));
 }
 
 /** Called by the Shell only after an explicit close actually removed its
  *  target; cancel / failed release / background removal never call this. */
 function focusWindowStripAfterRemoval(): void {
   const strip = windowTabStripRef.value as {
-    focusActive?: () => void;
-    focusTab?: (key: string) => void;
+    focusTab?: (key?: string | null) => boolean;
   } | null;
-  if (!strip) return;
-  if (typeof strip.focusActive === "function") {
-    strip.focusActive();
-    return;
-  }
-  if (typeof strip.focusTab === "function") {
-    const key = activeWindowKey.value ?? (windowTabs.value[0] ? scopeKey(windowTabs.value[0]) : "");
-    if (key) strip.focusTab(key);
-  }
+  strip?.focusTab?.(activeWindowKey.value);
 }
 
 function findWindowScope(key: string): ThreadScope | undefined {

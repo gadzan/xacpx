@@ -155,8 +155,9 @@ export const test = base.extend<{ hub: MockHub }>({
     ]);
     const interactions: Interaction[] = [];
     const calls: MockHub["calls"] = [];
-    // Wave 4B terminal viewer state. Empty by default, so every existing
-    // terminal test keeps exercising the core `terminal.*` fallback.
+    // Wave 4B terminal viewer state. Empty by default models the real
+    // plugin-missing host: plugin.terminal.* is unavailable and the shell opens
+    // an exclusive core terminal. Seeding sessions turns the viewer plugin on.
     let terminalSessions: MockTerminalSession[] = [];
     let terminalCloseFailure: string | null = null;
     const viewers = new Set<string>();
@@ -555,8 +556,10 @@ export const test = base.extend<{ hub: MockHub }>({
         case "terminal.close":
           return { ok: true };
         case "plugin.terminal.sessions":
+          if (terminalSessions.length === 0) throw new Error("unknown-rpc: terminal session plugin is not enabled");
           return { sessions: terminalSessions.filter((session) => session.alive) };
         case "plugin.terminal.attach": {
+          if (terminalSessions.length === 0) throw new Error("unknown-rpc: terminal session plugin is not enabled");
           const sessionId = String(input.sessionId ?? input.terminalId ?? "");
           // A PTY opened through core terminal.* is tracked by the plugin too;
           // missing seed state is a live session, not an error.
@@ -587,6 +590,7 @@ export const test = base.extend<{ hub: MockHub }>({
           };
         }
         case "plugin.terminal.takeover": {
+          if (terminalSessions.length === 0) throw new Error("unknown-rpc: terminal session plugin is not enabled");
           const sessionId = String(input.sessionId ?? input.terminalId ?? "");
           const viewerId = String(input.viewerId ?? "");
           const previousControllerId = controllerId;
@@ -602,12 +606,14 @@ export const test = base.extend<{ hub: MockHub }>({
           };
         }
         case "plugin.terminal.detach": {
+          if (terminalSessions.length === 0) throw new Error("unknown-rpc: terminal session plugin is not enabled");
           const viewerId = String(input.viewerId ?? "");
           const detached = viewers.delete(viewerId);
           if (controllerId === viewerId) controllerId = viewers.values().next().value;
           return { sessionId: input.sessionId, viewerId, detached, viewers: [...viewers].sort(), viewerCount: viewers.size };
         }
         case "plugin.terminal.closeIfUnwatched": {
+          if (terminalSessions.length === 0) throw new Error("unknown-rpc: terminal session plugin is not enabled");
           const sessionId = String(input.sessionId ?? input.terminalId ?? "");
           const viewerId = typeof input.viewerId === "string" ? input.viewerId : undefined;
           if (terminalCloseFailure !== null) {
@@ -647,6 +653,7 @@ export const test = base.extend<{ hub: MockHub }>({
         }
         case "plugin.terminal.write":
         case "plugin.terminal.resize":
+          if (terminalSessions.length === 0) throw new Error("unknown-rpc: terminal session plugin is not enabled");
           return { ok: true, sessionId: input.sessionId, viewerId: input.viewerId };
         case "plugin.admin.browseDir": {
           const requested = typeof input.path === "string" && input.path ? input.path : "/repo";

@@ -155,7 +155,8 @@ function focusTab(key?: string | null): boolean {
  * Async confirmations/cancellations leave no pending state; Shell calls
  * focusTab() explicitly after it decides to finish a close.
  */
-function scheduleSyncCloseFocus(removedKeys: string[], targetOrder: string[]): void {
+function scheduleSyncCloseFocus(removedKeys: string[], targetOrder: string[], autoFocus = true): void {
+  if (!autoFocus) return;
   void nextTick(() => {
     const remaining = new Set(props.tabs.map((tab) => tab.key));
     if (removedKeys.some((key) => remaining.has(key))) return;
@@ -170,16 +171,22 @@ function scheduleSyncCloseFocus(removedKeys: string[], targetOrder: string[]): v
   });
 }
 
-function requestClose(key: string, mode: "single" | "others" = "single"): void {
+function requestClose(key: string, mode: "single" | "others" = "single", autoFocus = true): void {
   if (mode === "others") {
     const others = props.tabs.filter((tab) => tab.key !== key).map((tab) => tab.key);
     emit("close-others", key);
-    scheduleSyncCloseFocus(others, [key, ...focusOrderFor(key)]);
+    scheduleSyncCloseFocus(others, [key, ...focusOrderFor(key)], autoFocus);
     return;
   }
   const order = focusOrderFor(key);
   emit("close", key);
   scheduleSyncCloseFocus([key], order);
+}
+
+function focusWasInStrip(): boolean {
+  const root = rootEl.value;
+  const active = typeof document === "undefined" ? null : document.activeElement;
+  return Boolean(root && active instanceof Node && (active === root || root.contains(active)));
 }
 
 function closeAll(): void {
@@ -195,7 +202,9 @@ function select(key: string): void {
 function onAuxClick(event: MouseEvent, key: string): void {
   if (event.button !== 1) return;
   event.preventDefault();
-  requestClose(key);
+  // Middle-click on a background tab must not steal focus from the composer
+  // or terminal; only hand off when focus was already inside the strip.
+  requestClose(key, "single", focusWasInStrip());
 }
 
 function moveFocus(index: number): void {
