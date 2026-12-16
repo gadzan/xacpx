@@ -276,8 +276,10 @@ describe("ModelPicker", () => {
     await flushPromises();
     const panel = wrapper.get('[data-dd-panel]');
     expect(panel.classes()).toContain("max-h-80");
-    expect(panel.classes()).toContain("overflow-y-auto");
-    expect(panel.classes()).toContain("overscroll-contain");
+    expect(panel.classes()).toContain("overflow-hidden");
+    const list = panel.get('[data-test="model-picker-list"]');
+    expect(list.classes()).toContain("overflow-y-auto");
+    expect(list.classes()).toContain("overscroll-contain");
     expect((panel.element as HTMLElement).style.maxHeight).toBe("320px");
     wrapper.unmount();
   });
@@ -311,7 +313,8 @@ describe("SelectMenu", () => {
     expect(zh.get("button").text()).toContain("请选择…");
     expect(zh.text()).toContain("没有匹配项");
     const panel = zh.get('[data-dd-panel]');
-    expect(panel.classes()).toEqual(expect.arrayContaining(["max-h-80", "overflow-y-auto", "thin-scroll"]));
+    expect(panel.classes()).toEqual(expect.arrayContaining(["max-h-80", "overflow-hidden"]));
+    expect(panel.get('[data-test="select-menu-list"]').classes()).toEqual(expect.arrayContaining(["overflow-y-auto", "overscroll-contain", "thin-scroll"]));
     expect((panel.element as HTMLElement).style.maxHeight).toBe("320px");
 
     const en = mount(SelectMenu, { props: { modelValue: "", groups: [], locale: "en" } });

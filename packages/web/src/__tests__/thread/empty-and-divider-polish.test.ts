@@ -61,7 +61,7 @@ describe("EmptySessionState shortcuts", () => {
   });
 });
 
-describe("AgentSwitchDivider semantic capsules", () => {
+describe("AgentSwitchDivider semantic segments", () => {
   it("renders agent, model, effort and machine segments with full tooltips", () => {
     const longModel = "claude-sonnet-4-5-20250929";
     const longMachine = "Remote Mac Studio in the lab";
@@ -81,13 +81,13 @@ describe("AgentSwitchDivider semantic capsules", () => {
     });
 
     const to = wrapper.get('[data-test="agent-switch-to"]');
-    const pills = to.findAll(".agent-switch-pill");
+    const pills = to.findAll(".agent-switch-part");
     expect(pills).toHaveLength(4);
     expect(to.findAll('[data-test="agent-icon"]')).toHaveLength(1);
-    expect(to.get(".agent-switch-pill.is-machine").attributes("title")).toBe(longMachine);
-    expect(to.get(".agent-switch-pill.is-model").attributes("title")).toBe(longModel);
-    expect(to.get(".agent-switch-pill.is-effort").attributes("title")).toBe("max");
-    expect(to.get(".agent-switch-pill.is-agent").text()).toContain("claude");
+    expect(to.get(".agent-switch-part.is-machine").attributes("title")).toBe(longMachine);
+    expect(to.get(".agent-switch-part.is-model").attributes("title")).toBe(longModel);
+    expect(to.get(".agent-switch-part.is-effort").attributes("title")).toBe("max");
+    expect(to.get(".agent-switch-part.is-agent").text()).toContain("claude");
     expect(to.attributes("title")).toContain(longModel);
     expect(to.attributes("title")).toContain(longMachine);
     expect(to.text()).toContain("claude");

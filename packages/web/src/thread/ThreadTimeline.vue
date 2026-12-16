@@ -8,7 +8,6 @@ import BotAvatar from "../components/BotAvatar.vue";
 import TurnParts from "../components/TurnParts.vue";
 import AgentSwitchDivider from "../components/AgentSwitchDivider.vue";
 import TranscriptJumpLatest from "../components/TranscriptJumpLatest.vue";
-import PrevMessageJumpChip from "../components/PrevMessageJumpChip.vue";
 import SelectionQuoteButton from "../components/SelectionQuoteButton.vue";
 import FindInThreadBar from "../components/FindInThreadBar.vue";
 import PluginTimelineCard from "../components/PluginTimelineCard.vue";
@@ -35,7 +34,6 @@ import {
   shouldCollapseUserMessage,
   userMessageCollapseThreshold,
 } from "./user-message-collapse";
-import { firstNonEmptyLine, pickPreviousOwnRowKey } from "./prev-user-jump";
 
 const props = withDefaults(defineProps<{
   events: ThreadEvent[];
@@ -73,6 +71,16 @@ const props = withDefaults(defineProps<{
   retryingTurnId?: string | null;
   /** The turn the engine is running right now, so its rows keep ticking. */
   activeTurnId?: string | null;
+  /** The current thread's real pending switch, anchored to its switch.set
+   *  event seq. Rendered on that existing boundary, or as a matching fallback
+   *  divider when no timeline boundary is available. */
+  pendingSwitch?: {
+    target: ThreadSwitchTarget;
+    revision: number;
+    busy: boolean;
+    running: boolean;
+    eventSeq: number | null;
+  } | null;
 }>(), {
   shortcutActive: undefined,
   settledInteractionId: undefined,
@@ -81,6 +89,7 @@ const props = withDefaults(defineProps<{
   canQuote: false,
   retryingTurnId: null,
   activeTurnId: null,
+  pendingSwitch: null,
 });
 
 const emit = defineEmits<{
@@ -90,6 +99,7 @@ const emit = defineEmits<{
   quote: [text: string];
   retry: [payload: { turnId: string; draft: ThreadSendDraft }];
   "open-scheduled": [];
+  "cancel-switch": [revision: number];
 }>();
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const adapter = computed(() => pluginHost?.adapterFor(props.kind) ?? adapterFor(props.kind));
@@ -657,6 +667,22 @@ const rows = computed(() => {
   return rowsFor(props.events);
 });
 
+function pendingFor(row: TimelineRow): { revision: number; busy: boolean; running: boolean } | null {
+  const pending = props.pendingSwitch;
+  if (!pending || pending.eventSeq == null || row.display !== "switch") return null;
+  if (row.event.seq !== pending.eventSeq) return null;
+  return { revision: pending.revision, busy: pending.busy, running: pending.running };
+}
+const pendingFallback = computed(() => {
+  const pending = props.pendingSwitch;
+  if (!pending) return null;
+  if (pending.eventSeq != null && rows.value.some((row) => row.display === "switch" && row.event.seq === pending.eventSeq)) return null;
+  return pending;
+});
+function cancelPendingSwitch(revision: number): void {
+  emit("cancel-switch", revision);
+}
+
 const nowMs = ref(Date.now());
 type RowWorkedTiming = TurnWorkedTiming & { label: string | null };
 
@@ -1090,7 +1116,6 @@ function onScroll(): void {
   }
   maybeAutoLoadOlder(element);
   scheduleSave();
-  schedulePrevMeasure();
 }
 function isVisible(element: HTMLElement): boolean {
   if (element.getClientRects().length === 0) return false;
@@ -1392,60 +1417,6 @@ function jumpLatest(): void {
   scheduleSave();
 }
 
-/** Previous-own-message chip state: the pick above the viewport, or null. */
-const prevOwnPick = ref<{ key: string; preview: string } | null>(null);
-let prevRaf: number | null = null;
-function measurePrevOwn(): void {
-  prevRaf = null;
-  const scroller = scrollEl.value;
-  if (!scroller) { prevOwnPick.value = null; return; }
-  const list = scroller.querySelector<HTMLElement>(".thread-timeline-list");
-  if (!list) { prevOwnPick.value = null; return; }
-  const scrollerTop = scroller.getBoundingClientRect().top;
-  const entries: { key: string; top: number; text: string }[] = [];
-  rows.value.forEach((row, index) => {
-    if (!row.own || row.display !== "message") return;
-    const element = list.children.item(index) as HTMLElement | null;
-    if (!element) return;
-    entries.push({
-      key: row.key,
-      top: element.getBoundingClientRect().top - scrollerTop,
-      text: messageText(row.event),
-    });
-  });
-  prevOwnPick.value = pickPreviousOwnRowKey(entries);
-}
-function schedulePrevMeasure(): void {
-  if (prevRaf !== null) return;
-  prevRaf = requestAnimationFrame(measurePrevOwn);
-}
-const prevChipLabel = computed(() => {
-  const preview = prevOwnPick.value?.preview ?? "";
-  if (!preview) return t("prevMessageJump");
-  // Function replacer: a preview containing `$$`/`$&` must stay literal,
-  // not expand as replacement patterns.
-  return t("prevMessageJumpPreview").replace("{preview}", () => preview);
-});
-function clearPrevOwn(): void {
-  if (prevRaf !== null) { cancelAnimationFrame(prevRaf); prevRaf = null; }
-  prevOwnPick.value = null;
-}
-function jumpToPreviousOwn(): void {
-  const pick = prevOwnPick.value;
-  if (!pick) return;
-  const scroller = scrollEl.value;
-  const list = scroller?.querySelector<HTMLElement>(".thread-timeline-list");
-  if (!scroller || !list) return;
-  const index = rows.value.findIndex((row) => row.key === pick.key);
-  const element = list.children.item(index) as HTMLElement | null;
-  if (!element) return;
-  const reduced = typeof window.matchMedia === "function"
-    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  suppressJumpIntent(reduced ? JUMP_PROGRAMMATIC_SUPPRESS_MS : JUMP_SMOOTH_SUPPRESS_MS, !reduced);
-  element.scrollIntoView?.({ block: "start", inline: "nearest", behavior: reduced ? "auto" : "smooth" });
-  scheduleSave();
-  schedulePrevMeasure();
-}
 function restorePosition(): void {
   const token = ++restoreToken;
   // A freshly opened pane has no reader intent yet; the browser's own scroll
@@ -1517,7 +1488,6 @@ watch(
   () => [props.scope?.instanceId, props.scope?.threadId],
   (_next, previous) => {
     closeFind(false);
-    clearPrevOwn();
     if (saveTimer) {
       clearTimeout(saveTimer);
       saveTimer = null;
@@ -1581,13 +1551,12 @@ function observeWidth(): void {
 
 onMounted(() => {
   restorePosition();
-  schedulePrevMeasure();
   scheduleCollapseMeasure();
   observeWidth();
   window.addEventListener("resize", onTimelineResize);
   document.addEventListener("keydown", onTimelineKeydown);
 });
-watch(rows, () => { schedulePrevMeasure(); scheduleCollapseMeasure(); });
+watch(rows, () => { scheduleCollapseMeasure(); });
 onBeforeUnmount(() => {
   closeFind(false);
   if (workedTimer) { clearInterval(workedTimer); workedTimer = null; }
@@ -1602,7 +1571,6 @@ onBeforeUnmount(() => {
   if (saveTimer) clearTimeout(saveTimer);
   if (findScrollTimer) clearTimeout(findScrollTimer);
   clearJumpHideTimer();
-  clearPrevOwn();
   savePosition();
 });
 </script>
@@ -1885,7 +1853,9 @@ onBeforeUnmount(() => {
               :from="switchFrom(row.event)"
               :owner-instance-id="scope?.instanceId"
               :instance-name="instanceName"
+              :pending="pendingFor(row)"
               compact
+              @cancel="cancelPendingSwitch"
             />
             <div
               v-else-if="row.display === 'question-closed' && row.closed"
@@ -1924,6 +1894,16 @@ onBeforeUnmount(() => {
           </PluginSlot>
         </li>
       </ol>
+      <div v-if="pendingFallback" class="thread-timeline-pending" data-test="timeline-pending-switch">
+        <AgentSwitchDivider
+          :to="pendingFallback.target"
+          :owner-instance-id="scope?.instanceId"
+          :instance-name="instanceName"
+          :pending="{ revision: pendingFallback.revision, busy: pendingFallback.busy, running: pendingFallback.running }"
+          compact
+          @cancel="cancelPendingSwitch"
+        />
+      </div>
 
       <ul v-if="notices?.length" class="thread-command-notices" data-test="thread-command-replies">
         <li v-for="notice in notices" :key="notice.id" class="thread-command-notice" data-test="thread-command-reply">
@@ -1952,13 +1932,6 @@ onBeforeUnmount(() => {
       />
     </div>
     <SelectionQuoteButton :container="scrollEl" :locale="locale" @quote="emit('quote', $event)" />
-    <PrevMessageJumpChip
-      :visible="prevOwnPick !== null"
-      :jump-latest-visible="jumpLatestVisible"
-      :label="prevChipLabel"
-      :title="prevOwnPick?.preview || prevChipLabel"
-      @jump="jumpToPreviousOwn"
-    />
     <TranscriptJumpLatest
       :visible="jumpLatestVisible"
       :unread="unread"
@@ -2004,6 +1977,12 @@ onBeforeUnmount(() => {
      Leaving the browser's own anchoring on would compensate a second time and
      move the row the reader was looking at. */
   overflow-anchor: none;
+}
+.thread-timeline-pending {
+  width: 100%;
+  max-width: 57.125rem;
+  margin: 0 auto;
+  padding: 0 0.25rem;
 }
 .thread-timeline-list {
   list-style: none;

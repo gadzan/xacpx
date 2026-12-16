@@ -527,7 +527,7 @@ function onModelUpdate(value: string): void {
             <h3>{{ t('seamlessParkedTitle') }}</h3>
             <span>{{ t('seamlessParkedHint') }}</span>
           </div>
-          <div class="thread-switch-parked-chips">
+          <div class="thread-switch-parked-list">
             <button
               v-for="record in parkedEngines"
               :key="`${record.agentKey || record.agent}-${record.executionInstanceId || ''}-${record.model || ''}`"
@@ -537,26 +537,30 @@ function onModelUpdate(value: string): void {
               :aria-label="`${record.agent}${record.model ? ` · ${record.model}` : ''}`"
               @click="chooseParked(record)"
             >
-              <AgentIcon :driver="record.driver || record.agent" :size="14" />
               <span class="thread-switch-parked-main">
-                <strong>{{ record.agent }}</strong>
-                <small v-if="record.model">{{ record.model }}</small>
-                <small v-if="record.watermarkSeq != null">{{ t('seamlessWatermark').replace('{seq}', String(record.watermarkSeq)) }}</small>
+                <span class="thread-switch-parked-primary">
+                  <AgentIcon :driver="record.driver || record.agent" :size="14" />
+                  <strong>{{ record.agent }}</strong>
+                  <small v-if="record.watermarkSeq != null" class="thread-switch-parked-sync">{{ t('seamlessWatermark').replace('{seq}', String(record.watermarkSeq)) }}</small>
+                </span>
+                <small v-if="record.model" class="thread-switch-parked-model" :title="record.model">{{ record.model }}</small>
               </span>
             </button>
           </div>
         </section>
         <div class="thread-switch-mobile-search">
-          <Search :size="16" class="thread-switch-mobile-search-icon" aria-hidden="true" />
-          <input
-            v-model="query"
-            type="search"
-            data-test="thread-switch-model-search"
-            data-sheet-initial-focus
-            autocomplete="off"
-            :placeholder="t('filterOptions')"
-            :aria-label="t('filterOptions')"
-          />
+          <label class="thread-switch-mobile-search-field">
+            <Search :size="16" class="thread-switch-mobile-search-icon" />
+            <input
+              v-model="query"
+              type="search"
+              data-test="thread-switch-model-search"
+              data-sheet-initial-focus
+              autocomplete="off"
+              :placeholder="t('filterOptions')"
+              :aria-label="t('filterOptions')"
+            />
+          </label>
           <button
             type="button"
             data-test="model-picker-refresh"
@@ -751,7 +755,7 @@ function onModelUpdate(value: string): void {
           <h3>{{ t('seamlessParkedTitle') }}</h3>
           <span>{{ t('seamlessParkedHint') }}</span>
         </div>
-        <div class="thread-switch-parked-chips">
+        <div class="thread-switch-parked-list">
           <button
             v-for="record in parkedEngines"
             :key="`${record.agentKey || record.agent}-${record.executionInstanceId || ''}-${record.model || ''}`"
@@ -761,11 +765,13 @@ function onModelUpdate(value: string): void {
             :aria-label="`${record.agent}${record.model ? ` · ${record.model}` : ''}`"
             @click="chooseParked(record)"
           >
-            <AgentIcon :driver="record.driver || record.agent" :size="14" />
             <span class="thread-switch-parked-main">
-              <strong>{{ record.agent }}</strong>
-              <small v-if="record.model">{{ record.model }}</small>
-              <small v-if="record.watermarkSeq != null">{{ t('seamlessWatermark').replace('{seq}', String(record.watermarkSeq)) }}</small>
+              <span class="thread-switch-parked-primary">
+                <AgentIcon :driver="record.driver || record.agent" :size="14" />
+                <strong>{{ record.agent }}</strong>
+                <small v-if="record.watermarkSeq != null" class="thread-switch-parked-sync">{{ t('seamlessWatermark').replace('{seq}', String(record.watermarkSeq)) }}</small>
+              </span>
+              <small v-if="record.model" class="thread-switch-parked-model" :title="record.model">{{ record.model }}</small>
             </span>
           </button>
         </div>
@@ -931,10 +937,6 @@ function onModelUpdate(value: string): void {
   min-width: 0;
   gap: 0.375rem;
 }
-.thread-switch-parked.is-sheet .thread-switch-parked-chip,
-.thread-switch-parked-chip {
-  min-height: 2.25rem;
-}
 .thread-switch-parked-head {
   display: flex;
   min-width: 0;
@@ -959,45 +961,81 @@ function onModelUpdate(value: string): void {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.thread-switch-parked-chips {
-  display: flex;
+/* Parked engines are rows in one compact list, never a horizontal pill
+   carousel: long agent/model names and sync state stay inside the panel. */
+.thread-switch-parked-list {
+  display: grid;
   min-width: 0;
-  gap: 0.375rem;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  scrollbar-width: none;
+  gap: 0.25rem;
 }
-.thread-switch-parked-chips::-webkit-scrollbar { display: none; }
+/* Keep the popover itself overflow-visible for nested dropdowns, but bound a
+   long parked-engine list so fields and the apply button stay in a short
+   desktop viewport. The mobile sheet keeps its single outer inner-scroll. */
+.thread-switch-panel:not(.is-sheet) .thread-switch-parked-list {
+  max-height: clamp(6rem, calc(100vh - 31rem), 13rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .thread-switch-parked-chip {
-  display: inline-flex;
+  display: flex;
+  width: 100%;
   min-width: 0;
-  flex: none;
+  min-height: 2.25rem;
   align-items: center;
-  gap: 0.375rem;
   border: 1px solid var(--hairline);
-  border-radius: 999px;
+  border-radius: 0.625rem;
   background: var(--bg);
   color: var(--fg);
-  padding: 0.375rem 0.625rem;
+  padding: 0.375rem 0.5rem;
   font: inherit;
   font-size: 0.75rem;
+  text-align: left;
   cursor: pointer;
   transition: background-color var(--dur-fast, 140ms) var(--ease, ease), border-color var(--dur-fast, 140ms) var(--ease, ease), transform var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .thread-switch-parked-chip:hover { background: var(--fill-hover); }
-.thread-switch-parked-chip:active { transform: scale(0.97); }
+.thread-switch-parked-chip:active { transform: scale(0.985); }
 .thread-switch-parked-main {
   display: grid;
+  flex: 1;
   min-width: 0;
+  gap: 0.0625rem;
   text-align: left;
 }
-.thread-switch-parked-main strong,
-.thread-switch-parked-main small {
+.thread-switch-parked-primary {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.375rem;
+}
+.thread-switch-parked-primary :deep([data-test="agent-icon"]) { flex: none; }
+.thread-switch-parked-primary strong {
+  min-width: 0;
   overflow: hidden;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.25;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.thread-switch-parked-main small { color: var(--fg-muted); font-size: 0.6875rem; }
+.thread-switch-parked-sync {
+  flex: none;
+  margin-left: auto;
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.thread-switch-parked-model {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .thread-switch-preview {
   margin: 0;
   border-radius: 0.625rem;
@@ -1082,26 +1120,40 @@ function onModelUpdate(value: string): void {
   gap: 0.375rem;
   margin: 0 -0.25rem;
   padding: 0.375rem 0.25rem 0.5rem;
-  background: linear-gradient(var(--surface) 82%, transparent);
+  border-bottom: 1px solid var(--hairline);
+  background: var(--surface);
+}
+.thread-switch-mobile-search-field {
+  display: flex;
+  height: 2.5rem;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 0.375rem;
+  border: 1px solid var(--hairline);
+  border-radius: 0.75rem;
+  background: var(--bg);
+  padding: 0 0.625rem;
+  transition: border-color var(--dur-fast, 140ms) ease;
+}
+.thread-switch-mobile-search-field:focus-within {
+  border-color: var(--hairline-strong);
 }
 .thread-switch-mobile-search-icon {
   flex: none;
   color: var(--fg-muted);
 }
 .thread-switch-mobile-search input {
+  height: 100%;
   width: 100%;
   min-width: 0;
-  min-height: 2.5rem;
-  border: 1px solid var(--hairline);
-  border-radius: 0.75rem;
+  flex: 1;
+  border: 0;
   outline: none;
-  background: var(--bg);
+  background: transparent;
   color: var(--fg);
-  padding: 0 0.625rem;
+  padding: 0;
   font: inherit;
-}
-.thread-switch-mobile-search input:focus {
-  border-color: var(--hairline-strong);
 }
 .thread-switch-mobile-search button {
   display: grid;

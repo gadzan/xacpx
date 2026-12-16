@@ -172,69 +172,80 @@ onBeforeUnmount(() => {
       data-dd-panel
       role="listbox"
       :aria-label="ariaLabel"
-      class="thin-scroll select-panel absolute z-40 max-h-80 min-w-full w-max overflow-y-auto overscroll-contain rounded-menu border border-hairline bg-glass-strong p-1 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
-    :data-origin="upward ? 'bottom' : 'top'"
+      class="select-panel absolute z-40 flex max-h-80 min-w-full w-max flex-col overflow-hidden rounded-menu border border-hairline bg-glass-strong p-0 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
+      :data-origin="upward ? 'bottom' : 'top'"
       :class="[upward ? 'bottom-full mb-1' : 'top-full mt-1', alignRight ? 'right-0' : 'left-0']"
       :style="{ maxHeight: `${maxHeight ?? 320}px`, maxWidth: 'min(24rem, calc(100vw - 1rem))' }"
     >
-      <div v-if="showSearch" class="sticky top-0 z-10 -mx-1 -mt-1 mb-1 flex h-8 items-center gap-2 rounded-item border border-hairline bg-fill-track px-2 transition-colors focus-within:border-hairline-strong max-lg:h-11">
-        <Search :size="14" class="shrink-0 text-fg-muted" />
-        <input
-          ref="search"
-          v-model="query"
-          type="search"
-          data-test="select-menu-search"
-          data-ring="container"
-          :aria-label="ariaLabel"
-          :placeholder="ariaLabel"
-          autocomplete="off"
-          class="min-w-0 flex-1 bg-transparent text-sm text-fg outline-none placeholder:text-fg-muted"
-          @compositionstart="startComposition"
-          @compositionend="endComposition"
-        />
-      </div>
-      <template v-for="(group, groupIndex) in filteredGroups" :key="group.label ?? groupIndex">
-        <p v-if="group.label" class="flex items-center justify-between gap-2 px-2 pb-1 pt-2 text-[11px] font-medium text-fg-muted">
-          <span>{{ group.label }}</span>
-          <span class="font-mono text-[10px] font-normal text-fg-subtle">{{ group.options.length }}</span>
-        </p>
-        <button
-          v-for="option in group.options"
-          :key="option.value"
-          :ref="(el) => setOptionRef(option.value, el)"
-          type="button"
-          role="option"
-          :data-test="option.testId"
-          :data-value="option.value"
-          :title="optionTitle(option)"
-          :aria-selected="option.value === modelValue"
-          :data-highlighted="isHighlighted(option) ? 'true' : undefined"
-          :disabled="option.disabled"
-          class="select-option flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm disabled:cursor-not-allowed disabled:opacity-50 max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
-          :class="[
-            option.value === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg hover:bg-fill-hover',
-            isHighlighted(option) ? 'bg-fill-hover ring-1 ring-inset ring-hairline-strong' : '',
-          ]"
-          @mousedown.prevent="choose(option.value)"
-        >
-          <span class="min-w-0 flex-1">
-            <span class="block truncate" :title="option.label">{{ option.label }}</span>
-            <span v-if="option.sub" class="block truncate font-mono text-xs text-fg-muted" :title="option.sub">{{ option.sub }}</span>
-          </span>
-          <span v-if="option.hint" class="shrink-0 text-xs text-fg-muted" :title="option.hint">{{ option.hint }}</span>
-          <span class="grid h-[15px] w-[15px] shrink-0 place-items-center">
-            <Check v-if="option.value === modelValue" :size="15" class="text-accent-text" />
-          </span>
-        </button>
-      </template>
       <div
-        v-if="!filteredGroups.length"
-        data-test="select-menu-empty"
-        role="status"
-        class="mx-1 my-1 flex flex-col items-center gap-1.5 rounded-item border border-dashed border-hairline px-3 py-5 text-center normal-case tracking-normal"
+        v-if="showSearch"
+        data-test="select-menu-filter"
+        class="shrink-0 border-b border-hairline bg-raised p-1.5 max-lg:p-1"
       >
-        <SearchX :size="18" class="text-fg-subtle" />
-        <p class="m-0 text-sm font-medium text-fg">{{ t('noMatches') }}</p>
+        <label class="flex h-8 items-center gap-2 rounded-input border border-hairline bg-bg px-2.5 transition-colors focus-within:border-hairline-strong max-lg:h-11 dark:bg-white/[0.04]">
+          <Search :size="14" class="shrink-0 text-fg-muted" />
+          <input
+            ref="search"
+            v-model="query"
+            type="search"
+            data-test="select-menu-search"
+            data-ring="container"
+            :aria-label="ariaLabel"
+            :placeholder="ariaLabel"
+            autocomplete="off"
+            class="h-full min-w-0 flex-1 bg-transparent p-0 text-sm text-fg outline-none placeholder:text-fg-muted"
+            @compositionstart="startComposition"
+            @compositionend="endComposition"
+          />
+        </label>
+      </div>
+      <div
+        data-test="select-menu-list"
+        class="thin-scroll min-h-0 overflow-y-auto overscroll-contain p-1"
+      >
+        <template v-for="(group, groupIndex) in filteredGroups" :key="group.label ?? groupIndex">
+          <p v-if="group.label" class="flex items-center justify-between gap-2 px-2 pb-1 pt-2 text-[11px] font-medium text-fg-muted">
+            <span>{{ group.label }}</span>
+            <span class="font-mono text-[10px] font-normal text-fg-subtle">{{ group.options.length }}</span>
+          </p>
+          <button
+            v-for="option in group.options"
+            :key="option.value"
+            :ref="(el) => setOptionRef(option.value, el)"
+            type="button"
+            role="option"
+            :data-test="option.testId"
+            :data-value="option.value"
+            :title="optionTitle(option)"
+            :aria-selected="option.value === modelValue"
+            :data-highlighted="isHighlighted(option) ? 'true' : undefined"
+            :disabled="option.disabled"
+            class="select-option flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm disabled:cursor-not-allowed disabled:opacity-50 max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
+            :class="[
+              option.value === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg hover:bg-fill-hover',
+              isHighlighted(option) ? 'bg-fill-hover ring-1 ring-inset ring-hairline-strong' : '',
+            ]"
+            @mousedown.prevent="choose(option.value)"
+          >
+            <span class="min-w-0 flex-1">
+              <span class="block truncate" :title="option.label">{{ option.label }}</span>
+              <span v-if="option.sub" class="block truncate font-mono text-xs text-fg-muted" :title="option.sub">{{ option.sub }}</span>
+            </span>
+            <span v-if="option.hint" class="shrink-0 text-xs text-fg-muted" :title="option.hint">{{ option.hint }}</span>
+            <span class="grid h-[15px] w-[15px] shrink-0 place-items-center">
+              <Check v-if="option.value === modelValue" :size="15" class="text-accent-text" />
+            </span>
+          </button>
+        </template>
+        <div
+          v-if="!filteredGroups.length"
+          data-test="select-menu-empty"
+          role="status"
+          class="mx-1 my-1 flex flex-col items-center gap-1.5 rounded-item border border-dashed border-hairline px-3 py-5 text-center normal-case tracking-normal"
+        >
+          <SearchX :size="18" class="text-fg-subtle" />
+          <p class="m-0 text-sm font-medium text-fg">{{ t('noMatches') }}</p>
+        </div>
       </div>
     </div>
   </div>

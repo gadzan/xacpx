@@ -36,6 +36,7 @@ type Event = {
   seq: number;
   kind: string;
   payload: unknown;
+  turnId?: string;
   createdAt: string;
 };
 type Interaction = {
@@ -79,7 +80,7 @@ export interface MockHub {
   handle(name: string, input: Record<string, unknown>): unknown;
   enablePlugin(id: string): void;
   emitPluginChanged(id: string): void;
-  emitThread(threadId: string, kind: string, payload: unknown): void;
+  emitThread(threadId: string, kind: string, payload: unknown, extra?: { turnId?: string; createdAt?: string }): void;
   emitInteraction(threadId: string, kind?: Interaction["kind"]): void;
   setInteraction(threadId: string, kind: Interaction["kind"], prompt: string): void;
   /** Publish the persisted PTY sessions the terminal viewer plugin can attach to. */
@@ -791,9 +792,9 @@ export const test = base.extend<{ hub: MockHub }>({
         const frame = { type: "plugin.changed", pluginId: id, enabled: plugin.enabled, revision: plugin.revision };
         for (const socket of sockets) socket.send(JSON.stringify(frame));
       },
-      emitThread(threadId, kind, payload) {
+      emitThread(threadId, kind, payload, extra) {
         const thread = find(threadId);
-        const event = makeEvent(thread, kind, payload);
+        const event: Event = { ...makeEvent(thread, kind, payload), ...(extra ?? {}) };
         events.get(thread.id)?.push(event);
         const frame = { type: "thread.event", instanceId: LOCAL, threadId, seq: event.seq, event };
         for (const socket of sockets) socket.send(JSON.stringify(frame));

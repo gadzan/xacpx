@@ -14,10 +14,10 @@
    Glass is reserved for L3: anything that floats above content. */
 :root {
   /* L0 — canvas. */
-  --c-bg: 247 248 250;          /* #F7F8FA — cool, airy canvas */
+  --c-bg: 250 250 251;          /* #FAFAFB — lighter airy canvas */
   /* L1 — chrome. */
-  --c-surface: 241 243 246;     /* #F1F3F6 — sidebar, one hair deeper than the canvas */
-  --c-surface-2: 235 237 241;   /* #EBEDF1 — solid hover / track */
+  --c-surface: 246 247 249;     /* #F6F7F9 — side columns, one hair deeper than the canvas */
+  --c-surface-2: 236 238 242;   /* #ECEEF2 — solid hover / track */
   /* L2 — raised. */
   --c-raised: 255 255 255;      /* #FFFFFF — raised cards, selected rows, code blocks */
 
