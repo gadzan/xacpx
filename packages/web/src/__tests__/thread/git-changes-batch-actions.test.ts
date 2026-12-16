@@ -1,12 +1,15 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { nextTick } from "vue";
 import GitChangesPanel from "../../components/GitChangesPanel.vue";
 import { createThreadEngine } from "../../thread/store";
 import { i18n } from "../../i18n";
 import { deferred, fakeClient, makeWorkspace } from "./helpers";
+import { resetFilesPanelState } from "../../lib/files-panel-state";
 
 const scope = { instanceId: "i1", threadId: "t1" };
+
+beforeEach(() => { resetFilesPanelState(); });
 
 vi.mock("../../lib/use-confirm", () => ({
   confirm: vi.fn().mockResolvedValue(true),

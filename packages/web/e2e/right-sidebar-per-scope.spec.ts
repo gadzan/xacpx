@@ -165,3 +165,174 @@ test("restores sidebar tabs per conversation and lazily reopens only the active 
   await expect.poll(() => releases(hub).length).toBe(releasesBeforeClose + 1);
   await expect(page.getByTestId("thread-terminal")).toHaveCount(0);
 });
+
+test("persists each conversation's file-browser tab state across switches and a full reload", async ({ page, hub }) => {
+  test.skip(isMobile(), "desktop right sidebar");
+  await boot(page);
+  await openThread(page, "t1");
+  await page.getByTestId("workbench-files-toggle").click();
+  await expect(page.getByTestId("right-sidebar")).toBeVisible();
+  await expect(page.getByTestId("files-panel")).toBeVisible();
+
+  // A: expand a folder, then switch the file panel to its Changes subpage.
+  await page.getByTestId("tree-node-src").getByTestId("tree-row").click();
+  await expect(page.getByTestId("tree-node-src/index.ts")).toBeVisible();
+  const treeCallsBeforeLeave = calls(hub, "plugin.files.tree").length;
+  await page.getByTestId("changes-tab").click();
+  await expect(page.getByTestId("changes-tab")).toHaveAttribute("aria-selected", "true");
+
+  // B never opened the sidebar: it stays collapsed with no tabs.
+  await openThread(page, "t2");
+  await expect(page.getByTestId("right-sidebar")).toBeHidden();
+  await expect(page.getByTestId("right-sidebar-tab")).toHaveCount(0);
+
+  // Back to A: the Changes subpage and expanded folder return from memory with zero refetches.
+  await openThread(page, "t1");
+  await expect(page.getByTestId("right-sidebar")).toBeVisible();
+  await expect(page.getByTestId("changes-tab")).toHaveAttribute("aria-selected", "true");
+  expect(calls(hub, "plugin.files.tree").length).toBe(treeCallsBeforeLeave);
+  await page.getByTestId("files-tab").click();
+  await expect(page.getByTestId("tree-node-src/index.ts")).toBeVisible();
+  await page.getByTestId("changes-tab").click();
+  await expect(page.getByTestId("changes-tab")).toHaveAttribute("aria-selected", "true");
+
+  const storedState = await page.evaluate(() => {
+    const entry = Object.entries(localStorage).find(([key]) => key.startsWith("xacpx.rightSidebar.v1.v2."));
+    if (!entry) return null;
+    const parsed = JSON.parse(entry[1]) as {
+      sessions?: Record<string, { tabs?: Array<{ kind?: string; state?: Record<string, unknown> }> }>;
+    };
+    const tab = Object.values(parsed.sessions ?? {})
+      .flatMap((session) => session.tabs ?? [])
+      .find((candidate) => candidate.kind === "file-browser");
+    return tab?.state ?? null;
+  });
+  expect(storedState).toMatchObject({ subTab: "changes", expanded: ["src"] });
+
+  // Full page reload clears memory; A rebuilds the Changes subpage and expanded folder from persisted state.
+  const treeCallsBeforeReload = calls(hub, "plugin.files.tree").length;
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.getByTestId("workbench-shell")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("thread-row-t1")).toBeAttached();
+  await openThread(page, "t1");
+  await expect(page.getByTestId("right-sidebar")).toBeVisible();
+  await expect(page.getByTestId("files-panel")).toBeVisible();
+  await expect(page.getByTestId("changes-tab")).toHaveAttribute("aria-selected", "true");
+  await page.getByTestId("files-tab").click();
+  await expect(page.getByTestId("tree-node-src/index.ts")).toBeVisible();
+  expect(calls(hub, "plugin.files.tree").length).toBeGreaterThan(treeCallsBeforeReload);
+
+  // B still stays collapsed with no tabs after the reload.
+  await openThread(page, "t2");
+  await expect(page.getByTestId("right-sidebar")).toBeHidden();
+  await expect(page.getByTestId("right-sidebar-tab")).toHaveCount(0);
+});
+
+test("keeps file tree and search result scroll positions across conversation switches", async ({ page }) => {
+  test.skip(isMobile(), "desktop right sidebar");
+  const rowFile = (name: string, relativePath: string) => ({
+    name,
+    relativePath,
+    isDir: false,
+    size: 12,
+    mtime: "2026-12-04T00:00:00.000Z",
+    mtimeMs: 1,
+    isBinary: false,
+  });
+  await page.route("**/api/rpc", async (route) => {
+    const body = JSON.parse(route.request().postData() ?? "{}") as {
+      name?: string;
+      input?: { path?: string; query?: string; mode?: string };
+    };
+    if (body.name === "plugin.files.tree") {
+      const path = body.input?.path ?? "";
+      const entries = path === "src"
+        ? [rowFile("index.ts", "src/index.ts")]
+        : [
+            { name: "src", relativePath: "src", isDir: true, size: 0, mtime: "2026-12-04T00:00:00.000Z", mtimeMs: 1, isBinary: false },
+            rowFile("README.md", "README.md"),
+            ...Array.from({ length: 80 }, (_, index) => rowFile(`file-${String(index).padStart(2, "0")}.ts`, `file-${String(index).padStart(2, "0")}.ts`)),
+          ];
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ok: true,
+          data: { workspaceId: "xacpx", root: "/repo/xacpx", path, depth: 1, entries, skipped: [], truncated: false },
+        }),
+      });
+      return;
+    }
+    if (body.name === "plugin.files.search") {
+      const query = String(body.input?.query ?? "");
+      const matches = query
+        ? Array.from({ length: 80 }, (_, index) => `src/match-${String(index).padStart(2, "0")}.ts`)
+        : [];
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ok: true,
+          data: {
+            workspaceId: "xacpx",
+            query,
+            mode: body.input?.mode === "content" ? "content" : "filename",
+            matches,
+            hits: [],
+            truncated: false,
+          },
+        }),
+      });
+      return;
+    }
+    await route.fallback();
+  });
+
+  await boot(page);
+  await openThread(page, "t1");
+  await page.getByTestId("workbench-files-toggle").click();
+  await expect(page.getByTestId("files-panel")).toBeVisible();
+  await expect(page.getByTestId("tree-row").filter({ hasText: "README.md" })).toBeVisible();
+
+  const tree = await page.getByTestId("files-tree").evaluate((element) => {
+    const el = element as HTMLElement;
+    el.scrollTop = 260;
+    el.dispatchEvent(new Event("scroll"));
+    return { max: el.scrollHeight - el.clientHeight, top: el.scrollTop };
+  });
+  expect(tree.max).toBeGreaterThan(100);
+  expect(tree.top).toBe(260);
+  await expect(page.getByTestId("files-tree")).toHaveJSProperty("scrollTop", 260);
+
+  // B never opened the sidebar; returning to A restores the real DOM offset.
+  await openThread(page, "t2");
+  await expect(page.getByTestId("right-sidebar")).toBeHidden();
+  await openThread(page, "t1");
+  await expect(page.getByTestId("right-sidebar")).toBeVisible();
+  await expect(page.getByTestId("files-tree")).toBeVisible();
+  await expect(page.getByTestId("files-tree")).toHaveJSProperty("scrollTop", 260);
+
+  // Search in A, grow the result list so it really overflows, then scroll it.
+  await page.getByTestId("files-search").fill("needle");
+  await expect(page.getByTestId("files-result").first()).toBeVisible();
+  for (let clicks = 0; clicks < 3; clicks += 1) {
+    await page.getByTestId("files-more").click();
+  }
+  const results = await page.getByTestId("files-results").evaluate((element) => {
+    const el = element as HTMLElement;
+    el.scrollTop = 229;
+    el.dispatchEvent(new Event("scroll"));
+    return { max: el.scrollHeight - el.clientHeight, top: el.scrollTop };
+  });
+  expect(results.max).toBeGreaterThan(100);
+  expect(results.top).toBe(229);
+  await expect(page.getByTestId("files-results")).toHaveJSProperty("scrollTop", 229);
+
+  // B again, then back to A: the results container returns at 229, not 0.
+  await openThread(page, "t2");
+  await expect(page.getByTestId("right-sidebar")).toBeHidden();
+  await openThread(page, "t1");
+  await expect(page.getByTestId("right-sidebar")).toBeVisible();
+  await expect(page.getByTestId("files-results")).toBeVisible();
+  await expect(page.getByTestId("files-results")).toHaveJSProperty("scrollTop", 229);
+});
