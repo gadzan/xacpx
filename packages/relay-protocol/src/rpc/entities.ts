@@ -47,6 +47,7 @@ export const threadSchema = s.object({
   executionInstanceId: idSchema.optional(),
   executionDriver: s.string().min(1).max(100).optional(),
   switchTarget: switchTargetSchema.optional(),
+  hasConversation: s.boolean().optional(),
   createdAt: timestampSchema,
   updatedAt: timestampSchema,
 });
