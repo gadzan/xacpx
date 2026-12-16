@@ -335,7 +335,7 @@ onBeforeUnmount(() => {
 .rsb-tab:hover { background: color-mix(in srgb, var(--fg) 6%, transparent); color: var(--fg); }
 .rsb-tab.is-active {
   border-color: var(--hairline);
-  background: var(--surface);
+  background: var(--raised);
   color: var(--fg);
   font-weight: 550;
 }

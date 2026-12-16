@@ -84,21 +84,22 @@ onBeforeUnmount(() => {
   pointer-events: none;
   background: linear-gradient(to top, rgb(var(--c-bg)) 16%, rgb(var(--c-bg) / .82) 52%, rgb(var(--c-bg) / 0));
 }
-/* One floating arrow: no text pill, no inner medallion. The glass disc is the
-   whole target, the number badge (when present) is the only extra ink. */
+/* One floating arrow: no text pill, no inner medallion. The rounded glass
+   square is the whole target, the number badge (when present) is the only
+   extra ink. */
 .jump-latest {
   position: absolute;
   inset: auto 0 calc(.75rem + env(safe-area-inset-bottom, 0px));
   z-index: 2;
   display: grid;
-  width: 2.75rem;
-  height: 2.75rem;
-  min-height: 2.75rem;
+  width: 2.5rem;
+  height: 2.5rem;
+  min-height: 2.5rem;
   place-items: center;
   margin: 0 auto;
   padding: 0;
   border: 1px solid var(--glass-border);
-  border-radius: 999px;
+  border-radius: 0.75rem;
   background: var(--glass-bg);
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
@@ -106,6 +107,13 @@ onBeforeUnmount(() => {
   color: var(--fg);
   cursor: pointer;
   transition: background-color var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.jump-latest::after {
+  /* Preserve a 44px touch target around the smaller visual square. */
+  position: absolute;
+  inset: -0.125rem;
+  border-radius: inherit;
+  content: "";
 }
 .jump-latest :deep(svg) {
   display: block;
@@ -135,7 +143,11 @@ onBeforeUnmount(() => {
   box-shadow: var(--shadow-pop);
 }
 .jump-latest:hover :deep(svg) { transform: translateY(1px); }
-.jump-latest:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.jump-latest:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  box-shadow: var(--glass-shadow), 0 0 0 4px rgb(var(--c-accent) / .16);
+}
 .jump-latest:active { transform: scale(.96); }
 @keyframes jump-latest-lift {
   from { transform: translateY(4rem); }

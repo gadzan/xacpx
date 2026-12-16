@@ -481,11 +481,11 @@ const actionsKey = computed(() => [
   transition: background-color 120ms ease, box-shadow 120ms ease;
 }
 .thread-row:hover { background: var(--fill-hover); }
-/* Cindy-style selection: a soft neutral fill only — no border, no shadow,
-   so the selected row reads at a glance without looking like a card. */
+/* Selection lifts to the shared raised surface: it stays lighter than the
+   sidebar in light mode and keeps a crisp edge in dark mode without a border. */
 .thread-row.active {
-  background: color-mix(in srgb, var(--fg) 8%, transparent);
-  box-shadow: none;
+  background: var(--raised);
+  box-shadow: var(--shadow-select);
   border-radius: 8px;
 }
 .thread-row.active .thread-row-title { font-weight: 500; color: var(--fg); }
@@ -513,7 +513,7 @@ const actionsKey = computed(() => [
   --avatar-ring: rgb(var(--c-bg));
 }
 .thread-row:hover .thread-row-avatar { --avatar-ring: rgb(var(--c-surface-2)); }
-.thread-row.active .thread-row-avatar { --avatar-ring: color-mix(in srgb, var(--fg) 8%, var(--bg)); }
+.thread-row.active .thread-row-avatar { --avatar-ring: var(--raised); }
 .thread-row-session-glyph {
   width: 1.75rem;
   height: 1.75rem;
@@ -521,7 +521,7 @@ const actionsKey = computed(() => [
   background: transparent;
   color: var(--fg-muted);
 }
-.thread-row.active .thread-row-session-glyph { background: color-mix(in srgb, var(--fg) 8%, transparent); color: var(--fg); }
+.thread-row.active .thread-row-session-glyph { background: var(--fill-hover); color: var(--fg); }
 .thread-row-main {
   position: relative;
   display: flex;
@@ -660,7 +660,7 @@ const actionsKey = computed(() => [
   display: flex;
   flex: none;
   align-items: center;
-  gap: 0.25rem;
+  gap: 0.125rem;
   min-height: 1rem;
 }
 .thread-row-pin { flex: none; color: var(--accent); }
@@ -676,8 +676,10 @@ const actionsKey = computed(() => [
   color: var(--fg-muted);
 }
 .thread-row-spinner svg { animation: thread-row-spin 1s linear infinite; }
-/* Running keeps its own pulse dot out of the chip: the ring above already
-   says "in flight", two moving marks in one row is noise. */
+/* The trailing ring is the row's one running feedback. Its compact timer is a
+   pure text readout — no empty 11px indicator slot — so it fits its content
+   with symmetric side padding and leaves the title room to breathe. */
+.thread-row-badges :deep(.live-turn-indicator) { display: none; }
 .thread-row :deep(.live-turn-pulse) { display: none; }
 .thread-row-subtitle :deep(.live-turn-pulse) { display: block; }
 /* Semantic colours stay semantic on the selected row; they are not the row's

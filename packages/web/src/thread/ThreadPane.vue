@@ -21,7 +21,6 @@ import ThreadImpactDialog from "../components/ThreadImpactDialog.vue";
 import ConversationWorktreePanel from "../components/ConversationWorktreePanel.vue";
 import TraceOverlayDrawer from "../components/TraceOverlayDrawer.vue";
 import SubagentTraceDialog from "../components/SubagentTraceDialog.vue";
-import PendingSwitchStrip from "../components/PendingSwitchStrip.vue";
 import PeerChipGroup from "../components/PeerChipGroup.vue";
 import UsagePopover from "../components/UsagePopover.vue";
 import MobileSessionDetailsSheet, { type MobileConversationAction, type MobileWorkbenchAction } from "../components/MobileSessionDetailsSheet.vue";
@@ -504,11 +503,40 @@ const composerWorkspace = computed(() => {
 const usageLabel = computed(() => usage.value
   ? i18nT("chat.contextUsage", { used: usage.value.contextTokens.toLocaleString(), size: usage.value.contextWindow.toLocaleString() })
   : i18nT("chat.usage.contextWindow"));
-const pendingSwitchTarget = computed<ThreadSwitchTarget | null>(() => {
+type SwitchEventTarget = { agent?: string; model?: string; effort?: string; executionInstanceId?: string };
+function switchTargetFromEvent(event: { payload?: unknown }): SwitchEventTarget | null {
+  const record = event.payload as { target?: SwitchEventTarget } | null;
+  if (!record?.target || typeof record.target.agent !== "string") return null;
+  return record.target;
+}
+function sameSwitchTarget(left: SwitchEventTarget | null, right: ThreadSwitchTarget | null): boolean {
+  if (!left || !right) return false;
+  return left.agent === right.agent
+    && (left.model ?? undefined) === (right.model ?? undefined)
+    && (left.effort ?? undefined) === (right.effort ?? undefined)
+    && (left.executionInstanceId ?? undefined) === (right.executionInstanceId ?? undefined);
+}
+interface PendingSwitchState {
+  target: ThreadSwitchTarget;
+  revision: number;
+  busy: boolean;
+  running: boolean;
+  /** Seq of the real switch.set event carrying this pending target. Null while
+   *  a switch.set request is still in flight (or when the current thread has
+   *  not surfaced its event yet). */
+  eventSeq: number | null;
+}
+const pendingSwitch = computed<PendingSwitchState | null>(() => {
+  const current = pane.value;
   // A blank session has no conversation to switch away from: its target is
   // the initial runtime for the first message, never a pending switch.
-  if (pane.value?.thread?.hasConversation === false) return null;
-  if (pane.value?.switchPending) return pane.value.switchPending;
+  const hasConversation = (current?.thread as { hasConversation?: boolean } | undefined)?.hasConversation;
+  if (hasConversation === false) return null;
+  const revision = current?.thread?.revision ?? 0;
+  const running = Boolean(store.activeTurn(props.scope));
+  if (current?.switchPending) {
+    return { target: current.switchPending, revision, busy: true, running, eventSeq: null };
+  }
   const target = switchTarget.value;
   if (!target) return null;
   const events = timelineEvents.value;
@@ -517,20 +545,18 @@ const pendingSwitchTarget = computed<ThreadSwitchTarget | null>(() => {
   // while it still matches the persisted target.
   const switchEvent = [...events].reverse().find((event) => event.kind === "switch");
   if (!switchEvent) return null;
-  const record = switchEvent.payload as { target?: { agent?: string; model?: string } } | null;
-  if (!record?.target || record.target.agent !== target.agent
-    || (record.target.model ?? undefined) !== (target.model ?? undefined)) return null;
-  // The target is persisted for later turns, but it only becomes *pending*
-  // when the user set it explicitly (a switch event) and no turn has started
-  // under it yet. Initial/current targets are not pending.
+  const switchEventTarget = switchTargetFromEvent(switchEvent);
+  if (!switchEventTarget || !sameSwitchTarget(switchEventTarget, target)) return null;
+  // The target is set for later turns, but it only becomes pending while no
+  // reply or turn has started under it yet.
   const applied = events.some((event) => {
     if (event.seq <= switchEvent.seq) return false;
     if (event.kind === "message") return true;
     return event.kind === "lifecycle" && timelinePart(event).action === "turn.started";
   });
-  return applied ? null : target;
+  if (applied) return null;
+  return { target, revision, busy: false, running, eventSeq: switchEvent.seq };
 });
-const pendingSwitchRunning = computed(() => Boolean(store.activeTurn(props.scope)));
 const runningMemberIds = computed(() =>
   (pane.value?.queue ?? [])
     .filter((item) => item.state === "running" && item.memberId)
@@ -1205,18 +1231,6 @@ function botRemoved(): void {
         <button type="button" data-test="thread-fork-return" @click="emit('open', forkOrigin.scope)">{{ t('forkReturnSource') }}</button>
       </aside>
     </Transition>
-    <Transition name="thread-fade">
-      <PendingSwitchStrip
-        v-if="pendingSwitchTarget"
-        :target="pendingSwitchTarget"
-        :revision="pane?.thread?.revision ?? 0"
-        :busy="Boolean(pane?.switchPending)"
-        :running="pendingSwitchRunning"
-        :owner-instance-id="scope.instanceId"
-        :instance-name="(id) => store.instanceNameFor(id)"
-        @cancel="cancelSwitch"
-      />
-    </Transition>
     <RoundStrip
       v-if="kind === 'group' && pane?.thread"
       :scope="scope"
@@ -1301,7 +1315,9 @@ function botRemoved(): void {
         :can-quote="canRetryFailedTurn"
         :retrying-turn-id="retryingTurnId"
         :active-turn-id="store.activeTurn(scope)?.turnId ?? null"
+        :pending-switch="pendingSwitch"
         @open-scheduled="emit('open-scheduled')"
+        @cancel-switch="cancelSwitch"
         @retry="retryFailedTurn"
         :locale="locale"
         :settled-interaction-id="settledFor?.interaction.id"

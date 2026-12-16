@@ -3,7 +3,7 @@ import { nextTick } from "vue";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import UsagePopover from "../../components/UsagePopover.vue";
 import UsageBody from "../../components/UsageBody.vue";
-import PendingSwitchStrip from "../../components/PendingSwitchStrip.vue";
+import AgentSwitchDivider from "../../components/AgentSwitchDivider.vue";
 import SessionModelBanner from "../../components/SessionModelBanner.vue";
 import { navigateBack, pushModal } from "../../lib/mobile-back";
 
@@ -143,23 +143,28 @@ describe("Usage and switch indicators", () => {
   it("suppresses repeat cancellation taps and re-enables retry, honoring the parent busy flag", async () => {
     vi.useFakeTimers();
     const target = { agent: "codex", model: "model-with-a-long-name".repeat(15), executionInstanceId: "remote" };
-    const wrapper = mount(PendingSwitchStrip, {
-      props: { target, revision: 123, instanceName: () => "Build machine" },
+    const wrapper = mount(AgentSwitchDivider, {
+      props: {
+        to: target,
+        ownerInstanceId: "local",
+        instanceName: () => "Build machine",
+        compact: true,
+        pending: { revision: 123, running: false },
+      },
     });
     try {
+      expect(wrapper.get('[data-test="pending-switch"]').text()).toContain("Build machine");
       const button = wrapper.get<HTMLButtonElement>('[data-test="cancel-pending-switch"]');
-      expect(wrapper.get(".pending-target").attributes("title")).toBe(`codex · ${target.model} · @Build machine`);
       button.element.click();
       button.element.click();
       await nextTick();
       expect(button.element.disabled).toBe(true);
-      expect(button.text()).toContain("Cancelling");
       expect(wrapper.emitted("cancel")).toEqual([[123]]);
-      await wrapper.setProps({ busy: true });
+      await wrapper.setProps({ pending: { revision: 123, busy: true, running: false } });
       vi.advanceTimersByTime(900);
       await nextTick();
       expect(button.element.disabled).toBe(true);
-      await wrapper.setProps({ busy: false });
+      await wrapper.setProps({ pending: { revision: 123, busy: false, running: false } });
       await button.trigger("click");
       expect(wrapper.emitted("cancel")).toEqual([[123], [123]]);
     } finally {

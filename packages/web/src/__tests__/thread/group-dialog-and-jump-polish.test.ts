@@ -330,7 +330,9 @@ describe("responsive polish contract", () => {
 
     const jump = sourceOf("TranscriptJumpLatest.vue");
     expect(jump).toContain("backdrop-filter");
-    expect(jump).toContain("min-height: 2.75rem");
+    expect(jump).toContain("min-height: 2.5rem;");
+    expect(jump).toContain("border-radius: 0.75rem;");
+    expect(jump).toContain("inset: -0.125rem;");
     expect(jump).toContain("body:has(.global-toast-host .global-toast)");
     expect(jump).toContain("bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px))");
     expect(jump).toContain("@media (prefers-reduced-motion: reduce)");
