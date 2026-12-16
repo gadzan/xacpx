@@ -21,9 +21,12 @@ function calls(hub: MockHub, name: string): MockHub["calls"] {
 }
 
 
-/** Real fixture attaches the viewer plugin, so a release is either core close or plugin detach. */
+/** Real fixture attaches the viewer plugin, so a release is a core close, plugin detach, or conditional close. */
 function releases(hub: MockHub): MockHub["calls"] {
-  return hub.calls.filter((call) => call.name === "terminal.close" || call.name === "plugin.terminal.detach");
+  return hub.calls.filter((call) =>
+    call.name === "terminal.close"
+    || call.name === "plugin.terminal.detach"
+    || call.name === "plugin.terminal.closeIfUnwatched");
 }
 
 test("keeps each conversation's sidebar tabs and live terminal isolated across switches", async ({ page, hub }) => {
@@ -368,7 +371,7 @@ test("restores a scrolled deep tree after reload instead of clamping to the root
           : [
               dir("src", "src"),
               file("README.md", "README.md"),
-              ...Array.from({ length: 22 }, (_, index) => file(`root-${String(index).padStart(2, "0")}.ts`, `root-${String(index).padStart(2, "0")}.ts`)),
+              ...Array.from({ length: 24 }, (_, index) => file(`root-${String(index).padStart(2, "0")}.ts`, `root-${String(index).padStart(2, "0")}.ts`)),
             ];
       await route.fulfill({
         status: 200,

@@ -369,6 +369,9 @@ export const CORE_RPCS = {
     threadId: idSchema.optional(),
     cols: s.number().int().min(2).max(500).optional(),
     rows: s.number().int().min(1).max(300).optional(),
+    // Explicit private fallback: omitted/false keeps the normal multi-device
+    // shared session behavior; true hides the PTY from shared list/attach.
+    exclusive: s.boolean().optional(),
   }), s.object({ terminalId: idSchema, generation: idSchema, cols: s.number().int().min(2).max(500), rows: s.number().int().min(1).max(300) })),
   "terminal.input": defineRpc("terminal.input", "terminal", s.object({
     instanceId: idSchema,

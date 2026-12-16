@@ -90,8 +90,13 @@ test("drives the terminal from the touch keybar", async ({ page, hub }) => {
     await page.getByTestId("toggle-keybar").click();
   }
   await expect(keybar).toBeVisible();
+  expect(hub.calls.find((call) => call.name === "terminal.open")?.input).toMatchObject({
+    instanceId: "local",
+    threadId: "t1",
+    exclusive: true,
+  });
   await page.getByTestId("key-ctrl-c").click();
-  await expect.poll(() => hub.calls.some((call) => call.name === "plugin.terminal.write" && call.input.dataBase64 === btoa("\u0003"))).toBe(true);
+  await expect.poll(() => hub.calls.some((call) => call.name === "terminal.input" && call.input.dataBase64 === btoa("\u0003"))).toBe(true);
 });
 
 test("browses directories and administers agents and features for an instance", async ({ page, hub }) => {

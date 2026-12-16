@@ -18,6 +18,7 @@ import {
   closeAllRightSidebarTabs,
   closeOtherRightSidebarTabs,
   closeRightSidebarTab,
+  deleteRightSidebarSession,
   patchRightSidebarTabState,
   reorderRightSidebarTabs,
   resetRightSidebarStore,
@@ -185,6 +186,40 @@ describe("right sidebar store", () => {
     expect(rightSidebarSession("i1:t2").width).toBe(512);
     expect(rightSidebarSession("i1:t2").tabs).toEqual([]);
     expect(rightSidebarSession("i1:t2").open).toBe(false);
+  });
+
+  it("deletes one conversation's sidebar from memory and storage without touching others", () => {
+    resetRightSidebarStore();
+    addRightSidebarTab("i1:t1", "file-browser");
+    addRightSidebarTab("i1:t1", "terminal", {
+      state: { scopeKey: "i1:t1", instanceId: "i1", threadId: "t1" },
+    });
+    setRightSidebarOpen("i1:t1", true);
+    addRightSidebarTab("i1:t2", "terminal", {
+      title: "Keep",
+      state: { scopeKey: "i1:t2", instanceId: "i1", threadId: "t2" },
+    });
+    setRightSidebarOpen("i1:t2", true);
+
+    deleteRightSidebarSession("i1:t1");
+    const fresh = rightSidebarSession("i1:t1");
+    expect(fresh.tabs).toEqual([]);
+    expect(fresh.activeTabId).toBeNull();
+    expect(fresh.open).toBe(false);
+    expect(rightSidebarSession("i1:t2").tabs.map((tab) => tab.title)).toEqual(["Keep"]);
+    expect(rightSidebarSession("i1:t2").open).toBe(true);
+
+    const stored = JSON.parse(localStorage.getItem(`${STORAGE_KEY}.v2.local`)!) as {
+      sessions: Record<string, { tabs: unknown[] }>;
+    };
+    expect(stored.sessions["i1:t1"]).toBeUndefined();
+    expect(stored.sessions["i1:t2"]?.tabs).toHaveLength(1);
+
+    resetRightSidebarStore();
+    const hydrated = rightSidebarSession("i1:t1");
+    expect(hydrated.tabs).toEqual([]);
+    expect(hydrated.open).toBe(false);
+    expect(rightSidebarSession("i1:t2").tabs).toHaveLength(1);
   });
 
   it("drops persisted terminal tabs without valid conversation ownership and rewrites storage", () => {
@@ -528,7 +563,7 @@ describe("WorkbenchShell right sidebar integration", () => {
       "terminal.input": () => ({ ok: true }),
       "terminal.resize": () => ({ ok: true }),
       "terminal.close": () => ({ ok: true }),
-      "plugin.terminal.sessions": () => ({ sessions: [] }),
+      "plugin.terminal.sessions": () => { throw new Error("unknown-rpc"); },
       "threads.list": () => ({ items: [makeThread({ id: "t1", title: "Ship" }), makeThread({ id: "t2", title: "Review" })] }),
       "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
       "plugins.list": () => ({ plugins: [{ id: "plugin-files-explorer", name: "Files", version: "1.0.0", enabled: true, revision: 1, rpcs: [] }] }),

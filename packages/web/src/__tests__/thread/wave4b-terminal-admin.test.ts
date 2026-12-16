@@ -11,6 +11,8 @@ import WorkspacesManager from "../../components/WorkspacesManager.vue";
 import { createThreadEngine } from "../../thread/store";
 import { PluginUIHost, PLUGIN_UI_HOST_KEY } from "../../thread/plugin-ui";
 import { ThreadRpcError } from "../../thread/client";
+import { closeUnwatchedThreadTerminals, releaseTerminalHandle } from "../../lib/terminal-admin-api";
+import type { PluginRpcCaller } from "../../lib/bot-group-api";
 import { deferred, fakeClient } from "./helpers";
 
 const terminalAdapter = vi.hoisted(() => ({
@@ -363,19 +365,26 @@ describe("Wave 4B terminal viewer", () => {
   it("does not detach or close a persistent PTY a newer open already took over", async () => {
     const slowAttach = deferred<Record<string, unknown>>();
     let attaches = 0;
+    const attachViewerIds: string[] = [];
+    let firstViewerId = "me";
     const fake = fakeWith({
       "plugin.terminal.sessions": () => ({ sessions: [{ id: "term-1", sessionId: "term-1", terminalId: "term-1", cwd: "/repo", alive: true, viewerCount: 1, bufferBytes: 0 }] }),
-      "plugin.terminal.attach": () => {
+      "plugin.terminal.attach": (input) => {
+        const viewerId = String((input as { viewerId?: string }).viewerId ?? "me");
+        attachViewerIds.push(viewerId);
         attaches++;
-        if (attaches === 1) return slowAttach.promise;
+        if (attaches === 1) {
+          firstViewerId = viewerId;
+          return slowAttach.promise;
+        }
         return {
           sessionId: "term-1",
           terminalId: "term-1",
           buffer: "",
           replay: "",
           lastSeq: 0,
-          viewerId: "me",
-          viewers: ["me"],
+          viewerId,
+          viewers: [viewerId],
           viewerCount: 1,
           canWrite: true,
         };
@@ -400,15 +409,21 @@ describe("Wave 4B terminal viewer", () => {
       buffer: "stale",
       replay: "stale",
       lastSeq: 0,
-      viewerId: "me",
-      viewers: ["me"],
+      viewerId: firstViewerId,
+      viewers: [firstViewerId],
       viewerCount: 1,
       canWrite: true,
     });
     await flushPromises();
 
-    expect(fake.calls.some((entry) => entry.name === "plugin.terminal.detach")).toBe(false);
+    const newViewerId = attachViewerIds[1]!;
+    expect(newViewerId).not.toBe(firstViewerId);
+    const detaches = fake.calls.filter((entry) => entry.name === "plugin.terminal.detach");
+    expect(detaches).toHaveLength(1);
+    expect(detaches[0]?.input).toMatchObject({ instanceId: "i1", sessionId: "term-1", viewerId: firstViewerId });
+    expect(detaches.some((entry) => (entry.input as { viewerId?: string }).viewerId === newViewerId)).toBe(false);
     expect(fake.calls.some((entry) => entry.name === "terminal.close")).toBe(false);
+    expect(fake.calls.some((entry) => entry.name === "plugin.terminal.closeIfUnwatched")).toBe(false);
     expect(wrapper.get('[data-test="terminal-role"]').text()).toBe("Controller");
   });
 
@@ -503,6 +518,611 @@ describe("Wave 4B terminal viewer", () => {
     wrapper.unmount();
     await flushPromises();
     expect(fake.calls.some((entry) => entry.name === "terminal.close")).toBe(true);
+  });
+
+  it("terminates a plugin viewer through the server conditional-close RPC without raw terminal.close", async () => {
+    const conditional: Array<Record<string, unknown>> = [];
+    let attachedViewerId = "";
+    const fake = fakeWith({
+      "plugin.terminal.sessions": () => ({
+        sessions: [{ id: "term-1", sessionId: "term-1", terminalId: "term-1", cwd: "/repo", alive: true, viewerCount: 1, bufferBytes: 0 }],
+      }),
+      "plugin.terminal.attach": (input) => {
+        attachedViewerId = (input as { viewerId: string }).viewerId;
+        return {
+          sessionId: "term-1", terminalId: "term-1", buffer: "", replay: "", lastSeq: 0,
+          truncated: false, viewerId: attachedViewerId, viewers: [attachedViewerId],
+          viewerCount: 1, canWrite: true,
+        };
+      },
+      "plugin.terminal.closeIfUnwatched": (input) => {
+        conditional.push(input as Record<string, unknown>);
+        return {
+          sessionId: "term-1", viewerId: attachedViewerId, detached: true,
+          viewers: [], viewerCount: 0, closed: true, outcome: "closed",
+        };
+      },
+      "plugin.terminal.detach": () => { throw new Error("terminate must not use two-step detach"); },
+      "terminal.close": () => { throw new Error("terminate must not raw-close a shared PTY"); },
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadTerminal, { props: { store, scope } });
+    await flushPromises();
+    const result = await (wrapper.vm as unknown as {
+      terminate: () => Promise<Record<string, unknown>>;
+    }).terminate();
+    await flushPromises();
+    expect(result).toMatchObject({ ok: true, outcome: "closed", closed: true });
+    expect(conditional).toEqual([{ instanceId: "i1", sessionId: "term-1", viewerId: attachedViewerId }]);
+    expect(fake.calls.some((entry) => entry.name === "plugin.terminal.detach")).toBe(false);
+    expect(fake.calls.some((entry) => entry.name === "terminal.close")).toBe(false);
+    wrapper.unmount();
+    await flushPromises();
+    expect(conditional).toHaveLength(1);
+  });
+
+  it("returns a retryable handle when conditional close fails and retries with the same viewer", async () => {
+    let attempts = 0;
+    let attachedViewerId = "";
+    const fake = fakeWith({
+      "plugin.terminal.sessions": () => ({
+        sessions: [{ id: "term-1", sessionId: "term-1", terminalId: "term-1", cwd: "/repo", alive: true, viewerCount: 1, bufferBytes: 0 }],
+      }),
+      "plugin.terminal.attach": (input) => {
+        attachedViewerId = (input as { viewerId: string }).viewerId;
+        return {
+          sessionId: "term-1", terminalId: "term-1", buffer: "", replay: "", lastSeq: 0,
+          truncated: false, viewerId: attachedViewerId, viewers: [attachedViewerId],
+          viewerCount: 1, canWrite: true,
+        };
+      },
+      "plugin.terminal.closeIfUnwatched": () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return {
+            sessionId: "term-1", viewerId: attachedViewerId, detached: true,
+            viewers: [], viewerCount: 0, closed: false, outcome: "close-failed", error: "kill failed",
+          };
+        }
+        return {
+          sessionId: "term-1", viewerId: attachedViewerId, detached: false,
+          viewers: [], viewerCount: 0, closed: true, outcome: "closed",
+        };
+      },
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadTerminal, { props: { store, scope } });
+    await flushPromises();
+    const vm = wrapper.vm as unknown as { terminate: () => Promise<Record<string, unknown>> };
+    const first = await vm.terminate();
+    await flushPromises();
+    expect(first).toMatchObject({
+      ok: false,
+      outcome: "close-failed",
+      error: "kill failed",
+      retryable: true,
+      handle: { kind: "plugin", instanceId: "i1", terminalId: "term-1", viewerId: attachedViewerId },
+    });
+    const second = await vm.terminate();
+    await flushPromises();
+    expect(second).toMatchObject({ ok: true, outcome: "closed", closed: true });
+    expect(attempts).toBe(2);
+    expect(fake.calls.some((entry) => entry.name === "terminal.close")).toBe(false);
+    wrapper.unmount();
+    await flushPromises();
+  });
+
+  it("terminates a plugin viewer without closing the PTY while another viewer remains", async () => {
+    let attachedViewerId = "";
+    const fake = fakeWith({
+      "plugin.terminal.sessions": () => ({
+        sessions: [{ id: "term-1", sessionId: "term-1", terminalId: "term-1", cwd: "/repo", alive: true, viewerCount: 2, bufferBytes: 0 }],
+      }),
+      "plugin.terminal.attach": (input) => {
+        attachedViewerId = (input as { viewerId: string }).viewerId;
+        return {
+          sessionId: "term-1", terminalId: "term-1", buffer: "", replay: "", lastSeq: 0,
+          truncated: false, viewerId: attachedViewerId, viewers: [attachedViewerId, "other"],
+          viewerCount: 2, canWrite: true,
+        };
+      },
+      "plugin.terminal.closeIfUnwatched": () => ({
+        sessionId: "term-1", viewerId: attachedViewerId, detached: true,
+        viewers: ["other"], viewerCount: 1, controllerId: "other", closed: false, outcome: "still-watched",
+      }),
+      "terminal.close": () => { throw new Error("other viewers must survive"); },
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadTerminal, { props: { store, scope } });
+    await flushPromises();
+    const result = await (wrapper.vm as unknown as {
+      terminate: () => Promise<Record<string, unknown>>;
+    }).terminate();
+    await flushPromises();
+    expect(result).toMatchObject({
+      ok: true, outcome: "still-watched", closed: false, viewerCount: 1, viewers: ["other"], controllerId: "other",
+    });
+    expect(fake.calls.filter((entry) => entry.name === "plugin.terminal.closeIfUnwatched")).toHaveLength(1);
+    expect(fake.calls.some((entry) => entry.name === "terminal.close")).toBe(false);
+    expect(fake.calls.some((entry) => entry.name === "plugin.terminal.detach")).toBe(false);
+    wrapper.unmount();
+    await flushPromises();
+  });
+
+  it("closes a private core fallback, reports a retryable handle on failure, and retries it", async () => {
+    let closeAttempts = 0;
+    const fake = fakeWith({
+      "plugin.terminal.sessions": unavailable,
+      "terminal.open": () => ({ terminalId: "term-core", generation: "g1", cols: 80, rows: 24 }),
+      "terminal.resize": () => ({ ok: true }),
+      "terminal.close": () => {
+        closeAttempts += 1;
+        if (closeAttempts === 1) throw new Error("close failed");
+        return { ok: true };
+      },
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadTerminal, { props: { store, scope } });
+    await flushPromises();
+    const vm = wrapper.vm as unknown as { terminate: () => Promise<Record<string, unknown>> };
+    const first = await vm.terminate();
+    await flushPromises();
+    expect(first).toMatchObject({
+      ok: false,
+      outcome: "failed",
+      error: "close failed",
+      retryable: true,
+      handle: { kind: "core", instanceId: "i1", terminalId: "term-core" },
+    });
+    const second = await vm.terminate();
+    await flushPromises();
+    expect(second).toMatchObject({ ok: true, outcome: "closed", closed: true });
+    expect(closeAttempts).toBe(2);
+    wrapper.unmount();
+    await flushPromises();
+    expect(closeAttempts).toBe(2);
+  });
+
+  it("closes a newly opened core PTY attached through the plugin using conditional close only", async () => {
+    let attachedViewerId = "";
+    const fake = fakeWith({
+      "plugin.terminal.sessions": () => ({ sessions: [] }),
+      "terminal.open": () => ({ terminalId: "term-new", generation: "g1", cols: 80, rows: 24 }),
+      "plugin.terminal.attach": (input) => {
+        attachedViewerId = (input as { viewerId: string }).viewerId;
+        return {
+          sessionId: "term-new", terminalId: "term-new", buffer: "", replay: "", lastSeq: 0,
+          truncated: false, viewerId: attachedViewerId, viewers: [attachedViewerId],
+          viewerCount: 1, canWrite: true,
+        };
+      },
+      "plugin.terminal.closeIfUnwatched": () => ({
+        sessionId: "term-new", viewerId: attachedViewerId, detached: true,
+        viewers: [], viewerCount: 0, closed: true, outcome: "closed",
+      }),
+      "terminal.close": () => { throw new Error("must not use raw close once plugin owns the viewer"); },
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadTerminal, { props: { store, scope } });
+    await flushPromises();
+    const result = await (wrapper.vm as unknown as {
+      terminate: () => Promise<Record<string, unknown>>;
+    }).terminate();
+    await flushPromises();
+    expect(result).toMatchObject({ ok: true, outcome: "closed", closed: true });
+    expect(fake.calls.find((entry) => entry.name === "plugin.terminal.closeIfUnwatched")?.input).toEqual({
+      instanceId: "i1", sessionId: "term-new", viewerId: attachedViewerId,
+    });
+    expect(fake.calls.some((entry) => entry.name === "terminal.close")).toBe(false);
+    wrapper.unmount();
+    await flushPromises();
+  });
+
+  it("terminates a plugin session through conditional close exactly once across repeated calls and unmount", async () => {
+    let attachedViewerId = "";
+    const fake = fakeWith({
+      "plugin.terminal.sessions": () => ({
+        sessions: [{ id: "term-1", sessionId: "term-1", terminalId: "term-1", cwd: "/repo", alive: true, viewerCount: 1, bufferBytes: 0 }],
+      }),
+      "plugin.terminal.attach": (input) => {
+        attachedViewerId = (input as { viewerId: string }).viewerId;
+        return {
+          sessionId: "term-1", terminalId: "term-1", buffer: "", replay: "", lastSeq: 0,
+          truncated: false, viewerId: attachedViewerId, viewers: [attachedViewerId],
+          viewerCount: 1, canWrite: true,
+        };
+      },
+      "plugin.terminal.closeIfUnwatched": () => ({
+        sessionId: "term-1", viewerId: attachedViewerId, detached: true,
+        viewers: [], viewerCount: 0, closed: true, outcome: "closed",
+      }),
+      "plugin.terminal.detach": () => { throw new Error("mutually exclusive lifecycle"); },
+      "terminal.close": () => { throw new Error("no raw close after conditional close"); },
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadTerminal, { props: { store, scope } });
+    await flushPromises();
+    const vm = wrapper.vm as unknown as { terminate: () => Promise<Record<string, unknown>> };
+    expect(await vm.terminate()).toMatchObject({ ok: true, outcome: "closed", closed: true });
+    await flushPromises();
+    expect(await vm.terminate()).toMatchObject({ ok: true, outcome: "nothing", closed: false });
+    await flushPromises();
+
+    expect(fake.calls.filter((entry) => entry.name === "plugin.terminal.closeIfUnwatched")).toHaveLength(1);
+    expect(fake.calls.some((entry) => entry.name === "plugin.terminal.detach")).toBe(false);
+    expect(fake.calls.some((entry) => entry.name === "terminal.close")).toBe(false);
+
+    wrapper.unmount();
+    await flushPromises();
+    expect(fake.calls.filter((entry) => entry.name === "plugin.terminal.closeIfUnwatched")).toHaveLength(1);
+  });
+
+  it("terminates an owned core terminal once and leaves the subsequent unmount as a no-op", async () => {
+    const fake = fakeWith({
+      "plugin.terminal.sessions": unavailable,
+      "terminal.open": () => ({ terminalId: "term-core", generation: "g1", cols: 80, rows: 24 }),
+      "terminal.resize": () => ({ ok: true }),
+      "terminal.close": () => ({ ok: true }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadTerminal, { props: { store, scope } });
+    await flushPromises();
+    const vm = wrapper.vm as unknown as { terminate: () => Promise<void> };
+    await vm.terminate();
+    await flushPromises();
+    await vm.terminate();
+    await flushPromises();
+    expect(fake.calls.filter((entry) => entry.name === "terminal.close")).toHaveLength(1);
+    expect(fake.calls.find((entry) => entry.name === "terminal.close")?.input).toMatchObject({
+      instanceId: "i1",
+      terminalId: "term-core",
+    });
+
+    wrapper.unmount();
+    await flushPromises();
+    expect(fake.calls.filter((entry) => entry.name === "terminal.close")).toHaveLength(1);
+  });
+
+  it("requests an explicitly exclusive fallback PTY when plugin sessions are unavailable", async () => {
+    const openInputs: Array<Record<string, unknown>> = [];
+    const fake = fakeWith({
+      "plugin.terminal.sessions": unavailable,
+      "terminal.open": (input) => {
+        openInputs.push(input as Record<string, unknown>);
+        return { terminalId: "term-private", generation: "g1", cols: 80, rows: 24 };
+      },
+      "terminal.input": () => ({ ok: true }),
+      "terminal.resize": () => ({ ok: true }),
+      "terminal.close": () => ({ ok: true }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadTerminal, { props: { store, scope } });
+    await flushPromises();
+    expect(openInputs).toHaveLength(1);
+    expect(openInputs[0]).toMatchObject({ instanceId: "i1", threadId: "t1", exclusive: true });
+
+    await wrapper.get('[data-test="key-esc"]').trigger("click");
+    await flushPromises();
+    expect(fake.calls.find((entry) => entry.name === "terminal.input")?.input).toMatchObject({
+      terminalId: "term-private",
+    });
+
+    const result = await (wrapper.vm as unknown as {
+      terminate: () => Promise<Record<string, unknown>>;
+    }).terminate();
+    await flushPromises();
+    expect(result).toMatchObject({ ok: true, outcome: "closed", closed: true });
+    expect(fake.calls.find((entry) => entry.name === "terminal.close")?.input).toEqual({
+      instanceId: "i1", terminalId: "term-private",
+    });
+    wrapper.unmount();
+    await flushPromises();
+  });
+
+  it("creates an exclusive fallback instead of using a shared listed session when attach is unavailable", async () => {
+    const openInputs: Array<Record<string, unknown>> = [];
+    const fake = fakeWith({
+      "plugin.terminal.sessions": () => ({
+        sessions: [{ id: "term-shared", sessionId: "term-shared", terminalId: "term-shared", threadId: "t1", cwd: "/repo", alive: true, viewerCount: 0, bufferBytes: 0 }],
+      }),
+      "plugin.terminal.attach": unavailable,
+      "terminal.open": (input) => {
+        openInputs.push(input as Record<string, unknown>);
+        return { terminalId: "term-private", generation: "g1", cols: 80, rows: 24 };
+      },
+      "terminal.input": () => ({ ok: true }),
+      "terminal.resize": () => ({ ok: true }),
+      "terminal.close": () => ({ ok: true }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadTerminal, { props: { store, scope } });
+    await flushPromises();
+    expect(openInputs).toEqual([expect.objectContaining({
+      instanceId: "i1", threadId: "t1", exclusive: true,
+    })]);
+    await wrapper.get('[data-test="key-esc"]').trigger("click");
+    await flushPromises();
+    expect(fake.calls.find((entry) => entry.name === "terminal.input")?.input).toMatchObject({
+      terminalId: "term-private",
+    });
+    expect(fake.calls.some((entry) => entry.name === "terminal.close")).toBe(false);
+
+    const result = await (wrapper.vm as unknown as {
+      terminate: () => Promise<Record<string, unknown>>;
+    }).terminate();
+    await flushPromises();
+    expect(result).toMatchObject({ ok: true, outcome: "closed" });
+    expect(fake.calls.filter((entry) => entry.name === "terminal.close").map((entry) => entry.input)).toEqual([
+      { instanceId: "i1", terminalId: "term-private" },
+    ]);
+    wrapper.unmount();
+    await flushPromises();
+  });
+
+  it("abandons a newly created shared PTY safely and opens a private fallback when viewer attach fails", async () => {
+    const openInputs: Array<Record<string, unknown>> = [];
+    const conditional: Array<Record<string, unknown>> = [];
+    const fake = fakeWith({
+      "plugin.terminal.sessions": () => ({ sessions: [] }),
+      "plugin.terminal.attach": () => {
+        throw new Error("temporary attach failure");
+      },
+      "terminal.open": (input) => {
+        openInputs.push(input as Record<string, unknown>);
+        return {
+          terminalId: openInputs.length === 1 ? "term-shared" : "term-private",
+          generation: `g${openInputs.length}`,
+          cols: 80,
+          rows: 24,
+        };
+      },
+      "plugin.terminal.closeIfUnwatched": (input) => {
+        conditional.push(input as Record<string, unknown>);
+        return {
+          sessionId: "term-shared", detached: false, viewers: [], viewerCount: 0,
+          closed: true, outcome: "closed",
+        };
+      },
+      "terminal.input": () => ({ ok: true }),
+      "terminal.resize": () => ({ ok: true }),
+      "terminal.close": () => ({ ok: true }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadTerminal, { props: { store, scope } });
+    await flushPromises();
+    expect(openInputs).toHaveLength(2);
+    expect(openInputs[0]?.exclusive).toBeUndefined();
+    expect(openInputs[1]).toMatchObject({ instanceId: "i1", threadId: "t1", exclusive: true });
+    expect(conditional).toHaveLength(1);
+    expect(conditional[0]).toMatchObject({ instanceId: "i1", sessionId: "term-shared" });
+    expect(typeof conditional[0]?.viewerId).toBe("string");
+    expect(fake.calls.some((entry) => entry.name === "terminal.close")).toBe(false);
+
+    await wrapper.get('[data-test="key-esc"]').trigger("click");
+    await flushPromises();
+    expect(fake.calls.find((entry) => entry.name === "terminal.input")?.input).toMatchObject({
+      terminalId: "term-private",
+    });
+
+    const result = await (wrapper.vm as unknown as {
+      terminate: () => Promise<Record<string, unknown>>;
+    }).terminate();
+    await flushPromises();
+    expect(result).toMatchObject({ ok: true, outcome: "closed" });
+    expect(fake.calls.filter((entry) => entry.name === "terminal.close").map((entry) => entry.input)).toEqual([
+      { instanceId: "i1", terminalId: "term-private" },
+    ]);
+    wrapper.unmount();
+    await flushPromises();
+  });
+
+  it("does not let a failed pending release mask a new PTY opened by Retry", async () => {
+    const openInputs: Array<Record<string, unknown>> = [];
+    const closeInputs: string[] = [];
+    const fake = fakeWith({
+      "plugin.terminal.sessions": unavailable,
+      "terminal.open": (input) => {
+        openInputs.push(input as Record<string, unknown>);
+        return {
+          terminalId: openInputs.length === 1 ? "term-old" : "term-new",
+          generation: `g${openInputs.length}`,
+          cols: 80,
+          rows: 24,
+        };
+      },
+      "terminal.input": () => ({ ok: true }),
+      "terminal.resize": () => ({ ok: true }),
+      "terminal.close": (input) => {
+        closeInputs.push((input as { terminalId: string }).terminalId);
+        if (closeInputs.length === 1) throw new Error("close failed");
+        return { ok: true };
+      },
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadTerminal, { props: { store, scope } });
+    await flushPromises();
+    const vm = wrapper.vm as unknown as { terminate: () => Promise<Record<string, unknown>> };
+
+    const failed = await vm.terminate();
+    await flushPromises();
+    expect(failed).toMatchObject({
+      ok: false,
+      retryable: true,
+      handle: { kind: "core", terminalId: "term-old" },
+    });
+
+    await wrapper.setProps({ active: false });
+    await flushPromises();
+    await wrapper.setProps({ active: true });
+    await flushPromises();
+    expect(openInputs).toHaveLength(2);
+    expect(openInputs[1]).toMatchObject({ exclusive: true });
+
+    const closed = await vm.terminate();
+    await flushPromises();
+    expect(closed).toMatchObject({ ok: true, outcome: "closed", closed: true });
+    expect(closeInputs).toEqual(["term-old", "term-new"]);
+    wrapper.unmount();
+    await flushPromises();
+  });
+});
+
+describe("Wave 4B unwatched terminal cleanup", () => {
+  it("conditionally closes each alive session in the thread through the server and counts outcomes", async () => {
+    const calls: Array<{ name: string; input: unknown; routing?: unknown }> = [];
+    const outcomes: Record<string, Record<string, unknown>> = {
+      "term-a": { outcome: "closed", closed: true },
+      "term-busy": { outcome: "still-watched", closed: false, viewerCount: 1 },
+      "term-b": { outcome: "closed", closed: true },
+      "term-gone": { outcome: "absent", closed: false },
+      "term-fail": { outcome: "close-failed", closed: false, error: "pty kill failed" },
+    };
+    const caller: PluginRpcCaller = {
+      async rpc<T>(name: string, input: unknown, routing?: { instanceId?: string }): Promise<T> {
+        calls.push({ name, input, routing });
+        if (name === "plugin.terminal.sessions") {
+          return {
+            sessions: [
+              { terminalId: "term-a", threadId: "th1", alive: true, viewerCount: 0 },
+              { terminalId: "term-busy", threadId: "th1", alive: true, viewerCount: 2 },
+              { terminalId: "term-dead", threadId: "th1", alive: false, viewerCount: 0 },
+              { terminalId: "term-other", threadId: "th2", alive: true, viewerCount: 0 },
+              { terminalId: "term-b", threadId: "th1", alive: true, viewerCount: 0 },
+              { terminalId: "term-gone", threadId: "th1", alive: true, viewerCount: 0 },
+              { terminalId: "term-fail", threadId: "th1", alive: true, viewerCount: 0 },
+            ],
+          } as T;
+        }
+        if (name === "plugin.terminal.closeIfUnwatched") {
+          const id = (input as { sessionId: string }).sessionId;
+          return {
+            sessionId: id,
+            viewerId: undefined,
+            detached: false,
+            viewers: [],
+            viewerCount: 0,
+            ...outcomes[id],
+          } as T;
+        }
+        throw new Error(`unexpected RPC ${name}`);
+      },
+    };
+
+    const summary = await closeUnwatchedThreadTerminals(caller, { instanceId: "i1", threadId: "th1" });
+
+    expect(summary).toMatchObject({
+      closed: 2,
+      stillWatched: 1,
+      absent: 1,
+    });
+    expect(summary.lookupUnavailable).toBeUndefined();
+    expect(summary.failures).toEqual([{
+      handle: { kind: "plugin", instanceId: "i1", terminalId: "term-fail" },
+      outcome: "close-failed",
+      error: "pty kill failed",
+    }]);
+    expect(calls[0]).toMatchObject({
+      name: "plugin.terminal.sessions",
+      input: { instanceId: "i1", threadId: "th1" },
+      routing: { instanceId: "i1" },
+    });
+    expect(calls.slice(1)).toEqual(["term-a", "term-busy", "term-b", "term-gone", "term-fail"].map((id) => ({
+      name: "plugin.terminal.closeIfUnwatched",
+      input: { instanceId: "i1", sessionId: id },
+      routing: { instanceId: "i1" },
+    })));
+    expect(calls.some((call) => call.name === "terminal.close")).toBe(false);
+  });
+
+  it("reports unavailable session enumeration instead of core-closing", async () => {
+    const calls: string[] = [];
+    const caller: PluginRpcCaller = {
+      async rpc<T>(name: string): Promise<T> {
+        calls.push(name);
+        throw new ThreadRpcError("unknown-rpc", 404);
+      },
+    };
+    const summary = await closeUnwatchedThreadTerminals(caller, { instanceId: "i1", threadId: "th1" });
+    expect(summary).toMatchObject({
+      closed: 0,
+      stillWatched: 0,
+      absent: 0,
+      failures: [],
+      lookupUnavailable: true,
+    });
+    expect(summary.lookupError).toBeTruthy();
+    expect(calls).toEqual(["plugin.terminal.sessions"]);
+  });
+
+  it("records unavailable and failed conditional closes with retry handles and never raw-closes core", async () => {
+    const calls: string[] = [];
+    let retryClosed = false;
+    const caller: PluginRpcCaller = {
+      async rpc<T>(name: string, input: unknown): Promise<T> {
+        calls.push(name);
+        if (name === "plugin.terminal.sessions") {
+          return {
+            sessions: [
+              { terminalId: "term-1", threadId: "th1", alive: true, viewerCount: 0 },
+              { terminalId: "term-2", threadId: "th1", alive: true, viewerCount: 0 },
+            ],
+          } as T;
+        }
+        if (name === "terminal.close") throw new Error("must never raw close");
+        if (name === "plugin.terminal.closeIfUnwatched") {
+          const id = (input as { sessionId: string }).sessionId;
+          if (id === "term-1") throw new ThreadRpcError("unknown-rpc", 404);
+          return { sessionId: id, detached: false, viewers: [], viewerCount: 0, closed: false, outcome: "close-failed", error: "busy" } as T;
+        }
+        throw new Error(`unexpected RPC ${name}`);
+      },
+    };
+    const summary = await closeUnwatchedThreadTerminals(caller, { instanceId: "i1", threadId: "th1" });
+    expect(summary.failures).toEqual([
+      { handle: { kind: "plugin", instanceId: "i1", terminalId: "term-1" }, outcome: "unavailable", error: "unknown-rpc" },
+      { handle: { kind: "plugin", instanceId: "i1", terminalId: "term-2" }, outcome: "close-failed", error: "busy" },
+    ]);
+    expect(calls.filter((name) => name === "plugin.terminal.closeIfUnwatched")).toHaveLength(2);
+    expect(calls).not.toContain("terminal.close");
+
+    const retryCaller: PluginRpcCaller = {
+      async rpc<T>(name: string): Promise<T> {
+        if (name !== "plugin.terminal.closeIfUnwatched") throw new Error(`unexpected retry RPC ${name}`);
+        retryClosed = true;
+        return { sessionId: "term-1", detached: false, viewers: [], viewerCount: 0, closed: true, outcome: "closed" } as T;
+      },
+    };
+    const retried = await releaseTerminalHandle(retryCaller, summary.failures[0].handle);
+    expect(retried).toMatchObject({ ok: true, outcome: "closed", closed: true });
+    expect(retryClosed).toBe(true);
+  });
+
+  it("continues past a failed close while preserving successful closes and a retry handle", async () => {
+    const attempted: string[] = [];
+    const caller: PluginRpcCaller = {
+      async rpc<T>(name: string, input: unknown): Promise<T> {
+        if (name === "plugin.terminal.sessions") {
+          return {
+            sessions: [
+              { terminalId: "term-1", threadId: "th1", alive: true, viewerCount: 0 },
+              { terminalId: "term-2", threadId: "th1", alive: true, viewerCount: 0 },
+              { terminalId: "term-3", threadId: "th1", alive: true, viewerCount: 0 },
+            ],
+          } as T;
+        }
+        const id = (input as { sessionId: string }).sessionId;
+        attempted.push(id);
+        if (id === "term-2") {
+          return { sessionId: id, detached: false, viewers: [], viewerCount: 0, closed: false, outcome: "close-failed", error: "busy" } as T;
+        }
+        return { sessionId: id, detached: false, viewers: [], viewerCount: 0, closed: true, outcome: "closed" } as T;
+      },
+    };
+    const summary = await closeUnwatchedThreadTerminals(caller, { instanceId: "i1", threadId: "th1" });
+    expect(summary.closed).toBe(2);
+    expect(summary.failures).toHaveLength(1);
+    expect(summary.failures[0].handle).toEqual({ kind: "plugin", instanceId: "i1", terminalId: "term-2" });
+    expect(attempted).toEqual(["term-1", "term-2", "term-3"]);
   });
 });
 

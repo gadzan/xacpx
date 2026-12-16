@@ -25,8 +25,9 @@ export interface BackLayer {
   /** Recorded on the entry as `history.state.xacpx.id`. */
   id: string;
   /** Close the layer. Idempotent: the popstate handler calls it after the UI may
-   *  already have closed itself. */
-  close: () => void;
+   *  already have closed itself. Return false when confirmation or release kept
+   *  the layer open; a Promise lets the history stack wait for that outcome. */
+  close: () => void | boolean | Promise<void | boolean>;
   /** Rendered only below lg. Crossing to ≥lg closes the layer instead of leaving it
    *  mounted and invisible, still holding the Escape stack and the focus trap. */
   mobileOnly?: boolean;
@@ -174,6 +175,10 @@ function backToDepth(targetDepth: number): void {
   window.history.go(target - from);
 }
 
+function isThenable(value: unknown): value is Promise<unknown> {
+  return Boolean(value && typeof (value as Promise<unknown>).then === "function");
+}
+
 function sameLayer(left: BackLayer, right: BackLayer): boolean {
   return left.kind === right.kind && left.id === right.id;
 }
@@ -210,7 +215,12 @@ function onPopState(): void {
   } else {
     // A real system Back popped these entries. Their close() may already have run
     // (the UI closed first), which is why every close is idempotent.
-    while (entryStack.length > depth) entryStack.pop()!.close();
+    const closing: Array<void | boolean | Promise<void | boolean>> = [];
+    while (entryStack.length > depth) closing.push(entryStack.pop()!.close());
+    if (closing.some(isThenable)) {
+      void Promise.all(closing).then(() => scheduleSync());
+      return;
+    }
   }
   scheduleSync();
 }
@@ -371,15 +381,26 @@ export function navigateBack(): void {
   const top = live[live.length - 1];
   const stackTop = entryStack[entryStack.length - 1];
   const aligned = !!stackTop && !!top && stackTop.kind === top.kind && stackTop.id === top.id;
-  if (entryStack.length > live.length || (entryStack.length === live.length && aligned)) {
-    // Close the top now; the history traversal only moves the cursor and must
-    // not run any close callback when its popstate lands.
-    top?.close();
-    backToDepth(historyDepth() - 1);
+  const traverse = entryStack.length > live.length || (entryStack.length === live.length && aligned);
+  const finish = (closed: boolean): void => {
+    if (!closed) {
+      scheduleSync();
+      return;
+    }
+    if (traverse) {
+      // The history traversal only moves the cursor and must not run any close
+      // callback when its popstate lands.
+      backToDepth(historyDepth() - 1);
+      return;
+    }
+    if (top?.kind === "pane") void router?.replace({ ...currentLocation(), force: true, state: { xacpx: null } });
+  };
+  const result = top?.close();
+  if (isThenable(result)) {
+    void Promise.resolve(result).then((value) => finish(value !== false));
     return;
   }
-  top?.close();
-  if (top?.kind === "pane") void router?.replace({ ...currentLocation(), force: true, state: { xacpx: null } });
+  finish(result !== false);
 }
 
 /** Collapse our entries and go home without leaving a dead entry behind. Used when

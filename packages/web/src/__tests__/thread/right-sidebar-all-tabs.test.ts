@@ -39,7 +39,7 @@ function setup() {
     "terminal.input": () => ({ ok: true }),
     "terminal.resize": () => ({ ok: true }),
     "terminal.close": () => ({ ok: true }),
-    "plugin.terminal.sessions": () => ({ sessions: [] }),
+    "plugin.terminal.sessions": () => { throw new Error("unknown-rpc"); },
     "threads.list": () => ({
       items: [
         makeThread({ id: "t1", title: "Ship" }),

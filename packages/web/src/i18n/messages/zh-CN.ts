@@ -488,6 +488,7 @@ export default {
     reload: "重新加载",
     unsavedTitle: "放弃未保存的修改？",
     unsavedBody: "「{name}」还有未保存的改动。",
+    unsavedBatchBody: "{count} 个文件有未保存的修改：\n{files}",
     unsavedDiscard: "放弃修改",
     staleConflict: "该文件已在磁盘上变化。请重新加载获取最新内容，再重新应用你的修改。",
     writeDisabled: "该实例已禁用编辑。",

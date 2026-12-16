@@ -43,7 +43,7 @@ function setup() {
     "remote.instances.list": () => ({
       instances: [makeRuntimeStatus("i1"), makeRuntimeStatus("i2")],
     }),
-    "plugin.terminal.sessions": () => ({ sessions: [] }),
+    "plugin.terminal.sessions": () => { throw new Error("unknown-rpc"); },
     "terminal.open": (input) => {
       const { instanceId, threadId } = input as { instanceId: string; threadId: string };
       return { terminalId: `term-${instanceId}-${threadId}`, generation: "g1", cols: 80, rows: 24 };
@@ -110,6 +110,7 @@ afterEach(() => {
   localStorage.removeItem("relay-locale");
   for (const key of Object.keys(localStorage)) {
     if (key === "xacpx.rightSidebar.v1" || key.startsWith("xacpx.rightSidebar.v1.")) localStorage.removeItem(key);
+    if (key.startsWith("xacpx.windowTabs.v1.")) localStorage.removeItem(key);
   }
   resetRightSidebarStore();
   document.documentElement.lang = "en";
@@ -232,11 +233,12 @@ describe("WorkbenchShell", () => {
 
     await wrapper.get('[data-test="workbench-pane-1"]').trigger("click");
     expect(wrapper.get('[data-test="workbench-pane-1"]').classes()).toContain("focused");
-    expect(wrapper.get('[data-test="workbench-pane-tab-1"]').classes()).toContain("active");
+    expect(wrapper.get('[data-test="workbench-window-tab"][data-active="true"]').text()).toContain("Review");
 
     await wrapper.get('[data-test="workbench-pane-0"]').trigger("click");
     expect(wrapper.get('[data-test="workbench-pane-0"]').classes()).toContain("focused");
     await wrapper.get('[data-test="workbench-pane-close-0"]').trigger("click");
+    await flushPromises();
     expect(wrapper.findAll(".workbench-pane")).toHaveLength(1);
     expect(wrapper.get('[data-test="workbench-pane-0"]').text()).toContain("t2");
   });
@@ -252,7 +254,7 @@ describe("WorkbenchShell", () => {
 
     expect(wrapper.get('[data-test="workbench-pane-0"]').text()).toContain("t2");
     expect(wrapper.get('[data-test="workbench-pane-1"]').text()).toContain("t1");
-    expect(wrapper.get('[data-test="workbench-title"]').text()).toBe("t1");
+    expect(wrapper.get('[data-test="workbench-window-tab"][data-active="true"]').text()).toContain("Ship");
   });
 
   it("collapses the sidebar and opens the plugins drawer", async () => {
@@ -554,7 +556,8 @@ describe("WorkbenchShell", () => {
     expect(closesFor("term-i1-t1")).toBe(1);
     expect(closesFor("term-i1-t2")).toBe(0);
     expect(wrapper.findAll('[data-test="thread-terminal"]')).toHaveLength(1);
-    expect(wrapper.get('[data-test="thread-terminal"]').isVisible()).toBe(false);
+    // Closing the active window selects its neighbour, so t2's terminal is already visible.
+    expect(wrapper.get('[data-test="thread-terminal"]').isVisible()).toBe(true);
 
     // t2 keeps its own live terminal: coming back to it does not reconnect.
     await wrapper.get('[data-test="thread-row-t2"] .thread-row-main').trigger("click");

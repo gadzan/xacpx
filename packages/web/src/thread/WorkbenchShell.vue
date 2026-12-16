@@ -46,6 +46,7 @@ import {
   closeOtherRightSidebarTabs,
   clampRightSidebarWidth,
   closeRightSidebarTab,
+  deleteRightSidebarSession,
   getTabKind,
   patchRightSidebarTabState,
   reorderRightSidebarTabs,
@@ -61,8 +62,23 @@ import {
   type RightSidebarTabState,
 } from "./right-sidebar";
 import CenterTabStrip from "../components/CenterTabStrip.vue";
+import WindowTabStrip, { type WindowTabItem } from "../components/WindowTabStrip.vue";
 import FileViewer from "../components/FileViewer.vue";
 import { basename } from "../lib/file-icons";
+import { deleteFilesPanelState } from "../lib/files-panel-state";
+import {
+  closeUnwatchedThreadTerminals,
+  releaseTerminalHandle,
+  type TerminalCleanupResult,
+  type TerminalCloseHandle,
+  type TerminalReleaseResult,
+} from "../lib/terminal-admin-api";
+import {
+  readWindowTabs,
+  windowTabButtonId,
+  windowTabPanelId,
+  writeWindowTabs,
+} from "../lib/window-tabs";
 import {
   CENTER_TAB_DROP_END,
   centerActiveFor,
@@ -72,6 +88,7 @@ import {
   centerTabsFor,
   clearAllCenterTabs,
   clearCenterDraft,
+  clearCenterSession,
   closeCenterTab,
   openCenterDiff,
   openCenterFile,
@@ -416,6 +433,515 @@ watch(
   },
   { immediate: true },
 );
+
+/* -------------------------------------------------------------------------
+ * Desktop window tabs. The window set is the topbar's open conversations;
+ * the centre `panes` array remains the explicit split layout. Ordinary opens
+ * add/focus a window without tiling another pane beside the active one.
+ * ---------------------------------------------------------------------- */
+interface LiveTerminalHandle {
+  terminate?: () => Promise<TerminalReleaseResult | void> | TerminalReleaseResult | void;
+  acknowledgeRelease?: (handle: TerminalCloseHandle) => void;
+}
+const liveTerminalRefs = new Map<string, LiveTerminalHandle>();
+const windowTabStripRef = ref<unknown>(null);
+const windowTabs = ref<ThreadScope[]>([]);
+const activeWindowKey = ref<string | null>(null);
+const windowInitialSeed = props.initialPanes ? uniqueScopes(props.initialPanes) : null;
+let windowSeededFromProps = false;
+
+function uniqueScopes(scopes: readonly ThreadScope[]): ThreadScope[] {
+  const seen = new Set<string>();
+  const out: ThreadScope[] = [];
+  for (const scope of scopes) {
+    const key = scopeKey(scope);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ instanceId: scope.instanceId, threadId: scope.threadId });
+  }
+  return out;
+}
+
+function liveTerminalRefKey(entry: Pick<LiveTerminal, "ownerKey" | "tabId">): string {
+  return `${entry.ownerKey}\u0000${entry.tabId}`;
+}
+
+function setLiveTerminalRef(entry: LiveTerminal, instance: unknown): void {
+  const key = liveTerminalRefKey(entry);
+  const handle = instance as LiveTerminalHandle | null;
+  if (handle && typeof handle.terminate === "function") liveTerminalRefs.set(key, handle);
+  else liveTerminalRefs.delete(key);
+}
+
+function loadWindowsForNamespace(namespace: string | null, initial: boolean): void {
+  if (isMobile.value) {
+    windowTabs.value = [];
+    activeWindowKey.value = null;
+    return;
+  }
+  if (initial && windowInitialSeed && !windowSeededFromProps) {
+    windowSeededFromProps = true;
+    windowTabs.value = windowInitialSeed;
+    const current = panes.value[focused.value] ?? panes.value[0] ?? windowInitialSeed[0];
+    activeWindowKey.value = current ? scopeKey(current) : null;
+    return;
+  }
+  const stored = readWindowTabs(namespace);
+  windowTabs.value = stored.tabs.map((scope) => ({ ...scope }));
+  activeWindowKey.value = stored.activeKey;
+  const active = stored.tabs.find((scope) => scopeKey(scope) === stored.activeKey);
+  panes.value = active ? [{ ...active }] : [];
+  focused.value = 0;
+}
+
+function persistWindowTabs(): void {
+  if (isMobile.value) return;
+  writeWindowTabs(store.recentNamespace(), windowTabs.value, activeWindowKey.value);
+}
+
+/** Only the rendered active panel owns an id, so inactive tabs never point
+ *  aria-controls at a DOM node that does not exist. */
+function windowPanelIdFor(key: string): string | undefined {
+  return key === activeWindowKey.value ? windowTabPanelId(key) : undefined;
+}
+
+function focusCameFromWindowStrip(): boolean {
+  const root = shellRoot.value?.querySelector<HTMLElement>('[data-test="workbench-window-tabs"]');
+  const active = typeof document === "undefined" ? null : document.activeElement;
+  return Boolean(root && active instanceof Node && (active === root || root.contains(active)));
+}
+
+/** Called by the Shell only after an explicit close actually removed its
+ *  target; cancel / failed release / background removal never call this. */
+function focusWindowStripAfterRemoval(): void {
+  const strip = windowTabStripRef.value as {
+    focusTab?: (key?: string | null) => boolean;
+  } | null;
+  strip?.focusTab?.(activeWindowKey.value);
+}
+
+function findWindowScope(key: string): ThreadScope | undefined {
+  return windowTabs.value.find((scope) => scopeKey(scope) === key);
+}
+
+function windowThreadFor(scope: ThreadScope) {
+  return store.pane(scope)?.thread
+    ?? store.threadsFor(scope.instanceId).find((thread) => thread.id === scope.threadId);
+}
+
+function windowWorkspaceFor(scope: ThreadScope, thread: ReturnType<typeof windowThreadFor>): string {
+  const workspaceId = thread?.workspaceId;
+  if (!workspaceId) return "";
+  const executionInstanceId = thread?.executionInstanceId ?? scope.instanceId;
+  return store.workspacesForInstance(scope.instanceId, executionInstanceId)
+    .find((workspace) => workspace.id === workspaceId)?.name ?? workspaceId;
+}
+
+const windowTabItems = computed<WindowTabItem[]>(() => {
+  void centerTabRevision();
+  return windowTabs.value.map((scope) => {
+    const key = scopeKey(scope);
+    const thread = windowThreadFor(scope);
+    const title = thread?.title?.trim() || scope.threadId;
+    const kind = thread?.kind === "direct" || thread?.kind === "group" || thread?.kind === "topic"
+      ? thread.kind
+      : "session";
+    const instance = store.instanceNameFor(scope.instanceId) || scope.instanceId;
+    const workspace = windowWorkspaceFor(scope, thread);
+    const hint = [title, instance, workspace].filter(Boolean).join(" · ");
+    const activity = paneActivity(scope);
+    const dirty = centerTabsFor(centerSessionKey(scope.instanceId, scope.threadId))
+      .some((tab) => tab.kind === "file" && tab.dirty === true);
+    return {
+      key,
+      title,
+      kind,
+      hint,
+      ...(dirty ? { dirty: true } : {}),
+      ...(activity === "idle" ? {} : { activity }),
+    };
+  });
+});
+
+function centerPaneOnScope(scope: ThreadScope): void {
+  const existing = panes.value.findIndex((candidate) => sameScope(candidate, scope));
+  if (existing >= 0) {
+    focused.value = existing;
+    return;
+  }
+  if (panes.value.length === 0) {
+    panes.value = [{ ...scope }];
+    focused.value = 0;
+    return;
+  }
+  const index = Math.max(0, Math.min(focused.value, panes.value.length - 1));
+  const next = [...panes.value];
+  next[index] = { ...scope };
+  panes.value = next;
+  focused.value = index;
+}
+
+function openDesktopWindow(scope: ThreadScope, expectedAccountEpoch?: number): void {
+  const next = { instanceId: scope.instanceId, threadId: scope.threadId };
+  const key = scopeKey(next);
+  const existed = windowTabs.value.some((candidate) => scopeKey(candidate) === key);
+  if (!existed) windowTabs.value = [...windowTabs.value, next];
+  const activeChanged = activeWindowKey.value !== key;
+  activeWindowKey.value = key;
+  centerPaneOnScope(next);
+  if (!existed || activeChanged) persistWindowTabs();
+  store.rememberRecentThread(next, undefined, expectedAccountEpoch);
+}
+
+function activateWindowTab(key: string): void {
+  if (isMobile.value) return;
+  const scope = findWindowScope(key);
+  if (!scope) return;
+  const changed = activeWindowKey.value !== key;
+  activeWindowKey.value = key;
+  centerPaneOnScope(scope);
+  if (changed) persistWindowTabs();
+  store.rememberRecentThread(scope);
+}
+
+function onWindowReorder(payload: { from: number; to: number }): void {
+  if (isMobile.value) return;
+  const { from, to } = payload;
+  if (from === to || from < 0 || to < 0 || from >= windowTabs.value.length || to >= windowTabs.value.length) return;
+  const next = [...windowTabs.value];
+  const [moved] = next.splice(from, 1);
+  if (!moved) return;
+  next.splice(to, 0, moved);
+  windowTabs.value = next;
+  persistWindowTabs();
+}
+
+function syncActiveWindowKeyFromPanes(): void {
+  if (isMobile.value) return;
+  const scope = panes.value[focused.value];
+  if (!scope) return;
+  const key = scopeKey(scope);
+  if (!windowTabs.value.some((candidate) => scopeKey(candidate) === key)) return;
+  if (activeWindowKey.value === key) return;
+  activeWindowKey.value = key;
+  persistWindowTabs();
+}
+
+function adjacentWindowKey(all: readonly ThreadScope[], activeKey: string, closing: ReadonlySet<string>): string | null {
+  const index = all.findIndex((scope) => scopeKey(scope) === activeKey);
+  if (index < 0) {
+    const first = all.find((scope) => !closing.has(scopeKey(scope)));
+    return first ? scopeKey(first) : null;
+  }
+  for (let at = index + 1; at < all.length; at += 1) {
+    if (!closing.has(scopeKey(all[at]!))) return scopeKey(all[at]!);
+  }
+  for (let at = index - 1; at >= 0; at -= 1) {
+    if (!closing.has(scopeKey(all[at]!))) return scopeKey(all[at]!);
+  }
+  return null;
+}
+
+interface TerminalFailureNotice {
+  base: "release" | "cleanup";
+  error: string;
+  retry?: () => void;
+}
+
+function showTerminalReleaseFailures(notices: readonly TerminalFailureNotice[]): void {
+  for (const notice of notices) {
+    const base = notice.base === "cleanup"
+      ? i18n.global.t("terminal.cleanupPendingToast")
+      : i18n.global.t("terminal.closeRetryToast");
+    pluginHost.toast(notice.error ? `${base} ${notice.error}` : base, {
+      tone: "error",
+      duration: 12_000,
+      ...(notice.retry ? { action: { label: i18n.global.t("common.retry"), run: notice.retry } } : {}),
+    });
+  }
+}
+
+async function retryTerminalRelease(handle: TerminalCloseHandle): Promise<void> {
+  const result = await releaseTerminalHandle(store, handle);
+  if (result.ok) {
+    for (const live of liveTerminalRefs.values()) live.acknowledgeRelease?.(handle);
+    if (result.outcome === "closed") {
+      pluginHost.toast(ui("终端已关闭", "Terminal closed"), { tone: "success" });
+    }
+    return;
+  }
+  showTerminalReleaseFailures([{
+    base: "release",
+    error: result.error,
+    retry: () => { void retryTerminalRelease(handle); },
+  }]);
+}
+
+function terminalErrorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function cleanupClosedScopeTerminals(scope: ThreadScope): Promise<TerminalFailureNotice[]> {
+  let summary: TerminalCleanupResult;
+  try {
+    summary = await closeUnwatchedThreadTerminals(store, {
+      instanceId: scope.instanceId,
+      threadId: scope.threadId,
+    });
+  } catch (error) {
+    summary = {
+      closed: 0,
+      stillWatched: 0,
+      absent: 0,
+      failures: [],
+      lookupError: terminalErrorText(error),
+      lookupUnavailable: false,
+    };
+  }
+  const notices: TerminalFailureNotice[] = [];
+  for (const failure of summary.failures) {
+    notices.push({
+      base: "cleanup",
+      error: failure.error,
+      retry: () => { void retryTerminalRelease(failure.handle); },
+    });
+  }
+  if (summary.lookupError && !summary.lookupUnavailable) {
+    notices.push({
+      base: "cleanup",
+      error: summary.lookupError,
+      retry: () => { void retryCleanupScope(scope); },
+    });
+  }
+  return notices;
+}
+
+async function retryCleanupScope(scope: ThreadScope): Promise<void> {
+  const notices = await cleanupClosedScopeTerminals(scope);
+  if (notices.length === 0) {
+    pluginHost.toast(ui("终端清理已完成", "Terminal cleanup finished"), { tone: "success" });
+    return;
+  }
+  showTerminalReleaseFailures(notices);
+}
+
+async function releaseTerminalsForScopes(scopes: readonly ThreadScope[]): Promise<TerminalFailureNotice[]> {
+  const notices: TerminalFailureNotice[] = [];
+  const liveOwners = new Set<string>();
+  for (const scope of scopes) {
+    const ownerKey = scopeKey(scope);
+    for (const [refKey, handle] of liveTerminalRefs) {
+      const refOwner = refKey.slice(0, refKey.indexOf("\u0000"));
+      if (refOwner !== ownerKey || typeof handle.terminate !== "function") continue;
+      liveOwners.add(ownerKey);
+      let result: TerminalReleaseResult | void;
+      try {
+        result = await handle.terminate();
+      } catch (error) {
+        notices.push({ base: "release", error: terminalErrorText(error) });
+        break;
+      }
+      if (result && typeof result === "object" && result.ok === false) {
+        const failure = result;
+        notices.push({
+          base: "release",
+          error: failure.error,
+          retry: () => { void retryTerminalRelease(failure.handle); },
+        });
+        break;
+      }
+    }
+    if (notices.length > 0) return notices;
+  }
+  for (const scope of scopes) {
+    if (liveOwners.has(scopeKey(scope))) continue;
+    notices.push(...await cleanupClosedScopeTerminals(scope));
+  }
+  return notices;
+}
+
+async function closeWindowsNow(
+  targetScopes: readonly ThreadScope[],
+  options: { abortOnReleaseFailure?: boolean } = {},
+): Promise<boolean> {
+  const scopes = uniqueScopes(targetScopes);
+  if (scopes.length === 0) return false;
+  const namespace = store.recentNamespace();
+  const account = store.accountEpoch();
+  // Terminal release is part of the close contract: an explicit tab close may
+  // remove the tab/view only after every release succeeded (or was safely kept
+  // for another viewer). Failure keeps the window intact and offers a retry.
+  const releaseNotices = await releaseTerminalsForScopes(scopes);
+  if (store.recentNamespace() !== namespace || store.accountEpoch() !== account) return false;
+  if (releaseNotices.length > 0 && options.abortOnReleaseFailure) {
+    showTerminalReleaseFailures(releaseNotices);
+    return false;
+  }
+  const keys = new Set(scopes.map((scope) => scopeKey(scope)));
+  const desktop = !isMobile.value;
+  const oldActive = activeWindowKey.value;
+  const activeClosed = Boolean(desktop && oldActive && keys.has(oldActive));
+
+  const closedTabIds = new Set<string>();
+  for (const [tabId, owner] of [...rsbTabOwners.entries()]) {
+    if (!keys.has(owner)) continue;
+    closedTabIds.add(tabId);
+    rsbTabOwners.delete(tabId);
+  }
+  if (closedTabIds.size > 0) {
+    const next = { ...teamActivation.value };
+    let changed = false;
+    for (const id of closedTabIds) {
+      if (!(id in next)) continue;
+      delete next[id];
+      changed = true;
+    }
+    if (changed) teamActivation.value = next;
+  }
+  for (const key of keys) liveTerminalRefs.forEach((_, refKey) => {
+    if (refKey.slice(0, refKey.indexOf("\u0000")) === key) liveTerminalRefs.delete(refKey);
+  });
+  dropLiveTerminals((entry) => keys.has(entry.ownerKey));
+  terminalScopes.value = terminalScopes.value.filter((scope) => !keys.has(scopeKey(scope)));
+
+  const oldWindows = windowTabs.value;
+  const remainingWindows = oldWindows.filter((scope) => !keys.has(scopeKey(scope)));
+  const nextActive = desktop
+    ? (activeClosed && oldActive ? adjacentWindowKey(oldWindows, oldActive, keys) : oldActive)
+    : activeWindowKey.value;
+  if (desktop) {
+    windowTabs.value = remainingWindows;
+    activeWindowKey.value = nextActive;
+  }
+
+  const oldPanes = panes.value;
+  const focusedScope = oldPanes[focused.value];
+  const focusedRemoved = Boolean(focusedScope && keys.has(scopeKey(focusedScope)));
+  const removedBefore = oldPanes.slice(0, focused.value).filter((scope) => keys.has(scopeKey(scope))).length;
+  let nextPanes = oldPanes.filter((scope) => !keys.has(scopeKey(scope)));
+  let nextFocused = focused.value - removedBefore;
+  if (desktop) {
+    const activeScope = nextActive ? remainingWindows.find((scope) => scopeKey(scope) === nextActive) : undefined;
+    if (!activeScope) {
+      nextPanes = [];
+      nextFocused = 0;
+    } else {
+      const existing = nextPanes.findIndex((scope) => sameScope(scope, activeScope));
+      if (existing >= 0) {
+        nextFocused = existing;
+      } else if (nextPanes.length === 0) {
+        nextPanes = [{ ...activeScope }];
+        nextFocused = 0;
+      } else {
+        const insertAt = focusedRemoved
+          ? Math.min(focused.value, nextPanes.length - 1)
+          : Math.max(0, Math.min(nextFocused, nextPanes.length - 1));
+        const next = [...nextPanes];
+        next[insertAt] = { ...activeScope };
+        nextPanes = next;
+        nextFocused = insertAt;
+      }
+    }
+  } else if (nextPanes.length === 0) {
+    nextFocused = 0;
+  } else {
+    nextFocused = Math.max(0, Math.min(nextFocused, nextPanes.length - 1));
+  }
+  panes.value = nextPanes;
+  focused.value = nextFocused;
+  if (desktop) writeWindowTabs(namespace, windowTabs.value, activeWindowKey.value);
+  if (desktop && activeClosed) {
+    pluginHost.setActiveView(null);
+    tool.value = null;
+  }
+
+  // Let mounted editors/panels run their unmount flushes before forgetting
+  // their caches; otherwise a delayed scroll patch could re-save what we close.
+  await nextTick();
+  await nextTick();
+  for (const scope of scopes) {
+    const key = scopeKey(scope);
+    clearCenterSession(centerSessionKey(scope.instanceId, scope.threadId));
+    deleteFilesPanelState(namespace, key);
+    deleteRightSidebarSession(key);
+  }
+  if (releaseNotices.length > 0) showTerminalReleaseFailures(releaseNotices);
+  return releaseNotices.length === 0;
+}
+
+function dirtyFilesInScopes(scopes: readonly ThreadScope[]): Array<{ path: string; windowTitle: string }> {
+  const files: Array<{ path: string; windowTitle: string }> = [];
+  for (const scope of scopes) {
+    const windowTitle = windowThreadFor(scope)?.title?.trim() || scope.threadId;
+    for (const tab of centerTabsFor(centerSessionKey(scope.instanceId, scope.threadId))) {
+      if (tab.kind === "file" && tab.dirty === true) files.push({ path: tab.path, windowTitle });
+    }
+  }
+  return files;
+}
+
+async function confirmDirtyScopes(scopes: readonly ThreadScope[]): Promise<boolean> {
+  const dirty = dirtyFilesInScopes(scopes);
+  if (dirty.length === 0) return true;
+  const account = store.accountEpoch();
+  const single = dirty.length === 1 && scopes.length === 1;
+  const message = single
+    ? i18n.global.t("files.unsavedBody", { name: basename(dirty[0]!.path) })
+    : i18n.global.t("files.unsavedBatchBody", {
+        count: dirty.length,
+        files: dirty.map((file) => `• ${file.path} · ${file.windowTitle}`).join("\n"),
+      });
+  const ok = await confirm({
+    title: i18n.global.t("files.unsavedTitle"),
+    message,
+    confirmLabel: i18n.global.t("files.unsavedDiscard"),
+    tone: "danger",
+  });
+  return ok && account === store.accountEpoch();
+}
+
+async function requestCloseWindows(keys: readonly string[]): Promise<boolean> {
+  if (isMobile.value) return false;
+  const focusFromStrip = focusCameFromWindowStrip();
+  const targets = uniqueScopes(keys
+    .map((key) => findWindowScope(key))
+    .filter((scope): scope is ThreadScope => Boolean(scope)));
+  if (targets.length === 0) return false;
+  if (!(await confirmDirtyScopes(targets))) return false;
+  const stillOpen = targets.filter((scope) => windowTabs.value.some((candidate) => sameScope(candidate, scope)));
+  if (stillOpen.length === 0) return false;
+  const removed = await closeWindowsNow(stillOpen, { abortOnReleaseFailure: true });
+  if (removed && focusFromStrip) {
+    await nextTick();
+    focusWindowStripAfterRemoval();
+  }
+  return removed;
+}
+
+function closeWindowByKey(key: string): void { void requestCloseWindows([key]); }
+function closeOtherWindows(keepKey: string): void {
+  void requestCloseWindows(windowTabs.value.filter((scope) => scopeKey(scope) !== keepKey).map(scopeKey));
+}
+function closeAllWindows(): void { void requestCloseWindows(windowTabs.value.map(scopeKey)); }
+
+if (isMobile.value) {
+  windowTabs.value = [];
+  activeWindowKey.value = null;
+} else {
+  loadWindowsForNamespace(store.recentNamespace(), true);
+}
+watch(() => store.recentNamespace(), (namespace) => {
+  loadWindowsForNamespace(namespace, false);
+}, { flush: "sync" });
+watch(isMobile, (mobile) => {
+  if (mobile) {
+    windowTabs.value = [];
+    activeWindowKey.value = null;
+  } else {
+    loadWindowsForNamespace(store.recentNamespace(), false);
+  }
+});
+
 const rsbActiveTabId = computed(() => {
   const active = rsbSession.value.activeTabId;
   if (active && scopeTabs.value.some((tab) => tab.id === active)) return active;
@@ -946,7 +1472,12 @@ const activeDiffTab = computed(() => {
   return tab?.kind === "diff" ? tab : null;
 });
 const centerFileVisible = computed(() => Boolean(activeFileTab.value || activeDiffTab.value));
-const centerStripVisible = computed(() => Boolean(activeScope.value || pluginHost.activeView.value || pluginHost.views.value.length));
+const centerStripVisible = computed(() => {
+  void centerTabRevision();
+  if (pluginHost.activeView.value) return true;
+  if (!centerKey.value) return false;
+  return centerTabsFor(centerKey.value).some((tab) => tab.kind === "file" || tab.kind === "diff");
+});
 /** The mobile home is the conversation list itself. The floating glass bar owns
  *  the top row; the list replaces the old empty landing that made people open a
  *  drawer to see their sessions. A plugin that explicitly overrides
@@ -1082,9 +1613,14 @@ function sameScope(left: ThreadScope, right: ThreadScope): boolean {
 function focus(index: number): void {
   if (index < 0 || index >= panes.value.length) return;
   focused.value = index;
+  syncActiveWindowKeyFromPanes();
 }
 
 function openScope(scope: ThreadScope, split = false, expectedAccountEpoch?: number): void {
+  if (!isMobile.value) {
+    openDesktopWindow(scope, expectedAccountEpoch);
+    return;
+  }
   const existing = panes.value.findIndex((candidate) => sameScope(candidate, scope));
   if (existing >= 0) {
     focus(existing);
@@ -1097,13 +1633,11 @@ function openScope(scope: ThreadScope, split = false, expectedAccountEpoch?: num
     panes.value = next;
   }
   store.rememberRecentThread(scope, undefined, expectedAccountEpoch);
-  if (isMobile.value) mobileSidebarOpen.value = false;
+  mobileSidebarOpen.value = false;
 }
 
 function threadRemoved(scope: ThreadScope): void {
-  dropLiveTerminals((entry) => entry.ownerKey === scopeKey(scope));
-  const index = panes.value.findIndex((candidate) => candidate.instanceId === scope.instanceId && candidate.threadId === scope.threadId);
-  if (index >= 0) closePane(index);
+  void closeWindowsNow([scope], { abortOnReleaseFailure: false });
 }
 
 function selectCenterTab(id: string): void {
@@ -1174,22 +1708,18 @@ function onFileDirty(dirty: boolean): void {
   setCenterTabDirty(centerKey.value, activeCenterTab.value.id, dirty);
 }
 
-function closePane(index: number): void {
-  const next = panes.value.filter((_, candidate) => candidate !== index);
-  panes.value = next;
-  if (next.length === 0) {
-    focused.value = 0;
-  } else if (index < focused.value) {
-    focused.value -= 1;
-  } else if (focused.value >= next.length) {
-    focused.value = next.length - 1;
+async function closePane(index: number): Promise<boolean> {
+  const scope = panes.value[index];
+  if (!scope) return false;
+  if (!isMobile.value && windowTabs.value.some((candidate) => sameScope(candidate, scope))) {
+    return requestCloseWindows([scopeKey(scope)]);
   }
+  if (!(await confirmDirtyScopes([scope]))) return false;
+  return closeWindowsNow([scope], { abortOnReleaseFailure: true });
 }
 
 function closeScope(scope: ThreadScope): void {
-  dropLiveTerminals((entry) => entry.ownerKey === scopeKey(scope));
-  const index = panes.value.findIndex((candidate) => sameScope(candidate, scope));
-  if (index >= 0) closePane(index);
+  void closeWindowsNow([scope], { abortOnReleaseFailure: false });
 }
 
 function onDragStart(index: number): void {
@@ -1205,6 +1735,7 @@ function onDrop(index: number): void {
   next.splice(index, 0, moved);
   panes.value = next;
   focused.value = index;
+  syncActiveWindowKeyFromPanes();
 }
 
 function openCreate(kind: CreateKind | null = defaultCreateKind.value, instanceId?: string): void {
@@ -1530,9 +2061,11 @@ function instanceChanged(): void {
 }
 
 function instanceRemoved(instanceId: string): void {
-  dropLiveTerminals((entry) => entry.scope.instanceId === instanceId);
-  panes.value = panes.value.filter((scope) => scope.instanceId !== instanceId);
-  focused.value = Math.max(0, Math.min(focused.value, panes.value.length - 1));
+  const targets = uniqueScopes([
+    ...windowTabs.value.filter((scope) => scope.instanceId === instanceId),
+    ...panes.value.filter((scope) => scope.instanceId === instanceId),
+  ]);
+  if (targets.length > 0) void closeWindowsNow(targets, { abortOnReleaseFailure: false });
   manageInstanceId.value = null;
   void store.loadRemoteInstances(true);
   void inbox.refresh();
@@ -1923,26 +2456,26 @@ onBeforeUnmount(() => {
             <PanelLeftClose v-if="sidebarVisible" :size="17" />
             <PanelLeftOpen v-else :size="17" />
           </button>
-          <span class="workbench-title" data-test="workbench-title">{{ activeTitle }}</span>
           <ConnectionBadge :status="connection.status.value" :locale="activeLocale" />
           <PluginSlot name="topbar.left" :context="workbenchContext" />
         </div>
 
-        <PluginSlot name="topbar.center" :context="workbenchContext">
-          <nav v-if="panes.length > 1" class="workbench-pane-tabs" :aria-label="t('openPanes')">
-          <button
-            v-for="(scope, index) in panes"
-            :key="scopeKey(scope)"
-            type="button"
-            class="workbench-pane-tab"
-            :class="{ active: focused === index }"
-            :data-test="`workbench-pane-tab-${index}`"
-            @click="focus(index)"
-          >
-            {{ store.pane(scope)?.thread?.title ?? scope.threadId }}
-          </button>
-          </nav>
-        </PluginSlot>
+        <div class="workbench-toolbar-center">
+          <PluginSlot name="topbar.center" :context="workbenchContext">
+            <WindowTabStrip
+              ref="windowTabStripRef"
+              :tabs="windowTabItems"
+              :active-key="activeWindowKey"
+              :locale="activeLocale"
+              :panel-id-for="windowPanelIdFor"
+              @select="activateWindowTab"
+              @close="closeWindowByKey"
+              @close-others="closeOtherWindows"
+              @close-all="closeAllWindows"
+              @reorder="onWindowReorder"
+            />
+          </PluginSlot>
+        </div>
 
         <div class="workbench-toolbar-group workbench-toolbar-actions">
           <!-- Icon-first chrome: every action is a compact glyph with a native
@@ -2263,7 +2796,13 @@ onBeforeUnmount(() => {
           </PluginSlot>
 
           <div class="workbench-split">
-          <div v-show="!rsbMaximized" class="workbench-conversation">
+          <div
+            v-show="!rsbMaximized"
+            class="workbench-conversation"
+            :role="activeWindowKey ? 'tabpanel' : undefined"
+            :id="activeWindowKey ? windowTabPanelId(activeWindowKey) : undefined"
+            :aria-labelledby="activeWindowKey ? windowTabButtonId(activeWindowKey) : undefined"
+          >
           <div v-if="pluginHost.activeView.value" ref="viewHost" class="workbench-plugin-view" data-test="plugin-view-surface" />
           <FileViewer
             v-else-if="centerFileVisible && !tool"
@@ -2519,7 +3058,7 @@ onBeforeUnmount(() => {
                   <div class="workbench-tool-panel" data-test="workbench-tool-panel-terminal">
                     <div class="workbench-tool-panel-body">
                       <slot v-if="$slots.terminal" name="terminal" :scope="entry.scope" />
-                      <ThreadTerminal v-else :store="store" :scope="entry.scope" :locale="activeLocale" />
+                      <ThreadTerminal v-else :ref="(instance) => setLiveTerminalRef(entry, instance)" :store="store" :scope="entry.scope" :locale="activeLocale" />
                     </div>
                   </div>
                 </div>
@@ -2915,6 +3454,12 @@ onBeforeUnmount(() => {
   gap: 0.125rem;
 }
 .workbench-toolbar-lead { flex: 0 1 auto; }
+.workbench-toolbar-center {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  min-width: 0;
+}
 /* The right group owns the edge. Frequent, unmistakable controls sit here;
    everything that is not needed right now lives one level down in ···. */
 .workbench-toolbar-actions {

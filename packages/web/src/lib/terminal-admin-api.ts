@@ -63,6 +63,60 @@ export interface TerminalDetachResult {
   controllerId?: string;
 }
 
+export type TerminalCloseOutcome = "closed" | "still-watched" | "absent" | "close-failed";
+
+export interface TerminalCloseIfUnwatchedResult {
+  sessionId: string;
+  viewerId?: string;
+  detached: boolean;
+  viewers: string[];
+  viewerCount: number;
+  controllerId?: string;
+  closed: boolean;
+  outcome: TerminalCloseOutcome;
+  error?: string;
+}
+
+/** Enough information to retry releasing a terminal after a failed close. */
+export interface TerminalCloseHandle {
+  kind: "plugin" | "core";
+  instanceId: string;
+  terminalId: string;
+  viewerId?: string;
+}
+
+export type TerminalReleaseResult =
+  | {
+      ok: true;
+      outcome: "closed" | "still-watched" | "absent" | "nothing";
+      closed: boolean;
+      viewerCount?: number;
+      viewers?: string[];
+      controllerId?: string;
+    }
+  | {
+      ok: false;
+      outcome: "close-failed" | "unavailable" | "failed";
+      error: string;
+      retryable: true;
+      handle: TerminalCloseHandle;
+    };
+
+export interface TerminalCleanupFailure {
+  handle: TerminalCloseHandle;
+  outcome: "close-failed" | "unavailable" | "failed";
+  error: string;
+}
+
+export interface TerminalCleanupResult {
+  closed: number;
+  stillWatched: number;
+  absent: number;
+  failures: TerminalCleanupFailure[];
+  lookupError?: string;
+  lookupUnavailable?: boolean;
+}
+
 export interface DirectoryEntry {
   name: string;
   path: string;
@@ -317,6 +371,152 @@ export async function terminalDetach(
   input: { instanceId: string; sessionId?: string; terminalId?: string; viewerId: string },
 ): Promise<PluginApiResult<Partial<TerminalDetachResult>>> {
   return callPlugin(caller, input.instanceId, "plugin.terminal.detach", { ...input });
+}
+
+export async function terminalCloseIfUnwatched(
+  caller: PluginRpcCaller,
+  input: { instanceId: string; sessionId?: string; terminalId?: string; viewerId?: string },
+): Promise<PluginApiResult<TerminalCloseIfUnwatchedResult>> {
+  const result = await callPlugin<Record<string, unknown>>(
+    caller,
+    input.instanceId,
+    "plugin.terminal.closeIfUnwatched",
+    { ...input },
+  );
+  if (!result.ok) return result;
+  const item = record(result.data);
+  const rawOutcome = text(item?.outcome);
+  if (rawOutcome !== "closed" && rawOutcome !== "still-watched" && rawOutcome !== "absent" && rawOutcome !== "close-failed") {
+    return { ok: false, unavailable: false, message: "terminal conditional close returned an invalid outcome" };
+  }
+  const viewers = strings(item?.viewers);
+  const sessionId = text(item?.sessionId) ?? input.sessionId ?? input.terminalId ?? "";
+  if (!sessionId) {
+    return { ok: false, unavailable: false, message: "terminal conditional close returned no session" };
+  }
+  return {
+    ok: true,
+    data: {
+      sessionId,
+      ...(text(item?.viewerId) ?? input.viewerId ? { viewerId: text(item?.viewerId) ?? input.viewerId } : {}),
+      detached: item?.detached === true,
+      viewers,
+      viewerCount: Math.max(0, number(item?.viewerCount) ?? viewers.length),
+      ...(text(item?.controllerId) ? { controllerId: text(item?.controllerId)! } : {}),
+      closed: item?.closed === true,
+      outcome: rawOutcome,
+      ...(text(item?.error) ? { error: text(item?.error)! } : {}),
+    },
+  };
+}
+
+/**
+ * Release one terminal through its owning path. Shared/plugin terminals use
+ * the plugin's synchronous conditional close; only a private core fallback is
+ * closed through terminal.close. Failure returns the handle needed to retry.
+ */
+export async function releaseTerminalHandle(
+  caller: PluginRpcCaller,
+  handle: TerminalCloseHandle,
+): Promise<TerminalReleaseResult> {
+  if (handle.kind === "core") {
+    try {
+      const response = await caller.rpc<{ ok?: boolean; error?: string }>(
+        "terminal.close",
+        { instanceId: handle.instanceId, terminalId: handle.terminalId },
+        { instanceId: handle.instanceId },
+      );
+      if (response?.ok === false) {
+        return {
+          ok: false,
+          outcome: "failed",
+          error: response.error || "Failed to close terminal",
+          retryable: true,
+          handle,
+        };
+      }
+      return { ok: true, outcome: "closed", closed: true };
+    } catch (error) {
+      return {
+        ok: false,
+        outcome: "failed",
+        error: error instanceof Error ? error.message : String(error),
+        retryable: true,
+        handle,
+      };
+    }
+  }
+  const result = await terminalCloseIfUnwatched(caller, {
+    instanceId: handle.instanceId,
+    sessionId: handle.terminalId,
+    ...(handle.viewerId !== undefined ? { viewerId: handle.viewerId } : {}),
+  });
+  if (!result.ok) {
+    return {
+      ok: false,
+      outcome: result.unavailable ? "unavailable" : "failed",
+      error: result.message,
+      retryable: true,
+      handle,
+    };
+  }
+  const data = result.data;
+  if (data.outcome === "close-failed") {
+    return {
+      ok: false,
+      outcome: "close-failed",
+      error: data.error ?? "Failed to close terminal",
+      retryable: true,
+      handle,
+    };
+  }
+  return {
+    ok: true,
+    outcome: data.outcome,
+    closed: data.closed,
+    viewerCount: data.viewerCount,
+    viewers: data.viewers,
+    ...(data.controllerId ? { controllerId: data.controllerId } : {}),
+  };
+}
+
+export async function closeUnwatchedThreadTerminals(
+  caller: PluginRpcCaller,
+  input: { instanceId: string; threadId: string },
+): Promise<TerminalCleanupResult> {
+  const summary: TerminalCleanupResult = { closed: 0, stillWatched: 0, absent: 0, failures: [] };
+  const result = await terminalSessions(caller, { instanceId: input.instanceId, threadId: input.threadId });
+  if (!result.ok) {
+    return {
+      ...summary,
+      ...(result.message ? { lookupError: result.message } : {}),
+      lookupUnavailable: result.unavailable,
+    };
+  }
+  for (const session of result.data.sessions) {
+    if (session.threadId !== input.threadId || !session.alive) continue;
+    const handle: TerminalCloseHandle = { kind: "plugin", instanceId: input.instanceId, terminalId: session.terminalId };
+    const close = await terminalCloseIfUnwatched(caller, { instanceId: input.instanceId, sessionId: session.terminalId });
+    if (!close.ok) {
+      summary.failures.push({
+        handle,
+        outcome: close.unavailable ? "unavailable" : "failed",
+        error: close.message,
+      });
+      continue;
+    }
+    if (close.data.outcome === "closed") summary.closed += 1;
+    else if (close.data.outcome === "still-watched") summary.stillWatched += 1;
+    else if (close.data.outcome === "absent") summary.absent += 1;
+    else {
+      summary.failures.push({
+        handle,
+        outcome: "close-failed",
+        error: close.data.error ?? "Failed to close terminal",
+      });
+    }
+  }
+  return summary;
 }
 
 export async function terminalWrite(

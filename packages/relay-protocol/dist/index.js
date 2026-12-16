@@ -1207,7 +1207,8 @@ var CORE_RPCS = {
     instanceId: idSchema,
     threadId: idSchema.optional(),
     cols: s.number().int().min(2).max(500).optional(),
-    rows: s.number().int().min(1).max(300).optional()
+    rows: s.number().int().min(1).max(300).optional(),
+    exclusive: s.boolean().optional()
   }), s.object({ terminalId: idSchema, generation: idSchema, cols: s.number().int().min(2).max(500), rows: s.number().int().min(1).max(300) })),
   "terminal.input": defineRpc("terminal.input", "terminal", s.object({
     instanceId: idSchema,

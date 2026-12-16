@@ -929,6 +929,7 @@ export declare const CORE_RPCS: {
         cols?: number | undefined;
         rows?: number | undefined;
         threadId?: string | undefined;
+        exclusive?: boolean | undefined;
     }>, Schema<{
         cols: number;
         rows: number;

@@ -9,11 +9,13 @@ import { resetRightSidebarStore, rightSidebarSession } from "../../thread/right-
 import { clearAllCenterTabs } from "../../lib/center-tabs";
 import {
   PERSISTED_EXPANDED_LIMIT,
+  deleteFilesPanelState,
   loadFilesPanelState,
   loadGitChangesPanelState,
   parseFilesPanelTabState,
   resetFilesPanelState,
   saveFilesPanelState,
+  saveGitChangesPanelState,
 } from "../../lib/files-panel-state";
 import { deferred, fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
 
@@ -181,6 +183,28 @@ describe("files panel state cache (LRU)", () => {
     expect(loadFilesPanelState("acct-b", "i1:t1")).toBeUndefined();
     expect(loadFilesPanelState("", "i1:t1")).toEqual({ root: "/anon" });
     expect(loadFilesPanelState("__anonymous__", "i1:t1")).toEqual({ root: "/anon" });
+  });
+
+  it("deletes both files and git snapshots for one namespace and scope only", () => {
+    saveFilesPanelState("local", "i1:t1", { root: "/a" } as never);
+    saveGitChangesPanelState("local", "i1:t1", { query: "a" } as never);
+    saveFilesPanelState("local", "i1:t2", { root: "/b" } as never);
+    saveGitChangesPanelState("local", "i1:t2", { query: "b" } as never);
+    saveFilesPanelState("other", "i1:t1", { root: "/other" } as never);
+    saveGitChangesPanelState("other", "i1:t1", { query: "other" } as never);
+
+    deleteFilesPanelState("local", "i1:t1");
+    expect(loadFilesPanelState("local", "i1:t1")).toBeUndefined();
+    expect(loadGitChangesPanelState("local", "i1:t1")).toBeUndefined();
+    expect(loadFilesPanelState("local", "i1:t2")).toEqual({ root: "/b" });
+    expect(loadGitChangesPanelState("local", "i1:t2")).toEqual({ query: "b" });
+    expect(loadFilesPanelState("other", "i1:t1")).toEqual({ root: "/other" });
+    expect(loadGitChangesPanelState("other", "i1:t1")).toEqual({ query: "other" });
+
+    saveFilesPanelState("local", "i1:t1", { root: "/fresh" } as never);
+    saveGitChangesPanelState("local", "i1:t1", { query: "fresh" } as never);
+    expect(loadFilesPanelState("local", "i1:t1")).toEqual({ root: "/fresh" });
+    expect(loadGitChangesPanelState("local", "i1:t1")).toEqual({ query: "fresh" });
   });
 
   it("parses persisted tab state defensively", () => {

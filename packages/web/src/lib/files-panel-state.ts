@@ -74,6 +74,10 @@ class LruMap<T> {
     }
   }
 
+  delete(key: string): void {
+    this.entries.delete(key);
+  }
+
   clear(): void {
     this.entries.clear();
   }
@@ -110,6 +114,13 @@ export function saveGitChangesPanelState(
   snapshot: GitChangesPanelSnapshot,
 ): void {
   gitStates.set(cacheKey(namespace, scopeKey), snapshot);
+}
+
+/** Forget one conversation's cached file tree and Git panel, both panels. */
+export function deleteFilesPanelState(namespace: string | null | undefined, scopeKey: string): void {
+  const key = cacheKey(namespace, scopeKey);
+  filesStates.delete(key);
+  gitStates.delete(key);
 }
 
 /** Test hook: forget every cached session (both panels). */

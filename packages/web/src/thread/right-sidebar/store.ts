@@ -403,6 +403,15 @@ export function rightSidebarTabForScope(
   );
 }
 
+/** Forget one conversation's sidebar in memory and in the persisted bucket. */
+export function deleteRightSidebarSession(scopeKey: string): void {
+  hydrate();
+  const key = scopeKey || EMPTY_SCOPE_KEY;
+  if (!(key in sessions)) return;
+  delete sessions[key];
+  persist();
+}
+
 /** Test seam: forget every in-memory session (localStorage is left to the test). */
 export function resetRightSidebarStore(): void {
   for (const key of Object.keys(sessions)) delete sessions[key];

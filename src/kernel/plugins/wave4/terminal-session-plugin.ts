@@ -118,6 +118,28 @@ const detachRpc = defineRpc(
   }),
 );
 
+const closeIfUnwatchedRpc = defineRpc(
+  "plugin.terminal.closeIfUnwatched",
+  "terminal",
+  s.object({
+    instanceId: s.string().min(1).max(200),
+    sessionId: s.string().min(1).max(200).optional(),
+    terminalId: s.string().min(1).max(200).optional(),
+    viewerId: s.string().min(1).max(200).optional(),
+  }),
+  s.object({
+    sessionId: s.string().min(1).max(200),
+    viewerId: s.string().max(200).optional(),
+    detached: s.boolean(),
+    viewers: s.array(s.string().max(200)).max(MAX_VIEWERS),
+    viewerCount: s.number().int().min(0),
+    controllerId: s.string().max(200).optional(),
+    closed: s.boolean(),
+    outcome: s.enum("closed", "still-watched", "absent", "close-failed"),
+    error: s.string().max(1000).optional(),
+  }),
+);
+
 const writeRpc = defineRpc(
   "plugin.terminal.write",
   "terminal",
@@ -345,6 +367,60 @@ export const terminalSessionPlugin: KernelPlugin<TerminalSessionPluginOptions> =
       viewerCount: current.viewerCount,
       ...(current.controllerId ? { controllerId: current.controllerId } : {}),
     };
+  });
+
+  ctx.rpc.register(closeIfUnwatchedRpc, async (input) => {
+    assertLocalInstance(input.instanceId, instanceOf(options));
+    const sessionId = sessionIdOf(input);
+    const active = service();
+
+    // This whole handler section is synchronous: detaching the caller, checking
+    // whether anyone else is attached, and closing the PTY happen in one turn of
+    // the event loop. Another device cannot attach between the check and close.
+    let state = viewers.get(sessionId);
+    let detached = false;
+    if (input.viewerId !== undefined && state) {
+      detached = state.viewers.delete(input.viewerId);
+      if (state.controllerId === input.viewerId) {
+        state.controllerId = state.viewers.values().next().value;
+      }
+    }
+    if (state && state.viewers.size === 0) {
+      viewers.delete(sessionId);
+      state = undefined;
+    }
+    const remainingViewers = state ? [...state.viewers].sort() : [];
+    const controllerId = state?.controllerId && state.viewers.has(state.controllerId)
+      ? state.controllerId
+      : undefined;
+    const base = {
+      sessionId,
+      ...(input.viewerId !== undefined ? { viewerId: input.viewerId } : {}),
+      detached,
+      viewers: remainingViewers,
+      viewerCount: remainingViewers.length,
+      ...(controllerId ? { controllerId } : {}),
+    };
+
+    const live = liveSessions();
+    if (live && !live.some((session) => session.terminalId === sessionId)) {
+      viewers.delete(sessionId);
+      return { ...base, closed: false, outcome: "absent" as const };
+    }
+    if (remainingViewers.length > 0) {
+      return { ...base, closed: false, outcome: "still-watched" as const };
+    }
+    try {
+      active.close(sessionId);
+    } catch (error) {
+      return {
+        ...base,
+        closed: false,
+        outcome: "close-failed" as const,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+    return { ...base, closed: true, outcome: "closed" as const };
   });
 
   ctx.rpc.register(writeRpc, async (input) => {
