@@ -1172,6 +1172,7 @@ function closePane(index: number): void {
 }
 
 function closeScope(scope: ThreadScope): void {
+  dropLiveTerminals((entry) => entry.ownerKey === scopeKey(scope));
   const index = panes.value.findIndex((candidate) => sameScope(candidate, scope));
   if (index >= 0) closePane(index);
 }
@@ -1514,6 +1515,7 @@ function instanceChanged(): void {
 }
 
 function instanceRemoved(instanceId: string): void {
+  dropLiveTerminals((entry) => entry.scope.instanceId === instanceId);
   panes.value = panes.value.filter((scope) => scope.instanceId !== instanceId);
   focused.value = Math.max(0, Math.min(focused.value, panes.value.length - 1));
   manageInstanceId.value = null;

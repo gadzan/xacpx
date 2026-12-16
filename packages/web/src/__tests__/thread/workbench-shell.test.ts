@@ -26,6 +26,7 @@ vi.mock("../../lib/pwa-update", async () => {
 });
 import WorkbenchShell from "../../thread/WorkbenchShell.vue";
 import ThreadPane from "../../thread/ThreadPane.vue";
+import ManageInstanceDialog from "../../components/ManageInstanceDialog.vue";
 import PluginSlot from "../../thread/PluginSlot.vue";
 import ToastHost from "../../components/ToastHost.vue";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost, type WebPluginManifest, type WorkbenchUI } from "../../thread/plugin-ui";
@@ -520,6 +521,85 @@ describe("WorkbenchShell", () => {
     expect(fake.calls.filter((call) => call.name === "terminal.close").length).toBe(1);
     expect(wrapper.find('[data-test="thread-terminal"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="right-sidebar"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("releases only the deleted conversation's live terminal on ThreadPane deleted", async () => {
+    const { fake, wrapper } = await mountShell();
+    const opensFor = (threadId: string) => fake.calls.filter(
+      (call) => call.name === "terminal.open" && (call.input as { threadId?: string }).threadId === threadId,
+    ).length;
+    const closesFor = (terminalId: string) => fake.calls.filter(
+      (call) => call.name === "terminal.close" && (call.input as { terminalId?: string }).terminalId === terminalId,
+    ).length;
+
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    await wrapper.get('[data-test="thread-row-t2"] .thread-row-main').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="thread-terminal"]')).toHaveLength(2);
+    expect(opensFor("t1")).toBe(1);
+    expect(opensFor("t2")).toBe(1);
+
+    await wrapper.get('[data-test="thread-row-t1"] .thread-row-main').trigger("click");
+    await flushPromises();
+    wrapper.findComponent(ThreadPane).vm.$emit("deleted", { instanceId: "i1", threadId: "t1" });
+    await flushPromises();
+    await flushPromises();
+
+    expect(closesFor("term-i1-t1")).toBe(1);
+    expect(closesFor("term-i1-t2")).toBe(0);
+    expect(wrapper.findAll('[data-test="thread-terminal"]')).toHaveLength(1);
+    expect(wrapper.get('[data-test="thread-terminal"]').isVisible()).toBe(false);
+
+    // t2 keeps its own live terminal: coming back to it does not reconnect.
+    await wrapper.get('[data-test="thread-row-t2"] .thread-row-main').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(opensFor("t2")).toBe(1);
+    expect(closesFor("term-i1-t2")).toBe(0);
+    expect(wrapper.get('[data-test="thread-terminal"]').isVisible()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("releases only the removed instance's live terminals", async () => {
+    const { fake, wrapper } = await mountShell();
+    const closesFor = (terminalId: string) => fake.calls.filter(
+      (call) => call.name === "terminal.close" && (call.input as { terminalId?: string }).terminalId === terminalId,
+    ).length;
+    const opensFor = (threadId: string) => fake.calls.filter(
+      (call) => call.name === "terminal.open" && (call.input as { threadId?: string }).threadId === threadId,
+    ).length;
+
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    wrapper.findComponent(ToastHost).vm.$emit("open-scope", { instanceId: "i2", threadId: "r1" });
+    await flushPromises();
+    await flushPromises();
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(opensFor("t1")).toBe(1);
+    expect(opensFor("r1")).toBe(1);
+    expect(wrapper.findAll('[data-test="thread-terminal"]')).toHaveLength(2);
+
+    await openMore(wrapper);
+    await wrapper.get('[data-test="workbench-manage-instance"]').trigger("click");
+    await flushPromises();
+    wrapper.findComponent(ManageInstanceDialog).vm.$emit("removed", "i1");
+    await flushPromises();
+    await flushPromises();
+
+    expect(closesFor("term-i1-t1")).toBe(1);
+    expect(closesFor("term-i2-r1")).toBe(0);
+    expect(wrapper.findAll('[data-test="thread-terminal"]')).toHaveLength(1);
+    expect(wrapper.get('[data-test="thread-terminal"]').isVisible()).toBe(true);
+    expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="terminal"]').attributes("aria-selected")).toBe("true");
     wrapper.unmount();
   });
 

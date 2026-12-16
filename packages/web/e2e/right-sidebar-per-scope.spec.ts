@@ -132,6 +132,7 @@ test("restores sidebar tabs per conversation and lazily reopens only the active 
   await expect(page.getByTestId("workbench-shell")).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId("thread-row-t1")).toBeAttached();
   const opensAfterReload = calls(hub, "terminal.open").length;
+  const releasesAfterReload = releases(hub).length;
   expect(releasesBeforeReload).toBe(0);
 
   await openThread(page, "t2");
@@ -157,9 +158,10 @@ test("restores sidebar tabs per conversation and lazily reopens only the active 
   await openThread(page, "t1");
   await expect(page.getByTestId("thread-terminal")).toBeVisible();
   expect(calls(hub, "terminal.open")).toHaveLength(opensAfterT1);
-  expect(releases(hub)).toHaveLength(0);
+  expect(releases(hub)).toHaveLength(releasesAfterReload);
 
+  const releasesBeforeClose = releases(hub).length;
   await page.locator('[data-test="right-sidebar-tab"][data-kind="terminal"] [data-test="right-sidebar-tab-close"]').click();
-  await expect.poll(() => releases(hub).length).toBe(1);
+  await expect.poll(() => releases(hub).length).toBe(releasesBeforeClose + 1);
   await expect(page.getByTestId("thread-terminal")).toHaveCount(0);
 });
