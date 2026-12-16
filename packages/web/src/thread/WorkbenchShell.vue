@@ -360,14 +360,9 @@ let touchStartX = 0;
 let touchStartY = 0;
 
 const activeScope = computed(() => panes.value[focused.value] ?? null);
-/**
- * Scopes that have had a terminal in this drawer session, in first-open
- * order. Each keeps its own `ThreadTerminal` mounted (fixed scope, shown
- * with `v-show`), so switching conversations only swaps which one is
- * visible — it never reopens the previous terminal's frontend. The list
- * lives only while the terminal drawer is up: leaving it unmounts every
- * instance, and each unmount releases its own backend.
- */
+/** Mobile terminal drawer: scopes that have had a terminal in this drawer
+ *  session, in first-open order. Leaving the drawer unmounts and releases
+ *  every instance; desktop uses the per-conversation sidebar instead. */
 const terminalScopes = ref<ThreadScope[]>([]);
 /** Select a terminal tab's conversation. Reuses the pane opener, so an
  *  already-open pane is only focused (the tab just swaps `v-show`); a scope
@@ -384,94 +379,116 @@ function closeTerminalTab(scope: ThreadScope): void {
   // this only swaps `v-show` — no reopen). Nothing left: stay put.
   if (wasActive && terminalScopes.value[0]) focusScope(terminalScopes.value[0]);
 }
-/** Right sidebar: scope-owned tabs (files now; reviews/team in later waves)
- *  live in the per-conversation store. Terminals are live processes, so they
- *  form a global tab group that survives switching conversations — a running
- *  shell is never torn down because the reader looked at another chat. Every
- *  tab body stays mounted (`v-show`) until its tab is closed. */
+/** Right sidebar: every conversation owns its tabs and open state in the
+ *  per-conversation store, terminals included. Desktop live terminal instances
+ *  are mounted lazily into a persistent slot in the shell and kept alive
+ *  across conversation switches until their own tab is explicitly closed. */
+interface LiveTerminal {
+  tabId: string;
+  ownerKey: string;
+  scope: ThreadScope;
+}
+const liveTerminals = ref<LiveTerminal[]>([]);
 const rsbKey = computed(() => (activeScope.value ? scopeKey(activeScope.value) : EMPTY_SCOPE_KEY));
 const rsbSession = computed(() => rightSidebarSession(rsbKey.value));
 const scopeTabs = computed(() => rsbSession.value.tabs);
-const activeTerminalId = ref<string | null>(null);
 /** The sidebar's persisted tabs and live terminals belong to the signed-in
  *  account: follow the same namespace the rest of the workbench switches on.
- *  A real switch drops the outgoing memory tabs (saved in its own bucket) and
- *  the terminal tabs, which point at the previous account's conversations. */
+ *  A real switch drops the outgoing memory tabs and the live terminal pool. */
 setRightSidebarAccount(store.recentNamespace());
 watch(() => store.recentNamespace(), (namespace) => {
   setRightSidebarAccount(namespace);
   terminalScopes.value = [];
-  activeTerminalId.value = null;
+  liveTerminals.value = [];
 });
-const terminalTabs = computed<RightSidebarTabState[]>(() => terminalScopes.value.map((scope) => {
-  const key = scopeKey(scope);
-  return {
-    id: `terminal:${key}`,
-    kind: "terminal" as const,
-    title: store.pane(scope)?.thread?.title ?? scope.threadId,
-    state: { scopeKey: key, instanceId: scope.instanceId, threadId: scope.threadId },
-  };
-}));
-const rsbTabs = computed<RightSidebarTabState[]>(() => [...scopeTabs.value, ...terminalTabs.value]);
+watch(isMobile, (mobile) => {
+  if (mobile) liveTerminals.value = [];
+}, { immediate: true });
+const rsbTabs = computed<RightSidebarTabState[]>(() => scopeTabs.value);
 const rsbActiveTabId = computed(() => {
-  const active = activeTerminalId.value;
-  if (active && terminalTabs.value.some((tab) => tab.id === active)) return active;
-  const scopeActive = rsbSession.value.activeTabId;
-  if (scopeActive && scopeTabs.value.some((tab) => tab.id === scopeActive)) return scopeActive;
-  // Closing the last scope tab must reveal the terminal tabs that remain: the
-  // panel never sits there with every body hidden.
-  return terminalTabs.value[0]?.id ?? null;
+  const active = rsbSession.value.activeTabId;
+  if (active && scopeTabs.value.some((tab) => tab.id === active)) return active;
+  return scopeTabs.value[0]?.id ?? null;
 });
+const activeRsbTab = computed(() => rsbTabs.value.find((tab) => tab.id === rsbActiveTabId.value) ?? null);
 const rsbOpen = computed(() => !isMobile.value && rsbSession.value.open && rsbTabs.value.length > 0);
 const rsbMaximized = computed(() => rsbOpen.value && rsbSession.value.maximized);
 const rsbWidth = computed(() => clampRightSidebarWidth(rsbSession.value.width, rightSidebarViewport.value));
-/** The reader's own choice, set only by explicit open/collapse actions. A
- *  conversation switch carries it; nothing else may override a collapse. */
-const rsbWantedOpen = ref(false);
 function openRightSidebarPanel(): void {
-  rsbWantedOpen.value = true;
   setRightSidebarOpen(rsbKey.value, true);
 }
 function collapseRightSidebarPanel(): void {
-  rsbWantedOpen.value = false;
   setRightSidebarOpen(rsbKey.value, false);
 }
 const filesTabOpen = computed(() => rsbOpen.value && scopeTabs.value.some((tab) => tab.kind === "file-browser"));
+
+/** A terminal tab is owned only when its state names a consistent conversation. */
+function terminalTabOwner(tab: RightSidebarTabState): { key: string; scope: ThreadScope } | null {
+  if (tab.kind !== "terminal") return null;
+  const { scopeKey: rawKey, instanceId, threadId } = tab.state;
+  if (typeof rawKey !== "string" || !rawKey) return null;
+  if (typeof instanceId !== "string" || !instanceId) return null;
+  if (typeof threadId !== "string" || !threadId) return null;
+  if (rawKey !== `${instanceId}:${threadId}`) return null;
+  return { key: rawKey, scope: { instanceId, threadId } };
+}
+function terminalTabForConversation(key: string): RightSidebarTabState | undefined {
+  return rightSidebarSession(key).tabs.find((tab) => terminalTabOwner(tab)?.key === key);
+}
 const terminalTabOpen = computed(() => {
   if (isMobile.value) return tool.value === "terminal";
   const scope = activeScope.value;
-  return Boolean(scope && rsbOpen.value && activeTerminalId.value === `terminal:${scopeKey(scope)}`);
+  const tab = activeRsbTab.value;
+  return Boolean(scope && rsbOpen.value && tab?.kind === "terminal"
+    && terminalTabOwner(tab)?.key === scopeKey(scope));
 });
 
-function terminalScopeForTab(tab: RightSidebarTabState): ThreadScope | null {
-  const key = typeof tab.state.scopeKey === "string" ? tab.state.scopeKey : "";
-  return terminalScopes.value.find((scope) => scopeKey(scope) === key) ?? null;
-}
-
-/** Open (or focus) this conversation's terminal without disturbing the chat. */
+/** Open (or focus) this conversation's own terminal tab without disturbing the chat. */
 function openTerminalFor(scope: ThreadScope): void {
   const key = scopeKey(scope);
-  if (!terminalScopes.value.some((item) => scopeKey(item) === key)) {
-    terminalScopes.value = [...terminalScopes.value, { instanceId: scope.instanceId, threadId: scope.threadId }];
+  const existing = terminalTabForConversation(key);
+  if (existing) {
+    activateRightSidebarTab(key, existing.id);
+    return;
   }
-  activeTerminalId.value = `terminal:${key}`;
-  openRightSidebarPanel();
+  const title = store.pane(scope)?.thread?.title
+    ?? store.threadsFor(scope.instanceId).find((thread) => thread.id === scope.threadId)?.title
+    ?? scope.threadId;
+  addRightSidebarTab(key, "terminal", {
+    title,
+    state: { scopeKey: key, instanceId: scope.instanceId, threadId: scope.threadId },
+  });
 }
 
-/** Closing one terminal tab releases only that scope: its `ThreadTerminal`
- *  unmounts (and closes its backend) while the others keep running. */
-function closeTerminalTabById(tabId: string): void {
-  const key = tabId.startsWith("terminal:") ? tabId.slice("terminal:".length) : "";
-  terminalScopes.value = terminalScopes.value.filter((scope) => scopeKey(scope) !== key);
-  if (activeTerminalId.value === tabId) {
-    const next = terminalScopes.value[0];
-    activeTerminalId.value = next ? `terminal:${scopeKey(next)}` : null;
-  }
-  if (!rsbTabs.value.length) collapseRightSidebarPanel();
+/** Lazy activation: only a terminal tab that is actually desktop-visible-active
+ *  gets a mounted `ThreadTerminal`; restored conversations do not open PTYs. */
+watch(
+  () => {
+    if (isMobile.value || !rsbOpen.value) return null;
+    const tab = activeRsbTab.value;
+    if (!tab) return null;
+    const owner = terminalTabOwner(tab);
+    if (!owner || owner.key !== rsbKey.value) return null;
+    return { tabId: tab.id, ownerKey: owner.key, scope: owner.scope };
+  },
+  (target) => {
+    if (!target) return;
+    if (liveTerminals.value.some((entry) => entry.ownerKey === target.ownerKey && entry.tabId === target.tabId)) return;
+    liveTerminals.value = [...liveTerminals.value, target];
+  },
+  { immediate: true },
+);
+
+function dropLiveTerminals(predicate: (entry: LiveTerminal) => boolean): void {
+  const next = liveTerminals.value.filter((entry) => !predicate(entry));
+  if (next.length !== liveTerminals.value.length) liveTerminals.value = next;
+}
+function releaseConversationTerminals(ownerKey: string, keepTabId?: string): void {
+  dropLiveTerminals((entry) => entry.ownerKey === ownerKey && entry.tabId !== keepTabId);
 }
 
-/** Topbar terminal: desktop opens a sidebar tab beside the chat; mobile keeps
- *  the full-height drawer it has always had. */
+/** Topbar terminal: desktop operates on this conversation's own tab; mobile
+ *  keeps the full-height drawer it has always had. */
 function toggleTerminal(): void {
   if (isMobile.value) {
     openTool("terminal");
@@ -479,15 +496,14 @@ function toggleTerminal(): void {
   }
   const scope = activeScope.value;
   if (!scope) return;
-  const id = `terminal:${scopeKey(scope)}`;
-  const open = terminalScopes.value.some((item) => scopeKey(item) === scopeKey(scope));
-  if (open && rsbOpen.value && activeTerminalId.value === id) {
-    closeTerminalTabById(id);
+  const key = scopeKey(scope);
+  const tab = terminalTabForConversation(key);
+  if (tab && rsbOpen.value && rsbActiveTabId.value === tab.id) {
+    onRsbClose(tab.id);
     return;
   }
-  if (open) {
-    activeTerminalId.value = id;
-    openRightSidebarPanel();
+  if (tab) {
+    activateRightSidebarTab(key, tab.id);
     return;
   }
   openTerminalFor(scope);
@@ -504,9 +520,6 @@ function toggleFiles(): void {
     onRsbClose(tab.id);
     return;
   }
-  // Focusing a scope-owned tab takes the highlight off whichever terminal tab
-  // was showing: one active tab at a time, always the one just asked for.
-  activeTerminalId.value = null;
   addOrFocusSingletonTab(rsbKey.value, "file-browser");
   openRightSidebarPanel();
 }
@@ -520,16 +533,6 @@ function toggleRightSidebar(): void {
     collapseRightSidebarPanel();
     return;
   }
-  // Reopen the tab that was active before collapse when it is still valid for
-  // this conversation. Scope tabs already live in this conversation's store;
-  // terminal tabs are global, so only this conversation's own terminal counts
-  // here. A closed or missing target falls back to the existing Files default.
-  const ownTerminal = terminalTabs.value.find((tab) => tab.id === `terminal:${rsbKey.value}`);
-  if (ownTerminal && activeTerminalId.value === ownTerminal.id) {
-    openRightSidebarPanel();
-    return;
-  }
-  activeTerminalId.value = null;
   const activeScopeId = rsbSession.value.activeTabId;
   if (activeScopeId && scopeTabs.value.some((tab) => tab.id === activeScopeId)) {
     openRightSidebarPanel();
@@ -541,75 +544,35 @@ function toggleRightSidebar(): void {
     openRightSidebarPanel();
     return;
   }
-  if (ownTerminal) {
-    activeTerminalId.value = ownTerminal.id;
-    openRightSidebarPanel();
-    return;
-  }
   addOrFocusSingletonTab(rsbKey.value, "file-browser");
   openRightSidebarPanel();
 }
 
 function onRsbActivate(tabId: string): void {
-  if (tabId.startsWith("terminal:")) {
-    activeTerminalId.value = tabId;
-    openRightSidebarPanel();
-    return;
-  }
-  activeTerminalId.value = null;
   activateRightSidebarTab(rsbKey.value, tabId);
 }
 
 function onRsbClose(tabId: string): void {
   clearTeamActivation(tabId);
-  if (tabId.startsWith("terminal:")) {
-    closeTerminalTabById(tabId);
-    return;
-  }
+  dropLiveTerminals((entry) => entry.ownerKey === rsbKey.value && entry.tabId === tabId);
   closeRightSidebarTab(rsbKey.value, tabId);
   if (!rsbTabs.value.length) collapseRightSidebarPanel();
 }
 
 function onRsbCloseOthers(tabId: string): void {
-  if (tabId.startsWith("terminal:")) {
-    const kept = terminalScopes.value.find((scope) => `terminal:${scopeKey(scope)}` === tabId);
-    terminalScopes.value = kept ? [kept] : [];
-    activeTerminalId.value = kept ? tabId : null;
-    closeAllRightSidebarTabs(rsbKey.value);
-  } else {
-    closeOtherRightSidebarTabs(rsbKey.value, tabId);
-    terminalScopes.value = [];
-    activeTerminalId.value = null;
-  }
+  closeOtherRightSidebarTabs(rsbKey.value, tabId);
+  releaseConversationTerminals(rsbKey.value, tabId);
   if (!rsbTabs.value.length) collapseRightSidebarPanel();
 }
 
 function onRsbCloseAll(): void {
   closeAllRightSidebarTabs(rsbKey.value);
-  terminalScopes.value = [];
-  activeTerminalId.value = null;
+  releaseConversationTerminals(rsbKey.value);
   collapseRightSidebarPanel();
 }
 
-/** Reorders inside a group: scope tabs keep their store order, terminals keep
- *  the live order. Dragging across the two groups is a no-op, never a jump. */
 function onRsbReorder(payload: { from: number; to: number }): void {
-  const tabs = rsbTabs.value;
-  const from = tabs[payload.from];
-  const to = tabs[payload.to];
-  if (!from || !to) return;
-  const fromTerminal = from.id.startsWith("terminal:");
-  if (fromTerminal !== to.id.startsWith("terminal:")) return;
-  if (!fromTerminal) {
-    reorderRightSidebarTabs(rsbKey.value, payload.from, payload.to);
-    return;
-  }
-  const ordered = [...terminalScopes.value];
-  const offset = scopeTabs.value.length;
-  const [moved] = ordered.splice(payload.from - offset, 1);
-  if (!moved) return;
-  ordered.splice(payload.to - offset, 0, moved);
-  terminalScopes.value = ordered;
+  reorderRightSidebarTabs(rsbKey.value, payload.from, payload.to);
 }
 
 function onRsbAdd(kind: RightSidebarTabKind): void {
@@ -620,7 +583,6 @@ function onRsbAdd(kind: RightSidebarTabKind): void {
     return;
   }
   // Singleton kinds focus the tab they already own; the rest stack.
-  activeTerminalId.value = null;
   if (getTabKind(kind)?.singleton) addOrFocusSingletonTab(rsbKey.value, kind);
   else addRightSidebarTab(rsbKey.value, kind);
   openRightSidebarPanel();
@@ -656,7 +618,6 @@ function openSplitThread(scope: ThreadScope): void {
   const key = rsbKey.value;
   const existing = rsbTabs.value.find((tab) => tab.kind === "split-thread"
     && tab.state.instanceId === scope.instanceId && tab.state.threadId === scope.threadId);
-  activeTerminalId.value = null;
   if (existing) {
     activateRightSidebarTab(key, existing.id);
   } else {
@@ -778,14 +739,12 @@ function openTeamHost(scope: ThreadScope): boolean {
   const key = scopeKey(scope);
   if (isMobile.value) {
     if (!activeScope.value || scopeKey(activeScope.value) !== key) openScope(scope);
-    activeTerminalId.value = null;
     teamActivationSeq += 1;
     mobileTeamToken.value = teamActivationSeq;
     mobileTeamOpen.value = true;
     return true;
   }
   if (!activeScope.value || scopeKey(activeScope.value) !== key) openScope(scope);
-  activeTerminalId.value = null;
   const existing = rightSidebarSession(key).tabs.find((tab) => tab.kind === "team");
   const tabId = existing
     ? (activateRightSidebarTab(key, existing.id), existing.id)
@@ -845,30 +804,6 @@ watch(
   { immediate: true },
 );
 
-/** While a terminal is up and the panel is open, switching conversation gives
- *  the new chat its own terminal tab (keeping the previous ones running). A
- *  collapsed panel is the reader's choice: it stays collapsed, starts nothing,
- *  and only an explicit Files/Terminal/Panel press brings it back. */
-watch(
-  () => (isMobile.value ? null : activeScope.value ? scopeKey(activeScope.value) : null),
-  (key, previous) => {
-    if (!key) return;
-    if (previous === undefined) {
-      // First run: adopt whatever this conversation had persisted.
-      rsbWantedOpen.value = rsbSession.value.open;
-      return;
-    }
-    if (!rsbWantedOpen.value) return;
-    setRightSidebarOpen(key, true);
-    if (!terminalScopes.value.length) return;
-    if (!terminalScopes.value.some((scope) => scopeKey(scope) === key)) {
-      const scope = activeScope.value;
-      if (!scope) return;
-      terminalScopes.value = [...terminalScopes.value, { instanceId: scope.instanceId, threadId: scope.threadId }];
-    }
-    activeTerminalId.value = `terminal:${key}`;
-  },
-);
 const slots = useSlots();
 /** Whether this instance can actually produce a desktop picture right now. */
 const desktopStreamDecision = ref<DesktopEntryDecision | null>(null);
@@ -1151,6 +1086,7 @@ function openScope(scope: ThreadScope, split = false, expectedAccountEpoch?: num
 }
 
 function threadRemoved(scope: ThreadScope): void {
+  dropLiveTerminals((entry) => entry.ownerKey === scopeKey(scope));
   const index = panes.value.findIndex((candidate) => candidate.instanceId === scope.instanceId && candidate.threadId === scope.threadId);
   if (index >= 0) closePane(index);
 }
@@ -2440,7 +2376,7 @@ onBeforeUnmount(() => {
           </template>
           </div>
           <RightSidebarShell
-            v-if="!isMobile && rsbTabs.length > 0"
+            v-if="!isMobile && (rsbTabs.length > 0 || liveTerminals.length > 0)"
             v-show="rsbOpen"
             :tabs="rsbTabs"
             :active-tab-id="rsbActiveTabId"
@@ -2475,15 +2411,7 @@ onBeforeUnmount(() => {
                   @deleted-path="removeCenterPaths(centerKey, $event)"
                 />
               </div>
-              <div v-else-if="tab.kind === 'terminal'" class="workbench-tool-panel" data-test="workbench-tool-panel-terminal">
-                <div class="workbench-tool-panel-body">
-                  <template v-for="scope in [terminalScopeForTab(tab)]" :key="tab.id">
-                    <slot v-if="$slots.terminal && scope" name="terminal" :scope="scope" />
-                    <ThreadTerminal v-else-if="scope" :store="store" :scope="scope" :locale="activeLocale" />
-                    <p v-else class="workbench-tool-panel-note">{{ ui('该会话的终端已关闭。', 'This conversation’s terminal is closed.') }}</p>
-                  </template>
-                </div>
-              </div>
+              <div v-else-if="tab.kind === 'terminal'" class="workbench-tool-panel" aria-hidden="true"></div>
               <div v-else-if="tab.kind === 'review'" class="rsb-tab-body" data-test="right-sidebar-review">
                 <ReviewTabBody
                   :store="store"
@@ -2556,6 +2484,26 @@ onBeforeUnmount(() => {
               </div>
               <div v-else class="workbench-tool-panel" data-test="right-sidebar-placeholder">
                 <p class="workbench-tool-panel-note">{{ ui('这个标签页尚未接入。', 'This tab is not wired up yet.') }}</p>
+              </div>
+            </template>
+            <template #terminals>
+              <div v-if="liveTerminals.length" class="rsb-live-terminals" data-test="live-terminals">
+                <div
+                  v-for="entry in liveTerminals"
+                  :key="`${entry.ownerKey}:${entry.tabId}`"
+                  v-show="rsbOpen && entry.ownerKey === rsbKey && entry.tabId === rsbActiveTabId"
+                  class="rsb-live-terminal"
+                  data-test="live-terminal"
+                  :data-tab-id="entry.tabId"
+                  :data-owner-key="entry.ownerKey"
+                >
+                  <div class="workbench-tool-panel" data-test="workbench-tool-panel-terminal">
+                    <div class="workbench-tool-panel-body">
+                      <slot v-if="$slots.terminal" name="terminal" :scope="entry.scope" />
+                      <ThreadTerminal v-else :store="store" :scope="entry.scope" :locale="activeLocale" />
+                    </div>
+                  </div>
+                </div>
               </div>
             </template>
           </RightSidebarShell>
@@ -3273,6 +3221,27 @@ onBeforeUnmount(() => {
   min-height: 0;
   min-width: 0;
   flex-direction: column;
+}
+/* Live terminals sit in one persistent overlay inside the sidebar body. Each
+   conversation's ThreadTerminal stays mounted in place; switching tabs or
+   conversations only toggles its wrapper's display. */
+.rsb-live-terminals {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  pointer-events: none;
+}
+.rsb-live-terminal {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  pointer-events: auto;
 }
 .workbench-tool-panel-note {
   margin: 0;
