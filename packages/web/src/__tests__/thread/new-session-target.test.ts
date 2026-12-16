@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from "pinia";
 import ThreadDialog from "../../thread/ThreadDialog.vue";
 import ThreadPane from "../../thread/ThreadPane.vue";
 import PendingSwitchStrip from "../../components/PendingSwitchStrip.vue";
+import ThreadTimeline from "../../thread/ThreadTimeline.vue";
 import { createThreadEngine, type ThreadScope } from "../../thread/store";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 import {
@@ -175,6 +176,53 @@ describe("new session initial target", () => {
     expect(pane.find('[data-test="thread-switch-trigger"]').exists()).toBe(true);
   });
 
+  it("does not synthesize an initial target for a Bot created from an existing botId profile", async () => {
+    const { fake, wrapper } = await mountDialog("direct", {
+      "threads.update": () => ({ thread: makeThread({ id: "new-thread", kind: "direct", revision: 2, workspaceId: "w1" }) }),
+    });
+    (wrapper.vm as unknown as { setDraft: (patch: Record<string, unknown>) => void }).setDraft({
+      botId: "existing-bot",
+      agent: "beta",
+      title: "Existing Bot",
+      workspaceMode: "public",
+      workspaceId: "w1",
+    });
+    await flushPromises();
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    await flushPromises();
+    const create = fake.calls.find((call) => call.name === "threads.create")?.input;
+    expect(create).toMatchObject({ instanceId: "i1", kind: "direct", botId: "existing-bot", agent: "beta", workspace: "w1" });
+    expect(create).not.toHaveProperty("target");
+    expect(fake.calls.some((call) => call.name === "threads.switch.set")).toBe(false);
+  });
+
+  it("keeps an explicit model and effort target for a Bot created from an existing botId profile", async () => {
+    const { fake, wrapper } = await mountDialog("direct", {
+      "threads.update": () => ({ thread: makeThread({ id: "new-thread", kind: "direct", revision: 2, workspaceId: "w1" }) }),
+    });
+    (wrapper.vm as unknown as { setDraft: (patch: Record<string, unknown>) => void }).setDraft({
+      botId: "existing-bot",
+      agent: "alpha",
+      model: "m2",
+      effort: "high",
+      title: "Existing Bot",
+      workspaceMode: "public",
+      workspaceId: "w1",
+    });
+    await flushPromises();
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    await flushPromises();
+    expect(fake.calls.find((call) => call.name === "threads.create")?.input).toMatchObject({
+      kind: "direct",
+      botId: "existing-bot",
+      agent: "alpha",
+      target: { agent: "alpha", model: "m2", effort: "high" },
+    });
+    expect(fake.calls.some((call) => call.name === "threads.switch.set")).toBe(false);
+  });
+
   it("keeps the selected execution machine in the initial target", async () => {
     const { fake, wrapper } = await mountDialog("session");
     await h(wrapper, "thread-dialog-execution", "machine-option", "i2");
@@ -287,6 +335,92 @@ describe("store switch pending state", () => {
     const store = createThreadEngine(fake.client);
     await store.loadThread(scope);
     await store.send(scope, { text: "hi", requestId: "r1" });
+    expect(store.pane(scope)?.thread?.hasConversation).toBe(true);
+  });
+});
+
+
+describe("cancelled pending switches and authoritative conversation state", () => {
+  it("does not revive pending or dividers from a same-name historical target after cancel", async () => {
+    const target = { agent: "gemini", model: "m-gemini", effort: "low" };
+    const pending = { agent: "beta", model: "m-beta", effort: "high" };
+    const thread = paneThread({ hasConversation: true, switchTarget: target });
+    const events = [
+      makeEvent("t1", 1, { payload: { text: "hello", role: "user" } }),
+      makeEvent("t1", 2, { kind: "switch", payload: { target: pending } }),
+      makeEvent("t1", 3, { kind: "switch", payload: { target } }),
+      makeEvent("t1", 4, { kind: "switch", payload: {} }),
+    ];
+    const fake = fakeClient({
+      "plugin.usage.get": () => ({ usage: null }),
+      "threads.get": () => ({ thread }),
+      "threads.timeline.get": () => ({ events, hasMore: false, clearEpoch: 0, revision: thread.revision }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scope);
+    await store.loadTimeline(scope);
+    const wrapper = mount(ThreadPane, { props: { scope, store, autoLoad: false } });
+    await flushPromises();
+    expect(wrapper.find('[data-test="pending-switch"]').exists()).toBe(false);
+    expect(wrapper.findComponent(ThreadTimeline).findAll('[data-test="timeline-agent-switch"]')).toHaveLength(0);
+  });
+
+  it("keeps applied switch dividers while removing only the cancelled pending switch", async () => {
+    const effective = { agent: "beta", model: "m-beta" };
+    const pending = { agent: "gamma", model: "m-gamma" };
+    const thread = paneThread({ hasConversation: true, switchTarget: effective });
+    const events = [
+      makeEvent("t1", 1, { payload: { text: "one", role: "user" } }),
+      makeEvent("t1", 2, { kind: "switch", payload: { target: effective } }),
+      makeEvent("t1", 3, { payload: { text: "two", role: "user" } }),
+      makeEvent("t1", 4, { kind: "switch", payload: { target: pending } }),
+      makeEvent("t1", 5, { kind: "switch", payload: {} }),
+    ];
+    const wrapper = mount(ThreadTimeline, {
+      props: { events, kind: "session" },
+    });
+    const dividers = wrapper.findAll('[data-test="timeline-agent-switch"]');
+    expect(dividers).toHaveLength(1);
+    expect(dividers[0]!.text()).toContain("beta");
+  });
+
+  it("refreshes hasConversation from thread detail when timeline clearEpoch jumps after disconnect", async () => {
+    let detail = paneThread({ hasConversation: true, clearEpoch: 0, revision: 2 });
+    const fake = fakeClient({
+      "plugin.usage.get": () => ({ usage: null }),
+      "threads.get": () => ({ thread: detail }),
+      "threads.timeline.get": () => ({
+        events: [makeEvent("t1", 1, { payload: { text: "old message", role: "user" } })],
+        hasMore: false,
+        clearEpoch: 1,
+        revision: 3,
+      }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scope);
+    expect(store.pane(scope)?.thread?.hasConversation).toBe(true);
+    detail = makeThread({ ...detail, clearEpoch: 1, revision: 3, hasConversation: false, switchTarget: undefined });
+    await store.loadTimeline(scope);
+    for (let index = 0; index < 20 && store.pane(scope)?.thread?.hasConversation !== false; index += 1) {
+      await Promise.resolve();
+    }
+    expect(fake.calls.filter((call) => call.name === "threads.get")).toHaveLength(2);
+    expect(store.pane(scope)?.thread?.hasConversation).toBe(false);
+  });
+
+  it("keeps cached conversation state when a thread response omits the field", async () => {
+    const existing = paneThread({ hasConversation: true, switchTarget: { agent: "alpha" } });
+    const cancelled = makeThread({ ...existing, revision: existing.revision + 1, switchTarget: undefined });
+    delete cancelled.hasConversation;
+    const fake = fakeClient({
+      "plugin.usage.get": () => ({ usage: null }),
+      "threads.get": () => ({ thread: existing }),
+      "threads.switch.cancel": () => ({ thread: cancelled }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scope);
+    expect(store.pane(scope)?.thread?.hasConversation).toBe(true);
+    await store.switchCancel(scope, existing.revision);
     expect(store.pane(scope)?.thread?.hasConversation).toBe(true);
   });
 });

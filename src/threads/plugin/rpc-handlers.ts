@@ -169,7 +169,7 @@ export class ThreadRpcHandlers {
     const limit = input.limit ?? 50;
     const page = filtered.slice(0, limit);
     return {
-      items: page.map((thread) => this.threadOutput(thread)),
+      items: page.map((thread) => this.threadOutput(thread, false)),
       ...(filtered.length > limit && page.length > 0 ? { nextCursor: encodeURIComponent(`${page[page.length - 1]!.updatedAt}|${page[page.length - 1]!.id}`) } : {}),
     };
   }
@@ -177,8 +177,10 @@ export class ThreadRpcHandlers {
     const instanceId = this.normalizeInstance(input.instanceId)!;
     const workspaceId = input.workspace ?? `ws_${instanceId}`;
     const normalizedTarget = this.normalizeTarget(input.target);
+    // Only synthesize a target when no existing Bot profile could disagree
+    // with input.agent; an explicit target always wins (Bot model/effort).
     const initialTarget: SwitchTarget | undefined = normalizedTarget
-      ?? (input.agent && input.kind !== "group" ? { agent: input.agent } : undefined);
+      ?? (!input.botId && input.agent && input.kind !== "group" ? { agent: input.agent } : undefined);
     const profileId = input.botId ?? input.agent ?? initialTarget?.agent;
     const agentName = input.agent ?? initialTarget?.agent ?? "codex";
     const driver = this.deps.config?.agents?.[agentName]?.driver ?? getAgentTemplate(agentName)?.driver ?? "codex";
@@ -973,11 +975,11 @@ export class ThreadRpcHandlers {
       ? target
       : { ...target, executionInstanceId };
   }
-  private threadOutput(thread: Thread) {
+  private threadOutput(thread: Thread, includeConversation = true) {
     return this.deps.db.transaction((db) => {
       const output = {
         ...toRpcThread(thread, firstProfileId(db, thread.id)),
-        hasConversation: threadHasConversation(db, thread.id),
+        ...(includeConversation ? { hasConversation: threadHasConversation(db, thread.id) } : {}),
       };
       if (thread.kind !== "group") return output;
       return { ...output, settings: { ...recordValue(output.settings), members: this.groupMembers(db, thread.id) } };

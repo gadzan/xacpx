@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import type { EnginePromptInput } from "../../../src/bridge/engine/runtime-engine-contract";
 import { createXacpxKernel } from "../../../src/kernel/index";
-import type { XacpxKernel } from "../../../src/kernel/context";
+import type { Context, XacpxKernel } from "../../../src/kernel/context";
+import type { DbService, DbSession } from "../../../src/threads/db";
 import { DbPlugin } from "../../../src/threads/plugin/db-plugin";
 import { DefaultRouterPlugin } from "../../../src/threads/plugin/default-router-plugin";
 import { ThreadsPlugin } from "../../../src/threads/plugin/threads-plugin";
@@ -20,13 +21,14 @@ function runtimeEngine(overrides: Record<string, unknown> = {}) {
   };
 }
 
-async function setup(engine: Record<string, unknown>) {
+async function setup(engine: Record<string, unknown>, onSetup?: (ctx: Context) => void) {
   const kernel = await createXacpxKernel({
     runtime: { createEngine: () => engine as never },
     setup: async (ctx) => {
       await ctx.plugin(DbPlugin);
       await ctx.plugin(ThreadsPlugin, { instanceId: "i1", scheduler: { intervalMs: 5, leaseMs: 5_000, maxConcurrent: 2 } });
       await ctx.plugin(DefaultRouterPlugin);
+      onSetup?.(ctx);
     },
   });
   open.push(kernel);
@@ -228,7 +230,7 @@ test("a conversation switch keeps the running turn and next-turn/cancel semantic
     threadId: created.thread.id,
     revision: nextSwitch.thread.revision,
   }) as { thread: RpcThread };
-  expect(cancelled.thread.switchTarget).toBeUndefined();
+  expect(cancelled.thread.switchTarget).toEqual({ agent: "beta", model: "m-beta" });
 
   const third = await kernel.rpc.dispatch("turns.send", {
     instanceId: "i1",
@@ -238,5 +240,256 @@ test("a conversation switch keeps the running turn and next-turn/cancel semantic
   }) as { turn: { id: string } };
   await waitTerminal(kernel, created.thread.id, third.turn.id);
   expect(prompts).toHaveLength(3);
-  expect(prompts[2]?.agent).toBe("alpha");
+  expect(prompts[2]).toMatchObject({ agent: "beta", model: "m-beta" });
+});
+
+
+test("existing botId profile keeps its own agent when create input.agent conflicts", async () => {
+  const prompts: EnginePromptInput[] = [];
+  const kernel = await setup(runtimeEngine({
+    prompt: async (input: EnginePromptInput) => { prompts.push(input); return { text: "ok" }; },
+  }));
+  await kernel.rpc.dispatch("threads.create", {
+    instanceId: "i1",
+    kind: "direct",
+    botId: "existing-bot",
+    agent: "alpha",
+    title: "Seed profile",
+  });
+  const created = await kernel.rpc.dispatch("threads.create", {
+    instanceId: "i1",
+    kind: "direct",
+    botId: "existing-bot",
+    agent: "beta",
+    title: "Conflicting create",
+  }) as { thread: RpcThread };
+  expect(created.thread.switchTarget).toBeUndefined();
+  const sent = await kernel.rpc.dispatch("turns.send", {
+    instanceId: "i1",
+    threadId: created.thread.id,
+    text: "hello existing bot",
+    requestId: "bot-conflict-1",
+  }) as { turn: { id: string } };
+  await waitTerminal(kernel, created.thread.id, sent.turn.id);
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]).toMatchObject({ agent: "alpha" });
+  const members = await kernel.rpc.dispatch("participants.list", { instanceId: "i1", threadId: created.thread.id }) as {
+    members: Array<{ profileId: string; role: string }>;
+  };
+  expect(members.members).toHaveLength(1);
+  expect(members.members[0]?.profileId).toBe("existing-bot");
+});
+
+test("explicit target on create still carries model and effort for an existing botId profile", async () => {
+  const prompts: EnginePromptInput[] = [];
+  const kernel = await setup(runtimeEngine({
+    prompt: async (input: EnginePromptInput) => { prompts.push(input); return { text: "ok" }; },
+  }));
+  await kernel.rpc.dispatch("threads.create", {
+    instanceId: "i1",
+    kind: "direct",
+    botId: "explicit-bot",
+    agent: "alpha",
+    title: "Seed profile",
+  });
+  const created = await kernel.rpc.dispatch("threads.create", {
+    instanceId: "i1",
+    kind: "direct",
+    botId: "explicit-bot",
+    agent: "alpha",
+    target: { agent: "alpha", model: "m-explicit", effort: "high" },
+    title: "Explicit target",
+  }) as { thread: RpcThread };
+  expect(created.thread.switchTarget).toEqual({ agent: "alpha", model: "m-explicit", effort: "high" });
+  const sent = await kernel.rpc.dispatch("turns.send", {
+    instanceId: "i1",
+    threadId: created.thread.id,
+    text: "explicit target",
+    requestId: "bot-explicit-1",
+  }) as { turn: { id: string } };
+  await waitTerminal(kernel, created.thread.id, sent.turn.id);
+  expect(prompts[0]).toMatchObject({ agent: "alpha", model: "m-explicit", effort: "high" });
+});
+
+test("cancelling a pending switch restores an explicit initial target without stopping a running turn", async () => {
+  const prompts: EnginePromptInput[] = [];
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const kernel = await setup(runtimeEngine({
+    prompt: async (input: EnginePromptInput) => {
+      prompts.push(input);
+      if (prompts.length === 1) await firstGate;
+      return { text: "ok" };
+    },
+  }));
+  const initial = { agent: "gemini", model: "m-gemini", effort: "low" };
+  const pending = { agent: "beta", model: "m-beta", effort: "high" };
+  const created = await kernel.rpc.dispatch("threads.create", {
+    instanceId: "i1",
+    kind: "session",
+    agent: "gemini",
+    target: initial,
+    title: "Initial explicit",
+  }) as { thread: RpcThread };
+  const first = await kernel.rpc.dispatch("turns.send", {
+    instanceId: "i1",
+    threadId: created.thread.id,
+    text: "first",
+    requestId: "cancel-initial-1",
+  }) as { turn: { id: string } };
+  await waitFor(() => prompts.length === 1);
+  const switched = await kernel.rpc.dispatch("threads.switch.set", {
+    instanceId: "i1",
+    threadId: created.thread.id,
+    target: pending,
+  }) as { thread: RpcThread };
+  expect(switched.thread.switchTarget).toEqual(pending);
+  const cancelled = await kernel.rpc.dispatch("threads.switch.cancel", {
+    instanceId: "i1",
+    threadId: created.thread.id,
+    revision: switched.thread.revision,
+  }) as { thread: RpcThread };
+  expect(cancelled.thread.switchTarget).toEqual(initial);
+  const refreshed = await kernel.rpc.dispatch("threads.get", { instanceId: "i1", threadId: created.thread.id }) as { thread: RpcThread };
+  expect(refreshed.thread.switchTarget).toEqual(initial);
+  releaseFirst();
+  await waitTerminal(kernel, created.thread.id, first.turn.id);
+  expect(prompts[0]).toMatchObject(initial);
+  const second = await kernel.rpc.dispatch("turns.send", {
+    instanceId: "i1",
+    threadId: created.thread.id,
+    text: "second",
+    requestId: "cancel-initial-2",
+  }) as { turn: { id: string } };
+  await waitTerminal(kernel, created.thread.id, second.turn.id);
+  expect(prompts).toHaveLength(2);
+  expect(prompts[1]).toMatchObject(initial);
+});
+
+test("cancelling a chain of pending switches returns to the effective target; no prior target still clears", async () => {
+  const prompts: EnginePromptInput[] = [];
+  const kernel = await setup(runtimeEngine({
+    prompt: async (input: EnginePromptInput) => { prompts.push(input); return { text: "ok" }; },
+  }));
+  const initial = { agent: "gemini", model: "m-gemini", effort: "low" };
+  const created = await kernel.rpc.dispatch("threads.create", {
+    instanceId: "i1",
+    kind: "session",
+    agent: "gemini",
+    target: initial,
+    title: "Chain",
+  }) as { thread: RpcThread };
+  const first = await kernel.rpc.dispatch("turns.send", {
+    instanceId: "i1",
+    threadId: created.thread.id,
+    text: "first",
+    requestId: "chain-1",
+  }) as { turn: { id: string } };
+  await waitTerminal(kernel, created.thread.id, first.turn.id);
+  await kernel.rpc.dispatch("threads.switch.set", {
+    instanceId: "i1",
+    threadId: created.thread.id,
+    target: { agent: "beta", model: "m-beta" },
+  });
+  const second = await kernel.rpc.dispatch("threads.switch.set", {
+    instanceId: "i1",
+    threadId: created.thread.id,
+    target: { agent: "gamma", model: "m-gamma" },
+  }) as { thread: RpcThread };
+  const cancelled = await kernel.rpc.dispatch("threads.switch.cancel", {
+    instanceId: "i1",
+    threadId: created.thread.id,
+    revision: second.thread.revision,
+  }) as { thread: RpcThread };
+  expect(cancelled.thread.switchTarget).toEqual(initial);
+
+  const plain = await kernel.rpc.dispatch("threads.create", {
+    instanceId: "i1",
+    kind: "session",
+    title: "No explicit target",
+  }) as { thread: RpcThread };
+  const plainFirst = await kernel.rpc.dispatch("turns.send", {
+    instanceId: "i1",
+    threadId: plain.thread.id,
+    text: "default",
+    requestId: "plain-1",
+  }) as { turn: { id: string } };
+  await waitTerminal(kernel, plain.thread.id, plainFirst.turn.id);
+  const plainSwitch = await kernel.rpc.dispatch("threads.switch.set", {
+    instanceId: "i1",
+    threadId: plain.thread.id,
+    target: { agent: "beta", model: "m-beta" },
+  }) as { thread: RpcThread };
+  const plainCancel = await kernel.rpc.dispatch("threads.switch.cancel", {
+    instanceId: "i1",
+    threadId: plain.thread.id,
+    revision: plainSwitch.thread.revision,
+  }) as { thread: RpcThread };
+  expect(plainCancel.thread.switchTarget).toBeUndefined();
+});
+
+test("switch cancel without a pending switch keeps clearing the active target", async () => {
+  const kernel = await setup(runtimeEngine({}));
+  const initial = { agent: "gemini", model: "m-gemini", effort: "low" };
+  const created = await kernel.rpc.dispatch("threads.create", {
+    instanceId: "i1",
+    kind: "session",
+    agent: "gemini",
+    target: initial,
+    title: "Active config",
+  }) as { thread: RpcThread };
+  const first = await kernel.rpc.dispatch("turns.send", {
+    instanceId: "i1",
+    threadId: created.thread.id,
+    text: "applied",
+    requestId: "active-1",
+  }) as { turn: { id: string } };
+  await waitTerminal(kernel, created.thread.id, first.turn.id);
+  const current = await kernel.rpc.dispatch("threads.get", { instanceId: "i1", threadId: created.thread.id }) as { thread: RpcThread };
+  expect(current.thread.switchTarget).toEqual(initial);
+  const cancelled = await kernel.rpc.dispatch("threads.switch.cancel", {
+    instanceId: "i1",
+    threadId: created.thread.id,
+    revision: current.thread.revision,
+  }) as { thread: RpcThread };
+  expect(cancelled.thread.switchTarget).toBeUndefined();
+});
+
+test("threads.list does not scan event logs for historical threads", async () => {
+  let db: DbService | undefined;
+  const kernel = await setup(runtimeEngine({}), (ctx) => { db = ctx.db as unknown as DbService; });
+  for (let index = 0; index < 4; index += 1) {
+    const created = await kernel.rpc.dispatch("threads.create", {
+      instanceId: "i1",
+      kind: "session",
+      agent: "alpha",
+      target: { agent: "alpha", model: "m" },
+      title: `Historical ${index}`,
+    }) as { thread: RpcThread };
+    const sent = await kernel.rpc.dispatch("turns.send", {
+      instanceId: "i1",
+      threadId: created.thread.id,
+      text: `history ${index}`,
+      requestId: `history-${index}`,
+    }) as { turn: { id: string } };
+    await waitTerminal(kernel, created.thread.id, sent.turn.id);
+  }
+  expect(db).toBeDefined();
+  let eventQueries = 0;
+  const original = db!.transaction.bind(db!);
+  db!.transaction = <T,>(fn: (sql: DbSession) => T, mode?: "deferred" | "immediate"): T => original((session) => {
+    const count = (sql: string): void => { if (/\bFROM\s+events\b/i.test(sql)) eventQueries += 1; };
+    const wrapped: DbSession = {
+      exec: (sql) => session.exec(sql),
+      run: (sql, params) => { count(sql); return session.run(sql, params); },
+      get: <U,>(sql: string, params?: ReadonlyArray<string | number | bigint | null>) => { count(sql); return session.get<U>(sql, params); },
+      all: <U,>(sql: string, params?: ReadonlyArray<string | number | bigint | null>) => { count(sql); return session.all<U>(sql, params); },
+    };
+    return fn(wrapped);
+  }, mode);
+  const page = await kernel.rpc.dispatch("threads.list", { instanceId: "i1", kind: "session", limit: 50 }) as {
+    items: RpcThread[];
+  };
+  expect(page.items.length).toBeGreaterThanOrEqual(4);
+  expect(eventQueries).toBe(0);
 });

@@ -512,12 +512,14 @@ const pendingSwitchTarget = computed<ThreadSwitchTarget | null>(() => {
   const target = switchTarget.value;
   if (!target) return null;
   const events = timelineEvents.value;
-  const switchEvent = [...events].reverse().find((event) => {
-    if (event.kind !== "switch") return false;
-    const record = event.payload as { target?: { agent?: string; model?: string } } | null;
-    return record?.target?.agent === target.agent && (record.target.model ?? undefined) === (target.model ?? undefined);
-  });
+  // The latest switch event is the boundary: a cancellation carries no target,
+  // so it clears any historical same-target pending switch; a set only counts
+  // while it still matches the persisted target.
+  const switchEvent = [...events].reverse().find((event) => event.kind === "switch");
   if (!switchEvent) return null;
+  const record = switchEvent.payload as { target?: { agent?: string; model?: string } } | null;
+  if (!record?.target || record.target.agent !== target.agent
+    || (record.target.model ?? undefined) !== (target.model ?? undefined)) return null;
   // The target is persisted for later turns, but it only becomes *pending*
   // when the user set it explicitly (a switch event) and no turn has started
   // under it yet. Initial/current targets are not pending.

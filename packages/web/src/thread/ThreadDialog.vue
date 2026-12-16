@@ -920,7 +920,9 @@ function initialTargetFor(target: string, agentOnly = true): ThreadSwitchTarget 
   if (!chosenAgent) return undefined;
   const chosenModel = model.value.trim();
   const chosenEffort = effort.value.trim();
-  if (!agentOnly && !chosenModel && !chosenEffort) return undefined;
+  // Existing Bot profiles keep their own agent unless the user explicitly
+  // changes model or effort; only new sessions/Bots synthesize agent-only.
+  if ((!agentOnly || botId.value.trim()) && !chosenModel && !chosenEffort) return undefined;
   return {
     agent: chosenAgent,
     ...(chosenModel ? { model: chosenModel } : {}),

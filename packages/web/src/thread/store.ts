@@ -1140,7 +1140,8 @@ export function createThreadEngine(client: ThreadClient) {
   }
 
   function applyThread(p: ThreadPaneState, thread: Thread): void {
-    p.thread = thread;
+    const hasConversation = thread.hasConversation ?? p.thread?.hasConversation;
+    p.thread = hasConversation === undefined ? thread : { ...thread, hasConversation };
     p.revision = thread.revision;
     p.clearEpoch = thread.clearEpoch;
     rememberThread(thread, p.instanceId);
@@ -1722,7 +1723,13 @@ export function createThreadEngine(client: ThreadClient) {
         p.nextSeq = Math.max(page.nextSeq ?? 0, ...p.events.map((event) => event.seq));
         p.clearEpoch = page.clearEpoch;
         p.revision = page.revision;
-        if (p.thread && p.thread.hasConversation !== true && hasConversationInEvents(p.events)) {
+        if (p.thread && page.clearEpoch > p.thread.clearEpoch) {
+          // The timeline epoch jump is authoritative: a clear happened while
+          // this pane was away. Re-read thread detail instead of guessing from
+          // a paginated event page, and drop the stale conversation flag now.
+          p.thread = { ...p.thread, clearEpoch: page.clearEpoch, hasConversation: false };
+          void loadThread(scope).catch(() => undefined);
+        } else if (p.thread && p.thread.hasConversation === undefined && hasConversationInEvents(p.events)) {
           p.thread = { ...p.thread, hasConversation: true };
         }
         rebuildActiveTurn(p);

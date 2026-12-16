@@ -450,6 +450,7 @@ interface PendingGroup {
 
 function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
   const slots: Array<{ row?: TimelineRow; group?: PendingGroup }> = [];
+  const pendingSwitchSlots: Array<{ row?: TimelineRow; group?: PendingGroup }> = [];
   const open = new Map<string, PendingGroup>();
   const revisedByTurn = new Map<string, string>();
   for (const event of events) {
@@ -466,8 +467,10 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
   // `switch.set` is configuration, not a mid-conversation handoff, so only a
   // switch after real dialogue earns a divider.
   let hasConversation = false;
-  const pushRow = (row: TimelineRow): void => {
-    slots.push({ row });
+  const pushRow = (row: TimelineRow): { row?: TimelineRow; group?: PendingGroup } => {
+    const slot: { row?: TimelineRow; group?: PendingGroup } = { row };
+    slots.push(slot);
+    return slot;
   };
   const buildGroupRow = (group: PendingGroup): TimelineRow | undefined => {
     const { events: groupEvents, key: groupKey } = group;
@@ -517,6 +520,11 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
     slots.push({ group });
   };
   for (const event of events) {
+    // A message or turn start applies every switch before it; those dividers
+    // stay. Only switches after the latest applied boundary are pending.
+    if (event.kind === "message" || (event.kind === "lifecycle" && payload(event).action === "turn.started")) {
+      pendingSwitchSlots.length = 0;
+    }
     const context = contextFor(event);
     const card = failedPluginCards.value.has(event.id) ? null : pluginHost?.matchTimelineCard(event, context) ?? null;
     if (card) {
@@ -587,8 +595,14 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
     if (event.kind === "switch") {
       closeGroups();
       const target = switchTarget(event);
-      if (hasConversation && target) {
-        pushRow({ key: `event:${event.id}`, kind: "switch", event, context, display: "switch", own: false });
+      if (!target) {
+        for (const slot of pendingSwitchSlots) {
+          const index = slots.indexOf(slot);
+          if (index >= 0) slots.splice(index, 1);
+        }
+        pendingSwitchSlots.length = 0;
+      } else if (hasConversation) {
+        pendingSwitchSlots.push(pushRow({ key: `event:${event.id}`, kind: "switch", event, context, display: "switch", own: false }));
       }
       continue;
     }

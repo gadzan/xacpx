@@ -84,6 +84,46 @@ function objectValue(value: unknown): Record<string, unknown> {
     : {};
 }
 
+function switchTargetValue(value: unknown): Record<string, unknown> | undefined {
+  const record = objectValue(value);
+  return Object.keys(record).length > 0 ? record : undefined;
+}
+
+interface PendingSwitchState {
+  pending: boolean;
+  hasPrevious: boolean;
+  previous?: Record<string, unknown>;
+}
+
+/** Derive pending-switch state from the existing switch events. The latest
+ *  applied boundary is a message or turn.started; switch events after it form
+ *  the pending chain, whose first event carries the effective base target. */
+function pendingSwitchState(db: DbSession, threadId: string): PendingSwitchState {
+  const last = db.get<{ seq: number; kind: string; payload_json: string }>(
+    "SELECT seq, kind, payload_json FROM events WHERE thread_id = ? AND kind IN ('switch.set', 'switch.cancelled') ORDER BY seq DESC LIMIT 1",
+    [threadId],
+  );
+  if (!last || last.kind !== "switch.set") return { pending: false, hasPrevious: false };
+  const applied = db.get<{ seq: number | null }>(
+    "SELECT MAX(seq) AS seq FROM events WHERE thread_id = ? AND (kind = 'message' OR kind = 'turn.started')",
+    [threadId],
+  )?.seq ?? 0;
+  if (last.seq <= applied) return { pending: false, hasPrevious: false };
+  const payload = metadataValue(last.payload_json);
+  if (Object.prototype.hasOwnProperty.call(payload, "previous")) {
+    return { pending: true, hasPrevious: true, previous: switchTargetValue(payload.previous) };
+  }
+  // Old pending events have no previous field: recover the last applied
+  // message target when available rather than guessing from current state.
+  const message = db.get<{ payload_json: string }>(
+    "SELECT payload_json FROM events WHERE thread_id = ? AND kind = 'message' AND seq < ? ORDER BY seq DESC LIMIT 1",
+    [threadId, last.seq],
+  );
+  const metadata = objectValue(metadataValue(message?.payload_json ?? null).metadata);
+  const previous = switchTargetValue(metadata.target);
+  return { pending: true, hasPrevious: Boolean(previous), ...(previous ? { previous } : {}) };
+}
+
 function metadataValue(raw: string | null): Record<string, unknown> {
   if (!raw) return {};
   try {
@@ -885,7 +925,15 @@ export class SqliteThreadService implements ThreadService {
         WHERE id = ? AND revision = ?`, [JSON.stringify(target), JSON.stringify(policy), timestamp, threadId, thread.revision]);
       if (Number(changed.changes) !== 1) throw new Error("switch CAS failed");
       if (threadHasConversation(db, threadId)) {
-        this.appendEvent(db, threadId, { kind: "switch.set", actor: "system", payload: { target } });
+        const pending = pendingSwitchState(db, threadId);
+        const previous = pending.pending
+          ? (pending.hasPrevious ? pending.previous : undefined)
+          : switchTargetValue(thread.switchTarget);
+        this.appendEvent(db, threadId, {
+          kind: "switch.set",
+          actor: "system",
+          payload: { target, previous: previous ?? null },
+        });
       }
       return this.requireThread(db, threadId);
     });
@@ -895,10 +943,13 @@ export class SqliteThreadService implements ThreadService {
     return this.db.transaction((db) => {
       const thread = this.requireThread(db, threadId);
       const timestamp = now();
+      const pending = pendingSwitchState(db, threadId);
+      const restored = pending.pending && pending.hasPrevious ? pending.previous : undefined;
       const policy = { ...thread.policy };
-      delete policy.switch;
-      const changed = db.run(`UPDATE threads SET switch_target_json = NULL, policy_json = ?, revision = revision + 1, updated_at = ?
-        WHERE id = ? AND revision = ?`, [JSON.stringify(policy), timestamp, threadId, thread.revision]);
+      if (restored) policy.switch = restored;
+      else delete policy.switch;
+      const changed = db.run(`UPDATE threads SET switch_target_json = ?, policy_json = ?, revision = revision + 1, updated_at = ?
+        WHERE id = ? AND revision = ?`, [restored ? JSON.stringify(restored) : null, JSON.stringify(policy), timestamp, threadId, thread.revision]);
       if (Number(changed.changes) !== 1) throw new Error("switch CAS failed");
       this.appendEvent(db, threadId, { kind: "switch.cancelled", actor: "system", payload: {} });
       return this.requireThread(db, threadId);
