@@ -40,7 +40,6 @@ const menuY = ref(0);
 const rovingKey = ref<string | null>(null);
 const draggingKey = ref<string | null>(null);
 const overKey = ref<string | null>(null);
-let pendingFocusKeys: string[] | null = null;
 
 const zh = computed(() => resolveThreadLocale(props.locale) === "zh");
 const labels = computed(() => (zh.value
@@ -135,24 +134,58 @@ function focusOrderFor(key: string): string[] {
   return order;
 }
 
-function requestClose(key: string): void {
-  pendingFocusKeys = focusOrderFor(key);
-  emit("close", key);
+/** Explicit Shell hook: call after a confirmed close or any focus transfer. */
+function focusTab(key?: string | null): boolean {
+  const requested = typeof key === "string" && props.tabs.some((tab) => tab.key === key) ? key : null;
+  const target = requested
+    ?? (props.activeKey && props.tabs.some((tab) => tab.key === props.activeKey) ? props.activeKey : null)
+    ?? props.tabs[0]?.key
+    ?? null;
+  if (!target) {
+    rootEl.value?.focus({ preventScroll: true });
+    return false;
+  }
+  focusMain(target);
+  return true;
 }
 
-function resolvePendingFocus(): void {
-  if (!pendingFocusKeys) return;
-  const wanted = pendingFocusKeys;
-  pendingFocusKeys = null;
-  const keys = new Set(props.tabs.map((tab) => tab.key));
-  if (!props.tabs.length) {
-    rootEl.value?.focus({ preventScroll: true });
+/**
+ * Complete focus only for a synchronous close: if the parent removed all the
+ * expected tabs before the next tick, move focus to the preferred survivor.
+ * Async confirmations/cancellations leave no pending state; Shell calls
+ * focusTab() explicitly after it decides to finish a close.
+ */
+function scheduleSyncCloseFocus(removedKeys: string[], targetOrder: string[]): void {
+  void nextTick(() => {
+    const remaining = new Set(props.tabs.map((tab) => tab.key));
+    if (removedKeys.some((key) => remaining.has(key))) return;
+    if (!props.tabs.length) {
+      focusTab(null);
+      return;
+    }
+    const target = targetOrder.find((key) => remaining.has(key))
+      ?? (props.activeKey && remaining.has(props.activeKey) ? props.activeKey : null)
+      ?? props.tabs[0]!.key;
+    focusTab(target);
+  });
+}
+
+function requestClose(key: string, mode: "single" | "others" = "single"): void {
+  if (mode === "others") {
+    const others = props.tabs.filter((tab) => tab.key !== key).map((tab) => tab.key);
+    emit("close-others", key);
+    scheduleSyncCloseFocus(others, [key, ...focusOrderFor(key)]);
     return;
   }
-  const target = wanted.find((key) => keys.has(key))
-    ?? (props.activeKey && keys.has(props.activeKey) ? props.activeKey : null)
-    ?? props.tabs[0]!.key;
-  focusMain(target);
+  const order = focusOrderFor(key);
+  emit("close", key);
+  scheduleSyncCloseFocus([key], order);
+}
+
+function closeAll(): void {
+  const removed = props.tabs.map((tab) => tab.key);
+  emit("close-all");
+  scheduleSyncCloseFocus(removed, []);
 }
 
 function select(key: string): void {
@@ -355,18 +388,12 @@ function runMenu(action: "close" | "close-others" | "close-all"): void {
   const key = menuKey.value;
   if (action === "close-all") {
     closeMenu(false);
-    pendingFocusKeys = [];
-    emit("close-all");
+    closeAll();
     return;
   }
   if (key === null) return;
   closeMenu(false);
-  if (action === "close") {
-    requestClose(key);
-    return;
-  }
-  pendingFocusKeys = [key, ...focusOrderFor(key)];
-  emit("close-others", key);
+  requestClose(key, action === "close" ? "single" : "others");
 }
 
 function onWindowKeydown(event: KeyboardEvent): void {
@@ -409,7 +436,6 @@ watch(() => props.tabs.map((tab) => tab.key).join("\u0000"), () => {
     rovingKey.value = active ?? props.tabs[0]?.key ?? null;
   }
   if (menuKey.value !== null && !props.tabs.some((tab) => tab.key === menuKey.value)) closeMenu(false);
-  resolvePendingFocus();
   void revealActive();
 }, { flush: "post" });
 
@@ -426,6 +452,8 @@ onBeforeUnmount(() => {
   window.removeEventListener("keydown", onWindowKeydown);
   window.removeEventListener("pointerdown", onWindowPointerDown);
 });
+
+defineExpose({ focusTab });
 </script>
 
 <template>

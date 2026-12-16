@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
-import { nextTick } from "vue";
+import { defineComponent, h, nextTick, ref } from "vue";
 import { Bot, Hash, MessageSquare, Users } from "lucide-vue-next";
 import WindowTabStrip from "../../components/WindowTabStrip.vue";
 import type { WindowTabItem } from "../../components/WindowTabStrip.vue";
@@ -165,7 +165,6 @@ describe("window tabs persistence", () => {
     expect(() => clearWindowTabsStorage("local")).not.toThrow();
     removeItem.mockRestore();
   });
-});
 
   it("trims scope fields and dedupes padded duplicates before keying", () => {
     writeWindowTabs(
@@ -206,6 +205,7 @@ describe("window tabs persistence", () => {
       activeKey: "i1:t1",
     });
   });
+});
 
 const baseTabs = (): WindowTabItem[] => [
   { key: "i1:t1", title: "Ship release", hint: "Ship release detail", kind: "direct", dirty: true, activity: "running" },
@@ -235,6 +235,39 @@ function mountAttachedStrip(overrides: Record<string, unknown> = {}) {
       ...overrides,
     },
   });
+}
+
+function mountStripWithParent(handler: {
+  onClose?: (key: string, remove: (key: string) => void) => void;
+  onCloseAll?: (removeAll: () => void) => void;
+}) {
+  const tabs = ref(baseTabs());
+  const activeKey = ref<string | null>("i1:t1");
+  const strip = ref<{ focusTab: (key?: string | null) => boolean } | null>(null);
+  const remove = (key: string) => {
+    const index = tabs.value.findIndex((tab) => tab.key === key);
+    tabs.value = tabs.value.filter((tab) => tab.key !== key);
+    if (activeKey.value === key) {
+      activeKey.value = tabs.value[Math.min(index, tabs.value.length - 1)]?.key ?? null;
+    }
+  };
+  const removeAll = () => {
+    tabs.value = [];
+    activeKey.value = null;
+  };
+  const wrapper = mount(defineComponent({
+    setup() {
+      return () => h(WindowTabStrip, {
+        ref: strip,
+        tabs: tabs.value,
+        activeKey: activeKey.value,
+        locale: "en",
+        onClose: (key: string) => handler.onClose?.(key, remove),
+        onCloseAll: () => handler.onCloseAll?.(removeAll),
+      });
+    },
+  }), { attachTo: document.body });
+  return { wrapper, tabs, activeKey, strip, remove, removeAll };
 }
 
 describe("WindowTabStrip", () => {
@@ -606,81 +639,164 @@ describe("WindowTabStrip", () => {
     wrapper.unmount();
   });
 
-  it("hands focus to the next or previous tab after closing and to the strip when empty", async () => {
+  it("exposes an explicit focusTab method for Shell and handles empty strips", async () => {
     const wrapper = mountAttachedStrip();
+    const vm = wrapper.vm as unknown as { focusTab: (key?: string | null) => boolean };
+    expect(typeof vm.focusTab).toBe("function");
+    expect(vm.focusTab("i1:t3")).toBe(true);
+    await nextTick();
+    expect(document.activeElement).toBe(wrapper.get('[data-scope-key="i1:t3"] button[role="tab"]').element);
+    expect(wrapper.get('[data-scope-key="i1:t3"] button[role="tab"]').attributes("tabindex")).toBe("0");
+
+    // A missing key falls back to the active tab rather than stealing focus later.
+    expect(vm.focusTab("missing")).toBe(true);
+    await nextTick();
+    expect(document.activeElement).toBe(wrapper.get('[data-scope-key="i1:t1"] button[role="tab"]').element);
+
+    await wrapper.setProps({ tabs: [], activeKey: null });
+    await nextTick();
+    expect(vm.focusTab()).toBe(false);
+    expect(document.activeElement).toBe(wrapper.element);
+    wrapper.unmount();
+  });
+
+  it("focuses synchronously closed tabs automatically but leaves async cancel/failure focus untouched", async () => {
+    const syncHost = mountStripWithParent({
+      onClose: (key, remove) => remove(key),
+      onCloseAll: (removeAll) => removeAll(),
+    });
+    await syncHost.wrapper.findAll('[data-test="workbench-window-tab"]')[0]!
+      .get('[data-test="workbench-window-tab-close"]').trigger("click");
+    await nextTick();
+    await flushPromises();
+    expect(document.activeElement).toBe(
+      syncHost.wrapper.findAll('[data-test="workbench-window-tab"]')[0]!.get('button[role="tab"]').element,
+    );
+    await syncHost.wrapper.findAll('[data-test="workbench-window-tab"]')[0]!
+      .trigger("contextmenu", { clientX: 20, clientY: 20 });
+    await flushPromises();
+    await syncHost.wrapper.get('[data-test="workbench-window-menu-close-all"]').trigger("click");
+    await nextTick();
+    await flushPromises();
+    expect(document.activeElement).toBe(syncHost.wrapper.element);
+    syncHost.wrapper.unmount();
+
+    let pendingRemove: (() => void) | null = null;
+    const asyncHost = mountStripWithParent({
+      onClose: (key, remove) => { pendingRemove = () => remove(key); },
+    });
+    const input = document.createElement("input");
+    document.body.appendChild(input);
+    input.focus();
+    await asyncHost.wrapper.findAll('[data-test="workbench-window-tab"]')[0]!
+      .get('[data-test="workbench-window-tab-close"]').trigger("click");
+    await nextTick();
+    await flushPromises();
+    expect(pendingRemove).not.toBeNull();
+    expect(document.activeElement).toBe(input);
+
+    // An unrelated tab change while confirmation is still pending must not steal focus.
+    asyncHost.tabs.value = [...baseTabs(), { key: "i1:t5", title: "New" }];
+    await nextTick();
+    await flushPromises();
+    expect(document.activeElement).toBe(input);
+
+    // After async confirmation succeeds, Shell explicitly moves focus to the chosen target.
+    pendingRemove!();
+    await nextTick();
+    expect(asyncHost.strip.value?.focusTab("i1:t2")).toBe(true);
+    expect(document.activeElement).toBe(
+      asyncHost.wrapper.findAll('[data-test="workbench-window-tab"]')[0]!.get('button[role="tab"]').element,
+    );
+    asyncHost.wrapper.unmount();
+
+    const failedHost = mountStripWithParent({
+      onClose: () => { /* release failed or user canceled: tab stays */ },
+    });
+    const input2 = document.createElement("input");
+    document.body.appendChild(input2);
+    input2.focus();
+    await failedHost.wrapper.findAll('[data-test="workbench-window-tab"]')[0]!
+      .get('[data-test="workbench-window-tab-close"]').trigger("click");
+    await nextTick();
+    await flushPromises();
+    failedHost.tabs.value = [...baseTabs(), { key: "i1:t6", title: "Another" }];
+    await nextTick();
+    await flushPromises();
+    expect(document.activeElement).toBe(input2);
+    failedHost.wrapper.unmount();
+    input.remove();
+    input2.remove();
+  });
+
+  it("emits every close action and moves focus only through explicit Shell focus calls", async () => {
+    const wrapper = mountAttachedStrip();
+    const vm = wrapper.vm as unknown as { focusTab: (key?: string | null) => boolean };
     const tabs = () => wrapper.findAll('[data-test="workbench-window-tab"]');
     const activeElementKey = () => (document.activeElement as HTMLElement | null)?.closest('[data-scope-key]')?.getAttribute("data-scope-key") ?? null;
 
-    // Close active first tab via its close button -> focus moves to the next tab.
+    // Close active first tab via its close button; Shell removes it and calls focusTab.
     await tabs()[0]!.get('[data-test="workbench-window-tab-close"]').trigger("click");
     expect(wrapper.emitted("close")?.at(-1)).toEqual(["i1:t1"]);
     await wrapper.setProps({ tabs: baseTabs().slice(1), activeKey: "i1:t2" });
     await nextTick();
-    await flushPromises();
+    expect(vm.focusTab("i1:t2")).toBe(true);
+    await nextTick();
     expect(activeElementKey()).toBe("i1:t2");
     expect(tabs()[0]!.get('button[role="tab"]').attributes("tabindex")).toBe("0");
 
-    // Middle click removes a middle tab -> focus moves to the following tab.
+    // Middle click emits close for the clicked tab.
     const middle = new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true });
     tabs()[0]!.element.dispatchEvent(middle);
     expect(middle.defaultPrevented).toBe(true);
+    expect(wrapper.emitted("close")?.at(-1)).toEqual(["i1:t2"]);
     await wrapper.setProps({ tabs: baseTabs().slice(2), activeKey: "i1:t3" });
     await nextTick();
-    await flushPromises();
+    expect(vm.focusTab("i1:t3")).toBe(true);
     expect(activeElementKey()).toBe("i1:t3");
 
-    // Delete on the last tab -> focus falls back to the previous tab.
+    // Delete on the last tab closes it and focusTab falls back to the previous tab.
     const last = tabs()[1]!.get('button[role="tab"]');
     (last.element as HTMLElement).focus();
     await last.trigger("keydown", { key: "Delete" });
+    expect(wrapper.emitted("close")?.at(-1)).toEqual(["i1:t4"]);
     await wrapper.setProps({ tabs: baseTabs().slice(2, 3), activeKey: "i1:t3" });
     await nextTick();
-    await flushPromises();
+    expect(vm.focusTab("i1:t3")).toBe(true);
     expect(document.activeElement).toBe(tabs()[0]!.get('button[role="tab"]').element);
 
-    // Ctrl/Cmd+W closes too; closing the last tab leaves focus on the strip.
+    // Ctrl/Cmd+W closes too; empty strips focus their root through focusTab().
     await tabs()[0]!.get('button[role="tab"]').trigger("keydown", { key: "w", ctrlKey: true });
     expect(wrapper.emitted("close")?.at(-1)).toEqual(["i1:t3"]);
     await wrapper.setProps({ tabs: [], activeKey: null });
     await nextTick();
-    await flushPromises();
+    expect(vm.focusTab()).toBe(false);
     expect(document.activeElement).toBe(wrapper.element);
+    wrapper.unmount();
 
-    // Menu close-others keeps focus on the surviving clicked tab.
+    // Menu close/close-others actions emit and Shell moves focus explicitly.
     const second = mountAttachedStrip();
+    const secondVm = second.vm as unknown as { focusTab: (key?: string | null) => boolean };
     await second.findAll('[data-test="workbench-window-tab"]')[1]!.trigger("contextmenu", { clientX: 20, clientY: 20 });
     await flushPromises();
     await second.get('[data-test="workbench-window-menu-close-others"]').trigger("click");
     expect(second.emitted("close-others")?.at(-1)).toEqual(["i1:t2"]);
     await second.setProps({ tabs: [baseTabs()[1]!], activeKey: "i1:t2" });
     await nextTick();
-    await flushPromises();
+    expect(secondVm.focusTab("i1:t2")).toBe(true);
     expect(document.activeElement).toBe(second.findAll('[data-test="workbench-window-tab"]')[0]!.get('button[role="tab"]').element);
+    await second.findAll('[data-test="workbench-window-tab"]')[0]!.trigger("contextmenu", { clientX: 20, clientY: 20 });
+    await flushPromises();
+    await second.get('[data-test="workbench-window-menu-close"]').trigger("click");
+    expect(second.emitted("close")?.at(-1)).toEqual(["i1:t2"]);
     second.unmount();
-
-    // Closing from the menu and close-all both leave focus somewhere valid.
-    const menuClose = mountAttachedStrip();
-    await menuClose.findAll('[data-test="workbench-window-tab"]')[0]!.trigger("contextmenu", { clientX: 20, clientY: 20 });
-    await flushPromises();
-    await menuClose.get('[data-test="workbench-window-menu-close"]').trigger("click");
-    expect(menuClose.emitted("close")?.at(-1)).toEqual(["i1:t1"]);
-    await menuClose.setProps({ tabs: baseTabs().slice(1), activeKey: "i1:t2" });
-    await nextTick();
-    await flushPromises();
-    expect(activeElementKey()).toBe("i1:t2");
-    menuClose.unmount();
 
     const all = mountAttachedStrip();
     await all.findAll('[data-test="workbench-window-tab"]')[0]!.trigger("contextmenu", { clientX: 20, clientY: 20 });
     await flushPromises();
     await all.get('[data-test="workbench-window-menu-close-all"]').trigger("click");
     expect(all.emitted("close-all")).toHaveLength(1);
-    await all.setProps({ tabs: [], activeKey: null });
-    await nextTick();
-    await flushPromises();
-    expect(document.activeElement).toBe(all.element);
     all.unmount();
-    wrapper.unmount();
   });
 
   it("ignores Ctrl+wheel zoom gestures and non-overflowing strips", () => {
