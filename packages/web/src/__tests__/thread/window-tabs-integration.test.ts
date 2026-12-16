@@ -32,10 +32,12 @@ import ThreadTerminal from "../../thread/ThreadTerminal.vue";
 import ThreadSidebar from "../../thread/ThreadSidebar.vue";
 import { createThreadEngine, type ThreadScope } from "../../thread/store";
 import {
+  centerDraftFor,
   clearAllCenterTabs,
   closeCenterTab,
   centerTabsFor,
   openCenterFile,
+  setCenterDraft,
   setCenterTabDirty,
 } from "../../lib/center-tabs";
 import {
@@ -151,9 +153,10 @@ function closesFor(fake: ReturnType<typeof setup>["fake"], terminalId: string): 
     && (call.input as { terminalId?: string }).terminalId === terminalId).length;
 }
 
-function createSharedTerminalServer() {
-  const alive = new Set<string>();
+function createSharedTerminalServer(options: { existing?: string; otherViewer?: string } = {}) {
+  const alive = new Set<string>(options.existing ? [options.existing] : []);
   const viewers = new Map<string, Set<string>>();
+  if (options.existing) viewers.set(options.existing, new Set(options.otherViewer ? [options.otherViewer] : []));
   const opened: string[] = [];
   let next = 0;
   const viewerSet = (sessionId: string): Set<string> => {
@@ -172,6 +175,7 @@ function createSharedTerminalServer() {
   const closeCalls: Array<Record<string, unknown>> = [];
   const detachCalls: Array<Record<string, unknown>> = [];
   const rawCloseCalls: Array<Record<string, unknown>> = [];
+  const takeoverCalls: Array<Record<string, unknown>> = [];
   const handlers: Record<string, (input: unknown) => unknown> = {
     "plugin.terminal.sessions": () => ({
       sessions: [...alive].map((id) => ({
@@ -222,6 +226,20 @@ function createSharedTerminalServer() {
       viewers.delete(sessionId);
       return { ...base, closed: true, outcome: "closed" };
     },
+    "plugin.terminal.takeover": (input) => {
+      takeoverCalls.push(input as Record<string, unknown>);
+      const request = input as { sessionId?: string; terminalId?: string; viewerId: string };
+      const sessionId = String(request.sessionId ?? request.terminalId ?? "");
+      viewerSet(sessionId).add(request.viewerId);
+      return {
+        sessionId,
+        viewerId: request.viewerId,
+        controllerId: request.viewerId,
+        viewers: [...viewerSet(sessionId)].sort(),
+        viewerCount: viewerSet(sessionId).size,
+        canWrite: true,
+      };
+    },
     "plugin.terminal.detach": (input) => {
       const request = input as { sessionId?: string; terminalId?: string; viewerId: string };
       const sessionId = String(request.sessionId ?? request.terminalId ?? "");
@@ -249,6 +267,7 @@ function createSharedTerminalServer() {
     closeCalls,
     detachCalls,
     rawCloseCalls,
+    takeoverCalls,
     viewerSet,
   };
 }
@@ -695,6 +714,15 @@ describe("WorkbenchShell window tabs integration", () => {
     );
     expect(fake.calls.some((call) => call.name === "terminal.close")).toBe(false);
     expect(wrapper.findAll('[data-test="workbench-window-tab"]')).toHaveLength(1);
+
+    // The retried release cleared the terminal's pending handle, so the next
+    // window close completes without replaying the stale close RPC.
+    await wrapper.get('[data-test="workbench-window-tab"][data-scope-key="i1:t1"] [data-test="workbench-window-tab-close"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="workbench-window-tab"]')).toHaveLength(0);
+    expect(fake.calls.filter((call) => call.name === "plugin.terminal.closeIfUnwatched")).toHaveLength(2);
   });
 
   it("keeps the window on unattached PTY cleanup failure and retries the cleanup handle", async () => {
@@ -819,6 +847,116 @@ describe("WorkbenchShell window tabs integration", () => {
     expect(wrapper.find('[data-test="thread-terminal-status"]').exists()).toBe(false);
   });
 
+
+  it("releases an existing shared PTY viewer on explicit close while attach is still in flight", async () => {
+    const server = createSharedTerminalServer({ existing: "term-existing" });
+    const { store } = setup(server.handlers);
+    const wrapper = await mountShell(store, { initialPanes: [{ instanceId: "i1", threadId: "t1" }] });
+    onTestFinished(() => wrapper.unmount());
+    await openTerminal(wrapper);
+    for (let index = 0; index < 20 && server.attachCalls.length === 0; index += 1) await flushPromises();
+    expect(server.attachCalls).toHaveLength(1);
+    const pending = server.attachCalls[0]!;
+    expect(server.alive.has("term-existing")).toBe(true);
+    expect([...server.viewerSet("term-existing")]).toEqual([pending.viewerId]);
+
+    await wrapper.get('[data-test="workbench-window-tab"][data-scope-key="i1:t1"] [data-test="workbench-window-tab-close"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="workbench-window-tab"]')).toHaveLength(0);
+    expect(server.closeCalls).toContainEqual(expect.objectContaining({
+      instanceId: "i1",
+      sessionId: "term-existing",
+      viewerId: pending.viewerId,
+    }));
+    expect(server.alive.has("term-existing")).toBe(false);
+
+    pending.response.resolve(deferredAttachPayload(pending));
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+    expect(server.alive.has("term-existing")).toBe(false);
+    expect(server.rawCloseCalls).toHaveLength(0);
+  });
+
+  it("releases only this viewer and preserves another client's control when closing an existing shared PTY mid-attach", async () => {
+    const server = createSharedTerminalServer({ existing: "term-existing", otherViewer: "viewer-other" });
+    const { store } = setup(server.handlers);
+    const wrapper = await mountShell(store, { initialPanes: [{ instanceId: "i1", threadId: "t1" }] });
+    onTestFinished(() => wrapper.unmount());
+    await openTerminal(wrapper);
+    for (let index = 0; index < 20 && server.attachCalls.length === 0; index += 1) await flushPromises();
+    expect(server.attachCalls).toHaveLength(1);
+    const pending = server.attachCalls[0]!;
+    expect([...server.viewerSet("term-existing")].sort()).toEqual(["viewer-other", pending.viewerId].sort());
+
+    await wrapper.get('[data-test="workbench-window-tab"][data-scope-key="i1:t1"] [data-test="workbench-window-tab-close"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+    expect(server.closeCalls).toContainEqual(expect.objectContaining({
+      instanceId: "i1",
+      sessionId: "term-existing",
+      viewerId: pending.viewerId,
+    }));
+    expect(server.alive.has("term-existing")).toBe(true);
+    expect([...server.viewerSet("term-existing")]).toEqual(["viewer-other"]);
+
+    pending.response.resolve(deferredAttachPayload(pending));
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+    expect(server.alive.has("term-existing")).toBe(true);
+    expect([...server.viewerSet("term-existing")]).toEqual(["viewer-other"]);
+    expect(server.rawCloseCalls).toHaveLength(0);
+    expect(server.takeoverCalls).toHaveLength(0);
+  });
+
+  it("releases the old shared PTY viewer on explicit close before a quick reopen attaches, without stealing the other client", async () => {
+    const server = createSharedTerminalServer({ existing: "term-existing", otherViewer: "viewer-other" });
+    const { store } = setup(server.handlers);
+    const wrapper = mount(ThreadTerminal, {
+      props: { store, scope: { instanceId: "i1", threadId: "t1" }, active: true },
+    });
+    onTestFinished(() => wrapper.unmount());
+    for (let index = 0; index < 20 && server.attachCalls.length === 0; index += 1) await flushPromises();
+    expect(server.attachCalls).toHaveLength(1);
+    const first = server.attachCalls[0]!;
+    expect([...server.viewerSet("term-existing")].sort()).toEqual(["viewer-other", first.viewerId].sort());
+
+    const vm = wrapper.vm as unknown as { terminate: () => Promise<Record<string, unknown>> };
+    const closed = await vm.terminate();
+    await flushPromises();
+    expect(closed).toMatchObject({ ok: true, outcome: "still-watched", closed: false });
+    expect(server.closeCalls).toContainEqual(expect.objectContaining({
+      instanceId: "i1",
+      sessionId: "term-existing",
+      viewerId: first.viewerId,
+    }));
+    expect([...server.viewerSet("term-existing")]).toEqual(["viewer-other"]);
+    expect(server.alive.has("term-existing")).toBe(true);
+    wrapper.unmount();
+
+    const reopened = mount(ThreadTerminal, {
+      props: { store, scope: { instanceId: "i1", threadId: "t1" }, active: true },
+    });
+    onTestFinished(() => reopened.unmount());
+    for (let index = 0; index < 20 && server.attachCalls.length < 2; index += 1) await flushPromises();
+    expect(server.attachCalls).toHaveLength(2);
+    const second = server.attachCalls[1]!;
+    expect(second.viewerId).not.toBe(first.viewerId);
+    expect([...server.viewerSet("term-existing")].sort()).toEqual(["viewer-other", second.viewerId].sort());
+
+    first.response.resolve(deferredAttachPayload(first));
+    await flushPromises();
+    await flushPromises();
+    expect([...server.viewerSet("term-existing")].sort()).toEqual(["viewer-other", second.viewerId].sort());
+    expect(server.alive.has("term-existing")).toBe(true);
+    expect(server.takeoverCalls).toHaveLength(0);
+    expect(server.rawCloseCalls).toHaveLength(0);
+  });
+
   it("does not steal focus from the composer when middle-click closing a background window", async () => {
     const { store } = setup();
     const wrapper = await mountShell(store, { initialPanes: [{ instanceId: "i1", threadId: "t1" }] });
@@ -840,6 +978,232 @@ describe("WorkbenchShell window tabs integration", () => {
     expect(wrapper.get('[data-test="workbench-window-tab"]').attributes("data-scope-key")).toBe("i1:t1");
     expect(document.activeElement).toBe(input);
     input.remove();
+  });
+
+
+  it("confirms every dirty file across close-others targets in one scope and restores focus on cancel", async () => {
+    const { fake, store } = setup();
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const confirmWrapper = mount(ConfirmDialog, { attachTo: document.body });
+    const wrapper = await mountShell(store, { initialPanes: [{ instanceId: "i1", threadId: "t1" }], attachTo: host });
+    onTestFinished(() => {
+      wrapper.unmount();
+      confirmWrapper.unmount();
+      host.remove();
+    });
+    await openRow(wrapper, "t2");
+    await openRow(wrapper, "t3");
+    await openRow(wrapper, "t1");
+
+    openCenterFile("i1::t1", "keep.ts");
+    setCenterTabDirty("i1::t1", "file:keep.ts", true);
+    setCenterDraft("i1::t1", "file:keep.ts", "keep draft");
+    saveFilesPanelState("local", "i1:t1", filesSnapshot("w1"));
+
+    openCenterFile("i1::t2", "src/shared.ts");
+    setCenterTabDirty("i1::t2", "file:src/shared.ts", true);
+    setCenterDraft("i1::t2", "file:src/shared.ts", "draft review");
+    saveFilesPanelState("local", "i1:t2", filesSnapshot("w1"));
+
+    openCenterFile("i1::t3", "src/shared.ts");
+    setCenterTabDirty("i1::t3", "file:src/shared.ts", true);
+    setCenterDraft("i1::t3", "file:src/shared.ts", "draft ops shared");
+    openCenterFile("i1::t3", "lib/other.ts");
+    setCenterTabDirty("i1::t3", "file:lib/other.ts", true);
+    setCenterDraft("i1::t3", "file:lib/other.ts", "draft ops other");
+    saveFilesPanelState("local", "i1:t3", filesSnapshot("w1"));
+    saveGitChangesPanelState("local", "i1:t3", gitSnapshot("w1"));
+
+    const triggerTab = wrapper.get('[data-test="workbench-window-tab"][data-scope-key="i1:t1"]');
+    await triggerTab.trigger("contextmenu", { clientX: 24, clientY: 24 });
+    await flushPromises();
+    await nextTick();
+    await wrapper.get('[data-test="workbench-window-menu-close-others"]').trigger("click");
+    await flushPromises();
+    await nextTick();
+
+    const dialog = document.body.querySelector<HTMLElement>('[data-test="confirm-dialog"]');
+    expect(dialog).not.toBeNull();
+    const message = dialog!.querySelector<HTMLElement>(".confirm-message")?.textContent ?? "";
+    expect(message).toContain("3");
+    expect((message.match(/src\/shared\.ts/g) ?? []).length).toBe(2);
+    expect(message).toContain("lib/other.ts");
+    expect(message).toContain("Review");
+    expect(message).toContain("Ops");
+    expect(message).not.toContain("keep.ts");
+
+    settleConfirm(false);
+    await flushPromises();
+    await nextTick();
+    expect(wrapper.findAll('[data-test="workbench-window-tab"]')).toHaveLength(3);
+    expect(document.activeElement).toBe(
+      wrapper.get('[data-test="workbench-window-tab"][data-scope-key="i1:t1"] .window-tab-main').element,
+    );
+    expect(centerDraftFor("i1::t2", "file:src/shared.ts")).toBe("draft review");
+    expect(centerDraftFor("i1::t3", "file:src/shared.ts")).toBe("draft ops shared");
+    expect(centerDraftFor("i1::t3", "file:lib/other.ts")).toBe("draft ops other");
+    expect(centerDraftFor("i1::t1", "file:keep.ts")).toBe("keep draft");
+    expect(loadFilesPanelState("local", "i1:t2")).toBeDefined();
+    expect(loadFilesPanelState("local", "i1:t3")).toBeDefined();
+    expect(fake.calls.some((call) => call.name === "plugin.terminal.closeIfUnwatched")).toBe(false);
+    expect(fake.calls.some((call) => call.name === "terminal.close")).toBe(false);
+
+    await triggerTab.trigger("contextmenu", { clientX: 24, clientY: 24 });
+    await flushPromises();
+    await nextTick();
+    await wrapper.get('[data-test="workbench-window-menu-close-others"]').trigger("click");
+    await flushPromises();
+    await nextTick();
+    settleConfirm(true);
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="workbench-window-tab"]').map((tab) => tab.attributes("data-scope-key"))).toEqual(["i1:t1"]);
+    expect(centerDraftFor("i1::t1", "file:keep.ts")).toBe("keep draft");
+    expect(centerTabsFor("i1::t1").some((tab) => tab.id === "file:keep.ts")).toBe(true);
+    expect(loadFilesPanelState("local", "i1:t1")).toBeDefined();
+    expect(centerDraftFor("i1::t2", "file:src/shared.ts")).toBeUndefined();
+    expect(centerDraftFor("i1::t3", "file:lib/other.ts")).toBeUndefined();
+    expect(centerTabsFor("i1::t2")).toHaveLength(0);
+    expect(centerTabsFor("i1::t3")).toHaveLength(0);
+    expect(loadFilesPanelState("local", "i1:t2")).toBeUndefined();
+    expect(loadFilesPanelState("local", "i1:t3")).toBeUndefined();
+  });
+
+  it("confirms all dirty files for close-all across windows, and keeps them when cancelled", async () => {
+    const { store } = setup();
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const confirmWrapper = mount(ConfirmDialog, { attachTo: document.body });
+    const wrapper = await mountShell(store, { initialPanes: [{ instanceId: "i1", threadId: "t1" }], attachTo: host });
+    onTestFinished(() => {
+      wrapper.unmount();
+      confirmWrapper.unmount();
+      host.remove();
+    });
+    await openRow(wrapper, "t2");
+    await openRow(wrapper, "t1");
+    openCenterFile("i1::t1", "src/first.ts");
+    setCenterTabDirty("i1::t1", "file:src/first.ts", true);
+    setCenterDraft("i1::t1", "file:src/first.ts", "first draft");
+    openCenterFile("i1::t2", "src/second.ts");
+    setCenterTabDirty("i1::t2", "file:src/second.ts", true);
+    setCenterDraft("i1::t2", "file:src/second.ts", "second draft");
+
+    await wrapper.get('[data-test="workbench-window-tab"][data-scope-key="i1:t1"]').trigger("contextmenu", { clientX: 24, clientY: 24 });
+    await flushPromises();
+    await nextTick();
+    await wrapper.get('[data-test="workbench-window-menu-close-all"]').trigger("click");
+    await flushPromises();
+    await nextTick();
+    const dialog = document.body.querySelector<HTMLElement>('[data-test="confirm-dialog"]');
+    expect(dialog).not.toBeNull();
+    const message = dialog!.querySelector<HTMLElement>(".confirm-message")?.textContent ?? "";
+    expect(message).toContain("2");
+    expect(message).toContain("src/first.ts");
+    expect(message).toContain("src/second.ts");
+    expect(message).toContain("Ship");
+    expect(message).toContain("Review");
+
+    settleConfirm(false);
+    await flushPromises();
+    await nextTick();
+    expect(wrapper.findAll('[data-test="workbench-window-tab"]')).toHaveLength(2);
+    expect(document.activeElement).toBe(
+      wrapper.get('[data-test="workbench-window-tab"][data-scope-key="i1:t1"] .window-tab-main').element,
+    );
+    expect(centerDraftFor("i1::t1", "file:src/first.ts")).toBe("first draft");
+    expect(centerDraftFor("i1::t2", "file:src/second.ts")).toBe("second draft");
+
+    await wrapper.get('[data-test="workbench-window-tab"][data-scope-key="i1:t1"]').trigger("contextmenu", { clientX: 24, clientY: 24 });
+    await flushPromises();
+    await nextTick();
+    await wrapper.get('[data-test="workbench-window-menu-close-all"]').trigger("click");
+    await flushPromises();
+    await nextTick();
+    settleConfirm(true);
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="workbench-window-tab"]')).toHaveLength(0);
+    expect(centerDraftFor("i1::t1", "file:src/first.ts")).toBeUndefined();
+    expect(centerDraftFor("i1::t2", "file:src/second.ts")).toBeUndefined();
+    expect(centerTabsFor("i1::t1")).toHaveLength(0);
+    expect(centerTabsFor("i1::t2")).toHaveLength(0);
+  });
+
+  it("keeps desktop explicit split usable without tiling ordinary windows", async () => {
+    const { store } = setup();
+    const wrapper = await mountShell(store, { initialPanes: [{ instanceId: "i1", threadId: "t1" }] });
+    onTestFinished(() => wrapper.unmount());
+    await wrapper.get('[data-test="thread-row-t2"] [data-test="thread-row-menu"]').trigger("click");
+    await nextTick();
+    await wrapper.get('[data-test="thread-row-t2"] [data-test="thread-split"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="workbench-window-tab"]').map((tab) => tab.attributes("data-scope-key"))).toEqual(["i1:t1"]);
+    expect(wrapper.findAll(".workbench-pane")).toHaveLength(1);
+    expect(wrapper.get('[data-test="workbench-window-tab"][data-scope-key="i1:t1"]').attributes("data-active")).toBe("true");
+    const splits = rightSidebarSession("i1:t1").tabs.filter((tab) => tab.kind === "split-thread");
+    expect(splits).toHaveLength(1);
+    expect(splits[0]!.state).toMatchObject({ instanceId: "i1", threadId: "t2" });
+    expect(wrapper.find('[data-test="right-sidebar-split-thread"]').exists()).toBe(true);
+  });
+
+  it("uses the dirty-confirm and terminal close path when closing an explicit mobile split pane", async () => {
+    window.innerWidth = 390;
+    const { fake, store } = setup();
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const confirmWrapper = mount(ConfirmDialog, { attachTo: document.body });
+    const wrapper = await mountShell(store, { attachTo: host });
+    onTestFinished(() => {
+      wrapper.unmount();
+      confirmWrapper.unmount();
+      host.remove();
+    });
+    const sidebar = wrapper.findComponent(ThreadSidebar);
+    sidebar.vm.$emit("open", { scope: { instanceId: "i1", threadId: "t1" }, split: false });
+    await flushPromises();
+    sidebar.vm.$emit("open", { scope: { instanceId: "i1", threadId: "t2" }, split: true });
+    await flushPromises();
+    expect(wrapper.findAll(".workbench-pane")).toHaveLength(2);
+    expect(wrapper.get('[data-test="workbench-pane-1"]').text()).toContain("t2");
+    await wrapper.get('[data-test="workbench-pane-0"]').trigger("click");
+    await flushPromises();
+
+    openCenterFile("i1::t2", "src/mobile.ts");
+    setCenterTabDirty("i1::t2", "file:src/mobile.ts", true);
+    setCenterDraft("i1::t2", "file:src/mobile.ts", "mobile draft");
+    saveFilesPanelState("local", "i1:t2", filesSnapshot("w1"));
+
+    const closePane = wrapper.get('[data-test="workbench-pane-close-1"]');
+    await closePane.trigger("click");
+    await flushPromises();
+    await nextTick();
+    const dialog = document.body.querySelector<HTMLElement>('[data-test="confirm-dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog!.querySelector<HTMLElement>(".confirm-message")?.textContent).toContain("mobile.ts");
+    settleConfirm(false);
+    await flushPromises();
+    await nextTick();
+    expect(wrapper.findAll(".workbench-pane")).toHaveLength(2);
+    expect(centerDraftFor("i1::t2", "file:src/mobile.ts")).toBe("mobile draft");
+    expect(loadFilesPanelState("local", "i1:t2")).toBeDefined();
+    expect(fake.calls.some((call) => call.name === "plugin.terminal.closeIfUnwatched")).toBe(false);
+
+    await closePane.trigger("click");
+    await flushPromises();
+    await nextTick();
+    settleConfirm(true);
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.findAll(".workbench-pane")).toHaveLength(1);
+    expect(wrapper.get(".workbench-pane").text()).toContain("t1");
+    expect(centerDraftFor("i1::t2", "file:src/mobile.ts")).toBeUndefined();
+    expect(centerTabsFor("i1::t2")).toHaveLength(0);
+    expect(loadFilesPanelState("local", "i1:t2")).toBeUndefined();
   });
 
   it("keeps focus on the tab close control when discarding is cancelled", async () => {

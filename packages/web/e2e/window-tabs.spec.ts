@@ -71,6 +71,67 @@ test("topbar window tabs replace the static title, open without tiling, and rest
   await expect(page.locator(".workbench-pane")).toHaveCount(1);
 });
 
+
+test("real middle-click closes a background tab without stealing composer draft or terminal focus", async ({ page, hub }) => {
+  test.skip(isMobile(), "desktop window strip");
+  hub.setTerminalSessions([{
+    id: "term-mid",
+    sessionId: "term-mid",
+    terminalId: "term-mid",
+    cwd: "/repo",
+    alive: true,
+    viewerCount: 0,
+    bufferBytes: 0,
+    threadId: "t1",
+  }]);
+  await boot(page);
+  await openDesktopThread(page, "t1");
+  await openDesktopThread(page, "t2");
+  await page.locator(`[data-test="workbench-window-tab"][data-scope-key="${LOCAL}:t1"] .window-tab-main`).click();
+  await expect(page.locator(`[data-test="workbench-window-tab"][data-scope-key="${LOCAL}:t1"]`)).toHaveAttribute("data-active", "true");
+
+  const composer = page.getByTestId("thread-composer-text");
+  await composer.fill("draft survives middle-click");
+  await composer.focus();
+  expect(await composer.evaluate((element) => element === document.activeElement)).toBe(true);
+
+  const backgroundT2 = page.locator(`[data-test="workbench-window-tab"][data-scope-key="${LOCAL}:t2"] .window-tab-main`);
+  const box = await backgroundT2.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await page.mouse.down({ button: "middle" });
+  await page.mouse.up({ button: "middle" });
+
+  await expect(page.locator(`[data-test="workbench-window-tab"][data-scope-key="${LOCAL}:t2"]`)).toHaveCount(0);
+  await expect(page.locator(`[data-test="workbench-window-tab"][data-scope-key="${LOCAL}:t1"]`)).toHaveAttribute("data-active", "true");
+  expect(await composer.evaluate((element) => element === document.activeElement)).toBe(true);
+  await expect(composer).toHaveValue("draft survives middle-click");
+
+  await openDesktopThread(page, "t2");
+  await page.locator(`[data-test="workbench-window-tab"][data-scope-key="${LOCAL}:t1"] .window-tab-main`).click();
+  await page.getByTestId("workbench-tool-terminal").click();
+  await expect(page.getByTestId("thread-terminal")).toBeVisible();
+  await expect(page.getByTestId("thread-terminal-status")).toHaveCount(0, { timeout: 20_000 });
+  const terminalInput = page.getByTestId("thread-terminal-host").locator(".xterm-helper-textarea");
+  await expect(terminalInput).toBeAttached();
+  await terminalInput.focus();
+  expect(await terminalInput.evaluate((element) => element === document.activeElement)).toBe(true);
+
+  const secondBackground = page.locator(`[data-test="workbench-window-tab"][data-scope-key="${LOCAL}:t2"] .window-tab-main`);
+  const secondBox = await secondBackground.boundingBox();
+  expect(secondBox).not.toBeNull();
+  await page.mouse.move(secondBox!.x + secondBox!.width / 2, secondBox!.y + secondBox!.height / 2);
+  await page.mouse.down({ button: "middle" });
+  await page.mouse.up({ button: "middle" });
+
+  await expect(page.locator(`[data-test="workbench-window-tab"][data-scope-key="${LOCAL}:t2"]`)).toHaveCount(0);
+  await expect(page.locator(`[data-test="workbench-window-tab"][data-scope-key="${LOCAL}:t1"]`)).toHaveAttribute("data-active", "true");
+  expect(await terminalInput.evaluate((element) => element === document.activeElement)).toBe(true);
+  await expect(page.getByTestId("thread-terminal")).toBeVisible();
+  await expect(page.getByTestId("thread-terminal-status")).toHaveCount(0);
+  expect(calls(hub, "terminal.close")).toHaveLength(0);
+});
+
 test("dirty window close keeps focus on cancel and moves focus to the adjacent tab on confirm", async ({ page }) => {
   test.skip(isMobile(), "desktop dirty close flow");
   await boot(page);

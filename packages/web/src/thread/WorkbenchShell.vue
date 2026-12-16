@@ -441,6 +441,7 @@ watch(
  * ---------------------------------------------------------------------- */
 interface LiveTerminalHandle {
   terminate?: () => Promise<TerminalReleaseResult | void> | TerminalReleaseResult | void;
+  acknowledgeRelease?: (handle: TerminalCloseHandle) => void;
 }
 const liveTerminalRefs = new Map<string, LiveTerminalHandle>();
 const windowTabStripRef = ref<unknown>(null);
@@ -663,6 +664,7 @@ function showTerminalReleaseFailures(notices: readonly TerminalFailureNotice[]):
 async function retryTerminalRelease(handle: TerminalCloseHandle): Promise<void> {
   const result = await releaseTerminalHandle(store, handle);
   if (result.ok) {
+    for (const live of liveTerminalRefs.values()) live.acknowledgeRelease?.(handle);
     if (result.outcome === "closed") {
       pluginHost.toast(ui("终端已关闭", "Terminal closed"), { tone: "success" });
     }
@@ -867,39 +869,53 @@ async function closeWindowsNow(
   return releaseNotices.length === 0;
 }
 
-async function requestCloseWindows(keys: readonly string[]): Promise<void> {
-  if (isMobile.value) return;
+function dirtyFilesInScopes(scopes: readonly ThreadScope[]): Array<{ path: string; windowTitle: string }> {
+  const files: Array<{ path: string; windowTitle: string }> = [];
+  for (const scope of scopes) {
+    const windowTitle = windowThreadFor(scope)?.title?.trim() || scope.threadId;
+    for (const tab of centerTabsFor(centerSessionKey(scope.instanceId, scope.threadId))) {
+      if (tab.kind === "file" && tab.dirty === true) files.push({ path: tab.path, windowTitle });
+    }
+  }
+  return files;
+}
+
+async function confirmDirtyScopes(scopes: readonly ThreadScope[]): Promise<boolean> {
+  const dirty = dirtyFilesInScopes(scopes);
+  if (dirty.length === 0) return true;
+  const account = store.accountEpoch();
+  const single = dirty.length === 1 && scopes.length === 1;
+  const message = single
+    ? i18n.global.t("files.unsavedBody", { name: basename(dirty[0]!.path) })
+    : i18n.global.t("files.unsavedBatchBody", {
+        count: dirty.length,
+        files: dirty.map((file) => `• ${file.path} · ${file.windowTitle}`).join("\n"),
+      });
+  const ok = await confirm({
+    title: i18n.global.t("files.unsavedTitle"),
+    message,
+    confirmLabel: i18n.global.t("files.unsavedDiscard"),
+    tone: "danger",
+  });
+  return ok && account === store.accountEpoch();
+}
+
+async function requestCloseWindows(keys: readonly string[]): Promise<boolean> {
+  if (isMobile.value) return false;
   const focusFromStrip = focusCameFromWindowStrip();
   const targets = uniqueScopes(keys
     .map((key) => findWindowScope(key))
     .filter((scope): scope is ThreadScope => Boolean(scope)));
-  if (targets.length === 0) return;
-  let dirtyPath: string | undefined;
-  for (const scope of targets) {
-    const dirty = centerTabsFor(centerSessionKey(scope.instanceId, scope.threadId))
-      .find((tab) => tab.kind === "file" && tab.dirty === true);
-    if (dirty) {
-      dirtyPath = dirty.path;
-      break;
-    }
-  }
-  if (dirtyPath) {
-    const account = store.accountEpoch();
-    const ok = await confirm({
-      title: i18n.global.t("files.unsavedTitle"),
-      message: i18n.global.t("files.unsavedBody", { name: basename(dirtyPath) }),
-      confirmLabel: i18n.global.t("files.unsavedDiscard"),
-      tone: "danger",
-    });
-    if (!ok || account !== store.accountEpoch()) return;
-  }
+  if (targets.length === 0) return false;
+  if (!(await confirmDirtyScopes(targets))) return false;
   const stillOpen = targets.filter((scope) => windowTabs.value.some((candidate) => sameScope(candidate, scope)));
-  if (stillOpen.length === 0) return;
+  if (stillOpen.length === 0) return false;
   const removed = await closeWindowsNow(stillOpen, { abortOnReleaseFailure: true });
   if (removed && focusFromStrip) {
     await nextTick();
     focusWindowStripAfterRemoval();
   }
+  return removed;
 }
 
 function closeWindowByKey(key: string): void { void requestCloseWindows([key]); }
@@ -1692,17 +1708,14 @@ function onFileDirty(dirty: boolean): void {
   setCenterTabDirty(centerKey.value, activeCenterTab.value.id, dirty);
 }
 
-function closePane(index: number): void {
-  const next = panes.value.filter((_, candidate) => candidate !== index);
-  panes.value = next;
-  if (next.length === 0) {
-    focused.value = 0;
-  } else if (index < focused.value) {
-    focused.value -= 1;
-  } else if (focused.value >= next.length) {
-    focused.value = next.length - 1;
+async function closePane(index: number): Promise<boolean> {
+  const scope = panes.value[index];
+  if (!scope) return false;
+  if (!isMobile.value && windowTabs.value.some((candidate) => sameScope(candidate, scope))) {
+    return requestCloseWindows([scopeKey(scope)]);
   }
-  syncActiveWindowKeyFromPanes();
+  if (!(await confirmDirtyScopes([scope]))) return false;
+  return closeWindowsNow([scope], { abortOnReleaseFailure: true });
 }
 
 function closeScope(scope: ThreadScope): void {

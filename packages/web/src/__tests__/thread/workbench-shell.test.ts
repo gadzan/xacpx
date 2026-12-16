@@ -238,6 +238,7 @@ describe("WorkbenchShell", () => {
     await wrapper.get('[data-test="workbench-pane-0"]').trigger("click");
     expect(wrapper.get('[data-test="workbench-pane-0"]').classes()).toContain("focused");
     await wrapper.get('[data-test="workbench-pane-close-0"]').trigger("click");
+    await flushPromises();
     expect(wrapper.findAll(".workbench-pane")).toHaveLength(1);
     expect(wrapper.get('[data-test="workbench-pane-0"]').text()).toContain("t2");
   });

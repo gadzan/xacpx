@@ -38,6 +38,7 @@ function shellFake() {
     },
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
     "plugins.list": () => ({ plugins: [] }),
+    "plugin.terminal.sessions": () => { throw new Error("unknown-rpc"); },
   });
 }
 

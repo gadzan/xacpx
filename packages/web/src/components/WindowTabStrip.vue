@@ -199,6 +199,13 @@ function select(key: string): void {
   emit("select", key);
 }
 
+function onTabMouseDown(event: MouseEvent): void {
+  // Chromium focuses the under-cursor button during mousedown's default
+  // action. Cancel only middle-button mousedown so auxclick still closes the
+  // background tab without moving focus out of the composer or terminal.
+  if (event.button === 1) event.preventDefault();
+}
+
 function onAuxClick(event: MouseEvent, key: string): void {
   if (event.button !== 1) return;
   event.preventDefault();
@@ -396,12 +403,12 @@ function onMenuKeydown(event: KeyboardEvent): void {
 function runMenu(action: "close" | "close-others" | "close-all"): void {
   const key = menuKey.value;
   if (action === "close-all") {
-    closeMenu(false);
+    closeMenu(true);
     closeAll();
     return;
   }
   if (key === null) return;
-  closeMenu(false);
+  closeMenu(true);
   requestClose(key, action === "close" ? "single" : "others");
 }
 
@@ -500,6 +507,7 @@ defineExpose({ focusTab });
         role="presentation"
         draggable="true"
         @click="select(tab.key)"
+        @mousedown="onTabMouseDown"
         @auxclick="onAuxClick($event, tab.key)"
         @contextmenu.prevent.stop="openMenu(tab, $event)"
         @keydown="onTabKeydown($event, tab, index)"

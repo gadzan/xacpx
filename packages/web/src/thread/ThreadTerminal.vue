@@ -82,6 +82,8 @@ let ownerInstanceId: string | null = null;
 let ownsTerminal = false;
 let exclusiveTerminal = false;
 let attached = false;
+let attachingSharedSessionId: string | null = null;
+let attachingSharedInstanceId: string | null = null;
 let refreshingViewer = false;
 function newViewerId(): string {
   return `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -461,6 +463,8 @@ async function releaseFrontend(detachBackend: boolean): Promise<void> {
   // Release against the instance that opened this backend, not whatever scope
   // happens to be live during a slow switch.
   const instanceId = ownerInstanceId;
+  attachingSharedSessionId = null;
+  attachingSharedInstanceId = null;
   terminalId.value = null;
   terminalGeneration = "";
   lastSequence = -1;
@@ -511,14 +515,17 @@ function terminate(): Promise<TerminalReleaseResult> {
     if (!handle) {
       const id = terminalId.value;
       const instanceId = ownerInstanceId;
-      if (!id || !instanceId) return { ok: true, outcome: "nothing", closed: false };
-      const wasPlugin = pluginMode.value;
+      // An existing shared session attaches before terminalId is published to
+      // the UI/output path; this open's pending viewer still owns a release.
+      const targetId = id ?? attachingSharedSessionId;
+      const targetInstance = instanceId ?? attachingSharedInstanceId;
+      if (!targetId || !targetInstance) return { ok: true, outcome: "nothing", closed: false };
       // Only an explicitly exclusive fallback PTY may use raw core close.
       // Shared/viewer sessions always go through the server conditional close;
       // ownership from core creation alone is not exclusivity.
-      handle = exclusiveTerminal
-        ? { kind: "core", instanceId, terminalId: id }
-        : { kind: "plugin", instanceId, terminalId: id, viewerId };
+      handle = exclusiveTerminal && id
+        ? { kind: "core", instanceId: targetInstance, terminalId: targetId }
+        : { kind: "plugin", instanceId: targetInstance, terminalId: targetId, viewerId };
       pendingRelease = handle;
       // Clear frontend state first so a later unmount or reopen cannot repeat this.
       await releaseFrontend(false);
@@ -534,7 +541,11 @@ function terminate(): Promise<TerminalReleaseResult> {
   return run;
 }
 
-defineExpose({ terminate });
+function acknowledgeRelease(handle: TerminalCloseHandle): void {
+  if (pendingRelease === handle) pendingRelease = null;
+}
+
+defineExpose({ terminate, acknowledgeRelease });
 
 interface CoreTerminal {
   terminalId: string;
@@ -565,6 +576,8 @@ function applyCoreTerminal(instanceId: string, opened: CoreTerminal, exclusive =
   exclusiveTerminal = exclusive;
   // A new live PTY supersedes any local retry pointer to an older failed close.
   pendingRelease = null;
+  attachingSharedSessionId = null;
+  attachingSharedInstanceId = null;
 }
 
 async function closeCoreTerminal(instanceId: string, id: string): Promise<void> {
@@ -601,6 +614,8 @@ function applyAttachment(instanceId: string, result: {
   pluginMode.value = true;
   ownerInstanceId = instanceId;
   attached = true;
+  attachingSharedSessionId = null;
+  attachingSharedInstanceId = null;
   // A new live attachment supersedes any local retry pointer to an older
   // failed close (same or different terminal id).
   pendingRelease = null;
@@ -672,8 +687,11 @@ async function open(): Promise<void> {
       let createdSharedId: string | undefined;
       if (sessionId) {
         // Publish only after attach succeeds, so a stale attach can tell whether
-        // a newer open already took over the same persistent session.
+        // a newer open already took over the same persistent session. The
+        // pending open still holds its session/viewer pair for terminate().
         terminalGeneration = "";
+        attachingSharedSessionId = sessionId;
+        attachingSharedInstanceId = instanceId;
       } else {
         const opened = await openCoreTerminal(instanceId, dim);
         if (stale()) {
@@ -711,6 +729,8 @@ async function open(): Promise<void> {
         applyAttachment(instanceId, attachment.data);
         if (attachment.data.buffer) await current.write(textBytes(attachment.data.buffer));
       } else {
+        attachingSharedSessionId = null;
+        attachingSharedInstanceId = null;
         if (createdSharedId) {
           // The shared core PTY was created normally but this viewer never
           // registered. Reclaim only conditionally; if another device attached
@@ -754,6 +774,8 @@ async function open(): Promise<void> {
     reconnectOff = null;
     attached = false;
     pluginMode.value = false;
+    attachingSharedSessionId = null;
+    attachingSharedInstanceId = null;
   }
 }
 

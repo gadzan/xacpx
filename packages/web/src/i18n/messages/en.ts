@@ -493,6 +493,7 @@ export default {
     reload: "Reload",
     unsavedTitle: "Discard unsaved changes?",
     unsavedBody: '"{name}" has changes that have not been saved.',
+    unsavedBatchBody: "{count} files have unsaved changes:\n{files}",
     unsavedDiscard: "Discard changes",
     staleConflict: "This file changed on disk. Reload to get the latest, then re-apply your edits.",
     writeDisabled: "Editing is disabled on this instance.",
