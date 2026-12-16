@@ -380,7 +380,6 @@ test("mobile switch sheet keeps a sticky opaque search field and compact parked 
 });
 
 test("pending switch is a low-key timeline divider with real idle/running/cancel state", async ({ page, hub }) => {
-  test.skip(isMobile(), "desktop timeline divider geometry");
   const target = { agent: "claude", model: "anthropic/claude-sonnet" };
   // Pending state means the persisted target already points at the switch; the
   // latest switch event is what marks it unapplied. Cancel restores the prior
@@ -417,8 +416,9 @@ test("pending switch is a low-key timeline divider with real idle/running/cancel
     };
   });
   expect(style.background).toBe("rgba(0, 0, 0, 0)");
-  expect(style.cancelSize.width).toBeLessThanOrEqual(28);
-  expect(style.cancelSize.height).toBeLessThanOrEqual(28);
+  const cancelLimit = isMobile() ? 32 : 28;
+  expect(style.cancelSize.width).toBeLessThanOrEqual(cancelLimit);
+  expect(style.cancelSize.height).toBeLessThanOrEqual(cancelLimit);
   await shot(page, "pending-idle");
 
   await row.getByTestId("cancel-pending-switch").click();
@@ -429,7 +429,6 @@ test("pending switch is a low-key timeline divider with real idle/running/cancel
 });
 
 test("pending switch shows the running hint only while a reply is active", async ({ page, hub }) => {
-  test.skip(isMobile(), "desktop composer/timeline");
   const target = { agent: "claude", model: "anthropic/claude-sonnet" };
   hub.handle("threads.switch.set", { instanceId: "local", threadId: "t1", target });
   await boot(page);
