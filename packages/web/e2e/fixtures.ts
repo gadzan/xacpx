@@ -71,6 +71,7 @@ export interface MockTerminalSession {
   bufferBytes: number;
   buffer?: string;
   createdAt?: string;
+  threadId?: string;
 }
 
 export interface MockHub {
@@ -84,6 +85,8 @@ export interface MockHub {
   setInteraction(threadId: string, kind: Interaction["kind"], prompt: string): void;
   /** Publish the persisted PTY sessions the terminal viewer plugin can attach to. */
   setTerminalSessions(sessions: MockTerminalSession[]): void;
+  /** Make the next conditional terminal close fail once, to exercise retry feedback. */
+  failNextTerminalClose(error?: string): void;
   /** Resolve attachments uploads held open by the mock so the test can inspect the busy state. */
   releaseUploads(): void;
 }
@@ -155,6 +158,7 @@ export const test = base.extend<{ hub: MockHub }>({
     // Wave 4B terminal viewer state. Empty by default, so every existing
     // terminal test keeps exercising the core `terminal.*` fallback.
     let terminalSessions: MockTerminalSession[] = [];
+    let terminalCloseFailure: string | null = null;
     const viewers = new Set<string>();
     let controllerId: string | undefined;
     let adminAgents: Array<{ name: string; driver: string; model?: string }> = [
@@ -603,6 +607,44 @@ export const test = base.extend<{ hub: MockHub }>({
           if (controllerId === viewerId) controllerId = viewers.values().next().value;
           return { sessionId: input.sessionId, viewerId, detached, viewers: [...viewers].sort(), viewerCount: viewers.size };
         }
+        case "plugin.terminal.closeIfUnwatched": {
+          const sessionId = String(input.sessionId ?? input.terminalId ?? "");
+          const viewerId = typeof input.viewerId === "string" ? input.viewerId : undefined;
+          if (terminalCloseFailure !== null) {
+            const error = terminalCloseFailure;
+            terminalCloseFailure = null;
+            return {
+              sessionId,
+              ...(viewerId ? { viewerId } : {}),
+              detached: false,
+              viewers: [...viewers].sort(),
+              viewerCount: viewers.size,
+              ...(controllerId ? { controllerId } : {}),
+              closed: false,
+              outcome: "close-failed",
+              error,
+            };
+          }
+          let detached = false;
+          if (viewerId) {
+            detached = viewers.delete(viewerId);
+            if (controllerId === viewerId) controllerId = viewers.values().next().value;
+          }
+          const remaining = [...viewers].sort();
+          const base = {
+            sessionId,
+            ...(viewerId ? { viewerId } : {}),
+            detached,
+            viewers: remaining,
+            viewerCount: remaining.length,
+            ...(controllerId ? { controllerId } : {}),
+          };
+          const session = terminalSessions.find((entry) => entry.terminalId === sessionId);
+          if (!session || !session.alive) return { ...base, closed: false, outcome: "absent" };
+          if (remaining.length > 0) return { ...base, closed: false, outcome: "still-watched" };
+          session.alive = false;
+          return { ...base, closed: true, outcome: "closed" };
+        }
         case "plugin.terminal.write":
         case "plugin.terminal.resize":
           return { ok: true, sessionId: input.sessionId, viewerId: input.viewerId };
@@ -775,9 +817,13 @@ export const test = base.extend<{ hub: MockHub }>({
       },
       setTerminalSessions(sessions) {
         terminalSessions = sessions;
+        terminalCloseFailure = null;
         viewers.clear();
         controllerId = sessions.find((session) => session.controllerId)?.controllerId;
         if (controllerId) viewers.add(controllerId);
+      },
+      failNextTerminalClose(error = "Terminal close failed") {
+        terminalCloseFailure = error;
       },
       enablePlugin(id) {
         const plugin = plugins.find((entry) => entry.id === id);

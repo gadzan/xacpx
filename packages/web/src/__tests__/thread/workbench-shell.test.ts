@@ -233,7 +233,7 @@ describe("WorkbenchShell", () => {
 
     await wrapper.get('[data-test="workbench-pane-1"]').trigger("click");
     expect(wrapper.get('[data-test="workbench-pane-1"]').classes()).toContain("focused");
-    expect(wrapper.get('[data-test="workbench-window-tab"][data-active="true"]').text()).toContain("t2");
+    expect(wrapper.get('[data-test="workbench-window-tab"][data-active="true"]').text()).toContain("Review");
 
     await wrapper.get('[data-test="workbench-pane-0"]').trigger("click");
     expect(wrapper.get('[data-test="workbench-pane-0"]').classes()).toContain("focused");
@@ -253,7 +253,7 @@ describe("WorkbenchShell", () => {
 
     expect(wrapper.get('[data-test="workbench-pane-0"]').text()).toContain("t2");
     expect(wrapper.get('[data-test="workbench-pane-1"]').text()).toContain("t1");
-    expect(wrapper.get('[data-test="workbench-window-tab"][data-active="true"]').text()).toContain("t1");
+    expect(wrapper.get('[data-test="workbench-window-tab"][data-active="true"]').text()).toContain("Ship");
   });
 
   it("collapses the sidebar and opens the plugins drawer", async () => {
