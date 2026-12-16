@@ -3,7 +3,6 @@ import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import ThreadDialog from "../../thread/ThreadDialog.vue";
 import ThreadPane from "../../thread/ThreadPane.vue";
-import PendingSwitchStrip from "../../components/PendingSwitchStrip.vue";
 import ThreadTimeline from "../../thread/ThreadTimeline.vue";
 import { createThreadEngine, type ThreadScope } from "../../thread/store";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
@@ -249,26 +248,32 @@ describe("blank session pending switch", () => {
       paneThread({ hasConversation: false, switchTarget: target, executionDriver: undefined }),
       [makeEvent("t1", 1, { kind: "switch", payload: { target } })],
     );
-    expect(wrapper.find('[data-test="pending-switch"]').exists()).toBe(false);
+    const timeline = wrapper.get('[data-test="thread-timeline"]');
+    expect(timeline.find('[data-test="pending-switch"]').exists()).toBe(false);
+    expect(timeline.find('[data-test="timeline-agent-switch"]').exists()).toBe(false);
+    expect(timeline.find('[data-test="cancel-pending-switch"]').exists()).toBe(false);
   });
 
   it("keeps idle pending switch semantics with cancel and provides the real idle running state", async () => {
     const target = { agent: "beta", model: "m2", effort: "high" };
+    const restored = { agent: "alpha", model: "m1" };
     const thread = paneThread({ switchTarget: target });
-    const { fake, wrapper } = await mountPane(thread, [
+    const { fake, store, wrapper } = await mountPane(thread, [
       makeEvent("t1", 1, { payload: { text: "hi", role: "user" } }),
       makeEvent("t1", 2, { kind: "switch", payload: { target } }),
     ], {
       "threads.switch.cancel": () => ({
-        thread: makeThread({ ...thread, revision: thread.revision + 1, switchTarget: undefined }),
+        thread: makeThread({ ...thread, revision: thread.revision + 1, switchTarget: restored }),
       }),
     });
-    const pending = wrapper.findComponent(PendingSwitchStrip);
-    expect(pending.exists()).toBe(true);
-    expect(pending.props("running")).toBe(false);
-    expect(wrapper.find('[data-test="cancel-pending-switch"]').exists()).toBe(true);
+    const timeline = wrapper.get('[data-test="thread-timeline"]');
+    const divider = timeline.get('[data-test="timeline-agent-switch"][data-pending="true"]');
+    expect(divider.text()).toContain("Takes effect on the next message");
+    expect(timeline.find('[data-test="pending-switch"]').exists()).toBe(true);
+    expect(timeline.find('[data-test="pending-switch-running"]').exists()).toBe(false);
+    expect(timeline.find('[data-test="cancel-pending-switch"]').exists()).toBe(true);
 
-    await wrapper.get('[data-test="cancel-pending-switch"]').trigger("click");
+    await timeline.get('[data-test="cancel-pending-switch"]').trigger("click");
     await flushPromises();
     expect(fake.calls.find((call) => call.name === "threads.switch.cancel")?.input).toMatchObject({
       instanceId: "i1",
@@ -276,11 +281,14 @@ describe("blank session pending switch", () => {
       revision: thread.revision,
     });
     expect(wrapper.find('[data-test="pending-switch"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="cancel-pending-switch"]').exists()).toBe(false);
+    expect(store.pane(scope)?.thread?.switchTarget).toEqual(restored);
+    expect(wrapper.get('[data-test="thread-switch-trigger"]').text()).toContain("m1");
   });
 
   it("provides a real running state while the switched-from reply is still running", async () => {
     const target = { agent: "beta", model: "m2", effort: "high" };
-    const { wrapper } = await mountPane(
+    const { store, wrapper } = await mountPane(
       paneThread({ switchTarget: target }),
       [
         makeEvent("t1", 1, { payload: { text: "hi", role: "user" } }),
@@ -288,9 +296,10 @@ describe("blank session pending switch", () => {
         makeEvent("t1", 3, { kind: "switch", payload: { target } }),
       ],
     );
-    const pending = wrapper.findComponent(PendingSwitchStrip);
-    expect(pending.exists()).toBe(true);
-    expect(pending.props("running")).toBe(true);
+    const timeline = wrapper.get('[data-test="thread-timeline"]');
+    const divider = timeline.get('[data-test="timeline-agent-switch"][data-pending="true"]');
+    expect(divider.find('[data-test="pending-switch-running"]').text()).toContain("The current reply keeps running.");
+    expect(store.activeTurn(scope)).toBeTruthy();
   });
 });
 
