@@ -524,3 +524,60 @@ test("resolveShell: win32 strips surrounding quotes from PATH entries", () => {
     "C:\\PS7\\pwsh.exe",
   );
 });
+
+// ── Exclusive fallback ownership + immediate close contract ──────────────────
+
+test("exclusive sessions are hidden from listSessions and attach while core operations keep working", () => {
+  const { svc, pty } = setup();
+  const { terminalId } = svc.create({ cwd: "/tmp/ws", cols: 80, rows: 24, exclusive: true });
+  expect(svc.listSessions?.()).toEqual([]);
+  expect(svc.attach(terminalId)).toEqual({ ok: false });
+  svc.write(terminalId, "private\n");
+  expect((pty.write as ReturnType<typeof mock>).mock.calls[0]).toEqual(["private\n"]);
+  svc.close(terminalId);
+  expect((pty.kill as ReturnType<typeof mock>).mock.calls.length).toBe(1);
+
+  const shared = svc.create({ cwd: "/tmp/ws", cols: 80, rows: 24 }).terminalId;
+  expect(svc.listSessions?.().map((session) => session.terminalId)).toEqual([shared]);
+  expect(svc.attach(shared)).toMatchObject({ ok: true, buffer: "", lastSeq: -1 });
+});
+
+test("close removes a session from attach/list immediately and still emits pending output before delayed exit", () => {
+  const { svc, pty, captured, hasPending, hasFlushPending } = setupWithFakeTimer();
+  const { terminalId } = svc.create({ cwd: "/tmp/ws", cols: 80, rows: 24 });
+  pty.emitData("tail");
+  expect(hasPending()).toBe(true);
+  expect(hasFlushPending()).toBe(true);
+
+  svc.close(terminalId);
+  expect(svc.attach(terminalId)).toEqual({ ok: false });
+  expect(svc.listSessions?.()).toEqual([]);
+  expect(hasPending()).toBe(false);
+  expect(hasFlushPending()).toBe(true);
+  expect((pty.kill as ReturnType<typeof mock>).mock.calls.length).toBe(1);
+
+  svc.close(terminalId);
+  expect((pty.kill as ReturnType<typeof mock>).mock.calls.length).toBe(1);
+  svc.write(terminalId, "ignored");
+  expect((pty.write as ReturnType<typeof mock>).mock.calls.length).toBe(0);
+
+  pty.emitExit(0);
+  const output = captured.find((event) => event.type === "terminal-output") as Extract<TerminalEvent, { type: "terminal-output" }> | undefined;
+  const exit = captured.find((event) => event.type === "terminal-exit") as Extract<TerminalEvent, { type: "terminal-exit" }> | undefined;
+  expect(output).toEqual({ type: "terminal-output", terminalId, seq: 0, data: "tail" });
+  expect(exit).toEqual({ type: "terminal-exit", terminalId, code: 0 });
+  expect(captured.indexOf(output!)).toBeLessThan(captured.indexOf(exit!));
+  expect(hasFlushPending()).toBe(false);
+  expect(svc.listSessions?.()).toEqual([]);
+});
+
+test("close propagates a kill failure and leaves the terminal listed and attachable", () => {
+  const { svc, pty } = setup();
+  (pty.kill as ReturnType<typeof mock>).mockImplementation(() => {
+    throw new Error("kill denied");
+  });
+  const { terminalId } = svc.create({ cwd: "/tmp/ws", cols: 80, rows: 24 });
+  expect(() => svc.close(terminalId)).toThrow("kill denied");
+  expect(svc.listSessions?.().map((session) => session.terminalId)).toEqual([terminalId]);
+  expect(svc.attach(terminalId)).toMatchObject({ ok: true });
+});

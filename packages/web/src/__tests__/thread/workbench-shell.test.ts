@@ -43,7 +43,7 @@ function setup() {
     "remote.instances.list": () => ({
       instances: [makeRuntimeStatus("i1"), makeRuntimeStatus("i2")],
     }),
-    "plugin.terminal.sessions": () => ({ sessions: [] }),
+    "plugin.terminal.sessions": () => { throw new Error("unknown-rpc"); },
     "terminal.open": (input) => {
       const { instanceId, threadId } = input as { instanceId: string; threadId: string };
       return { terminalId: `term-${instanceId}-${threadId}`, generation: "g1", cols: 80, rows: 24 };

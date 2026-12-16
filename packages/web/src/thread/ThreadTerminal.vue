@@ -23,6 +23,7 @@ import { bindTerminalTouchScroll } from "../lib/terminal-touch";
 import {
   releaseTerminalHandle,
   terminalAttach,
+  terminalCloseIfUnwatched,
   terminalDetach,
   terminalResize,
   terminalSessions,
@@ -79,6 +80,7 @@ let mounted = false;
 let lastHost: HTMLElement | null = null;
 let ownerInstanceId: string | null = null;
 let ownsTerminal = false;
+let exclusiveTerminal = false;
 let attached = false;
 let refreshingViewer = false;
 const viewerId = `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -451,6 +453,7 @@ async function releaseFrontend(detachBackend: boolean): Promise<void> {
   const id = terminalId.value;
   const wasPlugin = pluginMode.value;
   const owned = ownsTerminal;
+  const exclusive = exclusiveTerminal;
   // Release against the instance that opened this backend, not whatever scope
   // happens to be live during a slow switch.
   const instanceId = ownerInstanceId;
@@ -459,6 +462,7 @@ async function releaseFrontend(detachBackend: boolean): Promise<void> {
   lastSequence = -1;
   pluginMode.value = false;
   ownsTerminal = false;
+  exclusiveTerminal = false;
   ownerInstanceId = null;
   attached = false;
   canWrite.value = true;
@@ -474,8 +478,13 @@ async function releaseFrontend(detachBackend: boolean): Promise<void> {
       sessionId: id,
       viewerId,
     }).catch(() => undefined);
-  } else if (owned) {
+  } else if (exclusive) {
     await closeCoreTerminal(instanceId, id);
+  } else if (owned) {
+    // A normal shared core PTY was created but never attached. Only the
+    // server-owned conditional close may reclaim it; a raw close could kill
+    // another device that attached in the meantime.
+    await terminalCloseIfUnwatched(props.store, { instanceId, sessionId: id });
   }
 }
 
@@ -496,11 +505,10 @@ function terminate(): Promise<TerminalReleaseResult> {
       const instanceId = ownerInstanceId;
       if (!id || !instanceId) return { ok: true, outcome: "nothing", closed: false };
       const wasPlugin = pluginMode.value;
-      const owned = ownsTerminal;
-      // Viewers this frontend registered, and shared core ids it only observed,
-      // must go through the plugin's conditional close. Only a private core
-      // fallback that this frontend created may use terminal.close.
-      handle = wasPlugin || !owned
+      // Only an explicitly exclusive fallback PTY may use raw core close.
+      // Shared/viewer sessions always go through the server conditional close;
+      // ownership from core creation alone is not exclusivity.
+      handle = wasPlugin || !exclusiveTerminal
         ? { kind: "plugin", instanceId, terminalId: id, ...(wasPlugin ? { viewerId } : {}) }
         : { kind: "core", instanceId, terminalId: id };
       pendingRelease = handle;
@@ -525,22 +533,30 @@ interface CoreTerminal {
   generation: string;
 }
 
-async function openCoreTerminal(instanceId: string, dim: { cols: number; rows: number }): Promise<CoreTerminal> {
+async function openCoreTerminal(
+  instanceId: string,
+  dim: { cols: number; rows: number },
+  exclusive = false,
+): Promise<CoreTerminal> {
   const result = await props.store.client.rpc["terminal.open"]({
     instanceId,
     threadId: props.scope.threadId,
     cols: dim.cols,
     rows: dim.rows,
+    ...(exclusive ? { exclusive: true } : {}),
   });
   return { terminalId: result.terminalId, generation: result.generation };
 }
 
-function applyCoreTerminal(instanceId: string, opened: CoreTerminal): void {
+function applyCoreTerminal(instanceId: string, opened: CoreTerminal, exclusive = false): void {
   terminalId.value = opened.terminalId;
   terminalGeneration = opened.generation;
   lastSequence = -1;
   ownerInstanceId = instanceId;
   ownsTerminal = true;
+  exclusiveTerminal = exclusive;
+  // A new live PTY supersedes any local retry pointer to an older failed close.
+  pendingRelease = null;
 }
 
 async function closeCoreTerminal(instanceId: string, id: string): Promise<void> {
@@ -577,6 +593,9 @@ function applyAttachment(instanceId: string, result: {
   pluginMode.value = true;
   ownerInstanceId = instanceId;
   attached = true;
+  // A new live attachment supersedes any local retry pointer to an older
+  // failed close (same or different terminal id).
+  pendingRelease = null;
 }
 
 async function open(): Promise<void> {
@@ -613,32 +632,49 @@ async function open(): Promise<void> {
     });
     if (myEpoch !== epoch || accountEpoch !== props.store.accountEpoch()) return;
 
-    const existing = sessions.ok
-      ? [...sessions.data.sessions].filter((session) => session.alive).sort((left, right) => {
-        const byDate = (right.createdAt ?? "").localeCompare(left.createdAt ?? "");
-        return byDate || right.terminalId.localeCompare(left.terminalId);
-      })[0]
-      : undefined;
-
     const stale = () => myEpoch !== epoch || accountEpoch !== props.store.accountEpoch();
-    let sessionId = existing?.terminalId;
-    let createdTerminalId: string | undefined;
-    if (sessionId) {
-      // Publish only after attach succeeds, so a stale attach can tell whether
-      // a newer open already took over the same persistent session.
-      terminalGeneration = "";
-    } else {
-      const opened = await openCoreTerminal(instanceId, dim);
+    const openExclusiveFallback = async (): Promise<boolean> => {
+      const opened = await openCoreTerminal(instanceId, dim, true);
       if (stale()) {
         await closeCoreTerminal(instanceId, opened.terminalId);
-        return;
+        return false;
       }
-      applyCoreTerminal(instanceId, opened);
-      sessionId = opened.terminalId;
-      createdTerminalId = opened.terminalId;
-    }
+      applyCoreTerminal(instanceId, opened, true);
+      pluginMode.value = false;
+      attached = true;
+      canWrite.value = true;
+      role.value = "controller";
+      viewerCount.value = 1;
+      return true;
+    };
 
-    if (sessions.ok && sessionId) {
+    if (!sessions.ok) {
+      // No plugin session catalog: do not publish a shared PTY whose viewers
+      // and cleanup cannot be tracked. Open an explicitly exclusive fallback.
+      if (!(await openExclusiveFallback())) return;
+    } else {
+      const existing = [...sessions.data.sessions].filter((session) => session.alive).sort((left, right) => {
+        const byDate = (right.createdAt ?? "").localeCompare(left.createdAt ?? "");
+        return byDate || right.terminalId.localeCompare(left.terminalId);
+      })[0];
+
+      let sessionId = existing?.terminalId;
+      let createdSharedId: string | undefined;
+      if (sessionId) {
+        // Publish only after attach succeeds, so a stale attach can tell whether
+        // a newer open already took over the same persistent session.
+        terminalGeneration = "";
+      } else {
+        const opened = await openCoreTerminal(instanceId, dim);
+        if (stale()) {
+          await terminalCloseIfUnwatched(props.store, { instanceId, sessionId: opened.terminalId });
+          return;
+        }
+        applyCoreTerminal(instanceId, opened);
+        sessionId = opened.terminalId;
+        createdSharedId = opened.terminalId;
+      }
+
       const attachedSession = sessionId;
       const attachment = await terminalAttach(props.store, {
         instanceId,
@@ -648,59 +684,34 @@ async function open(): Promise<void> {
       });
       if (stale()) {
         // A newer open may have taken over this persistent session. Never
-        // detach what it now owns; for a PTY this attempt created, close it
-        // only while it is still the published owner (release already closed
-        // it otherwise).
-        const takenOver = !createdTerminalId && terminalId.value === attachedSession;
+        // detach what it now owns; for a shared PTY this attempt created, use
+        // the server conditional close only while it is still ours.
+        const takenOver = !createdSharedId && terminalId.value === attachedSession;
         if (attachment.ok && !takenOver) await detachViewer(instanceId, attachedSession);
-        if (createdTerminalId && terminalId.value === createdTerminalId) {
-          await closeCoreTerminal(instanceId, createdTerminalId);
+        if (createdSharedId && terminalId.value === createdSharedId) {
+          await terminalCloseIfUnwatched(props.store, { instanceId, sessionId: createdSharedId });
         }
         return;
       }
       if (attachment.ok) {
         applyAttachment(instanceId, attachment.data);
         if (attachment.data.buffer) await current.write(textBytes(attachment.data.buffer));
-      } else if (attachment.unavailable) {
-        // The viewer plugin vanished between list and attach. The PTY itself is
-        // still served by core terminal.*, so keep this tab usable without a
-        // viewer role instead of tearing down a live session.
-        terminalId.value = attachedSession;
-        ownerInstanceId = instanceId;
-        pluginMode.value = false;
-        attached = true;
-        canWrite.value = true;
-        role.value = "controller";
-        viewerCount.value = 1;
-      } else if (!createdTerminalId) {
-        // The listed session ended before attach. Create a fresh PTY rather
-        // than binding the UI to a dead id.
-        const opened = await openCoreTerminal(instanceId, dim);
-        if (stale()) {
-          await closeCoreTerminal(instanceId, opened.terminalId);
-          return;
-        }
-        applyCoreTerminal(instanceId, opened);
-        pluginMode.value = false;
-        attached = true;
-        canWrite.value = true;
-        role.value = "controller";
-        viewerCount.value = 1;
       } else {
-        // The newly created PTY is usable through core terminal.* even when
-        // the viewer attach failed.
-        pluginMode.value = false;
-        attached = true;
-        canWrite.value = true;
-        role.value = "controller";
-        viewerCount.value = 1;
+        if (createdSharedId) {
+          // The shared core PTY was created normally but this viewer never
+          // registered. Reclaim only conditionally; if another device attached
+          // it, still-watched leaves it alive.
+          await terminalCloseIfUnwatched(props.store, {
+            instanceId,
+            sessionId: createdSharedId,
+          });
+          if (stale()) return;
+        }
+        // Plugin attach unavailable or failed: a shared session or newly
+        // created shared PTY cannot be inferred exclusive. Open a separate
+        // explicit exclusive fallback for this tab.
+        if (!(await openExclusiveFallback())) return;
       }
-    } else {
-      pluginMode.value = false;
-      attached = true;
-      canWrite.value = true;
-      role.value = "controller";
-      viewerCount.value = 1;
     }
 
     if (myEpoch !== epoch || accountEpoch !== props.store.accountEpoch()) return;

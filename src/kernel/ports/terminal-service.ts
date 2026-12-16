@@ -32,7 +32,19 @@ export type PtySpawn = (
   opts: { name: string; cols: number; rows: number; cwd: string; env: Record<string, string> },
 ) => PtyHandle;
 
-export interface TerminalCreateInput { cwd: string; cols: number; rows: number; threadId?: string }
+export interface TerminalCreateInput {
+  cwd: string;
+  cols: number;
+  rows: number;
+  threadId?: string;
+  /**
+   * Explicit fallback isolation. Exclusive sessions stay usable through the
+   * returned terminalId with write/resize/close, but are omitted from
+   * listSessions() and reject attach() so shared discovery, viewer attach, and
+   * unwatched cleanup cannot reach them. Defaults to false (normal shared PTY).
+   */
+  exclusive?: boolean;
+}
 
 export interface TerminalSessionInfo {
   terminalId: string;
@@ -52,6 +64,12 @@ export interface TerminalService {
   attach(terminalId: string): TerminalAttachResult;
   write(terminalId: string, data: string): void;
   resize(terminalId: string, cols: number, rows: number): void;
+  /**
+   * Request PTY termination. On success the session is immediately removed
+   * from the attach/list set even if the PTY's onExit arrives later; output and
+   * terminal-exit events still follow the normal lifecycle. A synchronous kill
+   * failure throws and leaves the session active.
+   */
   close(terminalId: string): void;
   disposeAll(): void;
   /** Optional so existing injectable test services keep compiling. */
@@ -152,7 +170,7 @@ function realPtySpawn(file: string, args: string[], opts: { name: string; cols: 
 }
 
 // idleTimer is typed as unknown so the type is compatible with both Node.js Timeout and Bun Timer.
-interface Session { handle: PtyHandle; seq: number; idleTimer: unknown; buffer: string; bufBytes: number; pending: string; pendingBytes: number; flushTimer: unknown; cwd: string; threadId?: string; createdAt: string }
+interface Session { handle: PtyHandle; seq: number; idleTimer: unknown; buffer: string; bufBytes: number; pending: string; pendingBytes: number; flushTimer: unknown; cwd: string; threadId?: string; createdAt: string; exclusive: boolean; closed: boolean }
 
 const MAX_BUFFER_BYTES = 256 * 1024;
 
@@ -222,11 +240,15 @@ export function createTerminalService(deps: TerminalServiceDeps): TerminalServic
   };
 
   return {
-    create({ cwd, cols, rows, threadId }) {
+    create({ cwd, cols, rows, threadId, exclusive }) {
       const shell = resolveShell({ platform, env: process.env, shellOverride: deps.shell?.() });
       const terminalId = randomUUID();
       const handle = spawn(shell, [], { name: "xterm-256color", cols, rows, cwd, env: scrubEnv() });
-      const session: Session = { handle, seq: 0, idleTimer: null, buffer: "", bufBytes: 0, pending: "", pendingBytes: 0, flushTimer: null, cwd, ...(threadId ? { threadId } : {}), createdAt: new Date().toISOString() };
+      const session: Session = {
+        handle, seq: 0, idleTimer: null, buffer: "", bufBytes: 0, pending: "", pendingBytes: 0, flushTimer: null,
+        cwd, ...(threadId ? { threadId } : {}), createdAt: new Date().toISOString(),
+        exclusive: exclusive === true, closed: false,
+      };
       sessions.set(terminalId, session);
       handle.onData((data) => {
         // NOTE: resetIdle is intentionally NOT called here (output ≠ user interaction).
@@ -255,7 +277,7 @@ export function createTerminalService(deps: TerminalServiceDeps): TerminalServic
     },
     attach(terminalId) {
       const s = sessions.get(terminalId);
-      if (!s) return { ok: false };
+      if (!s || s.closed || s.exclusive) return { ok: false };
       // Assign the pending bytes a seq BEFORE snapshotting buffer/lastSeq, so the
       // returned lastSeq covers the whole buffer. The client queues live events during
       // the attach RPC and applies only those with seq > lastSeq, so this flush event
@@ -266,20 +288,28 @@ export function createTerminalService(deps: TerminalServiceDeps): TerminalServic
     },
     write(terminalId, data) {
       const s = sessions.get(terminalId);
-      if (!s) return;
+      if (!s || s.closed) return;
       try { s.handle.write(data); } catch { /* PTY already gone */ }
       resetIdle(terminalId);
     },
     resize(terminalId, cols, rows) {
       const s = sessions.get(terminalId);
-      if (!s) return;
+      if (!s || s.closed) return;
       try { s.handle.resize(cols, rows); } catch { /* PTY already gone */ }
       resetIdle(terminalId);
     },
     close(terminalId) {
       const s = sessions.get(terminalId);
-      if (!s) return;
-      try { s.handle.kill(); } catch { /* already gone */ }
+      if (!s || s.closed) return;
+      // Let a real kill failure surface: only a successful kill marks the
+      // session closed and removes it from attach/list immediately. Output and
+      // exit events still arrive through the deferred onExit callback below.
+      s.handle.kill();
+      s.closed = true;
+      if (s.idleTimer) {
+        clearTimer(s.idleTimer);
+        s.idleTimer = null;
+      }
     },
     disposeAll() {
       // Hard teardown (daemon shutdown): clear-only, NOT flush. Unlike onExit/attach — which
@@ -295,7 +325,7 @@ export function createTerminalService(deps: TerminalServiceDeps): TerminalServic
       sessions.clear();
     },
     listSessions() {
-      return [...sessions.entries()].map(([terminalId, session]) => ({
+      return [...sessions.entries()].filter(([, session]) => !session.closed && !session.exclusive).map(([terminalId, session]) => ({
         terminalId,
         cwd: session.cwd,
         alive: true,
