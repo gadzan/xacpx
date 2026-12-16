@@ -54,6 +54,7 @@ export declare const threadSchema: import("./schema.js").Schema<{
         effort?: string | undefined;
         executionInstanceId?: string | undefined;
     }) | undefined;
+    hasConversation?: boolean | undefined;
     settings?: unknown;
 }>;
 export type Thread = Infer<typeof threadSchema>;

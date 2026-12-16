@@ -425,6 +425,15 @@ function threadClearedEvent(event: ThreadEvent, payload: Record<string, unknown>
     && (eventAction(payload) === "thread.cleared" || typeof payload.clearEpoch === "number");
 }
 
+function hasConversationInEvents(events: readonly ThreadEvent[]): boolean {
+  let conversation = false;
+  for (const event of events) {
+    if (event.kind === "message") conversation = true;
+    else if (threadClearedEvent(event, eventPayload(event))) conversation = false;
+  }
+  return conversation;
+}
+
 export interface ThreadRuntimeOptions {
   agent?: string;
   workspace?: string;
@@ -1363,7 +1372,10 @@ export function createThreadEngine(client: ThreadClient) {
           p.tailSeeded = false;
           p.nextSeq = Math.max(p.nextSeq ?? 0, event.seq);
           if (typeof clearEpoch === "number") p.clearEpoch = clearEpoch;
+          if (p.thread) p.thread = { ...p.thread, hasConversation: false };
           void dropTailCache(recentNamespace, p.instanceId, p.threadId);
+        } else if (event.event.kind === "message" && p.thread?.hasConversation !== true && p.thread) {
+          p.thread = { ...p.thread, hasConversation: true };
         } else if (event.event.kind === "lifecycle" && ["queue.reordered", "queue.paused", "queue.resumed", "queue.merged"].includes((event.event.payload as { action?: unknown } | null)?.action as string)) {
           // Another client reordered/paused/resumed the queue: refresh from
           // the server so order, indices, movable set, and paused state
@@ -1710,6 +1722,9 @@ export function createThreadEngine(client: ThreadClient) {
         p.nextSeq = Math.max(page.nextSeq ?? 0, ...p.events.map((event) => event.seq));
         p.clearEpoch = page.clearEpoch;
         p.revision = page.revision;
+        if (p.thread && p.thread.hasConversation !== true && hasConversationInEvents(p.events)) {
+          p.thread = { ...p.thread, hasConversation: true };
+        }
         rebuildActiveTurn(p);
         p.tailSeeded = false;
         void writeTailCache(namespace, scope.instanceId, scope.threadId, p.events, page.clearEpoch);
@@ -1757,7 +1772,7 @@ export function createThreadEngine(client: ThreadClient) {
   ): Promise<Thread> {
     const p = ensurePane(scope);
     const epoch = ++p.epochs.switch;
-    p.switchPending = target;
+    p.switchPending = p.thread?.hasConversation === false ? null : target;
     p.switchError = null;
     try {
       const result = await client.rpc["threads.switch.set"]({
@@ -1806,6 +1821,9 @@ export function createThreadEngine(client: ThreadClient) {
     });
     p.turns = upsertById(p.turns, result.turn);
     p.events = mergeThreadEvent(p.events, result.event);
+    if (result.event.kind === "message" && p.thread && p.thread.hasConversation !== true) {
+      p.thread = { ...p.thread, hasConversation: true };
+    }
     const key = scopeKey(scope);
     const current = data.activeTurns[key];
     const settled = settledTurnIds.has(result.turn.id) || result.turn.state === "terminal";

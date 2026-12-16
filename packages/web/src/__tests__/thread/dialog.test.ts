@@ -92,7 +92,7 @@ async function mountDialog(kind: "session" | "direct" | "group", options: { inst
 }
 
 describe("ThreadDialog", () => {
-  it("creates a session on the chosen execution machine and applies the model switch", async () => {
+  it("creates a session with the chosen model and effort in its initial target", async () => {
     const { fake, wrapper } = await mountDialog("session");
 
     expect((wrapper.get('[data-test="thread-dialog-agent"]').element as HTMLInputElement).value).toBe("codex");
@@ -114,13 +114,9 @@ describe("ThreadDialog", () => {
       agent: "codex",
       workspace: "w1",
       title: "Fresh session",
-    });
-    expect(fake.calls.find((call) => call.name === "threads.switch.set")?.input).toEqual({
-      instanceId: "i1",
-      threadId: "new-thread",
       target: { agent: "codex", model: "m2", effort: "high" },
-      expectedRevision: 1,
     });
+    expect(fake.calls.some((call) => call.name === "threads.switch.set")).toBe(false);
     expect(wrapper.emitted("created")?.[0]?.[0]).toMatchObject({
       thread: { id: "new-thread" },
       scope: { instanceId: "i1", threadId: "new-thread" },
@@ -209,6 +205,7 @@ describe("ThreadDialog", () => {
       instanceId: "i1",
       kind: "direct",
       agent: "codex",
+      target: { agent: "codex" },
     });
     expect(fake.calls.find((call) => call.name === "plugin.bots.allocateWorkspace")?.input).toEqual({
       instanceId: "i1",

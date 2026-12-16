@@ -9,6 +9,7 @@ import { toThread, toTurn, type TurnRow } from "../rows";
 import { aggregateTurnStatus, assertTurnTransition, isTurnTerminal } from "../transitions";
 import { validateTurnAttachmentPaths } from "../attachment-guard";
 import type { DirectedDeliveryInput, DirectedDeliveryResult, Thread, ThreadService } from "../types";
+import { threadHasConversation } from "../thread-service";
 import { appendEvent, attempts, countTurnEvents, decodeTurnCursor, encodeTurnCursor, eventById, firstProfileId, interactionEvent, interactionEvents, latestEvent, listThreadEvents, listTraceEvents, memberProfileRows, messageEvent, messageText, profile, queueItems, turn, turnByRequest, workItems, members, recordValue, workspace } from "./store";
 import { toRpcAttempt, toRpcEvent, toRpcInteraction, toRpcMember, toRpcPolicy, toRpcThread, toRpcTurn, toRpcWorkItem, threadInstance, type InteractionPayload } from "./protocol";
 import { MAX_HOOK_INPUT_CHARS } from "./limits";
@@ -175,16 +176,23 @@ export class ThreadRpcHandlers {
   private createThread(input: CoreRpcInput<"threads.create">): CoreRpcOutput<"threads.create"> {
     const instanceId = this.normalizeInstance(input.instanceId)!;
     const workspaceId = input.workspace ?? `ws_${instanceId}`;
-    const profileId = input.botId ?? input.agent;
-    const agentName = input.agent ?? "codex";
+    const normalizedTarget = this.normalizeTarget(input.target);
+    const initialTarget: SwitchTarget | undefined = normalizedTarget
+      ?? (input.agent && input.kind !== "group" ? { agent: input.agent } : undefined);
+    const profileId = input.botId ?? input.agent ?? initialTarget?.agent;
+    const agentName = input.agent ?? initialTarget?.agent ?? "codex";
     const driver = this.deps.config?.agents?.[agentName]?.driver ?? getAgentTemplate(agentName)?.driver ?? "codex";
+    const executionInstanceId = input.executionInstanceId
+      ? this.normalizeInstance(input.executionInstanceId)
+      : initialTarget?.executionInstanceId;
     const bundle = this.deps.threads.createBundle({
       ownerInstanceId: instanceId,
       thread: {
         kind: input.kind,
         ...(input.parentThreadId ? { parentThreadId: input.parentThreadId } : {}),
         title: input.title ?? `${input.kind} thread`,
-        ...(input.executionInstanceId ? { executionInstanceId: this.normalizeInstance(input.executionInstanceId) } : {}),
+        ...(initialTarget ? { policy: { switch: initialTarget } } : {}),
+        ...(executionInstanceId ? { executionInstanceId } : {}),
       },
       workspace: {
         ensure: {
@@ -277,7 +285,7 @@ export class ThreadRpcHandlers {
     const thread = this.requireThread(input.threadId, input.instanceId);
     this.assertRevision(thread, input.expectedRevision);
     const updated = this.deps.threads.switchSet(thread.id, this.normalizeTarget(input.target));
-    this.emitLatest(updated);
+    if (updated.nextSeq > thread.nextSeq) this.emitLatest(updated);
     return { thread: this.threadOutput(updated) };
   }
   private cancelSwitch(input: CoreRpcInput<"threads.switch.cancel">): CoreRpcOutput<"threads.switch.cancel"> {
@@ -967,7 +975,10 @@ export class ThreadRpcHandlers {
   }
   private threadOutput(thread: Thread) {
     return this.deps.db.transaction((db) => {
-      const output = toRpcThread(thread, firstProfileId(db, thread.id));
+      const output = {
+        ...toRpcThread(thread, firstProfileId(db, thread.id)),
+        hasConversation: threadHasConversation(db, thread.id),
+      };
       if (thread.kind !== "group") return output;
       return { ...output, settings: { ...recordValue(output.settings), members: this.groupMembers(db, thread.id) } };
     }, "deferred");

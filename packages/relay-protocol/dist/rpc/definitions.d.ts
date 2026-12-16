@@ -53,6 +53,7 @@ export declare const CORE_RPCS: {
                 effort?: string | undefined;
                 executionInstanceId?: string | undefined;
             }) | undefined;
+            hasConversation?: boolean | undefined;
             settings?: unknown;
         };
     } & {}>>;
@@ -66,6 +67,13 @@ export declare const CORE_RPCS: {
         title?: string | undefined;
         executionInstanceId?: string | undefined;
         parentThreadId?: string | undefined;
+        target?: ({
+            agent: string;
+        } & {
+            model?: string | undefined;
+            effort?: string | undefined;
+            executionInstanceId?: string | undefined;
+        }) | undefined;
         groupId?: string | undefined;
     }>, Schema<{
         thread: {
@@ -98,6 +106,7 @@ export declare const CORE_RPCS: {
                 effort?: string | undefined;
                 executionInstanceId?: string | undefined;
             }) | undefined;
+            hasConversation?: boolean | undefined;
             settings?: unknown;
         };
     } & {}>>;
@@ -139,6 +148,7 @@ export declare const CORE_RPCS: {
                 effort?: string | undefined;
                 executionInstanceId?: string | undefined;
             }) | undefined;
+            hasConversation?: boolean | undefined;
             settings?: unknown;
         };
     } & {}>>;
@@ -179,6 +189,7 @@ export declare const CORE_RPCS: {
                 effort?: string | undefined;
                 executionInstanceId?: string | undefined;
             }) | undefined;
+            hasConversation?: boolean | undefined;
             settings?: unknown;
         };
     } & {}>>;
@@ -231,6 +242,7 @@ export declare const CORE_RPCS: {
                 effort?: string | undefined;
                 executionInstanceId?: string | undefined;
             }) | undefined;
+            hasConversation?: boolean | undefined;
             settings?: unknown;
         };
     } & {}>>;
@@ -277,6 +289,7 @@ export declare const CORE_RPCS: {
                 effort?: string | undefined;
                 executionInstanceId?: string | undefined;
             }) | undefined;
+            hasConversation?: boolean | undefined;
             settings?: unknown;
         };
     } & {}>>;
@@ -315,6 +328,7 @@ export declare const CORE_RPCS: {
                 effort?: string | undefined;
                 executionInstanceId?: string | undefined;
             }) | undefined;
+            hasConversation?: boolean | undefined;
             settings?: unknown;
         };
     } & {}>>;

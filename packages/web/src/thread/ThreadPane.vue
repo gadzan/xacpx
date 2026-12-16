@@ -505,6 +505,9 @@ const usageLabel = computed(() => usage.value
   ? i18nT("chat.contextUsage", { used: usage.value.contextTokens.toLocaleString(), size: usage.value.contextWindow.toLocaleString() })
   : i18nT("chat.usage.contextWindow"));
 const pendingSwitchTarget = computed<ThreadSwitchTarget | null>(() => {
+  // A blank session has no conversation to switch away from: its target is
+  // the initial runtime for the first message, never a pending switch.
+  if (pane.value?.thread?.hasConversation === false) return null;
   if (pane.value?.switchPending) return pane.value.switchPending;
   const target = switchTarget.value;
   if (!target) return null;
@@ -525,6 +528,7 @@ const pendingSwitchTarget = computed<ThreadSwitchTarget | null>(() => {
   });
   return applied ? null : target;
 });
+const pendingSwitchRunning = computed(() => Boolean(store.activeTurn(props.scope)));
 const runningMemberIds = computed(() =>
   (pane.value?.queue ?? [])
     .filter((item) => item.state === "running" && item.memberId)
@@ -1205,6 +1209,7 @@ function botRemoved(): void {
         :target="pendingSwitchTarget"
         :revision="pane?.thread?.revision ?? 0"
         :busy="Boolean(pane?.switchPending)"
+        :running="pendingSwitchRunning"
         :owner-instance-id="scope.instanceId"
         :instance-name="(id) => store.instanceNameFor(id)"
         @cancel="cancelSwitch"

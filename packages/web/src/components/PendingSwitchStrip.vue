@@ -10,6 +10,8 @@ const props = defineProps<{
   ownerInstanceId?: string;
   instanceName?: (instanceId: string) => string;
   busy?: boolean;
+  /** True while a turn is still running; copy/presentation decides how to use it. */
+  running?: boolean;
 }>();
 const emit = defineEmits<{ cancel: [revision: number] }>();
 const { t, locale } = useI18n();

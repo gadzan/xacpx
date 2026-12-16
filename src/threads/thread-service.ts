@@ -65,6 +65,19 @@ const now = (): string => new Date().toISOString();
 const id = (prefix: string): string => `${prefix}_${randomUUID()}`;
 const jsonText = (value: unknown): string | null => value === undefined ? null : JSON.stringify(value);
 
+/** True when the thread has a message event after its latest clear boundary. */
+export function threadHasConversation(db: DbSession, threadId: string): boolean {
+  const cleared = db.get<{ seq: number | null }>(
+    "SELECT MAX(seq) AS seq FROM events WHERE thread_id = ? AND kind = 'thread.cleared'",
+    [threadId],
+  )?.seq ?? 0;
+  const message = db.get<{ id: number }>(
+    "SELECT id FROM events WHERE thread_id = ? AND kind = 'message' AND seq > ? LIMIT 1",
+    [threadId, cleared],
+  );
+  return Boolean(message);
+}
+
 function objectValue(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>
@@ -871,7 +884,9 @@ export class SqliteThreadService implements ThreadService {
       const changed = db.run(`UPDATE threads SET switch_target_json = ?, policy_json = ?, revision = revision + 1, updated_at = ?
         WHERE id = ? AND revision = ?`, [JSON.stringify(target), JSON.stringify(policy), timestamp, threadId, thread.revision]);
       if (Number(changed.changes) !== 1) throw new Error("switch CAS failed");
-      this.appendEvent(db, threadId, { kind: "switch.set", actor: "system", payload: { target } });
+      if (threadHasConversation(db, threadId)) {
+        this.appendEvent(db, threadId, { kind: "switch.set", actor: "system", payload: { target } });
+      }
       return this.requireThread(db, threadId);
     });
   }
