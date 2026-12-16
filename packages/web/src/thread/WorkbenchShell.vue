@@ -46,6 +46,7 @@ import {
   closeOtherRightSidebarTabs,
   clampRightSidebarWidth,
   closeRightSidebarTab,
+  deleteRightSidebarSession,
   getTabKind,
   patchRightSidebarTabState,
   reorderRightSidebarTabs,
@@ -61,8 +62,12 @@ import {
   type RightSidebarTabState,
 } from "./right-sidebar";
 import CenterTabStrip from "../components/CenterTabStrip.vue";
+import WindowTabStrip, { type WindowTabItem } from "../components/WindowTabStrip.vue";
 import FileViewer from "../components/FileViewer.vue";
 import { basename } from "../lib/file-icons";
+import { deleteFilesPanelState } from "../lib/files-panel-state";
+import { closeUnwatchedThreadTerminals } from "../lib/terminal-admin-api";
+import { readWindowTabs, writeWindowTabs } from "../lib/window-tabs";
 import {
   CENTER_TAB_DROP_END,
   centerActiveFor,
@@ -72,6 +77,7 @@ import {
   centerTabsFor,
   clearAllCenterTabs,
   clearCenterDraft,
+  clearCenterSession,
   closeCenterTab,
   openCenterDiff,
   openCenterFile,
@@ -416,6 +422,363 @@ watch(
   },
   { immediate: true },
 );
+
+/* -------------------------------------------------------------------------
+ * Desktop window tabs. The window set is the topbar's open conversations;
+ * the centre `panes` array remains the explicit split layout. Ordinary opens
+ * add/focus a window without tiling another pane beside the active one.
+ * ---------------------------------------------------------------------- */
+interface LiveTerminalHandle {
+  terminate?: () => Promise<void> | void;
+}
+const liveTerminalRefs = new Map<string, LiveTerminalHandle>();
+const windowTabs = ref<ThreadScope[]>([]);
+const activeWindowKey = ref<string | null>(null);
+const windowInitialSeed = props.initialPanes ? uniqueScopes(props.initialPanes) : null;
+let windowSeededFromProps = false;
+
+function uniqueScopes(scopes: readonly ThreadScope[]): ThreadScope[] {
+  const seen = new Set<string>();
+  const out: ThreadScope[] = [];
+  for (const scope of scopes) {
+    const key = scopeKey(scope);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ instanceId: scope.instanceId, threadId: scope.threadId });
+  }
+  return out;
+}
+
+function liveTerminalRefKey(entry: Pick<LiveTerminal, "ownerKey" | "tabId">): string {
+  return `${entry.ownerKey}\u0000${entry.tabId}`;
+}
+
+function setLiveTerminalRef(entry: LiveTerminal, instance: unknown): void {
+  const key = liveTerminalRefKey(entry);
+  const handle = instance as LiveTerminalHandle | null;
+  if (handle && typeof handle.terminate === "function") liveTerminalRefs.set(key, handle);
+  else liveTerminalRefs.delete(key);
+}
+
+function loadWindowsForNamespace(namespace: string | null, initial: boolean): void {
+  if (isMobile.value) {
+    windowTabs.value = [];
+    activeWindowKey.value = null;
+    return;
+  }
+  if (initial && windowInitialSeed && !windowSeededFromProps) {
+    windowSeededFromProps = true;
+    windowTabs.value = windowInitialSeed;
+    const current = panes.value[focused.value] ?? panes.value[0] ?? windowInitialSeed[0];
+    activeWindowKey.value = current ? scopeKey(current) : null;
+    return;
+  }
+  const stored = readWindowTabs(namespace);
+  windowTabs.value = stored.tabs.map((scope) => ({ ...scope }));
+  activeWindowKey.value = stored.activeKey;
+  const active = stored.tabs.find((scope) => scopeKey(scope) === stored.activeKey);
+  panes.value = active ? [{ ...active }] : [];
+  focused.value = 0;
+}
+
+function persistWindowTabs(): void {
+  if (isMobile.value) return;
+  writeWindowTabs(store.recentNamespace(), windowTabs.value, activeWindowKey.value);
+}
+
+function findWindowScope(key: string): ThreadScope | undefined {
+  return windowTabs.value.find((scope) => scopeKey(scope) === key);
+}
+
+function windowThreadFor(scope: ThreadScope) {
+  return store.pane(scope)?.thread
+    ?? store.threadsFor(scope.instanceId).find((thread) => thread.id === scope.threadId);
+}
+
+function windowWorkspaceFor(scope: ThreadScope, thread: ReturnType<typeof windowThreadFor>): string {
+  const workspaceId = thread?.workspaceId;
+  if (!workspaceId) return "";
+  const executionInstanceId = thread?.executionInstanceId ?? scope.instanceId;
+  return store.workspacesForInstance(scope.instanceId, executionInstanceId)
+    .find((workspace) => workspace.id === workspaceId)?.name ?? workspaceId;
+}
+
+const windowTabItems = computed<WindowTabItem[]>(() => {
+  void centerTabRevision();
+  return windowTabs.value.map((scope) => {
+    const key = scopeKey(scope);
+    const thread = windowThreadFor(scope);
+    const title = thread?.title?.trim() || scope.threadId;
+    const kind = thread?.kind === "direct" || thread?.kind === "group" || thread?.kind === "topic"
+      ? thread.kind
+      : "session";
+    const instance = store.instanceNameFor(scope.instanceId) || scope.instanceId;
+    const workspace = windowWorkspaceFor(scope, thread);
+    const hint = [title, instance, workspace].filter(Boolean).join(" · ");
+    const activity = paneActivity(scope);
+    const dirty = centerTabsFor(centerSessionKey(scope.instanceId, scope.threadId))
+      .some((tab) => tab.kind === "file" && tab.dirty === true);
+    return {
+      key,
+      title,
+      kind,
+      hint,
+      ...(dirty ? { dirty: true } : {}),
+      ...(activity === "idle" ? {} : { activity }),
+    };
+  });
+});
+
+function centerPaneOnScope(scope: ThreadScope): void {
+  const existing = panes.value.findIndex((candidate) => sameScope(candidate, scope));
+  if (existing >= 0) {
+    focused.value = existing;
+    return;
+  }
+  if (panes.value.length === 0) {
+    panes.value = [{ ...scope }];
+    focused.value = 0;
+    return;
+  }
+  const index = Math.max(0, Math.min(focused.value, panes.value.length - 1));
+  const next = [...panes.value];
+  next[index] = { ...scope };
+  panes.value = next;
+  focused.value = index;
+}
+
+function openDesktopWindow(scope: ThreadScope, expectedAccountEpoch?: number): void {
+  const next = { instanceId: scope.instanceId, threadId: scope.threadId };
+  const key = scopeKey(next);
+  const existed = windowTabs.value.some((candidate) => scopeKey(candidate) === key);
+  if (!existed) windowTabs.value = [...windowTabs.value, next];
+  const activeChanged = activeWindowKey.value !== key;
+  activeWindowKey.value = key;
+  centerPaneOnScope(next);
+  if (!existed || activeChanged) persistWindowTabs();
+  store.rememberRecentThread(next, undefined, expectedAccountEpoch);
+}
+
+function activateWindowTab(key: string): void {
+  if (isMobile.value) return;
+  const scope = findWindowScope(key);
+  if (!scope) return;
+  const changed = activeWindowKey.value !== key;
+  activeWindowKey.value = key;
+  centerPaneOnScope(scope);
+  if (changed) persistWindowTabs();
+  store.rememberRecentThread(scope);
+}
+
+function onWindowReorder(payload: { from: number; to: number }): void {
+  if (isMobile.value) return;
+  const { from, to } = payload;
+  if (from === to || from < 0 || to < 0 || from >= windowTabs.value.length || to >= windowTabs.value.length) return;
+  const next = [...windowTabs.value];
+  const [moved] = next.splice(from, 1);
+  if (!moved) return;
+  next.splice(to, 0, moved);
+  windowTabs.value = next;
+  persistWindowTabs();
+}
+
+function syncActiveWindowKeyFromPanes(): void {
+  if (isMobile.value) return;
+  const scope = panes.value[focused.value];
+  if (!scope) return;
+  const key = scopeKey(scope);
+  if (!windowTabs.value.some((candidate) => scopeKey(candidate) === key)) return;
+  if (activeWindowKey.value === key) return;
+  activeWindowKey.value = key;
+  persistWindowTabs();
+}
+
+function adjacentWindowKey(all: readonly ThreadScope[], activeKey: string, closing: ReadonlySet<string>): string | null {
+  const index = all.findIndex((scope) => scopeKey(scope) === activeKey);
+  if (index < 0) {
+    const first = all.find((scope) => !closing.has(scopeKey(scope)));
+    return first ? scopeKey(first) : null;
+  }
+  for (let at = index + 1; at < all.length; at += 1) {
+    if (!closing.has(scopeKey(all[at]!))) return scopeKey(all[at]!);
+  }
+  for (let at = index - 1; at >= 0; at -= 1) {
+    if (!closing.has(scopeKey(all[at]!))) return scopeKey(all[at]!);
+  }
+  return null;
+}
+
+async function closeWindowsNow(targetScopes: readonly ThreadScope[]): Promise<void> {
+  const scopes = uniqueScopes(targetScopes);
+  if (scopes.length === 0) return;
+  const namespace = store.recentNamespace();
+  const keys = new Set(scopes.map((scope) => scopeKey(scope)));
+  const desktop = !isMobile.value;
+  const oldActive = activeWindowKey.value;
+  const activeClosed = Boolean(desktop && oldActive && keys.has(oldActive));
+
+  const terminalHandles: LiveTerminalHandle[] = [];
+  const liveOwners = new Set<string>();
+  for (const [refKey, handle] of liveTerminalRefs) {
+    const ownerKey = refKey.slice(0, refKey.indexOf("\u0000"));
+    if (!keys.has(ownerKey) || typeof handle.terminate !== "function") continue;
+    terminalHandles.push(handle);
+    liveOwners.add(ownerKey);
+  }
+  const terminalPromises = terminalHandles.map((handle) => {
+    try {
+      return Promise.resolve(handle.terminate?.()).catch(() => undefined);
+    } catch {
+      return Promise.resolve();
+    }
+  });
+
+  const closedTabIds = new Set<string>();
+  for (const [tabId, owner] of [...rsbTabOwners.entries()]) {
+    if (!keys.has(owner)) continue;
+    closedTabIds.add(tabId);
+    rsbTabOwners.delete(tabId);
+  }
+  if (closedTabIds.size > 0) {
+    const next = { ...teamActivation.value };
+    let changed = false;
+    for (const id of closedTabIds) {
+      if (!(id in next)) continue;
+      delete next[id];
+      changed = true;
+    }
+    if (changed) teamActivation.value = next;
+  }
+  for (const key of keys) liveTerminalRefs.forEach((_, refKey) => {
+    if (refKey.slice(0, refKey.indexOf("\u0000")) === key) liveTerminalRefs.delete(refKey);
+  });
+  dropLiveTerminals((entry) => keys.has(entry.ownerKey));
+  terminalScopes.value = terminalScopes.value.filter((scope) => !keys.has(scopeKey(scope)));
+
+  const oldWindows = windowTabs.value;
+  const remainingWindows = oldWindows.filter((scope) => !keys.has(scopeKey(scope)));
+  const nextActive = desktop
+    ? (activeClosed && oldActive ? adjacentWindowKey(oldWindows, oldActive, keys) : oldActive)
+    : activeWindowKey.value;
+  if (desktop) {
+    windowTabs.value = remainingWindows;
+    activeWindowKey.value = nextActive;
+  }
+
+  const oldPanes = panes.value;
+  const focusedScope = oldPanes[focused.value];
+  const focusedRemoved = Boolean(focusedScope && keys.has(scopeKey(focusedScope)));
+  const removedBefore = oldPanes.slice(0, focused.value).filter((scope) => keys.has(scopeKey(scope))).length;
+  let nextPanes = oldPanes.filter((scope) => !keys.has(scopeKey(scope)));
+  let nextFocused = focused.value - removedBefore;
+  if (desktop) {
+    const activeScope = nextActive ? remainingWindows.find((scope) => scopeKey(scope) === nextActive) : undefined;
+    if (!activeScope) {
+      nextPanes = [];
+      nextFocused = 0;
+    } else {
+      const existing = nextPanes.findIndex((scope) => sameScope(scope, activeScope));
+      if (existing >= 0) {
+        nextFocused = existing;
+      } else if (nextPanes.length === 0) {
+        nextPanes = [{ ...activeScope }];
+        nextFocused = 0;
+      } else {
+        const insertAt = focusedRemoved
+          ? Math.min(focused.value, nextPanes.length - 1)
+          : Math.max(0, Math.min(nextFocused, nextPanes.length - 1));
+        const next = [...nextPanes];
+        next[insertAt] = { ...activeScope };
+        nextPanes = next;
+        nextFocused = insertAt;
+      }
+    }
+  } else if (nextPanes.length === 0) {
+    nextFocused = 0;
+  } else {
+    nextFocused = Math.max(0, Math.min(nextFocused, nextPanes.length - 1));
+  }
+  panes.value = nextPanes;
+  focused.value = nextFocused;
+  if (desktop) writeWindowTabs(namespace, windowTabs.value, activeWindowKey.value);
+  if (desktop && activeClosed) {
+    pluginHost.setActiveView(null);
+    tool.value = null;
+  }
+
+  // Let mounted editors/panels run their unmount flushes before forgetting
+  // their caches; otherwise a delayed scroll patch could re-save what we close.
+  await nextTick();
+  await nextTick();
+  for (const scope of scopes) {
+    const key = scopeKey(scope);
+    clearCenterSession(centerSessionKey(scope.instanceId, scope.threadId));
+    deleteFilesPanelState(namespace, key);
+    deleteRightSidebarSession(key);
+  }
+
+  await Promise.allSettled(terminalPromises);
+  const unattached = scopes.filter((scope) => !liveOwners.has(scopeKey(scope)));
+  await Promise.allSettled(unattached.map((scope) => closeUnwatchedThreadTerminals(
+    store,
+    (input) => store.client.rpc["terminal.close"](input),
+    { instanceId: scope.instanceId, threadId: scope.threadId },
+  ).catch(() => 0)));
+}
+
+async function requestCloseWindows(keys: readonly string[]): Promise<void> {
+  if (isMobile.value) return;
+  const targets = uniqueScopes(keys
+    .map((key) => findWindowScope(key))
+    .filter((scope): scope is ThreadScope => Boolean(scope)));
+  if (targets.length === 0) return;
+  let dirtyPath: string | undefined;
+  for (const scope of targets) {
+    const dirty = centerTabsFor(centerSessionKey(scope.instanceId, scope.threadId))
+      .find((tab) => tab.kind === "file" && tab.dirty === true);
+    if (dirty) {
+      dirtyPath = dirty.path;
+      break;
+    }
+  }
+  if (dirtyPath) {
+    const account = store.accountEpoch();
+    const ok = await confirm({
+      title: i18n.global.t("files.unsavedTitle"),
+      message: i18n.global.t("files.unsavedBody", { name: basename(dirtyPath) }),
+      confirmLabel: i18n.global.t("files.unsavedDiscard"),
+      tone: "danger",
+    });
+    if (!ok || account !== store.accountEpoch()) return;
+  }
+  const stillOpen = targets.filter((scope) => windowTabs.value.some((candidate) => sameScope(candidate, scope)));
+  if (stillOpen.length > 0) await closeWindowsNow(stillOpen);
+}
+
+function closeWindowByKey(key: string): void { void requestCloseWindows([key]); }
+function closeOtherWindows(keepKey: string): void {
+  void requestCloseWindows(windowTabs.value.filter((scope) => scopeKey(scope) !== keepKey).map(scopeKey));
+}
+function closeAllWindows(): void { void requestCloseWindows(windowTabs.value.map(scopeKey)); }
+
+if (isMobile.value) {
+  windowTabs.value = [];
+  activeWindowKey.value = null;
+} else {
+  loadWindowsForNamespace(store.recentNamespace(), true);
+}
+watch(() => store.recentNamespace(), (namespace) => {
+  loadWindowsForNamespace(namespace, false);
+}, { flush: "sync" });
+watch(isMobile, (mobile) => {
+  if (mobile) {
+    windowTabs.value = [];
+    activeWindowKey.value = null;
+  } else {
+    loadWindowsForNamespace(store.recentNamespace(), false);
+  }
+});
+
 const rsbActiveTabId = computed(() => {
   const active = rsbSession.value.activeTabId;
   if (active && scopeTabs.value.some((tab) => tab.id === active)) return active;
@@ -946,7 +1309,12 @@ const activeDiffTab = computed(() => {
   return tab?.kind === "diff" ? tab : null;
 });
 const centerFileVisible = computed(() => Boolean(activeFileTab.value || activeDiffTab.value));
-const centerStripVisible = computed(() => Boolean(activeScope.value || pluginHost.activeView.value || pluginHost.views.value.length));
+const centerStripVisible = computed(() => {
+  void centerTabRevision();
+  if (pluginHost.activeView.value) return true;
+  if (!centerKey.value) return false;
+  return centerTabsFor(centerKey.value).some((tab) => tab.kind === "file" || tab.kind === "diff");
+});
 /** The mobile home is the conversation list itself. The floating glass bar owns
  *  the top row; the list replaces the old empty landing that made people open a
  *  drawer to see their sessions. A plugin that explicitly overrides
@@ -1082,9 +1450,14 @@ function sameScope(left: ThreadScope, right: ThreadScope): boolean {
 function focus(index: number): void {
   if (index < 0 || index >= panes.value.length) return;
   focused.value = index;
+  syncActiveWindowKeyFromPanes();
 }
 
 function openScope(scope: ThreadScope, split = false, expectedAccountEpoch?: number): void {
+  if (!isMobile.value) {
+    openDesktopWindow(scope, expectedAccountEpoch);
+    return;
+  }
   const existing = panes.value.findIndex((candidate) => sameScope(candidate, scope));
   if (existing >= 0) {
     focus(existing);
@@ -1097,13 +1470,11 @@ function openScope(scope: ThreadScope, split = false, expectedAccountEpoch?: num
     panes.value = next;
   }
   store.rememberRecentThread(scope, undefined, expectedAccountEpoch);
-  if (isMobile.value) mobileSidebarOpen.value = false;
+  mobileSidebarOpen.value = false;
 }
 
 function threadRemoved(scope: ThreadScope): void {
-  dropLiveTerminals((entry) => entry.ownerKey === scopeKey(scope));
-  const index = panes.value.findIndex((candidate) => candidate.instanceId === scope.instanceId && candidate.threadId === scope.threadId);
-  if (index >= 0) closePane(index);
+  void closeWindowsNow([scope]);
 }
 
 function selectCenterTab(id: string): void {
@@ -1184,12 +1555,11 @@ function closePane(index: number): void {
   } else if (focused.value >= next.length) {
     focused.value = next.length - 1;
   }
+  syncActiveWindowKeyFromPanes();
 }
 
 function closeScope(scope: ThreadScope): void {
-  dropLiveTerminals((entry) => entry.ownerKey === scopeKey(scope));
-  const index = panes.value.findIndex((candidate) => sameScope(candidate, scope));
-  if (index >= 0) closePane(index);
+  void closeWindowsNow([scope]);
 }
 
 function onDragStart(index: number): void {
@@ -1205,6 +1575,7 @@ function onDrop(index: number): void {
   next.splice(index, 0, moved);
   panes.value = next;
   focused.value = index;
+  syncActiveWindowKeyFromPanes();
 }
 
 function openCreate(kind: CreateKind | null = defaultCreateKind.value, instanceId?: string): void {
@@ -1530,9 +1901,11 @@ function instanceChanged(): void {
 }
 
 function instanceRemoved(instanceId: string): void {
-  dropLiveTerminals((entry) => entry.scope.instanceId === instanceId);
-  panes.value = panes.value.filter((scope) => scope.instanceId !== instanceId);
-  focused.value = Math.max(0, Math.min(focused.value, panes.value.length - 1));
+  const targets = uniqueScopes([
+    ...windowTabs.value.filter((scope) => scope.instanceId === instanceId),
+    ...panes.value.filter((scope) => scope.instanceId === instanceId),
+  ]);
+  if (targets.length > 0) void closeWindowsNow(targets);
   manageInstanceId.value = null;
   void store.loadRemoteInstances(true);
   void inbox.refresh();
@@ -1923,26 +2296,24 @@ onBeforeUnmount(() => {
             <PanelLeftClose v-if="sidebarVisible" :size="17" />
             <PanelLeftOpen v-else :size="17" />
           </button>
-          <span class="workbench-title" data-test="workbench-title">{{ activeTitle }}</span>
           <ConnectionBadge :status="connection.status.value" :locale="activeLocale" />
           <PluginSlot name="topbar.left" :context="workbenchContext" />
         </div>
 
-        <PluginSlot name="topbar.center" :context="workbenchContext">
-          <nav v-if="panes.length > 1" class="workbench-pane-tabs" :aria-label="t('openPanes')">
-          <button
-            v-for="(scope, index) in panes"
-            :key="scopeKey(scope)"
-            type="button"
-            class="workbench-pane-tab"
-            :class="{ active: focused === index }"
-            :data-test="`workbench-pane-tab-${index}`"
-            @click="focus(index)"
-          >
-            {{ store.pane(scope)?.thread?.title ?? scope.threadId }}
-          </button>
-          </nav>
-        </PluginSlot>
+        <div class="workbench-toolbar-center">
+          <PluginSlot name="topbar.center" :context="workbenchContext">
+            <WindowTabStrip
+              :tabs="windowTabItems"
+              :active-key="activeWindowKey"
+              :locale="activeLocale"
+              @select="activateWindowTab"
+              @close="closeWindowByKey"
+              @close-others="closeOtherWindows"
+              @close-all="closeAllWindows"
+              @reorder="onWindowReorder"
+            />
+          </PluginSlot>
+        </div>
 
         <div class="workbench-toolbar-group workbench-toolbar-actions">
           <!-- Icon-first chrome: every action is a compact glyph with a native
@@ -2519,7 +2890,7 @@ onBeforeUnmount(() => {
                   <div class="workbench-tool-panel" data-test="workbench-tool-panel-terminal">
                     <div class="workbench-tool-panel-body">
                       <slot v-if="$slots.terminal" name="terminal" :scope="entry.scope" />
-                      <ThreadTerminal v-else :store="store" :scope="entry.scope" :locale="activeLocale" />
+                      <ThreadTerminal v-else :ref="(instance) => setLiveTerminalRef(entry, instance)" :store="store" :scope="entry.scope" :locale="activeLocale" />
                     </div>
                   </div>
                 </div>
@@ -2914,6 +3285,12 @@ onBeforeUnmount(() => {
   gap: 0.125rem;
 }
 .workbench-toolbar-lead { flex: 0 1 auto; }
+.workbench-toolbar-center {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  min-width: 0;
+}
 /* The right group owns the edge. Frequent, unmistakable controls sit here;
    everything that is not needed right now lives one level down in ···. */
 .workbench-toolbar-actions {

@@ -1,0 +1,450 @@
+import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
+import { flushPromises, mount } from "@vue/test-utils";
+import { nextTick } from "vue";
+
+vi.mock("../../lib/terminal-adapter", () => ({
+  createTerminalAdapter: () => ({
+    ready: async () => {},
+    write: async () => {},
+    resize: () => {},
+    resetAndReplay: async () => {},
+    dispose: () => {},
+    focus: () => {},
+    getSelection: () => "",
+    setTheme: () => {},
+    scrollLines: () => {},
+    fit: () => ({ cols: 80, rows: 24 }),
+    localGeometry: () => null,
+    cols: () => 80,
+    rows: () => 24,
+  }),
+}));
+vi.mock("../../lib/pwa-update", async () => {
+  const { ref } = await import("vue");
+  return { pwaUpdateReady: ref(false), applyPwaUpdate: vi.fn() };
+});
+
+import WorkbenchShell from "../../thread/WorkbenchShell.vue";
+import WindowTabStrip from "../../components/WindowTabStrip.vue";
+import ThreadPane from "../../thread/ThreadPane.vue";
+import ThreadSidebar from "../../thread/ThreadSidebar.vue";
+import { createThreadEngine, type ThreadScope } from "../../thread/store";
+import {
+  clearAllCenterTabs,
+  closeCenterTab,
+  centerTabsFor,
+  openCenterFile,
+  setCenterTabDirty,
+} from "../../lib/center-tabs";
+import {
+  loadFilesPanelState,
+  loadGitChangesPanelState,
+  resetFilesPanelState,
+  saveFilesPanelState,
+  saveGitChangesPanelState,
+  type FilesPanelSnapshot,
+  type GitChangesPanelSnapshot,
+} from "../../lib/files-panel-state";
+import { readWindowTabs } from "../../lib/window-tabs";
+import { resetRightSidebarStore, rightSidebarSession } from "../../thread/right-sidebar";
+import { settleConfirm } from "../../lib/use-confirm";
+import { i18n } from "../../i18n";
+import { deferred, fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
+
+const WINDOW_STORAGE_PREFIX = "xacpx.windowTabs.v1.";
+const sidebarStorageKey = "xacpx.rightSidebar.v1.v2.local";
+const filesSnapshot = (workspaceKey: string): FilesPanelSnapshot => ({
+  workspaceKey,
+  showHidden: false,
+  subTab: "files",
+  expanded: [],
+  tree: {},
+  root: "/repo",
+  truncated: false,
+  skipped: [],
+  gitStatuses: {},
+  searchInput: "",
+  query: "",
+  mode: "filename",
+  regex: false,
+  caseSensitive: false,
+  selectedFolder: "",
+  searchRoot: "",
+  matches: [],
+  hits: [],
+  searchTruncated: false,
+  visibleCount: 20,
+  treeScrollTop: 0,
+  resultsScrollTop: 0,
+});
+const gitSnapshot = (workspaceKey: string): GitChangesPanelSnapshot => ({ workspaceKey, query: "", collapsed: {} });
+
+function setup(overrides: Record<string, (input: unknown) => unknown> = {}) {
+  const fake = fakeClient({
+    "remote.instances.list": () => ({
+      instances: [
+        { ...makeRuntimeStatus("i1"), name: "Build Box" },
+        { ...makeRuntimeStatus("i2"), name: "Remote Box" },
+      ],
+    }),
+    "plugin.terminal.sessions": () => ({ sessions: [] }),
+    "terminal.open": (input) => {
+      const { instanceId, threadId } = input as { instanceId: string; threadId: string };
+      return { terminalId: `term-${instanceId}-${threadId}`, generation: "g1", cols: 80, rows: 24 };
+    },
+    "terminal.input": () => ({ ok: true }),
+    "terminal.resize": () => ({ ok: true }),
+    "terminal.close": () => ({ ok: true }),
+    "threads.list": (input) => {
+      const instanceId = (input as { instanceId?: string }).instanceId;
+      return {
+        items: instanceId === "i1"
+          ? [
+            makeThread({ id: "t1", title: "Ship", workspaceId: "w1" }),
+            makeThread({ id: "t2", title: "Review", kind: "group", workspaceId: "w1" }),
+            makeThread({ id: "t3", title: "Ops", kind: "direct", workspaceId: "w1" }),
+          ]
+          : [makeThread({ id: "r1", title: "Remote" })],
+      };
+    },
+    "workspaces.list": () => ({ workspaces: [makeWorkspace("w1", { name: "repo" })] }),
+    "plugins.list": () => ({ plugins: [] }),
+    ...overrides,
+  });
+  return { fake, store: createThreadEngine(fake.client) };
+}
+
+async function mountShell(
+  store: ReturnType<typeof createThreadEngine>,
+  options: { initialPanes?: ThreadScope[]; flush?: boolean } = {},
+) {
+  const wrapper = mount(WorkbenchShell, {
+    props: {
+      store,
+      ...(options.initialPanes ? { initialPanes: options.initialPanes } : {}),
+      autoLoad: false,
+    },
+  });
+  if (options.flush !== false) {
+    await flushPromises();
+    await flushPromises();
+  }
+  return wrapper;
+}
+
+async function openRow(wrapper: Awaited<ReturnType<typeof mountShell>>, threadId: string): Promise<void> {
+  await wrapper.get(`[data-test="thread-row-${threadId}"] .thread-row-main`).trigger("click");
+  await flushPromises();
+}
+
+async function openTerminal(wrapper: Awaited<ReturnType<typeof mountShell>>): Promise<void> {
+  await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+  await flushPromises();
+  await flushPromises();
+}
+
+function closesFor(fake: ReturnType<typeof setup>["fake"], terminalId: string): number {
+  return fake.calls.filter((call) => call.name === "terminal.close"
+    && (call.input as { terminalId?: string }).terminalId === terminalId).length;
+}
+
+afterEach(() => {
+  i18n.global.locale.value = "en";
+  localStorage.clear();
+  resetRightSidebarStore();
+  resetFilesPanelState();
+  clearAllCenterTabs();
+  window.innerWidth = 1280;
+  window.history.replaceState({}, "", "/");
+  vi.unstubAllGlobals();
+});
+
+describe("WorkbenchShell window tabs integration", () => {
+  it("replaces the static title/pane tabs with the strip, opens and dedupes windows without tiling panes", async () => {
+    const { store } = setup();
+    const wrapper = await mountShell(store, { initialPanes: [{ instanceId: "i1", threadId: "t1" }] });
+    onTestFinished(() => wrapper.unmount());
+
+    expect(wrapper.find(".workbench-toolbar .window-tab-strip").exists()).toBe(true);
+    expect(wrapper.find('[data-test="workbench-title"]').exists()).toBe(false);
+    expect(wrapper.find(".workbench-pane-tabs").exists()).toBe(false);
+    expect(wrapper.findAll(".workbench-pane")).toHaveLength(1);
+
+    const tabs = () => wrapper.findAll('[data-test="workbench-window-tab"]');
+    expect(tabs()).toHaveLength(1);
+    expect(tabs()[0]!.text()).toContain("Ship");
+    expect(tabs()[0]!.attributes("data-kind")).toBe("session");
+    expect(tabs()[0]!.get(".window-tab-label").attributes("title")).toContain("Build Box");
+    expect(tabs()[0]!.get(".window-tab-label").attributes("title")).toContain("repo");
+
+    await openRow(wrapper, "t2");
+    expect(tabs()).toHaveLength(2);
+    expect(tabs()[1]!.text()).toContain("Review");
+    expect(tabs()[1]!.attributes("data-kind")).toBe("group");
+    expect(tabs()[1]!.attributes("data-active")).toBe("true");
+    expect(wrapper.findAll(".workbench-pane")).toHaveLength(1);
+    expect(wrapper.findComponent(ThreadPane).props("scope")).toEqual({ instanceId: "i1", threadId: "t2" });
+
+    await openRow(wrapper, "t2");
+    expect(tabs()).toHaveLength(2);
+
+    await tabs()[1]!.get(".window-tab-main").trigger("click");
+    await wrapper.get('[data-test="workbench-window-tab"][data-scope-key="i1:t1"] .window-tab-main').trigger("click");
+    await flushPromises();
+    expect(tabs()).toHaveLength(2);
+    expect(tabs()[0]!.attributes("data-active")).toBe("true");
+    expect(wrapper.findAll(".workbench-pane")).toHaveLength(1);
+    expect(wrapper.findComponent(ThreadPane).props("scope")).toEqual({ instanceId: "i1", threadId: "t1" });
+
+    await openRow(wrapper, "t3");
+    expect(tabs()).toHaveLength(3);
+    expect(tabs()[2]!.attributes("data-kind")).toBe("direct");
+    await wrapper.unmount();
+  });
+
+  it("persists order and active item per account and restores them before thread lists resolve", async () => {
+    const first = setup();
+    let wrapper = await mountShell(first.store, { initialPanes: [{ instanceId: "i1", threadId: "t1" }] });
+    await openRow(wrapper, "t2");
+    const strip = wrapper.findComponent(WindowTabStrip);
+    strip.vm.$emit("reorder", { from: 1, to: 0 });
+    await flushPromises();
+    expect(readWindowTabs("local")).toEqual({
+      tabs: [{ instanceId: "i1", threadId: "t2" }, { instanceId: "i1", threadId: "t1" }],
+      activeKey: "i1:t2",
+    });
+    wrapper.unmount();
+    await flushPromises();
+
+    const pendingThreads = deferred<{ items: ReturnType<typeof makeThread>[] }>();
+    const second = setup({
+      "threads.list": () => pendingThreads.promise,
+    });
+    wrapper = await mountShell(second.store, { flush: false });
+    await nextTick();
+    await nextTick();
+    const restoredTabs = wrapper.findAll('[data-test="workbench-window-tab"]');
+    expect(restoredTabs).toHaveLength(2);
+    expect(restoredTabs[0]!.attributes("data-scope-key")).toBe("i1:t2");
+    expect(restoredTabs[0]!.attributes("data-active")).toBe("true");
+    expect(restoredTabs[1]!.attributes("data-scope-key")).toBe("i1:t1");
+    expect(restoredTabs[0]!.text()).toContain("t2");
+
+    pendingThreads.resolve({
+      items: [
+        makeThread({ id: "t1", title: "Ship", workspaceId: "w1" }),
+        makeThread({ id: "t2", title: "Review", kind: "group", workspaceId: "w1" }),
+      ],
+    });
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="workbench-window-tab"]')[0]!.text()).toContain("Review");
+    expect(wrapper.findAll('[data-test="workbench-window-tab"]')[1]!.text()).toContain("Ship");
+
+    second.store.setRecentNamespace("relay:alice");
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="workbench-window-tab"]')).toHaveLength(0);
+    expect(wrapper.findAll(".workbench-pane")).toHaveLength(0);
+
+    wrapper.findComponent(ThreadSidebar).vm.$emit("open", { scope: { instanceId: "i1", threadId: "t1" }, split: false });
+    await flushPromises();
+    expect(readWindowTabs("relay:alice").tabs).toEqual([{ instanceId: "i1", threadId: "t1" }]);
+    expect(readWindowTabs("local").tabs.map((scope) => scope.threadId)).toEqual(["t2", "t1"]);
+
+    second.store.setRecentNamespace(null);
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="workbench-window-tab"]')).toHaveLength(0);
+    expect(localStorage.getItem(`${WINDOW_STORAGE_PREFIX}null`)).toBeNull();
+    expect(localStorage.getItem(`${WINDOW_STORAGE_PREFIX}%20`)).toBeNull();
+
+    second.store.setRecentNamespace("local");
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="workbench-window-tab"]').map((tab) => tab.attributes("data-scope-key")))
+      .toEqual(["i1:t2", "i1:t1"]);
+    wrapper.unmount();
+  });
+
+  it("confirms dirty windows, cancels with no side effects, and reclaims only the closed window", async () => {
+    const { fake, store } = setup();
+    const wrapper = await mountShell(store, { initialPanes: [{ instanceId: "i1", threadId: "t1" }] });
+    onTestFinished(() => wrapper.unmount());
+
+    await openTerminal(wrapper);
+    await openRow(wrapper, "t2");
+    await openTerminal(wrapper);
+    expect(fake.calls.filter((call) => call.name === "terminal.open")).toHaveLength(2);
+    await openRow(wrapper, "t1");
+    expect(wrapper.get('[data-test="workbench-window-tab"][data-scope-key="i1:t1"]').attributes("data-active")).toBe("true");
+
+    // Dirty file in the inactive t2 window.
+    openCenterFile("i1::t2", "src/a.ts");
+    setCenterTabDirty("i1::t2", "file:src/a.ts", true);
+    saveFilesPanelState("local", "i1:t2", filesSnapshot("w1"));
+    saveGitChangesPanelState("local", "i1:t2", gitSnapshot("w1"));
+    saveFilesPanelState("local", "i1:t1", filesSnapshot("w1"));
+    expect(rightSidebarSession("i1:t2").tabs.some((tab) => tab.kind === "terminal")).toBe(true);
+
+    const closeT2 = () => wrapper
+      .get('[data-test="workbench-window-tab"][data-scope-key="i1:t2"] [data-test="workbench-window-tab-close"]')
+      .trigger("click");
+
+    await closeT2();
+    await flushPromises();
+    // Confirmation is open: nothing changed yet.
+    expect(wrapper.findAll('[data-test="workbench-window-tab"]')).toHaveLength(2);
+    expect(centerTabsFor("i1::t2").some((tab) => tab.id === "file:src/a.ts")).toBe(true);
+    expect(closesFor(fake, "term-i1-t2")).toBe(0);
+    expect(fake.calls.some((call) => call.name === "plugin.terminal.detach")).toBe(false);
+
+    settleConfirm(false);
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="workbench-window-tab"]')).toHaveLength(2);
+    expect(wrapper.get('[data-test="workbench-window-tab"][data-scope-key="i1:t1"]').attributes("data-active")).toBe("true");
+    expect(centerTabsFor("i1::t2").some((tab) => tab.id === "file:src/a.ts")).toBe(true);
+    expect(loadFilesPanelState("local", "i1:t2")).toBeDefined();
+    expect(loadGitChangesPanelState("local", "i1:t2")).toBeDefined();
+    expect(rightSidebarSession("i1:t2").tabs.length).toBeGreaterThan(0);
+    expect(closesFor(fake, "term-i1-t2")).toBe(0);
+
+    await closeT2();
+    await flushPromises();
+    settleConfirm(true);
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+
+    // Closing an inactive window removes only it and leaves the active one alone.
+    expect(wrapper.findAll('[data-test="workbench-window-tab"]').map((tab) => tab.attributes("data-scope-key")))
+      .toEqual(["i1:t1"]);
+    expect(wrapper.get('[data-test="workbench-window-tab"][data-scope-key="i1:t1"]').attributes("data-active")).toBe("true");
+    expect(wrapper.findAll(".workbench-pane")).toHaveLength(1);
+    expect(wrapper.findComponent(ThreadPane).props("scope")).toEqual({ instanceId: "i1", threadId: "t1" });
+    expect(centerTabsFor("i1::t2")).toHaveLength(0);
+    expect(loadFilesPanelState("local", "i1:t2")).toBeUndefined();
+    expect(loadGitChangesPanelState("local", "i1:t2")).toBeUndefined();
+    expect(loadFilesPanelState("local", "i1:t1")).toBeDefined();
+    expect(rightSidebarSession("i1:t2").tabs).toHaveLength(0);
+    const persistedSidebar = JSON.parse(localStorage.getItem(sidebarStorageKey) ?? "{}") as { sessions?: Record<string, unknown> };
+    expect(persistedSidebar.sessions ?? {}).not.toHaveProperty("i1:t2");
+    expect(closesFor(fake, "term-i1-t2")).toBe(1);
+    expect(closesFor(fake, "term-i1-t1")).toBe(0);
+    expect(wrapper.findAll('[data-test="thread-terminal"]')).toHaveLength(1);
+    expect(wrapper.get('[data-test="thread-terminal"]').isVisible()).toBe(true);
+    const opensForT1 = fake.calls.filter((call) => call.name === "terminal.open"
+      && (call.input as { threadId?: string }).threadId === "t1").length;
+    expect(opensForT1).toBe(1);
+
+    // Closing the active (last) window returns to the empty workbench.
+    await wrapper.get('[data-test="workbench-window-tab"][data-scope-key="i1:t1"] [data-test="workbench-window-tab-close"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="workbench-window-tab"]')).toHaveLength(0);
+    expect(wrapper.findAll(".workbench-pane")).toHaveLength(0);
+    expect(loadFilesPanelState("local", "i1:t1")).toBeUndefined();
+    expect(closesFor(fake, "term-i1-t1")).toBe(1);
+    expect(readWindowTabs("local")).toEqual({ tabs: [], activeKey: null });
+
+    // Session record survives; reopening the conversation is a clean window.
+    await openRow(wrapper, "t2");
+    expect(centerTabsFor("i1::t2")).toHaveLength(0);
+    expect(rightSidebarSession("i1:t2").tabs).toHaveLength(0);
+    expect(rightSidebarSession("i1:t2").open).toBe(false);
+    expect(loadFilesPanelState("local", "i1:t2")).toBeUndefined();
+    expect(wrapper.find('[data-test="thread-terminal"]').exists()).toBe(false);
+    closeCenterTab("i1::t1", "file:src/a.ts");
+  });
+
+  it("closing the active window selects its right-hand neighbor", async () => {
+    const { store } = setup();
+    const wrapper = await mountShell(store, { initialPanes: [{ instanceId: "i1", threadId: "t1" }] });
+    onTestFinished(() => wrapper.unmount());
+    await openRow(wrapper, "t2");
+    await openRow(wrapper, "t3");
+    await wrapper.get('[data-test="workbench-window-tab"][data-scope-key="i1:t2"] .window-tab-main').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="workbench-window-tab"][data-scope-key="i1:t2"] [data-test="workbench-window-tab-close"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="workbench-window-tab"]').map((tab) => tab.attributes("data-scope-key")))
+      .toEqual(["i1:t1", "i1:t3"]);
+    expect(wrapper.get('[data-test="workbench-window-tab"][data-scope-key="i1:t3"]').attributes("data-active")).toBe("true");
+    expect(wrapper.findComponent(ThreadPane).props("scope")).toEqual({ instanceId: "i1", threadId: "t3" });
+  });
+
+  it("closes unattached PTYs for the window and keeps the plugin terminal contract on live closes", async () => {
+    const orphan = setup({
+      "plugin.terminal.sessions": (input) => {
+        const threadId = (input as { threadId?: string }).threadId;
+        return {
+          sessions: threadId === "t1"
+            ? [{
+              id: "pty-orphan",
+              sessionId: "pty-orphan",
+              terminalId: "pty-orphan",
+              cwd: "/repo",
+              alive: true,
+              viewerCount: 0,
+              bufferBytes: 10,
+              threadId: "t1",
+            }]
+            : [],
+        };
+      },
+    });
+    let wrapper = await mountShell(orphan.store, { initialPanes: [{ instanceId: "i1", threadId: "t1" }] });
+    await wrapper.get('[data-test="workbench-window-tab"][data-scope-key="i1:t1"] [data-test="workbench-window-tab-close"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+    expect(orphan.fake.calls.filter((call) => call.name === "terminal.close")).toEqual([
+      expect.objectContaining({ name: "terminal.close", input: { instanceId: "i1", terminalId: "pty-orphan" } }),
+    ]);
+    wrapper.unmount();
+    await flushPromises();
+
+    const plugin = setup({
+      "plugin.terminal.sessions": (input) => {
+        const threadId = (input as { threadId?: string }).threadId;
+        return {
+          sessions: threadId === "t1"
+            ? [{
+              id: "term-plugin",
+              sessionId: "term-plugin",
+              terminalId: "term-plugin",
+              cwd: "/repo",
+              alive: true,
+              viewerCount: 2,
+              bufferBytes: 0,
+              threadId: "t1",
+            }]
+            : [],
+        };
+      },
+      "plugin.terminal.attach": () => ({
+        sessionId: "term-plugin",
+        terminalId: "term-plugin",
+        buffer: "",
+        replay: "",
+        lastSeq: 0,
+        truncated: false,
+        viewerId: "me",
+        viewers: ["me", "other"],
+        viewerCount: 2,
+        controllerId: "other",
+        canWrite: false,
+      }),
+      "plugin.terminal.detach": () => ({ sessionId: "term-plugin", viewerId: "me", detached: true, viewers: ["other"], viewerCount: 1 }),
+    });
+    wrapper = await mountShell(plugin.store, { initialPanes: [{ instanceId: "i1", threadId: "t1" }] });
+    await openTerminal(wrapper);
+    expect(plugin.fake.calls.some((call) => call.name === "plugin.terminal.attach")).toBe(true);
+    await wrapper.get('[data-test="workbench-window-tab"][data-scope-key="i1:t1"] [data-test="workbench-window-tab-close"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+    expect(plugin.fake.calls.some((call) => call.name === "plugin.terminal.detach")).toBe(true);
+    expect(plugin.fake.calls.some((call) => call.name === "terminal.close")).toBe(false);
+    wrapper.unmount();
+  });
+});
