@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { nextTick } from "vue";
 import { flushPromises, mount } from "@vue/test-utils";
 import FilesPanel from "../../components/FilesPanel.vue";
 import GitChangesPanel from "../../components/GitChangesPanel.vue";
@@ -56,10 +57,11 @@ function setupStore(options: {
   tree?: (input: unknown) => unknown;
   search?: (input: unknown) => unknown;
   threads?: string[];
+  plugins?: () => unknown;
 } = {}) {
   const threads = options.threads ?? ["t1", "t2"];
   const fake = fakeClient({
-    "plugins.list": () => ({ plugins: [manifest(), manifest("plugin-git")] }),
+    "plugins.list": options.plugins ?? (() => ({ plugins: [manifest(), manifest("plugin-git")] })),
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
     "plugin.files.tree": options.tree ?? ((input) => treeFor((input as { path?: string }).path ?? "")),
     "plugin.files.search": options.search ?? (() => ({
@@ -920,6 +922,68 @@ describe("WorkbenchShell right-sidebar file-browser state", () => {
     expect(wrapper.text()).toContain("a.ts");
     expect((wrapper.get('[data-test="files-tree"]').element as HTMLElement).scrollTop).toBe(180);
     wrapper.unmount();
+  });
+
+  it("restores tree and results scroll once delayed plugin loading reveals the containers", async () => {
+    const searchResult = () => ({
+      workspaceId: "repo",
+      query: "needle",
+      mode: "content",
+      matches: [],
+      hits: [{ path: "src/a.ts", line: 3, text: "const needle = 1" }],
+      truncated: false,
+    });
+
+    // First visit: expand a folder and scroll its tree, then leave so the snapshot holds 260.
+    const first = setupStore({ search: searchResult });
+    const w1 = mount(FilesPanel, { props: { store: first.store, scope } });
+    await flushPromises();
+    await flushPromises();
+    await w1.get('[data-test="tree-node-src"] [data-test="tree-row"]').trigger("click");
+    await flushPromises();
+    const tree1 = w1.get('[data-test="files-tree"]');
+    (tree1.element as HTMLElement).scrollTop = 260;
+    await tree1.trigger("scroll");
+    w1.unmount();
+
+    // Returning hits the memory cache while plugins.list is still pending, so the tree
+    // container only appears after the fast-path restore has already settled.
+    const treeGate = deferred<unknown>();
+    const second = setupStore({ search: searchResult, plugins: () => treeGate.promise });
+    const w2 = mount(FilesPanel, { props: { store: second.store, scope } });
+    await flushPromises();
+    await flushPromises();
+    await nextTick();
+    expect(w2.find('[data-test="files-tree"]').exists()).toBe(false);
+    treeGate.resolve({ plugins: [manifest(), manifest("plugin-git")] });
+    await flushPromises();
+    await flushPromises();
+    await nextTick();
+    expect.soft((w2.get('[data-test="files-tree"]').element as HTMLElement).scrollTop).toBe(260);
+
+    // Search in the same session, scroll the results, then leave.
+    await w2.get('[data-test="files-search"]').setValue("needle");
+    await new Promise((resolve) => setTimeout(resolve, 280));
+    await flushPromises();
+    const results = w2.get('[data-test="files-results"]');
+    (results.element as HTMLElement).scrollTop = 229;
+    await results.trigger("scroll");
+    w2.unmount();
+
+    // Returning again: the results container also mounts only after plugin loading finishes.
+    const resultsGate = deferred<unknown>();
+    const third = setupStore({ search: searchResult, plugins: () => resultsGate.promise });
+    const w3 = mount(FilesPanel, { props: { store: third.store, scope } });
+    await flushPromises();
+    await flushPromises();
+    await nextTick();
+    expect(w3.find('[data-test="files-results"]').exists()).toBe(false);
+    resultsGate.resolve({ plugins: [manifest(), manifest("plugin-git")] });
+    await flushPromises();
+    await flushPromises();
+    await nextTick();
+    expect.soft((w3.get('[data-test="files-results"]').element as HTMLElement).scrollTop).toBe(229);
+    w3.unmount();
   });
 
   it("flushes a pending scroll patch into A's persisted tab state when leaving the conversation", async () => {

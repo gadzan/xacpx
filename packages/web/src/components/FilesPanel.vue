@@ -638,10 +638,10 @@ async function restoreExpanded(expanded: readonly string[], stale: () => boolean
 }
 
 function restoreScroll(): void {
-  if (disposed) return;
+  if (disposed || pluginLoading.value) return;
   if (showResultList.value) {
-    if (resultsEl.value) resultsEl.value.scrollTop = resultsScrollTop;
-  } else if (treeEl.value) {
+    if (resultsEl.value && state.query.trim().length > 0) resultsEl.value.scrollTop = resultsScrollTop;
+  } else if (treeEl.value && state.tree[""] !== undefined) {
     treeEl.value.scrollTop = treeScrollTop;
   }
 }
@@ -690,12 +690,16 @@ function scheduleScrollPatch(): void {
 }
 
 function onTreeScroll(): void {
+  // Ignore empty scrolls before the tree (or its loading state) has rendered:
+  // they would overwrite a saved offset with the container's default 0.
+  if (pluginLoading.value || state.tree[""] === undefined) return;
   treeScrollTop = treeEl.value?.scrollTop ?? 0;
   scheduleScrollPatch();
 }
 
 function onResultsScroll(): void {
   // Results scroll travels only in the in-memory snapshot; no patch field.
+  if (pluginLoading.value || state.query.trim().length === 0) return;
   resultsScrollTop = resultsEl.value?.scrollTop ?? 0;
 }
 
@@ -851,7 +855,13 @@ watch(
   () => emitPatch(),
   { flush: "post" },
 );
-watch([showResultList, tab], () => { void nextTick(() => restoreScroll()); });
+watch(
+  [treeEl, resultsEl, rootEntries, visibleHits, visibleMatches, showResultList, tab],
+  () => {
+    if (treeEl.value || resultsEl.value) restoreScroll();
+  },
+  { flush: "post" },
+);
 watch([() => state.hits, () => state.matches], () => { visibleCount.value = 20; });
 watch(tab, () => {
   rootMenuOpen.value = false;
