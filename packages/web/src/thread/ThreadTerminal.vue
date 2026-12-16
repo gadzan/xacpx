@@ -83,7 +83,10 @@ let ownsTerminal = false;
 let exclusiveTerminal = false;
 let attached = false;
 let refreshingViewer = false;
-const viewerId = `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+function newViewerId(): string {
+  return `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+let viewerId = newViewerId();
 const ESC = String.fromCharCode(0x1b);
 
 const label = computed(() => {
@@ -450,6 +453,7 @@ async function releaseFrontend(detachBackend: boolean): Promise<void> {
   adapter?.dispose();
   adapter = null;
   pending = [];
+  const releaseViewerId = viewerId;
   const id = terminalId.value;
   const wasPlugin = pluginMode.value;
   const owned = ownsTerminal;
@@ -476,7 +480,7 @@ async function releaseFrontend(detachBackend: boolean): Promise<void> {
     await terminalDetach(props.store, {
       instanceId,
       sessionId: id,
-      viewerId,
+      viewerId: releaseViewerId,
     }).catch(() => undefined);
   } else if (exclusive) {
     await closeCoreTerminal(instanceId, id);
@@ -484,7 +488,11 @@ async function releaseFrontend(detachBackend: boolean): Promise<void> {
     // A normal shared core PTY was created but never attached. Only the
     // server-owned conditional close may reclaim it; a raw close could kill
     // another device that attached in the meantime.
-    await terminalCloseIfUnwatched(props.store, { instanceId, sessionId: id });
+    await terminalCloseIfUnwatched(props.store, {
+      instanceId,
+      sessionId: id,
+      viewerId: releaseViewerId,
+    });
   }
 }
 
@@ -508,9 +516,9 @@ function terminate(): Promise<TerminalReleaseResult> {
       // Only an explicitly exclusive fallback PTY may use raw core close.
       // Shared/viewer sessions always go through the server conditional close;
       // ownership from core creation alone is not exclusivity.
-      handle = wasPlugin || !exclusiveTerminal
-        ? { kind: "plugin", instanceId, terminalId: id, ...(wasPlugin ? { viewerId } : {}) }
-        : { kind: "core", instanceId, terminalId: id };
+      handle = exclusiveTerminal
+        ? { kind: "core", instanceId, terminalId: id }
+        : { kind: "plugin", instanceId, terminalId: id, viewerId };
       pendingRelease = handle;
       // Clear frontend state first so a later unmount or reopen cannot repeat this.
       await releaseFrontend(false);
@@ -566,11 +574,11 @@ async function closeCoreTerminal(instanceId: string, id: string): Promise<void> 
   }).catch(() => undefined);
 }
 
-async function detachViewer(instanceId: string, sessionId: string): Promise<void> {
+async function detachViewer(instanceId: string, sessionId: string, viewer = viewerId): Promise<void> {
   await terminalDetach(props.store, {
     instanceId,
     sessionId,
-    viewerId,
+    viewerId: viewer,
   }).catch(() => undefined);
 }
 
@@ -603,6 +611,8 @@ async function open(): Promise<void> {
   await releaseFrontend(true);
   if (!props.active || !host.value) return;
   const myEpoch = epoch;
+  viewerId = newViewerId();
+  const myViewerId = viewerId;
   const accountEpoch = props.store.accountEpoch();
   const instanceId = props.scope.instanceId;
   status.value = "connecting";
@@ -679,17 +689,21 @@ async function open(): Promise<void> {
       const attachment = await terminalAttach(props.store, {
         instanceId,
         sessionId: attachedSession,
-        viewerId,
+        viewerId: myViewerId,
         maxBytes: 256 * 1024,
       });
       if (stale()) {
-        // A newer open may have taken over this persistent session. Never
-        // detach what it now owns; for a shared PTY this attempt created, use
-        // the server conditional close only while it is still ours.
-        const takenOver = !createdSharedId && terminalId.value === attachedSession;
-        if (attachment.ok && !takenOver) await detachViewer(instanceId, attachedSession);
-        if (createdSharedId && terminalId.value === createdSharedId) {
-          await terminalCloseIfUnwatched(props.store, { instanceId, sessionId: createdSharedId });
+        // Release only this open's viewer. For a shared PTY this attempt
+        // created, the same atomic conditional close also reclaims it when no
+        // other viewer (including a newer open on this PTY) remains.
+        if (createdSharedId) {
+          await terminalCloseIfUnwatched(props.store, {
+            instanceId,
+            sessionId: createdSharedId,
+            viewerId: myViewerId,
+          });
+        } else if (attachment.ok) {
+          await detachViewer(instanceId, attachedSession, myViewerId);
         }
         return;
       }
@@ -704,6 +718,7 @@ async function open(): Promise<void> {
           await terminalCloseIfUnwatched(props.store, {
             instanceId,
             sessionId: createdSharedId,
+            viewerId: myViewerId,
           });
           if (stale()) return;
         }

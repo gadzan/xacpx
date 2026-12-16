@@ -28,6 +28,7 @@ import WorkbenchShell from "../../thread/WorkbenchShell.vue";
 import WindowTabStrip from "../../components/WindowTabStrip.vue";
 import ConfirmDialog from "../../components/ConfirmDialog.vue";
 import ThreadPane from "../../thread/ThreadPane.vue";
+import ThreadTerminal from "../../thread/ThreadTerminal.vue";
 import ThreadSidebar from "../../thread/ThreadSidebar.vue";
 import { createThreadEngine, type ThreadScope } from "../../thread/store";
 import {
@@ -88,7 +89,7 @@ function setup(overrides: Record<string, (input: unknown) => unknown> = {}) {
         { ...makeRuntimeStatus("i2"), name: "Remote Box" },
       ],
     }),
-    "plugin.terminal.sessions": () => ({ sessions: [] }),
+    "plugin.terminal.sessions": () => { throw new Error("unknown-rpc"); },
     "terminal.open": (input) => {
       const { instanceId, threadId } = input as { instanceId: string; threadId: string };
       return { terminalId: `term-${instanceId}-${threadId}`, generation: "g1", cols: 80, rows: 24 };
@@ -148,6 +149,123 @@ async function openTerminal(wrapper: Awaited<ReturnType<typeof mountShell>>): Pr
 function closesFor(fake: ReturnType<typeof setup>["fake"], terminalId: string): number {
   return fake.calls.filter((call) => call.name === "terminal.close"
     && (call.input as { terminalId?: string }).terminalId === terminalId).length;
+}
+
+function createSharedTerminalServer() {
+  const alive = new Set<string>();
+  const viewers = new Map<string, Set<string>>();
+  const opened: string[] = [];
+  let next = 0;
+  const viewerSet = (sessionId: string): Set<string> => {
+    let set = viewers.get(sessionId);
+    if (!set) {
+      set = new Set<string>();
+      viewers.set(sessionId, set);
+    }
+    return set;
+  };
+  const attachCalls: Array<{
+    sessionId: string;
+    viewerId: string;
+    response: ReturnType<typeof deferred<Record<string, unknown>>>;
+  }> = [];
+  const closeCalls: Array<Record<string, unknown>> = [];
+  const detachCalls: Array<Record<string, unknown>> = [];
+  const rawCloseCalls: Array<Record<string, unknown>> = [];
+  const handlers: Record<string, (input: unknown) => unknown> = {
+    "plugin.terminal.sessions": () => ({
+      sessions: [...alive].map((id) => ({
+        id,
+        sessionId: id,
+        terminalId: id,
+        cwd: "/repo",
+        alive: true,
+        viewerCount: viewerSet(id).size,
+        bufferBytes: 0,
+        threadId: "t1",
+      })),
+    }),
+    "terminal.open": () => {
+      const id = `shared-${++next}`;
+      opened.push(id);
+      alive.add(id);
+      viewers.set(id, new Set());
+      return { terminalId: id, generation: `g${next}`, cols: 80, rows: 24 };
+    },
+    "plugin.terminal.attach": (input) => {
+      const request = input as { sessionId?: string; terminalId?: string; viewerId: string };
+      const sessionId = String(request.sessionId ?? request.terminalId ?? "");
+      if (!alive.has(sessionId)) return Promise.reject(new Error("unknown-session"));
+      viewerSet(sessionId).add(request.viewerId);
+      const response = deferred<Record<string, unknown>>();
+      attachCalls.push({ sessionId, viewerId: request.viewerId, response });
+      return response.promise;
+    },
+    "plugin.terminal.closeIfUnwatched": (input) => {
+      const request = input as { sessionId?: string; terminalId?: string; viewerId?: string };
+      const sessionId = String(request.sessionId ?? request.terminalId ?? "");
+      closeCalls.push(request as Record<string, unknown>);
+      const set = viewers.get(sessionId);
+      let detached = false;
+      if (request.viewerId !== undefined && set) detached = set.delete(request.viewerId);
+      const remaining = [...(set ?? [])].sort();
+      const base = {
+        sessionId,
+        ...(request.viewerId !== undefined ? { viewerId: request.viewerId } : {}),
+        detached,
+        viewers: remaining,
+        viewerCount: remaining.length,
+      };
+      if (!alive.has(sessionId)) return { ...base, closed: false, outcome: "absent" };
+      if (remaining.length > 0) return { ...base, closed: false, outcome: "still-watched" };
+      alive.delete(sessionId);
+      viewers.delete(sessionId);
+      return { ...base, closed: true, outcome: "closed" };
+    },
+    "plugin.terminal.detach": (input) => {
+      const request = input as { sessionId?: string; terminalId?: string; viewerId: string };
+      const sessionId = String(request.sessionId ?? request.terminalId ?? "");
+      detachCalls.push(request as Record<string, unknown>);
+      const detached = viewerSet(sessionId).delete(request.viewerId);
+      const remaining = [...viewerSet(sessionId)].sort();
+      return { sessionId, viewerId: request.viewerId, detached, viewers: remaining, viewerCount: remaining.length };
+    },
+    "terminal.close": (input) => {
+      const request = input as { terminalId?: string };
+      rawCloseCalls.push(request as Record<string, unknown>);
+      if (request.terminalId) {
+        alive.delete(request.terminalId);
+        viewers.delete(request.terminalId);
+      }
+      return { ok: true };
+    },
+  };
+  return {
+    handlers,
+    alive,
+    viewers,
+    opened,
+    attachCalls,
+    closeCalls,
+    detachCalls,
+    rawCloseCalls,
+    viewerSet,
+  };
+}
+
+function deferredAttachPayload(call: { sessionId: string; viewerId: string }): Record<string, unknown> {
+  return {
+    sessionId: call.sessionId,
+    terminalId: call.sessionId,
+    buffer: "",
+    replay: "",
+    lastSeq: 0,
+    truncated: false,
+    viewerId: call.viewerId,
+    viewers: [call.viewerId],
+    viewerCount: 1,
+    canWrite: true,
+  };
 }
 
 afterEach(() => {
@@ -637,6 +755,91 @@ describe("WorkbenchShell window tabs integration", () => {
     await flushPromises();
     await flushPromises();
     expect(wrapper.findAll('[data-test="workbench-window-tab"]')).toHaveLength(0);
+  });
+
+  it("closes a shared PTY when an explicit window close races its in-flight attach", async () => {
+    const server = createSharedTerminalServer();
+    const { store } = setup(server.handlers);
+    const wrapper = await mountShell(store, { initialPanes: [{ instanceId: "i1", threadId: "t1" }] });
+    onTestFinished(() => wrapper.unmount());
+    await openTerminal(wrapper);
+    for (let index = 0; index < 20 && server.attachCalls.length === 0; index += 1) await flushPromises();
+    expect(server.attachCalls).toHaveLength(1);
+    const pending = server.attachCalls[0]!;
+    expect(server.alive.has(pending.sessionId)).toBe(true);
+    expect([...server.viewerSet(pending.sessionId)]).toEqual([pending.viewerId]);
+
+    await wrapper.get('[data-test="workbench-window-tab"][data-scope-key="i1:t1"] [data-test="workbench-window-tab-close"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="workbench-window-tab"]')).toHaveLength(0);
+
+    pending.response.resolve(deferredAttachPayload(pending));
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+
+    expect(server.rawCloseCalls).toHaveLength(0);
+    expect(server.alive.has(pending.sessionId)).toBe(false);
+  });
+
+  it("keeps the reopened terminal alive when an old shared PTY attach response arrives late", async () => {
+    const server = createSharedTerminalServer();
+    const { store } = setup(server.handlers);
+    const wrapper = mount(ThreadTerminal, {
+      props: { store, scope: { instanceId: "i1", threadId: "t1" }, active: true },
+    });
+    onTestFinished(() => wrapper.unmount());
+    for (let index = 0; index < 20 && server.attachCalls.length === 0; index += 1) await flushPromises();
+    expect(server.attachCalls).toHaveLength(1);
+    const first = server.attachCalls[0]!;
+
+    await wrapper.setProps({ active: false });
+    await flushPromises();
+    await wrapper.setProps({ active: true });
+    for (let index = 0; index < 20 && server.attachCalls.length < 2; index += 1) await flushPromises();
+    expect(server.attachCalls).toHaveLength(2);
+    const reopened = server.attachCalls[1]!;
+    reopened.response.resolve(deferredAttachPayload(reopened));
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-terminal-status"]').exists()).toBe(false);
+
+    first.response.resolve(deferredAttachPayload(first));
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+
+    expect(server.rawCloseCalls).toHaveLength(0);
+    expect(server.alive.has(reopened.sessionId)).toBe(true);
+    expect([...server.viewerSet(reopened.sessionId)]).toEqual([reopened.viewerId]);
+    expect(wrapper.find('[data-test="thread-terminal-status"]').exists()).toBe(false);
+  });
+
+  it("does not steal focus from the composer when middle-click closing a background window", async () => {
+    const { store } = setup();
+    const wrapper = await mountShell(store, { initialPanes: [{ instanceId: "i1", threadId: "t1" }] });
+    onTestFinished(() => wrapper.unmount());
+    await openRow(wrapper, "t2");
+    await openRow(wrapper, "t1");
+    const input = document.createElement("input");
+    document.body.appendChild(input);
+    input.focus();
+    expect(document.activeElement).toBe(input);
+
+    const background = wrapper.get('[data-test="workbench-window-tab"][data-scope-key="i1:t2"]').element;
+    background.dispatchEvent(new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true }));
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.findAll('[data-test="workbench-window-tab"]')).toHaveLength(1);
+    expect(wrapper.get('[data-test="workbench-window-tab"]').attributes("data-scope-key")).toBe("i1:t1");
+    expect(document.activeElement).toBe(input);
+    input.remove();
   });
 
   it("keeps focus on the tab close control when discarding is cancelled", async () => {

@@ -365,19 +365,26 @@ describe("Wave 4B terminal viewer", () => {
   it("does not detach or close a persistent PTY a newer open already took over", async () => {
     const slowAttach = deferred<Record<string, unknown>>();
     let attaches = 0;
+    const attachViewerIds: string[] = [];
+    let firstViewerId = "me";
     const fake = fakeWith({
       "plugin.terminal.sessions": () => ({ sessions: [{ id: "term-1", sessionId: "term-1", terminalId: "term-1", cwd: "/repo", alive: true, viewerCount: 1, bufferBytes: 0 }] }),
-      "plugin.terminal.attach": () => {
+      "plugin.terminal.attach": (input) => {
+        const viewerId = String((input as { viewerId?: string }).viewerId ?? "me");
+        attachViewerIds.push(viewerId);
         attaches++;
-        if (attaches === 1) return slowAttach.promise;
+        if (attaches === 1) {
+          firstViewerId = viewerId;
+          return slowAttach.promise;
+        }
         return {
           sessionId: "term-1",
           terminalId: "term-1",
           buffer: "",
           replay: "",
           lastSeq: 0,
-          viewerId: "me",
-          viewers: ["me"],
+          viewerId,
+          viewers: [viewerId],
           viewerCount: 1,
           canWrite: true,
         };
@@ -402,15 +409,21 @@ describe("Wave 4B terminal viewer", () => {
       buffer: "stale",
       replay: "stale",
       lastSeq: 0,
-      viewerId: "me",
-      viewers: ["me"],
+      viewerId: firstViewerId,
+      viewers: [firstViewerId],
       viewerCount: 1,
       canWrite: true,
     });
     await flushPromises();
 
-    expect(fake.calls.some((entry) => entry.name === "plugin.terminal.detach")).toBe(false);
+    const newViewerId = attachViewerIds[1]!;
+    expect(newViewerId).not.toBe(firstViewerId);
+    const detaches = fake.calls.filter((entry) => entry.name === "plugin.terminal.detach");
+    expect(detaches).toHaveLength(1);
+    expect(detaches[0]?.input).toMatchObject({ instanceId: "i1", sessionId: "term-1", viewerId: firstViewerId });
+    expect(detaches.some((entry) => (entry.input as { viewerId?: string }).viewerId === newViewerId)).toBe(false);
     expect(fake.calls.some((entry) => entry.name === "terminal.close")).toBe(false);
+    expect(fake.calls.some((entry) => entry.name === "plugin.terminal.closeIfUnwatched")).toBe(false);
     expect(wrapper.get('[data-test="terminal-role"]').text()).toBe("Controller");
   });
 
@@ -880,7 +893,9 @@ describe("Wave 4B terminal viewer", () => {
     expect(openInputs).toHaveLength(2);
     expect(openInputs[0]?.exclusive).toBeUndefined();
     expect(openInputs[1]).toMatchObject({ instanceId: "i1", threadId: "t1", exclusive: true });
-    expect(conditional).toEqual([{ instanceId: "i1", sessionId: "term-shared" }]);
+    expect(conditional).toHaveLength(1);
+    expect(conditional[0]).toMatchObject({ instanceId: "i1", sessionId: "term-shared" });
+    expect(typeof conditional[0]?.viewerId).toBe("string");
     expect(fake.calls.some((entry) => entry.name === "terminal.close")).toBe(false);
 
     await wrapper.get('[data-test="key-esc"]').trigger("click");
