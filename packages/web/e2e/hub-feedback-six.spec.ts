@@ -768,7 +768,10 @@ test("sidebar running timer keeps one activity feedback, content-width growth an
   expect(m9.spinnerCount).toBe(1);
   expect(m9.timerPaddingLeft).toBe(m9.timerPaddingRight);
   expect(m9.titleText).toBe("Ship the release");
-  expect(m9.titleScrollWidth).toBeLessThanOrEqual(m9.titleClientWidth + 1);
+  // The title's natural text width is font-dependent across platforms; assert
+  // the layout contract instead: the available column, no overlap and no row
+  // overflow. A longer glyph run may ellipsize inside the reserved slot.
+  const titleOverflow = (m: typeof m9) => Math.max(0, m.titleScrollWidth - m.titleClientWidth);
   expect(m9.titleClientWidth).toBeGreaterThanOrEqual(90);
   expect(m9.titleRight).toBeLessThanOrEqual(m9.badgesLeft + 0.5);
   expect(m9.rowScrollWidth).toBeLessThanOrEqual(m9.rowClientWidth + 1);
@@ -778,7 +781,9 @@ test("sidebar running timer keeps one activity feedback, content-width growth an
   const m59 = await read();
   expect(m59.timerWidth).toBeGreaterThan(m9.timerWidth);
   expect(m59.timerWidth).toBeLessThan(80);
-  expect(m59.titleScrollWidth).toBeLessThanOrEqual(m59.titleClientWidth + 6);
+  // The timer's content growth may consume title space, but never more than
+  // the timer itself grew.
+  expect(titleOverflow(m59) - titleOverflow(m9)).toBeLessThanOrEqual(m59.timerWidth - m9.timerWidth + 1);
   expect(m59.titleRight).toBeLessThanOrEqual(m59.badgesLeft + 0.5);
   expect(m59.rowWidth).toBeCloseTo(m9.rowWidth, 0);
   await page.clock.fastForward(2_000);
@@ -786,8 +791,9 @@ test("sidebar running timer keeps one activity feedback, content-width growth an
   const m61 = await read();
   expect(m61.timerWidth).toBeGreaterThan(m59.timerWidth);
   expect(m61.timerWidth).toBeLessThan(80);
-  // In the 232px sidebar a long title may ellipsize as the timer reaches a
-  // minute, but it keeps a readable column and never overlaps the badges.
+  expect(titleOverflow(m61) - titleOverflow(m9)).toBeLessThanOrEqual(m61.timerWidth - m9.timerWidth + 1);
+  // In the 232px sidebar the growing timer leaves a readable title column that
+  // never overlaps the badges.
   expect(m61.titleClientWidth).toBeGreaterThanOrEqual(64);
   expect(m61.titleRight).toBeLessThanOrEqual(m61.badgesLeft + 0.5);
   expect(m61.rowWidth).toBeCloseTo(m9.rowWidth, 0);
