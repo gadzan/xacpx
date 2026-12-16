@@ -2860,6 +2860,7 @@ onBeforeUnmount(() => {
   position: relative;
   z-index: 34;
   display: flex;
+  flex-direction: column;
   flex: none;
   width: min(20rem, 34vw);
   min-height: 0;
