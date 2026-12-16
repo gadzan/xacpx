@@ -476,6 +476,30 @@ async function releaseFrontend(detachBackend: boolean): Promise<void> {
   }
 }
 
+/** Close a tab's terminal for good, unlike the everyday release that only
+ *  detaches this viewer or leaves the durable PTY to its next visitor. */
+async function terminate(): Promise<void> {
+  const id = terminalId.value;
+  const wasPlugin = pluginMode.value;
+  const owned = ownsTerminal;
+  const instanceId = ownerInstanceId;
+  // Clear frontend state first so a later unmount or reopen cannot repeat this.
+  await releaseFrontend(false);
+  if (!id || !instanceId) return;
+  if (wasPlugin) {
+    const result = await terminalDetach(props.store, {
+      instanceId,
+      sessionId: id,
+      viewerId,
+    }).catch(() => undefined);
+    if (result?.ok && result.data?.viewerCount === 0) await closeCoreTerminal(instanceId, id);
+  } else if (owned) {
+    await closeCoreTerminal(instanceId, id);
+  }
+}
+
+defineExpose({ terminate });
+
 interface CoreTerminal {
   terminalId: string;
   generation: string;

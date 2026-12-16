@@ -319,6 +319,26 @@ export async function terminalDetach(
   return callPlugin(caller, input.instanceId, "plugin.terminal.detach", { ...input });
 }
 
+export async function closeUnwatchedThreadTerminals(
+  caller: PluginRpcCaller,
+  closeCore: (input: { instanceId: string; terminalId: string }) => unknown | Promise<unknown>,
+  input: { instanceId: string; threadId: string },
+): Promise<number> {
+  const result = await terminalSessions(caller, { instanceId: input.instanceId, threadId: input.threadId });
+  if (!result.ok) return 0;
+  let closed = 0;
+  for (const session of result.data.sessions) {
+    if (session.threadId !== input.threadId || !session.alive || session.viewerCount !== 0) continue;
+    try {
+      await closeCore({ instanceId: input.instanceId, terminalId: session.terminalId });
+      closed += 1;
+    } catch {
+      // One stubborn terminal must not strand the rest of the thread's sessions.
+    }
+  }
+  return closed;
+}
+
 export async function terminalWrite(
   caller: PluginRpcCaller,
   input: { instanceId: string; sessionId?: string; terminalId?: string; viewerId: string; dataBase64: string },
