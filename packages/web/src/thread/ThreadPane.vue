@@ -505,16 +505,21 @@ const usageLabel = computed(() => usage.value
   ? i18nT("chat.contextUsage", { used: usage.value.contextTokens.toLocaleString(), size: usage.value.contextWindow.toLocaleString() })
   : i18nT("chat.usage.contextWindow"));
 const pendingSwitchTarget = computed<ThreadSwitchTarget | null>(() => {
+  // A blank session has no conversation to switch away from: its target is
+  // the initial runtime for the first message, never a pending switch.
+  if (pane.value?.thread?.hasConversation === false) return null;
   if (pane.value?.switchPending) return pane.value.switchPending;
   const target = switchTarget.value;
   if (!target) return null;
   const events = timelineEvents.value;
-  const switchEvent = [...events].reverse().find((event) => {
-    if (event.kind !== "switch") return false;
-    const record = event.payload as { target?: { agent?: string; model?: string } } | null;
-    return record?.target?.agent === target.agent && (record.target.model ?? undefined) === (target.model ?? undefined);
-  });
+  // The latest switch event is the boundary: a cancellation carries no target,
+  // so it clears any historical same-target pending switch; a set only counts
+  // while it still matches the persisted target.
+  const switchEvent = [...events].reverse().find((event) => event.kind === "switch");
   if (!switchEvent) return null;
+  const record = switchEvent.payload as { target?: { agent?: string; model?: string } } | null;
+  if (!record?.target || record.target.agent !== target.agent
+    || (record.target.model ?? undefined) !== (target.model ?? undefined)) return null;
   // The target is persisted for later turns, but it only becomes *pending*
   // when the user set it explicitly (a switch event) and no turn has started
   // under it yet. Initial/current targets are not pending.
@@ -525,6 +530,7 @@ const pendingSwitchTarget = computed<ThreadSwitchTarget | null>(() => {
   });
   return applied ? null : target;
 });
+const pendingSwitchRunning = computed(() => Boolean(store.activeTurn(props.scope)));
 const runningMemberIds = computed(() =>
   (pane.value?.queue ?? [])
     .filter((item) => item.state === "running" && item.memberId)
@@ -1205,6 +1211,7 @@ function botRemoved(): void {
         :target="pendingSwitchTarget"
         :revision="pane?.thread?.revision ?? 0"
         :busy="Boolean(pane?.switchPending)"
+        :running="pendingSwitchRunning"
         :owner-instance-id="scope.instanceId"
         :instance-name="(id) => store.instanceNameFor(id)"
         @cancel="cancelSwitch"

@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { ArrowLeft, Bug, Check, Info, LoaderCircle, PenLine, Ruler, Search, ShieldCheck, Shuffle, Sparkles, X } from "lucide-vue-next";
 import type { Policy, Thread, ThreadKind } from "@ganglion/xacpx-relay-protocol";
-import type { ThreadEngine, ThreadScope, ThreadRuntimeModels } from "./store";
+import type { ThreadEngine, ThreadScope, ThreadRuntimeModels, ThreadSwitchTarget } from "./store";
 import { useThreadStore } from "./store";
 import { ThreadRpcError } from "./transport";
 import { extractEffortOptions } from "./capabilities";
@@ -189,9 +189,9 @@ const createdThread = ref<Thread | null>(null);
 // already taken effect so a retry resumes instead of double-applying.
 const createdRevision = ref(1);
 const createdWorkspaceAllocated = ref(false);
-const createdModelEffortApplied = ref(false);
 const createdSettingsApplied = ref(false);
 const createdWorkspaceMode = ref<"private" | "public">("private");
+let createdTarget: ThreadSwitchTarget | undefined;
 const mode = ref<"create" | "attach">("create");
 const nativeSessions = ref<NativeSessionSummary[]>([]);
 const nativeSearch = ref("");
@@ -417,8 +417,8 @@ function resetDraft(): void {
   createdThread.value = null;
   createdRevision.value = 1;
   createdWorkspaceAllocated.value = false;
-  createdModelEffortApplied.value = false;
   createdSettingsApplied.value = false;
+  createdTarget = undefined;
   createdWorkspaceMode.value = "private";
   modelOptions.value = [];
   effortOptions.value = [];
@@ -912,6 +912,32 @@ function parseMemberIds(): string[] {
   return [...new Set(memberIds.value.split(/[\s,]+/).map((value) => value.trim()).filter(Boolean))];
 }
 
+/** The target this dialog is creating with: agent plus optional model, effort
+ *  and remote execution machine. It becomes the thread's initial target in
+ *  threads.create instead of a follow-up pending switch. */
+function initialTargetFor(target: string, agentOnly = true): ThreadSwitchTarget | undefined {
+  const chosenAgent = agent.value.trim();
+  if (!chosenAgent) return undefined;
+  const chosenModel = model.value.trim();
+  const chosenEffort = effort.value.trim();
+  // Existing Bot profiles keep their own agent unless the user explicitly
+  // changes model or effort; only new sessions/Bots synthesize agent-only.
+  if ((!agentOnly || botId.value.trim()) && !chosenModel && !chosenEffort) return undefined;
+  return {
+    agent: chosenAgent,
+    ...(chosenModel ? { model: chosenModel } : {}),
+    ...(chosenEffort ? { effort: chosenEffort } : {}),
+    ...(target === targetInstance.value ? {} : { executionInstanceId: target }),
+  };
+}
+
+function sameTarget(left: ThreadSwitchTarget | undefined, right: ThreadSwitchTarget | undefined): boolean {
+  return left?.agent === right?.agent
+    && (left?.model ?? "") === (right?.model ?? "")
+    && (left?.effort ?? "") === (right?.effort ?? "")
+    && (left?.executionInstanceId ?? "") === (right?.executionInstanceId ?? "");
+}
+
 /** A new Bot defaults to its own private workspace. Choosing a public workspace
  *  is an explicit opt-out, so the two paths never mix. Everything before
  *  `emit("created")` runs in steps, and a retry after any failure resumes at the
@@ -923,11 +949,12 @@ async function submitBot(target: string): Promise<void> {
     createdRevision.value = 0;
     createdWorkspaceMode.value = workspaceMode.value;
     createdWorkspaceAllocated.value = false;
-    createdModelEffortApplied.value = false;
     createdSettingsApplied.value = false;
+    createdTarget = undefined;
   }
   if (!createdThread.value) {
     const publicWorkspace = workspaceMode.value === "public" ? workspaceId.value.trim() : "";
+    const initialTarget = initialTargetFor(target);
     const created = await store.createThread({
       instanceId: targetInstance.value,
       kind: "direct",
@@ -936,12 +963,13 @@ async function submitBot(target: string): Promise<void> {
       ...(botId.value.trim() ? { botId: botId.value.trim() } : {}),
       ...(publicWorkspace ? { workspace: publicWorkspace } : {}),
       ...(target === targetInstance.value ? {} : { executionInstanceId: target }),
+      ...(initialTarget ? { target: initialTarget } : {}),
     });
     createdThread.value = created;
     createdRevision.value = created.revision;
     createdWorkspaceMode.value = workspaceMode.value;
     createdWorkspaceAllocated.value = Boolean(publicWorkspace);
-    createdModelEffortApplied.value = false;
+    createdTarget = initialTarget;
     createdSettingsApplied.value = false;
   }
   const created = createdThread.value;
@@ -973,16 +1001,16 @@ async function submitBot(target: string): Promise<void> {
 
   let emittedThread: Thread = createdThread.value;
 
-  if ((model.value.trim() || effort.value.trim()) && !createdModelEffortApplied.value) {
-    const updated = await store.switchSet(scope, {
-      agent: agent.value.trim(),
-      ...(model.value.trim() ? { model: model.value.trim() } : {}),
-      ...(effort.value.trim() ? { effort: effort.value.trim() } : {}),
-      ...(target === targetInstance.value ? {} : { executionInstanceId: target }),
-    }, createdRevision.value);
+  const targetNow = initialTargetFor(target);
+  if (targetNow && !sameTarget(createdTarget, targetNow)) {
+    const updated = await store.switchSet(scope, targetNow, createdRevision.value);
     createdRevision.value = updated.revision;
-    createdModelEffortApplied.value = true;
-    createdThread.value = { ...(createdThread.value ?? created), revision: createdRevision.value };
+    createdTarget = targetNow;
+    createdThread.value = {
+      ...(createdThread.value ?? created),
+      revision: createdRevision.value,
+      switchTarget: updated.switchTarget,
+    };
     emittedThread = updated;
   }
 
@@ -1028,26 +1056,26 @@ async function submit(): Promise<void> {
       return;
     }
 
-    const thread = createdThread.value ?? await store.createThread({
-      instanceId: targetInstance.value,
-      kind: props.kind,
-      ...(agent.value.trim() ? { agent: agent.value.trim() } : {}),
-      ...(workspaceId.value.trim() ? { workspace: workspaceId.value.trim() } : {}),
-      ...(title.value.trim() ? { title: title.value.trim() } : {}),
-      ...(isGroup.value && groupId.value.trim() ? { groupId: groupId.value.trim() } : {}),
-      ...(target === targetInstance.value ? {} : { executionInstanceId: target }),
-    });
+    const initialTarget = initialTargetFor(target, !isGroup.value);
+    let thread = createdThread.value;
+    if (!thread) {
+      thread = await store.createThread({
+        instanceId: targetInstance.value,
+        kind: props.kind,
+        ...(agent.value.trim() ? { agent: agent.value.trim() } : {}),
+        ...(workspaceId.value.trim() ? { workspace: workspaceId.value.trim() } : {}),
+        ...(title.value.trim() ? { title: title.value.trim() } : {}),
+        ...(isGroup.value && groupId.value.trim() ? { groupId: groupId.value.trim() } : {}),
+        ...(target === targetInstance.value ? {} : { executionInstanceId: target }),
+        ...(initialTarget ? { target: initialTarget } : {}),
+      });
+      createdTarget = initialTarget;
+    } else if (initialTarget && !sameTarget(createdTarget, initialTarget)) {
+      thread = await store.switchSet({ instanceId: targetInstance.value, threadId: thread.id }, initialTarget, thread.revision);
+      createdTarget = initialTarget;
+    }
     createdThread.value = thread;
     const scope: ThreadScope = { instanceId: targetInstance.value, threadId: thread.id };
-
-    if (model.value.trim() || effort.value.trim()) {
-      await store.switchSet(scope, {
-        agent: agent.value.trim(),
-        ...(model.value.trim() ? { model: model.value.trim() } : {}),
-        ...(effort.value.trim() ? { effort: effort.value.trim() } : {}),
-        ...(target === targetInstance.value ? {} : { executionInstanceId: target }),
-      }, thread.revision);
-    }
 
     if (isGroup.value) {
       for (const memberId of parseMemberIds()) {

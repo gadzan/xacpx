@@ -429,6 +429,7 @@ describe("Thread dialog dedicated Bot workspace", () => {
       instanceId: "i1",
       kind: "direct",
       agent: "codex",
+      target: { agent: "codex" },
     });
     expect(fake.calls.find((call) => call.name === "plugin.bots.allocateWorkspace")?.input).toEqual({
       instanceId: "i1",
@@ -449,7 +450,7 @@ describe("Thread dialog dedicated Bot workspace", () => {
     expect(wrapper.get('[data-test="thread-dialog-submit"]').attributes("disabled")).toBeUndefined();
   });
 
-  it("probes model choices on a registered workspace and switches on the allocated revision", async () => {
+  it("probes model choices on a registered workspace and creates with the initial target", async () => {
     const { fake, wrapper } = dialog("direct", {
       instanceId: "i1",
       handlers: {
@@ -474,15 +475,15 @@ describe("Thread dialog dedicated Bot workspace", () => {
     await wrapper.get("form").trigger("submit");
     await settle();
 
-    expect(fake.calls.find((call) => call.name === "threads.switch.set")?.input).toEqual({
+    expect(fake.calls.find((call) => call.name === "threads.create")?.input).toMatchObject({
       instanceId: "i1",
-      threadId: "t-new",
+      kind: "direct",
+      agent: "codex",
       target: { agent: "codex", model: "m1", effort: "high" },
-      expectedRevision: 2,
     });
+    expect(fake.calls.some((call) => call.name === "threads.switch.set")).toBe(false);
     const order = fake.calls.map((call) => call.name);
-    expect(order.indexOf("plugin.bots.allocateWorkspace")).toBeLessThan(order.indexOf("threads.switch.set"));
-    expect(order.indexOf("threads.switch.set")).toBeLessThan(order.indexOf("threads.update"));
+    expect(order.indexOf("plugin.bots.allocateWorkspace")).toBeLessThan(order.indexOf("threads.update"));
     expect(fake.calls.find((call) => call.name === "threads.update")?.input).toMatchObject({
       instanceId: "i1",
       threadId: "t-new",

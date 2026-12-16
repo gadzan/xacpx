@@ -776,6 +776,7 @@ var threadSchema = s.object({
   executionInstanceId: idSchema.optional(),
   executionDriver: s.string().min(1).max(100).optional(),
   switchTarget: switchTargetSchema.optional(),
+  hasConversation: s.boolean().optional(),
   createdAt: timestampSchema,
   updatedAt: timestampSchema
 });
@@ -951,7 +952,8 @@ var threadsInput = {
     groupId: idSchema.optional(),
     workspace: idSchema.optional(),
     title: s.string().max(500).optional(),
-    executionInstanceId: idSchema.optional()
+    executionInstanceId: idSchema.optional(),
+    target: switchTargetSchema.optional()
   }),
   update: s.refine(s.object({
     instanceId: idSchema,

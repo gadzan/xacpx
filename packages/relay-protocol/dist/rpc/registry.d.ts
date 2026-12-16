@@ -127,6 +127,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             effort?: string | undefined;
             executionInstanceId?: string | undefined;
         }) | undefined;
+        hasConversation?: boolean | undefined;
         settings?: unknown;
     };
 } & {}>> | RpcDefinition<Schema<{
@@ -139,6 +140,13 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
     title?: string | undefined;
     executionInstanceId?: string | undefined;
     parentThreadId?: string | undefined;
+    target?: ({
+        agent: string;
+    } & {
+        model?: string | undefined;
+        effort?: string | undefined;
+        executionInstanceId?: string | undefined;
+    }) | undefined;
     groupId?: string | undefined;
 }>, Schema<{
     thread: {
@@ -171,6 +179,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             effort?: string | undefined;
             executionInstanceId?: string | undefined;
         }) | undefined;
+        hasConversation?: boolean | undefined;
         settings?: unknown;
     };
 } & {}>> | RpcDefinition<Schema<{
@@ -211,6 +220,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             effort?: string | undefined;
             executionInstanceId?: string | undefined;
         }) | undefined;
+        hasConversation?: boolean | undefined;
         settings?: unknown;
     };
 } & {}>> | RpcDefinition<Schema<{
@@ -250,6 +260,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             effort?: string | undefined;
             executionInstanceId?: string | undefined;
         }) | undefined;
+        hasConversation?: boolean | undefined;
         settings?: unknown;
     };
 } & {}>> | RpcDefinition<Schema<{
@@ -300,6 +311,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             effort?: string | undefined;
             executionInstanceId?: string | undefined;
         }) | undefined;
+        hasConversation?: boolean | undefined;
         settings?: unknown;
     };
 } & {}>> | RpcDefinition<Schema<{
@@ -345,6 +357,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             effort?: string | undefined;
             executionInstanceId?: string | undefined;
         }) | undefined;
+        hasConversation?: boolean | undefined;
         settings?: unknown;
     };
 } & {}>> | RpcDefinition<Schema<{
@@ -382,6 +395,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             effort?: string | undefined;
             executionInstanceId?: string | undefined;
         }) | undefined;
+        hasConversation?: boolean | undefined;
         settings?: unknown;
     };
 } & {}>> | RpcDefinition<Schema<{

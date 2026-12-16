@@ -94,6 +94,7 @@ const threadsInput = {
     workspace: idSchema.optional(),
     title: s.string().max(500).optional(),
     executionInstanceId: idSchema.optional(),
+    target: switchTargetSchema.optional(),
   }),
   update: s.refine(s.object({
     instanceId: idSchema,
