@@ -503,13 +503,6 @@ const composerWorkspace = computed(() => {
 const usageLabel = computed(() => usage.value
   ? i18nT("chat.contextUsage", { used: usage.value.contextTokens.toLocaleString(), size: usage.value.contextWindow.toLocaleString() })
   : i18nT("chat.usage.contextWindow"));
-<<<<<<< HEAD
-const pendingSwitchTarget = computed<ThreadSwitchTarget | null>(() => {
-  // A blank session has no conversation to switch away from: its target is
-  // the initial runtime for the first message, never a pending switch.
-  if (pane.value?.thread?.hasConversation === false) return null;
-  if (pane.value?.switchPending) return pane.value.switchPending;
-=======
 type SwitchEventTarget = { agent?: string; model?: string; effort?: string; executionInstanceId?: string };
 function switchTargetFromEvent(event: { payload?: unknown }): SwitchEventTarget | null {
   const record = event.payload as { target?: SwitchEventTarget } | null;
@@ -544,7 +537,6 @@ const pendingSwitch = computed<PendingSwitchState | null>(() => {
   if (current?.switchPending) {
     return { target: current.switchPending, revision, busy: true, running, eventSeq: null };
   }
->>>>>>> 1d169e063 (fix(web): polish hub feedback visual and interaction pass)
   const target = switchTarget.value;
   if (!target) return null;
   const events = timelineEvents.value;
@@ -553,19 +545,10 @@ const pendingSwitch = computed<PendingSwitchState | null>(() => {
   // while it still matches the persisted target.
   const switchEvent = [...events].reverse().find((event) => event.kind === "switch");
   if (!switchEvent) return null;
-<<<<<<< HEAD
-  const record = switchEvent.payload as { target?: { agent?: string; model?: string } } | null;
-  if (!record?.target || record.target.agent !== target.agent
-    || (record.target.model ?? undefined) !== (target.model ?? undefined)) return null;
-  // The target is persisted for later turns, but it only becomes *pending*
-  // when the user set it explicitly (a switch event) and no turn has started
-  // under it yet. Initial/current targets are not pending.
-=======
   const switchEventTarget = switchTargetFromEvent(switchEvent);
   if (!switchEventTarget || !sameSwitchTarget(switchEventTarget, target)) return null;
   // The target is set for later turns, but it only becomes pending while no
   // reply or turn has started under it yet.
->>>>>>> 1d169e063 (fix(web): polish hub feedback visual and interaction pass)
   const applied = events.some((event) => {
     if (event.seq <= switchEvent.seq) return false;
     if (event.kind === "message") return true;
@@ -574,7 +557,6 @@ const pendingSwitch = computed<PendingSwitchState | null>(() => {
   if (applied) return null;
   return { target, revision, busy: false, running, eventSeq: switchEvent.seq };
 });
-const pendingSwitchRunning = computed(() => Boolean(store.activeTurn(props.scope)));
 const runningMemberIds = computed(() =>
   (pane.value?.queue ?? [])
     .filter((item) => item.state === "running" && item.memberId)
@@ -1249,21 +1231,6 @@ function botRemoved(): void {
         <button type="button" data-test="thread-fork-return" @click="emit('open', forkOrigin.scope)">{{ t('forkReturnSource') }}</button>
       </aside>
     </Transition>
-<<<<<<< HEAD
-    <Transition name="thread-fade">
-      <PendingSwitchStrip
-        v-if="pendingSwitchTarget"
-        :target="pendingSwitchTarget"
-        :revision="pane?.thread?.revision ?? 0"
-        :busy="Boolean(pane?.switchPending)"
-        :running="pendingSwitchRunning"
-        :owner-instance-id="scope.instanceId"
-        :instance-name="(id) => store.instanceNameFor(id)"
-        @cancel="cancelSwitch"
-      />
-    </Transition>
-=======
->>>>>>> 1d169e063 (fix(web): polish hub feedback visual and interaction pass)
     <RoundStrip
       v-if="kind === 'group' && pane?.thread"
       :scope="scope"
