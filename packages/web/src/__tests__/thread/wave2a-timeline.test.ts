@@ -7,7 +7,6 @@ import ThreadTimeline from "../../thread/ThreadTimeline.vue";
 import ThreadPane from "../../thread/ThreadPane.vue";
 import AgentMessageCard from "../../components/AgentMessageCard.vue";
 import PeerChipGroup from "../../components/PeerChipGroup.vue";
-import PendingSwitchStrip from "../../components/PendingSwitchStrip.vue";
 import AgentSwitchDivider from "../../components/AgentSwitchDivider.vue";
 import SessionModelBanner from "../../components/SessionModelBanner.vue";
 import UsagePopover from "../../components/UsagePopover.vue";
@@ -413,9 +412,14 @@ describe("Wave 2A member, usage and switch surfaces", () => {
   });
 
   it("renders pending switch, model banner and timeline switch divider", async () => {
-    const pending = mount(PendingSwitchStrip, {
-      props: { target: { agent: "codex", model: "gpt-5", effort: "high" }, revision: 7 },
+    const pending = mount(AgentSwitchDivider, {
+      props: {
+        to: { agent: "codex", model: "gpt-5", effort: "high" },
+        compact: true,
+        pending: { revision: 7 },
+      },
     });
+    expect(pending.get('[data-test="timeline-agent-switch"]').attributes("data-pending")).toBe("true");
     expect(pending.get('[data-test="pending-switch"]').text()).toContain("codex");
     await pending.get('[data-test="cancel-pending-switch"]').trigger("click");
     expect(pending.emitted("cancel")?.[0]).toEqual([7]);

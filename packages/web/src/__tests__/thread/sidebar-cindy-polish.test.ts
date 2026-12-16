@@ -162,13 +162,11 @@ describe("ThreadSidebarRow motion and geometry", () => {
     expect(rowSource).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\.thread-row-spinner svg \{ animation: none; \}/);
   });
 
-  it("selects with a soft fill and no border or shadow, so the row never changes size", () => {
+  it("lifts the selected row with the shared raised surface and select shadow, without changing its size", () => {
     const active = rowSource.match(/\.thread-row\.active \{([^}]*)\}/)?.[1] ?? "";
-    expect(active).toContain("box-shadow: none;");
-    expect(active).toContain("background: color-mix(in srgb, var(--fg) 8%, transparent)");
+    expect(active).toContain("background: var(--raised);");
+    expect(active).toContain("box-shadow: var(--shadow-select);");
     expect(active).toContain("border-radius: 8px;");
-    expect(active).not.toContain("--hairline-strong");
-    expect(active).not.toContain("--shadow-select");
     expect(active).not.toContain("border:");
     const title = rowSource.match(/\.thread-row\.active \.thread-row-title \{([^}]*)\}/)?.[1] ?? "";
     expect(title).toContain("font-weight: 500;");

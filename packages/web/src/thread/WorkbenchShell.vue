@@ -174,7 +174,7 @@ function applyTheme(next: boolean): void {
   document.documentElement.style.colorScheme = next ? "dark" : "light";
   try { localStorage.setItem("relay-theme", next ? "dark" : "light"); } catch { /* blocked storage */ }
   document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
-    meta.setAttribute("content", next ? "#0E0F12" : "#F5F6F8");
+    meta.setAttribute("content", next ? "#0E0F12" : "#FAFAFB");
   });
 }
 
@@ -2803,6 +2803,7 @@ onBeforeUnmount(() => {
   flex: none;
   min-height: 0;
   overflow: hidden;
+  background: var(--surface);
   transition: width var(--dur-sheet) var(--ease-sheet);
 }
 .workbench-shell.sidebar-collapsed .workbench-sidebar {

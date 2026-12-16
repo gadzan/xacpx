@@ -271,108 +271,118 @@ onBeforeUnmount(() => {
       data-dd-panel
       role="listbox"
       :aria-label="t('model')"
-      class="thin-scroll absolute z-40 max-h-80 w-full min-w-full max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain rounded-menu border border-hairline bg-glass-strong p-1 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
+      class="absolute z-40 flex max-h-80 w-full min-w-full max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-menu border border-hairline bg-glass-strong p-0 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
       :class="upward ? 'bottom-full mb-1' : 'top-full mt-1'"
       :style="{ maxHeight: `${maxHeight ?? 320}px` }"
     >
-      <div class="sticky top-0 z-10 -mx-1 -mt-1 mb-1 flex h-8 items-center gap-2 rounded-item border border-hairline bg-fill-track px-2 transition-colors focus-within:border-hairline-strong max-lg:h-11">
-        <Search :size="14" class="shrink-0 text-fg-muted" />
-        <input
-          v-model="query"
-          type="search"
-          data-test="model-picker-search"
-          data-ring="container"
-          autocomplete="off"
-          :placeholder="t('filterOptions')"
-          :aria-label="t('filterOptions')"
-          class="min-w-0 flex-1 bg-transparent text-sm text-fg outline-none placeholder:text-fg-muted"
-          @keydown.enter.prevent
-          @compositionstart="startComposition"
-          @compositionend="endComposition"
-        />
-      </div>
-      <p v-if="loading" class="px-2 py-3 text-sm text-fg-muted">{{ t("probingModels") }}</p>
-      <button
-        v-if="showDefault"
-        type="button"
-        role="option"
-        data-test="model-picker-default"
-        :title="t('defaultOption')"
-        :aria-selected="modelValue === ''"
-        class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
-        :class="[modelValue === '' ? 'bg-fill-strong font-medium text-fg' : 'text-fg', dd.highlight === 0 ? 'bg-fill-hover' : '']"
-        @mousedown.prevent
-        @click="choose('')"
-      >
-        <span class="min-w-0 flex-1 truncate">{{ t("defaultOption") }}</span>
-        <span class="grid h-[15px] w-[15px] shrink-0 place-items-center">
-          <Check v-if="modelValue === ''" :size="15" class="text-accent-text" />
-        </span>
-      </button>
-      <template v-if="detected.length">
-        <p class="flex items-center justify-between gap-2 px-2 pb-1 pt-2 text-[11px] font-medium text-fg-muted">
-          <span>{{ t("detectedModels") }}</span>
-          <span class="font-mono text-[10px] font-normal text-fg-subtle">{{ detected.length }}</span>
-        </p>
-        <button
-          v-for="(model, index) in detected"
-          :key="model.modelId"
-          type="button"
-          role="option"
-          data-test="model-option"
-          :data-model-id="model.modelId"
-          :title="optionTitle(model)"
-          :aria-selected="model.modelId === modelValue"
-          class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
-          :class="[model.modelId === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg', dd.highlight === detectedBase + index ? 'bg-fill-hover' : '']"
-          @mousedown.prevent
-          @click="choose(model.modelId)"
-        >
-          <span class="min-w-0 flex-1">
-            <span class="block truncate" :title="model.name ?? model.modelId">{{ model.name ?? model.modelId }}</span>
-            <span v-if="model.name && model.name !== model.modelId" class="block truncate font-mono text-xs text-fg-muted" :title="model.modelId">{{ model.modelId }}</span>
-          </span>
-          <span class="grid h-[15px] w-[15px] shrink-0 place-items-center">
-            <Check v-if="model.modelId === modelValue" :size="15" class="text-accent-text" />
-          </span>
-        </button>
-      </template>
-      <template v-if="suggestions.length">
-        <p class="flex items-center justify-between gap-2 px-2 pb-1 pt-2 text-[11px] font-medium text-fg-muted">
-          <span>{{ t("modelCandidates") }}</span>
-          <span class="font-mono text-[10px] font-normal text-fg-subtle">{{ suggestions.length }}</span>
-        </p>
-        <button
-          v-for="(candidate, index) in suggestions"
-          :key="candidate"
-          type="button"
-          role="option"
-          data-test="model-suggestion"
-          :data-model-id="candidate"
-          :title="candidate"
-          :aria-selected="candidate === modelValue"
-          class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left font-mono text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
-          :class="[candidate === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg', dd.highlight === suggestionBase + index ? 'bg-fill-hover' : '']"
-          @mousedown.prevent
-          @click="choose(candidate)"
-        >
-          <span class="min-w-0 flex-1 truncate">{{ candidate }}</span>
-          <span class="grid h-[15px] w-[15px] shrink-0 place-items-center">
-            <Check v-if="candidate === modelValue" :size="15" class="text-accent-text" />
-          </span>
-        </button>
-      </template>
       <div
-        v-if="!loading && !showDefault && !detected.length && !suggestions.length"
-        data-test="model-picker-empty"
-        role="status"
-        class="mx-1 my-1 flex flex-col items-center gap-1.5 rounded-item border border-dashed border-hairline px-3 py-5 text-center normal-case tracking-normal"
+        data-test="model-picker-filter"
+        class="shrink-0 border-b border-hairline bg-raised p-1.5 max-lg:p-1"
       >
-        <SearchX :size="18" class="text-fg-subtle" />
-        <p class="m-0 text-sm font-medium text-fg">{{ t("noModelMatches") }}</p>
-        <p class="m-0 text-xs leading-relaxed text-fg-muted">{{ pickerCopy.adjustFilter }}</p>
+        <label class="flex h-8 items-center gap-2 rounded-input border border-hairline bg-bg px-2.5 transition-colors focus-within:border-hairline-strong max-lg:h-11 dark:bg-white/[0.04]">
+          <Search :size="14" class="shrink-0 text-fg-muted" />
+          <input
+            v-model="query"
+            type="search"
+            data-test="model-picker-search"
+            data-ring="container"
+            autocomplete="off"
+            :placeholder="t('filterOptions')"
+            :aria-label="t('filterOptions')"
+            class="h-full min-w-0 flex-1 bg-transparent p-0 text-sm text-fg outline-none placeholder:text-fg-muted"
+            @keydown.enter.prevent
+            @compositionstart="startComposition"
+            @compositionend="endComposition"
+          />
+        </label>
       </div>
-      <p class="border-t border-hairline px-2 pb-1 pt-2 text-xs text-fg-muted">{{ t("customModelHint") }}</p>
+      <div
+        data-test="model-picker-list"
+        class="thin-scroll min-h-0 overflow-y-auto overscroll-contain p-1"
+      >
+        <p v-if="loading" class="px-2 py-3 text-sm text-fg-muted">{{ t("probingModels") }}</p>
+        <button
+          v-if="showDefault"
+          type="button"
+          role="option"
+          data-test="model-picker-default"
+          :title="t('defaultOption')"
+          :aria-selected="modelValue === ''"
+          class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
+          :class="[modelValue === '' ? 'bg-fill-strong font-medium text-fg' : 'text-fg', dd.highlight === 0 ? 'bg-fill-hover' : '']"
+          @mousedown.prevent
+          @click="choose('')"
+        >
+          <span class="min-w-0 flex-1 truncate">{{ t("defaultOption") }}</span>
+          <span class="grid h-[15px] w-[15px] shrink-0 place-items-center">
+            <Check v-if="modelValue === ''" :size="15" class="text-accent-text" />
+          </span>
+        </button>
+        <template v-if="detected.length">
+          <p class="flex items-center justify-between gap-2 px-2 pb-1 pt-2 text-[11px] font-medium text-fg-muted">
+            <span>{{ t("detectedModels") }}</span>
+            <span class="font-mono text-[10px] font-normal text-fg-subtle">{{ detected.length }}</span>
+          </p>
+          <button
+            v-for="(model, index) in detected"
+            :key="model.modelId"
+            type="button"
+            role="option"
+            data-test="model-option"
+            :data-model-id="model.modelId"
+            :title="optionTitle(model)"
+            :aria-selected="model.modelId === modelValue"
+            class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
+            :class="[model.modelId === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg', dd.highlight === detectedBase + index ? 'bg-fill-hover' : '']"
+            @mousedown.prevent
+            @click="choose(model.modelId)"
+          >
+            <span class="min-w-0 flex-1">
+              <span class="block truncate" :title="model.name ?? model.modelId">{{ model.name ?? model.modelId }}</span>
+              <span v-if="model.name && model.name !== model.modelId" class="block truncate font-mono text-xs text-fg-muted" :title="model.modelId">{{ model.modelId }}</span>
+            </span>
+            <span class="grid h-[15px] w-[15px] shrink-0 place-items-center">
+              <Check v-if="model.modelId === modelValue" :size="15" class="text-accent-text" />
+            </span>
+          </button>
+        </template>
+        <template v-if="suggestions.length">
+          <p class="flex items-center justify-between gap-2 px-2 pb-1 pt-2 text-[11px] font-medium text-fg-muted">
+            <span>{{ t("modelCandidates") }}</span>
+            <span class="font-mono text-[10px] font-normal text-fg-subtle">{{ suggestions.length }}</span>
+          </p>
+          <button
+            v-for="(candidate, index) in suggestions"
+            :key="candidate"
+            type="button"
+            role="option"
+            data-test="model-suggestion"
+            :data-model-id="candidate"
+            :title="candidate"
+            :aria-selected="candidate === modelValue"
+            class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left font-mono text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
+            :class="[candidate === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg', dd.highlight === suggestionBase + index ? 'bg-fill-hover' : '']"
+            @mousedown.prevent
+            @click="choose(candidate)"
+          >
+            <span class="min-w-0 flex-1 truncate">{{ candidate }}</span>
+            <span class="grid h-[15px] w-[15px] shrink-0 place-items-center">
+              <Check v-if="candidate === modelValue" :size="15" class="text-accent-text" />
+            </span>
+          </button>
+        </template>
+        <div
+          v-if="!loading && !showDefault && !detected.length && !suggestions.length"
+          data-test="model-picker-empty"
+          role="status"
+          class="mx-1 my-1 flex flex-col items-center gap-1.5 rounded-item border border-dashed border-hairline px-3 py-5 text-center normal-case tracking-normal"
+        >
+          <SearchX :size="18" class="text-fg-subtle" />
+          <p class="m-0 text-sm font-medium text-fg">{{ t("noModelMatches") }}</p>
+          <p class="m-0 text-xs leading-relaxed text-fg-muted">{{ pickerCopy.adjustFilter }}</p>
+        </div>
+        <p class="border-t border-hairline px-2 pb-1 pt-2 text-xs text-fg-muted">{{ t("customModelHint") }}</p>
+      </div>
     </div>
   </div>
 </template>

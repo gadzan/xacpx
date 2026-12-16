@@ -607,7 +607,7 @@ describe("find in thread", () => {
   });
 
   it("uses the defined accent-text channel in the search and switch surfaces", () => {
-    for (const file of ["FindInThreadBar.vue", "PendingSwitchStrip.vue", "SessionModelBanner.vue"]) {
+    for (const file of ["FindInThreadBar.vue", "SessionModelBanner.vue"]) {
       const source = readFileSync(`${process.cwd()}/src/components/${file}`, "utf8");
       expect(source).toContain("rgb(var(--c-accent-text))");
       expect(source).not.toContain("var(--accent-text)");
