@@ -268,7 +268,11 @@ describe("blank session pending switch", () => {
     });
     const timeline = wrapper.get('[data-test="thread-timeline"]');
     const divider = timeline.get('[data-test="timeline-agent-switch"][data-pending="true"]');
+    expect(divider.attributes("role")).toBe("status");
     expect(divider.text()).toContain("Takes effect on the next message");
+    expect(divider.attributes("aria-label")).toContain("Takes effect on the next message");
+    expect(divider.attributes("aria-label")).toContain("beta");
+    expect(divider.attributes("aria-label")).not.toContain("The current reply keeps running.");
     expect(timeline.find('[data-test="pending-switch"]').exists()).toBe(true);
     expect(timeline.find('[data-test="pending-switch-running"]').exists()).toBe(false);
     expect(timeline.find('[data-test="cancel-pending-switch"]').exists()).toBe(true);
@@ -299,6 +303,9 @@ describe("blank session pending switch", () => {
     const timeline = wrapper.get('[data-test="thread-timeline"]');
     const divider = timeline.get('[data-test="timeline-agent-switch"][data-pending="true"]');
     expect(divider.find('[data-test="pending-switch-running"]').text()).toContain("The current reply keeps running.");
+    expect(divider.attributes("role")).toBe("status");
+    expect(divider.attributes("aria-label")).toContain("Takes effect on the next message");
+    expect(divider.attributes("aria-label")).toContain("The current reply keeps running.");
     expect(store.activeTurn(scope)).toBeTruthy();
   });
 });

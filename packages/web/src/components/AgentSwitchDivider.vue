@@ -78,6 +78,12 @@ function segments(target: ThreadSwitchTarget): Segment[] {
 
 const fromLabel = computed(() => props.from ? label(props.from) : "");
 const toLabel = computed(() => label(props.to));
+const pendingAriaLabel = computed(() => {
+  const pending = props.pending;
+  if (!pending) return "";
+  const base = t("switch.pending", { target: toLabel.value });
+  return pending.running ? `${base} ${t("switch.pendingHint")}` : base;
+});
 const fromSegments = computed(() => props.from ? segments(props.from) : []);
 const toSegments = computed(() => segments(props.to));
 </script>
@@ -90,7 +96,7 @@ const toSegments = computed(() => segments(props.to));
     :data-pending="pending ? 'true' : undefined"
     :role="pending ? 'status' : 'separator'"
     :aria-label="pending
-      ? t('switch.pending', { target: toLabel })
+      ? pendingAriaLabel
       : t('switch.boundary', { from: fromLabel || t('switch.title'), to: toLabel })"
   >
     <span class="agent-switch-line" aria-hidden="true" />

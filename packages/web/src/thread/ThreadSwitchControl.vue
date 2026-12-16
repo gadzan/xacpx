@@ -968,6 +968,14 @@ function onModelUpdate(value: string): void {
   min-width: 0;
   gap: 0.25rem;
 }
+/* Keep the popover itself overflow-visible for nested dropdowns, but bound a
+   long parked-engine list so fields and the apply button stay in a short
+   desktop viewport. The mobile sheet keeps its single outer inner-scroll. */
+.thread-switch-panel:not(.is-sheet) .thread-switch-parked-list {
+  max-height: clamp(6rem, calc(100vh - 31rem), 13rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .thread-switch-parked-chip {
   display: flex;
   width: 100%;

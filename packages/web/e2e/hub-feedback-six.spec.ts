@@ -115,7 +115,7 @@ function expectPickerMetrics(metrics: PickerMetrics): void {
   expect(metrics.input.width).toBeGreaterThan(160);
 }
 
-async function installParkedHub(hub: MockHub): Promise<void> {
+async function installParkedHub(hub: MockHub, count = 2): Promise<void> {
   const original = hub.handle;
   const longModel = "google/gemini-2.5-pro-preview-06-05-reasoning-very-long";
   hub.handle = (name, input) => {
@@ -126,6 +126,19 @@ async function installParkedHub(hub: MockHub): Promise<void> {
         parkedSessions: [
           { threadId: "t1", memberId: "m1", agentKey: "pi", agent: "pi", driver: "pi", model: longModel, executionInstanceId: "local", watermarkSeq: 42 },
           { threadId: "t1", memberId: "m2", agentKey: "claude", agent: "claude", driver: "claude", model: "anthropic/claude-sonnet-4-5-20250929", executionInstanceId: "local", watermarkSeq: 7 },
+          ...Array.from({ length: Math.max(0, count - 2) }, (_, index) => {
+            const ordinal = index + 3;
+            return {
+              threadId: "t1",
+              memberId: `m${ordinal}`,
+              agentKey: `codex-${ordinal}`,
+              agent: `codex-${ordinal}`,
+              driver: "codex",
+              model: `vendor/model-${ordinal}`,
+              executionInstanceId: "local",
+              watermarkSeq: ordinal * 3,
+            };
+          }),
         ],
         recentHandoffs: [],
       };
@@ -298,6 +311,146 @@ test("parked engines render as compact aligned rows without overflow across desk
   await shot(page, "parked-1024");
 });
 
+test("many parked engines scroll inside the panel while fields and apply stay in a short desktop viewport", async ({ page, hub }) => {
+  test.skip(isMobile(), "desktop panel layout");
+  await installParkedHub(hub, 12);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await boot(page);
+  await openThread(page, "t1");
+  await page.getByTestId("workbench-pane-0").getByTestId("thread-switch-trigger").click();
+  await expect(page.getByTestId("thread-switch-panel")).toBeVisible();
+  await expect(page.getByTestId("thread-switch-parked")).toBeVisible();
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await expect(page.getByTestId("thread-switch-panel")).toBeVisible();
+  await page.waitForTimeout(120);
+
+  const read = () => page.evaluate(() => {
+    const panel = document.querySelector('[data-test="thread-switch-panel"]') as HTMLElement;
+    const parked = panel.querySelector('[data-test="thread-switch-parked"]') as HTMLElement;
+    const list = parked.querySelector(".thread-switch-parked-list") as HTMLElement;
+    const apply = panel.querySelector('[data-test="thread-switch-apply"]') as HTMLElement;
+    const rect = (element: Element) => {
+      const box = element.getBoundingClientRect();
+      return { top: box.top, bottom: box.bottom, left: box.left, right: box.right, width: box.width, height: box.height };
+    };
+    const rows = [...list.querySelectorAll<HTMLElement>(".thread-switch-parked-chip")];
+    return {
+      viewport: { width: innerWidth, height: innerHeight },
+      panel: rect(panel),
+      panelOverflowY: getComputedStyle(panel).overflowY,
+      list: rect(list),
+      listOverflowY: getComputedStyle(list).overflowY,
+      listClientHeight: list.clientHeight,
+      listScrollHeight: list.scrollHeight,
+      listScrollTop: list.scrollTop,
+      rows: rows.map(rect),
+      fields: [...panel.querySelectorAll(".thread-switch-field")].map(rect),
+      apply: rect(apply),
+      windowScrollY: window.scrollY,
+    };
+  });
+  const before = await read();
+  expect(before.rows).toHaveLength(12);
+  expect(before.panelOverflowY).toBe("visible");
+  for (const field of before.fields) {
+    expect(field.top).toBeGreaterThanOrEqual(0);
+    expect(field.bottom).toBeLessThanOrEqual(before.viewport.height);
+  }
+  expect(before.apply.top).toBeGreaterThanOrEqual(0);
+  expect(before.apply.bottom).toBeLessThanOrEqual(before.viewport.height);
+  expect(before.listOverflowY).toBe("auto");
+  expect(before.listScrollHeight).toBeGreaterThan(before.listClientHeight);
+  expect(before.list.top).toBeGreaterThanOrEqual(0);
+  expect(before.list.bottom).toBeLessThanOrEqual(before.viewport.height);
+  expect(before.windowScrollY).toBe(0);
+
+  await page.locator(".thread-switch-parked-list").evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await page.waitForTimeout(80);
+  const after = await read();
+  expect(after.listScrollTop).toBeGreaterThan(0);
+  expect(after.windowScrollY).toBe(0);
+  const lastRow = after.rows[after.rows.length - 1]!;
+  expect(lastRow.top).toBeGreaterThanOrEqual(after.list.top - 1);
+  expect(lastRow.bottom).toBeLessThanOrEqual(after.list.bottom + 1);
+  await expect(page.locator(".thread-switch-parked-list .thread-switch-parked-chip").last()).toBeVisible();
+
+  await page.setViewportSize({ width: 1024, height: 600 });
+  await page.waitForTimeout(120);
+  const shorter = await read();
+  expect(shorter.panelOverflowY).toBe("visible");
+  expect(shorter.listScrollHeight).toBeGreaterThan(shorter.listClientHeight);
+  expect(shorter.apply.top).toBeGreaterThanOrEqual(0);
+  expect(shorter.apply.bottom).toBeLessThanOrEqual(shorter.viewport.height);
+  for (const field of shorter.fields) expect(field.bottom).toBeLessThanOrEqual(shorter.viewport.height);
+});
+
+test("mobile switch sheet keeps its own inner scroll with many parked engines", async ({ page, hub }) => {
+  test.skip(!isMobile(), "mobile sheet layout");
+  await installParkedHub(hub, 12);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await boot(page);
+  await openThread(page, "t1");
+  await page.getByTestId("thread-composer-text").click();
+  await page.getByTestId("thread-switch-trigger").click();
+  await expect(page.getByTestId("thread-switch-sheet")).toBeVisible();
+  await page.waitForTimeout(360);
+  const before = await page.evaluate(() => {
+    const sheet = document.querySelector('[data-test="thread-switch-sheet"]') as HTMLElement;
+    const body = sheet.querySelector(".mobile-sheet-body") as HTMLElement;
+    const header = sheet.querySelector(".thread-switch-mobile-search") as HTMLElement;
+    const apply = sheet.querySelector('[data-test="thread-switch-apply"]') as HTMLElement;
+    const list = sheet.querySelector(".thread-switch-parked-list") as HTMLElement;
+    const bodyBox = body.getBoundingClientRect();
+    const applyBox = apply.getBoundingClientRect();
+    return {
+      bodyScrollHeight: body.scrollHeight,
+      bodyClientHeight: body.clientHeight,
+      bodyScrollTop: body.scrollTop,
+      bodyTop: bodyBox.top,
+      headerPosition: getComputedStyle(header).position,
+      parkedCount: list.querySelectorAll(".thread-switch-parked-chip").length,
+      parkedOverflowY: getComputedStyle(list).overflowY,
+      parkedScrollHeight: list.scrollHeight,
+      parkedClientHeight: list.clientHeight,
+      applyTop: applyBox.top,
+      applyBottom: applyBox.bottom,
+      viewportHeight: innerHeight,
+    };
+  });
+  expect(before.parkedCount).toBe(12);
+  expect(before.headerPosition).toBe("sticky");
+  expect(before.bodyScrollHeight).toBeGreaterThan(before.bodyClientHeight);
+  expect(before.parkedOverflowY).toBe("visible");
+  expect(before.parkedScrollHeight).toBeLessThanOrEqual(before.parkedClientHeight + 1);
+
+  await page.locator(".mobile-sheet-body").evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await page.waitForTimeout(120);
+  const after = await page.evaluate(() => {
+    const sheet = document.querySelector('[data-test="thread-switch-sheet"]') as HTMLElement;
+    const body = sheet.querySelector(".mobile-sheet-body") as HTMLElement;
+    const header = sheet.querySelector(".thread-switch-mobile-search") as HTMLElement;
+    const apply = sheet.querySelector('[data-test="thread-switch-apply"]') as HTMLElement;
+    const bodyBox = body.getBoundingClientRect();
+    const applyBox = apply.getBoundingClientRect();
+    return {
+      bodyScrollTop: body.scrollTop,
+      bodyTop: bodyBox.top,
+      headerTop: header.getBoundingClientRect().top,
+      applyTop: applyBox.top,
+      applyBottom: applyBox.bottom,
+      viewportHeight: innerHeight,
+    };
+  });
+  expect(after.bodyScrollTop).toBeGreaterThan(0);
+  expect(after.headerTop).toBeCloseTo(after.bodyTop, 0);
+  expect(after.applyTop).toBeGreaterThanOrEqual(0);
+  expect(after.applyBottom).toBeLessThanOrEqual(after.viewportHeight);
+});
+
 test("mobile switch sheet keeps a sticky opaque search field and compact parked rows", async ({ page, hub }) => {
   test.skip(!isMobile(), "phone sheet layout");
   await installParkedHub(hub);
@@ -405,6 +558,12 @@ test("pending switch is a low-key timeline divider with real idle/running/cancel
   await expect(row.getByTestId("timeline-agent-switch")).toHaveAttribute("data-pending", "true");
   await expect(row.getByTestId("cancel-pending-switch")).toBeVisible();
   await expect(page.getByTestId("thread-timeline").getByTestId("pending-switch-running")).toHaveCount(0);
+  const idlePendingStatus = page.getByTestId("thread-timeline").getByRole("status", {
+    name: /takes effect on the next message|待下条消息生效/i,
+  });
+  await expect(idlePendingStatus).toBeVisible();
+  await expect(idlePendingStatus).toHaveAccessibleName(/claude/);
+  await expect(idlePendingStatus).not.toHaveAccessibleName(/keeps running|继续完成/i);
   await expect(page.locator(".pending-switch")).toHaveCount(0);
   // Low-key presentation: no accent pill background on the pending text.
   const style = await row.getByTestId("pending-switch").evaluate((element) => {
@@ -441,6 +600,11 @@ test("pending switch shows the running hint only while a reply is active", async
   await expect(page.getByTestId("thread-timeline").getByTestId("pending-switch")).toBeVisible();
   await expect(page.getByTestId("thread-timeline").getByTestId("pending-switch-running")).toBeVisible();
   await expect(page.getByTestId("thread-timeline").getByTestId("pending-switch-running")).toContainText(/current reply keeps running|当前回复会继续完成/i);
+  const runningPendingStatus = page.getByTestId("thread-timeline").getByRole("status", {
+    name: /current reply keeps running|当前回复会继续完成/i,
+  });
+  await expect(runningPendingStatus).toBeVisible();
+  await expect(runningPendingStatus).toHaveAccessibleName(/takes effect on the next message|待下条消息生效/i);
   await shot(page, "pending-running");
 });
 
