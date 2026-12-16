@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Bot, Hash, MessageSquare, Users, X } from "lucide-vue-next";
+import { windowTabButtonId } from "../lib/window-tabs";
 import { resolveThreadLocale } from "../thread/text";
 
 export interface WindowTabItem {
@@ -16,6 +17,7 @@ const props = defineProps<{
   tabs: WindowTabItem[];
   activeKey: string | null;
   locale?: string;
+  panelIdFor?: (key: string) => string | undefined;
 }>();
 
 const emit = defineEmits<{
@@ -28,13 +30,17 @@ const emit = defineEmits<{
 
 const MENU_MARGIN = 8;
 
+const rootEl = ref<HTMLElement | null>(null);
 const scroller = ref<HTMLElement | null>(null);
 const menuEl = ref<HTMLElement | null>(null);
 const menuKey = ref<string | null>(null);
+const menuReturnFocusKey = ref<string | null>(null);
 const menuX = ref(0);
 const menuY = ref(0);
+const rovingKey = ref<string | null>(null);
 const draggingKey = ref<string | null>(null);
 const overKey = ref<string | null>(null);
+let pendingFocusKeys: string[] | null = null;
 
 const zh = computed(() => resolveThreadLocale(props.locale) === "zh");
 const labels = computed(() => (zh.value
@@ -47,6 +53,7 @@ const labels = computed(() => (zh.value
     dirty: "未保存",
     closeNamed: (name: string) => `关闭 ${name}`,
     tabList: "窗口标签页",
+    tabActions: "标签页操作",
   }
   : {
     closeTab: "Close tab",
@@ -57,11 +64,20 @@ const labels = computed(() => (zh.value
     dirty: "Unsaved",
     closeNamed: (name: string) => `Close ${name}`,
     tabList: "Window tabs",
+    tabActions: "Tab actions",
   }));
 
 const menuTab = computed(() => (menuKey.value === null
   ? null
   : props.tabs.find((tab) => tab.key === menuKey.value) ?? null));
+
+const focusableKey = computed<string | null>(() => {
+  const tabs = props.tabs;
+  if (!tabs.length) return null;
+  if (rovingKey.value && tabs.some((tab) => tab.key === rovingKey.value)) return rovingKey.value;
+  if (props.activeKey && tabs.some((tab) => tab.key === props.activeKey)) return props.activeKey;
+  return tabs[0]!.key;
+});
 
 function iconFor(tab: WindowTabItem) {
   if (tab.kind === "direct") return Bot;
@@ -82,6 +98,63 @@ function activityLabel(activity: "running" | "pending"): string {
   return activity === "running" ? labels.value.running : labels.value.pending;
 }
 
+function tabAriaLabel(tab: WindowTabItem): string {
+  const parts = [tab.title];
+  if (tab.hint && tab.hint !== tab.title) parts.push(tab.hint);
+  if (tab.activity) parts.push(activityLabel(tab.activity));
+  if (tab.dirty) parts.push(labels.value.dirty);
+  return parts.join(" · ");
+}
+
+function tabElements(): HTMLElement[] {
+  return Array.from(rootEl.value?.querySelectorAll<HTMLElement>('[data-test="workbench-window-tab"]') ?? []);
+}
+
+function focusMain(key: string): void {
+  const target = tabElements().find((element) => element.dataset.scopeKey === key);
+  const button = target?.querySelector<HTMLElement>(".window-tab-main");
+  if (!button) return;
+  rovingKey.value = key;
+  button.focus({ preventScroll: true });
+}
+
+function focusOrderFor(key: string): string[] {
+  const tabs = props.tabs;
+  const index = tabs.findIndex((tab) => tab.key === key);
+  const order: string[] = [];
+  if (index >= 0) {
+    const next = tabs[index + 1]?.key;
+    const previous = tabs[index - 1]?.key;
+    if (next) order.push(next);
+    if (previous) order.push(previous);
+  }
+  if (props.activeKey && props.activeKey !== key) order.push(props.activeKey);
+  for (const tab of tabs) {
+    if (tab.key !== key && !order.includes(tab.key)) order.push(tab.key);
+  }
+  return order;
+}
+
+function requestClose(key: string): void {
+  pendingFocusKeys = focusOrderFor(key);
+  emit("close", key);
+}
+
+function resolvePendingFocus(): void {
+  if (!pendingFocusKeys) return;
+  const wanted = pendingFocusKeys;
+  pendingFocusKeys = null;
+  const keys = new Set(props.tabs.map((tab) => tab.key));
+  if (!props.tabs.length) {
+    rootEl.value?.focus({ preventScroll: true });
+    return;
+  }
+  const target = wanted.find((key) => keys.has(key))
+    ?? (props.activeKey && keys.has(props.activeKey) ? props.activeKey : null)
+    ?? props.tabs[0]!.key;
+  focusMain(target);
+}
+
 function select(key: string): void {
   emit("select", key);
 }
@@ -89,23 +162,57 @@ function select(key: string): void {
 function onAuxClick(event: MouseEvent, key: string): void {
   if (event.button !== 1) return;
   event.preventDefault();
-  emit("close", key);
+  requestClose(key);
 }
 
-function onKeydown(event: KeyboardEvent, index: number): void {
-  if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+function moveFocus(index: number): void {
+  if (!props.tabs.length) return;
+  const bounded = Math.min(Math.max(index, 0), props.tabs.length - 1);
+  const tab = props.tabs[bounded];
+  if (tab) focusMain(tab.key);
+}
+
+function onTabKeydown(event: KeyboardEvent, tab: WindowTabItem, index: number): void {
+  if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
     event.preventDefault();
-    const buttons = Array.from(
-      scroller.value?.querySelectorAll<HTMLElement>('[data-test="workbench-window-tab"] .window-tab-main') ?? [],
-    );
-    const next = buttons[index + (event.key === "ArrowRight" ? 1 : -1)];
-    next?.focus();
+    event.stopPropagation();
+    openMenuFromKeyboard(tab);
     return;
   }
-  if (event.key === "Delete"
-    || ((event.metaKey || event.ctrlKey || event.altKey) && event.key.toLowerCase() === "w")) {
-    event.preventDefault();
-    emit("close", props.tabs[index].key);
+  const target = event.target as HTMLElement | null;
+  if (!target?.classList.contains("window-tab-main")) {
+    if (event.key === "Escape" && menuKey.value !== null) {
+      event.preventDefault();
+      closeMenu(true);
+    }
+    return;
+  }
+  switch (event.key) {
+    case "ArrowRight":
+      event.preventDefault();
+      moveFocus(index + 1);
+      break;
+    case "ArrowLeft":
+      event.preventDefault();
+      moveFocus(index - 1);
+      break;
+    case "Home":
+      event.preventDefault();
+      moveFocus(0);
+      break;
+    case "End":
+      event.preventDefault();
+      moveFocus(props.tabs.length - 1);
+      break;
+    case "Delete":
+      event.preventDefault();
+      requestClose(tab.key);
+      break;
+    default:
+      if ((event.metaKey || event.ctrlKey || event.altKey) && event.key.toLowerCase() === "w") {
+        event.preventDefault();
+        requestClose(tab.key);
+      }
   }
 }
 
@@ -143,16 +250,22 @@ function onDragEnd(): void {
 }
 
 function onWheel(event: WheelEvent): void {
+  if (event.ctrlKey) return;
+  const element = scroller.value;
+  if (!element || element.scrollWidth <= element.clientWidth) return;
   const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
   if (!delta) return;
-  const element = scroller.value;
-  if (!element) return;
   element.scrollLeft += delta;
   event.preventDefault();
 }
 
-function closeMenu(): void {
+function closeMenu(restoreFocus = false): void {
+  const returnKey = menuReturnFocusKey.value;
   menuKey.value = null;
+  menuReturnFocusKey.value = null;
+  if (restoreFocus && returnKey && props.tabs.some((tab) => tab.key === returnKey)) {
+    focusMain(returnKey);
+  }
 }
 
 async function clampMenuPosition(): Promise<void> {
@@ -170,29 +283,96 @@ async function clampMenuPosition(): Promise<void> {
   menuY.value = Math.min(Math.max(MENU_MARGIN, menuY.value), maxY);
 }
 
-function openMenu(tab: WindowTabItem, event: MouseEvent): void {
+function menuItems(): HTMLButtonElement[] {
+  return Array.from(menuEl.value?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
+}
+
+function focusMenuItem(index: number): void {
+  const items = menuItems();
+  if (!items.length) return;
+  const bounded = ((index % items.length) + items.length) % items.length;
+  items[bounded]!.focus({ preventScroll: true });
+}
+
+async function positionAndFocusMenu(): Promise<void> {
+  await clampMenuPosition();
+  if (menuKey.value === null) return;
+  focusMenuItem(0);
+}
+
+function openMenuAt(tab: WindowTabItem, x: number, y: number): void {
+  menuReturnFocusKey.value = tab.key;
   menuKey.value = tab.key;
-  menuX.value = event.clientX;
-  menuY.value = event.clientY;
-  void clampMenuPosition();
+  menuX.value = x;
+  menuY.value = y;
+  void positionAndFocusMenu();
+}
+
+function openMenu(tab: WindowTabItem, event: MouseEvent): void {
+  openMenuAt(tab, event.clientX, event.clientY);
+}
+
+function openMenuFromKeyboard(tab: WindowTabItem): void {
+  const element = tabElements().find((candidate) => candidate.dataset.scopeKey === tab.key);
+  const rect = element && typeof element.getBoundingClientRect === "function"
+    ? element.getBoundingClientRect()
+    : null;
+  openMenuAt(tab, rect ? rect.left + 4 : MENU_MARGIN, rect ? rect.bottom + 4 : MENU_MARGIN);
+}
+
+function onMenuKeydown(event: KeyboardEvent): void {
+  const items = menuItems();
+  const current = items.indexOf(document.activeElement as HTMLButtonElement);
+  switch (event.key) {
+    case "ArrowDown":
+      event.preventDefault();
+      focusMenuItem(current + 1);
+      break;
+    case "ArrowUp":
+      event.preventDefault();
+      focusMenuItem(current - 1);
+      break;
+    case "Home":
+      event.preventDefault();
+      focusMenuItem(0);
+      break;
+    case "End":
+      event.preventDefault();
+      focusMenuItem(items.length - 1);
+      break;
+    case "Escape":
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu(true);
+      break;
+    case "Tab":
+      closeMenu(true);
+      break;
+  }
 }
 
 function runMenu(action: "close" | "close-others" | "close-all"): void {
   const key = menuKey.value;
-  closeMenu();
   if (action === "close-all") {
+    closeMenu(false);
+    pendingFocusKeys = [];
     emit("close-all");
     return;
   }
   if (key === null) return;
-  if (action === "close") emit("close", key);
-  else emit("close-others", key);
+  closeMenu(false);
+  if (action === "close") {
+    requestClose(key);
+    return;
+  }
+  pendingFocusKeys = [key, ...focusOrderFor(key)];
+  emit("close-others", key);
 }
 
 function onWindowKeydown(event: KeyboardEvent): void {
   if (event.key !== "Escape" || menuKey.value === null) return;
   event.preventDefault();
-  closeMenu();
+  closeMenu(true);
 }
 
 function onWindowPointerDown(event: PointerEvent): void {
@@ -200,7 +380,7 @@ function onWindowPointerDown(event: PointerEvent): void {
   const target = event.target;
   const menu = menuEl.value;
   if (menu && target instanceof Node && (target === menu || menu.contains(target))) return;
-  closeMenu();
+  closeMenu(false);
 }
 
 async function revealActive(): Promise<void> {
@@ -212,17 +392,31 @@ async function revealActive(): Promise<void> {
   const tabs = Array.from(root.querySelectorAll<HTMLElement>('[data-test="workbench-window-tab"]'));
   const active = tabs.find((element) => element.dataset.scopeKey === key);
   if (active && typeof active.scrollIntoView === "function") {
-    active.scrollIntoView({ inline: "nearest" });
+    active.scrollIntoView({ inline: "nearest", block: "nearest" });
   }
 }
 
-watch(() => props.activeKey, () => { void revealActive(); });
-watch(() => props.tabs.map((tab) => tab.key).join("\u0000"), () => {
+watch(() => props.activeKey, (key) => {
+  if (key && props.tabs.some((tab) => tab.key === key)) rovingKey.value = key;
   void revealActive();
-  if (menuKey.value !== null && !props.tabs.some((tab) => tab.key === menuKey.value)) closeMenu();
 });
 
+watch(() => props.tabs.map((tab) => tab.key).join("\u0000"), () => {
+  if (!props.tabs.some((tab) => tab.key === rovingKey.value)) {
+    const active = props.activeKey && props.tabs.some((tab) => tab.key === props.activeKey)
+      ? props.activeKey
+      : null;
+    rovingKey.value = active ?? props.tabs[0]?.key ?? null;
+  }
+  if (menuKey.value !== null && !props.tabs.some((tab) => tab.key === menuKey.value)) closeMenu(false);
+  resolvePendingFocus();
+  void revealActive();
+}, { flush: "post" });
+
 onMounted(() => {
+  rovingKey.value = props.activeKey && props.tabs.some((tab) => tab.key === props.activeKey)
+    ? props.activeKey
+    : props.tabs[0]?.key ?? null;
   window.addEventListener("keydown", onWindowKeydown);
   window.addEventListener("pointerdown", onWindowPointerDown);
   void revealActive();
@@ -235,7 +429,13 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="window-tab-strip" data-test="workbench-window-tabs" @wheel="onWheel">
+  <div
+    ref="rootEl"
+    class="window-tab-strip"
+    data-test="workbench-window-tabs"
+    tabindex="-1"
+    @wheel="onWheel"
+  >
     <div
       ref="scroller"
       class="window-tab-scroller"
@@ -265,6 +465,7 @@ onBeforeUnmount(() => {
         @click="select(tab.key)"
         @auxclick="onAuxClick($event, tab.key)"
         @contextmenu.prevent.stop="openMenu(tab, $event)"
+        @keydown="onTabKeydown($event, tab, index)"
         @dragstart="onDragStart($event, tab.key)"
         @dragover="onDragOver($event, tab.key)"
         @drop="onDrop($event, tab.key)"
@@ -274,11 +475,12 @@ onBeforeUnmount(() => {
           type="button"
           role="tab"
           class="window-tab-main"
+          :id="windowTabButtonId(tab.key)"
           :aria-selected="tab.key === activeKey"
-          :aria-label="tab.title"
-          :tabindex="tab.key === activeKey ? 0 : -1"
+          :aria-label="tabAriaLabel(tab)"
+          :aria-controls="panelIdFor?.(tab.key)"
+          :tabindex="tab.key === focusableKey ? 0 : -1"
           @click.stop="select(tab.key)"
-          @keydown="onKeydown($event, index)"
         >
           <component :is="iconFor(tab)" :size="13" class="window-tab-icon" :title="fullTitle(tab)" />
           <span class="window-tab-label" :title="fullTitle(tab)">{{ tab.title }}</span>
@@ -301,7 +503,8 @@ onBeforeUnmount(() => {
           data-test="workbench-window-tab-close"
           :title="closeLabel(tab)"
           :aria-label="closeLabel(tab)"
-          @click.stop="emit('close', tab.key)"
+          :tabindex="tab.key === focusableKey ? 0 : -1"
+          @click.stop="requestClose(tab.key)"
         ><X :size="12" /></button>
       </div>
     </div>
@@ -311,12 +514,15 @@ onBeforeUnmount(() => {
       ref="menuEl"
       class="window-tab-menu"
       role="menu"
+      :aria-label="labels.tabActions"
       data-test="workbench-window-tab-menu"
       :style="{ left: `${menuX}px`, top: `${menuY}px` }"
+      @keydown="onMenuKeydown"
     >
       <button
         type="button"
         role="menuitem"
+        tabindex="-1"
         class="window-tab-menu-item"
         data-test="workbench-window-menu-close"
         @click="runMenu('close')"
@@ -324,6 +530,7 @@ onBeforeUnmount(() => {
       <button
         type="button"
         role="menuitem"
+        tabindex="-1"
         class="window-tab-menu-item"
         data-test="workbench-window-menu-close-others"
         @click="runMenu('close-others')"
@@ -331,6 +538,7 @@ onBeforeUnmount(() => {
       <button
         type="button"
         role="menuitem"
+        tabindex="-1"
         class="window-tab-menu-item"
         data-test="workbench-window-menu-close-all"
         @click="runMenu('close-all')"
@@ -347,8 +555,13 @@ onBeforeUnmount(() => {
   align-items: center;
   min-width: 0;
   height: 2.75rem;
+  border-radius: 0.625rem;
   user-select: none;
   -webkit-touch-callout: none;
+}
+.window-tab-strip:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 52%, transparent);
+  outline-offset: -2px;
 }
 .window-tab-scroller {
   display: flex;
@@ -521,6 +734,11 @@ onBeforeUnmount(() => {
   transition: background-color var(--dur-fast) var(--ease);
 }
 .window-tab-menu-item:hover {
+  background: var(--fill-hover);
+}
+.window-tab-menu-item:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 52%, transparent);
+  outline-offset: -2px;
   background: var(--fill-hover);
 }
 @media (pointer: coarse) {

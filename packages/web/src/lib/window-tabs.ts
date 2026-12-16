@@ -36,10 +36,9 @@ function tabKey(tab: ThreadScope): string {
 function normalizeTab(raw: unknown): ThreadScope | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const value = raw as Record<string, unknown>;
-  const instanceId = value.instanceId;
-  const threadId = value.threadId;
-  if (typeof instanceId !== "string" || !instanceId.trim()) return null;
-  if (typeof threadId !== "string" || !threadId.trim()) return null;
+  const instanceId = typeof value.instanceId === "string" ? value.instanceId.trim() : "";
+  const threadId = typeof value.threadId === "string" ? value.threadId.trim() : "";
+  if (!instanceId || !threadId) return null;
   return { instanceId, threadId };
 }
 
@@ -122,4 +121,13 @@ export function clearWindowTabsStorage(account: string | null): void {
   } catch {
     // Removing a key from a disabled store has nothing useful to report.
   }
+}
+
+/** Stable DOM ids shared with the Shell so tabs can control their panels. */
+export function windowTabButtonId(key: string): string {
+  return `window-tab-button-${encodeURIComponent(key)}`;
+}
+
+export function windowTabPanelId(key: string): string {
+  return `window-tab-panel-${encodeURIComponent(key)}`;
 }

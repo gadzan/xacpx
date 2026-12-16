@@ -7,6 +7,8 @@ import type { WindowTabItem } from "../../components/WindowTabStrip.vue";
 import {
   clearWindowTabsStorage,
   readWindowTabs,
+  windowTabButtonId,
+  windowTabPanelId,
   writeWindowTabs,
 } from "../../lib/window-tabs";
 import type { ThreadScope } from "../../thread/store";
@@ -165,6 +167,46 @@ describe("window tabs persistence", () => {
   });
 });
 
+  it("trims scope fields and dedupes padded duplicates before keying", () => {
+    writeWindowTabs(
+      "local",
+      [
+        { instanceId: " i1 ", threadId: " t1 " },
+        { instanceId: "i1", threadId: "t1" },
+        { instanceId: " i2", threadId: "t2 " },
+      ],
+      "i2:t2",
+    );
+    expect(readWindowTabs("local")).toEqual({
+      tabs: [
+        { instanceId: "i1", threadId: "t1" },
+        { instanceId: "i2", threadId: "t2" },
+      ],
+      activeKey: "i2:t2",
+    });
+    expect(JSON.parse(localStorage.getItem(storageKey("local"))!)).toEqual({
+      version: 1,
+      tabs: [
+        { instanceId: "i1", threadId: "t1" },
+        { instanceId: "i2", threadId: "t2" },
+      ],
+      activeKey: "i2:t2",
+    });
+
+    localStorage.setItem(storageKey("local"), JSON.stringify({
+      version: 1,
+      tabs: [
+        { instanceId: " i1 ", threadId: " t1 " },
+        { instanceId: "i1", threadId: "t1" },
+      ],
+      activeKey: "i1:t1",
+    }));
+    expect(readWindowTabs("local")).toEqual({
+      tabs: [{ instanceId: "i1", threadId: "t1" }],
+      activeKey: "i1:t1",
+    });
+  });
+
 const baseTabs = (): WindowTabItem[] => [
   { key: "i1:t1", title: "Ship release", hint: "Ship release detail", kind: "direct", dirty: true, activity: "running" },
   { key: "i1:t2", title: "Review", kind: "group", activity: "pending" },
@@ -174,6 +216,18 @@ const baseTabs = (): WindowTabItem[] => [
 
 function mountStrip(overrides: Record<string, unknown> = {}) {
   return mount(WindowTabStrip, {
+    props: {
+      tabs: baseTabs(),
+      activeKey: "i1:t1",
+      locale: "en",
+      ...overrides,
+    },
+  });
+}
+
+function mountAttachedStrip(overrides: Record<string, unknown> = {}) {
+  return mount(WindowTabStrip, {
+    attachTo: document.body,
     props: {
       tabs: baseTabs(),
       activeKey: "i1:t1",
@@ -381,6 +435,8 @@ describe("WindowTabStrip", () => {
   it("scrolls horizontally on wheel from the strip or a tab and prevents the default", () => {
     const wrapper = mountStrip();
     const scroller = wrapper.get(".window-tab-scroller").element as HTMLElement;
+    Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 800 });
+    Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 200 });
     scroller.scrollLeft = 10;
     const tab = wrapper.get('[data-test="workbench-window-tab"]').element;
 
@@ -413,14 +469,14 @@ describe("WindowTabStrip", () => {
       const wrapper = mountStrip();
       await nextTick();
       await flushPromises();
-      expect(scrollSpy).toHaveBeenCalledWith({ inline: "nearest" });
+      expect(scrollSpy).toHaveBeenCalledWith({ inline: "nearest", block: "nearest" });
       expect(scrollSpy.mock.contexts.at(-1)).toBe(wrapper.get('[data-scope-key="i1:t1"]').element);
 
       scrollSpy.mockClear();
       await wrapper.setProps({ activeKey: "i1:t3" });
       await nextTick();
       await flushPromises();
-      expect(scrollSpy).toHaveBeenCalledWith({ inline: "nearest" });
+      expect(scrollSpy).toHaveBeenCalledWith({ inline: "nearest", block: "nearest" });
       expect(scrollSpy.mock.contexts.at(-1)).toBe(wrapper.get('[data-scope-key="i1:t3"]').element);
       wrapper.unmount();
 
@@ -431,7 +487,7 @@ describe("WindowTabStrip", () => {
       await empty.setProps({ tabs: baseTabs(), activeKey: "i1:t2" });
       await nextTick();
       await flushPromises();
-      expect(scrollSpy).toHaveBeenCalledWith({ inline: "nearest" });
+      expect(scrollSpy).toHaveBeenCalledWith({ inline: "nearest", block: "nearest" });
       expect(scrollSpy.mock.contexts.at(-1)).toBe(empty.get('[data-scope-key="i1:t2"]').element);
       empty.unmount();
     } finally {
@@ -445,6 +501,212 @@ describe("WindowTabStrip", () => {
         Reflect.deleteProperty(Element.prototype, "scrollIntoView");
       }
     }
+  });
+
+  it("uses roving tabindex and moves focus with arrows, Home, and End without wrapping", async () => {
+    const wrapper = mountAttachedStrip();
+    const tabs = wrapper.findAll('[data-test="workbench-window-tab"]');
+    const mainButtons = () => tabs.map((tab) => tab.get('button[role="tab"]'));
+    const closeButtons = () => tabs.map((tab) => tab.get('[data-test="workbench-window-tab-close"]'));
+
+    expect(mainButtons().map((button) => button.attributes("tabindex"))).toEqual(["0", "-1", "-1", "-1"]);
+    expect(closeButtons().map((button) => button.attributes("tabindex"))).toEqual(["0", "-1", "-1", "-1"]);
+
+    const first = mainButtons()[0]!.element as HTMLElement;
+    first.focus();
+    await mainButtons()[0]!.trigger("keydown", { key: "ArrowRight" });
+    await nextTick();
+    expect(document.activeElement).toBe(mainButtons()[1]!.element);
+    expect(mainButtons().map((button) => button.attributes("tabindex"))).toEqual(["-1", "0", "-1", "-1"]);
+    expect(closeButtons().map((button) => button.attributes("tabindex"))).toEqual(["-1", "0", "-1", "-1"]);
+
+    await mainButtons()[1]!.trigger("keydown", { key: "End" });
+    await nextTick();
+    expect(document.activeElement).toBe(mainButtons()[3]!.element);
+    await mainButtons()[3]!.trigger("keydown", { key: "ArrowRight" });
+    expect(document.activeElement).toBe(mainButtons()[3]!.element);
+
+    await mainButtons()[3]!.trigger("keydown", { key: "Home" });
+    await nextTick();
+    expect(document.activeElement).toBe(mainButtons()[0]!.element);
+    await mainButtons()[0]!.trigger("keydown", { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(mainButtons()[0]!.element);
+    expect(mainButtons().map((button) => button.attributes("tabindex"))).toEqual(["0", "-1", "-1", "-1"]);
+    wrapper.unmount();
+  });
+
+  it("exposes tab identities, hint/status accessible names, and Shell panel controls", () => {
+    const wrapper = mountStrip({ panelIdFor: (key: string) => windowTabPanelId(key) });
+    const tabs = wrapper.findAll('[data-test="workbench-window-tab"]');
+    const first = tabs[0]!.get('button[role="tab"]');
+    expect(first.attributes("id")).toBe(windowTabButtonId("i1:t1"));
+    expect(first.attributes("aria-controls")).toBe(windowTabPanelId("i1:t1"));
+    expect(first.attributes("aria-label")).toContain("Ship release");
+    expect(first.attributes("aria-label")).toContain("Ship release detail");
+    expect(first.attributes("aria-label")).toContain("Running");
+    expect(first.attributes("aria-label")).toContain("Unsaved");
+    const second = tabs[1]!.get('button[role="tab"]');
+    expect(second.attributes("id")).toBe(windowTabButtonId("i1:t2"));
+    expect(second.attributes("aria-controls")).toBe(windowTabPanelId("i1:t2"));
+    expect(second.attributes("aria-label")).toContain("Pending");
+    expect(tabs[2]!.get('button[role="tab"]').attributes("aria-label")).toBe("Topic");
+    expect(tabs[1]!.get('[data-test="workbench-window-tab-close"]').attributes("tabindex")).toBe("-1");
+    expect(tabs[0]!.get('[data-test="workbench-window-tab-close"]').attributes("tabindex")).toBe("0");
+    expect(windowTabButtonId("i1:t1")).not.toBe(windowTabPanelId("i1:t1"));
+    wrapper.unmount();
+  });
+
+  it("opens the menu from Shift+F10 and ContextMenu and supports menu keyboard navigation", async () => {
+    const wrapper = mountAttachedStrip();
+    const tabs = wrapper.findAll('[data-test="workbench-window-tab"]');
+    const secondMain = tabs[1]!.get('button[role="tab"]');
+    (secondMain.element as HTMLElement).focus();
+    await secondMain.trigger("keydown", { key: "F10", shiftKey: true });
+    await flushPromises();
+    expect(wrapper.find('[data-test="workbench-window-tab-menu"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="workbench-window-tab-menu"]').attributes("aria-label")).toBe("Tab actions");
+    const items = () => [
+      wrapper.get('[data-test="workbench-window-menu-close"]').element as HTMLElement,
+      wrapper.get('[data-test="workbench-window-menu-close-others"]').element as HTMLElement,
+      wrapper.get('[data-test="workbench-window-menu-close-all"]').element as HTMLElement,
+    ];
+    expect(items().map((item) => item.getAttribute("tabindex"))).toEqual(["-1", "-1", "-1"]);
+    expect(document.activeElement).toBe(items()[0]);
+    await wrapper.get('[data-test="workbench-window-tab-menu"]').trigger("keydown", { key: "ArrowDown" });
+    expect(document.activeElement).toBe(items()[1]);
+    await wrapper.get('[data-test="workbench-window-tab-menu"]').trigger("keydown", { key: "End" });
+    expect(document.activeElement).toBe(items()[2]);
+    await wrapper.get('[data-test="workbench-window-tab-menu"]').trigger("keydown", { key: "ArrowDown" });
+    expect(document.activeElement).toBe(items()[0]);
+    await wrapper.get('[data-test="workbench-window-tab-menu"]').trigger("keydown", { key: "ArrowUp" });
+    expect(document.activeElement).toBe(items()[2]);
+    await wrapper.get('[data-test="workbench-window-tab-menu"]').trigger("keydown", { key: "Home" });
+    expect(document.activeElement).toBe(items()[0]);
+    await wrapper.get('[data-test="workbench-window-tab-menu"]').trigger("keydown", { key: "Escape" });
+    await nextTick();
+    expect(wrapper.find('[data-test="workbench-window-tab-menu"]').exists()).toBe(false);
+    expect(document.activeElement).toBe(secondMain.element);
+
+    await secondMain.trigger("keydown", { key: "ContextMenu" });
+    await flushPromises();
+    expect(wrapper.find('[data-test="workbench-window-tab-menu"]').exists()).toBe(true);
+    expect(document.activeElement).toBe(items()[0]);
+    const menu = wrapper.get('[data-test="workbench-window-tab-menu"]');
+    await menu.trigger("keydown", { key: "Tab" });
+    await nextTick();
+    expect(wrapper.find('[data-test="workbench-window-tab-menu"]').exists()).toBe(false);
+    expect(document.activeElement).toBe(secondMain.element);
+
+    await secondMain.trigger("keydown", { key: "F10", shiftKey: true });
+    await flushPromises();
+    expect(wrapper.find('[data-test="workbench-window-tab-menu"]').exists()).toBe(true);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await nextTick();
+    expect(document.activeElement).toBe(secondMain.element);
+    wrapper.unmount();
+  });
+
+  it("hands focus to the next or previous tab after closing and to the strip when empty", async () => {
+    const wrapper = mountAttachedStrip();
+    const tabs = () => wrapper.findAll('[data-test="workbench-window-tab"]');
+    const activeElementKey = () => (document.activeElement as HTMLElement | null)?.closest('[data-scope-key]')?.getAttribute("data-scope-key") ?? null;
+
+    // Close active first tab via its close button -> focus moves to the next tab.
+    await tabs()[0]!.get('[data-test="workbench-window-tab-close"]').trigger("click");
+    expect(wrapper.emitted("close")?.at(-1)).toEqual(["i1:t1"]);
+    await wrapper.setProps({ tabs: baseTabs().slice(1), activeKey: "i1:t2" });
+    await nextTick();
+    await flushPromises();
+    expect(activeElementKey()).toBe("i1:t2");
+    expect(tabs()[0]!.get('button[role="tab"]').attributes("tabindex")).toBe("0");
+
+    // Middle click removes a middle tab -> focus moves to the following tab.
+    const middle = new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true });
+    tabs()[0]!.element.dispatchEvent(middle);
+    expect(middle.defaultPrevented).toBe(true);
+    await wrapper.setProps({ tabs: baseTabs().slice(2), activeKey: "i1:t3" });
+    await nextTick();
+    await flushPromises();
+    expect(activeElementKey()).toBe("i1:t3");
+
+    // Delete on the last tab -> focus falls back to the previous tab.
+    const last = tabs()[1]!.get('button[role="tab"]');
+    (last.element as HTMLElement).focus();
+    await last.trigger("keydown", { key: "Delete" });
+    await wrapper.setProps({ tabs: baseTabs().slice(2, 3), activeKey: "i1:t3" });
+    await nextTick();
+    await flushPromises();
+    expect(document.activeElement).toBe(tabs()[0]!.get('button[role="tab"]').element);
+
+    // Ctrl/Cmd+W closes too; closing the last tab leaves focus on the strip.
+    await tabs()[0]!.get('button[role="tab"]').trigger("keydown", { key: "w", ctrlKey: true });
+    expect(wrapper.emitted("close")?.at(-1)).toEqual(["i1:t3"]);
+    await wrapper.setProps({ tabs: [], activeKey: null });
+    await nextTick();
+    await flushPromises();
+    expect(document.activeElement).toBe(wrapper.element);
+
+    // Menu close-others keeps focus on the surviving clicked tab.
+    const second = mountAttachedStrip();
+    await second.findAll('[data-test="workbench-window-tab"]')[1]!.trigger("contextmenu", { clientX: 20, clientY: 20 });
+    await flushPromises();
+    await second.get('[data-test="workbench-window-menu-close-others"]').trigger("click");
+    expect(second.emitted("close-others")?.at(-1)).toEqual(["i1:t2"]);
+    await second.setProps({ tabs: [baseTabs()[1]!], activeKey: "i1:t2" });
+    await nextTick();
+    await flushPromises();
+    expect(document.activeElement).toBe(second.findAll('[data-test="workbench-window-tab"]')[0]!.get('button[role="tab"]').element);
+    second.unmount();
+
+    // Closing from the menu and close-all both leave focus somewhere valid.
+    const menuClose = mountAttachedStrip();
+    await menuClose.findAll('[data-test="workbench-window-tab"]')[0]!.trigger("contextmenu", { clientX: 20, clientY: 20 });
+    await flushPromises();
+    await menuClose.get('[data-test="workbench-window-menu-close"]').trigger("click");
+    expect(menuClose.emitted("close")?.at(-1)).toEqual(["i1:t1"]);
+    await menuClose.setProps({ tabs: baseTabs().slice(1), activeKey: "i1:t2" });
+    await nextTick();
+    await flushPromises();
+    expect(activeElementKey()).toBe("i1:t2");
+    menuClose.unmount();
+
+    const all = mountAttachedStrip();
+    await all.findAll('[data-test="workbench-window-tab"]')[0]!.trigger("contextmenu", { clientX: 20, clientY: 20 });
+    await flushPromises();
+    await all.get('[data-test="workbench-window-menu-close-all"]').trigger("click");
+    expect(all.emitted("close-all")).toHaveLength(1);
+    await all.setProps({ tabs: [], activeKey: null });
+    await nextTick();
+    await flushPromises();
+    expect(document.activeElement).toBe(all.element);
+    all.unmount();
+    wrapper.unmount();
+  });
+
+  it("ignores Ctrl+wheel zoom gestures and non-overflowing strips", () => {
+    const wrapper = mountStrip();
+    const scroller = wrapper.get(".window-tab-scroller").element as HTMLElement;
+    Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 800 });
+    Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 200 });
+    scroller.scrollLeft = 50;
+
+    const zoom = new WheelEvent("wheel", { deltaX: 30, deltaY: 120, ctrlKey: true, bubbles: true, cancelable: true });
+    wrapper.get('[data-test="workbench-window-tabs"]').element.dispatchEvent(zoom);
+    expect(zoom.defaultPrevented).toBe(false);
+    expect(scroller.scrollLeft).toBe(50);
+
+    const horizontal = new WheelEvent("wheel", { deltaY: 30, bubbles: true, cancelable: true });
+    wrapper.get('[data-test="workbench-window-tabs"]').element.dispatchEvent(horizontal);
+    expect(horizontal.defaultPrevented).toBe(true);
+    expect(scroller.scrollLeft).toBe(80);
+
+    Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 100 });
+    scroller.scrollLeft = 20;
+    const idle = new WheelEvent("wheel", { deltaY: 40, bubbles: true, cancelable: true });
+    wrapper.get('[data-test="workbench-window-tabs"]').element.dispatchEvent(idle);
+    expect(idle.defaultPrevented).toBe(false);
+    expect(scroller.scrollLeft).toBe(20);
+    wrapper.unmount();
   });
 
   it("closes the menu when tabs change and removes window listeners on unmount", async () => {
