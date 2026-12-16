@@ -585,7 +585,6 @@ function restoreSnapshot(snapshot: FilesPanelSnapshot): void {
   gitStatuses.value = { ...snapshot.gitStatuses };
   treeScrollTop = snapshot.treeScrollTop;
   resultsScrollTop = snapshot.resultsScrollTop;
-  void nextTick(() => { restoring = false; });
 }
 
 /** Restore the tab, folders and search controls while the tree itself is
@@ -612,7 +611,6 @@ function applyChrome(chrome: {
   state.query = "";
   if (chrome.expanded) state.expanded = new Set(chrome.expanded);
   if (chrome.treeScrollTop !== undefined) treeScrollTop = chrome.treeScrollTop;
-  void nextTick(() => { restoring = false; });
 }
 
 /** Reload every folder that was open, parent first. A directory that no
@@ -638,7 +636,7 @@ async function restoreExpanded(expanded: readonly string[], stale: () => boolean
 }
 
 function restoreScroll(): void {
-  if (disposed || pluginLoading.value) return;
+  if (disposed || restoring || pluginLoading.value) return;
   if (showResultList.value) {
     if (resultsEl.value && state.query.trim().length > 0) resultsEl.value.scrollTop = resultsScrollTop;
   } else if (treeEl.value && state.tree[""] !== undefined) {
@@ -690,16 +688,16 @@ function scheduleScrollPatch(): void {
 }
 
 function onTreeScroll(): void {
-  // Ignore empty scrolls before the tree (or its loading state) has rendered:
-  // they would overwrite a saved offset with the container's default 0.
-  if (pluginLoading.value || state.tree[""] === undefined) return;
+  // Ignore empty scrolls before the tree (or its loading state) has rendered,
+  // and browser clamps while folders are still loading during a restore.
+  if (restoring || pluginLoading.value || state.tree[""] === undefined) return;
   treeScrollTop = treeEl.value?.scrollTop ?? 0;
   scheduleScrollPatch();
 }
 
 function onResultsScroll(): void {
   // Results scroll travels only in the in-memory snapshot; no patch field.
-  if (pluginLoading.value || state.query.trim().length === 0) return;
+  if (restoring || pluginLoading.value || state.query.trim().length === 0) return;
   resultsScrollTop = resultsEl.value?.scrollTop ?? 0;
 }
 
