@@ -108,6 +108,14 @@ describe("Wave 4 terminal sessions", () => {
         instanceId: INSTANCE, threadId: "bot-thread", cols: 80, rows: 24,
       }) as { terminalId: string };
       expect(terminal.sessions.get(opened.terminalId)?.cwd).toBe(privateCwd);
+      await instance.rpc.dispatch("plugin.terminal.attach", {
+        instanceId: INSTANCE, sessionId: opened.terminalId, viewerId: "private-viewer",
+      });
+      const closedPrivate = await instance.rpc.dispatch("plugin.terminal.closeIfUnwatched", {
+        instanceId: INSTANCE, sessionId: opened.terminalId, viewerId: "private-viewer",
+      }) as { closed: boolean; outcome: string; viewerCount: number };
+      expect(closedPrivate).toMatchObject({ closed: true, outcome: "closed", viewerCount: 0 });
+      expect(terminal.sessions.has(opened.terminalId)).toBe(false);
       await expect(instance.rpc.dispatch("terminal.open", {
         instanceId: INSTANCE, threadId: "missing-thread", cols: 80, rows: 24,
       })).rejects.toMatchObject({ code: "unknown-thread" });
@@ -248,12 +256,124 @@ describe("Wave 4 terminal sessions", () => {
     }
   }, 15_000);
 
+  test("closeIfUnwatched detaches only the asking viewer and closes atomically when the last viewer leaves", async () => {
+    const { terminal, instance, sessionId } = await bootTerminal();
+    try {
+      await instance.rpc.dispatch("plugin.terminal.attach", {
+        instanceId: INSTANCE, sessionId, viewerId: "viewer-a",
+      });
+      const second = await instance.rpc.dispatch("plugin.terminal.attach", {
+        instanceId: INSTANCE, sessionId, viewerId: "viewer-b",
+      }) as { canWrite: boolean; controllerId?: string };
+      expect(second).toMatchObject({ canWrite: false, controllerId: "viewer-a" });
+
+      // A leaves while B is still attached: only A is detached and the PTY survives for B.
+      const stillWatched = await instance.rpc.dispatch("plugin.terminal.closeIfUnwatched", {
+        instanceId: INSTANCE, sessionId, viewerId: "viewer-a",
+      }) as Record<string, unknown>;
+      expect(stillWatched).toMatchObject({
+        sessionId,
+        viewerId: "viewer-a",
+        detached: true,
+        viewers: ["viewer-b"],
+        viewerCount: 1,
+        controllerId: "viewer-b",
+        closed: false,
+        outcome: "still-watched",
+      });
+      expect(terminal.sessions.has(sessionId)).toBe(true);
+      await instance.rpc.dispatch("plugin.terminal.write", {
+        instanceId: INSTANCE, sessionId, viewerId: "viewer-b",
+        dataBase64: Buffer.from("b-still-owns-it").toString("base64"),
+      });
+      expect(terminal.writes).toContain("b-still-owns-it");
+
+      // No viewerId only closes when the viewer table is genuinely empty.
+      const noViewer = await instance.rpc.dispatch("plugin.terminal.closeIfUnwatched", {
+        instanceId: INSTANCE, sessionId,
+      }) as Record<string, unknown>;
+      expect(noViewer).toMatchObject({
+        detached: false,
+        viewerCount: 1,
+        closed: false,
+        outcome: "still-watched",
+      });
+      expect(terminal.sessions.has(sessionId)).toBe(true);
+
+      // Last viewer detaches and the PTY closes in the same synchronous handler turn.
+      const closed = await instance.rpc.dispatch("plugin.terminal.closeIfUnwatched", {
+        instanceId: INSTANCE, sessionId, viewerId: "viewer-b",
+      }) as Record<string, unknown>;
+      expect(closed).toMatchObject({
+        viewerId: "viewer-b",
+        detached: true,
+        viewers: [],
+        viewerCount: 0,
+        closed: true,
+        outcome: "closed",
+      });
+      expect(terminal.sessions.has(sessionId)).toBe(false);
+
+      const absent = await instance.rpc.dispatch("plugin.terminal.closeIfUnwatched", {
+        instanceId: INSTANCE, sessionId, viewerId: "viewer-b",
+      }) as Record<string, unknown>;
+      expect(absent).toMatchObject({ closed: false, outcome: "absent", viewerCount: 0 });
+    } finally {
+      await instance.stop();
+    }
+  });
+
+  test("closeIfUnwatched closes an unviewed session and reports a retryable close failure", async () => {
+    const { terminal, instance, sessionId } = await bootTerminal();
+    try {
+      let failOnce = true;
+      const realClose = terminal.close.bind(terminal);
+      terminal.close = (terminalId: string) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error("PTY kill failed");
+        }
+        realClose(terminalId);
+      };
+      const failed = await instance.rpc.dispatch("plugin.terminal.closeIfUnwatched", {
+        instanceId: INSTANCE, sessionId,
+      }) as Record<string, unknown>;
+      expect(failed).toMatchObject({
+        sessionId,
+        closed: false,
+        outcome: "close-failed",
+        viewerCount: 0,
+        error: "PTY kill failed",
+      });
+      expect(terminal.sessions.has(sessionId)).toBe(true);
+
+      // Retrying the same conditional close still has the handle and succeeds once the PTY closes.
+      const closed = await instance.rpc.dispatch("plugin.terminal.closeIfUnwatched", {
+        instanceId: INSTANCE, sessionId,
+      }) as Record<string, unknown>;
+      expect(closed).toMatchObject({ sessionId, closed: true, outcome: "closed", viewerCount: 0 });
+      expect(terminal.sessions.has(sessionId)).toBe(false);
+
+      await expect(instance.rpc.dispatch("plugin.terminal.closeIfUnwatched", {
+        instanceId: "other", sessionId,
+      })).rejects.toMatchObject({ code: "instance-mismatch" });
+      await expect(instance.rpc.dispatch("plugin.terminal.closeIfUnwatched", {
+        instanceId: INSTANCE, viewerId: "viewer-a",
+      })).rejects.toMatchObject({ code: "invalid-session" });
+    } finally {
+      await instance.stop();
+    }
+  });
+
   test("disabling the block removes its RPCs without touching live PTYs", async () => {
     const { terminal, instance, sessionId } = await bootTerminal();
     try {
       await instance.plugins.set("plugin-terminal-session", false);
       await expect(instance.rpc.dispatch("plugin.terminal.sessions", {
         instanceId: INSTANCE,
+      })).rejects.toMatchObject({ code: "unknown-rpc" });
+      await expect(instance.rpc.dispatch("plugin.terminal.closeIfUnwatched", {
+        instanceId: INSTANCE, sessionId,
       })).rejects.toMatchObject({ code: "unknown-rpc" });
       expect(terminal.sessions.has(sessionId)).toBe(true);
       await instance.plugins.set("plugin-terminal-session", true);

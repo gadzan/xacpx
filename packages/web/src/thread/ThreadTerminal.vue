@@ -21,12 +21,15 @@ import { createTerminalViewportController, type TerminalViewportController } fro
 import { bindTerminalKeyboardInset } from "../lib/terminal-viewport-insets";
 import { bindTerminalTouchScroll } from "../lib/terminal-touch";
 import {
+  releaseTerminalHandle,
   terminalAttach,
   terminalDetach,
   terminalResize,
   terminalSessions,
   terminalTakeover,
   terminalWrite,
+  type TerminalCloseHandle,
+  type TerminalReleaseResult,
 } from "../lib/terminal-admin-api";
 import PluginSlot from "./PluginSlot.vue";
 import type { ThreadEngine, ThreadScope } from "./store";
@@ -476,26 +479,43 @@ async function releaseFrontend(detachBackend: boolean): Promise<void> {
   }
 }
 
+let pendingRelease: TerminalCloseHandle | null = null;
+let releaseInFlight: Promise<TerminalReleaseResult> | null = null;
+
 /** Close a tab's terminal for good, unlike the everyday release that only
- *  detaches this viewer or leaves the durable PTY to its next visitor. */
-async function terminate(): Promise<void> {
-  const id = terminalId.value;
-  const wasPlugin = pluginMode.value;
-  const owned = ownsTerminal;
-  const instanceId = ownerInstanceId;
-  // Clear frontend state first so a later unmount or reopen cannot repeat this.
-  await releaseFrontend(false);
-  if (!id || !instanceId) return;
-  if (wasPlugin) {
-    const result = await terminalDetach(props.store, {
-      instanceId,
-      sessionId: id,
-      viewerId,
-    }).catch(() => undefined);
-    if (result?.ok && result.data?.viewerCount === 0) await closeCoreTerminal(instanceId, id);
-  } else if (owned) {
-    await closeCoreTerminal(instanceId, id);
-  }
+ *  detaches this viewer or leaves the durable PTY to its next visitor.
+ *
+ *  A failed close keeps its handle and the same terminate() call can retry it;
+ *  callers may also retry the returned handle with releaseTerminalHandle(). */
+function terminate(): Promise<TerminalReleaseResult> {
+  if (releaseInFlight) return releaseInFlight;
+  const run = (async (): Promise<TerminalReleaseResult> => {
+    let handle = pendingRelease;
+    if (!handle) {
+      const id = terminalId.value;
+      const instanceId = ownerInstanceId;
+      if (!id || !instanceId) return { ok: true, outcome: "nothing", closed: false };
+      const wasPlugin = pluginMode.value;
+      const owned = ownsTerminal;
+      // Viewers this frontend registered, and shared core ids it only observed,
+      // must go through the plugin's conditional close. Only a private core
+      // fallback that this frontend created may use terminal.close.
+      handle = wasPlugin || !owned
+        ? { kind: "plugin", instanceId, terminalId: id, ...(wasPlugin ? { viewerId } : {}) }
+        : { kind: "core", instanceId, terminalId: id };
+      pendingRelease = handle;
+      // Clear frontend state first so a later unmount or reopen cannot repeat this.
+      await releaseFrontend(false);
+    }
+    const result = await releaseTerminalHandle(props.store, handle);
+    if (result.ok) pendingRelease = null;
+    return result;
+  })();
+  releaseInFlight = run;
+  void run.finally(() => {
+    if (releaseInFlight === run) releaseInFlight = null;
+  });
+  return run;
 }
 
 defineExpose({ terminate });
