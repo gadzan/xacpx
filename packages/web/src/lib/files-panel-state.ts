@@ -50,7 +50,7 @@ export interface GitChangesPanelSnapshot {
 
 export const PERSISTED_EXPANDED_LIMIT = 100;
 const MAX_CACHED_SESSIONS = 24;
-const SEARCH_QUERY_LIMIT = 500;
+export const SEARCH_QUERY_LIMIT = 500;
 
 class LruMap<T> {
   private readonly entries = new Map<string, T>();

@@ -31,6 +31,7 @@ import {
 } from "../lib/workspace-files";
 import {
   PERSISTED_EXPANDED_LIMIT,
+  SEARCH_QUERY_LIMIT,
   filesPanelWorkspaceKey,
   loadFilesPanelState,
   parseFilesPanelTabState,
@@ -555,9 +556,9 @@ function snapshotFilesState(context: { workspaceKey: string }): FilesPanelSnapsh
 
 function saveActiveContext(): void {
   if (!activeReady || !activeContext || !activeContext.workspaceKey) return;
-  // A root that never arrived (failed or still loading) is not a scene worth
+  // A root that never arrived (failed) or is mid-refresh is not a scene worth
   // restoring; the next visit reloads instead of showing an empty folder.
-  if (state.tree[""] === undefined) return;
+  if (state.loadingRoot || state.tree[""] === undefined) return;
   saveFilesPanelState(activeContext.namespace, activeContext.scopeKey, snapshotFilesState(activeContext));
 }
 
@@ -623,9 +624,14 @@ async function restoreExpanded(expanded: readonly string[], stale: () => boolean
     const parent = dir.includes("/") ? dir.slice(0, dir.lastIndexOf("/")) : "";
     if (parent && !kept.has(parent)) continue;
     if (!(state.tree[parent] ?? []).some((entry) => entry.relativePath === dir && entry.isDir)) continue;
+    if (state.tree[dir] === undefined) {
+      await files.loadTree(dir, { quiet: true });
+      if (stale()) return;
+    }
+    // Only a folder whose listing actually arrived stays open; a directory
+    // that vanished or failed must not linger as a permanently empty branch.
+    if (state.tree[dir] === undefined) continue;
     kept.add(dir);
-    await files.loadTree(dir, { quiet: true });
-    if (stale()) return;
   }
   state.expanded = kept;
 }
@@ -651,7 +657,10 @@ async function settleRestore(visible?: number): Promise<void> {
 
 function emitPatch(): void {
   if (disposed || !activeReady || !activeContext || !activeContext.workspaceKey) return;
-  if (currentScopeKey() !== activeContext.scopeKey) return;
+  // activeContext only lives from activation until resetForContext(), so a
+  // patch always describes the conversation it was built for (including a
+  // flush on the way out, before the new scope is activated).
+  const typedQuery = searchInput.value.trim();
   const patch: Record<string, unknown> = {
     workspaceKey: activeContext.workspaceKey,
     subTab: tab.value,
@@ -660,7 +669,7 @@ function emitPatch(): void {
     regex: state.regex,
     caseSensitive: state.caseSensitive,
     selectedFolder: selectedFolder.value,
-    searchQuery: state.query.trim(),
+    searchQuery: (typedQuery || state.query.trim()).slice(0, SEARCH_QUERY_LIMIT),
     treeScrollTop: Math.max(0, Math.round(treeScrollTop)),
   };
   const signal = JSON.stringify(patch);
@@ -683,8 +692,15 @@ function onTreeScroll(): void {
 }
 
 function onResultsScroll(): void {
+  // Results scroll travels only in the in-memory snapshot; no patch field.
   resultsScrollTop = resultsEl.value?.scrollTop ?? 0;
-  scheduleScrollPatch();
+}
+
+function flushScrollPatch(): void {
+  if (!scrollPatchTimer) return;
+  clearTimeout(scrollPatchTimer);
+  scrollPatchTimer = undefined;
+  emitPatch();
 }
 
 function resetForContext(): void {
@@ -697,6 +713,7 @@ function resetForContext(): void {
     scrollPatchTimer = undefined;
   }
   files.reset();
+  tab.value = "files";
   searchInput.value = "";
   selectedFolder.value = "";
   visibleCount.value = 20;
@@ -729,9 +746,23 @@ async function activate(epoch: number, instanceId: string, threadId: string): Pr
   const hint = persisted && persisted.workspaceKey === context.workspaceKey ? persisted : null;
   if (memory && memory.showHidden === showHidden.value) {
     restoreSnapshot(memory);
-    emitPatch();
     void loadGitStatuses();
     activeReady = true;
+    // A visit cut short can leave folders open whose listing never arrived,
+    // or a typed query whose debounced search never ran. Finish both here so
+    // the restored scene heals instead of staying half-empty.
+    const missingFolders = [...state.expanded].some((dir) => state.tree[dir] === undefined);
+    if (missingFolders) {
+      await restoreExpanded([...memory.expanded], stale);
+      if (stale()) return;
+    }
+    const pendingSearch = searchInput.value.trim() !== state.query.trim();
+    if (pendingSearch && filesEnabled.value) {
+      visibleCount.value = 20;
+      await files.search(searchInput.value);
+      if (stale()) return;
+    }
+    emitPatch();
     await settleRestore(memory.visibleCount);
     return;
   }
@@ -781,6 +812,7 @@ watch(
   () => [props.scope?.instanceId, props.scope?.threadId, workspace.value?.id, workspace.value?.cwd, workspace.value?.name, props.store.recentNamespace(), gitEnabled] as const,
   async ([instanceId, threadId]) => {
     const epoch = ++loadEpoch;
+    flushScrollPatch();
     saveActiveContext();
     resetForContext();
     if (disposed || !instanceId || !threadId) return;
@@ -822,11 +854,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
-  if (scrollPatchTimer) {
-    clearTimeout(scrollPatchTimer);
-    scrollPatchTimer = undefined;
-    emitPatch();
-  }
+  flushScrollPatch();
   saveActiveContext();
   disposed = true;
   loadEpoch += 1;

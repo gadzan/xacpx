@@ -560,6 +560,88 @@ describe("FilesPanel per-conversation state", () => {
     expect(JSON.parse(JSON.stringify(patch))).toEqual(patch);
   });
 
+  it("opens a brand-new conversation on the Files tab even after the previous one stayed on Changes", async () => {
+    const { store } = setupStore();
+    const wrapper = mount(FilesPanel, { props: { store, scope } });
+    await flushPromises();
+    await flushPromises();
+    await wrapper.get('[data-test="changes-tab"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-test="changes-tab"]').attributes("aria-selected")).toBe("true");
+
+    await wrapper.setProps({ scope: secondScope });
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.get('[data-test="files-tab"]').attributes("aria-selected")).toBe("true");
+    expect(wrapper.get('[data-test="changes-tab"]').attributes("aria-selected")).toBe("false");
+    const patch = wrapper.emitted("patch-state")?.at(-1)?.[0] as { subTab?: string };
+    expect(patch.subTab).toBe("files");
+  });
+
+  it("heals a folder expanded right before leaving whose listing had not arrived", async () => {
+    const slowSrc = deferred<unknown>();
+    let srcRequests = 0;
+    const { fake, store } = setupStore({
+      tree: (input) => {
+        const path = (input as { path?: string }).path ?? "";
+        if (path === "src") {
+          srcRequests += 1;
+          if (srcRequests === 1) return slowSrc.promise;
+        }
+        return treeFor(path);
+      },
+    });
+    const wrapper = mount(FilesPanel, { props: { store, scope } });
+    await flushPromises();
+    await flushPromises();
+    await wrapper.get('[data-test="tree-node-src"] [data-test="tree-row"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("a.ts");
+
+    await wrapper.setProps({ scope: secondScope });
+    await flushPromises();
+    await flushPromises();
+    await wrapper.setProps({ scope });
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+    expect(srcRequests).toBe(2);
+    expect(wrapper.text()).toContain("a.ts");
+    expect(wrapper.find('[data-test="files-error"]').exists()).toBe(false);
+
+    // The abandoned first response must not overwrite the healed listing.
+    slowSrc.resolve({ ...treeFor("src"), entries: [entry("stale-child.ts", "src/stale-child.ts")] });
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("stale-child.ts");
+    expect(fake.calls.filter((call) => call.name === "plugin.files.tree"
+      && (call.input as { path?: string }).path === "src").length).toBe(2);
+  });
+
+  it("finishes a search typed inside the debounce window after returning", async () => {
+    const { fake, store } = setupStore();
+    const wrapper = mount(FilesPanel, { props: { store, scope } });
+    await flushPromises();
+    await flushPromises();
+    await wrapper.get('[data-test="files-search"]').setValue("needle");
+    // Leave before the 240ms search debounce fires.
+    expect(searchCalls(fake).length).toBe(0);
+    await wrapper.setProps({ scope: secondScope });
+    await flushPromises();
+    await flushPromises();
+    expect(searchCalls(fake).length).toBe(0);
+
+    await wrapper.setProps({ scope });
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+    expect(searchCalls(fake).length).toBe(1);
+    expect(searchCalls(fake)[0]?.input).toMatchObject({ query: "needle" });
+    expect((wrapper.get('[data-test="files-search"]').element as HTMLInputElement).value).toBe("needle");
+    expect(wrapper.findAll('[data-test="files-result"]')).toHaveLength(1);
+    const patch = wrapper.emitted("patch-state")?.at(-1)?.[0] as { searchQuery?: string };
+    expect(patch.searchQuery).toBe("needle");
+  });
+
   it("keeps explicit refresh reloading root and every open folder", async () => {
     const { fake, store } = setupStore();
     const wrapper = mount(FilesPanel, { props: { store, scope } });
