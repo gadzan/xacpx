@@ -693,7 +693,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
     } & {
         workspaces?: string[] | undefined;
         configured?: boolean | undefined;
-        installed?: "builtin" | "yes" | "unknown" | undefined;
+        installed?: "unknown" | "builtin" | "yes" | undefined;
         modelCandidates?: string[] | undefined;
     })[];
 } & {}>> | RpcDefinition<Schema<{

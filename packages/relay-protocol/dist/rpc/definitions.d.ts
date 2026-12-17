@@ -642,7 +642,7 @@ export declare const CORE_RPCS: {
         } & {
             workspaces?: string[] | undefined;
             configured?: boolean | undefined;
-            installed?: "builtin" | "yes" | "unknown" | undefined;
+            installed?: "unknown" | "builtin" | "yes" | undefined;
             modelCandidates?: string[] | undefined;
         })[];
     } & {}>>;
