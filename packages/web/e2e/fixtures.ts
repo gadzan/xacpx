@@ -61,6 +61,17 @@ type MockPlugin = {
   rpcs: unknown[];
 };
 
+type MockWorkItem = {
+  id: string;
+  threadId: string;
+  turnId: string;
+  kind: "member-turn";
+  state: "running";
+  dependsOn: string[];
+  attempt: number;
+  revision: number;
+};
+
 export interface MockTerminalSession {
   id: string;
   sessionId: string;
@@ -90,6 +101,8 @@ export interface MockHub {
   failNextTerminalClose(error?: string): void;
   /** Resolve attachments uploads held open by the mock so the test can inspect the busy state. */
   releaseUploads(): void;
+  /** Turn id returned by the latest `turns.send` for a thread, for realtime frames. */
+  lastTurnId(threadId: string): string | undefined;
 }
 
 const NOW = "2026-12-04T00:00:00.000Z";
@@ -156,6 +169,8 @@ export const test = base.extend<{ hub: MockHub }>({
     ]);
     const interactions: Interaction[] = [];
     const calls: MockHub["calls"] = [];
+    const workItems = new Map<string, MockWorkItem[]>();
+    const lastTurnIds = new Map<string, string>();
     // Wave 4B terminal viewer state. Empty by default models the real
     // plugin-missing host: plugin.terminal.* is unavailable and the shell opens
     // an exclusive core terminal. Seeding sessions turns the viewer plugin on.
@@ -375,6 +390,20 @@ export const test = base.extend<{ hub: MockHub }>({
             createdAt: NOW,
             updatedAt: NOW,
           };
+          lastTurnIds.set(thread.id, turn.id);
+          workItems.set(thread.id, [
+            ...(workItems.get(thread.id) ?? []).filter((item) => item.turnId !== turn.id),
+            {
+              id: `wi-${turn.id}`,
+              threadId: thread.id,
+              turnId: turn.id,
+              kind: "member-turn",
+              state: "running",
+              dependsOn: [],
+              attempt: 0,
+              revision: 1,
+            },
+          ]);
           return { turn, event };
         }
         case "turns.cancel": {
@@ -391,8 +420,10 @@ export const test = base.extend<{ hub: MockHub }>({
         }
         case "turns.runs.list":
           return { items: [] };
-        case "turns.queue.list":
-          return { items: [] };
+        case "turns.queue.list": {
+          const thread = find(input.threadId);
+          return { items: workItems.get(thread.id) ?? [] };
+        }
         case "interactions.list":
           return { interactions: interactions.filter((entry) => entry.instanceId === input.instanceId) };
         case "interactions.respond": {
@@ -849,6 +880,15 @@ export const test = base.extend<{ hub: MockHub }>({
         const thread = find(threadId);
         const event: Event = { ...makeEvent(thread, kind, payload), ...(extra ?? {}) };
         events.get(thread.id)?.push(event);
+        if (kind === "lifecycle") {
+          const action = (payload as { action?: unknown } | null)?.action;
+          if (action === "thread.cleared") workItems.delete(thread.id);
+          else if (["turn.settled", "turn.failed", "turn.cancelled"].includes(String(action)) && event.turnId) {
+            const remaining = (workItems.get(thread.id) ?? []).filter((item) => item.turnId !== event.turnId);
+            if (remaining.length) workItems.set(thread.id, remaining);
+            else workItems.delete(thread.id);
+          }
+        }
         const frame = { type: "thread.event", instanceId: LOCAL, threadId, seq: event.seq, event };
         for (const socket of sockets) socket.send(JSON.stringify(frame));
       },
@@ -866,6 +906,9 @@ export const test = base.extend<{ hub: MockHub }>({
         interactions.push(interaction);
         const frame = { type: "interaction.updated", interaction };
         for (const socket of sockets) socket.send(JSON.stringify(frame));
+      },
+      lastTurnId(threadId) {
+        return lastTurnIds.get(threadId);
       },
       setInteraction(threadId, kind, prompt) {
         interactions.push({

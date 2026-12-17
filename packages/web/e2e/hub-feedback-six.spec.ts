@@ -595,7 +595,8 @@ test("pending switch shows the running hint only while a reply is active", async
   await page.getByTestId("thread-composer-text").fill("keep going");
   await page.getByTestId("thread-composer-send").click();
   await expect.poll(() => hub.calls.some((call) => call.name === "turns.send")).toBe(true);
-  hub.emitThread("t1", "lifecycle", { action: "turn.started" }, { turnId: "turn-live" });
+  await expect.poll(() => hub.lastTurnId("t1")).toBeTruthy();
+  hub.emitThread("t1", "lifecycle", { action: "turn.started" }, { turnId: hub.lastTurnId("t1")! });
   hub.emitThread("t1", "switch", { target });
   await expect(page.getByTestId("thread-timeline").getByTestId("pending-switch")).toBeVisible();
   await expect(page.getByTestId("thread-timeline").getByTestId("pending-switch-running")).toBeVisible();
