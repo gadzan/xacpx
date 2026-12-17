@@ -172,6 +172,47 @@ async function flush() {
 }
 
 describe("ThreadTimeline retry affordance", () => {
+  it("shows the nested turn.settled error instead of the raw lifecycle event kind", async () => {
+    const nestedFailure = {
+      id: "event-t1-9",
+      threadId: "t1",
+      seq: 9,
+      kind: "lifecycle",
+      payload: {
+        action: "turn.settled",
+        status: "failed",
+        result: { error: 'runtime initialization failed for session "th_b4d59e9b": Internal error' },
+        turnStatus: "failed",
+        turnTerminal: true,
+      },
+      createdAt: "2026-12-17T01:11:00.839Z",
+      turnId: "turn-1",
+    } as ThreadEvent;
+    const wrapper = mountTimeline([ownMessage(1, "让 worker 都介绍一下自己"), nestedFailure], { canRetry: true });
+    await flush();
+    const alert = wrapper.get('[data-test="thread-event-failed"]');
+    expect(alert.text()).toContain('runtime initialization failed for session "th_b4d59e9b": Internal error');
+    expect(alert.text()).not.toContain("lifecycle");
+    expect(wrapper.find('[data-test="thread-failed-retry"]').exists()).toBe(true);
+  });
+
+  it("uses a readable failure fallback when a failed settle carries no error text", async () => {
+    const bareFailure = {
+      id: "event-t1-9",
+      threadId: "t1",
+      seq: 9,
+      kind: "lifecycle",
+      payload: { action: "turn.settled", status: "failed", turnStatus: "failed", turnTerminal: true },
+      createdAt: "2026-12-17T01:11:00.839Z",
+      turnId: "turn-1",
+    } as ThreadEvent;
+    const wrapper = mountTimeline([ownMessage(1, "hello"), bareFailure], { canRetry: true });
+    await flush();
+    const alert = wrapper.get('[data-test="thread-event-failed"]');
+    expect(alert.text()).toContain("Execution failed");
+    expect(alert.text()).not.toContain("lifecycle");
+  });
+
   it("hides the button by default and when it is not allowed", async () => {
     const wrapper = mountTimeline([ownMessage(1, "ship it"), failureEvent(9, "turn-1")], {});
     await flush();

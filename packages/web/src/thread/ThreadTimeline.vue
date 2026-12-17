@@ -363,15 +363,20 @@ function retryFailedTurn(event: ThreadEvent, draft: ThreadSendDraft): void {
 
 function failureText(event: ThreadEvent): string {
   const value = payload(event);
-  const error = value.error;
-  if (typeof error === "string" && error) return error;
-  if (typeof error === "object" && error !== null && typeof (error as { message?: unknown }).message === "string") {
-    return (error as { message: string }).message;
+  const result = value.result && typeof value.result === "object" && !Array.isArray(value.result)
+    ? value.result as Record<string, unknown>
+    : undefined;
+  // turn.settled carries the runtime/scheduler error under result.error; older
+  // failure payloads put it at the top level. Show whichever explains what
+  // happened instead of falling back to the raw event kind ("lifecycle").
+  for (const candidate of [value.error, result?.error, value.reason, result?.reason, value.message, result?.message, value.summary, value.title]) {
+    if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
+    if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+      const nestedMessage = (candidate as { message?: unknown }).message;
+      if (typeof nestedMessage === "string" && nestedMessage.trim()) return nestedMessage.trim();
+    }
   }
-  for (const candidate of [value.reason, value.message, value.summary, value.title]) {
-    if (typeof candidate === "string" && candidate) return candidate;
-  }
-  return event.kind;
+  return t("turnFailed");
 }
 function detail(event: ThreadEvent): string {
   try { return JSON.stringify(event.payload, null, 2); } catch { return String(event.payload); }
