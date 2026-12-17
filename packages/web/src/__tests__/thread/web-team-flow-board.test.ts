@@ -7,6 +7,7 @@ import WorkbenchShell from "../../thread/WorkbenchShell.vue";
 import { addRightSidebarTab, resetRightSidebarStore } from "../../thread/right-sidebar";
 import { clearAllCenterTabs } from "../../lib/center-tabs";
 import { modalLayers } from "../../lib/mobile-back";
+import { settleConfirm, useConfirmState } from "../../lib/use-confirm";
 import { createThreadEngine } from "../../thread/store";
 import { i18n } from "../../i18n";
 import TeamFlowCanvas from "../../thread/right-sidebar/tabs/TeamFlowCanvas.vue";
@@ -1538,6 +1539,66 @@ describe("team flow DAG board", () => {
     await settle();
     expect(wrapper.find('[data-test="team-flow-editor-dirty"]').exists()).toBe(false);
     expect(wrapper.get('[data-test="team-flow-editor-card"][data-task-id="plan"]').text()).toContain("Plan v3");
+    wrapper.unmount();
+  });
+
+  it("focuses the editor on open, returns focus on close, flags drafts on cards, and protects discard/delete", async () => {
+    const flow = makeFlow();
+    const fixture = setup({
+      settings: { teamMode: true },
+      goals: [makeGoal()],
+      progress: makeProgress(),
+      flows: [summaryOf(flow)],
+      flowDetails: { f1: flow },
+    });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    const edit = wrapper.get('[data-test="team-flow-edit"]');
+    await edit.trigger("click");
+    await settle();
+    await settle();
+    const host = wrapper.get('[data-test="team-flow-editor-host"]');
+    expect(host.attributes("tabindex")).toBe("-1");
+    expect(document.activeElement).toBe(host.element);
+
+    await editFlowTaskTitle(wrapper, "Draft before close");
+    await wrapper.get('[data-test="team-flow-editor-close"]').trigger("click");
+    await settle();
+    expect(wrapper.find('[data-test="team-flow-editor-host"]').exists()).toBe(false);
+    expect(document.activeElement).toBe(wrapper.get('[data-test="team-flow-edit"]').element);
+    const card = wrapper.get('[data-test="team-flow-card"][data-flow-id="f1"]');
+    expect(card.find('[data-test="team-flow-draft-badge"]').exists()).toBe(true);
+
+    await card.get('[data-test="team-flow-delete"]').trigger("click");
+    expect(card.get('[data-test="team-flow-delete-confirm"]').text().toLowerCase()).toContain("unsaved draft");
+    await card.get('[data-test="team-flow-delete-cancel"]').trigger("click");
+
+    await wrapper.get('[data-test="team-flow-edit"]').trigger("click");
+    await settle();
+    await settle();
+    expect(wrapper.get('[data-test="team-flow-editor-draft-restored"]').text()).toContain("Unsaved flow draft restored");
+    const discard = wrapper.get('[data-test="team-flow-editor-discard"]');
+    await discard.trigger("click");
+    await settle();
+    const confirmation = useConfirmState().value;
+    expect(confirmation?.title).toContain("Discard unsaved flow edits");
+    expect(confirmation?.tone).toBe("danger");
+    settleConfirm(false);
+    await settle();
+    expect(wrapper.find('[data-test="team-flow-editor-dirty"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="team-flow-editor-card"][data-task-id="plan"]').text()).toContain("Draft before close");
+
+    await discard.trigger("click");
+    await settle();
+    expect(useConfirmState().value?.title).toContain("Discard unsaved flow edits");
+    settleConfirm(true);
+    await settle();
+    await settle();
+    expect(wrapper.find('[data-test="team-flow-editor-dirty"]').exists()).toBe(false);
+    await wrapper.get('[data-test="team-flow-editor-close"]').trigger("click");
+    await settle();
+    expect(card.find('[data-test="team-flow-draft-badge"]').exists()).toBe(false);
+    expect(fixture.flowSaveCalls).toHaveLength(0);
     wrapper.unmount();
   });
 

@@ -191,7 +191,10 @@ test("wires the saved flow editor through draft, run, save and mobile layout", a
   await openTeamFlows(page);
 
   await page.getByTestId("team-flow-edit").click();
-  await expect(page.getByTestId("team-flow-editor-host")).toBeVisible();
+  const editorHost = page.getByTestId("team-flow-editor-host");
+  await expect(editorHost).toBeVisible();
+  await expect(editorHost).toBeFocused();
+  await expect(editorHost).toBeInViewport();
   await expect(page.getByTestId("team-flow-editor-host-name")).toHaveText("Release flow");
   await expect(page.getByTestId("team-flow-editor-dirty")).toHaveCount(0);
 
@@ -202,6 +205,8 @@ test("wires the saved flow editor through draft, run, save and mobile layout", a
   // Closing preserves the draft; reopening restores it from host storage.
   await page.getByTestId("team-flow-editor-close").click();
   await expect(page.getByTestId("team-flow-editor-host")).toHaveCount(0);
+  await expect(page.getByTestId("team-flow-edit")).toBeFocused();
+  await expect(page.getByTestId("team-flow-draft-badge")).toBeVisible();
   await page.getByTestId("team-flow-edit").click();
   await expect(page.getByTestId("team-flow-editor-draft-restored")).toBeVisible();
   await expect(page.locator('[data-test="team-flow-editor-card"][data-task-id="plan"]')).toContainText("Plan saved");
@@ -250,4 +255,56 @@ test("wires the saved flow editor through draft, run, save and mobile layout", a
   expect(overflow.document).toBeLessThanOrEqual(1);
   expect(overflow.host ?? 0).toBeLessThanOrEqual(1);
   await page.screenshot({ path: path.join(SHOTS, `${testInfo.project.name}-saved.png`), fullPage: false });
+});
+
+test("focuses the flow editor, protects discarding drafts, and explains draft deletion", async ({ page, hub }, testInfo) => {
+  const state = installFlowHub(hub);
+  if (isMobile()) await page.setViewportSize({ width: 390, height: 844 });
+  else await page.setViewportSize({ width: 1024, height: 768 });
+  await boot(page);
+  await openThread(page);
+  await openTeamFlows(page);
+
+  const edit = page.getByTestId("team-flow-edit");
+  await edit.scrollIntoViewIfNeeded();
+  await edit.click();
+  const host = page.getByTestId("team-flow-editor-host");
+  await expect(host).toBeVisible();
+  await expect(host).toBeFocused();
+  await expect(host).toBeInViewport();
+  await page.keyboard.press("Tab");
+  await expect(page.getByTestId("team-flow-editor-close")).toBeFocused();
+
+  await editPlanTitle(page, "Draft to protect");
+  await page.getByTestId("team-flow-editor-close").click();
+  await expect(host).toHaveCount(0);
+  await expect(edit).toBeFocused();
+  const card = page.locator('[data-test="team-flow-card"][data-flow-id="f1"]');
+  await expect(card.getByTestId("team-flow-draft-badge")).toBeVisible();
+
+  await card.getByTestId("team-flow-delete").click();
+  await expect(card.getByTestId("team-flow-delete-confirm")).toContainText("unsaved draft");
+  await card.getByTestId("team-flow-delete-cancel").click();
+
+  await edit.click();
+  await expect(page.getByTestId("team-flow-editor-draft-restored")).toBeVisible();
+  const discard = page.getByTestId("team-flow-editor-discard");
+  await discard.click();
+  const confirmDialog = page.getByTestId("confirm-dialog");
+  await expect(confirmDialog).toBeVisible();
+  await expect(confirmDialog).toContainText("Discard unsaved flow edits");
+  await page.getByTestId("confirm-cancel").click();
+  await expect(confirmDialog).toHaveCount(0);
+  await expect(page.getByTestId("team-flow-editor-dirty")).toBeVisible();
+  await expect(page.locator('[data-test="team-flow-editor-card"][data-task-id="plan"]')).toContainText("Draft to protect");
+
+  await discard.click();
+  await expect(confirmDialog).toBeVisible();
+  await page.getByTestId("confirm-ok").click();
+  await expect(confirmDialog).toHaveCount(0);
+  await expect(page.getByTestId("team-flow-editor-dirty")).toHaveCount(0);
+  await page.getByTestId("team-flow-editor-close").click();
+  await expect(card.getByTestId("team-flow-draft-badge")).toHaveCount(0);
+  expect(state.flow().version).toBe(1);
+  await page.screenshot({ path: path.join(SHOTS, `${testInfo.project.name}-focus-protect.png`), fullPage: false });
 });

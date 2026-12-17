@@ -169,6 +169,9 @@ test("previews templates without writing, applies once, undoes, and disables rem
 
   await page.getByTestId("team-roster-template-use").click();
   await expect(page.getByTestId("team-roster-member")).toHaveCount(2);
+  await expect(page.getByTestId("team-roster-save")).toBeFocused();
+  await expect(page.getByTestId("team-roster-save")).toBeInViewport();
+  await expect(page.getByTestId("team-roster-success")).toContainText("Added 2 role");
   if (isMobile()) await expectMobileTargets(page);
   await expect(page.getByTestId("team-roster-pending")).toContainText("Add Developer");
   await expect(page.getByTestId("team-roster-pending")).toContainText("Add Reviewer");
@@ -334,6 +337,15 @@ test("holds narrow dark layout with reduced motion", async ({ page, hub }) => {
   });
   expect(motion.transition.split(",").every((value) => Number.parseFloat(value) === 0)).toBe(true);
   expect(motion.animation).toBe("none");
+  const panelMotion = await page.evaluate(() => {
+    const element = document.querySelector<HTMLElement>('[data-test="team-panel"] .team-icon-button');
+    if (!element) return null;
+    const style = getComputedStyle(element);
+    return { transition: style.transitionDuration, animation: style.animationName };
+  });
+  expect(panelMotion).not.toBeNull();
+  expect(panelMotion!.transition.split(",").every((value) => Number.parseFloat(value) === 0)).toBe(true);
+  expect(panelMotion!.animation).toBe("none");
 
   const geometry = await page.evaluate(() => {
     const root = document.querySelector('[data-test="team-roster"]') as HTMLElement | null;
@@ -361,4 +373,42 @@ test("holds narrow dark layout with reduced motion", async ({ page, hub }) => {
   await page.getByTestId("team-roster-template-use").click();
   await expect(page.getByTestId("team-roster-pending")).toBeVisible();
   await shot(page, "narrow-dark-reduced-pending");
+});
+
+test("keeps template feedback inline and separates dangerous actions on mobile", async ({ page, hub }) => {
+  installTeamHub(hub);
+  seedRoster(hub, []);
+  if (isMobile()) await page.setViewportSize({ width: 390, height: 844 });
+  else await page.setViewportSize({ width: 1024, height: 768 });
+  await boot(page);
+  await openThread(page);
+  await openTeam(page);
+
+  await page.getByTestId("team-roster-formation-fast-pair").click();
+  await page.getByTestId("team-roster-template-use").click();
+  await expect(page.getByTestId("team-roster-save")).toBeFocused();
+  await expect(page.getByTestId("team-roster-save")).toBeInViewport();
+  await expect(page.getByTestId("team-roster-success")).toContainText("Added 2 role");
+
+  if (isMobile()) {
+    const boxes = await page.evaluate(() => {
+      const box = (test: string) => {
+        const element = document.querySelector<HTMLElement>(`[data-test="${test}"]`);
+        if (!element) return null;
+        const rect = element.getBoundingClientRect();
+        return { top: rect.top, bottom: rect.bottom, height: rect.height };
+      };
+      return { clear: box("team-roster-clear"), save: box("team-roster-save") };
+    });
+    expect(boxes.clear).not.toBeNull();
+    expect(boxes.save).not.toBeNull();
+    expect(boxes.save!.top).toBeGreaterThanOrEqual(boxes.clear!.bottom + 4);
+  }
+
+  await page.getByTestId("team-roster-formation-fast-pair").click();
+  await page.getByTestId("team-roster-template-use").click();
+  await expect(page.getByTestId("team-roster-preview")).toBeVisible();
+  await expect(page.getByTestId("team-roster-template-feedback")).toContainText("already in your draft");
+  await expect(page.getByTestId("team-roster-member")).toHaveCount(2);
+  expect(updateCalls(hub)).toHaveLength(0);
 });

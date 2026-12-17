@@ -84,6 +84,9 @@ const future = ref<TeamRosterEntry[][]>([]);
 const liveMessage = ref("");
 const templatesCatalog = ref<TeamTemplatesCatalog>(builtinTeamTemplates());
 const previewTemplateId = ref<string | null>(null);
+const templateFeedback = ref("");
+const templateError = ref("");
+const saveButton = ref<HTMLButtonElement | null>(null);
 const addOpen = ref(false);
 const botsOpen = ref(false);
 const bots = ref<Thread[]>([]);
@@ -359,28 +362,63 @@ function commitDraft(next: readonly TeamRosterEntry[], options: { record?: boole
   success.value = "";
   restored.value = false;
   applyUndo.value = null;
+  templateFeedback.value = "";
+  templateError.value = "";
   liveMessage.value = options.message ?? "";
   persistDraft();
   return true;
 }
 
+function formationButton(formationId: string): HTMLElement | null {
+  return Array.from(rootEl.value?.querySelectorAll<HTMLElement>('[data-test^="team-roster-formation-"]') ?? [])
+    .find((button) => button.dataset.test === `team-roster-formation-${formationId}`) ?? null;
+}
+
+function closePreview(): void {
+  const formationId = previewTemplateId.value;
+  previewTemplateId.value = null;
+  templateError.value = "";
+  templateFeedback.value = "";
+  if (formationId) void nextTick(() => formationButton(formationId)?.focus());
+}
+
 function togglePreview(formationId: string): void {
+  templateError.value = "";
+  templateFeedback.value = "";
   previewTemplateId.value = previewTemplateId.value === formationId ? null : formationId;
+}
+
+function focusApplyAfterTemplate(): void {
+  void nextTick(() => {
+    const save = saveButton.value;
+    if (!save || save.disabled) return;
+    const reduced = typeof window.matchMedia === "function"
+      && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    save.scrollIntoView?.({ block: "nearest", inline: "nearest", behavior: reduced ? "auto" : "smooth" });
+    save.focus({ preventScroll: true });
+  });
 }
 
 function useTemplate(formation: TeamFormationView): void {
   if (saving.value) return;
+  templateError.value = "";
+  templateFeedback.value = "";
   const incoming = rosterEntriesFromFormation(formation, uiLocale.value);
   const existing = new Set(draft.value.map((entry) => entry.id));
   const additions = incoming.filter((entry) => !existing.has(entry.id));
-  const next = [...cloneRoster(draft.value), ...additions];
-  if (next.length > TEAM_ROSTER_LIMIT) {
-    error.value = validationText("limit");
-    success.value = "";
+  if (!additions.length) {
+    templateFeedback.value = t("team.editor.templateAlreadyAdded");
     return;
   }
-  commitDraft(next, { record: true });
+  const next = [...cloneRoster(draft.value), ...additions];
+  if (next.length > TEAM_ROSTER_LIMIT) {
+    templateError.value = validationText("limit");
+    return;
+  }
+  if (!commitDraft(next, { record: true })) return;
   previewTemplateId.value = null;
+  success.value = t("team.editor.templateAdded", { count: additions.length, name: formationTitle(formation) });
+  focusApplyAfterTemplate();
 }
 
 function templateRoleSelected(template: TeamRoleTemplateView): boolean {
@@ -1184,7 +1222,7 @@ onBeforeUnmount(onBeforeUnmountCleanup);
           data-test="team-roster-preview-close"
           :aria-label="t('team.editor.templateClose')"
           :title="t('team.editor.templateClose')"
-          @click="previewTemplateId = null"
+          @click="closePreview"
         >
           <X :size="14" />
         </button>
@@ -1196,6 +1234,8 @@ onBeforeUnmount(onBeforeUnmountCleanup);
           <span>{{ role.responsibility }}</span>
         </li>
       </ul>
+      <p v-if="templateFeedback" class="tr-hint" data-test="team-roster-template-feedback" role="status">{{ templateFeedback }}</p>
+      <p v-if="templateError" class="tr-error" data-test="team-roster-template-error" role="alert">{{ templateError }}</p>
       <button
         type="button"
         class="tr-primary tr-preview-use"
@@ -1423,22 +1463,25 @@ onBeforeUnmount(onBeforeUnmountCleanup);
     <p v-if="success && !conflict" class="tr-success" data-test="team-roster-success" role="status">{{ success }}</p>
 
     <div class="tr-actions">
+      <div class="tr-actions-secondary">
+        <button
+          type="button"
+          class="tr-secondary is-danger"
+          data-test="team-roster-clear"
+          :disabled="saving || !draft.length"
+          @click="clearDraft"
+        >{{ t("team.roster.clear") }}</button>
+        <button
+          v-if="applyUndo"
+          type="button"
+          class="tr-secondary"
+          data-test="team-roster-undo-apply"
+          :disabled="saving"
+          @click="undoApply"
+        >{{ t("team.editor.undoApply") }}</button>
+      </div>
       <button
-        type="button"
-        class="tr-secondary"
-        data-test="team-roster-clear"
-        :disabled="saving || !draft.length"
-        @click="clearDraft"
-      >{{ t("team.roster.clear") }}</button>
-      <button
-        v-if="applyUndo"
-        type="button"
-        class="tr-secondary"
-        data-test="team-roster-undo-apply"
-        :disabled="saving"
-        @click="undoApply"
-      >{{ t("team.editor.undoApply") }}</button>
-      <button
+        ref="saveButton"
         type="button"
         class="tr-primary"
         data-test="team-roster-save"
@@ -2242,6 +2285,13 @@ onBeforeUnmount(onBeforeUnmountCleanup);
   gap: 0.375rem;
   min-width: 0;
 }
+.tr-actions-secondary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+}
 
 .tr-primary,
 .tr-secondary {
@@ -2286,6 +2336,15 @@ onBeforeUnmount(onBeforeUnmountCleanup);
 
 .tr-secondary:hover:not(:disabled) {
   background: var(--fill-hover);
+}
+
+.tr-secondary.is-danger {
+  color: rgb(var(--c-danger-text));
+}
+
+.tr-secondary.is-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, rgb(var(--c-danger-text)) 7%, transparent);
+  border-color: color-mix(in srgb, rgb(var(--c-danger-text)) 30%, var(--hairline));
 }
 
 .tr-boundary {
@@ -2353,13 +2412,26 @@ onBeforeUnmount(onBeforeUnmountCleanup);
   .tr-template-cards {
     grid-template-columns: 1fr;
   }
+}
 
+@media (max-width: 480px) {
   .tr-actions {
+    display: grid;
+    grid-template-columns: 1fr;
     justify-content: stretch;
+    gap: 0.5rem;
   }
 
-  .tr-actions .tr-primary,
-  .tr-actions .tr-secondary {
+  .tr-actions-secondary {
+    padding-bottom: 0.5rem;
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .tr-actions .tr-primary {
+    width: 100%;
+  }
+
+  .tr-actions-secondary .tr-secondary {
     flex: 1 1 auto;
   }
 }

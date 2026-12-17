@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-vue-next";
 import type { FlowBoardRole, TeamFlowDetail } from "../../team-flow-model";
+import { confirm } from "../../../lib/use-confirm";
 import {
   addFlowDependency,
   addFlowTask,
@@ -556,6 +557,20 @@ function resetDraft(): void {
   loadFromSaved(savedFlow.value, null, true);
   emit("discard");
   announce("team.flowEditor.discarded");
+}
+
+/** A permanent draft discard asks first; cancelling keeps every edit. */
+async function requestDiscard(): Promise<void> {
+  if (locked.value || !dirty.value) return;
+  const accepted = await confirm({
+    title: t("team.flowEditor.discardConfirmTitle"),
+    message: t("team.flowEditor.discardConfirmBody"),
+    confirmLabel: t("team.flowEditor.discardConfirmAction"),
+    cancelLabel: t("team.flowEditor.cancel"),
+    tone: "danger",
+  });
+  if (!accepted || locked.value) return;
+  resetDraft();
 }
 
 /**
@@ -1171,7 +1186,7 @@ defineExpose({
           class="flow-editor-button"
           data-test="team-flow-editor-discard"
           :disabled="locked || !dirty"
-          @click="resetDraft"
+          @click="requestDiscard"
         >
           {{ t("team.flowEditor.discard") }}
         </button>

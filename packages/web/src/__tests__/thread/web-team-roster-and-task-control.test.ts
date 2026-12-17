@@ -712,6 +712,51 @@ describe("team roster editor", () => {
     wrapper.unmount();
   });
 
+  it("keeps template feedback inline, focuses Apply after using a template, and reports duplicates", async () => {
+    const fixture = setup({
+      settings: { teamRoster: [{ id: "developer", title: "Developer", responsibility: "Old duty" }] },
+    });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    await wrapper.get('[data-test="team-roster-formation-fast-pair"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-template-use"]').trigger("click");
+    await settle();
+    expect(fixture.updates).toHaveLength(0);
+    expect(document.activeElement).toBe(wrapper.get('[data-test="team-roster-save"]').element);
+    expect(wrapper.get('[data-test="team-roster-success"]').text()).toContain("Added 1 role");
+    expect(wrapper.find('[data-test="team-roster-preview"]').exists()).toBe(false);
+
+    await wrapper.get('[data-test="team-roster-formation-fast-pair"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-template-use"]').trigger("click");
+    await settle();
+    expect(wrapper.find('[data-test="team-roster-preview"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="team-roster-template-feedback"]').text()).toContain("already");
+    expect(wrapper.findAll('[data-test="team-roster-member"]')).toHaveLength(2);
+    wrapper.unmount();
+  });
+
+  it("keeps over-limit template feedback inside the preview instead of the page bottom", async () => {
+    const seven = Array.from({ length: 7 }, (_, index) => ({
+      id: `member-${index + 1}`,
+      title: `Member ${index + 1}`,
+      responsibility: `Owns area ${index + 1}`,
+    }));
+    const fixture = setup({ settings: { teamRoster: seven } });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    await wrapper.get('[data-test="team-roster-formation-fast-pair"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-template-use"]').trigger("click");
+    await settle();
+    expect(wrapper.find('[data-test="team-roster-preview"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="team-roster-template-error"]').text()).toContain("at most 8");
+    expect(wrapper.find('[data-test="team-roster-error"]').exists()).toBe(false);
+    expect(wrapper.findAll('[data-test="team-roster-member"]')).toHaveLength(7);
+    wrapper.unmount();
+  });
+
   it("persists a local draft across close and remount, restores it, and discards on request", async () => {
     const saved = { teamRoster: [{ id: "developer", title: "Developer", responsibility: "Old duty" }] };
     const first = setup({ settings: saved });

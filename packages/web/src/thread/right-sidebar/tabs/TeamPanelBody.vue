@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { RefreshCw, UsersRound } from "lucide-vue-next";
 import type { Thread, Workspace } from "@ganglion/xacpx-relay-protocol";
@@ -119,6 +119,8 @@ const previewError = ref("");
 const runningFlowId = ref<string | null>(null);
 const confirmingFlowId = ref<string | null>(null);
 const deletingFlowId = ref<string | null>(null);
+const panelRoot = ref<HTMLElement | null>(null);
+const flowEditorHost = ref<HTMLElement | null>(null);
 const flowEditorRef = ref<InstanceType<typeof TeamFlowEditor> | null>(null);
 const editorOpen = ref(false);
 const editorLoading = ref(false);
@@ -139,6 +141,7 @@ let editorLoadEpoch = 0;
 let editorSaveEpoch = 0;
 let editorReloadEpoch = 0;
 let editorApplyingClean = false;
+let editorReturnFlowId: string | null = null;
 /** One epoch per flow action: a second action must never clear another's busy flag. */
 let flowsEpoch = 0;
 let saveEpoch = 0;
@@ -521,6 +524,7 @@ function resetFlowEditorState(): void {
   editorReloading.value = false;
   editorReloadError.value = "";
   editorApplyingClean = false;
+  editorReturnFlowId = null;
 }
 
 function resetTaskActionState(): void {
@@ -778,6 +782,8 @@ async function submitSaveFlow(): Promise<void> {
       editorFlow.value = saved;
       editorDraft.value = createFlowDraft(saved);
       editorRestoredDraft.value = null;
+      editorReturnFlowId = saved.flowId;
+      focusFlowEditorHost();
     }
     await loadFlows();
   } catch (error) {
@@ -972,6 +978,44 @@ function editorContextCurrent(
     && editorTargetFlowId.value === flowId;
 }
 
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined"
+    && typeof window.matchMedia === "function"
+    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function revealAndFocus(target: HTMLElement | null, block: ScrollLogicalPosition = "nearest"): void {
+  if (!target) return;
+  target.scrollIntoView?.({ block, inline: "nearest", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+  target.focus({ preventScroll: true });
+}
+
+function focusFlowEditorHost(): void {
+  void nextTick(() => {
+    if (!editorOpen.value) return;
+    revealAndFocus(flowEditorHost.value, "start");
+  });
+}
+
+function focusFlowEntry(flowId: string | null): void {
+  const key = currentScopeKey();
+  void nextTick(() => {
+    if (editorOpen.value || currentScopeKey() !== key) return;
+    const editButtons = Array.from(panelRoot.value?.querySelectorAll<HTMLElement>('[data-test="team-flow-edit"]') ?? []);
+    const target = (flowId ? editButtons.find((button) => button.dataset.flowId === flowId) : null)
+      ?? panelRoot.value?.querySelector<HTMLElement>('[data-test="team-flow-save-open"]')
+      ?? panelRoot.value?.querySelector<HTMLElement>('[data-test="team-flows-refresh"]')
+      ?? null;
+    revealAndFocus(target, "nearest");
+  });
+}
+
+function flowHasUnsavedDraft(flowId: string): boolean {
+  if (editorIsFor(flowId) && editorDirty.value) return true;
+  if (!props.scope) return false;
+  return Boolean(readStoredFlowDraft(accountNamespace.value, currentScopeKey(), flowId));
+}
+
 function flowEditorSaveError(error: unknown): string {
   const code = rpcCode(error).toLowerCase();
   if (code === "unknown-rpc" || code === "plugin-disabled" || code === "method-not-found") {
@@ -1000,6 +1044,7 @@ async function openFlowEditor(flowId: string): Promise<void> {
   editorOpen.value = true;
   editorLoading.value = true;
   editorTargetFlowId.value = flowId;
+  editorReturnFlowId = flowId;
   editorError.value = "";
   editorFlow.value = null;
   editorRestoredDraft.value = null;
@@ -1010,6 +1055,7 @@ async function openFlowEditor(flowId: string): Promise<void> {
   editorVersionConflict.value = null;
   editorReloading.value = false;
   editorReloadError.value = "";
+  focusFlowEditorHost();
   const routing = props.store.isConfirmedRelay() ? { instanceId: scope.instanceId } : undefined;
   try {
     const result = await props.store.rpc<{ flow?: unknown }>("plugin.team.flow.get", {
@@ -1052,7 +1098,9 @@ function editorIsFor(flowId: string): boolean {
 
 function closeFlowEditor(): void {
   if (editorSaving.value) return;
+  const flowId = editorReturnFlowId ?? editorFlow.value?.flowId ?? editorTargetFlowId.value;
   resetFlowEditorState();
+  focusFlowEntry(flowId);
 }
 
 function toggleFlowEditor(flowId: string): void {
@@ -1732,7 +1780,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="team-panel thin-scroll" data-test="team-panel" :data-tab-id="tabId">
+  <div ref="panelRoot" class="team-panel thin-scroll" data-test="team-panel" :data-tab-id="tabId">
     <header class="team-panel-head">
       <div class="team-panel-title">
         <span class="team-panel-mark" aria-hidden="true"><UsersRound :size="16" /></span>
@@ -1867,7 +1915,16 @@ onBeforeUnmount(() => {
           <section v-if="enabled && !hasPlan && !activeGoal" class="team-card team-ready" data-test="team-ready">
             <div class="team-ready-head">
               <h3>{{ t("team.readyTitle") }}</h3>
-              <button type="button" class="team-icon-button" data-test="team-refresh" :disabled="goalsLoading" :aria-label="t('team.refresh')" :title="t('team.refresh')" @click="refresh">
+              <button
+                type="button"
+                class="team-icon-button"
+                data-test="team-refresh"
+                :disabled="goalsLoading"
+                :aria-busy="goalsLoading ? 'true' : undefined"
+                :aria-label="t('team.refresh')"
+                :title="t('team.refresh')"
+                @click="refresh"
+              >
                 <RefreshCw :size="14" :class="{ 'is-spinning': goalsLoading }" aria-hidden="true" />
               </button>
             </div>
@@ -1887,7 +1944,16 @@ onBeforeUnmount(() => {
                   <strong>{{ goalProjectLabel }}</strong>
                 </p>
               </div>
-              <button type="button" class="team-icon-button" data-test="team-refresh" :aria-label="t('team.refresh')" :title="t('team.refresh')" :disabled="goalsLoading" @click="refresh">
+              <button
+                type="button"
+                class="team-icon-button"
+                data-test="team-refresh"
+                :aria-label="t('team.refresh')"
+                :title="t('team.refresh')"
+                :disabled="goalsLoading"
+                :aria-busy="goalsLoading ? 'true' : undefined"
+                @click="refresh"
+              >
                 <RefreshCw :size="14" :class="{ 'is-spinning': goalsLoading }" aria-hidden="true" />
               </button>
             </header>
@@ -2091,6 +2157,7 @@ onBeforeUnmount(() => {
               :aria-label="t('team.refresh')"
               :title="t('team.refresh')"
               :disabled="flowsLoading"
+              :aria-busy="flowsLoading ? 'true' : undefined"
               @click="loadFlows"
             >
               <RefreshCw :size="14" :class="{ 'is-spinning': flowsLoading }" aria-hidden="true" />
@@ -2098,9 +2165,14 @@ onBeforeUnmount(() => {
           </header>
           <section
             v-if="editorOpen"
+            ref="flowEditorHost"
             class="team-flow-editor-host"
             data-test="team-flow-editor-host"
             :data-flow-id="editorFlow?.flowId ?? editorTargetFlowId ?? ''"
+            tabindex="-1"
+            :aria-label="editorHostName
+              ? `${t('team.flowEditor.title')}: ${editorHostName}`
+              : t('team.flowEditor.title')"
           >
             <header class="team-flow-editor-host-head">
               <div class="team-flow-editor-host-title">
@@ -2166,12 +2238,18 @@ onBeforeUnmount(() => {
               <p class="team-flow-card-meta">
                 <span data-test="team-flow-card-nodes">{{ t("team.flow.nodesShort", { count: flow.taskCount }) }}</span>
                 <span data-test="team-flow-card-roles">{{ t("team.flow.rolesShort", { count: flow.roleCount }) }}</span>
+                <span
+                  v-if="!editorIsFor(flow.flowId) && flowHasUnsavedDraft(flow.flowId)"
+                  class="team-flow-draft-badge"
+                  data-test="team-flow-draft-badge"
+                >{{ t("team.flow.draftBadge") }}</span>
               </p>
               <div class="team-flow-card-actions">
                 <button
                   type="button"
                   class="team-inline-action"
                   data-test="team-flow-edit"
+                  :data-flow-id="flow.flowId"
                   :aria-pressed="editorIsFor(flow.flowId)"
                   :disabled="editorSaving || editorLoading || editorReloading"
                   @click="toggleFlowEditor(flow.flowId)"
@@ -2205,7 +2283,7 @@ onBeforeUnmount(() => {
               <p v-else-if="runProjectHint" class="team-hint is-warning" data-test="team-flow-run-hint">{{ runProjectHint }}</p>
 
               <div v-if="confirmingFlowId === flow.flowId" class="team-flow-confirm" data-test="team-flow-delete-confirm">
-                <p>{{ t("team.flow.deleteConfirm") }}</p>
+                <p data-test="team-flow-delete-confirm-text">{{ flowHasUnsavedDraft(flow.flowId) ? t("team.flow.deleteConfirmWithDraft") : t("team.flow.deleteConfirm") }}</p>
                 <div class="team-flow-form-actions">
                   <button type="button" class="team-inline-action" data-test="team-flow-delete-cancel" :disabled="deletingFlowId === flow.flowId" @click="cancelDeleteFlow">
                     {{ t("team.flow.deleteCancel") }}
@@ -2396,6 +2474,7 @@ onBeforeUnmount(() => {
 .team-icon-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .team-icon-button:disabled { opacity: 0.5; cursor: default; }
 .team-icon-button svg.is-spinning { animation: team-spin 0.9s linear infinite; }
+.team-icon-button[aria-busy="true"] { opacity: 0.55; }
 @keyframes team-spin { to { transform: rotate(360deg); } }
 .team-ready-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
 .team-ready h3 { margin: 0; font-size: 0.875rem; }
@@ -2427,7 +2506,8 @@ onBeforeUnmount(() => {
 .team-load-error { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
 .team-load-error p { margin: 0; color: var(--danger); font-size: 0.75rem; line-height: 1.45; }
 .team-flow { display: grid; gap: 0.5rem; min-width: 0; }
-.team-flow-editor-host { display: grid; gap: 0.5rem; min-width: 0; border: 1px solid var(--hairline); border-radius: 0.75rem; background: var(--raised); padding: 0.625rem; }
+.team-flow-editor-host { display: grid; gap: 0.5rem; min-width: 0; border: 1px solid var(--hairline); border-radius: 0.75rem; background: var(--raised); padding: 0.625rem; scroll-margin-top: 0.5rem; }
+.team-flow-editor-host:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .team-flow-editor-host-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.5rem; min-width: 0; }
 .team-flow-editor-host-title { display: grid; gap: 0.125rem; min-width: 0; }
 .team-flow-editor-kicker { color: var(--fg-muted); font-size: 0.6875rem; letter-spacing: 0.04em; text-transform: uppercase; }
@@ -2464,7 +2544,8 @@ onBeforeUnmount(() => {
 .team-flow-card-head strong { min-width: 0; font-size: 0.8125rem; font-weight: 600; overflow-wrap: anywhere; }
 .team-flow-card-state { flex: none; color: var(--fg-muted); font-size: 0.6875rem; }
 .team-flow-card-desc { margin: 0; color: var(--fg-muted); font-size: 0.75rem; line-height: 1.45; }
-.team-flow-card-meta { display: flex; flex-wrap: wrap; gap: 0.375rem; margin: 0; color: var(--fg-muted); font-size: 0.6875rem; }
+.team-flow-card-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem; margin: 0; color: var(--fg-muted); font-size: 0.6875rem; }
+.team-flow-draft-badge { border-radius: 999px; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); padding: 0.0625rem 0.375rem; font-weight: 600; }
 .team-flow-card-actions { display: flex; flex-wrap: wrap; gap: 0.25rem; align-items: center; }
 .team-flow-card-actions .team-inline-button { background: var(--fill-hover); padding: 0.25rem 0.5rem; }
 .team-flow-confirm { display: grid; gap: 0.375rem; border-radius: 0.5rem; background: var(--fill-hover); padding: 0.5rem; }
@@ -2603,7 +2684,16 @@ onBeforeUnmount(() => {
   .team-panel { padding: 0.625rem 0.625rem 0.875rem; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .team-mode-action { transition: none; }
-  .team-icon-button svg.is-spinning, .team-inline-button svg.is-spinning { animation: none; }
+  .team-panel *,
+  .team-panel *::before,
+  .team-panel *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  .team-inline-button:active,
+  .team-icon-button:active,
+  .team-mode-action:active {
+    transform: none;
+  }
 }
 </style>
