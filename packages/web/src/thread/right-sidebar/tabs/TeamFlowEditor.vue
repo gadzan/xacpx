@@ -601,11 +601,114 @@ let connectPointer: {
   sourceId: string;
   startX: number;
   startY: number;
+  x: number;
+  y: number;
   active: boolean;
   portX: number;
   portY: number;
+  sourcePort: HTMLElement;
+  scroll: HTMLElement | null;
 } | null = null;
 let suppressConnectClick = false;
+
+/** Height of the visible top/bottom scroll hot zones for a held connection. */
+const CONNECT_SCROLL_EDGE_PX = 32;
+const CONNECT_SCROLL_MIN_SPEED = 0.16;
+const CONNECT_SCROLL_SPEED_RANGE = 0.52;
+let connectScrollFrame = 0;
+let connectScrollLastAt = 0;
+
+interface ConnectScrollEdge {
+  container: HTMLElement;
+  direction: -1 | 1;
+  strength: number;
+}
+
+function scrollableAncestorFor(element: HTMLElement): HTMLElement | null {
+  for (let node = element.parentElement; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
+    const style = window.getComputedStyle(node);
+    if ((style.overflowY === "auto" || style.overflowY === "scroll")
+      && node.scrollHeight > node.clientHeight + 1) {
+      return node;
+    }
+  }
+  const root = document.scrollingElement;
+  return root instanceof HTMLElement && root.scrollHeight > root.clientHeight + 1 ? root : null;
+}
+
+function connectEdge(): ConnectScrollEdge | null {
+  const state = connectPointer;
+  const container = state?.scroll;
+  if (!state?.active || !container?.isConnected) return null;
+  const rect = container.getBoundingClientRect();
+  if (state.x < rect.left || state.x > rect.right) return null;
+  const top = Math.max(rect.top, 0);
+  const bottom = Math.min(rect.bottom, window.innerHeight);
+  if (bottom <= top) return null;
+  const edge = Math.min(CONNECT_SCROLL_EDGE_PX, Math.max(16, (bottom - top) / 4));
+  if (state.y >= top && state.y <= top + edge) {
+    return { container, direction: -1, strength: 1 - Math.max(0, state.y - top) / edge };
+  }
+  if (state.y >= bottom - edge && state.y <= bottom) {
+    return { container, direction: 1, strength: 1 - Math.max(0, bottom - state.y) / edge };
+  }
+  return null;
+}
+
+function connectScrollableEdge(): ConnectScrollEdge | null {
+  const edge = connectEdge();
+  if (!edge) return null;
+  const { container, direction } = edge;
+  if (direction < 0 && container.scrollTop <= 0) return null;
+  if (direction > 0 && container.scrollTop + container.clientHeight >= container.scrollHeight - 1) return null;
+  return edge;
+}
+
+function stopConnectEdgeScroll(): void {
+  if (connectScrollFrame) window.cancelAnimationFrame(connectScrollFrame);
+  connectScrollFrame = 0;
+  connectScrollLastAt = 0;
+}
+
+function paintConnectPreview(state: typeof connectPointer): void {
+  if (!state?.active || !state.sourcePort.isConnected) return;
+  const rect = state.sourcePort.getBoundingClientRect();
+  state.portX = rect.left + rect.width / 2;
+  state.portY = rect.top + rect.height / 2;
+  connectPreview.value = {
+    x1: state.portX,
+    y1: state.portY,
+    x2: state.x,
+    y2: state.y,
+  };
+}
+
+function runConnectEdgeScroll(frameAt: number): void {
+  connectScrollFrame = 0;
+  const edge = connectScrollableEdge();
+  if (!edge) {
+    connectScrollLastAt = 0;
+    return;
+  }
+  const elapsed = connectScrollLastAt ? Math.min(32, Math.max(0, frameAt - connectScrollLastAt)) : 0;
+  connectScrollLastAt = frameAt;
+  if (elapsed > 0) {
+    const speed = CONNECT_SCROLL_MIN_SPEED + edge.strength * CONNECT_SCROLL_SPEED_RANGE;
+    edge.container.scrollTop += edge.direction * speed * elapsed;
+    paintConnectPreview(connectPointer);
+  }
+  if (connectScrollableEdge()) connectScrollFrame = window.requestAnimationFrame(runConnectEdgeScroll);
+}
+
+function updateConnectEdgeScroll(): void {
+  if (!connectScrollableEdge()) {
+    stopConnectEdgeScroll();
+    return;
+  }
+  if (connectScrollFrame) return;
+  connectScrollLastAt = 0;
+  connectScrollFrame = window.requestAnimationFrame(runConnectEdgeScroll);
+}
 
 function taskIdFromPoint(x: number, y: number): string | null {
   if (typeof document.elementFromPoint !== "function") return null;
@@ -661,6 +764,7 @@ function cancelConnection(announceCancel = false): void {
 }
 
 function cleanupConnectPointer(): void {
+  stopConnectEdgeScroll();
   connectPointer = null;
   window.removeEventListener("pointermove", onConnectPointerMove);
   window.removeEventListener("pointerup", onConnectPointerUp);
@@ -697,9 +801,13 @@ function onConnectPointerDown(task: FlowDraftTask, event: PointerEvent): void {
     sourceId: task.id,
     startX: event.clientX,
     startY: event.clientY,
+    x: event.clientX,
+    y: event.clientY,
     active: false,
     portX: rect.left + rect.width / 2,
     portY: rect.top + rect.height / 2,
+    sourcePort: port,
+    scroll: scrollableAncestorFor(port),
   };
   window.addEventListener("pointermove", onConnectPointerMove);
   window.addEventListener("pointerup", onConnectPointerUp);
@@ -710,25 +818,30 @@ function onConnectPointerDown(task: FlowDraftTask, event: PointerEvent): void {
 function onConnectPointerMove(event: PointerEvent): void {
   const state = connectPointer;
   if (!state || event.pointerId !== state.pointerId) return;
+  state.x = event.clientX;
+  state.y = event.clientY;
   if (!state.active && Math.hypot(event.clientX - state.startX, event.clientY - state.startY) < 4) return;
   state.active = true;
-  connectPreview.value = {
-    x1: state.portX,
-    y1: state.portY,
-    x2: event.clientX,
-    y2: event.clientY,
-  };
+  paintConnectPreview(state);
+  updateConnectEdgeScroll();
 }
 
 function onConnectPointerUp(event: PointerEvent): void {
   const state = connectPointer;
   if (!state || event.pointerId !== state.pointerId) return;
+  state.x = event.clientX;
+  state.y = event.clientY;
   const active = state.active;
+  const releasedAtEdge = active && connectEdge() !== null;
   cleanupConnectPointer();
   connectPreview.value = null;
   if (!active) return;
   suppressConnectClick = true;
   window.setTimeout(() => { suppressConnectClick = false; }, 0);
+  if (releasedAtEdge) {
+    cancelConnection(true);
+    return;
+  }
   const targetId = taskIdFromPoint(event.clientX, event.clientY);
   if (!targetId) {
     cancelConnection(true);
