@@ -227,6 +227,7 @@ export async function buildApp(
         configStore,
         ...(engine ? { runtime: { createEngine: () => engine } } : {}),
         channels: (channel?.ids?.() ?? []).map((id) => ({ id })),
+        getRemoteTransport: () => remoteExecutionState.transport,
       })
     : undefined;
   if (kernel) channel?.setRpcGateway?.(kernel.rpcGateway);

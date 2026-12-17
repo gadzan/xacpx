@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { EnginePromptInput } from "../../../src/bridge/engine/runtime-engine-contract";
+import type { Claim } from "../../../src/threads/types";
 import { createXacpxKernel, type CreateXacpxKernelOptions } from "../../../src/kernel/index";
 import type { XacpxKernel } from "../../../src/kernel/context";
 import { DbPlugin } from "../../../src/threads/plugin/db-plugin";
@@ -65,6 +66,18 @@ async function waitTerminal(kernel: XacpxKernel, threadId: string, runId: string
     await Bun.sleep(5);
   }
   throw new Error("turn did not become terminal");
+}
+
+async function waitInteractionClosed(kernel: XacpxKernel, id: string): Promise<boolean> {
+  for (let index = 0; index < 400; index += 1) {
+    const result = await kernel.rpc.dispatch("interactions.list", { instanceId: "i1" }) as {
+      interactions: Array<{ id: string; status: string }>;
+    };
+    const entry = result.interactions.find((interaction) => interaction.id === id);
+    if (entry !== undefined && entry.status !== "open") return true;
+    await Bun.sleep(5);
+  }
+  return false;
 }
 
 async function waitOpenInteraction(kernel: XacpxKernel, id: string) {
@@ -331,6 +344,61 @@ test("cancelled interactions are closed and no longer answerable", async () => {
   await expect(kernel.rpc.dispatch("interactions.respond", { instanceId: "i1", interactionId: "perm-cancel", answer: "allow_once" }))
     .rejects.toThrow("interaction is no longer open");
   await waitTerminal(kernel, threadId, sent.turn.id);
+});
+
+test("settling one group member keeps another member's pending permission open and answerable", async () => {
+  let releaseAlpha: (() => void) | undefined;
+  const alphaGate = new Promise<void>((resolve) => { releaseAlpha = resolve; });
+  let betaOutcome: string | undefined;
+  const engine: Record<string, unknown> = runtimeEngine({
+    prompt: async (input: EnginePromptInput) => {
+      if (input.agent === "beta") {
+        const answer = await (engine.options as { onPermissionRequest: (payload: unknown) => Promise<{ outcome?: string }> }).onPermissionRequest({
+          logicalSessionId: input.logicalSessionId,
+          interactionId: input.interactionId,
+          requestId: "perm-beta-shared-turn",
+          title: "Allow beta tool?",
+        });
+        betaOutcome = answer.outcome;
+        return { text: "beta done" };
+      }
+      await alphaGate;
+      return { text: "alpha done" };
+    },
+  });
+  engine.options = { onPermissionRequest: async () => ({ outcome: "reject_once" }) };
+  const { kernel } = await setup(engine, { maxConcurrent: 2 });
+  const created = await kernel.rpc.dispatch("threads.create", { instanceId: "i1", kind: "group", agent: "alpha" }) as { thread: { id: string } };
+  const threadId = created.thread.id;
+  await kernel.rpc.dispatch("participants.mutate", { instanceId: "i1", threadId, action: "add", botId: "beta" });
+  await kernel.rpc.dispatch("policies.update", { instanceId: "i1", threadId, collaboration: "roundtable" });
+  const sent = await send(kernel, threadId, "shared turn", "shared-permission-1");
+  await waitOpenInteraction(kernel, "perm-beta-shared-turn");
+  const opened = await kernel.rpc.dispatch("interactions.list", { instanceId: "i1" }) as {
+    interactions: Array<{ id: string; workItemId?: string; status: string }>;
+  };
+  const betaInteraction = opened.interactions.find((entry) => entry.id === "perm-beta-shared-turn");
+  expect(betaInteraction?.status).toBe("open");
+  releaseAlpha?.();
+  let alphaSettled = false;
+  for (let index = 0; index < 400 && !alphaSettled; index += 1) {
+    const timeline = await kernel.rpc.dispatch("threads.timeline.get", { instanceId: "i1", threadId, afterSeq: 0, limit: 200 }) as {
+      events: Array<{ workItemId?: string; payload?: Record<string, unknown> }>;
+    };
+    alphaSettled = timeline.events.some((event) => event.payload?.action === "turn.settled" && event.workItemId !== betaInteraction?.workItemId);
+    if (!alphaSettled) await Bun.sleep(5);
+  }
+  expect(alphaSettled).toBe(true);
+  const afterAlpha = await kernel.rpc.dispatch("interactions.list", { instanceId: "i1" }) as {
+    interactions: Array<{ id: string; status: string }>;
+  };
+  expect(afterAlpha.interactions.find((entry) => entry.id === "perm-beta-shared-turn")?.status).toBe("open");
+  expect(betaOutcome).toBeUndefined();
+  const running = await kernel.rpc.dispatch("turns.runs.get", { instanceId: "i1", threadId, runId: sent.turn.id }) as { turn: { state: string } };
+  expect(running.turn.state).toBe("running");
+  await kernel.rpc.dispatch("interactions.respond", { instanceId: "i1", interactionId: "perm-beta-shared-turn", answer: "allow_once" });
+  await waitTerminal(kernel, threadId, sent.turn.id);
+  expect(betaOutcome).toBe("allow_once");
 });
 
 test("expired permission interactions are closed and removed from pending", async () => {
@@ -1097,4 +1165,338 @@ test("turns.cancel of the last queued item clears queue_paused so the next send 
   await waitTerminal(kernel, threadId, gate.turn.id);
   await waitTerminal(kernel, threadId, after.turn.id);
   expect(received).toContain("after turns.cancel heal");
+});
+
+test("a failed settlement closes its own pending question and rejects a late answer", async () => {
+  const engine: Record<string, unknown> = runtimeEngine({
+    prompt: async (input: EnginePromptInput) => {
+      void (engine.options as { onElicitationRequest: (payload: unknown) => Promise<unknown> }).onElicitationRequest({
+        logicalSessionId: input.logicalSessionId,
+        interactionId: input.interactionId,
+        elicitationRequestId: "elicit-failed-turn",
+      });
+      await Bun.sleep(20);
+      throw new Error("turn failed while waiting for the question");
+    },
+  });
+  engine.options = { onElicitationRequest: async () => ({ action: "cancel" }) };
+  const { kernel } = await setup(engine);
+  const threadId = await createThread(kernel);
+  const sent = await send(kernel, threadId, "fail with question", "failed-question-1");
+  await waitOpenInteraction(kernel, "elicit-failed-turn");
+  await waitTerminal(kernel, threadId, sent.turn.id);
+  const listed = await kernel.rpc.dispatch("interactions.list", { instanceId: "i1" }) as {
+    interactions: Array<{ id: string; status: string }>;
+  };
+  expect(listed.interactions.find((entry) => entry.id === "elicit-failed-turn")?.status).toBe("cancelled");
+  await expect(kernel.rpc.dispatch("interactions.respond", {
+    instanceId: "i1",
+    interactionId: "elicit-failed-turn",
+    answer: "late-answer",
+  })).rejects.toThrow("interaction is no longer open");
+});
+
+test("a stale settle rejected by the claim guard leaves the active interaction open", async () => {
+  let outcome: string | undefined;
+  const engine: Record<string, unknown> = runtimeEngine({
+    prompt: async (input: EnginePromptInput) => {
+      const answer = await (engine.options as { onPermissionRequest: (payload: unknown) => Promise<{ outcome?: string }> }).onPermissionRequest({
+        logicalSessionId: input.logicalSessionId,
+        interactionId: input.interactionId,
+        requestId: "perm-stale-settle",
+        title: "Still active?",
+      });
+      outcome = answer.outcome;
+      return { text: "ok" };
+    },
+  });
+  engine.options = { onPermissionRequest: async () => ({ outcome: "reject_once" }) };
+  const { kernel, plugin } = await setup(engine);
+  const threadId = await createThread(kernel);
+  const sent = await send(kernel, threadId, "active", "stale-settle-1");
+  await waitOpenInteraction(kernel, "perm-stale-settle");
+  const row = plugin.db.transaction((db) => db.get<{
+    attemptId: string; workItemId: string; turnId: string; threadId: string; generation: number;
+    ownerId: string; leaseExpiresAt: string; clearEpoch: number; sideEffectClass: Claim["sideEffectClass"];
+  }>(
+    `SELECT a.id AS attemptId, a.work_item_id AS workItemId, w.turn_id AS turnId, w.thread_id AS threadId,
+            a.generation, a.owner_id AS ownerId, a.lease_expires_at AS leaseExpiresAt,
+            t.clear_epoch AS clearEpoch, a.side_effect_class AS sideEffectClass
+     FROM attempts a JOIN work_items w ON w.id = a.work_item_id JOIN turns t ON t.id = w.turn_id
+     WHERE w.turn_id = ?`,
+    [sent.turn.id],
+  ), "deferred");
+  expect(row).toBeDefined();
+  const actualClaim = row as Claim;
+  const staleClaim: Claim = { ...actualClaim, generation: actualClaim.generation - 1 };
+  const scheduler = plugin.scheduler as unknown as {
+    executionContext(claim: Claim, started?: unknown): unknown;
+    settle(claim: Claim, info: unknown, status: "completed" | "failed", result: unknown): Promise<void>;
+  };
+  const info = scheduler.executionContext(staleClaim);
+  expect(info).toBeDefined();
+  await scheduler.settle(staleClaim, info, "completed", { text: "stale completion" });
+  await Bun.sleep(20);
+  const listed = await kernel.rpc.dispatch("interactions.list", { instanceId: "i1" }) as {
+    interactions: Array<{ id: string; status: string }>;
+  };
+  expect(listed.interactions.find((entry) => entry.id === "perm-stale-settle")?.status).toBe("open");
+  await kernel.rpc.dispatch("interactions.respond", { instanceId: "i1", interactionId: "perm-stale-settle", answer: "allow_once" });
+  await waitTerminal(kernel, threadId, sent.turn.id);
+  expect(outcome).toBe("allow_once");
+});
+
+test("a late settlement from an older attempt of the same work item leaves the new attempt's interaction open", async () => {
+  const engine: Record<string, unknown> = runtimeEngine({
+    prompt: async (input: EnginePromptInput) => {
+      await (engine.options as { onPermissionRequest: (payload: unknown) => Promise<unknown> }).onPermissionRequest({
+        logicalSessionId: input.logicalSessionId,
+        interactionId: input.interactionId,
+        requestId: "perm-old-attempt",
+        title: "Old attempt question",
+      });
+      return { text: "ok" };
+    },
+  });
+  engine.options = { onPermissionRequest: async () => ({ outcome: "reject_once" }) };
+  const { kernel, plugin } = await setup(engine);
+  const threadId = await createThread(kernel);
+  const sent = await send(kernel, threadId, "same work retry", "old-attempt-1");
+  await waitOpenInteraction(kernel, "perm-old-attempt");
+  const row = plugin.db.transaction((db) => db.get<{
+    attemptId: string; workItemId: string; turnId: string; threadId: string; generation: number;
+    ownerId: string; leaseExpiresAt: string; clearEpoch: number; sideEffectClass: Claim["sideEffectClass"];
+  }>(
+    `SELECT a.id AS attemptId, a.work_item_id AS workItemId, w.turn_id AS turnId, w.thread_id AS threadId,
+            a.generation, a.owner_id AS ownerId, a.lease_expires_at AS leaseExpiresAt,
+            t.clear_epoch AS clearEpoch, a.side_effect_class AS sideEffectClass
+     FROM attempts a JOIN work_items w ON w.id = a.work_item_id JOIN turns t ON t.id = w.turn_id
+     WHERE w.turn_id = ?`,
+    [sent.turn.id],
+  ), "deferred");
+  expect(row).toBeDefined();
+  const oldClaim = row as Claim;
+  const scheduler = plugin.scheduler as unknown as {
+    executionContext(claim: Claim, started?: unknown): unknown;
+    settle(claim: Claim, info: unknown, status: "completed" | "failed", result: unknown): Promise<void>;
+    openInteraction(info: unknown, kind: "permission", prompt: string, id: string, timeoutMs: number): Promise<unknown>;
+  };
+  const oldInfo = scheduler.executionContext(oldClaim);
+  expect(oldInfo).toBeDefined();
+  plugin.db.transaction((db) => {
+    const timestamp = new Date().toISOString();
+    db.run("UPDATE attempts SET status = 'pending', owner_id = NULL, lease_expires_at = NULL, generation = generation + 1, updated_at = ? WHERE id = ?", [timestamp, oldClaim.attemptId]);
+    db.run("UPDATE work_items SET status = 'queued', updated_at = ? WHERE id = ?", [timestamp, oldClaim.workItemId]);
+  }, "immediate");
+  const nextClaim = plugin.core.claim("owner-next");
+  expect(nextClaim?.workItemId).toBe(oldClaim.workItemId);
+  const nextStarted = await plugin.core.start(nextClaim!);
+  const nextInfo = scheduler.executionContext(nextClaim!, nextStarted);
+  expect(nextInfo).toBeDefined();
+  const nextPending = scheduler.openInteraction(nextInfo, "permission", "New attempt question", "perm-new-attempt", 5_000);
+  await scheduler.settle(oldClaim, oldInfo, "completed", { text: "late old attempt" });
+  await Bun.sleep(20);
+  const listed = await kernel.rpc.dispatch("interactions.list", { instanceId: "i1" }) as {
+    interactions: Array<{ id: string; status: string }>;
+  };
+  expect(listed.interactions.find((entry) => entry.id === "perm-new-attempt")?.status).toBe("open");
+  await expect(kernel.rpc.dispatch("interactions.respond", {
+    instanceId: "i1",
+    interactionId: "perm-new-attempt",
+    answer: "allow_once",
+  })).resolves.toBeDefined();
+  await expect(nextPending).resolves.toBeDefined();
+  await kernel.rpc.dispatch("turns.cancel", { instanceId: "i1", threadId, runId: sent.turn.id }).catch(() => {});
+});
+
+for (const status of ["completed", "failed"] as const) {
+  test(`a recovered indeterminate attempt still closes its pending interaction when ${status} settle commits`, async () => {
+    let releasePrompt: (() => void) | undefined;
+    const promptGate = new Promise<void>((resolve) => { releasePrompt = resolve; });
+    const requestId = `perm-recovered-${status}`;
+    const engine: Record<string, unknown> = runtimeEngine({
+      prompt: async (input: EnginePromptInput) => {
+        void (engine.options as { onPermissionRequest: (payload: unknown) => Promise<unknown> }).onPermissionRequest({
+          logicalSessionId: input.logicalSessionId,
+          interactionId: input.interactionId,
+          requestId,
+          title: "Question before lease recovery",
+        });
+        await promptGate;
+        if (status === "failed") throw new Error("failed after lease recovery");
+        return { text: "completed after lease recovery" };
+      },
+    });
+    engine.options = { onPermissionRequest: async () => ({ outcome: "reject_once" }) };
+    const { kernel, plugin } = await setup(engine, { maxConcurrent: 1, leaseMs: 60_000 });
+    const threadId = await createThread(kernel);
+    const sent = await send(kernel, threadId, `recover ${status}`, `recover-${status}-1`);
+    await waitOpenInteraction(kernel, requestId);
+    expect(plugin.core.recoverExpired(new Date(Date.now() + 120_000).toISOString())).toEqual({ requeued: 0, indeterminate: 1 });
+    releasePrompt?.();
+    expect(await waitInteractionClosed(kernel, requestId)).toBe(true);
+    const listed = await kernel.rpc.dispatch("interactions.list", { instanceId: "i1" }) as {
+      interactions: Array<{ id: string; status: string }>;
+    };
+    expect(listed.interactions.find((entry) => entry.id === requestId)?.status).toBe("cancelled");
+    const timeline = await kernel.rpc.dispatch("threads.timeline.get", { instanceId: "i1", threadId, afterSeq: 0, limit: 200 }) as {
+      events: Array<{ seq: number; turnId?: string; kind: string; payload?: Record<string, unknown> }>;
+    };
+    const settledSeq = timeline.events.find((event) => event.turnId === sent.turn.id && event.payload?.action === "turn.settled")?.seq;
+    const closedSeq = timeline.events.filter((event) =>
+      event.kind === "interaction" && event.payload?.id === requestId).at(-1)?.seq;
+    expect(settledSeq).toBeDefined();
+    // The card closes in the same publish window as the terminal state: the
+    // client sees "turn finished" and "question withdrawn" together, never a
+    // stale answerable card after the turn is gone.
+    expect(closedSeq).toBeGreaterThan(settledSeq!);
+    await expect(kernel.rpc.dispatch("interactions.respond", {
+      instanceId: "i1",
+      interactionId: requestId,
+      answer: "late-answer",
+    })).rejects.toThrow("interaction is no longer open");
+  });
+}
+
+test("a requeued recovery closes the old attempt's pending interaction without touching the new generation or a sibling", async () => {
+  let releaseAlpha: (() => void) | undefined;
+  const alphaGate = new Promise<void>((resolve) => { releaseAlpha = resolve; });
+  let alphaCalls = 0;
+  let newAlphaOutcome: string | undefined;
+  let siblingOutcome: string | undefined;
+  const engine: Record<string, unknown> = runtimeEngine({
+    prompt: async (input: EnginePromptInput) => {
+      const options = engine.options as { onPermissionRequest: (payload: unknown) => Promise<{ outcome?: string }> };
+      if (input.agent === "alpha") {
+        alphaCalls += 1;
+        if (alphaCalls === 1) {
+          void options.onPermissionRequest({
+            logicalSessionId: input.logicalSessionId,
+            interactionId: input.interactionId,
+            requestId: "perm-requeue-old",
+            title: "Old attempt question",
+          });
+          await alphaGate;
+          return { text: "old alpha" };
+        }
+        const answer = await options.onPermissionRequest({
+          logicalSessionId: input.logicalSessionId,
+          interactionId: input.interactionId,
+          requestId: "perm-requeue-new",
+          title: "New attempt question",
+        });
+        newAlphaOutcome = answer.outcome;
+        return { text: "new alpha" };
+      }
+      const answer = await options.onPermissionRequest({
+        logicalSessionId: input.logicalSessionId,
+        interactionId: input.interactionId,
+        requestId: "perm-requeue-sibling",
+        title: "Sibling question",
+      });
+      siblingOutcome = answer.outcome;
+      return { text: "sibling" };
+    },
+  });
+  engine.options = { onPermissionRequest: async () => ({ outcome: "reject_once" }) };
+  const { kernel, plugin } = await setup(engine, { maxConcurrent: 2, leaseMs: 60_000 });
+  const created = await kernel.rpc.dispatch("threads.create", { instanceId: "i1", kind: "group", agent: "alpha" }) as { thread: { id: string } };
+  const threadId = created.thread.id;
+  await kernel.rpc.dispatch("participants.mutate", { instanceId: "i1", threadId, action: "add", botId: "beta" });
+  await kernel.rpc.dispatch("policies.update", { instanceId: "i1", threadId, collaboration: "roundtable" });
+  const sent = await send(kernel, threadId, "requeue with sibling", "requeue-sibling-1");
+  await waitOpenInteraction(kernel, "perm-requeue-old");
+  await waitOpenInteraction(kernel, "perm-requeue-sibling");
+  const opened = await kernel.rpc.dispatch("interactions.list", { instanceId: "i1" }) as {
+    interactions: Array<{ id: string; workItemId?: string; status: string }>;
+  };
+  const oldInteraction = opened.interactions.find((entry) => entry.id === "perm-requeue-old");
+  const siblingInteraction = opened.interactions.find((entry) => entry.id === "perm-requeue-sibling");
+  expect(oldInteraction?.workItemId).toBeDefined();
+  expect(siblingInteraction?.workItemId).toBeDefined();
+  plugin.db.transaction((db) => {
+    const attempt = db.get<{ id: string; result_json: string }>(
+      "SELECT id, result_json FROM attempts WHERE work_item_id = ? ORDER BY created_at DESC LIMIT 1",
+      [oldInteraction!.workItemId],
+    );
+    expect(attempt).toBeDefined();
+    const metadata = JSON.parse(attempt!.result_json) as Record<string, unknown>;
+    db.run("UPDATE attempts SET side_effect_class = 'read-only', result_json = ?, updated_at = ? WHERE id = ?", [
+      JSON.stringify({ ...metadata, effectProvenance: "declared-enforced" }),
+      new Date().toISOString(),
+      attempt!.id,
+    ]);
+    db.run("UPDATE attempts SET lease_expires_at = ? WHERE work_item_id = ?", [
+      new Date(Date.now() + 3_600_000).toISOString(),
+      siblingInteraction!.workItemId,
+    ]);
+  }, "immediate");
+  expect(plugin.core.recoverExpired(new Date(Date.now() + 120_000).toISOString())).toEqual({ requeued: 1, indeterminate: 0 });
+  releaseAlpha?.();
+  await waitOpenInteraction(kernel, "perm-requeue-new");
+  expect(await waitInteractionClosed(kernel, "perm-requeue-old")).toBe(true);
+  const listedOld = await kernel.rpc.dispatch("interactions.list", { instanceId: "i1" }) as {
+    interactions: Array<{ id: string; status: string }>;
+  };
+  expect(listedOld.interactions.find((entry) => entry.id === "perm-requeue-old")?.status).toBe("cancelled");
+  expect(listedOld.interactions.find((entry) => entry.id === "perm-requeue-new")?.status).toBe("open");
+  expect(listedOld.interactions.find((entry) => entry.id === "perm-requeue-sibling")?.status).toBe("open");
+  await expect(kernel.rpc.dispatch("interactions.respond", {
+    instanceId: "i1",
+    interactionId: "perm-requeue-old",
+    answer: "late-old",
+  })).rejects.toThrow("interaction is no longer open");
+  await kernel.rpc.dispatch("interactions.respond", { instanceId: "i1", interactionId: "perm-requeue-new", answer: "allow_once" });
+  await kernel.rpc.dispatch("interactions.respond", { instanceId: "i1", interactionId: "perm-requeue-sibling", answer: "allow_once" });
+  await waitTerminal(kernel, threadId, sent.turn.id);
+  expect(newAlphaOutcome).toBe("allow_once");
+  expect(siblingOutcome).toBe("allow_once");
+});
+
+test("cancelling one member keeps the sibling's pending interaction answerable", async () => {
+  const waiting = new Map<string, () => void>();
+  const outcomes = new Map<string, string | undefined>();
+  const engine: Record<string, unknown> = runtimeEngine({
+    prompt: async (input: EnginePromptInput) => {
+      const options = engine.options as { onPermissionRequest: (payload: unknown) => Promise<{ outcome?: string }> };
+      if (input.agent === "alpha") {
+        await new Promise<void>((resolve) => { waiting.set("alpha", resolve); });
+        return { text: "alpha" };
+      }
+      const answer = await options.onPermissionRequest({
+        logicalSessionId: input.logicalSessionId,
+        interactionId: input.interactionId,
+        requestId: "perm-cancel-sibling",
+        title: "Sibling still working",
+      });
+      outcomes.set("beta", answer.outcome);
+      return { text: "beta" };
+    },
+  });
+  engine.options = { onPermissionRequest: async () => ({ outcome: "reject_once" }) };
+  const { kernel, plugin } = await setup(engine, { maxConcurrent: 2 });
+  const created = await kernel.rpc.dispatch("threads.create", { instanceId: "i1", kind: "group", agent: "alpha" }) as { thread: { id: string } };
+  const threadId = created.thread.id;
+  await kernel.rpc.dispatch("participants.mutate", { instanceId: "i1", threadId, action: "add", botId: "beta" });
+  await kernel.rpc.dispatch("policies.update", { instanceId: "i1", threadId, collaboration: "roundtable" });
+  const sent = await send(kernel, threadId, "cancel one member", "cancel-sibling-1");
+  await waitOpenInteraction(kernel, "perm-cancel-sibling");
+  const listed = await kernel.rpc.dispatch("interactions.list", { instanceId: "i1" }) as {
+    interactions: Array<{ id: string; workItemId?: string; status: string }>;
+  };
+  const betaWorkItemId = listed.interactions.find((entry) => entry.id === "perm-cancel-sibling")?.workItemId;
+  expect(betaWorkItemId).toBeDefined();
+  const workItems = plugin.db.transaction((db) => db.all<{ id: string }>(
+    "SELECT id FROM work_items WHERE turn_id = ? ORDER BY round, queue_order, created_at, id", [sent.turn.id],
+  ), "deferred");
+  const alphaWorkItem = workItems.find((item) => item.id !== betaWorkItemId);
+  expect(workItems).toHaveLength(2);
+  expect(await plugin.scheduler!.cancelWorkItem(sent.turn.id, alphaWorkItem!.id)).toBe(true);
+  const afterCancel = await kernel.rpc.dispatch("interactions.list", { instanceId: "i1" }) as {
+    interactions: Array<{ id: string; status: string }>;
+  };
+  expect(afterCancel.interactions.find((entry) => entry.id === "perm-cancel-sibling")?.status).toBe("open");
+  await kernel.rpc.dispatch("interactions.respond", { instanceId: "i1", interactionId: "perm-cancel-sibling", answer: "allow_once" });
+  await waitTerminal(kernel, threadId, sent.turn.id);
+  expect(outcomes.get("beta")).toBe("allow_once");
 });

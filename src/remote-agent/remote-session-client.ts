@@ -46,6 +46,13 @@ export interface RemoteSessionClientOptions {
     method: string;
     params: Record<string, unknown>;
   }) => Promise<unknown>;
+  /** Owner authorization gate for reverse filesystem/terminal execution. */
+  authorizeReverseExecution?: (request: {
+    leaseId: string;
+    targetInstanceId: string;
+    method: string;
+    params: Record<string, unknown>;
+  }) => Promise<void> | void;
 }
 
 export interface RemotePromptTurn {
@@ -247,6 +254,15 @@ export class RemoteSessionClient {
         params: parsed.params,
       });
     }
+    if (!this.options.authorizeReverseExecution) {
+      throw new Error("REMOTE_REVERSE_EXECUTION_DENIED: reverse workspace execution is not authorized");
+    }
+    await this.options.authorizeReverseExecution({
+      leaseId: parsed.leaseId,
+      targetInstanceId: session.targetInstanceId,
+      method: parsed.method,
+      params: parsed.params,
+    });
     let cached = this.dispatchers.get(session.leaseId);
     if (!cached) {
       cached = createRelayExecutorDispatcher(

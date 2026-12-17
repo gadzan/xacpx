@@ -34,6 +34,7 @@ import { MAX_HOOK_INPUT_CHARS } from "./limits";
 import { ThreadRpcHandlers } from "./rpc-handlers";
 import { memberProfile, messagePayload, recordValue } from "./store";
 import { TurnScheduler, type SchedulerRuntime, type TurnSchedulerConfig } from "./turn-scheduler";
+import type { RemoteSessionTransport } from "../../remote-agent/remote-agent-contract";
 
 export { MAX_HOOK_INPUT_CHARS };
 
@@ -45,6 +46,8 @@ export interface ThreadsPluginConfig {
   runtimeRoot?: string;
   dedicatedWorkspaceRoot?: string;
   scheduler?: boolean | TurnSchedulerConfig;
+  /** A-side Relay transport used for explicit non-local execution targets. */
+  getRemoteTransport?: () => RemoteSessionTransport | undefined;
 }
 
 const TERMINAL_TURN_STATUSES: readonly TurnStatus[] = ["completed", "failed", "cancelled", "indeterminate"];
@@ -87,6 +90,7 @@ export class ThreadsPlugin extends Service {
         getInstanceId: () => this.instanceId, ...schedulerConfig,
         ...(config.config ? { config: config.config } : {}),
         ...(config.runtimeRoot ? { runtimeRoot: config.runtimeRoot } : {}),
+        ...(config.getRemoteTransport ? { getRemoteTransport: config.getRemoteTransport } : {}),
       });
     }
     const handlers = new ThreadRpcHandlers({

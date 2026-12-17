@@ -48,10 +48,10 @@ export const remotePlugin: KernelPlugin<RemotePluginOptions> = (ctx, options = {
     const local = options.localInstance?.();
     const isLocalTarget = local !== undefined && input.executionInstanceId === local.instanceId;
     let agents: readonly RemoteAgent[];
-    if (options.listAgents) {
-      agents = await options.listAgents(input.executionInstanceId);
-    } else if (isLocalTarget && options.localAgents) {
+    if (isLocalTarget && options.localAgents) {
       agents = options.localAgents();
+    } else if (options.listAgents) {
+      agents = await options.listAgents(input.executionInstanceId);
     } else {
       throw new RpcError("remote-unavailable", "remote agent discovery is unavailable");
     }

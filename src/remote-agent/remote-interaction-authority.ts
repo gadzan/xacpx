@@ -20,7 +20,7 @@ import type { PermissionOutcome, RuntimePermissionInteractionRequest } from "../
 export interface RemotePermissionPolicyConfig {
   permissionMode: "approve-all" | "approve-reads" | "deny-all";
   nonInteractivePermissions: "deny" | "fail";
-  permissionPolicy?: string;
+  permissionPolicy?: unknown;
 }
 
 /** A tool decision, or the exact answer chosen for an interaction question. */

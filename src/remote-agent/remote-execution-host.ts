@@ -460,9 +460,37 @@ export class RemoteExecutionHost {
 
   async handleCancel(payload: RemoteSessionCancelPayload): Promise<{ ok: true }> {
     const session = this.requireSession(payload.leaseId);
+    if (payload.runId && payload.runId !== session.runId) return { ok: true };
     session.abort.abort();
-    if (session.turn) await session.turn.cancel().catch(() => {});
-    return { ok: true };
+    if (!session.turn) return { ok: true };
+    try {
+      await session.turn.cancel();
+      return { ok: true };
+    } catch (error) {
+      if (payload.runId && session.runId !== payload.runId) return { ok: true };
+      const cancelMessage = error instanceof Error ? error.message : String(error);
+      let stopError: unknown;
+      try {
+        if (session.handle) await this.runtime.close(session.handle, { discardPersistentState: true });
+        if (this.sessions.get(session.leaseId) === session) this.sessions.delete(session.leaseId);
+        session.turn = undefined;
+        await this.store.remove(session.sessionKey);
+        await rm(session.mirrorRoot, { recursive: true, force: true }).catch(() => {});
+      } catch (caught) {
+        stopError = caught;
+      }
+      if (stopError !== undefined) {
+        const stopMessage = stopError instanceof Error ? stopError.message : String(stopError);
+        throw new RemoteExecutionError(
+          "REMOTE_CANCEL_FAILED",
+          `Run-scoped cancel failed (${cancelMessage}); old run could not be stopped (${stopMessage})`,
+        );
+      }
+      throw new RemoteExecutionError(
+        "REMOTE_CANCEL_FAILED",
+        `Run-scoped cancel failed (${cancelMessage}); lease closed to stop the old run`,
+      );
+    }
   }
 
   async handleClose(payload: RemoteSessionClosePayload): Promise<{ ok: true }> {

@@ -105,6 +105,7 @@ test("agent discovery reuses a client that keeps remote interaction callbacks bo
     getRemoteTransport: () => relay,
     getLocalInstanceId: () => "instance-a",
     onRemoteInteraction: async (request) => { interactions.push(request); return { decision: "allow_once" }; },
+    authorizeReverseCall: () => undefined,
   });
   const remote: ResolvedSession = {
     alias: "relay:work", agent: "codex", workspace: "backend", transportSession: "remote-transport",
@@ -132,6 +133,7 @@ test("remote sessions execute on B while files and streamed tool identity stay o
     localTransport: localTransport(localCalls),
     getRemoteTransport: () => relay,
     getLocalInstanceId: () => "instance-a",
+    authorizeReverseCall: () => undefined,
   });
   const remote: ResolvedSession = {
     alias: "relay:work",

@@ -15,10 +15,11 @@ async function boot(page: Page): Promise<void> {
 
 async function bootFresh(page: Page, width: number, height: number): Promise<void> {
   await page.setViewportSize({ width, height });
-  await page.goto("/", { waitUntil: "domcontentloaded" });
-  await expect(page.getByTestId("workbench-shell")).toBeVisible({ timeout: 20_000 });
+  // Leave the app document first so in-flight panel writes cannot repopulate
+  // storage after the clear and before the next app boot.
+  await page.goto("/api/config", { waitUntil: "domcontentloaded" });
   await page.evaluate(() => localStorage.clear());
-  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.goto("/", { waitUntil: "domcontentloaded" });
   await expect(page.getByTestId("workbench-shell")).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId("thread-row-t1")).toBeAttached();
 }
