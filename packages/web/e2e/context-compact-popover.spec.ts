@@ -53,6 +53,20 @@ async function openUsage(page: Page): Promise<void> {
   await expect(page.getByTestId("usage-popover")).toBeVisible();
 }
 
+async function expectStableFocusInHost(page: Page): Promise<void> {
+  await expect.poll(() => page.evaluate((mobile) => {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || active === document.body) return false;
+    if (mobile) {
+      return active.hasAttribute("data-sheet-initial-focus")
+        && active.getAttribute("tabindex") === "0";
+    }
+    return active.classList.contains("usage-popover")
+      && active.getAttribute("role") === "dialog"
+      && active.getAttribute("tabindex") === "0";
+  }, isMobile())).toBe(true);
+}
+
 async function closeUsage(page: Page): Promise<void> {
   if (isMobile()) {
     await page.getByTestId("sheet-close").click();
@@ -471,7 +485,7 @@ test("refuses to save an exact /compact queue edit while preserving the queued i
   await expect(page.getByTestId("queue-item-wi-q1")).toBeVisible();
 });
 
-test("moves focus to the announced failure node when a failed action removes the focused button", async ({ page, hub }) => {
+test("moves focus to the stable action region when a failed action removes the focused button", async ({ page, hub }) => {
   await boot(page);
   await openThread(page);
   emitUsage(hub);
@@ -495,7 +509,7 @@ test("moves focus to the announced failure node when a failed action removes the
   await expect(error).toBeVisible();
   await expect(error).toContainText("operation");
   await expect(button).toHaveCount(0);
-  expect(await page.evaluate(() => document.activeElement?.getAttribute("data-test"))).toBe("usage-compact-error");
+  await expectStableFocusInHost(page);
   expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
 
   if (isMobile()) {
@@ -504,6 +518,8 @@ test("moves focus to the announced failure node when a failed action removes the
       Boolean(document.activeElement?.closest('[data-test="usage-sheet"]')))).toBe(true);
     expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
   } else {
+    await page.keyboard.press("Tab");
+    await expect(page.getByTestId("usage-compact-error")).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(usageHost(page)).toHaveCount(0);
     expect(await page.evaluate(() => document.activeElement?.closest(".usage-popover") === null)).toBe(true);
@@ -584,6 +600,136 @@ test("revalidates cross-client compaction busy state on snapshotOnly usage and w
   await page.waitForTimeout(300);
   expect(statusCalls).toBe(3);
   await closeUsage(page);
+});
+
+test("keeps a focused button mounted through background status checks and moves it to the stable region when removed", async ({ page, hub }) => {
+  let statusCalls = 0;
+  let deferNext = false;
+  let deferredResolve: ((value: unknown) => void) | null = null;
+  const base = hub.handle;
+  hub.handle = (name, input) => {
+    if (name === "turns.compact.status") {
+      statusCalls += 1;
+      if (deferNext) {
+        deferNext = false;
+        return new Promise((resolve) => {
+          deferredResolve = resolve;
+        });
+      }
+      return { available: true };
+    }
+    return base(name, input);
+  };
+
+  await boot(page);
+  await openThread(page);
+  emitUsage(hub);
+  await openUsage(page);
+  const button = page.getByTestId("usage-compact-button");
+  await button.focus();
+  expect(await page.evaluate(() => document.activeElement?.getAttribute("data-test"))).toBe("usage-compact-button");
+
+  deferNext = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(() => statusCalls).toBe(2);
+  await expect.poll(() => deferredResolve !== null).toBe(true);
+  await expect(button).toBeVisible();
+  expect(await page.evaluate(() => document.activeElement?.getAttribute("data-test"))).toBe("usage-compact-button");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(() => statusCalls).toBe(2);
+  deferredResolve!({ available: true });
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute("data-test"))).toBe("usage-compact-button");
+  await expect(button).toBeVisible();
+
+  deferNext = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(() => statusCalls).toBe(3);
+  await expect.poll(() => deferredResolve !== null).toBe(true);
+  await expect(button).toBeVisible();
+  expect(await page.evaluate(() => document.activeElement?.getAttribute("data-test"))).toBe("usage-compact-button");
+  deferredResolve!({ available: false, reason: "runtime-busy" });
+  await expect(button).toHaveCount(0);
+  await expect(page.getByTestId("usage-compact-unavailable")).toContainText("busy");
+  await expectStableFocusInHost(page);
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
+
+  if (isMobile()) {
+    await page.keyboard.press("Tab");
+    await expect.poll(() => page.evaluate(() =>
+      Boolean(document.activeElement?.closest('[data-test="usage-sheet"]')))).toBe(true);
+    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
+    await closeUsage(page);
+  } else {
+    await page.keyboard.press("Tab");
+    await expect(usageHost(page)).toHaveCount(0);
+    expect(await page.evaluate(() => document.activeElement?.closest(".usage-popover") === null)).toBe(true);
+    expect(await page.evaluate(() => document.activeElement !== document.body)).toBe(true);
+  }
+});
+
+test("moves focus off a removed error alert to the stable action region", async ({ page, hub }) => {
+  let status: { available: boolean; reason?: string } = { available: true };
+  let mode: "no-code" | "busy" = "no-code";
+  const base = hub.handle;
+  hub.handle = (name, input) => {
+    if (name === "turns.compact.status") return status;
+    if (name === "turns.compact") {
+      if (mode === "busy") {
+        throw Object.assign(new Error("busy"), { code: "runtime-busy" });
+      }
+      throw new Error("legacy failure without a code");
+    }
+    return base(name, input);
+  };
+
+  await boot(page);
+  await openThread(page);
+  emitUsage(hub);
+  await openUsage(page);
+  const button = page.getByTestId("usage-compact-button");
+  await button.focus();
+  await page.keyboard.press("Enter");
+  const error = page.getByTestId("usage-compact-error");
+  await expect(error).toBeVisible();
+  await expect(button).toBeVisible();
+  await error.focus();
+  await expect(error).toBeFocused();
+
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.getByTestId("usage-compact-error")).toHaveCount(0);
+  await expect(button).toBeVisible();
+  await expectStableFocusInHost(page);
+  await page.keyboard.press("Tab");
+  await expect(button).toBeFocused();
+  await expect(usageHost(page)).toBeVisible();
+
+  mode = "busy";
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("usage-compact-error")).toBeVisible();
+  await expect(button).toHaveCount(0);
+  await expectStableFocusInHost(page);
+  await page.getByTestId("usage-compact-error").focus();
+  await expect(page.getByTestId("usage-compact-error")).toBeFocused();
+
+  status = { available: false, reason: "pending-switch" };
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.getByTestId("usage-compact-error")).toHaveCount(0);
+  await expect(page.getByTestId("usage-compact-unavailable")).toContainText("pending target switch");
+  await expectStableFocusInHost(page);
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
+
+  if (isMobile()) {
+    await page.keyboard.press("Tab");
+    await expect.poll(() => page.evaluate(() =>
+      Boolean(document.activeElement?.closest('[data-test="usage-sheet"]')))).toBe(true);
+    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
+    await closeUsage(page);
+  } else {
+    await page.keyboard.press("Tab");
+    await expect(usageHost(page)).toHaveCount(0);
+    expect(await page.evaluate(() => document.activeElement?.closest(".usage-popover") === null)).toBe(true);
+    expect(await page.evaluate(() => document.activeElement !== document.body)).toBe(true);
+  }
 });
 
 test("allows an attached queued message to be edited to exact /compact as an ordinary edit", async ({ page, hub }) => {

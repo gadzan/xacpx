@@ -359,6 +359,7 @@ const compactOutcome = ref<CompactOutcome>(null);
 const compactErrorReason = ref<string | null>(null);
 let compactEpoch = 0;
 let compactStatusEpoch = 0;
+let compactStatusInFlight: { key: string; account: number; epoch: number; promise: Promise<void> } | null = null;
 let compactOpToken: symbol | null = null;
 let compactSuccessTimer: ReturnType<typeof setTimeout> | null = null;
 const COMPACT_SUCCESS_DISMISS_MS = 3000;
@@ -388,6 +389,7 @@ function clearCompactSuccessTimer(): void {
 function resetCompactState(): void {
   compactEpoch += 1;
   compactStatusEpoch += 1;
+  compactStatusInFlight = null;
   compactOpToken = null;
   compactSnapshotBaseline = null;
   clearCompactSuccessTimer();
@@ -402,41 +404,53 @@ async function refreshCompactStatus(): Promise<void> {
   const scope = { ...props.scope };
   const key = scopeKey(scope);
   const account = store.accountEpoch();
+  const existing = compactStatusInFlight;
+  if (existing && existing.key === key && existing.account === account) return existing.promise;
   const epoch = ++compactStatusEpoch;
   const isCurrentStatus = (): boolean => epoch === compactStatusEpoch
     && account === store.accountEpoch()
     && scopeKey(props.scope) === key;
-  const previousErrorReason = compactOutcome.value === "error" ? compactErrorReason.value : null;
-  compactAvailability.value = "loading";
-  compactReason.value = null;
-  try {
-    const status = await store.compactStatus(scope);
-    if (!isCurrentStatus()) return;
-    if (status?.available === true) {
-      compactAvailability.value = "available";
-      compactReason.value = null;
-      if (previousErrorReason !== null) {
-        compactOutcome.value = null;
-        compactErrorReason.value = null;
-      }
-    } else {
-      const reason = typeof status?.reason === "string" ? status.reason : null;
-      compactAvailability.value = "unavailable";
-      compactReason.value = reason;
-      if (previousErrorReason !== null && previousErrorReason !== reason) {
-        compactOutcome.value = null;
-        compactErrorReason.value = null;
-      }
-    }
-  } catch {
-    if (!isCurrentStatus()) return;
-    compactAvailability.value = "unavailable";
+  // A background recheck keeps the currently rendered action in place; only
+  // the very first lookup shows the checking state.
+  if (compactAvailability.value === "idle") {
+    compactAvailability.value = "loading";
     compactReason.value = null;
-    if (previousErrorReason === "runtime-busy") {
-      compactOutcome.value = null;
-      compactErrorReason.value = null;
-    }
   }
+  const inFlight = { key, account, epoch, promise: Promise.resolve() };
+  compactStatusInFlight = inFlight;
+  inFlight.promise = (async () => {
+    try {
+      const status = await store.compactStatus(scope);
+      if (!isCurrentStatus()) return;
+      if (status?.available === true) {
+        compactAvailability.value = "available";
+        compactReason.value = null;
+        if (compactOutcome.value === "error") {
+          compactOutcome.value = null;
+          compactErrorReason.value = null;
+        }
+      } else {
+        const reason = typeof status?.reason === "string" ? status.reason : null;
+        compactAvailability.value = "unavailable";
+        compactReason.value = reason;
+        if (compactOutcome.value === "error" && compactErrorReason.value !== reason) {
+          compactOutcome.value = null;
+          compactErrorReason.value = null;
+        }
+      }
+    } catch {
+      if (!isCurrentStatus()) return;
+      compactAvailability.value = "unavailable";
+      compactReason.value = null;
+      if (compactOutcome.value === "error" && compactErrorReason.value === "runtime-busy") {
+        compactOutcome.value = null;
+        compactErrorReason.value = null;
+      }
+    } finally {
+      if (compactStatusInFlight === inFlight) compactStatusInFlight = null;
+    }
+  })();
+  return inFlight.promise;
 }
 
 async function compactContext(): Promise<void> {

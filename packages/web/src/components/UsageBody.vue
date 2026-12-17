@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { LoaderCircle, Minimize2, SlidersHorizontal } from "lucide-vue-next";
 import type { UsageSnapshot } from "../lib/turn-parts";
@@ -104,27 +104,28 @@ function onCompactClick(): void {
   if (props.compactBusy) return;
   emit("compact");
 }
-const compactButton = ref<HTMLButtonElement | null>(null);
-const compactError = ref<HTMLElement | null>(null);
+const root = ref<HTMLElement | null>(null);
+// If a real state change removes the focused compact control (button or
+// alert), land on the existing always-mounted, tabbable host region (the
+// mobile sheet region or desktop dialog). Move before the update so a leaving
+// alert cannot drop focus to <body>; leave external focus alone and do
+// nothing on normal close/unmount.
 watch(
-  () => props.compactAvailability,
-  async (next, previous) => {
-    if (previous !== "available" || next === "available") return;
-    const button = compactButton.value;
-    if (!button || document.activeElement !== button) return;
-    await nextTick();
-    const target = compactError.value;
-    if (!target) return;
+  () => [props.compactAvailability, props.compactOutcome] as const,
+  ([availability, outcome]) => {
     const active = document.activeElement;
-    if (active === null || active === document.body || !(active instanceof Node) || !active.isConnected) {
-      target.focus({ preventScroll: true });
-    }
+    if (!(active instanceof HTMLElement) || !root.value?.contains(active)) return;
+    const removed = (active.dataset.test === "usage-compact-button" && availability !== "available")
+      || (active.dataset.test === "usage-compact-error" && outcome !== "error");
+    if (!removed) return;
+    const target = root.value.closest<HTMLElement>('[data-sheet-initial-focus], [role="dialog"]') ?? root.value;
+    if (target.isConnected) target.focus({ preventScroll: true });
   },
 );
 </script>
 
 <template>
-  <div data-test="usage-popover" class="usage-body">
+  <div ref="root" data-test="usage-popover" class="usage-body" tabindex="-1">
     <p v-if="showTitle" class="usage-popover-title">{{ t("chat.usage.contextWindow") }}</p>
     <p class="usage-context-hint" data-test="usage-context-hint">{{ t("chat.usage.contextHint") }}</p>
     <div class="usage-summary" :data-tone="tone">
@@ -182,7 +183,6 @@ watch(
           </div>
           <button
             v-if="compactAvailability === 'available'"
-            ref="compactButton"
             type="button"
             class="usage-compact-button"
             data-test="usage-compact-button"

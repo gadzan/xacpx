@@ -59,7 +59,7 @@ describe("UsageBody native compaction states", () => {
     expect(document.activeElement).toBe(document.body);
   });
 
-  it("moves focus to the announced failure node only when the removed button really held focus", async () => {
+  it("moves focus to the stable action region when a state change removes a focused control", async () => {
     const outside = document.createElement("button");
     outside.dataset.test = "outside-control";
     document.body.append(outside);
@@ -85,11 +85,19 @@ describe("UsageBody native compaction states", () => {
     });
     await flushPromises();
     await nextTick();
-    const errorNode = document.querySelector<HTMLElement>('[data-test="usage-compact-error"]');
-    expect(errorNode).not.toBeNull();
+    const stable = document.querySelector<HTMLElement>('[data-test="usage-popover"]');
+    expect(document.activeElement).toBe(stable);
+    expect(document.querySelector('[data-test="usage-compact-error"]')?.getAttribute("role")).toBe("alert");
+
+    // A focused error alert removed by recovery or a reason change lands on the same stable host.
+    const errorNode = document.querySelector<HTMLElement>('[data-test="usage-compact-error"]')!;
+    errorNode.focus();
     expect(document.activeElement).toBe(errorNode);
-    expect(errorNode!.getAttribute("tabindex")).toBe("0");
-    expect(errorNode!.getAttribute("role")).toBe("alert");
+    await wrapper.setProps({ compactAvailability: "available", compactReason: null, compactOutcome: null, compactErrorReason: null });
+    await flushPromises();
+    await nextTick();
+    expect(document.querySelector('[data-test="usage-compact-error"]')).toBeNull();
+    expect(document.activeElement).toBe(stable);
 
     wrapper.unmount();
     const second = mount(UsageBody, {
@@ -171,6 +179,18 @@ describe("ThreadPane native compaction", () => {
   async function flush() {
     await flushPromises();
     await nextTick();
+  }
+
+  function expectStableFocus(): void {
+    const active = document.activeElement;
+    const host = document.querySelector<HTMLElement>('[data-test="usage-popover"]');
+    expect(active).not.toBeNull();
+    expect(active).not.toBe(document.body);
+    expect(active instanceof HTMLElement).toBe(true);
+    expect(host).not.toBeNull();
+    expect(active === host || (active instanceof HTMLElement && active.contains(host!))).toBe(true);
+    const region = active instanceof HTMLElement ? active : null;
+    expect(region?.getAttribute("tabindex")).toBe("0");
   }
 
   it("routes exact attachment-less /compact through turns.compact and never to commands or turns.send", async () => {
@@ -489,6 +509,156 @@ describe("ThreadPane native compaction", () => {
     await flush();
     expect(wrapper.find('[data-test="thread-compact-success"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="thread-compact-status"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("keeps a focused compact button mounted during background status checks and moves it to the stable region when removed", async () => {
+    let statusCalls = 0;
+    let pending: ReturnType<typeof deferred<unknown>> | null = null;
+    const { wrapper } = mountPane({
+      "turns.compact.status": () => {
+        statusCalls += 1;
+        return statusCalls === 1 ? { available: true } : pending!.promise;
+      },
+    });
+    await flush();
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    const button = document.querySelector<HTMLButtonElement>('[data-test="usage-compact-button"]');
+    expect(button).not.toBeNull();
+    button!.focus();
+    expect(document.activeElement).toBe(button);
+
+    pending = deferred<unknown>();
+    window.dispatchEvent(new Event("focus"));
+    await flush();
+    expect(statusCalls).toBe(2);
+    expect(document.querySelector('[data-test="usage-compact-button"]')).toBe(button);
+    expect(document.activeElement).toBe(button);
+    pending.resolve({ available: true });
+    await flush();
+    expect(document.querySelector('[data-test="usage-compact-button"]')).toBe(button);
+    expect(document.activeElement).toBe(button);
+
+    pending = deferred<unknown>();
+    window.dispatchEvent(new Event("focus"));
+    await flush();
+    expect(statusCalls).toBe(3);
+    expect(document.activeElement).toBe(button);
+    pending.resolve({ available: false, reason: "runtime-busy" });
+    await flush();
+    expect(document.querySelector('[data-test="usage-compact-button"]')).toBeNull();
+    expectStableFocus();
+    wrapper.unmount();
+  });
+
+  it("clears code-less stale errors on confirmed recovery and moves focus off a removed alert", async () => {
+    let status: { available: boolean; reason?: string } = { available: true };
+    const { wrapper } = mountPane({
+      "turns.compact.status": () => status,
+      "turns.compact": () => { throw new Error("legacy failure without code"); },
+    });
+    await flush();
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    const button = document.querySelector<HTMLButtonElement>('[data-test="usage-compact-button"]')!;
+    button.focus();
+    button.click();
+    await flush();
+    const error = document.querySelector<HTMLElement>('[data-test="usage-compact-error"]');
+    expect(error).not.toBeNull();
+    expect(error!.getAttribute("role")).toBe("alert");
+    error!.focus();
+    expect(document.activeElement).toBe(error);
+
+    window.dispatchEvent(new Event("focus"));
+    await flush();
+    expect(document.querySelector('[data-test="usage-compact-error"]')).toBeNull();
+    expect(document.querySelector('[data-test="usage-compact-button"]')).toBe(button);
+    expectStableFocus();
+
+    // A focused alert removed because the unavailable reason changed also lands on the region.
+    status = { available: true };
+    const second = mountPane({
+      "turns.compact.status": () => status,
+      "turns.compact": () => { throw new ThreadRpcError("runtime-busy", 400, "busy"); },
+    });
+    await flush();
+    await second.wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    const secondButton = document.querySelector<HTMLButtonElement>('[data-test="usage-compact-button"]')!;
+    secondButton.focus();
+    secondButton.click();
+    await flush();
+    const secondError = document.querySelector<HTMLElement>('[data-test="usage-compact-error"]')!;
+    secondError.focus();
+    expect(document.activeElement).toBe(secondError);
+    status = { available: false, reason: "pending-switch" };
+    window.dispatchEvent(new Event("focus"));
+    await flush();
+    expect(document.querySelector('[data-test="usage-compact-error"]')).toBeNull();
+    expect(document.querySelector('[data-test="usage-compact-unavailable"]')?.textContent).toContain("pending target switch");
+    expectStableFocus();
+    wrapper.unmount();
+    second.wrapper.unmount();
+  });
+
+  it("coalesces in-flight status checks for the same scope/account without polling", async () => {
+    const requests: Array<{ input: unknown; resolve: (value: unknown) => void }> = [];
+    const { wrapper, store, fake } = mountPane({
+      "turns.compact.status": (input) => new Promise((resolve) => {
+        requests.push({ input, resolve });
+      }),
+    });
+    await flush();
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    expect(requests).toHaveLength(1);
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("focus"));
+    fake.emit({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "t1",
+      seq: 3,
+      event: {
+        id: "event-t1-snapshot",
+        threadId: "t1",
+        seq: 3,
+        kind: "trace",
+        payload: {
+          snapshotOnly: true,
+          stream: { type: "prompt.usage", used: 42_000, size: 100_000, breakdown: { inputTokens: 30_000, outputTokens: 12_000, totalTokens: 42_000 } },
+        },
+        createdAt: "2026-12-04T00:00:01.000Z",
+      } as never,
+    } as never);
+    await flush();
+    expect(requests).toHaveLength(1);
+    requests[0]!.resolve({ available: true });
+    await flush();
+    window.dispatchEvent(new Event("focus"));
+    await flush();
+    expect(requests).toHaveLength(2);
+
+    // A different scope must not join the previous in-flight request, and its late response is ignored.
+    const scope2 = { instanceId: "i1", threadId: "t2" };
+    const pane2 = store.ensurePane(scope2);
+    pane2.thread = makeThread({ id: "t2", title: "Second", kind: "session" }) as never;
+    pane2.events = [USAGE_EVENT];
+    pane2.timelineLoaded = true;
+    await wrapper.setProps({ scope: scope2 });
+    await flush();
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    expect(requests).toHaveLength(3);
+    expect(requests[2]?.input).toEqual(scope2);
+    requests[1]!.resolve({ available: false, reason: "pending-switch" });
+    await flush();
+    expect(document.querySelector('[data-test="usage-compact-unavailable"]')).toBeNull();
+    requests[2]!.resolve({ available: true });
+    await flush();
+    expect(document.querySelector('[data-test="usage-compact-button"]')).not.toBeNull();
     wrapper.unmount();
   });
 
