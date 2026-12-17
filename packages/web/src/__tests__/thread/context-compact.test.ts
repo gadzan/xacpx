@@ -762,6 +762,158 @@ describe("ThreadPane native compaction", () => {
     wrapper.unmount();
   });
 
+  it("keeps local compaction success when a mid-operation open would query busy status", async () => {
+    const requests: Array<{ resolve: (value: unknown) => void }> = [];
+    const pendingCompact = deferred<unknown>();
+    const { wrapper } = mountPane({
+      "turns.compact.status": () => new Promise((resolve) => {
+        requests.push({ resolve });
+      }),
+      "turns.compact": () => pendingCompact.promise,
+    });
+    await flush();
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    requests[0]!.resolve({ available: true });
+    await flush();
+    expect(document.querySelector('[data-test="usage-compact-button"]')).not.toBeNull();
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    expect(document.querySelector('[data-test="usage-popover"]')).toBeNull();
+
+    wrapper.findComponent(ThreadComposer).vm.$emit("send", { text: "/compact" });
+    await flush();
+    expect(wrapper.find('[data-test="thread-compact-status"]').exists()).toBe(true);
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    const heldButton = document.querySelector<HTMLButtonElement>('[data-test="usage-compact-button"]');
+    expect(heldButton).not.toBeNull();
+    expect(heldButton?.getAttribute("aria-disabled")).toBe("true");
+    expect(heldButton?.getAttribute("aria-busy")).toBe("true");
+    expect(document.querySelector('[data-test="usage-compact-busy"]')).not.toBeNull();
+
+    const midOpenStatus = requests[1];
+    pendingCompact.resolve({ compacted: true });
+    await flush();
+    expect(document.querySelector('[data-test="usage-compact-button"]')).not.toBeNull();
+    if (midOpenStatus) midOpenStatus.resolve({ available: false, reason: "runtime-busy" });
+    await flush();
+    expect(document.querySelector('[data-test="usage-compact-button"]')).not.toBeNull();
+    expect(document.querySelector('[data-test="usage-compact-unavailable"]')).toBeNull();
+    expect(document.querySelector('[data-test="usage-compact-error"]')).toBeNull();
+    expect(requests).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("keeps local compaction success when snapshotOnly arrives before a late stale status response", async () => {
+    const requests: Array<{ resolve: (value: unknown) => void }> = [];
+    const pendingCompact = deferred<unknown>();
+    const { wrapper, fake } = mountPane({
+      "turns.compact.status": () => new Promise((resolve) => {
+        requests.push({ resolve });
+      }),
+      "turns.compact": () => pendingCompact.promise,
+    });
+    await flush();
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    requests[0]!.resolve({ available: true });
+    await flush();
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+
+    wrapper.findComponent(ThreadComposer).vm.$emit("send", { text: "/compact" });
+    await flush();
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    const midOpenStatus = requests[1];
+    fake.emit({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "t1",
+      seq: 3,
+      event: {
+        id: "event-t1-snapshot",
+        threadId: "t1",
+        seq: 3,
+        kind: "trace",
+        payload: {
+          snapshotOnly: true,
+          stream: { type: "prompt.usage", used: 42_000, size: 100_000, breakdown: { inputTokens: 30_000, outputTokens: 12_000, totalTokens: 42_000 } },
+        },
+        createdAt: "2026-12-04T00:00:01.000Z",
+      } as never,
+    } as never);
+    await flush();
+    pendingCompact.resolve({ compacted: true });
+    await flush();
+    if (midOpenStatus) midOpenStatus.resolve({ available: false, reason: "runtime-busy" });
+    await flush();
+    expect(document.querySelector('[data-test="usage-compact-button"]')).not.toBeNull();
+    expect(document.querySelector('[data-test="usage-compact-unavailable"]')).toBeNull();
+    expect(document.querySelector('[data-test="usage-compact-error"]')).toBeNull();
+    expect(requests).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("keeps local compaction success without returned usage when a late stale status response arrives", async () => {
+    const requests: Array<{ resolve: (value: unknown) => void }> = [];
+    const pendingCompact = deferred<unknown>();
+    const { wrapper } = mountPane({
+      "turns.compact.status": () => new Promise((resolve) => {
+        requests.push({ resolve });
+      }),
+      "turns.compact": () => pendingCompact.promise,
+    });
+    await flush();
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    requests[0]!.resolve({ available: true });
+    await flush();
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+
+    wrapper.findComponent(ThreadComposer).vm.$emit("send", { text: "/compact" });
+    await flush();
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    const midOpenStatus = requests[1];
+    pendingCompact.resolve({ compacted: true });
+    await flush();
+    if (midOpenStatus) midOpenStatus.resolve({ available: false, reason: "runtime-busy" });
+    await flush();
+    expect(document.querySelector('[data-test="usage-compact-button"]')).not.toBeNull();
+    expect(document.querySelector('[data-test="usage-compact-unavailable"]')).toBeNull();
+    expect(document.querySelector('[data-test="usage-compact-error"]')).toBeNull();
+    expect(requests).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("invalidates an in-flight generic status query as soon as local compaction starts", async () => {
+    const requests: Array<{ resolve: (value: unknown) => void }> = [];
+    const pendingCompact = deferred<unknown>();
+    const { wrapper } = mountPane({
+      "turns.compact.status": () => new Promise((resolve) => {
+        requests.push({ resolve });
+      }),
+      "turns.compact": () => pendingCompact.promise,
+    });
+    await flush();
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    expect(requests).toHaveLength(1);
+
+    wrapper.findComponent(ThreadComposer).vm.$emit("send", { text: "/compact" });
+    await flush();
+    pendingCompact.resolve({ compacted: true });
+    await flush();
+    requests[0]!.resolve({ available: false, reason: "runtime-busy" });
+    await flush();
+    expect(document.querySelector('[data-test="usage-compact-button"]')).not.toBeNull();
+    expect(document.querySelector('[data-test="usage-compact-unavailable"]')).toBeNull();
+    wrapper.unmount();
+  });
+
   it("leaves other slash commands and ordinary prompts on their existing path", async () => {
     const { wrapper, fake } = mountPane({
       "plugin.commands.exec": () => ({ handled: false }),

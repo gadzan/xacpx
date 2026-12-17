@@ -410,6 +410,9 @@ function resetCompactState(): void {
 }
 
 async function refreshCompactStatus(options: { followUp?: boolean } = {}): Promise<void> {
+  // A local compaction owns the shared state while it runs; background reads
+  // must not start and race the operation's own result or error lookup.
+  if (compactBusy.value) return;
   const scope = { ...props.scope };
   const key = scopeKey(scope);
   const account = store.accountEpoch();
@@ -490,6 +493,9 @@ async function compactContext(): Promise<void> {
   const account = store.accountEpoch();
   const generation = compactEpoch;
   const token = Symbol();
+  // Invalidate any generic status query before local compaction takes over.
+  compactStatusEpoch += 1;
+  compactStatusInFlight = null;
   compactOpToken = token;
   clearCompactSuccessTimer();
   compactBusy.value = true;
