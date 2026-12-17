@@ -136,4 +136,75 @@ describe("RemoteSessionTransportAdapter", () => {
     try { await transport.prompt(session, "go"); } catch (caught) { error = caught as Error; }
     expect(error?.message).toBe("agent failed");
   });
+
+  test("failed run-scoped cancel closes its owned lease and rejects the prompt with a verifiable failure", async () => {
+    let wake: (() => void) | undefined;
+    const stalled = {
+      runId: "run-cancel-fail",
+      events: (async function* () { await new Promise<void>((resolve) => { wake = resolve; }); })(),
+      result: Promise.resolve({ status: "cancelled" as const }),
+      cancel: async () => { wake?.(); },
+    };
+    const { client, calls } = fakeClient({
+      prompt: async () => stalled,
+      cancel: async (...args: unknown[]) => { calls.push(["cancel", args]); throw new Error("cancel rejected by relay"); },
+      closeSession: async (...args: unknown[]) => { calls.push(["close", args]); wake?.(); },
+    });
+    const transport = new RemoteSessionTransportAdapter({ client, targetInstanceId: "b" });
+    await transport.ensureSession(session);
+    const prompting = transport.prompt(session, "go");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    let cancelError: Error | undefined;
+    try { await transport.cancel(session); } catch (caught) { cancelError = caught as Error; }
+    expect(cancelError?.message).toContain("REMOTE_CANCEL_FAILED");
+    expect(cancelError?.message).toContain("lease closed");
+    expect(calls.filter(([name]) => name === "close")).toEqual([["close", ["lease-1"]]]);
+    expect(await transport.hasSession(session)).toBe(false);
+    let promptError: Error | undefined;
+    try { await prompting; } catch (caught) { promptError = caught as Error; }
+    expect(promptError?.message).toContain("REMOTE_CANCEL_FAILED");
+  });
+
+  test("a failed cancel for an older run leaves a reopened run's lease untouched", async () => {
+    let wakeSecond: (() => void) | undefined;
+    const first = {
+      runId: "run-old",
+      events: (async function* () { await new Promise<void>(() => {}); })(),
+      result: Promise.resolve({ status: "cancelled" as const }),
+      cancel: async () => {},
+    };
+    const second = {
+      runId: "run-new",
+      events: (async function* () { await new Promise<void>((resolve) => { wakeSecond = resolve; }); })(),
+      result: Promise.resolve({ status: "cancelled" as const }),
+      cancel: async () => { wakeSecond?.(); },
+    };
+    let promptCount = 0;
+    const { client, calls } = fakeClient({
+      prompt: async () => (promptCount++ === 0 ? first : second),
+      cancel: async (...args: unknown[]) => {
+        calls.push(["cancel", args]);
+        if (args[1] === "run-old") throw new Error("old run cancel failed");
+        wakeSecond?.();
+        return { ok: true };
+      },
+      closeSession: async (...args: unknown[]) => { calls.push(["close", args]); },
+    });
+    const transport = new RemoteSessionTransportAdapter({ client, targetInstanceId: "b" });
+    await transport.ensureSession(session);
+    const abortOld = new AbortController();
+    const oldPrompt = transport.prompt(session, "old", undefined, undefined, { signal: abortOld.signal });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const newPrompt = transport.prompt(session, "new");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const oldFailure = oldPrompt.then(() => undefined, (caught: unknown) => caught as Error);
+    abortOld.abort();
+    const error = await oldFailure;
+    expect(error?.message).toContain("REMOTE_CANCEL_FAILED");
+    expect(error?.message).toContain("newer run");
+    expect(calls.some(([name]) => name === "close")).toBe(false);
+    expect(await transport.hasSession(session)).toBe(true);
+    expect(await transport.cancel(session)).toMatchObject({ cancelled: true });
+    await newPrompt;
+  });
 });

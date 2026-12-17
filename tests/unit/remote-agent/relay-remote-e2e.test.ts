@@ -300,7 +300,7 @@ async function makeStack() {
       return () => reverseListeners.delete(listener);
     },
   };
-  const client = new RemoteSessionClient({ workspaceCwd: workspaceA, transport });
+  const client = new RemoteSessionClient({ workspaceCwd: workspaceA, transport, authorizeReverseExecution: () => undefined });
   const cleanup = async (): Promise<void> => {
     client.dispose();
     await host.dispose();

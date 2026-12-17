@@ -41,7 +41,7 @@ export interface RemoteExecutionRouterOptions {
     method: string;
     params: Record<string, unknown>;
   }) => Promise<void> | void;
-  /** Optional per-turn remote deadline; expiry cancels and fails the turn. */
+  /** Optional remote idle watchdog; streamed activity resets it, silence cancels and fails the turn. */
   promptTimeoutMs?: number;
 }
 

@@ -65,15 +65,19 @@ class ControlledTransport implements RemoteSessionTransport {
   readonly sessions = new Map<string, ControlledSession>();
   promptGate?: Promise<void>;
   autoDoneOnCancel: boolean;
+  failCancel: boolean;
+  failClose: boolean;
   private runCounter = 0;
   private callCounter = 0;
 
   constructor(
     private readonly mirrorRoot: string,
     private readonly behavior?: PromptBehavior,
-    options: { autoDoneOnCancel?: boolean } = {},
+    options: { autoDoneOnCancel?: boolean; failCancel?: boolean; failClose?: boolean } = {},
   ) {
     this.autoDoneOnCancel = options.autoDoneOnCancel ?? true;
+    this.failCancel = options.failCancel ?? false;
+    this.failClose = options.failClose ?? false;
   }
 
   async request<T>(type: string, payload: unknown): Promise<T> {
@@ -123,6 +127,7 @@ class ControlledTransport implements RemoteSessionTransport {
       return { accepted: true, runId } as T;
     }
     if (type === MSG.remoteSessionCancel) {
+      if (this.failCancel) throw new Error("remote cancel request failed");
       const session = this.sessions.get(String(data.leaseId));
       const run = session?.run;
       if (!session || !run || session.finished) return { ok: true } as T;
@@ -133,6 +138,7 @@ class ControlledTransport implements RemoteSessionTransport {
       return { ok: true } as T;
     }
     if (type === MSG.remoteSessionClose) {
+      if (this.failClose) throw new Error("remote lease close failed");
       const leaseId = String(data.leaseId);
       this.sessions.delete(leaseId);
       return { ok: true } as T;
@@ -195,13 +201,20 @@ async function bootBoundary(options: {
   behavior?: PromptBehavior;
   autoDoneOnCancel?: boolean;
   turnIdleTimeoutSeconds?: number;
+  failCancel?: boolean;
+  failClose?: boolean;
+  elicitationRequestTimeoutMs?: number;
 } = {}): Promise<{ transport: ControlledTransport; mirror: string }> {
   root = mkdtempSync(join(tmpdir(), "xacpx-remote-boundaries-"));
   home = join(root, "home");
   const mirror = join(root, "mirror");
   mkdirSync(home, { recursive: true });
   mkdirSync(mirror, { recursive: true });
-  const transport = new ControlledTransport(mirror, options.behavior, { autoDoneOnCancel: options.autoDoneOnCancel });
+  const transport = new ControlledTransport(mirror, options.behavior, {
+    autoDoneOnCancel: options.autoDoneOnCancel,
+    failCancel: options.failCancel,
+    failClose: options.failClose,
+  });
   const permissionMode = options.permissionMode ?? "approve-all";
   const config = {
     agents: { mock: { driver: "mock", argv: [process.execPath, MOCK_AGENT] } },
@@ -225,6 +238,7 @@ async function bootBoundary(options: {
       permissionMode,
       sessionInitTimeoutMs: 15_000,
       idleTtlMs: 60_000,
+      ...(options.elicitationRequestTimeoutMs !== undefined ? { elicitationRequestTimeoutMs: options.elicitationRequestTimeoutMs } : {}),
     },
     scheduler: { intervalMs: 5, leaseMs: 5_000, maxConcurrent: 2 },
     schedulerPlugin: false,
@@ -716,4 +730,223 @@ test("unsupported elicitation shapes are cancelled without opening an owner inte
   expect(settled?.payload).toMatchObject({ status: "completed" });
   expect(settled?.payload?.result?.text).toContain('"action":"cancel"');
   expect(await openInteractions()).toEqual([]);
+});
+
+// ---------------------------------------------------------------------------
+// Follow-up: idle watchdog, structured elicitation cancel, cancel failures
+// ---------------------------------------------------------------------------
+
+test("continuous remote activity longer than the idle threshold completes without cancellation", async () => {
+  const { transport } = await bootBoundary({
+    permissionMode: "approve-all",
+    turnIdleTimeoutSeconds: 0.15,
+    autoDoneOnCancel: false,
+    behavior: async (run) => {
+      for (let index = 0; index < 4; index += 1) {
+        await Bun.sleep(60);
+        run.emit({ type: "text_delta", stream: "output", text: `chunk-${index} ` });
+      }
+      run.finishCompleted("finished after activity");
+    },
+  });
+  const { threadId, turnId } = await startRemoteThread(transport, "idle-active");
+  await waitPromptRun(transport, "idle-active");
+  await waitTerminal(threadId, turnId, 1200);
+  const snapshot = await timeline(threadId);
+  const settled = snapshot.events.find((event) => event.payload?.action === "turn.settled");
+  expect(settled?.payload).toMatchObject({ status: "completed" });
+  expect(transport.requests.some((entry) => entry.type === MSG.remoteSessionCancel)).toBe(false);
+});
+
+test("turnIdleTimeoutSeconds 0 keeps the idle watchdog disabled for a quiet remote turn", async () => {
+  const { transport } = await bootBoundary({
+    permissionMode: "approve-all",
+    turnIdleTimeoutSeconds: 0,
+    autoDoneOnCancel: false,
+    behavior: async (run) => {
+      await Bun.sleep(120);
+      run.finishCompleted("quiet but disabled");
+    },
+  });
+  const { threadId, turnId } = await startRemoteThread(transport, "idle-disabled");
+  await waitPromptRun(transport, "idle-disabled");
+  await waitTerminal(threadId, turnId, 800);
+  const snapshot = await timeline(threadId);
+  const settled = snapshot.events.find((event) => event.payload?.action === "turn.settled");
+  expect(settled?.payload).toMatchObject({ status: "completed" });
+  expect(transport.requests.some((entry) => entry.type === MSG.remoteSessionCancel)).toBe(false);
+});
+
+test("expired elicitation returns a structured cancel instead of treating cancel as the user's answer", async () => {
+  let captureResult: ((value: unknown) => void) | undefined;
+  let transportRef: ControlledTransport | undefined;
+  const captured = new Promise<unknown>((resolveCapture) => { captureResult = resolveCapture; });
+  const { transport } = await bootBoundary({
+    permissionMode: "approve-all",
+    elicitationRequestTimeoutMs: 60,
+    autoDoneOnCancel: false,
+    behavior: async (run) => {
+      const result = await transportRef!.reverseCall(run.leaseId, "resolveElicitationRequest", {
+        logicalSessionId: "remote:lease",
+        sessionKey: "remote:lease",
+        promptRequestId: run.runId,
+        elicitationRequestId: "elicit-timeout",
+        interactionId: run.payload.interactionId,
+        request: {
+          mode: "form",
+          message: "Timed question",
+          requestedSchema: { type: "object", properties: { answer: { type: "string" } }, required: ["answer"] },
+        },
+      });
+      captureResult?.(result);
+      run.finishCompleted("done");
+    },
+  });
+  transportRef = transport;
+  const { threadId, turnId } = await startRemoteThread(transport, "elicit-timeout");
+  await waitOpenInteraction(threadId);
+  await waitTerminal(threadId, turnId, 800);
+  expect(await captured).toEqual({ action: "cancel" });
+});
+
+test("cancelling a turn resolves its open elicitation with a structured cancel", async () => {
+  let captureResult: ((value: unknown) => void) | undefined;
+  let transportRef: ControlledTransport | undefined;
+  const captured = new Promise<unknown>((resolveCapture) => { captureResult = resolveCapture; });
+  const { transport } = await bootBoundary({
+    permissionMode: "approve-all",
+    autoDoneOnCancel: false,
+    behavior: async (run) => {
+      const result = await transportRef!.reverseCall(run.leaseId, "resolveElicitationRequest", {
+        logicalSessionId: "remote:lease",
+        sessionKey: "remote:lease",
+        promptRequestId: run.runId,
+        elicitationRequestId: "elicit-cancel",
+        interactionId: run.payload.interactionId,
+        request: {
+          mode: "form",
+          message: "Cancelled question",
+          requestedSchema: { type: "object", properties: { answer: { type: "string" } }, required: ["answer"] },
+        },
+      });
+      captureResult?.(result);
+      run.finishCompleted("done");
+    },
+  });
+  transportRef = transport;
+  const { threadId, turnId } = await startRemoteThread(transport, "elicit-cancel");
+  await waitOpenInteraction(threadId);
+  await kernel!.rpc.dispatch("turns.cancel", { instanceId: INSTANCE_A, threadId, runId: turnId });
+  await waitTerminal(threadId, turnId);
+  expect(await captured).toEqual({ action: "cancel" });
+});
+
+test("a user's literal cancel answer to an elicitation remains accepted content", async () => {
+  const { transport } = await bootBoundary({
+    permissionMode: "approve-all",
+    behavior: async (run) => {
+      const result = await transport.reverseCall(run.leaseId, "resolveElicitationRequest", {
+        logicalSessionId: "remote:lease",
+        sessionKey: "remote:lease",
+        promptRequestId: run.runId,
+        elicitationRequestId: "elicit-literal",
+        interactionId: run.payload.interactionId,
+        request: {
+          mode: "form",
+          message: "Type cancel to continue?",
+          requestedSchema: { type: "object", properties: { answer: { type: "string" } }, required: ["answer"] },
+        },
+      });
+      run.emit({ type: "text_delta", stream: "output", text: JSON.stringify(result) });
+      run.finishCompleted("done");
+    },
+  });
+  const { threadId, turnId } = await startRemoteThread(transport, "elicit-literal");
+  const interaction = await waitOpenInteraction(threadId);
+  await kernel!.rpc.dispatch("interactions.respond", {
+    instanceId: INSTANCE_A,
+    interactionId: interaction.id,
+    answer: "cancel",
+    requestId: "respond-elicit-literal",
+  });
+  await waitTerminal(threadId, turnId);
+  const snapshot = await timeline(threadId);
+  const settled = snapshot.events.find((event) => event.payload?.action === "turn.settled");
+  expect(settled?.payload).toMatchObject({ status: "completed" });
+  expect(settled?.payload?.result?.text).toContain('"action":"accept"');
+  expect(settled?.payload?.result?.text).toContain('"answer":"cancel"');
+});
+
+test("a failed run-scoped cancel closes the old lease and does not present the turn as cancelled", async () => {
+  const { transport } = await bootBoundary({
+    permissionMode: "approve-all",
+    autoDoneOnCancel: false,
+    failCancel: true,
+  });
+  const { threadId, turnId } = await startRemoteThread(transport, "cancel-fallback-close");
+  await waitPromptRun(transport, "cancel-fallback-close");
+  let cancelError: Error | undefined;
+  try {
+    await kernel!.rpc.dispatch("turns.cancel", { instanceId: INSTANCE_A, threadId, runId: turnId });
+  } catch (caught) {
+    cancelError = caught as Error;
+  }
+  expect(cancelError?.message).toContain("REMOTE_CANCEL_FAILED");
+  expect(cancelError?.message).toContain("lease closed");
+  expect(transport.requests.some((entry) => entry.type === MSG.remoteSessionClose)).toBe(true);
+  await waitTerminal(threadId, turnId);
+  const snapshot = await timeline(threadId);
+  expect(snapshot.events.some((event) => event.kind === "turn.cancelled")).toBe(false);
+  const settled = snapshot.events.find((event) => event.payload?.action === "turn.settled");
+  expect(settled?.payload).toMatchObject({ status: "failed" });
+  expect(JSON.stringify(settled?.payload)).toContain("REMOTE_CANCEL_FAILED");
+});
+
+test("a failed run-scoped cancel whose lease cannot be closed reports the unstopped old run", async () => {
+  const { transport } = await bootBoundary({
+    permissionMode: "approve-all",
+    autoDoneOnCancel: false,
+    failCancel: true,
+    failClose: true,
+  });
+  const { threadId, turnId } = await startRemoteThread(transport, "cancel-fallback-unavailable");
+  await waitPromptRun(transport, "cancel-fallback-unavailable");
+  let cancelError: Error | undefined;
+  try {
+    await kernel!.rpc.dispatch("turns.cancel", { instanceId: INSTANCE_A, threadId, runId: turnId });
+  } catch (caught) {
+    cancelError = caught as Error;
+  }
+  expect(cancelError?.message).toContain("REMOTE_CANCEL_FAILED");
+  expect(cancelError?.message).toContain("could not be stopped");
+  expect(transport.requests.some((entry) => entry.type === MSG.remoteSessionClose)).toBe(true);
+  await waitTerminal(threadId, turnId);
+  const snapshot = await timeline(threadId);
+  expect(snapshot.events.some((event) => event.kind === "turn.cancelled")).toBe(false);
+  const settled = snapshot.events.find((event) => event.payload?.action === "turn.settled");
+  expect(settled?.payload).toMatchObject({ status: "failed" });
+  expect(JSON.stringify(settled?.payload)).toContain("REMOTE_CANCEL_FAILED");
+  expect(JSON.stringify(settled?.payload)).toContain("could not be stopped");
+});
+
+test("a run-scoped cancel failure after a pending prompt is accepted fails the turn instead of marking it cancelled", async () => {
+  const { transport } = await bootBoundary({
+    permissionMode: "approve-all",
+    autoDoneOnCancel: false,
+    failCancel: true,
+  });
+  let releasePrompt: (() => void) | undefined;
+  transport.promptGate = new Promise<void>((resolveGate) => { releasePrompt = resolveGate; });
+  const { threadId, turnId } = await startRemoteThread(transport, "cancel-starting-fail");
+  await waitFor(() => transport.requests.some((entry) => entry.type === MSG.remoteSessionPrompt), "prompt request in flight");
+  const pending = await kernel!.rpc.dispatch("turns.cancel", { instanceId: INSTANCE_A, threadId, runId: turnId }) as { turn: { status?: string } };
+  expect(pending.turn.status).not.toBe("cancelled");
+  releasePrompt?.();
+  await waitTerminal(threadId, turnId);
+  expect(transport.requests.some((entry) => entry.type === MSG.remoteSessionClose)).toBe(true);
+  const snapshot = await timeline(threadId);
+  expect(snapshot.events.some((event) => event.kind === "turn.cancelled")).toBe(false);
+  const settled = snapshot.events.find((event) => event.payload?.action === "turn.settled");
+  expect(settled?.payload).toMatchObject({ status: "failed" });
+  expect(JSON.stringify(settled?.payload)).toContain("REMOTE_CANCEL_FAILED");
 });

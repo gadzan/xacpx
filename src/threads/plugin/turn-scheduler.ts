@@ -55,11 +55,15 @@ export function resolveThreadPermissionOverride(
   return undefined;
 }
 function permissionOutcome(answer: unknown): typeof PERMISSION_OUTCOMES[number] {
-  const value = typeof answer === "string" ? answer : recordValue(answer).outcome;
-  return PERMISSION_OUTCOMES.includes(value as never) ? value as typeof PERMISSION_OUTCOMES[number] : "reject_once";
+  if (typeof answer === "string") {
+    return PERMISSION_OUTCOMES.includes(answer as never) ? answer as typeof PERMISSION_OUTCOMES[number] : "reject_once";
+  }
+  const value = recordValue(answer);
+  if (PERMISSION_OUTCOMES.includes(value.outcome as never)) return value.outcome as typeof PERMISSION_OUTCOMES[number];
+  return value.action === "cancel" ? "cancel" : "reject_once";
 }
 function selectedOptionId(answer: unknown): string | undefined {
-  if (typeof answer === "string" && answer.length > 0 && answer !== "cancel") return answer;
+  if (typeof answer === "string" && answer.length > 0) return answer;
   const value = recordValue(answer);
   if (value.action === "decline" || value.action === "cancel") return undefined;
   if (typeof value.answer === "string" && value.answer.length > 0) return value.answer;
@@ -154,6 +158,7 @@ interface ExecutionContext {
   localExecution: boolean;
   effectiveExecutionInstanceId: string;
   abortController: AbortController;
+  deferredTurnCancel?: boolean;
 }
 /** Drains the physical `attempts` queue; route/start settle all invariants in `ctx.threads`. */
 export class TurnScheduler {
@@ -199,7 +204,7 @@ export class TurnScheduler {
     await Promise.allSettled([...this.claims.values()].map(async (claim) => { this.options.threads.cancel(claim.turnId); }));
     await Promise.allSettled([...this.contexts.values()].map(async (info) => {
       this.options.threads.cancel(info.turn.id);
-      this.resolvePending(info.thread.id, info.turn.id, "cancel");
+      this.resolvePending(info.thread.id, info.turn.id);
       await this.cancelRuntime(info);
     }));
     await Promise.race([
@@ -259,10 +264,37 @@ export class TurnScheduler {
     const infos = [...this.contexts.values()].filter((info) => info.turn.id === turnId);
     const thread = infos[0]?.thread ?? this.threadForTurn(turnId);
     const before = thread ? this.latestSeq(thread.id) : 0;
+    const hasRemote = infos.some((info) =>
+      this.remoteTargetFor(info.input) !== undefined && this.options.getRemoteTransport?.() !== undefined);
+    let deferredRemoteCancel = false;
+    if (hasRemote) {
+      for (const info of infos) this.resolvePending(info.thread.id, turnId);
+      let failure: unknown;
+      for (const info of infos) {
+        try {
+          const delivered = await this.cancelRuntime(info);
+          if (!delivered) {
+            info.deferredTurnCancel = true;
+            deferredRemoteCancel = true;
+          }
+        } catch (error) {
+          failure ??= error;
+          this.options.ctx.logger.debug(error);
+        }
+      }
+      if (failure) {
+        this.emitPending(thread, before);
+        throw failure;
+      }
+      if (deferredRemoteCancel) {
+        this.emitPending(thread, before);
+        return this.options.db.transaction((db) => turn(db, turnId), "deferred");
+      }
+    }
     this.options.threads.cancel(turnId);
     for (const info of infos) {
-      this.resolvePending(info.thread.id, turnId, "cancel");
-      await this.cancelRuntime(info);
+      if (!hasRemote) this.resolvePending(info.thread.id, turnId);
+      if (!hasRemote) await this.cancelRuntime(info);
       await this.notifyWorkItem(info, "cancelled").catch((error) => this.options.ctx.logger.debug(error));
     }
     this.emitPending(thread, before);
@@ -271,7 +303,7 @@ export class TurnScheduler {
   async cancelActiveThread(threadId: string, olderThanEpoch: number): Promise<void> {
     for (const info of [...this.contexts.values()]) {
       if (info.thread.id !== threadId || info.turn.clearEpoch >= olderThanEpoch) continue;
-      this.resolvePending(threadId, info.turn.id, "cancel");
+      this.resolvePending(threadId, info.turn.id);
       await this.cancelRuntime(info);
       await this.notifyWorkItem(info, "cancelled").catch((error) => this.options.ctx.logger.debug(error));
     }
@@ -308,7 +340,7 @@ export class TurnScheduler {
     }, "immediate");
     if (!applied) return false;
     if (info) {
-      this.resolvePending(info.thread.id, turnId, "cancel");
+      this.resolvePending(info.thread.id, turnId);
       await this.cancelRuntime(info);
       await this.notifyWorkItem(info, "cancelled").catch((error) => this.options.ctx.logger.debug(error));
     }
@@ -420,6 +452,15 @@ export class TurnScheduler {
       if (!this.stillActive(claim)) return;
       this.markHandoffDelivered(info.thread.id, info.turn.id);
       const result = await this.promptExecution(info);
+      if (info.abortController.signal.aborted) {
+        if (info.deferredTurnCancel) {
+          const beforeCancel = this.latestSeq(info.thread.id);
+          this.options.threads.cancel(info.turn.id);
+          this.emitPending(info.thread, beforeCancel);
+          await this.notifyWorkItem(info, "cancelled").catch((error) => this.options.ctx.logger.debug(error));
+        }
+        return;
+      }
       await this.settle(claim, info, "completed", { text: result.text });
     } catch (error) {
       await this.settleFailure(claim, { error: error instanceof Error ? error.message : String(error) });
@@ -435,7 +476,7 @@ export class TurnScheduler {
   }
   private remoteRouterFor(): RemoteExecutionRouter {
     if (!this.remoteRouter) {
-      const promptTimeoutMs = this.remotePromptTimeoutMs();
+      const promptTimeoutMs = this.remoteIdleTimeoutMs();
       this.remoteRouter = new RemoteExecutionRouter({
         localTransport: this.localRemoteRouterTransport,
         getRemoteTransport: () => this.options.getRemoteTransport?.(),
@@ -448,7 +489,7 @@ export class TurnScheduler {
     }
     return this.remoteRouter;
   }
-  private remotePromptTimeoutMs(): number | undefined {
+  private remoteIdleTimeoutMs(): number | undefined {
     const seconds = this.options.config?.transport?.turnIdleTimeoutSeconds ?? 600;
     if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) return undefined;
     return Math.round(seconds * 1000);
@@ -895,14 +936,14 @@ export class TurnScheduler {
           turnId: info.turn.id, workItemId: info.workItem.id, kind: "interaction", actor: "system", payload: expired,
         }), "deferred");
         emitInteractionUpdated(this.options.ctx, toRpcInteraction(expired));
-        finish("cancel");
+        finish({ action: "cancel" });
       }, timeoutMs);
       timer.unref?.();
       this.pending.set(payload.id, { threadId: info.thread.id, turnId: info.turn.id, payload, resolve: finish });
       emitInteractionUpdated(this.options.ctx, toRpcInteraction(payload));
     });
   }
-  private resolvePending(threadId: string, turnId: string, answer: unknown): void {
+  private resolvePending(threadId: string, turnId: string): void {
     for (const [id, entry] of this.pending) {
       if (entry.threadId !== threadId || entry.turnId !== turnId) continue;
       const cancelled = { ...entry.payload, status: "cancelled" as const };
@@ -912,7 +953,7 @@ export class TurnScheduler {
       emitThreadEvent(this.options.ctx, entry.payload.instanceId, toRpcEvent(event));
       emitInteractionUpdated(this.options.ctx, toRpcInteraction(cancelled));
       this.pending.delete(id);
-      entry.resolve(answer);
+      entry.resolve({ action: "cancel" });
     }
   }
   private recordStream(info: ExecutionContext, event: unknown): void {
@@ -946,32 +987,33 @@ export class TurnScheduler {
       createdAt: new Date().toISOString(), ...(typeof raw.expiresAt === "string" ? { expiresAt: raw.expiresAt } : {}),
     };
   }
-  private async cancelRuntime(info: ExecutionContext | { thread: Thread; memberId?: string; profileAgent?: string; driver?: string; cwd?: string }): Promise<void> {
+  private async cancelRuntime(info: ExecutionContext | { thread: Thread; memberId?: string; profileAgent?: string; driver?: string; cwd?: string }): Promise<boolean> {
+    const exec: ExecutionContext | undefined = "input" in info ? info : undefined;
+    const plain = exec ? undefined : (info as { thread: Thread; memberId?: string; profileAgent?: string; driver?: string; cwd?: string });
+    const base = plain?.memberId ? `${info.thread.id}:${plain.memberId}` : info.thread.id;
+    const sessionId = exec?.input.logicalSessionId
+      ? exec.input.logicalSessionId
+      : info.thread.clearEpoch > 0 ? `${base}:clear:${info.thread.clearEpoch}` : base;
+    const profileAgent = exec ? exec.input.agent : plain?.profileAgent;
+    const driver = exec ? exec.input.driver : plain?.driver;
+    const cwd = exec ? exec.input.cwd : plain?.cwd;
+    const input: EngineSessionInput = {
+      agent: profileAgent ?? "codex", driver, cwd: cwd ?? process.cwd(),
+      name: sessionId,
+      logicalSessionId: sessionId,
+      ...(exec?.input.executionInstanceId ? { executionInstanceId: exec.input.executionInstanceId } : {}),
+    };
+    if (exec?.abortController) exec.abortController.abort();
+    const target = this.remoteTargetFor(input);
+    if (target && this.options.getRemoteTransport?.()) {
+      const result = await this.remoteRouterFor().cancel(this.remoteResolvedSession(input, target));
+      return result.cancelled;
+    }
     try {
-      const exec: ExecutionContext | undefined = "input" in info ? info : undefined;
-      const plain = exec ? undefined : (info as { thread: Thread; memberId?: string; profileAgent?: string; driver?: string; cwd?: string });
-      const base = plain?.memberId ? `${info.thread.id}:${plain.memberId}` : info.thread.id;
-      const sessionId = exec?.input.logicalSessionId
-        ? exec.input.logicalSessionId
-        : info.thread.clearEpoch > 0 ? `${base}:clear:${info.thread.clearEpoch}` : base;
-      const profileAgent = exec ? exec.input.agent : plain?.profileAgent;
-      const driver = exec ? exec.input.driver : plain?.driver;
-      const cwd = exec ? exec.input.cwd : plain?.cwd;
-      const input: EngineSessionInput = {
-        agent: profileAgent ?? "codex", driver, cwd: cwd ?? process.cwd(),
-        name: sessionId,
-        logicalSessionId: sessionId,
-        ...(exec?.input.executionInstanceId ? { executionInstanceId: exec.input.executionInstanceId } : {}),
-      };
-      if (exec?.abortController) exec.abortController.abort();
-      const target = this.remoteTargetFor(input);
-      if (target && this.options.getRemoteTransport?.()) {
-        await this.remoteRouterFor().cancel(this.remoteResolvedSession(input, target));
-        return;
-      }
-      if (!this.options.runtime?.cancel) return;
+      if (!this.options.runtime?.cancel) return true;
       await this.options.runtime.cancel(input);
     } catch (error) { this.options.ctx.logger.debug(error); }
+    return true;
   }
   /** Highest durable seq for a thread, used as the start of a publish window. */
   private latestSeq(threadId: string): number {
