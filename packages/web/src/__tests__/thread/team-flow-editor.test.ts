@@ -566,6 +566,185 @@ describe("TeamFlowEditor", () => {
     }
   });
 
+  it("adopts the latest observed saved version when undo returns a dirty draft to its old baseline", async () => {
+    const flowV3 = makeFlow({ version: 3 });
+    const wrapper = await mountEditor(flowV3);
+    await card(wrapper, "a").trigger("click");
+    await wrapper.find('[data-test="team-flow-editor-title-input"]').setValue("Local edit");
+    await wrapper.find('[data-test="team-flow-editor-title-save"]').trigger("click");
+    await settle();
+    expect(wrapper.find('[data-test="team-flow-editor-dirty"]').exists()).toBe(true);
+
+    const serverV4 = makeFlow({
+      version: 4,
+      updatedAt: "2026-12-04T02:00:00.000Z",
+      tasks: [
+        { id: "a", title: "Server v4", roleId: "lead", dependsOn: [] },
+        { id: "b", title: "Build", roleId: "dev", dependsOn: ["a"] },
+      ],
+    });
+    await wrapper.setProps({ flow: serverV4 });
+    await settle();
+    expect(card(wrapper, "a").text()).toContain("Local edit");
+    expect(wrapper.find('[data-test="team-flow-editor-dirty"]').exists()).toBe(true);
+
+    await wrapper.find('[data-test="team-flow-editor-undo"]').trigger("click");
+    await settle();
+    expect(card(wrapper, "a").text()).toContain("Server v4");
+    expect(wrapper.find('[data-test="team-flow-editor-dirty"]').exists()).toBe(false);
+    expect((wrapper.vm.getDraft() as { baseVersion: number | null }).baseVersion).toBe(4);
+
+    await card(wrapper, "a").trigger("click");
+    await wrapper.find('[data-test="team-flow-editor-title-input"]').setValue("After v4");
+    await wrapper.find('[data-test="team-flow-editor-title-save"]').trigger("click");
+    await settle();
+    await wrapper.find('[data-test="team-flow-editor-save"]').trigger("click");
+    await settle();
+    const savePayload = wrapper.emitted("save")?.at(-1)?.[0] as { expectedVersion: number } | undefined;
+    expect(savePayload?.expectedVersion).toBe(4);
+  });
+
+  it("adopts the latest observed saved version when a manual edit restores the old baseline content", async () => {
+    const flowV3 = makeFlow({ version: 3 });
+    const wrapper = await mountEditor(flowV3);
+    await card(wrapper, "a").trigger("click");
+    await wrapper.find('[data-test="team-flow-editor-title-input"]').setValue("Local edit");
+    await wrapper.find('[data-test="team-flow-editor-title-save"]').trigger("click");
+    await settle();
+
+    const serverV4 = makeFlow({
+      version: 4,
+      updatedAt: "2026-12-04T02:00:00.000Z",
+      tasks: [
+        { id: "a", title: "Server v4", roleId: "lead", dependsOn: [] },
+        { id: "b", title: "Build", roleId: "dev", dependsOn: ["a"] },
+      ],
+    });
+    await wrapper.setProps({ flow: serverV4 });
+    await settle();
+    expect(card(wrapper, "a").text()).toContain("Local edit");
+    expect(wrapper.find('[data-test="team-flow-editor-dirty"]').exists()).toBe(true);
+
+    await card(wrapper, "a").trigger("click");
+    await wrapper.find('[data-test="team-flow-editor-title-input"]').setValue("Plan");
+    await wrapper.find('[data-test="team-flow-editor-title-save"]').trigger("click");
+    await settle();
+    expect(card(wrapper, "a").text()).toContain("Server v4");
+    expect(wrapper.find('[data-test="team-flow-editor-dirty"]').exists()).toBe(false);
+    expect((wrapper.vm.getDraft() as { baseVersion: number | null }).baseVersion).toBe(4);
+
+    await card(wrapper, "a").trigger("click");
+    await wrapper.find('[data-test="team-flow-editor-title-input"]').setValue("After v4");
+    await wrapper.find('[data-test="team-flow-editor-title-save"]').trigger("click");
+    await settle();
+    await wrapper.find('[data-test="team-flow-editor-save"]').trigger("click");
+    await settle();
+    const savePayload = wrapper.emitted("save")?.at(-1)?.[0] as { expectedVersion: number } | undefined;
+    expect(savePayload?.expectedVersion).toBe(4);
+  });
+
+  it("ignores a late older same-identity snapshot while clean and while dirty", async () => {
+    const flowV4 = makeFlow({
+      version: 4,
+      updatedAt: "2026-12-04T02:00:00.000Z",
+      tasks: [
+        { id: "a", title: "Server v4", roleId: "lead", dependsOn: [] },
+        { id: "b", title: "Build", roleId: "dev", dependsOn: ["a"] },
+      ],
+    });
+    const staleV3 = makeFlow({
+      version: 3,
+      updatedAt: "2026-12-04T01:00:00.000Z",
+      tasks: [
+        { id: "a", title: "Stale v3", roleId: "lead", dependsOn: [] },
+        { id: "b", title: "Build", roleId: "dev", dependsOn: ["a"] },
+      ],
+    });
+
+    const cleanWrapper = await mountEditor(flowV4);
+    await cleanWrapper.setProps({ flow: staleV3 });
+    await settle();
+    expect(card(cleanWrapper, "a").text()).toContain("Server v4");
+    expect(cleanWrapper.find('[data-test="team-flow-editor-dirty"]').exists()).toBe(false);
+    expect((cleanWrapper.vm.getDraft() as { baseVersion: number | null }).baseVersion).toBe(4);
+
+    const dirtyWrapper = await mountEditor(flowV4);
+    await card(dirtyWrapper, "a").trigger("click");
+    await dirtyWrapper.find('[data-test="team-flow-editor-title-input"]').setValue("Local on v4");
+    await dirtyWrapper.find('[data-test="team-flow-editor-title-save"]').trigger("click");
+    await settle();
+    await dirtyWrapper.setProps({ flow: staleV3 });
+    await settle();
+    expect(card(dirtyWrapper, "a").text()).toContain("Local on v4");
+    expect(dirtyWrapper.find('[data-test="team-flow-editor-dirty"]').exists()).toBe(true);
+    expect((dirtyWrapper.vm.getDraft() as { baseVersion: number | null }).baseVersion).toBe(4);
+
+    (dirtyWrapper.vm as unknown as { reloadSavedFlow: () => void }).reloadSavedFlow();
+    await settle();
+    expect(card(dirtyWrapper, "a").text()).toContain("Local on v4");
+    expect(dirtyWrapper.find('[data-test="team-flow-editor-dirty"]').exists()).toBe(true);
+    expect((dirtyWrapper.vm.getDraft() as { baseVersion: number | null }).baseVersion).toBe(4);
+  });
+
+  it("rejects stale same-identity and wrong-identity explicit reloadSavedFlow calls", async () => {
+    const flowA = makeFlow({
+      version: 4,
+      updatedAt: "2026-12-04T02:00:00.000Z",
+      tasks: [
+        { id: "a", title: "A v4", roleId: "lead", dependsOn: [] },
+        { id: "b", title: "Build", roleId: "dev", dependsOn: ["a"] },
+      ],
+    });
+    const staleA = makeFlow({
+      version: 3,
+      updatedAt: "2026-12-04T01:00:00.000Z",
+      tasks: [
+        { id: "a", title: "A stale v3", roleId: "lead", dependsOn: [] },
+        { id: "b", title: "Build", roleId: "dev", dependsOn: ["a"] },
+      ],
+    });
+    const flowB = makeFlow({
+      flowId: "tflow_other",
+      name: "Other flow",
+      description: "Another saved flow",
+      version: 2,
+      updatedAt: "2026-12-04T05:00:00.000Z",
+      tasks: [{ id: "x", title: "Other task", roleId: "dev", dependsOn: [] }],
+    });
+    const wrapper = await mountEditor(flowA);
+    const reload = (wrapper.vm as unknown as { reloadSavedFlow: (flow: TeamFlowDetail) => void }).reloadSavedFlow.bind(wrapper.vm);
+
+    reload(staleA);
+    await settle();
+    expect(card(wrapper, "a").text()).toContain("A v4");
+    expect(wrapper.find('[data-test="team-flow-editor-dirty"]').exists()).toBe(false);
+    expect((wrapper.vm.getDraft() as { baseVersion: number | null }).baseVersion).toBe(4);
+
+    await card(wrapper, "a").trigger("click");
+    await wrapper.find('[data-test="team-flow-editor-title-input"]').setValue("Local A");
+    await wrapper.find('[data-test="team-flow-editor-title-save"]').trigger("click");
+    await settle();
+    reload(flowB);
+    await settle();
+    expect(card(wrapper, "a").text()).toContain("Local A");
+    expect(wrapper.find('[data-test="team-flow-editor-card"][data-task-id="x"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-flow-editor-dirty"]').exists()).toBe(true);
+    expect((wrapper.vm.getDraft() as { flowId: string | null; baseVersion: number | null })).toMatchObject({
+      flowId: "tflow_editor",
+      baseVersion: 4,
+    });
+
+    reload(staleA);
+    await settle();
+    expect(card(wrapper, "a").text()).toContain("Local A");
+    expect(wrapper.find('[data-test="team-flow-editor-card"][data-task-id="x"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-flow-editor-dirty"]').exists()).toBe(true);
+    expect((wrapper.vm.getDraft() as { flowId: string | null; baseVersion: number | null })).toMatchObject({
+      flowId: "tflow_editor",
+      baseVersion: 4,
+    });
+  });
+
   it("preserves a dirty draft on same-flow background updates and only replaces it on explicit save success or confirmed reload", async () => {
     const flow = makeFlow({ version: 3 });
     const wrapper = await mountEditor(flow);

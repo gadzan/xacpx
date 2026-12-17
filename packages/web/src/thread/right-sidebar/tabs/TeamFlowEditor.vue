@@ -140,6 +140,33 @@ function loadFromSaved(
   if (emitUpdate) emitDraft();
 }
 
+function observedSavedVersion(flowId: string | null): number {
+  return savedFlow.value?.flowId === flowId ? savedFlow.value.version : 0;
+}
+
+/** Same identity and no older than the saved snapshot already observed. */
+function isAdoptableSavedFlow(target: TeamFlowDetail, flowId: string | null): boolean {
+  return target.flowId === flowId && target.version >= observedSavedVersion(flowId);
+}
+
+/**
+ * When local edits return to the previous baseline (undo or manual edit back),
+ * adopt the latest saved version observed for the same identity instead of
+ * showing clean old content with a stale expectedVersion.
+ */
+function adoptLatestSavedBaselineIfClean(): boolean {
+  if (dirty.value) return false;
+  const latest = savedFlow.value;
+  if (!latest || latest.flowId !== draft.value.flowId) return false;
+  const latestBaseline = createFlowDraft(latest);
+  if (
+    draft.value.baseVersion === latest.version
+    && draftContentSignature(draft.value) === draftContentSignature(latestBaseline)
+  ) return false;
+  loadFromSaved(latest, null, true);
+  return true;
+}
+
 /**
  * Flow prop handling:
  * - Same identity + dirty background refresh: keep the draft, its original
@@ -162,6 +189,7 @@ function handleIncomingFlow(): void {
       if (!dirty.value) loadFromSaved(null, null, true);
       return;
     }
+    if (!isAdoptableSavedFlow(target, activeFlowId)) return;
     savedFlow.value = target;
     if (!dirty.value) {
       loadFromSaved(target, null, true);
@@ -251,6 +279,7 @@ function commitResult(result: FlowDraftResult): boolean {
   history.value = next;
   taskError.value = null;
   addError.value = null;
+  if (adoptLatestSavedBaselineIfClean()) return true;
   emitDraft();
   return true;
 }
@@ -472,8 +501,9 @@ function undo(): void {
   taskError.value = null;
   addError.value = null;
   cancelConnection();
+  const adopted = adoptLatestSavedBaselineIfClean();
   announce("team.flowEditor.undone");
-  emitDraft();
+  if (!adopted) emitDraft();
 }
 
 function redo(): void {
@@ -482,8 +512,9 @@ function redo(): void {
   taskError.value = null;
   addError.value = null;
   cancelConnection();
+  const adopted = adoptLatestSavedBaselineIfClean();
   announce("team.flowEditor.redone");
-  emitDraft();
+  if (!adopted) emitDraft();
 }
 
 /** Explicit save success: adopt the saved flow and clear the dirty baseline. */
@@ -499,14 +530,9 @@ function applySavedFlow(flow?: TeamFlowDetail | null): void {
  */
 function reloadSavedFlow(flow?: TeamFlowDetail | null): void {
   const target = flow === undefined ? props.flow : flow;
-  if (flow === undefined) {
-    // No fetched flow supplied: only adopt a matching, non-older prop snapshot;
-    // never switch to a blocked identity or roll back the active baseline.
-    if (!target) return;
-    const sameIdentity = target.flowId === draft.value.flowId;
-    const savedVersion = savedFlow.value?.flowId === draft.value.flowId ? savedFlow.value.version : 0;
-    if (!sameIdentity || target.version < savedVersion) return;
-  }
+  // Only adopt a matching, non-older fetched snapshot; wrong-identity
+  // responses must not replace the draft, and identity switches use switchFlow.
+  if (!target || !isAdoptableSavedFlow(target, draft.value.flowId)) return;
   lastObservedFlowKey = flowKey(target);
   loadFromSaved(target, null, true);
 }
