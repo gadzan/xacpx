@@ -299,7 +299,8 @@ export class ThreadRpcHandlers {
     const thread = this.requireThread(input.threadId, input.instanceId);
     this.assertRevision(thread, input.expectedRevision);
     this.deps.threads.delete(thread.id, input.mode);
-    await this.deps.scheduler?.cancelThreadCompactions(thread.id);
+    // Detach only clears parent_thread_id; the thread and its warm session identity stay unchanged.
+    if (input.mode !== "detach") await this.deps.scheduler?.cancelThreadCompactions(thread.id);
     return { ok: true };
   }
   private forkThread(input: CoreRpcInput<"threads.fork">): CoreRpcOutput<"threads.fork"> {
@@ -538,11 +539,24 @@ export class ThreadRpcHandlers {
             : "compact-unsupported";
       return this.compactFailure(reason, `current warm session cannot compact (${failureSummary(reason)})`);
     }
-    const current = this.deps.db.transaction((db) => this.threadStillCurrent(db, snapshot.thread.id, snapshot.clearEpoch), "deferred");
-    if (!current) {
-      return this.compactFailure("thread-unavailable", "thread changed while resolving the warm session");
-    }
-    return { ...snapshot, thread: current, sessionInput };
+    const rechecked = this.deps.db.transaction((db): { ok: true; thread: Thread } | CompactResolutionFailure => {
+      const current = this.threadStillCurrent(db, snapshot.thread.id, snapshot.clearEpoch);
+      if (!current) {
+        return this.compactFailure("thread-unavailable", "thread changed while resolving the warm session");
+      }
+      if (pendingSwitchState(db, current.id).pending) {
+        return this.compactFailure("pending-switch", "apply or cancel the pending switch before compacting");
+      }
+      const active = db.all<{ status: string }>(
+        "SELECT status FROM turns WHERE thread_id = ?", [current.id],
+      ).some((row) => !isTurnTerminal(row.status as never));
+      if (active) {
+        return this.compactFailure("runtime-busy", "cannot compact while a turn is queued or running");
+      }
+      return { ok: true, thread: current };
+    }, "deferred");
+    if (!rechecked.ok) return rechecked;
+    return { ...snapshot, thread: rechecked.thread, sessionInput };
   }
 
   private async compactStatus(input: CoreRpcInput<"turns.compact.status">): Promise<CoreRpcOutput<"turns.compact.status">> {
@@ -566,14 +580,18 @@ export class ThreadRpcHandlers {
     if (!runtime?.compact) {
       throw new RpcError("compact-unsupported", "this runtime does not support native context compaction");
     }
-    const unregister = this.deps.scheduler?.registerCompaction({
+    const fallbackController = new AbortController();
+    const registration = this.deps.scheduler?.registerCompaction({
       threadId: resolved.thread.id,
       clearEpoch: resolved.clearEpoch,
+      memberId: resolved.memberId,
       input: resolved.sessionInput,
     });
     let result;
     try {
-      result = await runtime.compact(resolved.sessionInput);
+      result = await runtime.compact(resolved.sessionInput, {
+        signal: registration?.signal ?? fallbackController.signal,
+      });
     } catch (error) {
       const stillCurrent = this.deps.db.transaction((db) => this.threadStillCurrent(db, resolved.thread.id, resolved.clearEpoch), "deferred");
       if (!stillCurrent) {
@@ -585,12 +603,13 @@ export class ThreadRpcHandlers {
       if (code === "RUNTIME_COMPACT_UNSUPPORTED" || code === "RUNTIME_ENGINE_UNSUPPORTED") {
         throw new RpcError("compact-unsupported", message);
       }
-      if (code === "RUNTIME_COMPACT_BUSY" || code === "RUNTIME_PERMISSION_BUSY") {
+      if (code === "RUNTIME_COMPACT_BUSY" || code === "RUNTIME_PERMISSION_BUSY" || code === "RUNTIME_TURN_CANCELLED") {
         throw new RpcError("runtime-busy", message);
       }
       throw new RpcError("compact-failed", message);
     } finally {
-      unregister?.();
+      registration?.unregister();
+      this.deps.scheduler?.kick();
     }
     if (!result.usage) {
       const stillCurrent = this.deps.db.transaction((db) => this.threadStillCurrent(db, resolved.thread.id, resolved.clearEpoch), "deferred");

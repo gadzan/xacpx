@@ -2,6 +2,7 @@ export type {
   RuntimeEngineContract,
   EnginePromptStreamEvent,
   EngineCompactResult,
+  EngineCompactOptions,
   EngineCompactUsage,
   EngineWarmSessionQuery,
   EngineCompactInspection,

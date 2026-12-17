@@ -14,6 +14,18 @@ const writeFrame = (frame) => process.stdout.write(`${JSON.stringify(frame)}\n`)
 const respond = (id, result) => writeFrame({ jsonrpc: "2.0", id, result });
 const respondError = (id, code, message) => writeFrame({ jsonrpc: "2.0", id, error: { code, message } });
 const record = (entry) => appendFileSync(recordFile, `${JSON.stringify({ ...entry, agent: agentTag })}\n`);
+let selectedModel = "mock-model";
+let selectedEffort = "low";
+const configOptions = () => [
+  {
+    id: "model", name: "Model", type: "select", category: "model", currentValue: selectedModel,
+    options: [{ value: "mock-model", name: "Mock" }],
+  },
+  {
+    id: "effort", name: "Reasoning effort", type: "select", category: "thought_level", currentValue: selectedEffort,
+    options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }],
+  },
+];
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on("line", (line) => {
@@ -41,7 +53,7 @@ rl.on("line", (line) => {
         ...(mode === "no-compact" ? [] : [{ name: "compact", description: "Compact the conversation context", _meta: { kind: "command" } }]),
         { name: "review", description: "Review changes", input: { hint: "scope" } },
       ];
-      respond(id, { sessionId: `compact-${randomUUID()}`, availableCommands });
+      respond(id, { sessionId: `compact-${randomUUID()}`, availableCommands, configOptions: configOptions() });
       break;
     }
     case "session/prompt": {
@@ -110,15 +122,20 @@ rl.on("line", (line) => {
       recordMethod();
       if (id !== undefined) respond(id, { cancelled: true });
       break;
-    case "session/close":
-    case "session/set_mode":
     case "session/set_model":
       recordMethod();
-      respond(id, {});
+      if (typeof params?.modelId === "string") selectedModel = params.modelId;
+      respond(id, { configOptions: configOptions() });
       break;
     case "session/set_config_option":
       recordMethod();
-      respond(id, { configOptions: [] });
+      if (params?.configId === "effort" && typeof params?.value === "string") selectedEffort = params.value;
+      respond(id, { configOptions: configOptions() });
+      break;
+    case "session/close":
+    case "session/set_mode":
+      recordMethod();
+      respond(id, {});
       break;
     case "session/list":
       respond(id, { sessions: [], nextCursor: null });
