@@ -359,7 +359,15 @@ const compactOutcome = ref<CompactOutcome>(null);
 const compactErrorReason = ref<string | null>(null);
 let compactEpoch = 0;
 let compactStatusEpoch = 0;
-let compactStatusInFlight: { key: string; account: number; epoch: number; promise: Promise<void> } | null = null;
+let compactOpenEpoch = 0;
+let compactStatusInFlight: {
+  key: string;
+  account: number;
+  cycle: number;
+  epoch: number;
+  dirty: boolean;
+  promise: Promise<void>;
+} | null = null;
 let compactOpToken: symbol | null = null;
 let compactSuccessTimer: ReturnType<typeof setTimeout> | null = null;
 const COMPACT_SUCCESS_DISMISS_MS = 3000;
@@ -389,6 +397,7 @@ function clearCompactSuccessTimer(): void {
 function resetCompactState(): void {
   compactEpoch += 1;
   compactStatusEpoch += 1;
+  compactOpenEpoch += 1;
   compactStatusInFlight = null;
   compactOpToken = null;
   compactSnapshotBaseline = null;
@@ -400,14 +409,21 @@ function resetCompactState(): void {
   compactErrorReason.value = null;
 }
 
-async function refreshCompactStatus(): Promise<void> {
+async function refreshCompactStatus(options: { followUp?: boolean } = {}): Promise<void> {
   const scope = { ...props.scope };
   const key = scopeKey(scope);
   const account = store.accountEpoch();
+  const cycle = compactOpenEpoch;
   const existing = compactStatusInFlight;
-  if (existing && existing.key === key && existing.account === account) return existing.promise;
+  if (existing && existing.key === key && existing.account === account && existing.cycle === cycle) {
+    // Only a real state transition asks for one trailing check; duplicate
+    // focus revalidations still merge into the current request without one.
+    if (options.followUp) existing.dirty = true;
+    return existing.promise;
+  }
   const epoch = ++compactStatusEpoch;
   const isCurrentStatus = (): boolean => epoch === compactStatusEpoch
+    && cycle === compactOpenEpoch
     && account === store.accountEpoch()
     && scopeKey(props.scope) === key;
   // A background recheck keeps the currently rendered action in place; only
@@ -416,35 +432,49 @@ async function refreshCompactStatus(): Promise<void> {
     compactAvailability.value = "loading";
     compactReason.value = null;
   }
-  const inFlight = { key, account, epoch, promise: Promise.resolve() };
+  const inFlight = { key, account, cycle, epoch, dirty: false, promise: Promise.resolve() };
   compactStatusInFlight = inFlight;
   inFlight.promise = (async () => {
     try {
-      const status = await store.compactStatus(scope);
-      if (!isCurrentStatus()) return;
-      if (status?.available === true) {
-        compactAvailability.value = "available";
-        compactReason.value = null;
-        if (compactOutcome.value === "error") {
-          compactOutcome.value = null;
-          compactErrorReason.value = null;
+      while (true) {
+        if (!isCurrentStatus()) return;
+        inFlight.dirty = false;
+        let status: Awaited<ReturnType<typeof store.compactStatus>> | undefined;
+        let failed = false;
+        try {
+          status = await store.compactStatus(scope);
+        } catch {
+          if (!isCurrentStatus()) return;
+          failed = true;
         }
-      } else {
-        const reason = typeof status?.reason === "string" ? status.reason : null;
-        compactAvailability.value = "unavailable";
-        compactReason.value = reason;
-        if (compactOutcome.value === "error" && compactErrorReason.value !== reason) {
-          compactOutcome.value = null;
-          compactErrorReason.value = null;
+        if (!isCurrentStatus()) return;
+        // A real state change arrived while this response was in flight: the
+        // response is stale, so skip it and run one trailing check.
+        if (inFlight.dirty) continue;
+        if (failed) {
+          compactAvailability.value = "unavailable";
+          compactReason.value = null;
+          if (compactOutcome.value === "error" && compactErrorReason.value === "runtime-busy") {
+            compactOutcome.value = null;
+            compactErrorReason.value = null;
+          }
+        } else if (status?.available === true) {
+          compactAvailability.value = "available";
+          compactReason.value = null;
+          if (compactOutcome.value === "error") {
+            compactOutcome.value = null;
+            compactErrorReason.value = null;
+          }
+        } else {
+          const reason = typeof status?.reason === "string" ? status.reason : null;
+          compactAvailability.value = "unavailable";
+          compactReason.value = reason;
+          if (compactOutcome.value === "error" && compactErrorReason.value !== reason) {
+            compactOutcome.value = null;
+            compactErrorReason.value = null;
+          }
         }
-      }
-    } catch {
-      if (!isCurrentStatus()) return;
-      compactAvailability.value = "unavailable";
-      compactReason.value = null;
-      if (compactOutcome.value === "error" && compactErrorReason.value === "runtime-busy") {
-        compactOutcome.value = null;
-        compactErrorReason.value = null;
+        return;
       }
     } finally {
       if (compactStatusInFlight === inFlight) compactStatusInFlight = null;
@@ -526,6 +556,10 @@ function recheckCompactOnWindowFocus(): void {
   void refreshCompactStatus();
 }
 watch(showUsage, (open) => {
+  // A new open/close lifecycle owns a fresh status cycle: any response from
+  // the previous lifecycle is stale and must not write into this one.
+  compactOpenEpoch += 1;
+  compactStatusInFlight = null;
   if (open) {
     compactSnapshotBaseline = latestSnapshotUsageSeq.value;
     window.addEventListener("focus", recheckCompactOnWindowFocus);
@@ -539,7 +573,7 @@ watch(showUsage, (open) => {
 // Refresh once on the busy→idle edge only; never poll.
 watch(compactThreadBusy, (busy, wasBusy) => {
   if (busy || wasBusy !== true || !showUsage.value || compactBusy.value) return;
-  void refreshCompactStatus();
+  void refreshCompactStatus({ followUp: true });
 });
 // Another client's compaction has no local busy signal; its completed
 // snapshotOnly usage event is the reliable completion cue. Recheck once.
@@ -547,7 +581,7 @@ watch(latestSnapshotUsageSeq, (seq) => {
   if (!showUsage.value || compactBusy.value || compactSnapshotBaseline === null) return;
   if (seq <= compactSnapshotBaseline) return;
   compactSnapshotBaseline = seq;
-  void refreshCompactStatus();
+  void refreshCompactStatus({ followUp: true });
 });
 
 const PERMISSION_MODES: readonly ThreadPermissionMode[] = ["default", "acceptEdits", "plan", "bypassPermissions"];

@@ -57,13 +57,17 @@ async function expectStableFocusInHost(page: Page): Promise<void> {
   await expect.poll(() => page.evaluate((mobile) => {
     const active = document.activeElement;
     if (!(active instanceof HTMLElement) || active === document.body) return false;
-    if (mobile) {
-      return active.hasAttribute("data-sheet-initial-focus")
+    const inStableHost = mobile
+      ? active.hasAttribute("data-sheet-initial-focus")
+        && active.getAttribute("tabindex") === "0"
+      : active.classList.contains("usage-popover")
+        && active.getAttribute("role") === "dialog"
         && active.getAttribute("tabindex") === "0";
-    }
-    return active.classList.contains("usage-popover")
-      && active.getAttribute("role") === "dialog"
-      && active.getAttribute("tabindex") === "0";
+    const style = getComputedStyle(active);
+    return inStableHost
+      && active.matches(":focus-visible")
+      && style.outlineStyle === "solid"
+      && style.outlineWidth === "2px";
   }, isMobile())).toBe(true);
 }
 
@@ -626,8 +630,8 @@ test("keeps a focused button mounted through background status checks and moves 
   emitUsage(hub);
   await openUsage(page);
   const button = page.getByTestId("usage-compact-button");
-  await button.focus();
-  expect(await page.evaluate(() => document.activeElement?.getAttribute("data-test"))).toBe("usage-compact-button");
+  await page.keyboard.press("Tab");
+  await expect(button).toBeFocused();
 
   deferNext = true;
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));

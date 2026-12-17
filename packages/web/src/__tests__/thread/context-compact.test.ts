@@ -662,6 +662,106 @@ describe("ThreadPane native compaction", () => {
     wrapper.unmount();
   });
 
+  it("rechecks once after busy→idle arrives during a slow stale status response", async () => {
+    const requests: Array<{ resolve: (value: unknown) => void }> = [];
+    const { wrapper, store } = mountPane({
+      "turns.compact.status": () => new Promise((resolve) => {
+        requests.push({ resolve });
+      }),
+    }, (pane) => {
+      pane.queue = [{ id: "wi-q1", threadId: "t1", turnId: "turn-q1", kind: "member-turn", state: "queued", dependsOn: [], attempt: 0, revision: 1 }];
+    });
+    await flush();
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    expect(requests).toHaveLength(1);
+
+    store.pane({ instanceId: "i1", threadId: "t1" })!.queue = [];
+    await flush();
+    await flush();
+    expect(requests).toHaveLength(1);
+
+    requests[0]!.resolve({ available: false, reason: "runtime-busy" });
+    await flush();
+    expect(requests).toHaveLength(2);
+    requests[1]!.resolve({ available: true });
+    await flush();
+    expect(document.querySelector('[data-test="usage-compact-button"]')).not.toBeNull();
+    expect(document.querySelector('[data-test="usage-compact-unavailable"]')).toBeNull();
+    wrapper.unmount();
+  });
+
+  it("rechecks once after snapshotOnly arrives during a slow stale status response", async () => {
+    const requests: Array<{ resolve: (value: unknown) => void }> = [];
+    const { wrapper, fake } = mountPane({
+      "turns.compact.status": () => new Promise((resolve) => {
+        requests.push({ resolve });
+      }),
+    });
+    await flush();
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    expect(requests).toHaveLength(1);
+
+    fake.emit({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "t1",
+      seq: 3,
+      event: {
+        id: "event-t1-snapshot",
+        threadId: "t1",
+        seq: 3,
+        kind: "trace",
+        payload: {
+          snapshotOnly: true,
+          stream: { type: "prompt.usage", used: 42_000, size: 100_000, breakdown: { inputTokens: 30_000, outputTokens: 12_000, totalTokens: 42_000 } },
+        },
+        createdAt: "2026-12-04T00:00:01.000Z",
+      } as never,
+    } as never);
+    await flush();
+    expect(requests).toHaveLength(1);
+
+    requests[0]!.resolve({ available: false, reason: "runtime-busy" });
+    await flush();
+    expect(requests).toHaveLength(2);
+    requests[1]!.resolve({ available: true });
+    await flush();
+    expect(document.querySelector('[data-test="usage-compact-button"]')).not.toBeNull();
+    expect(document.querySelector('[data-test="usage-compact-unavailable"]')).toBeNull();
+    wrapper.unmount();
+  });
+
+  it("starts a fresh status check on fast close/reopen and discards old-cycle responses", async () => {
+    const requests: Array<{ resolve: (value: unknown) => void }> = [];
+    const { wrapper } = mountPane({
+      "turns.compact.status": () => new Promise((resolve) => {
+        requests.push({ resolve });
+      }),
+    });
+    await flush();
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    expect(requests).toHaveLength(1);
+
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    expect(document.querySelector('[data-test="usage-popover"]')).toBeNull();
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    expect(requests).toHaveLength(2);
+
+    requests[0]!.resolve({ available: false, reason: "runtime-busy" });
+    await flush();
+    expect(document.querySelector('[data-test="usage-compact-unavailable"]')).toBeNull();
+    requests[1]!.resolve({ available: true });
+    await flush();
+    expect(document.querySelector('[data-test="usage-compact-button"]')).not.toBeNull();
+    expect(document.querySelector('[data-test="usage-compact-unavailable"]')).toBeNull();
+    wrapper.unmount();
+  });
+
   it("leaves other slash commands and ordinary prompts on their existing path", async () => {
     const { wrapper, fake } = mountPane({
       "plugin.commands.exec": () => ({ handled: false }),
