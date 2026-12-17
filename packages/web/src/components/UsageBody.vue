@@ -44,18 +44,26 @@ const sizeValue = computed(() => props.usage?.contextWindow ?? 0);
 const used = computed(() => number.value.format(usedValue.value));
 const size = computed(() => number.value.format(sizeValue.value));
 const remainingValue = computed(() => sizeValue.value - usedValue.value);
-const remaining = computed(() => number.value.format(remainingValue.value));
-const percent = computed(() => props.usage?.percent ?? 0);
+const overLimit = computed(() => Boolean(props.usage && usedValue.value > sizeValue.value));
+const remainingLabel = computed(() => overLimit.value ? t("chat.usage.overBy") : t("chat.usage.remaining"));
+const remaining = computed(() => number.value.format(overLimit.value ? Math.abs(remainingValue.value) : remainingValue.value));
+const percent = computed(() => {
+  if (overLimit.value && sizeValue.value > 0) {
+    return Math.round((usedValue.value / sizeValue.value) * 1000) / 10;
+  }
+  return props.usage?.percent ?? 0;
+});
 const progress = computed(() => Math.max(0, Math.min(100, percent.value)));
 const tone = computed(() => percent.value >= 90 ? "danger" : percent.value >= 75 ? "warning" : "normal");
-const overLimit = computed(() => Boolean(props.usage && (percent.value > 100 || usedValue.value > sizeValue.value)));
 const statusLabel = computed(() => {
+  if (overLimit.value) return t("chat.usage.statusOver");
   if (tone.value === "danger") return t("chat.usage.statusNear");
   if (tone.value === "warning") return t("chat.usage.statusHigh");
   return t("chat.usage.statusHealthy");
 });
 const statusDetail = computed(() => {
-  if (tone.value === "danger") return t(overLimit.value ? "chat.usage.detailOver" : "chat.usage.detailNear");
+  if (overLimit.value) return t("chat.usage.detailOver");
+  if (tone.value === "danger") return t("chat.usage.detailNear");
   if (tone.value === "warning") return t("chat.usage.detailHigh");
   return t("chat.usage.detailHealthy");
 });
@@ -63,7 +71,11 @@ const warning = computed(() => tone.value === "normal" ? "" : statusLabel.value)
 const breakdownNote = computed(() => {
   if (!props.usage) return "";
   if (rows.value.length === 0) return t("chat.usage.breakdownMissing");
-  if (props.usage.totalTokens === undefined) return t("chat.usage.breakdownPartial");
+  if (props.usage.totalTokens === undefined
+    || props.usage.inputTokens === undefined
+    || props.usage.outputTokens === undefined) {
+    return t("chat.usage.breakdownPartial");
+  }
   return "";
 });
 </script>
@@ -95,7 +107,7 @@ const breakdownNote = computed(() => {
           <dd class="tabular-nums" data-test="usage-total">{{ size }}</dd>
         </div>
         <div class="usage-metric">
-          <dt>{{ t("chat.usage.remaining") }}</dt>
+          <dt data-test="usage-remaining-label">{{ remainingLabel }}</dt>
           <dd class="tabular-nums" data-test="usage-remaining" :data-over="overLimit ? 'true' : undefined">{{ remaining }}</dd>
         </div>
       </dl>
@@ -120,21 +132,19 @@ const breakdownNote = computed(() => {
       <div class="usage-divider" role="separator" />
       <section class="usage-actions" data-test="usage-actions" :aria-label="t('chat.usage.actions')">
         <p class="usage-popover-title">{{ t("chat.usage.actions") }}</p>
-        <div class="usage-action" data-test="usage-compact-action">
-          <button type="button" class="usage-action-button" data-test="usage-compact" disabled>
-            <Minimize2 :size="14" aria-hidden="true" />
-            <span>{{ t("chat.usage.compact") }}</span>
+        <div class="usage-action" data-test="usage-compact-unavailable">
+          <div class="usage-action-head">
+            <span class="usage-action-name"><Minimize2 :size="13" aria-hidden="true" />{{ t("chat.usage.compact") }}</span>
             <span class="usage-action-badge">{{ t("chat.usage.unavailable") }}</span>
-          </button>
-          <p class="usage-action-note" data-test="usage-compact-unavailable">{{ t("chat.usage.compactUnavailable") }}</p>
+          </div>
+          <p class="usage-action-note">{{ t("chat.usage.compactUnavailable") }}</p>
         </div>
-        <div class="usage-action" data-test="usage-window-action">
-          <button type="button" class="usage-action-button" data-test="usage-adjust-window" disabled>
-            <SlidersHorizontal :size="14" aria-hidden="true" />
-            <span>{{ t("chat.usage.adjustWindow") }}</span>
+        <div class="usage-action" data-test="usage-window-unavailable">
+          <div class="usage-action-head">
+            <span class="usage-action-name"><SlidersHorizontal :size="13" aria-hidden="true" />{{ t("chat.usage.adjustWindow") }}</span>
             <span class="usage-action-badge">{{ t("chat.usage.unavailable") }}</span>
-          </button>
-          <p class="usage-action-note" data-test="usage-window-unavailable">{{ t("chat.usage.windowUnavailable") }}</p>
+          </div>
+          <p class="usage-action-note">{{ t("chat.usage.windowUnavailable") }}</p>
         </div>
       </section>
     </template>
@@ -171,11 +181,11 @@ const breakdownNote = computed(() => {
 .usage-divider { height: 1px; margin: 1rem 0; background: var(--hairline); }
 .usage-actions { display: grid; gap: .625rem; }
 .usage-actions .usage-popover-title { margin-bottom: .125rem; }
-.usage-action { display: grid; gap: .375rem; }
-.usage-action-button { display: flex; align-items: center; gap: .5rem; width: 100%; min-height: 2.25rem; padding: .375rem .625rem; border: 1px solid var(--hairline-strong); border-radius: var(--r-btn); background: transparent; color: var(--fg-muted); font: inherit; font-size: .75rem; font-weight: 550; text-align: start; }
-.usage-action-button:disabled { cursor: not-allowed; }
-.usage-action-button svg { flex: none; }
-.usage-action-badge { margin-inline-start: auto; border-radius: var(--r-pill); background: var(--fill-track); padding: .0625rem .375rem; color: var(--fg-muted); font-size: .625rem; font-weight: 600; white-space: nowrap; }
+.usage-action { display: grid; gap: .25rem; }
+.usage-action-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; min-width: 0; }
+.usage-action-name { display: inline-flex; align-items: center; gap: .375rem; min-width: 0; color: var(--fg); font-size: .75rem; font-weight: 550; }
+.usage-action-name svg { flex: none; color: var(--fg-muted); }
+.usage-action-badge { flex: none; border-radius: var(--r-pill); background: var(--fill-track); padding: .0625rem .375rem; color: var(--fg-muted); font-size: .625rem; font-weight: 600; white-space: nowrap; }
 .usage-action-note { margin: 0; color: var(--fg-muted); font-size: .6875rem; line-height: 1.45; }
 .usage-visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 @media (max-width: 360px) {

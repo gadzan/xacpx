@@ -328,7 +328,14 @@ const canSwitchTarget = computed(() => Boolean(
   && targetAgent.value,
 ));
 const composerControlsVisible = computed(() => canSwitchTarget.value);
-const usagePercent = computed(() => usage.value ? `${Math.round(usage.value.percent)}%` : "");
+const usagePercent = computed(() => {
+  const value = usage.value;
+  if (!value) return "";
+  const percent = value.contextTokens > value.contextWindow && value.contextWindow > 0
+    ? Math.round((value.contextTokens / value.contextWindow) * 1000) / 10
+    : value.percent;
+  return `${Math.round(percent)}%`;
+});
 const usageTone = computed(() => {
   const percent = usage.value?.percent ?? 0;
   return percent >= 90 ? "danger" : percent >= 75 ? "warn" : "accent";

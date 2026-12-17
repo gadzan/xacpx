@@ -26,6 +26,7 @@ let frame: number | undefined;
 let pointerListenerTimer: ReturnType<typeof setTimeout> | undefined;
 let previousFocus: HTMLElement | null = null;
 let dismissFromPointer = false;
+let leaveFromFocus = false;
 
 function restoreFocus(): void {
   const active = document.activeElement;
@@ -106,6 +107,39 @@ function onDocPointer(event: PointerEvent): void {
   emit("dismiss");
 }
 
+const CARD_FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+
+function focusablesInCard(): HTMLElement[] {
+  return card.value ? Array.from(card.value.querySelectorAll<HTMLElement>(CARD_FOCUSABLE)) : [];
+}
+
+function dismissFromFocus(): void {
+  leaveFromFocus = true;
+  emit("dismiss");
+}
+
+function onCardFocusOut(event: FocusEvent): void {
+  if (isMobile.value) return;
+  const next = event.relatedTarget;
+  if (!(next instanceof Node)) return;
+  if (card.value?.contains(next) || next === props.trigger) return;
+  dismissFromFocus();
+}
+
+function onCardKeydown(event: KeyboardEvent): void {
+  if (isMobile.value || event.key !== "Tab") return;
+  const active = document.activeElement;
+  if (active !== card.value && !(active instanceof Node && card.value?.contains(active))) return;
+  const items = focusablesInCard();
+  if (items.length === 0) {
+    if (active === card.value) dismissFromFocus();
+    return;
+  }
+  if (event.shiftKey ? active === items[0] || active === card.value : active === items[items.length - 1]) {
+    dismissFromFocus();
+  }
+}
+
 watch(card, (element, _, onCleanup) => {
   if (!element) return;
   reposition();
@@ -131,8 +165,10 @@ onMounted(() => {
   }, 0);
 });
 onBeforeUnmount(() => {
-  restoreFocus();
-  if (dismissFromPointer) restoreFocusAfterPointer();
+  if (!leaveFromFocus) {
+    restoreFocus();
+    if (dismissFromPointer) restoreFocusAfterPointer();
+  }
   if (frame !== undefined) window.cancelAnimationFrame(frame);
   clearTimeout(pointerListenerTimer);
   window.removeEventListener("keydown", onKey);
@@ -150,7 +186,15 @@ onBeforeUnmount(() => {
     :locale="locale"
     @close="emit('dismiss')"
   >
-    <UsageBody :usage="usage" :source="source" :show-title="false" />
+    <div
+      class="usage-sheet-region"
+      data-sheet-initial-focus
+      tabindex="0"
+      role="region"
+      :aria-label="t('chat.usage.contextWindow')"
+    >
+      <UsageBody :usage="usage" :source="source" :show-title="false" />
+    </div>
   </MobileSheet>
   <Teleport v-else to="body">
     <div
@@ -160,6 +204,8 @@ onBeforeUnmount(() => {
       role="dialog"
       tabindex="-1"
       :aria-label="t('chat.usage.contextWindow')"
+      @focusout="onCardFocusOut"
+      @keydown="onCardKeydown"
     >
       <UsageBody :usage="usage" :source="source" />
     </div>
@@ -167,6 +213,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.usage-sheet-region { min-width: 0; outline: none; }
 .usage-popover { position: fixed; z-index: 60; box-sizing: border-box; width: min(23rem, calc(100vw - 1.5rem)); max-height: calc(100dvh - 1.5rem); overflow: auto; overscroll-behavior: contain; border: 1px solid var(--hairline); border-radius: var(--r-card); background: rgb(var(--c-raised)); box-shadow: var(--shadow-pop); padding: 1rem; color: var(--fg); font-size: .8125rem; outline: none; animation: usage-popover-pop var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
 @keyframes usage-popover-pop { from { transform: scale(0.96) translateY(-4px); opacity: 0; } to { transform: scale(1) translateY(0); opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {

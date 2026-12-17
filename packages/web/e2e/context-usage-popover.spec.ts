@@ -23,7 +23,7 @@ async function openThread(page: Page): Promise<void> {
   await expect(page.getByTestId("thread-title")).toHaveText("Ship the release");
 }
 
-function emitUsage(hub: MockHub, withBreakdown = true): void {
+function emitUsage(hub: MockHub, withBreakdown = true, withCost = false): void {
   hub.emitThread("t1", "trace", {
     stream: {
       type: "prompt.usage",
@@ -32,6 +32,18 @@ function emitUsage(hub: MockHub, withBreakdown = true): void {
       ...(withBreakdown
         ? { breakdown: { inputTokens: 32_000, outputTokens: 26_000, totalTokens: 58_000 } }
         : {}),
+      ...(withCost ? { cost: { amount: 0.25, currency: "USD" } } : {}),
+    },
+  });
+}
+
+function emitOverUsage(hub: MockHub): void {
+  hub.emitThread("t1", "trace", {
+    stream: {
+      type: "prompt.usage",
+      used: 105_000,
+      size: 100_000,
+      breakdown: { inputTokens: 100_000, outputTokens: 5_000, totalTokens: 105_000 },
     },
   });
 }
@@ -84,12 +96,10 @@ test("shows real context totals, the honest action boundary and keeps the compos
   await expect(page.getByTestId("usage-totalTokens")).toHaveText("58,000");
   await expect(page.getByTestId("usage-source-trace")).toBeVisible();
 
-  const compact = page.getByTestId("usage-compact");
-  const adjust = page.getByTestId("usage-adjust-window");
-  await expect(compact).toBeDisabled();
-  await expect(adjust).toBeDisabled();
-  await expect(page.getByTestId("usage-compact-unavailable")).toContainText("compaction action");
-  await expect(page.getByTestId("usage-window-unavailable")).toContainText("context-window options");
+  await expect(page.getByTestId("usage-actions").locator("button")).toHaveCount(0);
+  await expect(page.getByTestId("usage-actions").locator("[disabled]")).toHaveCount(0);
+  await expect(page.getByTestId("usage-compact-unavailable")).toContainText("compaction");
+  await expect(page.getByTestId("usage-window-unavailable")).toContainText("context-window");
 
   // Opening the popover never submits the draft or sends a slash command as a prompt.
   expect(hub.calls.some((call) => call.name === "turns.send")).toBe(false);
@@ -98,6 +108,29 @@ test("shows real context totals, the honest action boundary and keeps the compos
   await closeUsage(page);
   await expect(composer).toHaveValue("Leave this draft alone");
   expect(hub.calls.some((call) => call.name === "turns.send")).toBe(false);
+});
+
+test("expresses a real over-limit usage event consistently without unclamping the meter", async ({ page, hub }) => {
+  await boot(page);
+  await openThread(page);
+  emitOverUsage(hub);
+
+  await expect(page.getByTestId("thread-usage-percent")).toHaveText("105%");
+  await revealUsageTrigger(page);
+  await openUsage(page);
+
+  await expect(page.getByTestId("usage-percent")).toHaveText("105%");
+  await expect(page.getByTestId("usage-status")).toHaveText("Over limit");
+  await expect(page.getByTestId("usage-status-detail")).toContainText("exceeded the context window limit");
+  await expect(page.getByTestId("usage-remaining-label")).toHaveText("Over");
+  await expect(page.getByTestId("usage-remaining")).toHaveText("5,000");
+  await expect(page.getByTestId("usage-remaining")).toHaveAttribute("data-over", "true");
+  const meter = page.getByTestId("usage-meter");
+  await expect(meter).toHaveAttribute("aria-valuenow", "100");
+  await expect(meter).toHaveAttribute("aria-valuetext", "105% · Over limit");
+  await expect(page.locator(".usage-popover-meter-fill")).toHaveAttribute("style", /scaleX\(1\)/);
+
+  await closeUsage(page);
 });
 
 test("fits its stats and explicit missing-breakdown note at narrow widths", async ({ page, hub }) => {
@@ -215,6 +248,49 @@ test("dismisses on Escape or outside press, returns focus to the trigger and hon
     .toBe("0s");
   await page.keyboard.press("Escape");
   await expect(popover).toHaveCount(0);
+});
+
+test("closes the desktop non-modal popover when Tab moves focus out", async ({ page, hub }) => {
+  test.skip(isMobile(), "desktop non-modal keyboard path");
+  await boot(page);
+  await openThread(page);
+  emitUsage(hub);
+  await openUsage(page);
+  const popover = page.locator(".usage-popover");
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute("role")))
+    .toBe("dialog");
+  await page.keyboard.press("Tab");
+  await expect(popover).toHaveCount(0);
+  expect(await page.evaluate(() => document.activeElement?.closest(".usage-popover") === null)).toBe(true);
+});
+
+test("at 320x568 keyboard can enter the sheet, scroll to the bottom and Escape returns focus", async ({ page, hub }) => {
+  test.skip(!isMobile(), "mobile keyboard sheet");
+  await page.setViewportSize({ width: 320, height: 568 });
+  await boot(page);
+  await openThread(page);
+  emitUsage(hub, true, true);
+  const trigger = page.getByTestId("thread-usage");
+  await page.getByTestId("thread-composer-text").click();
+  await trigger.focus();
+  await page.keyboard.press("Enter");
+
+  const sheet = page.getByTestId("usage-sheet");
+  await expect(sheet).toBeVisible();
+  await expect.poll(() => page.evaluate(() =>
+    document.activeElement?.hasAttribute("data-sheet-initial-focus") === true)).toBe(true);
+  const body = sheet.locator(".mobile-sheet-body");
+  await expect.poll(() => body.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
+
+  await page.keyboard.press("End");
+  await expect.poll(() => body.evaluate((element) =>
+    element.scrollTop + element.clientHeight >= element.scrollHeight - 1)).toBe(true);
+  await expect(page.getByTestId("usage-window-unavailable")).toBeInViewport();
+
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute("data-test")))
+    .toBe("thread-usage");
 });
 
 test("mobile sheet returns focus to the composer usage trigger after closing", async ({ page, hub }) => {
