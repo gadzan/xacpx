@@ -822,6 +822,184 @@ describe("team roster editor", () => {
     wrapper.unmount();
   });
 
+  it("persists the original saved roster baseline and enters conflict when the server changed while closed", async () => {
+    const saved = [{ id: "developer", title: "Developer", responsibility: "Old duty" }];
+    const first = setup({ settings: { teamRoster: saved } });
+    const wrapper = await mountShell(first);
+    await openTeam(wrapper);
+    await wrapper.get('[data-test="team-roster-formation-fast-pair"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-template-use"]').trigger("click");
+    await settle();
+    const storedKey = Object.keys(localStorage).find((key) => key.startsWith("xacpx.teamRosterDraft.v1."));
+    expect(storedKey).toBeTruthy();
+    const stored = JSON.parse(localStorage.getItem(storedKey!)!);
+    expect(stored.baseline).toEqual(saved);
+    wrapper.unmount();
+
+    const changed = [{ id: "tester", title: "Tester", responsibility: "Verify" }];
+    const second = setup({ settings: { teamRoster: changed } });
+    const reopened = await mountShell(second);
+    await openTeam(reopened);
+    expect(reopened.get('[data-test="team-roster-draft-restored"]').text()).toContain("Unsaved team draft restored");
+    expect(reopened.find('[data-test="team-roster-conflict"]').exists()).toBe(true);
+    expect(reopened.findAll('[data-test="team-roster-member"]').map((row) => row.attributes("data-entry-id"))).toEqual(["developer", "reviewer"]);
+    expect(second.updates).toHaveLength(0);
+    await reopened.get('[data-test="team-roster-save"]').trigger("click");
+    await settle();
+    expect(second.updates).toHaveLength(0);
+    await reopened.get('[data-test="team-roster-conflict-reapply"]').trigger("click");
+    await settle();
+    expect(second.updates).toHaveLength(1);
+    expect(second.updates[0]).toMatchObject({ expectedRevision: 1 });
+    expect(second.updates[0]!.settings.teamRoster.map((entry: { id: string }) => entry.id)).toEqual(["developer", "reviewer"]);
+    expect(reopened.find('[data-test="team-roster-conflict"]').exists()).toBe(false);
+    reopened.unmount();
+  });
+
+  it("accepts a legacy v1 stored draft without a baseline and protects it behind conflict confirmation", async () => {
+    const saved = [{ id: "developer", title: "Developer", responsibility: "Old duty" }];
+    const fixture = setup({ settings: { teamRoster: saved } });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    const storedKey = Object.keys(localStorage).find((key) => key.startsWith("xacpx.teamRosterDraft.v1."))
+      ?? "xacpx.teamRosterDraft.v1.local.i1.t1";
+    wrapper.unmount();
+    localStorage.setItem(storedKey, JSON.stringify({
+      version: 1,
+      roster: [{ id: "developer", title: "Developer", responsibility: "Legacy draft duty" }],
+    }));
+    const second = setup({ settings: { teamRoster: saved } });
+    const reopened = await mountShell(second);
+    await openTeam(reopened);
+    expect(reopened.find('[data-test="team-roster-draft-restored"]').exists()).toBe(true);
+    expect(reopened.get('[data-test="team-roster-responsibility-developer"]').element).toHaveProperty("value", "Legacy draft duty");
+    expect(reopened.find('[data-test="team-roster-conflict"]').exists()).toBe(true);
+    reopened.unmount();
+  });
+
+  it("drops Undo apply after edits or external changes so it cannot overwrite a newer server revision", async () => {
+    const fixture = setup({
+      settings: { teamRoster: [{ id: "developer", title: "Developer", responsibility: "Old duty" }] },
+    });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    await wrapper.get('[data-test="team-roster-formation-fast-pair"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-template-use"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-save"]').trigger("click");
+    await settle();
+    expect(wrapper.find('[data-test="team-roster-undo-apply"]').exists()).toBe(true);
+
+    await wrapper.get('[data-test="team-roster-responsibility-developer"]').setValue("Edited after apply");
+    await settle();
+    expect(wrapper.find('[data-test="team-roster-undo-apply"]').exists()).toBe(false);
+    await wrapper.get('[data-test="team-roster-save"]').trigger("click");
+    await settle();
+    expect(fixture.updates).toHaveLength(2);
+    expect(fixture.updates[1]!.settings.teamRoster.find((entry: { id: string }) => entry.id === "developer").responsibility).toBe("Edited after apply");
+    wrapper.unmount();
+  });
+
+  it("does not let a stale Undo apply overwrite another device's conflicting roster", async () => {
+    const fixture = setup({
+      settings: { teamRoster: [{ id: "developer", title: "Developer", responsibility: "Old duty" }] },
+    });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    await wrapper.get('[data-test="team-roster-formation-fast-pair"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-template-use"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-save"]').trigger("click");
+    await settle();
+    expect(wrapper.find('[data-test="team-roster-undo-apply"]').exists()).toBe(true);
+
+    await fixture.fake.client.rpc["threads.update"]({
+      instanceId: "i1",
+      threadId: "t1",
+      expectedRevision: 2,
+      settings: { teamRoster: [{ id: "tester", title: "Tester", responsibility: "From another device" }] },
+    });
+    await settle();
+    expect(wrapper.find('[data-test="team-roster-undo-apply"]').exists()).toBe(false);
+    expect(fixture.updates).toHaveLength(2);
+    const persisted = fixture.getThread()!.settings as { teamRoster: Array<Record<string, unknown>> };
+    expect(persisted.teamRoster[0]).toMatchObject({ id: "tester" });
+    wrapper.unmount();
+  });
+
+  it("shows a removed member binding as unavailable, blocks applying it, and rebinds to an active member", async () => {
+    const staleEntry = {
+      id: "bot-mb-dev",
+      title: "Dev role",
+      responsibility: "Owns the slice",
+      memberId: "mb-dev",
+    };
+    const fixture = setup({
+      kind: "group",
+      settings: { teamMode: true, teamRoster: [staleEntry] },
+      members: [makeMember("t1", { id: "mb-lead", profileId: "pf-lead", role: "lead" })],
+    });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    await wrapper.get('[data-test="team-roster-add-open"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-template-reviewer"]').trigger("click");
+    await settle();
+
+    expect(wrapper.find('[data-test="team-roster-invalid-binding"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="team-roster-invalid-binding"]').text()).toContain("mb-dev");
+    expect(wrapper.get('[data-test="team-roster-invalid-binding"]').text().toLowerCase()).toContain("unavailable");
+    await wrapper.get('[data-test="team-roster-save"]').trigger("click");
+    await settle();
+    expect(fixture.updates).toHaveLength(0);
+    expect(wrapper.get('[data-test="team-roster-error"]').text().toLowerCase()).toContain("binding");
+
+    const select = wrapper.get('[data-test="team-roster-rebind-bot-mb-dev"]');
+    await select.setValue("mb-lead");
+    await settle();
+    expect(wrapper.find('[data-test="team-roster-invalid-binding"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="team-roster-member"][data-entry-id="bot-mb-dev"]').text()).toContain("Bound");
+    await wrapper.get('[data-test="team-roster-save"]').trigger("click");
+    await settle();
+    expect(fixture.updates).toHaveLength(1);
+    const saved = fixture.updates[0]!.settings.teamRoster.find((entry: { id: string }) => entry.id === "bot-mb-dev");
+    expect(saved).toMatchObject({ id: "bot-mb-dev", memberId: "mb-lead" });
+    const rebound = fixture.getThread()!.settings as { teamRoster: Array<Record<string, unknown>> };
+    expect(rebound.teamRoster.find((entry) => entry.id === "bot-mb-dev")).toMatchObject({ memberId: "mb-lead" });
+    wrapper.unmount();
+  });
+
+  it("persists a conversation-member binding when applying a new role", async () => {
+    const fixture = setup({
+      kind: "group",
+      settings: { teamMode: true },
+      members: [
+        makeMember("t1", { id: "mb-lead", profileId: "pf-lead", role: "lead" }),
+        makeMember("t1", { id: "mb-dev", profileId: "pf-dev", role: "member" }),
+      ],
+    });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    await wrapper.get('[data-test="team-roster-add-open"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-thread-member-add-mb-dev"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-save"]').trigger("click");
+    await settle();
+    expect(fixture.updates).toHaveLength(1);
+    expect(fixture.updates[0]!.settings.teamRoster).toEqual([
+      expect.objectContaining({ id: "bot-mb-dev", memberId: "mb-dev" }),
+    ]);
+    const persisted = fixture.getThread()!.settings as { teamRoster: Array<Record<string, unknown>> };
+    expect(persisted.teamRoster).toEqual([
+      expect.objectContaining({ id: "bot-mb-dev", memberId: "mb-dev" }),
+    ]);
+    wrapper.unmount();
+  });
+
   it("falls back to the built-in catalog quietly when the backend answers unknown-rpc", async () => {
     const fixture = setup({ templates: null });
     const wrapper = await mountShell(fixture);
@@ -1054,6 +1232,45 @@ describe("fused task cancel and retry", () => {
     // The stale success from t1 must not appear in t2's panel.
     expect(wrapper.find('[data-test="team-task-success"]').exists()).toBe(false);
     expect(fixture.getThread("t1")?.settings ?? {}).not.toHaveProperty("teamRoster");
+    wrapper.unmount();
+  });
+
+  it("drops a stale task action when the same panel switches to another conversation with its own goal", async () => {
+    const pending = deferred<unknown>();
+    const fixture = setup({
+      goals: [
+        makeGoal(),
+        makeGoal({ id: "g2", leadThreadId: "t2", goalKey: "conversation:t2", title: "Other goal" }),
+      ],
+      progress: makeProgress(),
+      threads: [
+        makeThread({ id: "t1", title: "Ship", workspaceId: "w1", revision: 1, settings: { teamMode: true } }),
+        makeThread({ id: "t2", title: "Other", workspaceId: "w1", revision: 1, settings: { teamMode: true } }),
+      ],
+      cancelDeferred: pending,
+    });
+    const wrapper = await mountShell(fixture, {
+      width: 390,
+      panes: [{ instanceId: "i1", threadId: "t1" }, { instanceId: "i1", threadId: "t2" }],
+    });
+    await wrapper.get('[data-test="mobile-team-open"]').trigger("click");
+    await settle();
+    await settle();
+    const sheet = () => document.querySelector<HTMLElement>('[data-test="mobile-team-sheet"]')!;
+    const task = Array.from(sheet().querySelectorAll<HTMLElement>('[data-test="team-progress-task"]'))
+      .find((entry) => entry.dataset.taskId === "build")!;
+    task.querySelector<HTMLElement>('[data-test="team-task-cancel"]')!.click();
+    await settle();
+
+    await wrapper.get('[data-test="mobile-pane-next"]').trigger("click");
+    await settle();
+    await settle();
+    pending.resolve(undefined);
+    await settle();
+    await settle();
+    expect(sheet().querySelector('[data-test="team-goal-title"]')?.textContent).toBe("Other goal");
+    expect(sheet().querySelector('[data-test="team-task-success"]')).toBeNull();
+    expect(sheet().querySelector('[data-test="team-task-action-error"]')).toBeNull();
     wrapper.unmount();
   });
 

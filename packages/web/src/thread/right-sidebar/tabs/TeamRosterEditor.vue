@@ -40,6 +40,7 @@ import {
   rosterDraftStorageKey,
   serializeRosterDraft,
   shiftRosterEntry,
+  type StoredRosterDraft,
 } from "../../team-roster-draft";
 import { botDisabled, threadProfileId } from "../../../lib/bot-group-api";
 import { rpcCode, rpcMessage } from "../../../lib/workspace-files";
@@ -68,6 +69,9 @@ const savedRoster = computed<TeamRosterEntry[]>(() => normalizeRoster(threadSett
 const savedSignature = computed(() => JSON.stringify(savedRoster.value));
 const lastSaved = ref<TeamRosterEntry[]>([]);
 const draft = ref<TeamRosterEntry[]>([]);
+/** Saved roster the current local draft was derived from; persisted for offline conflict checks. */
+const draftBaseline = ref<TeamRosterEntry[] | null>(null);
+const baselineKnown = ref(true);
 const initialized = ref(false);
 const saving = ref(false);
 const error = ref("");
@@ -128,6 +132,8 @@ const groupMembers = computed<Member[]>(() => {
     return !(typeof phase === "string" && ["deleting", "indeterminate", "retired", "removing", "removed"].includes(phase));
   });
 });
+const activeMemberIds = computed(() => new Set(groupMembers.value.map((member) => member.id)));
+const staleBindings = computed(() => draft.value.filter((entry) => Boolean(entry.memberId && !activeMemberIds.value.has(entry.memberId))));
 
 const leadMember = computed<Member | undefined>(() => (
   (props.scope ? props.store.pane(props.scope)?.members ?? [] : [])
@@ -277,7 +283,11 @@ function validationText(reason: "limit" | "title" | "responsibility" | "id"): st
   return t("team.roster.responsibilityRequired", { max: TEAM_ROSTER_RESPONSIBILITY_MAX });
 }
 
-function readStoredDraft(): TeamRosterEntry[] | null {
+function memberBindingAvailable(entry: TeamRosterEntry): boolean {
+  return !entry.memberId || activeMemberIds.value.has(entry.memberId);
+}
+
+function readStoredDraft(): StoredRosterDraft | null {
   const key = storageKey.value;
   if (!key) return null;
   try {
@@ -291,7 +301,7 @@ function writeStoredDraft(): void {
   const key = storageKey.value;
   if (!key) return;
   try {
-    window.localStorage.setItem(key, serializeRosterDraft(draft.value));
+    window.localStorage.setItem(key, serializeRosterDraft(draft.value, draftBaseline.value));
   } catch {
     // Storage can be unavailable (quota/private mode); the in-memory draft still works.
   }
@@ -307,11 +317,23 @@ function clearStoredDraft(): void {
   }
 }
 
+function clearDraftStorage(): void {
+  draftBaseline.value = null;
+  baselineKnown.value = true;
+  clearStoredDraft();
+}
+
 function persistDraft(): void {
   if (!initialized.value) return;
   const changed = diffRoster(lastSaved.value, draft.value).total > 0;
-  if (changed) writeStoredDraft();
-  else clearStoredDraft();
+  if (!changed) {
+    clearDraftStorage();
+    return;
+  }
+  if (baselineKnown.value && draftBaseline.value === null) {
+    draftBaseline.value = cloneRoster(lastSaved.value);
+  }
+  writeStoredDraft();
 }
 
 function pushDraftHistory(before: TeamRosterEntry[]): void {
@@ -329,7 +351,7 @@ function commitDraft(next: readonly TeamRosterEntry[], options: { record?: boole
   error.value = "";
   success.value = "";
   restored.value = false;
-  conflict.value = false;
+  applyUndo.value = null;
   liveMessage.value = options.message ?? "";
   persistDraft();
   return true;
@@ -469,7 +491,7 @@ function onResponsibilityInput(entryId: string, event: Event): void {
   error.value = "";
   success.value = "";
   restored.value = false;
-  conflict.value = false;
+  applyUndo.value = null;
   persistDraft();
 }
 
@@ -492,7 +514,7 @@ function undoDraft(): void {
   error.value = "";
   success.value = "";
   restored.value = false;
-  conflict.value = false;
+  applyUndo.value = null;
   liveMessage.value = t("team.editor.undoDraft");
   persistDraft();
 }
@@ -506,7 +528,7 @@ function redoDraft(): void {
   error.value = "";
   success.value = "";
   restored.value = false;
-  conflict.value = false;
+  applyUndo.value = null;
   liveMessage.value = t("team.editor.redoDraft");
   persistDraft();
 }
@@ -555,15 +577,28 @@ function initialize(): void {
   botsLoaded.value = false;
   botsError.value = "";
   responsibilityStart = null;
+  draftBaseline.value = null;
+  baselineKnown.value = true;
   const saved = cloneRoster(savedRoster.value);
   lastSaved.value = saved;
   draft.value = saved;
   const stored = readStoredDraft();
-  if (stored && diffRoster(saved, stored).total > 0) {
-    draft.value = stored;
+  if (stored && diffRoster(saved, stored.roster).total > 0) {
+    draft.value = stored.roster;
     restored.value = true;
+    if (stored.baseline) {
+      draftBaseline.value = cloneRoster(stored.baseline);
+      baselineKnown.value = true;
+      if (diffRoster(stored.baseline, saved).total > 0) conflict.value = true;
+    } else {
+      // Legacy v1 drafts carry no saved baseline, so we cannot prove they
+      // apply cleanly over the current server copy; ask before overwriting.
+      draftBaseline.value = null;
+      baselineKnown.value = false;
+      conflict.value = true;
+    }
   } else if (stored) {
-    clearStoredDraft();
+    clearDraftStorage();
   }
   initialized.value = true;
   if (props.scope) void loadTemplates(props.scope);
@@ -591,7 +626,7 @@ watch(savedSignature, () => {
     restored.value = false;
     success.value = "";
     applyUndo.value = null;
-    clearStoredDraft();
+    clearDraftStorage();
     return;
   }
   if (diffRoster(next, draft.value).total === 0) {
@@ -599,10 +634,15 @@ watch(savedSignature, () => {
     future.value = [];
     conflict.value = false;
     restored.value = false;
-    clearStoredDraft();
+    applyUndo.value = null;
+    clearDraftStorage();
     return;
   }
   conflict.value = true;
+  applyUndo.value = null;
+  if (baselineKnown.value && draftBaseline.value === null) {
+    draftBaseline.value = cloneRoster(previous);
+  }
   persistDraft();
 });
 
@@ -621,6 +661,16 @@ async function applyTarget(targetRoster: TeamRosterEntry[], options: { undoBefor
   const epoch = ++writeEpoch;
   const before = options.undoBefore ?? cloneRoster(lastSaved.value);
   const normalized = cloneRoster(validation.roster);
+  const invalidBindings = normalized.filter((entry) => !memberBindingAvailable(entry));
+  if (invalidBindings.length) {
+    error.value = t("team.editor.invalidBindingApply", { count: invalidBindings.length });
+    success.value = "";
+    return;
+  }
+  if (baselineKnown.value && draftBaseline.value === null && diffRoster(lastSaved.value, normalized).total > 0) {
+    draftBaseline.value = cloneRoster(lastSaved.value);
+  }
+  applyUndo.value = null;
   draft.value = normalized;
   saving.value = true;
   error.value = "";
@@ -638,7 +688,7 @@ async function applyTarget(targetRoster: TeamRosterEntry[], options: { undoBefor
     future.value = [];
     restored.value = false;
     conflict.value = false;
-    clearStoredDraft();
+    clearDraftStorage();
     const changed = diffRoster(before, normalized).total > 0;
     applyUndo.value = changed && options.undoBefore === undefined ? { before: cloneRoster(before) } : null;
     success.value = options.successText;
@@ -667,13 +717,13 @@ async function applyDraft(): Promise<void> {
 }
 
 async function reapplyToLatest(): Promise<void> {
-  conflict.value = false;
   await applyTarget(draft.value, { successText: t("team.roster.saved") });
 }
 
 async function undoApply(): Promise<void> {
   const undo = applyUndo.value;
-  if (!undo || saving.value) return;
+  if (!undo || saving.value || conflict.value) return;
+  if (diffRoster(lastSaved.value, draft.value).total > 0) return;
   await applyTarget(undo.before, {
     undoBefore: cloneRoster(lastSaved.value),
     successText: t("team.editor.appliedUndone"),
@@ -691,7 +741,8 @@ function reloadLatest(): void {
   restored.value = false;
   error.value = "";
   success.value = t("team.editor.conflictReloaded");
-  clearStoredDraft();
+  applyUndo.value = null;
+  clearDraftStorage();
 }
 
 function discardDraft(): void {
@@ -704,7 +755,27 @@ function discardDraft(): void {
   restored.value = false;
   error.value = "";
   success.value = t("team.editor.draftDiscarded");
-  clearStoredDraft();
+  applyUndo.value = null;
+  clearDraftStorage();
+}
+
+function rebindMember(entryId: string, event: Event): void {
+  if (saving.value) return;
+  const memberId = (event.target as HTMLSelectElement).value;
+  if (!memberId || !activeMemberIds.value.has(memberId)) return;
+  const current = draft.value.find((entry) => entry.id === entryId);
+  if (!current || current.memberId === memberId) return;
+  commitDraft(draft.value.map((entry) => (entry.id === entryId ? { ...entry, memberId } : entry)), { record: true });
+}
+
+function unbindMember(entryId: string): void {
+  if (saving.value) return;
+  const next = draft.value.map((entry) => {
+    if (entry.id !== entryId) return entry;
+    const { memberId: _memberId, ...rest } = entry;
+    return rest;
+  });
+  commitDraft(next, { record: true });
 }
 
 function findGroupElement(deviceId: string): HTMLElement | null {
@@ -1194,8 +1265,44 @@ onBeforeUnmount(onBeforeUnmountCleanup);
                       <span v-if="!savedIds.has(entry.id)" class="tr-badge tr-badge--new">{{ t("team.editor.newBadge") }}</span>
                       <span v-else-if="editedIds.has(entry.id)" class="tr-badge">{{ t("team.editor.editedBadge") }}</span>
                       <span v-if="isPartnerEntry(entry)" class="tr-badge">{{ t("team.editor.partnerBadge") }}</span>
-                      <span v-if="entry.memberId" class="tr-badge tr-badge--bound">{{ t("team.editor.boundBadge") }}</span>
+                      <span
+                        v-if="entry.memberId && memberBindingAvailable(entry)"
+                        class="tr-badge tr-badge--bound"
+                        data-test="team-roster-bound"
+                      >{{ t("team.editor.boundBadge") }}</span>
+                      <span
+                        v-else-if="entry.memberId"
+                        class="tr-badge tr-badge--danger"
+                        data-test="team-roster-invalid-binding-badge"
+                      >{{ t("team.editor.boundInvalidBadge") }}</span>
                     </span>
+                  </div>
+                  <div
+                    v-if="entry.memberId && !memberBindingAvailable(entry)"
+                    class="tr-binding-invalid"
+                    data-test="team-roster-invalid-binding"
+                  >
+                    <p class="tr-hint tr-binding-note">{{ t("team.editor.invalidBinding", { id: entry.memberId }) }}</p>
+                    <div class="tr-binding-actions">
+                      <select
+                        class="tr-binding-select"
+                        :data-test="`team-roster-rebind-${entry.id}`"
+                        :value="entry.memberId"
+                        :disabled="saving || !groupMembers.length"
+                        :aria-label="t('team.editor.rebindLabel')"
+                        @change="rebindMember(entry.id, $event)"
+                      >
+                        <option value="" disabled>{{ groupMembers.length ? t("team.editor.rebindChoose") : t("team.editor.rebindNone") }}</option>
+                        <option v-for="member in groupMembers" :key="member.id" :value="member.id">{{ memberTitle(member) }}</option>
+                      </select>
+                      <button
+                        type="button"
+                        class="tr-text-button"
+                        :data-test="`team-roster-unbind-${entry.id}`"
+                        :disabled="saving"
+                        @click="unbindMember(entry.id)"
+                      >{{ t("team.editor.unbindAction") }}</button>
+                    </div>
                   </div>
                   <label class="tr-duty-field">
                     <span class="sr-only">{{ t("team.roster.responsibility") }}</span>
@@ -1833,6 +1940,50 @@ onBeforeUnmount(onBeforeUnmountCleanup);
   color: rgb(var(--c-accent-text));
 }
 
+.tr-badge--danger {
+  background: rgb(var(--c-danger-text) / 0.1);
+  color: rgb(var(--c-danger-text));
+}
+
+.tr-binding-invalid {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+  border: 1px solid rgb(var(--c-warn) / 0.3);
+  border-radius: var(--r-item, 5px);
+  background: rgb(var(--c-warn) / 0.07);
+  padding: 0.375rem 0.4375rem;
+}
+
+.tr-binding-note {
+  margin: 0;
+  color: rgb(var(--c-warn));
+  font-size: 0.6875rem;
+  line-height: 1.45;
+}
+
+.tr-binding-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+}
+
+.tr-binding-select {
+  flex: 1 1 8rem;
+  min-width: 0;
+  min-height: 1.875rem;
+  max-width: 100%;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-btn, 8px);
+  background: var(--raised);
+  color: var(--fg);
+  padding: 0 0.375rem;
+  font: inherit;
+  font-size: 0.75rem;
+}
+
 .tr-device-reason {
   margin: 0;
   color: var(--fg-muted);
@@ -2140,6 +2291,44 @@ onBeforeUnmount(onBeforeUnmountCleanup);
 @keyframes tr-reveal {
   from { opacity: 0; transform: translateY(2px); }
   to { opacity: 1; transform: translateY(0); }
+}
+
+@media (max-width: 480px), (pointer: coarse) {
+  .tr-drag-handle {
+    width: 2.75rem;
+    height: 2.75rem;
+    margin-top: 0;
+  }
+
+  .tr-icon-button,
+  .tr-member-actions .tr-icon-button {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+
+  .tr-text-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    padding: 0 0.5rem;
+  }
+
+  .tr-chip,
+  .tr-binding-select,
+  .tr-primary,
+  .tr-secondary {
+    min-height: 2.75rem;
+  }
+
+  .tr-add-row {
+    min-height: 3rem;
+  }
+
+  .tr-member-actions {
+    gap: 0.25rem;
+  }
 }
 
 @media (max-width: 420px) {

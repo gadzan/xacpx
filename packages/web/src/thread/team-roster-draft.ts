@@ -8,7 +8,14 @@ import {
 } from "./team-roster-model";
 
 export const TEAM_ROSTER_DRAFT_STORAGE_PREFIX = "xacpx.teamRosterDraft.v1";
-export const TEAM_ROSTER_DRAFT_VERSION = 1;
+export const TEAM_ROSTER_DRAFT_VERSION = 2;
+export const TEAM_ROSTER_DRAFT_LEGACY_VERSION = 1;
+
+export interface StoredRosterDraft {
+  roster: TeamRosterEntry[];
+  /** Saved roster this draft was derived from; null for legacy snapshots without one. */
+  baseline: TeamRosterEntry[] | null;
+}
 
 export type TeamRosterEditField = "title" | "responsibility" | "templateId" | "memberId";
 
@@ -95,21 +102,37 @@ export function rosterDraftStorageKey(
   return `${TEAM_ROSTER_DRAFT_STORAGE_PREFIX}.${encodeURIComponent(namespace)}.${encodeURIComponent(instanceId)}.${encodeURIComponent(threadId)}`;
 }
 
-export function parseRosterDraft(raw: string | null): TeamRosterEntry[] | null {
+export function parseRosterDraft(raw: string | null): StoredRosterDraft | null {
   if (!raw) return null;
   try {
     const record = recordOf(JSON.parse(raw) as unknown);
-    if (!record || record.version !== TEAM_ROSTER_DRAFT_VERSION) return null;
-    return normalizeRosterDraft(record.roster);
+    if (!record) return null;
+    if (record.version === TEAM_ROSTER_DRAFT_LEGACY_VERSION) {
+      const roster = normalizeRosterDraft(record.roster);
+      return roster ? { roster, baseline: null } : null;
+    }
+    if (record.version !== TEAM_ROSTER_DRAFT_VERSION) return null;
+    const roster = normalizeRosterDraft(record.roster);
+    if (!roster) return null;
+    if (record.baseline !== null && record.baseline !== undefined && !Array.isArray(record.baseline)) return null;
+    const baseline = record.baseline === null || record.baseline === undefined
+      ? null
+      : normalizeRosterDraft(record.baseline);
+    if (record.baseline !== null && record.baseline !== undefined && !baseline) return null;
+    return { roster, baseline };
   } catch {
     return null;
   }
 }
 
-export function serializeRosterDraft(roster: readonly TeamRosterEntry[]): string {
+export function serializeRosterDraft(
+  roster: readonly TeamRosterEntry[],
+  baseline: readonly TeamRosterEntry[] | null = null,
+): string {
   return JSON.stringify({
     version: TEAM_ROSTER_DRAFT_VERSION,
     roster: roster.map(cloneRosterEntry),
+    baseline: baseline ? baseline.map(cloneRosterEntry) : null,
   });
 }
 

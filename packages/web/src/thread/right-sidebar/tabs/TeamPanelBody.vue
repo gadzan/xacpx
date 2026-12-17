@@ -1181,6 +1181,8 @@ watch(
       goalsEpoch += 1;
       confirmEpoch += 1;
       saving.value = false;
+      resetFlowState();
+      resetTaskActionState();
 
       flows.value = [];
       goals.value = [];
@@ -1208,10 +1210,14 @@ watch(
     if (!previous) return;
     if (remote) {
       invalidateScopeWork();
+      resetFlowState();
+      resetTaskActionState();
       return;
     }
     if (availability === "unavailable") {
       invalidateScopeWork();
+      resetFlowState();
+      resetTaskActionState();
       goals.value = [];
       workspaces.value = [];
       progress.value = null;
@@ -1261,6 +1267,8 @@ onBeforeUnmount(() => {
   goalsEpoch += 1;
   writeEpoch += 1;
   confirmEpoch += 1;
+  resetFlowState();
+  resetTaskActionState();
 
   clearLiveTimers();
 });

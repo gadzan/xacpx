@@ -874,6 +874,46 @@ describe("team flow DAG board", () => {
     wrapper.unmount();
   });
 
+  it("clears a stuck flow busy flag when the same panel switches to another conversation", async () => {
+    const flow = makeFlow();
+    const pending = deferred<unknown>();
+    const fixture = setup({
+      threads: [
+        makeThread({ id: "t1", title: "Ship", workspaceId: "w1", revision: 1, settings: { teamMode: true } }),
+        makeThread({ id: "t2", title: "Other", workspaceId: "w1", revision: 1, settings: { teamMode: true } }),
+      ],
+      goals: [makeGoal()],
+      flows: [summaryOf(flow)],
+      flowDetails: { f1: flow },
+      flowRunDeferred: pending,
+    });
+    const wrapper = await mountShell(fixture, {
+      width: 390,
+      panes: [{ instanceId: "i1", threadId: "t1" }, { instanceId: "i1", threadId: "t2" }],
+    });
+    await wrapper.get('[data-test="mobile-team-open"]').trigger("click");
+    await settle();
+    await settle();
+    const sheet = () => document.querySelector<HTMLElement>('[data-test="mobile-team-sheet"]')!;
+    sheet().querySelector<HTMLElement>('[data-test="team-flow-run"]')!.click();
+    await settle();
+    expect(fixture.flowRunCalls).toHaveLength(1);
+    await wrapper.get('[data-test="mobile-pane-next"]').trigger("click");
+    await settle();
+    await settle();
+    pending.resolve(undefined);
+    await settle();
+    await settle();
+    const nextRun = sheet().querySelector<HTMLElement>('[data-test="team-flow-run"]')!;
+    expect(nextRun).not.toBeNull();
+    expect(nextRun.hasAttribute("disabled")).toBe(false);
+    nextRun.click();
+    await settle();
+    await settle();
+    expect(fixture.flowRunCalls).toHaveLength(2);
+    wrapper.unmount();
+  });
+
   it("hides flow save/run/list actions on unknown-rpc without breaking the Team panel", async () => {
     const goal = makeGoal();
     const fixture = setup({

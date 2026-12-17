@@ -105,6 +105,41 @@ async function shot(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: path.join(SHOTS, `${test.info().project.name}-${name}.png`), fullPage: false });
 }
 
+async function expectMobileTargets(page: Page): Promise<void> {
+  const boxes = await page.evaluate(() => {
+    const root = document.querySelector('[data-test="team-roster"]') as HTMLElement | null;
+    if (!root) return null;
+    const pick = (selector: string) => {
+      const element = root.querySelector(selector) as HTMLElement | null;
+      if (!element) return null;
+      const rect = element.getBoundingClientRect();
+      return { width: rect.width, height: rect.height };
+    };
+    const rootRect = root.getBoundingClientRect();
+    return {
+      handle: pick('[data-test="team-roster-drag-handle"]'),
+      remove: pick('[data-test="team-roster-remove-developer"]') ?? pick('[data-test*="team-roster-remove-"]'),
+      moveUp: pick('[data-test="team-roster-move-up"]'),
+      moveDown: pick('[data-test="team-roster-move-down"]'),
+      addOpen: pick('[data-test="team-roster-add-open"]'),
+      save: pick('[data-test="team-roster-save"]'),
+      rootScrollWidth: root.scrollWidth,
+      rootClientWidth: root.clientWidth,
+      rootRight: rootRect.right,
+      viewport: window.innerWidth,
+    };
+  });
+  expect(boxes).not.toBeNull();
+  for (const key of ["handle", "remove", "moveUp", "moveDown", "addOpen", "save"] as const) {
+    const box = boxes![key];
+    expect(box, key).not.toBeNull();
+    expect(box!.width, `${key} width`).toBeGreaterThanOrEqual(43.5);
+    expect(box!.height, `${key} height`).toBeGreaterThanOrEqual(43.5);
+  }
+  expect(boxes!.rootScrollWidth).toBeLessThanOrEqual(boxes!.rootClientWidth + 1);
+  expect(boxes!.rootRight).toBeLessThanOrEqual(boxes!.viewport + 1);
+}
+
 test("previews templates without writing, applies once, undoes, and disables remote targets", async ({ page, hub }) => {
   installTeamHub(hub);
   seedRoster(hub, []);
@@ -134,6 +169,7 @@ test("previews templates without writing, applies once, undoes, and disables rem
 
   await page.getByTestId("team-roster-template-use").click();
   await expect(page.getByTestId("team-roster-member")).toHaveCount(2);
+  if (isMobile()) await expectMobileTargets(page);
   await expect(page.getByTestId("team-roster-pending")).toContainText("Add Developer");
   await expect(page.getByTestId("team-roster-pending")).toContainText("Add Reviewer");
   await expect(page.getByTestId("team-roster-save")).toHaveText("Apply 2 changes");
@@ -291,6 +327,7 @@ test("holds narrow dark layout with reduced motion", async ({ page, hub }) => {
 
   await expect(page.locator("html")).toHaveClass(/dark/);
   await expect(page.getByTestId("team-roster-member")).toHaveCount(2);
+  if (isMobile()) await expectMobileTargets(page);
   const motion = await page.getByTestId("team-roster-drag-handle").first().evaluate((element) => {
     const style = getComputedStyle(element);
     return { transition: style.transitionDuration, animation: style.animationName };

@@ -57,10 +57,16 @@ describe("team roster draft model", () => {
     expect(rosterDraftStorageKey(null, "i1", "t1")).toBeNull();
 
     const roster: TeamRosterEntry[] = [entry("a"), { ...entry("b"), responsibility: "" }];
-    expect(parseRosterDraft(serializeRosterDraft(roster))).toEqual(roster);
+    const baseline: TeamRosterEntry[] = [entry("a")];
+    expect(parseRosterDraft(serializeRosterDraft(roster, baseline))).toEqual({ roster, baseline });
+    expect(parseRosterDraft(serializeRosterDraft(roster))).toEqual({ roster, baseline: null });
+    expect(parseRosterDraft(JSON.stringify({ version: 1, roster }))).toEqual({ roster, baseline: null });
+    expect(parseRosterDraft(JSON.stringify({ version: 3, roster }))).toBeNull();
+    expect(parseRosterDraft(JSON.stringify({ version: 2, roster, baseline: "bad" }))).toBeNull();
+    expect(parseRosterDraft(JSON.stringify({ version: 2, roster, baseline: [{ id: "bad id" }] }))).toBeNull();
+    expect(parseRosterDraft(JSON.stringify({ version: 1, roster: [{ id: "bad id" }] }))).toBeNull();
     expect(parseRosterDraft(null)).toBeNull();
     expect(parseRosterDraft("{not json")).toBeNull();
-    expect(parseRosterDraft(JSON.stringify({ version: 2, roster }))).toBeNull();
     expect(normalizeRosterDraft([{ id: "bad id", title: "Bad", responsibility: "x" }])).toBeNull();
     expect(normalizeRosterDraft([{ id: "a", title: "A", responsibility: "x" }, { id: "a", title: "B", responsibility: "y" }])).toBeNull();
     expect(normalizeRosterDraft([{ id: "a", title: "A", responsibility: "x".repeat(501) }])).toBeNull();
