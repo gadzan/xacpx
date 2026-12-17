@@ -771,6 +771,7 @@ export class TurnScheduler {
     }), "deferred");
     if (!current.turn || !current.attempt || current.attempt.status === "cancelled" || current.turn.status === "cancelled") return;
     const before = this.latestSeq(info.thread.id);
+    this.resolvePending(info.thread.id, info.turn.id);
     try {
       await this.options.threads.settle({ claim, status, result });
       await this.notifyWorkItem(info, status).catch((error) => this.options.ctx.logger.debug(error));

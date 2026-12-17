@@ -1035,3 +1035,51 @@ test("a cancel failure arriving after the remote prompt completed settles the tu
   expect(JSON.stringify(settled?.payload)).toContain("REMOTE_CANCEL_FAILED");
   expect(transport.requests.some((entry) => entry.type === MSG.remoteSessionClose)).toBe(true);
 });
+
+test("a settled turn cancels its pending remote interaction and rejects a late owner response", async () => {
+  let transportRef: ControlledTransport | undefined;
+  let allowFinish: (() => void) | undefined;
+  const finishGate = new Promise<void>((resolve) => { allowFinish = resolve; });
+  let reverseResult: Promise<unknown> | undefined;
+  const { transport } = await bootBoundary({
+    permissionMode: "approve-all",
+    behavior: async (run) => {
+      reverseResult = transportRef!.reverseCall(run.leaseId, "resolveElicitationRequest", {
+        logicalSessionId: "remote:lease",
+        sessionKey: "remote:lease",
+        promptRequestId: run.runId,
+        elicitationRequestId: "elicit-reverse-timeout",
+        interactionId: run.payload.interactionId,
+        request: {
+          mode: "form",
+          message: "Question after reverse timeout",
+          requestedSchema: { type: "object", properties: { answer: { type: "string" } }, required: ["answer"] },
+        },
+      });
+      await finishGate;
+      run.finishCompleted("finished after reverse timeout");
+    },
+  });
+  transportRef = transport;
+  const { threadId, turnId } = await startRemoteThread(transport, "reverse-timeout-settle");
+  const interaction = await waitOpenInteraction(threadId);
+  allowFinish?.();
+  await waitTerminal(threadId, turnId, 1500);
+  const snapshot = await timeline(threadId);
+  const settled = snapshot.events.find(
+    (event) => event.payload?.action === "turn.settled" && (event as { turnId?: string }).turnId === turnId,
+  );
+  expect(settled?.payload).toMatchObject({ status: "completed" });
+  const interactionEvents = snapshot.events.filter(
+    (event) => event.kind === "interaction" && event.payload?.id === interaction.id,
+  );
+  expect(interactionEvents.at(-1)?.payload?.status).not.toBe("open");
+  expect((await openInteractions()).some((item) => item.id === interaction.id)).toBe(false);
+  await expect(kernel!.rpc.dispatch("interactions.respond", {
+    instanceId: INSTANCE_A,
+    interactionId: interaction.id,
+    answer: "late-answer",
+    requestId: "late-reverse-timeout",
+  })).rejects.toThrow("interaction is no longer open");
+  expect(await Promise.race([reverseResult, Bun.sleep(500).then(() => "pending")])).toEqual({ action: "cancel" });
+});
