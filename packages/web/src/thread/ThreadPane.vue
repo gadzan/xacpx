@@ -25,6 +25,7 @@ import PeerChipGroup from "../components/PeerChipGroup.vue";
 import UsagePopover from "../components/UsagePopover.vue";
 import MobileSessionDetailsSheet, { type MobileConversationAction, type MobileWorkbenchAction } from "../components/MobileSessionDetailsSheet.vue";
 import { useThreadUsage } from "../components/usage-state";
+import { compactErrorMessageKey, type CompactAvailability, type CompactOutcome } from "../lib/compact-status";
 import PluginSlot from "./PluginSlot.vue";
 import { timelinePart } from "../lib/turn-parts";
 import { forkOriginFor } from "../lib/topic-nav";
@@ -347,6 +348,105 @@ const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 const usageDashOffset = computed(() => {
   const pct = Math.min(100, Math.max(0, Math.round(usage.value?.percent ?? 0)));
   return RING_CIRCUMFERENCE - (RING_CIRCUMFERENCE * pct) / 100;
+});
+
+/** Native context compaction: one state shared by the popover button and an
+ *  exact attachment-less `/compact` submission. */
+const compactAvailability = ref<CompactAvailability>("idle");
+const compactReason = ref<string | null>(null);
+const compactBusy = ref(false);
+const compactOutcome = ref<CompactOutcome>(null);
+const compactErrorReason = ref<string | null>(null);
+let compactEpoch = 0;
+let compactStatusEpoch = 0;
+let compactOpToken: symbol | null = null;
+const compactErrorText = computed(() => i18nT(compactErrorMessageKey(compactErrorReason.value)));
+
+function resetCompactState(): void {
+  compactEpoch += 1;
+  compactStatusEpoch += 1;
+  compactOpToken = null;
+  compactAvailability.value = "idle";
+  compactReason.value = null;
+  compactBusy.value = false;
+  compactOutcome.value = null;
+  compactErrorReason.value = null;
+}
+
+async function refreshCompactStatus(): Promise<void> {
+  const scope = { ...props.scope };
+  const key = scopeKey(scope);
+  const account = store.accountEpoch();
+  const epoch = ++compactStatusEpoch;
+  const isCurrentStatus = (): boolean => epoch === compactStatusEpoch
+    && account === store.accountEpoch()
+    && scopeKey(props.scope) === key;
+  compactAvailability.value = "loading";
+  compactReason.value = null;
+  try {
+    const status = await store.compactStatus(scope);
+    if (!isCurrentStatus()) return;
+    if (status?.available === true) {
+      compactAvailability.value = "available";
+      compactReason.value = null;
+    } else {
+      compactAvailability.value = "unavailable";
+      compactReason.value = typeof status?.reason === "string" ? status.reason : null;
+    }
+  } catch {
+    if (!isCurrentStatus()) return;
+    compactAvailability.value = "unavailable";
+    compactReason.value = null;
+  }
+}
+
+async function compactContext(): Promise<void> {
+  if (compactBusy.value) return;
+  const scope = { ...props.scope };
+  const key = scopeKey(scope);
+  const account = store.accountEpoch();
+  const generation = compactEpoch;
+  const token = Symbol();
+  compactOpToken = token;
+  compactBusy.value = true;
+  compactOutcome.value = null;
+  compactErrorReason.value = null;
+  composerError.value = null;
+  const isCurrentOp = (): boolean => generation === compactEpoch
+    && account === store.accountEpoch()
+    && scopeKey(props.scope) === key;
+  try {
+    await store.compact(scope);
+    if (!isCurrentOp()) return;
+    compactOutcome.value = "success";
+    compactAvailability.value = "available";
+    compactReason.value = null;
+  } catch (error) {
+    if (!isCurrentOp()) return;
+    compactOutcome.value = "error";
+    const code = error instanceof ThreadRpcError ? error.code : null;
+    compactErrorReason.value = code;
+    if (code && [
+      "runtime-busy",
+      "compact-unsupported",
+      "remote-unavailable",
+      "thread-unavailable",
+      "pending-switch",
+      "ambiguous-target",
+    ].includes(code)) {
+      compactAvailability.value = "unavailable";
+      compactReason.value = code;
+    }
+  } finally {
+    if (compactOpToken === token) {
+      compactOpToken = null;
+      compactBusy.value = false;
+    }
+  }
+}
+
+watch(showUsage, (open) => {
+  if (open) void refreshCompactStatus();
 });
 
 const PERMISSION_MODES: readonly ThreadPermissionMode[] = ["default", "acceptEdits", "plan", "bypassPermissions"];
@@ -704,6 +804,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   unsubscribeEvents?.();
   unsubscribeEvents = null;
+  resetCompactState();
   // A pending executor write must not fire after this pane is gone:
   // WorkbenchShell keys panes by scope, so leaving a session unmounts
   // rather than switching props, and the scope watch never runs.
@@ -714,6 +815,7 @@ watch(
   () => store.recentNamespace(),
   () => {
     groupExtrasInFlight.clear();
+    resetCompactState();
     void refresh();
     void resolveParentKind();
   },
@@ -732,6 +834,8 @@ watch(
     showImpact.value = false;
     showSubagents.value = false;
     closeWorktree();
+    resetCompactState();
+    showUsage.value = false;
     permissionPending.value = null;
     permissionEpoch += 1;
     statusExecutorError.value = null;
@@ -775,6 +879,13 @@ async function retryFailedTurn(payload: { turnId: string; draft: ThreadSendDraft
 async function send(payload: ThreadComposerPayload): Promise<void> {
   composerError.value = null;
   const text = payload.text.trim();
+  if (!payload.attachments?.length && text === "/compact") {
+    // Exact, attachment-less `/compact` is native compaction — the same
+    // request and state as the popover action. It must never fall through
+    // to plugin commands, turns.send, or memory injection.
+    await compactContext();
+    return;
+  }
   if (!payload.attachments?.length && text.startsWith("/")) {
     try {
       const command = await store.execCommand(props.scope, text);
@@ -1285,12 +1396,29 @@ function botRemoved(): void {
         :anchor="usageAnchor"
         :trigger="usageTrigger"
         :locale="locale"
+        :compact-availability="compactAvailability"
+        :compact-reason="compactReason"
+        :compact-busy="compactBusy"
+        :compact-outcome="compactOutcome"
+        :compact-error-reason="compactErrorReason"
+        @compact="compactContext"
         @dismiss="showUsage = false"
       />
     </Transition>
     <p v-if="statusExecutorError" class="thread-pane-error" role="alert" data-test="status-executor-error">
       {{ statusExecutorError }}
     </p>
+    <Transition name="thread-fade">
+      <p v-if="!showUsage && compactBusy" class="thread-compact-status" role="status" data-test="thread-compact-status">
+        {{ i18nT("chat.usage.compactBusy") }}
+      </p>
+      <p v-else-if="!showUsage && compactOutcome === 'success'" class="thread-compact-status" role="status" data-test="thread-compact-success">
+        {{ i18nT("chat.usage.compactSuccess") }}
+      </p>
+      <p v-else-if="!showUsage && compactOutcome === 'error'" class="thread-pane-error" role="alert" data-test="thread-compact-error">
+        {{ compactErrorText }}
+      </p>
+    </Transition>
     <Transition name="thread-fade">
       <p v-if="composerError" class="thread-pane-error" role="alert" data-test="thread-pane-error">
         {{ composerError }}
@@ -1706,6 +1834,13 @@ function botRemoved(): void {
   padding: 0.5rem 1rem;
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 8%, transparent);
+  font-size: 0.8125rem;
+}
+.thread-compact-status {
+  margin: 0;
+  padding: 0.5rem 1rem;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
   font-size: 0.8125rem;
 }
 .thread-pane-handoff {

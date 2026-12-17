@@ -1,8 +1,14 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
-import { Minimize2, SlidersHorizontal } from "lucide-vue-next";
+import { LoaderCircle, Minimize2, SlidersHorizontal } from "lucide-vue-next";
 import type { UsageSnapshot } from "../lib/turn-parts";
+import {
+  compactErrorMessageKey,
+  compactStatusMessageKey,
+  type CompactAvailability,
+  type CompactOutcome,
+} from "../lib/compact-status";
 import PluginSlot from "../thread/PluginSlot.vue";
 
 const props = withDefaults(defineProps<{
@@ -11,7 +17,21 @@ const props = withDefaults(defineProps<{
   showTitle?: boolean;
   /** The mobile details sheet reuses this body without the action boundary. */
   showActions?: boolean;
-}>(), { showTitle: true, showActions: true });
+  compactAvailability?: CompactAvailability;
+  compactReason?: string | null;
+  compactBusy?: boolean;
+  compactOutcome?: CompactOutcome;
+  compactErrorReason?: string | null;
+}>(), {
+  showTitle: true,
+  showActions: true,
+  compactAvailability: "unavailable",
+  compactReason: null,
+  compactBusy: false,
+  compactOutcome: null,
+  compactErrorReason: null,
+});
+const emit = defineEmits<{ compact: [] }>();
 
 const { t, locale } = useI18n();
 const number = computed(() => new Intl.NumberFormat(locale.value));
@@ -78,6 +98,8 @@ const breakdownNote = computed(() => {
   }
   return "";
 });
+const compactUnavailableText = computed(() => t(compactStatusMessageKey(props.compactReason)));
+const compactErrorText = computed(() => t(compactErrorMessageKey(props.compactErrorReason)));
 </script>
 
 <template>
@@ -132,12 +154,45 @@ const breakdownNote = computed(() => {
       <div class="usage-divider" role="separator" />
       <section class="usage-actions" data-test="usage-actions" :aria-label="t('chat.usage.actions')">
         <p class="usage-popover-title">{{ t("chat.usage.actions") }}</p>
-        <div class="usage-action" data-test="usage-compact-unavailable">
+        <div class="usage-action" data-test="usage-compact-action">
           <div class="usage-action-head">
             <span class="usage-action-name"><Minimize2 :size="13" aria-hidden="true" />{{ t("chat.usage.compact") }}</span>
-            <span class="usage-action-badge">{{ t("chat.usage.unavailable") }}</span>
+            <span v-if="compactAvailability === 'unavailable'" class="usage-action-badge">{{ t("chat.usage.unavailable") }}</span>
           </div>
-          <p class="usage-action-note">{{ t("chat.usage.compactUnavailable") }}</p>
+          <button
+            v-if="compactAvailability === 'available'"
+            type="button"
+            class="usage-compact-button"
+            data-test="usage-compact-button"
+            :disabled="compactBusy"
+            :aria-busy="compactBusy ? 'true' : undefined"
+            @click="emit('compact')"
+          >
+            <LoaderCircle v-if="compactBusy" class="usage-compact-spinner" :size="13" aria-hidden="true" />
+            {{ compactBusy ? t("chat.usage.compactBusy") : t("chat.usage.compactAction") }}
+          </button>
+          <p
+            v-else-if="compactAvailability === 'loading' || compactAvailability === 'idle'"
+            class="usage-action-note"
+            data-test="usage-compact-checking"
+          >{{ t("chat.usage.compactChecking") }}</p>
+          <p
+            v-else
+            class="usage-action-note"
+            data-test="usage-compact-unavailable"
+          >{{ compactUnavailableText }}</p>
+          <p
+            v-if="compactOutcome === 'success'"
+            class="usage-action-note usage-action-feedback is-success"
+            role="status"
+            data-test="usage-compact-success"
+          >{{ t("chat.usage.compactSuccess") }}</p>
+          <p
+            v-else-if="compactOutcome === 'error'"
+            class="usage-action-note usage-action-feedback is-error"
+            role="alert"
+            data-test="usage-compact-error"
+          >{{ compactErrorText }}</p>
         </div>
         <div class="usage-action" data-test="usage-window-unavailable">
           <div class="usage-action-head">
@@ -187,6 +242,15 @@ const breakdownNote = computed(() => {
 .usage-action-name svg { flex: none; color: var(--fg-muted); }
 .usage-action-badge { flex: none; border-radius: var(--r-pill); background: var(--fill-track); padding: .0625rem .375rem; color: var(--fg-muted); font-size: .625rem; font-weight: 600; white-space: nowrap; }
 .usage-action-note { margin: 0; color: var(--fg-muted); font-size: .6875rem; line-height: 1.45; }
+.usage-compact-button { display: inline-flex; align-items: center; justify-content: center; gap: .375rem; align-self: flex-start; min-height: 2rem; padding: .3125rem .75rem; border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--hairline)); border-radius: var(--r-btn); background: color-mix(in srgb, var(--accent) 10%, var(--c-raised)); color: var(--accent); font: inherit; font-size: .75rem; font-weight: 600; line-height: 1.2; cursor: pointer; transition: background-color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), opacity var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
+.usage-compact-button:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 16%, var(--c-raised)); border-color: color-mix(in srgb, var(--accent) 52%, var(--hairline)); }
+.usage-compact-button:active:not(:disabled) { background: color-mix(in srgb, var(--accent) 20%, var(--c-raised)); }
+.usage-compact-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.usage-compact-button:disabled { cursor: default; opacity: .72; }
+.usage-compact-spinner { animation: usage-compact-spin 900ms linear infinite; }
+.usage-action-feedback.is-success { color: var(--success, var(--accent)); }
+.usage-action-feedback.is-error { color: var(--danger); }
+@keyframes usage-compact-spin { to { transform: rotate(360deg); } }
 .usage-visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 @media (max-width: 360px) {
   .usage-summary { padding: .75rem; }
@@ -195,5 +259,7 @@ const breakdownNote = computed(() => {
 }
 @media (prefers-reduced-motion: reduce) {
   .usage-popover-meter-fill { transition: none; }
+  .usage-compact-button { transition: none; }
+  .usage-compact-spinner { animation: none; }
 }
 </style>

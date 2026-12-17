@@ -2,6 +2,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref, Teleport, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import type { UsageSnapshot } from "../lib/turn-parts";
+import type { CompactAvailability, CompactOutcome } from "../lib/compact-status";
 import { useIsMobile } from "../lib/use-dropdown";
 import { modalLayers, pushModal } from "../lib/mobile-back";
 import MobileSheet from "./MobileSheet.vue";
@@ -16,8 +17,13 @@ const props = defineProps<{
   /** Clicking the trigger itself toggles the popover; it is not "outside". */
   trigger?: HTMLElement | null;
   locale?: string;
+  compactAvailability?: CompactAvailability;
+  compactReason?: string | null;
+  compactBusy?: boolean;
+  compactOutcome?: CompactOutcome;
+  compactErrorReason?: string | null;
 }>();
-const emit = defineEmits<{ dismiss: [] }>();
+const emit = defineEmits<{ dismiss: []; compact: [] }>();
 const { t } = useI18n();
 const isMobile = useIsMobile();
 const card = ref<HTMLElement | null>(null);
@@ -193,7 +199,17 @@ onBeforeUnmount(() => {
       role="region"
       :aria-label="t('chat.usage.contextWindow')"
     >
-      <UsageBody :usage="usage" :source="source" :show-title="false" />
+      <UsageBody
+        :usage="usage"
+        :source="source"
+        :show-title="false"
+        :compact-availability="compactAvailability"
+        :compact-reason="compactReason"
+        :compact-busy="compactBusy"
+        :compact-outcome="compactOutcome"
+        :compact-error-reason="compactErrorReason"
+        @compact="emit('compact')"
+      />
     </div>
   </MobileSheet>
   <Teleport v-else to="body">
@@ -207,7 +223,16 @@ onBeforeUnmount(() => {
       @focusout="onCardFocusOut"
       @keydown="onCardKeydown"
     >
-      <UsageBody :usage="usage" :source="source" />
+      <UsageBody
+        :usage="usage"
+        :source="source"
+        :compact-availability="compactAvailability"
+        :compact-reason="compactReason"
+        :compact-busy="compactBusy"
+        :compact-outcome="compactOutcome"
+        :compact-error-reason="compactErrorReason"
+        @compact="emit('compact')"
+      />
     </div>
   </Teleport>
 </template>
