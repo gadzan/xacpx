@@ -533,6 +533,11 @@ function progressText(raw: string, maxChars: number): string {
   return text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text;
 }
 
+export type TeamFlowUpdateResult =
+  | { ok: true; flow: TeamFlow }
+  | { ok: false; reason: "not-found" }
+  | { ok: false; reason: "version-conflict"; flow: TeamFlow };
+
 export class TeamStore {
   constructor(private readonly db: PluginSqliteDb) {
     db.exec(SCHEMA);
@@ -1011,27 +1016,41 @@ export class TeamStore {
     return this.flow(flow.instanceId, flow.flowId)!;
   }
 
+  /**
+   * Updates a flow inside one write transaction. When `expectedVersion` is
+   * supplied, the version check, version bump and write commit atomically:
+   * a stale editor receives the current flow and no column is overwritten.
+   */
   updateFlow(instanceId: string, flowId: string, input: {
     name: string;
     description: string;
     executionWorkspaceId: string | null;
     roles: readonly TeamFlowRole[];
     tasks: readonly TeamFlowTask[];
-    version: number;
     updatedAt: string;
-  }): TeamFlow | undefined {
-    this.db.run(
-      `UPDATE team_flows
-       SET name = ?, description = ?, execution_workspace_id = ?, roles_json = ?, tasks_json = ?,
-         version = ?, updated_at = ?
-       WHERE instance_id = ? AND flow_id = ?`,
-      [
-        input.name, input.description, input.executionWorkspaceId,
-        JSON.stringify(input.roles), JSON.stringify(input.tasks), input.version, input.updatedAt,
-        instanceId, flowId,
-      ],
-    );
-    return this.flow(instanceId, flowId);
+  }, expectedVersion?: number): TeamFlowUpdateResult {
+    return this.db.transaction(() => {
+      const current = this.flow(instanceId, flowId);
+      if (!current) return { ok: false as const, reason: "not-found" as const };
+      if (expectedVersion !== undefined && current.version !== expectedVersion) {
+        return { ok: false as const, reason: "version-conflict" as const, flow: current };
+      }
+      const nextVersion = current.version + 1;
+      this.db.run(
+        `UPDATE team_flows
+         SET name = ?, description = ?, execution_workspace_id = ?, roles_json = ?, tasks_json = ?,
+           version = ?, updated_at = ?
+         WHERE instance_id = ? AND flow_id = ? AND version = ?`,
+        [
+          input.name, input.description, input.executionWorkspaceId,
+          JSON.stringify(input.roles), JSON.stringify(input.tasks), nextVersion, input.updatedAt,
+          instanceId, flowId, current.version,
+        ],
+      );
+      const updated = this.flow(instanceId, flowId);
+      if (!updated) return { ok: false as const, reason: "not-found" as const };
+      return { ok: true as const, flow: updated };
+    });
   }
 
   deleteFlow(instanceId: string, flowId: string): boolean {

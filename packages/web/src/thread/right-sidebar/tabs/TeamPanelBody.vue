@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { RefreshCw, UsersRound } from "lucide-vue-next";
-import type { Member, Thread, Workspace } from "@ganglion/xacpx-relay-protocol";
+import type { Thread, Workspace } from "@ganglion/xacpx-relay-protocol";
 import { scopeKey, type ThreadEngine, type ThreadScope } from "../../store";
 import {
   goalBatchReports,
@@ -17,7 +17,6 @@ import {
   teamModeEnabled,
   teamModeExited,
   teamProjectState,
-  threadSettings,
   type TeamGoalView,
   type TeamProgressView,
   type TeamTaskView,
@@ -39,25 +38,21 @@ import {
   type TeamFlowDetail,
   type TeamFlowSummary,
 } from "../../team-flow-model";
-import {
-  TEAM_ROSTER_LIMIT,
-  TEAM_ROSTER_RESPONSIBILITY_MAX,
-  TEAM_ROSTER_TITLE_MAX,
-  botRosterId,
-  builtinTeamTemplates,
-  normalizeRoster,
-  normalizeTeamTemplates,
-  pickLocalized,
-  rosterEntriesFromFormation,
-  rosterEntryFromTemplate,
-  validateRoster,
-  type TeamFormationView,
-  type TeamRoleTemplateView,
-  type TeamRosterEntry,
-  type TeamTemplatesCatalog,
-} from "../../team-roster-model";
-import { botDisabled, threadProfileId } from "../../../lib/bot-group-api";
 import TeamFlowCanvas from "./TeamFlowCanvas.vue";
+import TeamFlowEditor from "./TeamFlowEditor.vue";
+import TeamRosterEditor from "./TeamRosterEditor.vue";
+import {
+  cloneFlowDraft,
+  createFlowDraft,
+  type TeamFlowDraft,
+  type TeamFlowSaveInput,
+} from "../../team-flow-draft";
+import {
+  flowDraftMatchesDetail,
+  flowEditorDraftStorageKey,
+  parseFlowDraftSnapshot,
+  serializeFlowDraftSnapshot,
+} from "../../team-flow-editor-host";
 import TeamTaskActions from "./TeamTaskActions.vue";
 import { rpcCode, rpcMessage } from "../../../lib/workspace-files";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../../plugin-ui";
@@ -124,6 +119,29 @@ const previewError = ref("");
 const runningFlowId = ref<string | null>(null);
 const confirmingFlowId = ref<string | null>(null);
 const deletingFlowId = ref<string | null>(null);
+const panelRoot = ref<HTMLElement | null>(null);
+const flowEditorHost = ref<HTMLElement | null>(null);
+const flowEditorRef = ref<InstanceType<typeof TeamFlowEditor> | null>(null);
+const editorOpen = ref(false);
+const editorLoading = ref(false);
+const editorTargetFlowId = ref<string | null>(null);
+const editorFlow = ref<TeamFlowDetail | null>(null);
+const editorRestoredDraft = ref<TeamFlowDraft | null>(null);
+const editorDraft = ref<TeamFlowDraft | null>(null);
+const editorRestoredNotice = ref(false);
+const editorError = ref("");
+const editorSaving = ref(false);
+const editorSaveError = ref("");
+const editorVersionConflict = ref<{ serverVersion: number } | null>(null);
+const editorReloading = ref(false);
+const editorReloadError = ref("");
+const flowDraftCache = new Map<string, TeamFlowDraft>();
+let editorSessionEpoch = 0;
+let editorLoadEpoch = 0;
+let editorSaveEpoch = 0;
+let editorReloadEpoch = 0;
+let editorApplyingClean = false;
+let editorReturnFlowId: string | null = null;
 /** One epoch per flow action: a second action must never clear another's busy flag. */
 let flowsEpoch = 0;
 let saveEpoch = 0;
@@ -131,23 +149,6 @@ let previewEpoch = 0;
 let runEpoch = 0;
 let deleteEpoch = 0;
 let confirmEpoch = 0;
-
-/** Team roster: user-composed members stored in `thread.settings.teamRoster`. */
-const templatesCatalog = ref<TeamTemplatesCatalog>(builtinTeamTemplates());
-const templatesFallback = ref(false);
-const rosterDraft = ref<TeamRosterEntry[]>([]);
-const rosterDirty = ref(false);
-const rosterBusy = ref(false);
-const rosterError = ref("");
-const rosterSuccess = ref("");
-const botsOpen = ref(false);
-const botsLoading = ref(false);
-const botsLoaded = ref(false);
-const bots = ref<Thread[]>([]);
-const botsError = ref("");
-let templatesEpoch = 0;
-let rosterEpoch = 0;
-let botsEpoch = 0;
 
 /** Fused task controls: cancel a running task, send a finished/failed one back. */
 const cancellingTasks = ref<Record<string, boolean>>({});
@@ -170,24 +171,6 @@ let liveQueued = false;
 const thread = computed<Thread | null>(() => (
   props.scope ? props.store.pane(props.scope)?.thread ?? null : null
 ));
-/**
- * Members already inside this group conversation. Adding one binds the role
- * directly to that member (kernel `teamRoster[].memberId`); unlike a partner
- * imported from another conversation, this is the member that actually runs.
- */
-const groupMembers = computed<Member[]>(() => {
-  const kind = thread.value?.kind;
-  if (kind !== "group" && kind !== "topic") return [];
-  const members = props.scope ? props.store.pane(props.scope)?.members ?? [] : [];
-  return members.filter((member) => {
-    if (member.role === "observer" || member.enabled === false) return false;
-    // The current `Member` RPC DTO does not expose `removalPhase` yet, so this
-    // check is forward-only defense; the real removal barrier is enforced by the
-    // kernel `assertMember` when the roster is written.
-    const phase = (member as Member & { removalPhase?: unknown }).removalPhase;
-    return !(typeof phase === "string" && ["deleting", "indeterminate", "retired", "removing", "removed"].includes(phase));
-  });
-});
 const project = computed(() => teamProjectState(thread.value, workspaces.value));
 const modeOptedOut = computed(() => teamModeExited(thread.value));
 /** Ready by default; a private Bot also needs its saved public project. */
@@ -360,15 +343,19 @@ const projectActionLabel = computed(() => {
   return enabled.value ? t("team.updateProject") : t("team.enableWithProject");
 });
 
-/** Localized text from a template, using the panel's own locale. */
 const uiLocale = computed(() => props.locale || "en");
-function pickText(text: { zh: string; en: string } | undefined): string {
-  return pickLocalized(text, uiLocale.value);
-}
-const roleTemplates = computed<TeamRoleTemplateView[]>(() => templatesCatalog.value.templates);
-const formations = computed<TeamFormationView[]>(() => templatesCatalog.value.formations);
-const savedRoster = computed<TeamRosterEntry[]>(() => normalizeRoster(threadSettings(thread.value).teamRoster));
-const atRosterLimit = computed(() => rosterDraft.value.length >= TEAM_ROSTER_LIMIT);
+const accountNamespace = computed(() => props.store.recentNamespace());
+const editorDirty = computed(() => Boolean(
+  editorDraft.value && editorFlow.value && !flowDraftMatchesDetail(editorDraft.value, editorFlow.value),
+));
+const editorIdentityKey = computed(() => (
+  `${accountNamespace.value ?? ""}|${currentScopeKey()}|${editorFlow.value?.flowId ?? editorTargetFlowId.value ?? ""}`
+));
+const editorHostName = computed(() => (
+  editorFlow.value?.name
+  ?? flows.value.find((flow) => flow.flowId === editorTargetFlowId.value)?.name
+  ?? ""
+));
 
 const canLiveRefresh = computed(() => Boolean(
   props.active
@@ -514,24 +501,30 @@ function resetFlowState(): void {
   flowsLoading.value = false;
   flowSuccess.value = "";
   flowsError.value = "";
+  resetFlowEditorState();
 }
 
-function resetRosterState(): void {
-  templatesEpoch += 1;
-  rosterEpoch += 1;
-  botsEpoch += 1;
-  templatesCatalog.value = builtinTeamTemplates();
-  templatesFallback.value = false;
-  rosterDraft.value = [];
-  rosterDirty.value = false;
-  rosterBusy.value = false;
-  rosterError.value = "";
-  rosterSuccess.value = "";
-  botsOpen.value = false;
-  botsLoading.value = false;
-  botsLoaded.value = false;
-  bots.value = [];
-  botsError.value = "";
+/** Closes the flow editor and invalidates every in-flight editor request. */
+function resetFlowEditorState(): void {
+  editorSessionEpoch += 1;
+  editorLoadEpoch += 1;
+  editorSaveEpoch += 1;
+  editorReloadEpoch += 1;
+  editorOpen.value = false;
+  editorLoading.value = false;
+  editorTargetFlowId.value = null;
+  editorFlow.value = null;
+  editorRestoredDraft.value = null;
+  editorDraft.value = null;
+  editorRestoredNotice.value = false;
+  editorError.value = "";
+  editorSaving.value = false;
+  editorSaveError.value = "";
+  editorVersionConflict.value = null;
+  editorReloading.value = false;
+  editorReloadError.value = "";
+  editorApplyingClean = false;
+  editorReturnFlowId = null;
 }
 
 function resetTaskActionState(): void {
@@ -542,227 +535,6 @@ function resetTaskActionState(): void {
   taskActionErrors.value = {};
   taskSuccess.value = "";
   taskControlUnavailable.value = false;
-}
-
-async function loadTemplates(scope: ThreadScope): Promise<void> {
-  const epoch = ++templatesEpoch;
-  const key = scopeKey(scope);
-  const routing = props.store.isConfirmedRelay() ? { instanceId: scope.instanceId } : undefined;
-  try {
-    const result = await props.store.rpc<unknown>("plugin.team.templates.list", {
-      instanceId: scope.instanceId,
-    }, routing);
-    if (disposed || epoch !== templatesEpoch || currentScopeKey() !== key) return;
-    const catalog = normalizeTeamTemplates(result);
-    if (catalog) {
-      templatesCatalog.value = catalog;
-      templatesFallback.value = false;
-      return;
-    }
-  } catch {
-    if (disposed || epoch !== templatesEpoch || currentScopeKey() !== key) return;
-  }
-  if (disposed || epoch !== templatesEpoch || currentScopeKey() !== key) return;
-  // Older backends answer `unknown-rpc`: fall back to the same built-in shapes quietly.
-  templatesCatalog.value = builtinTeamTemplates();
-  templatesFallback.value = true;
-}
-
-function rosterErrorText(reason: "limit" | "title" | "responsibility" | "id"): string {
-  if (reason === "limit") return t("team.roster.limit", { max: TEAM_ROSTER_LIMIT });
-  if (reason === "title") return t("team.roster.titleTooLong", { max: TEAM_ROSTER_TITLE_MAX });
-  return t("team.roster.responsibilityRequired", { max: TEAM_ROSTER_RESPONSIBILITY_MAX });
-}
-
-async function persistRoster(next: TeamRosterEntry[], success: string): Promise<boolean> {
-  const scope = props.scope;
-  const current = thread.value;
-  if (!scope || !current || rosterBusy.value) return false;
-  const validation = validateRoster(next);
-  if (!validation.ok) {
-    rosterError.value = rosterErrorText(validation.reason);
-    rosterSuccess.value = "";
-    return false;
-  }
-  const key = scopeKey(scope);
-  const epoch = ++rosterEpoch;
-  rosterBusy.value = true;
-  rosterError.value = "";
-  rosterSuccess.value = "";
-  notice.value = null;
-  try {
-    await props.store.updateThread(scope, {
-      expectedRevision: current.revision,
-      settings: { teamRoster: validation.roster } as never,
-    });
-    if (disposed || epoch !== rosterEpoch || currentScopeKey() !== key) return false;
-    rosterDraft.value = validation.roster.map((entry) => ({ ...entry }));
-    rosterDirty.value = false;
-    rosterSuccess.value = success;
-    return true;
-  } catch (error) {
-    if (disposed || epoch !== rosterEpoch || currentScopeKey() !== key) return false;
-    if (rpcCode(error) === "revision-conflict") {
-      await props.store.loadThread(scope).catch(() => undefined);
-      if (disposed || epoch !== rosterEpoch || currentScopeKey() !== key) return false;
-      notice.value = { tone: "error", kind: "conflict", text: t("team.conflict") };
-    } else {
-      rosterError.value = rpcMessage(error) || t("team.roster.saveFailed");
-    }
-    return false;
-  } finally {
-    if (!disposed && epoch === rosterEpoch && currentScopeKey() === key) rosterBusy.value = false;
-  }
-}
-
-function templateSelected(templateId: string): boolean {
-  return rosterDraft.value.some((entry) => entry.id === templateId || entry.templateId === templateId);
-}
-
-async function applyFormation(formation: TeamFormationView): Promise<void> {
-  const next = rosterEntriesFromFormation(formation, uiLocale.value);
-  await persistRoster(next, t("team.roster.saved"));
-}
-
-async function toggleTemplate(template: TeamRoleTemplateView): Promise<void> {
-  if (rosterBusy.value) return;
-  const exists = templateSelected(template.id);
-  const next = exists
-    ? rosterDraft.value.filter((entry) => entry.id !== template.id && entry.templateId !== template.id)
-    : [...rosterDraft.value.map((entry) => ({ ...entry })), rosterEntryFromTemplate(template, uiLocale.value)];
-  await persistRoster(next, t("team.roster.saved"));
-}
-
-async function removeRosterMember(entryId: string): Promise<void> {
-  const next = rosterDraft.value.filter((entry) => entry.id !== entryId).map((entry) => ({ ...entry }));
-  await persistRoster(next, t("team.roster.saved"));
-}
-
-async function clearRoster(): Promise<void> {
-  await persistRoster([], t("team.roster.cleared"));
-}
-
-function markRosterDirty(): void {
-  rosterDirty.value = true;
-  rosterError.value = "";
-  rosterSuccess.value = "";
-}
-
-async function saveRosterDraft(): Promise<void> {
-  if (!rosterDirty.value) return;
-  await persistRoster(rosterDraft.value.map((entry) => ({ ...entry })), t("team.roster.saved"));
-}
-
-function botBaseId(botId: string): string {
-  return botRosterId(botId, new Set());
-}
-
-function botAdded(bot: Thread): boolean {
-  const base = botBaseId(bot.id);
-  return rosterDraft.value.some((entry) => entry.id === base || entry.id.startsWith(`${base}-`));
-}
-
-function botResponsibility(title: string): string {
-  const text = uiLocale.value.toLowerCase().startsWith("zh")
-    ? `从本地伙伴“${title}”导入的角色，在任务匹配时把它的专长纳入团队。`
-    : `Role imported from local Bot partner “${title}”; bring its strengths into the team when a task fits.`;
-  return text.slice(0, TEAM_ROSTER_RESPONSIBILITY_MAX);
-}
-
-function memberRosterTitle(member: Member): string {
-  const scope = props.scope;
-  const direct = scope
-    ? [...props.store.threadsForKinds(scope.instanceId, ["direct"]), ...bots.value]
-      .find((bot) => threadProfileId(bot) === member.profileId && bot.status !== "deleted")
-    : undefined;
-  return (direct?.title?.trim() || member.profileId || member.id).slice(0, TEAM_ROSTER_TITLE_MAX);
-}
-
-function groupMemberAdded(member: Member): boolean {
-  const base = botRosterId(member.id, new Set());
-  return rosterDraft.value.some((entry) => entry.memberId === member.id
-    || entry.id === base || entry.id.startsWith(`${base}-`));
-}
-
-function groupMemberResponsibility(title: string): string {
-  const text = uiLocale.value.toLowerCase().startsWith("zh")
-    ? `本会话成员“${title}”，添加后直接绑定到该成员执行。`
-    : `Member of this conversation “${title}”; adding binds the role directly to this member's execution.`;
-  return text.slice(0, TEAM_ROSTER_RESPONSIBILITY_MAX);
-}
-
-async function addGroupMember(member: Member): Promise<void> {
-  if (rosterBusy.value || groupMemberAdded(member)) return;
-  if (atRosterLimit.value) {
-    rosterError.value = rosterErrorText("limit");
-    return;
-  }
-  const title = memberRosterTitle(member);
-  const taken = new Set(rosterDraft.value.map((entry) => entry.id));
-  const entry: TeamRosterEntry = {
-    id: botRosterId(member.id, taken),
-    title,
-    responsibility: groupMemberResponsibility(title),
-    memberId: member.id,
-  };
-  await persistRoster([...rosterDraft.value.map((item) => ({ ...item })), entry], t("team.roster.saved"));
-}
-
-async function addBot(bot: Thread): Promise<void> {
-  if (rosterBusy.value || botAdded(bot)) return;
-  if (atRosterLimit.value) {
-    rosterError.value = rosterErrorText("limit");
-    return;
-  }
-  const title = (bot.title?.trim() || bot.id).slice(0, TEAM_ROSTER_TITLE_MAX);
-  const taken = new Set(rosterDraft.value.map((entry) => entry.id));
-  const entry: TeamRosterEntry = {
-    id: botRosterId(bot.id, taken),
-    title,
-    responsibility: botResponsibility(title),
-  };
-  await persistRoster([...rosterDraft.value.map((item) => ({ ...item })), entry], t("team.roster.saved"));
-}
-
-async function toggleBots(): Promise<void> {
-  if (botsOpen.value) {
-    botsOpen.value = false;
-    return;
-  }
-  botsOpen.value = true;
-  if (botsLoaded.value || botsLoading.value) return;
-  const scope = props.scope;
-  if (!scope) return;
-  const key = scopeKey(scope);
-  const epoch = ++botsEpoch;
-  botsLoading.value = true;
-  botsError.value = "";
-  const routing = props.store.isConfirmedRelay() ? { instanceId: scope.instanceId } : undefined;
-  try {
-    const result = await props.store.rpc<{ items?: Thread[] }>("threads.list", {
-      instanceId: scope.instanceId,
-      kind: "direct",
-      limit: 100,
-    }, routing);
-    if (disposed || epoch !== botsEpoch || currentScopeKey() !== key) return;
-    const items = Array.isArray(result?.items) ? result.items : [];
-    bots.value = items.filter((entry) => Boolean(entry)
-      && entry.id !== scope.threadId
-      && entry.kind === "direct"
-      && entry.status !== "archived"
-      && entry.status !== "deleted"
-      && entry.status !== "deleting"
-      // A Bot executed on another machine cannot be imported as this instance's
-      // local partner: only local, active, enabled Bots are offered.
-      && !isRemoteTeamThread(entry, scope.instanceId)
-      && !botDisabled(entry, []));
-    botsLoaded.value = true;
-  } catch (error) {
-    if (disposed || epoch !== botsEpoch || currentScopeKey() !== key) return;
-    botsError.value = rpcMessage(error) || t("team.roster.botsFailed");
-  } finally {
-    if (!disposed && epoch === botsEpoch && currentScopeKey() === key) botsLoading.value = false;
-  }
 }
 
 function taskKey(batchSeq: number, taskId: string): string {
@@ -945,6 +717,7 @@ async function loadFlows(): Promise<void> {
       flowsUnavailable.value = true;
       flows.value = [];
       flowsError.value = "";
+      resetFlowEditorState();
     } else {
       flowsError.value = rpcMessage(error) || t("team.flow.loadFailed");
     }
@@ -981,6 +754,7 @@ async function submitSaveFlow(): Promise<void> {
     return;
   }
   const key = scopeKey(scope);
+  const account = accountNamespace.value;
   const epoch = ++saveEpoch;
   saveBusy.value = true;
   saveError.value = "";
@@ -988,7 +762,7 @@ async function submitSaveFlow(): Promise<void> {
   const routing = props.store.isConfirmedRelay() ? { instanceId: scope.instanceId } : undefined;
   try {
     const description = saveDescription.value.trim();
-    await props.store.rpc("plugin.team.flow.save", {
+    const result = await props.store.rpc<{ flow?: unknown }>("plugin.team.flow.save", {
       instanceId: scope.instanceId,
       name,
       ...(description ? { description } : {}),
@@ -996,8 +770,21 @@ async function submitSaveFlow(): Promise<void> {
       ...(saveBatchSeq.value ? { batchSeq: saveBatchSeq.value } : {}),
     }, routing);
     if (disposed || epoch !== saveEpoch || currentScopeKey() !== key) return;
+    const saved = normalizeFlowDetail(result?.flow);
     saveOpen.value = false;
-    flowSuccess.value = t("team.flow.saved", { name });
+    flowSuccess.value = t("team.flow.saved", { name: saved?.name ?? name });
+    if (saved) {
+      // Saving a new flow opens its editor on the newly saved version.
+      resetFlowEditorState();
+      if (accountNamespace.value !== account) return;
+      editorOpen.value = true;
+      editorTargetFlowId.value = saved.flowId;
+      editorFlow.value = saved;
+      editorDraft.value = createFlowDraft(saved);
+      editorRestoredDraft.value = null;
+      editorReturnFlowId = saved.flowId;
+      focusFlowEditorHost();
+    }
     await loadFlows();
   } catch (error) {
     if (disposed || epoch !== saveEpoch || currentScopeKey() !== key) return;
@@ -1043,6 +830,7 @@ async function toggleFlowPreview(flowId: string): Promise<void> {
 async function runFlow(flowId: string): Promise<void> {
   const scope = props.scope;
   if (!scope || runningFlowId.value || runBlockedReason.value) return;
+  if (editorSaving.value && editorIsFor(flowId)) return;
   const key = scopeKey(scope);
   const epoch = ++runEpoch;
   runningFlowId.value = flowId;
@@ -1085,7 +873,9 @@ function cancelDeleteFlow(): void {
 async function deleteFlow(flowId: string): Promise<void> {
   const scope = props.scope;
   if (!scope || deletingFlowId.value || confirmingFlowId.value !== flowId) return;
+  if (editorSaving.value && (editorFlow.value?.flowId === flowId || editorTargetFlowId.value === flowId)) return;
   const key = scopeKey(scope);
+  const account = accountNamespace.value;
   const epoch = ++deleteEpoch;
   const confirmation = ++confirmEpoch;
   deletingFlowId.value = flowId;
@@ -1105,6 +895,10 @@ async function deleteFlow(flowId: string): Promise<void> {
       previewLoading.value = false;
       previewError.value = "";
     }
+    if (editorOpen.value && (editorFlow.value?.flowId === flowId || editorTargetFlowId.value === flowId)) {
+      resetFlowEditorState();
+    }
+    clearStoredFlowDraft(account, key, flowId);
     flows.value = flows.value.filter((flow) => flow.flowId !== flowId);
     flowSuccess.value = t("team.flow.deleted");
     await loadFlows();
@@ -1114,6 +908,408 @@ async function deleteFlow(flowId: string): Promise<void> {
     flowsError.value = rpcMessage(error) || t("team.flow.deleteFailed");
   } finally {
     if (!disposed && epoch === deleteEpoch && currentScopeKey() === key) deletingFlowId.value = null;
+  }
+}
+
+function flowDraftCacheKey(account: string | null | undefined, key: string, flowId: string): string {
+  return `${account ?? ""}|${key}|${flowId}`;
+}
+
+function readStoredFlowDraft(account: string | null | undefined, key: string, flowId: string): TeamFlowDraft | null {
+  const cacheKey = flowDraftCacheKey(account, key, flowId);
+  const storageKey = flowEditorDraftStorageKey(account, key, flowId);
+  if (storageKey) {
+    try {
+      const parsed = parseFlowDraftSnapshot(window.localStorage.getItem(storageKey), flowId);
+      if (parsed) {
+        flowDraftCache.set(cacheKey, cloneFlowDraft(parsed));
+        return parsed;
+      }
+    } catch {
+      // Storage can be unavailable; the in-memory cache below still survives tab switches.
+    }
+  }
+  const cached = flowDraftCache.get(cacheKey);
+  return cached ? cloneFlowDraft(cached) : null;
+}
+
+function writeStoredFlowDraft(
+  account: string | null | undefined,
+  key: string,
+  flowId: string,
+  draft: TeamFlowDraft,
+): void {
+  if (!key || !flowId || draft.flowId !== flowId) return;
+  flowDraftCache.set(flowDraftCacheKey(account, key, flowId), cloneFlowDraft(draft));
+  const storageKey = flowEditorDraftStorageKey(account, key, flowId);
+  if (!storageKey) return;
+  try {
+    window.localStorage.setItem(storageKey, serializeFlowDraftSnapshot(draft));
+  } catch {
+    // Keep the in-memory draft; storage failures must not interrupt editing.
+  }
+}
+
+function clearStoredFlowDraft(account: string | null | undefined, key: string, flowId: string): void {
+  if (!key || !flowId) return;
+  flowDraftCache.delete(flowDraftCacheKey(account, key, flowId));
+  const storageKey = flowEditorDraftStorageKey(account, key, flowId);
+  if (!storageKey) return;
+  try {
+    window.localStorage.removeItem(storageKey);
+  } catch {
+    // Nothing else to clear when storage is unavailable.
+  }
+}
+
+function editorContextCurrent(
+  session: number,
+  load: number,
+  key: string,
+  account: string | null,
+  flowId: string,
+): boolean {
+  return !disposed
+    && session === editorSessionEpoch
+    && load === editorLoadEpoch
+    && currentScopeKey() === key
+    && accountNamespace.value === account
+    && editorOpen.value
+    && editorTargetFlowId.value === flowId;
+}
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined"
+    && typeof window.matchMedia === "function"
+    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function revealAndFocus(target: HTMLElement | null, block: ScrollLogicalPosition = "nearest"): void {
+  if (!target) return;
+  target.scrollIntoView?.({ block, inline: "nearest", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+  target.focus({ preventScroll: true });
+}
+
+function focusFlowEditorHost(): void {
+  void nextTick(() => {
+    if (!editorOpen.value) return;
+    revealAndFocus(flowEditorHost.value, "start");
+  });
+}
+
+function focusFlowEntry(flowId: string | null): void {
+  const key = currentScopeKey();
+  void nextTick(() => {
+    if (editorOpen.value || currentScopeKey() !== key) return;
+    const editButtons = Array.from(panelRoot.value?.querySelectorAll<HTMLElement>('[data-test="team-flow-edit"]') ?? []);
+    const target = (flowId ? editButtons.find((button) => button.dataset.flowId === flowId) : null)
+      ?? panelRoot.value?.querySelector<HTMLElement>('[data-test="team-flow-save-open"]')
+      ?? panelRoot.value?.querySelector<HTMLElement>('[data-test="team-flows-refresh"]')
+      ?? null;
+    revealAndFocus(target, "nearest");
+  });
+}
+
+function flowHasUnsavedDraft(flowId: string): boolean {
+  if (editorIsFor(flowId) && editorDirty.value) return true;
+  if (!props.scope) return false;
+  return Boolean(readStoredFlowDraft(accountNamespace.value, currentScopeKey(), flowId));
+}
+
+function flowEditorSaveError(error: unknown): string {
+  const code = rpcCode(error).toLowerCase();
+  if (code === "unknown-rpc" || code === "plugin-disabled" || code === "method-not-found") {
+    return t("team.flow.unavailable");
+  }
+  if (code === "flow-version-conflict") return t("team.flowEditor.saveFailed");
+  return rpcMessage(error) || t("team.flowEditor.saveFailed");
+}
+
+function flowConflictServerVersion(error: unknown, fallback: number): number {
+  const message = rpcMessage(error);
+  const match = /current\s+(\d+)/i.exec(message);
+  const parsed = match ? Number(match[1]) : NaN;
+  return Number.isInteger(parsed) && parsed >= 1 ? parsed : fallback;
+}
+
+async function openFlowEditor(flowId: string): Promise<void> {
+  const scope = props.scope;
+  if (!scope || !canLoadFlows.value || editorSaving.value) return;
+  const key = scopeKey(scope);
+  const account = accountNamespace.value;
+  const session = ++editorSessionEpoch;
+  const load = ++editorLoadEpoch;
+  editorSaveEpoch += 1;
+  editorReloadEpoch += 1;
+  editorOpen.value = true;
+  editorLoading.value = true;
+  editorTargetFlowId.value = flowId;
+  editorReturnFlowId = flowId;
+  editorError.value = "";
+  editorFlow.value = null;
+  editorRestoredDraft.value = null;
+  editorDraft.value = null;
+  editorRestoredNotice.value = false;
+  editorSaving.value = false;
+  editorSaveError.value = "";
+  editorVersionConflict.value = null;
+  editorReloading.value = false;
+  editorReloadError.value = "";
+  focusFlowEditorHost();
+  const routing = props.store.isConfirmedRelay() ? { instanceId: scope.instanceId } : undefined;
+  try {
+    const result = await props.store.rpc<{ flow?: unknown }>("plugin.team.flow.get", {
+      instanceId: scope.instanceId,
+      flowId,
+    }, routing);
+    if (!editorContextCurrent(session, load, key, account, flowId)) return;
+    const flow = normalizeFlowDetail(result?.flow);
+    if (!flow || flow.flowId !== flowId) {
+      editorError.value = t("team.flow.editorLoadFailed");
+      return;
+    }
+    editorFlow.value = flow;
+    const stored = readStoredFlowDraft(account, key, flowId);
+    const restored = stored && !flowDraftMatchesDetail(stored, flow) ? stored : null;
+    if (stored && !restored) clearStoredFlowDraft(account, key, flowId);
+    editorRestoredDraft.value = restored;
+    editorDraft.value = restored ?? createFlowDraft(flow);
+    editorRestoredNotice.value = Boolean(restored);
+    // A restored draft saved against an older version is stale immediately:
+    // reuse the conflict state instead of waiting for a doomed save round-trip.
+    if (restored && restored.baseVersion !== null && restored.baseVersion !== flow.version) {
+      editorVersionConflict.value = { serverVersion: flow.version };
+    }
+    const summary = flows.value.find((entry) => entry.flowId === flowId);
+    if (!summary || summary.version !== flow.version || summary.name !== flow.name) {
+      void loadFlows();
+    }
+  } catch (error) {
+    if (!editorContextCurrent(session, load, key, account, flowId)) return;
+    editorError.value = rpcMessage(error) || t("team.flow.editorLoadFailed");
+  } finally {
+    if (editorContextCurrent(session, load, key, account, flowId)) editorLoading.value = false;
+  }
+}
+
+function editorIsFor(flowId: string): boolean {
+  return editorOpen.value && (editorFlow.value?.flowId === flowId || editorTargetFlowId.value === flowId);
+}
+
+function closeFlowEditor(): void {
+  if (editorSaving.value) return;
+  const flowId = editorReturnFlowId ?? editorFlow.value?.flowId ?? editorTargetFlowId.value;
+  resetFlowEditorState();
+  focusFlowEntry(flowId);
+}
+
+function toggleFlowEditor(flowId: string): void {
+  if (editorSaving.value || editorReloading.value) return;
+  if (editorIsFor(flowId)) {
+    closeFlowEditor();
+    return;
+  }
+  if (editorLoading.value) return;
+  void openFlowEditor(flowId);
+}
+
+function retryFlowEditor(): void {
+  const flowId = editorTargetFlowId.value;
+  if (flowId) void openFlowEditor(flowId);
+}
+
+function onFlowEditorDraft(next: TeamFlowDraft): void {
+  const flow = editorFlow.value;
+  const scope = props.scope;
+  if (!flow || !scope || next.flowId !== flow.flowId) return;
+  const key = scopeKey(scope);
+  const account = accountNamespace.value;
+  editorDraft.value = cloneFlowDraft(next);
+  if (editorApplyingClean) return;
+  if (editorReloading.value) {
+    // A newer edit wins over an in-flight reload; the old response must not overwrite it.
+    editorReloadEpoch += 1;
+    editorReloading.value = false;
+    editorReloadError.value = "";
+  }
+  if (flowDraftMatchesDetail(next, flow)) {
+    clearStoredFlowDraft(account, key, flow.flowId);
+  } else {
+    editorRestoredNotice.value = false;
+    editorSaveError.value = "";
+    writeStoredFlowDraft(account, key, flow.flowId, next);
+  }
+}
+
+async function saveFlowDraft(input: TeamFlowSaveInput): Promise<void> {
+  const scope = props.scope;
+  const flow = editorFlow.value;
+  if (!scope || !flow || editorSaving.value || editorReloading.value || editorVersionConflict.value) return;
+  if (input.flowId !== flow.flowId) return;
+  const flowId = flow.flowId;
+  const key = scopeKey(scope);
+  const account = accountNamespace.value;
+  const session = editorSessionEpoch;
+  const save = ++editorSaveEpoch;
+  const expectedVersion = input.expectedVersion ?? flow.version;
+  editorSaving.value = true;
+  editorSaveError.value = "";
+  editorReloadError.value = "";
+  editorReloadEpoch += 1;
+  editorReloading.value = false;
+  const routing = props.store.isConfirmedRelay() ? { instanceId: scope.instanceId } : undefined;
+  try {
+    const result = await props.store.rpc<{ flow?: unknown }>("plugin.team.flow.save", {
+      instanceId: scope.instanceId,
+      flowId,
+      name: input.name,
+      description: input.description,
+      workspaceId: input.workspaceId,
+      roles: input.roles,
+      tasks: input.tasks,
+      expectedVersion,
+    }, routing);
+    if (!editorContextCurrent(session, editorLoadEpoch, key, account, flowId) || save !== editorSaveEpoch) return;
+    const saved = normalizeFlowDetail(result?.flow);
+    if (!saved || saved.flowId !== flowId) {
+      editorSaveError.value = t("team.flowEditor.saveFailed");
+      return;
+    }
+    editorApplyingClean = true;
+    flowEditorRef.value?.applySavedFlow(saved);
+    editorApplyingClean = false;
+    editorFlow.value = saved;
+    editorDraft.value = createFlowDraft(saved);
+    editorRestoredDraft.value = null;
+    editorRestoredNotice.value = false;
+    editorVersionConflict.value = null;
+    editorSaveError.value = "";
+    editorReloadError.value = "";
+    clearStoredFlowDraft(account, key, flowId);
+    flowSuccess.value = t("team.flow.saved", { name: saved.name });
+    await loadFlows();
+  } catch (error) {
+    if (!editorContextCurrent(session, editorLoadEpoch, key, account, flowId) || save !== editorSaveEpoch) return;
+    const code = rpcCode(error).toLowerCase();
+    if (code === "flow-version-conflict") {
+      const fallbackVersion = flowConflictServerVersion(error, flow.version + 1);
+      let latest: TeamFlowDetail | null = null;
+      try {
+        const result = await props.store.rpc<{ flow?: unknown }>("plugin.team.flow.get", {
+          instanceId: scope.instanceId,
+          flowId,
+        }, routing);
+        if (!editorContextCurrent(session, editorLoadEpoch, key, account, flowId) || save !== editorSaveEpoch) return;
+        const normalized = normalizeFlowDetail(result?.flow);
+        latest = normalized && normalized.flowId === flowId ? normalized : null;
+      } catch {
+        if (!editorContextCurrent(session, editorLoadEpoch, key, account, flowId) || save !== editorSaveEpoch) return;
+      }
+      if (!editorContextCurrent(session, editorLoadEpoch, key, account, flowId) || save !== editorSaveEpoch) return;
+      if (latest) {
+        // Refresh the saved baseline used by Discard/Reload without touching the dirty draft.
+        editorFlow.value = latest;
+        editorVersionConflict.value = { serverVersion: latest.version };
+        void loadFlows();
+      } else {
+        editorVersionConflict.value = { serverVersion: fallbackVersion };
+      }
+      editorSaveError.value = "";
+      editorRestoredNotice.value = false;
+    } else {
+      editorSaveError.value = flowEditorSaveError(error);
+    }
+  } finally {
+    if (!disposed && session === editorSessionEpoch && save === editorSaveEpoch && currentScopeKey() === key && accountNamespace.value === account) {
+      editorSaving.value = false;
+    }
+  }
+}
+
+/** Reload only requests a fetch; the draft changes after a matching success. */
+async function reloadFlowEditor(info: { flowId: string | null }): Promise<void> {
+  const scope = props.scope;
+  const flow = editorFlow.value;
+  if (!scope || !flow || !info || info.flowId !== flow.flowId) return;
+  if (editorSaving.value || editorReloading.value) return;
+  const flowId = flow.flowId;
+  const key = scopeKey(scope);
+  const account = accountNamespace.value;
+  const session = editorSessionEpoch;
+  const reload = ++editorReloadEpoch;
+  editorReloading.value = true;
+  editorReloadError.value = "";
+  const routing = props.store.isConfirmedRelay() ? { instanceId: scope.instanceId } : undefined;
+  try {
+    const result = await props.store.rpc<{ flow?: unknown }>("plugin.team.flow.get", {
+      instanceId: scope.instanceId,
+      flowId,
+    }, routing);
+    if (!editorContextCurrent(session, editorLoadEpoch, key, account, flowId) || reload !== editorReloadEpoch) return;
+    const latest = normalizeFlowDetail(result?.flow);
+    if (!latest || latest.flowId !== flowId) {
+      editorReloadError.value = t("team.flowEditor.reloadFailed");
+      return;
+    }
+    editorFlow.value = latest;
+    editorVersionConflict.value = null;
+    editorSaveError.value = "";
+    editorReloadError.value = "";
+    editorApplyingClean = true;
+    flowEditorRef.value?.reloadSavedFlow(latest);
+    editorApplyingClean = false;
+    editorDraft.value = createFlowDraft(latest);
+    editorRestoredDraft.value = null;
+    editorRestoredNotice.value = false;
+    clearStoredFlowDraft(account, key, flowId);
+    flowSuccess.value = t("team.flowEditor.reloaded");
+    void loadFlows();
+  } catch (error) {
+    if (!editorContextCurrent(session, editorLoadEpoch, key, account, flowId) || reload !== editorReloadEpoch) return;
+    editorReloadError.value = rpcMessage(error) || t("team.flowEditor.reloadFailed");
+  } finally {
+    if (!disposed && session === editorSessionEpoch && reload === editorReloadEpoch && currentScopeKey() === key && accountNamespace.value === account) {
+      editorReloading.value = false;
+    }
+  }
+}
+
+function onFlowEditorReload(info: { flowId: string | null }): void {
+  void reloadFlowEditor(info);
+}
+
+function onFlowEditorDiscard(): void {
+  const flow = editorFlow.value;
+  const scope = props.scope;
+  if (!flow || !scope || editorSaving.value || editorReloading.value) return;
+  const flowId = flow.flowId;
+  const key = scopeKey(scope);
+  const account = accountNamespace.value;
+  const conflict = editorVersionConflict.value;
+  const needsLatest = Boolean(conflict && conflict.serverVersion > flow.version);
+  editorReloadEpoch += 1;
+  editorReloading.value = false;
+  editorReloadError.value = "";
+  editorSaveError.value = "";
+  editorVersionConflict.value = null;
+  editorRestoredDraft.value = null;
+  editorRestoredNotice.value = false;
+  clearStoredFlowDraft(account, key, flowId);
+  editorDraft.value = createFlowDraft(flow);
+  if (needsLatest) void reloadFlowEditor({ flowId });
+}
+
+function onFlowEditorSwitchBlocked(info: {
+  fromFlowId: string | null;
+  toFlowId: string | null;
+  draft: TeamFlowDraft;
+}): void {
+  if (!props.scope || !info?.draft?.flowId) return;
+  const key = currentScopeKey();
+  const account = accountNamespace.value;
+  writeStoredFlowDraft(account, key, info.draft.flowId, info.draft);
+  if (editorFlow.value?.flowId === info.draft.flowId) {
+    editorDraft.value = cloneFlowDraft(info.draft);
   }
 }
 
@@ -1457,8 +1653,6 @@ async function loadAll(options: { probe?: boolean } = {}): Promise<void> {
     syncSelectedWorkspace(true);
     await loadGoalsFor(scope);
     if (isLoadStale(epoch, key)) return;
-    await loadTemplates(scope);
-    if (isLoadStale(epoch, key)) return;
     loading.value = false;
     await maybeAutoActivate();
     await loadFlows();
@@ -1484,8 +1678,8 @@ watch(
       confirmEpoch += 1;
       saving.value = false;
       resetFlowState();
-      resetRosterState();
       resetTaskActionState();
+
       flows.value = [];
       goals.value = [];
       workspaces.value = [];
@@ -1500,6 +1694,15 @@ watch(
   { immediate: true },
 );
 
+watch(accountNamespace, (next, previous) => {
+  if (previous === undefined || next === previous) return;
+  resetFlowState();
+  resetTaskActionState();
+  flows.value = [];
+  flowsUnavailable.value = false;
+  if (props.active) void loadAll({ probe: false });
+});
+
 watch(
   () => props.activationToken,
   () => { void maybeAutoActivate(); },
@@ -1512,16 +1715,18 @@ watch(
     if (!previous) return;
     if (remote) {
       invalidateScopeWork();
+      resetFlowState();
+      resetTaskActionState();
       return;
     }
     if (availability === "unavailable") {
       invalidateScopeWork();
+      resetFlowState();
+      resetTaskActionState();
       goals.value = [];
       workspaces.value = [];
       progress.value = null;
-      resetFlowState();
-      resetRosterState();
-      resetTaskActionState();
+
       flows.value = [];
       flowsUnavailable.value = false;
       notice.value = null;
@@ -1557,12 +1762,6 @@ watch(
   () => { syncSelectedWorkspace(); },
 );
 
-/** Follow remote roster changes while the user has no unsaved edit of their own. */
-watch(savedRoster, (next) => {
-  if (rosterBusy.value || rosterDirty.value) return;
-  rosterDraft.value = next.map((entry) => ({ ...entry }));
-}, { immediate: true });
-
 onBeforeUnmount(() => {
   const token = props.activationToken;
   if (token !== null && token !== undefined && handledActivation !== String(token) && typeof token === "number") {
@@ -1574,14 +1773,14 @@ onBeforeUnmount(() => {
   writeEpoch += 1;
   confirmEpoch += 1;
   resetFlowState();
-  resetRosterState();
   resetTaskActionState();
+
   clearLiveTimers();
 });
 </script>
 
 <template>
-  <div class="team-panel thin-scroll" data-test="team-panel" :data-tab-id="tabId">
+  <div ref="panelRoot" class="team-panel thin-scroll" data-test="team-panel" :data-tab-id="tabId">
     <header class="team-panel-head">
       <div class="team-panel-title">
         <span class="team-panel-mark" aria-hidden="true"><UsersRound :size="16" /></span>
@@ -1702,145 +1901,8 @@ onBeforeUnmount(() => {
           </template>
         </section>
 
-        <section v-if="thread" class="team-card team-roster" data-test="team-roster">
-          <header class="team-roster-head">
-            <div class="team-roster-head-text">
-              <h3>{{ t("team.roster.title") }}</h3>
-              <p class="team-hint">{{ t("team.roster.hint") }}</p>
-            </div>
-            <span class="team-roster-count" data-test="team-roster-count">{{ t("team.roster.count", { count: rosterDraft.length, max: TEAM_ROSTER_LIMIT }) }}</span>
-          </header>
-
-          <div class="team-roster-block" data-test="team-roster-formations">
-            <p class="team-roster-label">{{ t("team.roster.formations") }}</p>
-            <div class="team-roster-formations">
-              <button
-                v-for="formation in formations"
-                :key="formation.id"
-                type="button"
-                class="team-formation-button"
-                :data-test="`team-roster-formation-${formation.id}`"
-                :disabled="rosterBusy"
-                :title="pickText(formation.description)"
-                @click="applyFormation(formation)"
-              >
-                <strong>{{ pickText(formation.name) }}</strong>
-                <span>{{ pickText(formation.description) }}</span>
-              </button>
-            </div>
-          </div>
-
-          <div class="team-roster-block" data-test="team-roster-templates">
-            <p class="team-roster-label">{{ t("team.roster.templates") }}</p>
-            <div class="team-roster-templates">
-              <button
-                v-for="template in roleTemplates"
-                :key="template.id"
-                type="button"
-                class="team-template-chip"
-                :class="{ 'is-on': templateSelected(template.id) }"
-                :aria-pressed="templateSelected(template.id)"
-                :data-test="`team-roster-template-${template.id}`"
-                :disabled="rosterBusy"
-                :title="pickText(template.description)"
-                @click="toggleTemplate(template)"
-              >{{ pickText(template.name) }}</button>
-            </div>
-          </div>
-
-          <div v-if="groupMembers.length" class="team-roster-block" data-test="team-roster-thread-members">
-            <p class="team-roster-label">{{ t("team.roster.threadMembers") }}</p>
-            <p class="team-muted" data-test="team-roster-thread-members-hint">{{ t("team.roster.threadMembersHint") }}</p>
-            <div class="team-roster-bots">
-              <ul class="team-roster-bot-list">
-                <li
-                  v-for="member in groupMembers"
-                  :key="member.id"
-                  class="team-roster-bot"
-                  data-test="team-roster-thread-member"
-                  :data-member-id="member.id"
-                >
-                  <span class="team-roster-bot-title">{{ memberRosterTitle(member) }}</span>
-                  <button
-                    type="button"
-                    class="team-inline-button"
-                    :data-test="`team-roster-thread-member-add-${member.id}`"
-                    :disabled="rosterBusy || groupMemberAdded(member)"
-                    @click="addGroupMember(member)"
-                  >{{ groupMemberAdded(member) ? t("team.roster.added") : t("team.roster.add") }}</button>
-                </li>
-              </ul>
-            </div>
-          </div>
-
-          <div class="team-roster-block">
-            <button
-              type="button"
-              class="team-inline-action"
-              data-test="team-roster-bots-open"
-              :aria-expanded="botsOpen"
-              @click="toggleBots"
-            >{{ botsOpen ? t("team.roster.botsHide") : t("team.roster.addPartner") }}</button>
-            <p class="team-muted" data-test="team-roster-import-hint">{{ t("team.roster.importPartnerHint") }}</p>
-            <div v-if="botsOpen" class="team-roster-bots" data-test="team-roster-bots">
-              <p v-if="botsLoading" class="team-muted">{{ t("team.loading") }}</p>
-              <p v-else-if="botsError" class="team-flow-error" role="alert">{{ botsError }}</p>
-              <p v-else-if="!bots.length" class="team-muted" data-test="team-roster-bots-empty">{{ t("team.roster.botsEmpty") }}</p>
-              <ul v-else class="team-roster-bot-list">
-                <li v-for="bot in bots" :key="bot.id" class="team-roster-bot" data-test="team-roster-bot" :data-bot-id="bot.id">
-                  <span class="team-roster-bot-title">{{ bot.title?.trim() || bot.id }}</span>
-                  <button
-                    type="button"
-                    class="team-inline-button"
-                    :data-test="`team-roster-bot-add-${bot.id}`"
-                    :disabled="rosterBusy || botAdded(bot)"
-                    @click="addBot(bot)"
-                  >{{ botAdded(bot) ? t("team.roster.added") : t("team.roster.add") }}</button>
-                </li>
-              </ul>
-            </div>
-          </div>
-
-          <p class="team-roster-label">{{ t("team.roster.members") }}</p>
-          <p v-if="!rosterDraft.length" class="team-muted" data-test="team-roster-empty">{{ t("team.roster.empty") }}</p>
-          <ul v-else class="team-roster-list">
-            <li v-for="entry in rosterDraft" :key="entry.id" class="team-roster-member" data-test="team-roster-member" :data-member-id="entry.id">
-              <div class="team-roster-member-head">
-                <strong>{{ entry.title }}</strong>
-                <button
-                  type="button"
-                  class="team-inline-action"
-                  :data-test="`team-roster-remove-${entry.id}`"
-                  :disabled="rosterBusy"
-                  @click="removeRosterMember(entry.id)"
-                >{{ t("team.roster.remove") }}</button>
-              </div>
-              <label class="team-roster-duty-field">
-                <input
-                  v-model="entry.responsibility"
-                  type="text"
-                  class="team-roster-duty"
-                  :data-test="`team-roster-responsibility-${entry.id}`"
-                  :aria-label="t('team.roster.responsibility')"
-                  :title="entry.title"
-                  :disabled="rosterBusy"
-                  maxlength="500"
-                  @input="markRosterDirty"
-                >
-              </label>
-            </li>
-          </ul>
-          <p v-if="rosterError" class="team-flow-error" data-test="team-roster-error" role="alert">{{ rosterError }}</p>
-          <p v-if="rosterSuccess" class="team-flow-success" data-test="team-roster-success" role="status">{{ rosterSuccess }}</p>
-          <div class="team-roster-actions">
-            <button type="button" class="team-inline-button" data-test="team-roster-save" :disabled="rosterBusy || !rosterDirty" @click="saveRosterDraft">
-              {{ rosterBusy ? t("team.roster.saving") : t("team.roster.save") }}
-            </button>
-            <button type="button" class="team-inline-action" data-test="team-roster-clear" :disabled="rosterBusy || !rosterDraft.length" @click="clearRoster">
-              {{ t("team.roster.clear") }}
-            </button>
-          </div>
-          <p class="team-hint">{{ t("team.roster.clearHint") }}</p>
+        <section v-if="thread" class="team-card team-roster-host">
+          <TeamRosterEditor :store="props.store" :scope="props.scope" :thread="thread" :locale="uiLocale" />
         </section>
 
         <template v-if="enabled || activeGoal">
@@ -1853,7 +1915,16 @@ onBeforeUnmount(() => {
           <section v-if="enabled && !hasPlan && !activeGoal" class="team-card team-ready" data-test="team-ready">
             <div class="team-ready-head">
               <h3>{{ t("team.readyTitle") }}</h3>
-              <button type="button" class="team-icon-button" data-test="team-refresh" :disabled="goalsLoading" :aria-label="t('team.refresh')" :title="t('team.refresh')" @click="refresh">
+              <button
+                type="button"
+                class="team-icon-button"
+                data-test="team-refresh"
+                :disabled="goalsLoading"
+                :aria-busy="goalsLoading ? 'true' : undefined"
+                :aria-label="t('team.refresh')"
+                :title="t('team.refresh')"
+                @click="refresh"
+              >
                 <RefreshCw :size="14" :class="{ 'is-spinning': goalsLoading }" aria-hidden="true" />
               </button>
             </div>
@@ -1873,7 +1944,16 @@ onBeforeUnmount(() => {
                   <strong>{{ goalProjectLabel }}</strong>
                 </p>
               </div>
-              <button type="button" class="team-icon-button" data-test="team-refresh" :aria-label="t('team.refresh')" :title="t('team.refresh')" :disabled="goalsLoading" @click="refresh">
+              <button
+                type="button"
+                class="team-icon-button"
+                data-test="team-refresh"
+                :aria-label="t('team.refresh')"
+                :title="t('team.refresh')"
+                :disabled="goalsLoading"
+                :aria-busy="goalsLoading ? 'true' : undefined"
+                @click="refresh"
+              >
                 <RefreshCw :size="14" :class="{ 'is-spinning': goalsLoading }" aria-hidden="true" />
               </button>
             </header>
@@ -2077,11 +2157,71 @@ onBeforeUnmount(() => {
               :aria-label="t('team.refresh')"
               :title="t('team.refresh')"
               :disabled="flowsLoading"
+              :aria-busy="flowsLoading ? 'true' : undefined"
               @click="loadFlows"
             >
               <RefreshCw :size="14" :class="{ 'is-spinning': flowsLoading }" aria-hidden="true" />
             </button>
           </header>
+          <section
+            v-if="editorOpen"
+            ref="flowEditorHost"
+            class="team-flow-editor-host"
+            data-test="team-flow-editor-host"
+            :data-flow-id="editorFlow?.flowId ?? editorTargetFlowId ?? ''"
+            tabindex="-1"
+            :aria-label="editorHostName
+              ? `${t('team.flowEditor.title')}: ${editorHostName}`
+              : t('team.flowEditor.title')"
+          >
+            <header class="team-flow-editor-host-head">
+              <div class="team-flow-editor-host-title">
+                <span class="team-flow-editor-kicker">{{ t("team.flow.edit") }}</span>
+                <strong data-test="team-flow-editor-host-name">{{ editorHostName }}</strong>
+              </div>
+              <button
+                type="button"
+                class="team-inline-action"
+                data-test="team-flow-editor-close"
+                :disabled="editorSaving || editorReloading"
+                @click="closeFlowEditor"
+              >{{ t("team.flow.editClose") }}</button>
+            </header>
+            <p v-if="editorLoading" class="team-muted" data-test="team-flow-editor-loading">{{ t("team.flow.editorLoading") }}</p>
+            <div v-else-if="editorError" class="team-flow-error" data-test="team-flow-editor-load-error" role="alert">
+              <span>{{ editorError }}</span>
+              <button type="button" class="team-inline-action" data-test="team-flow-editor-retry" @click="retryFlowEditor">
+                {{ t("team.retry") }}
+              </button>
+            </div>
+            <template v-else-if="editorFlow">
+              <p v-if="editorRestoredNotice" class="team-flow-success" data-test="team-flow-editor-draft-restored" role="status">
+                {{ t("team.flowEditor.draftRestored") }}
+              </p>
+              <p v-if="editorDirty" class="team-flow-editor-note" data-test="team-flow-editor-run-note">
+                {{ t("team.flowEditor.runSavedNote") }}
+              </p>
+              <p v-if="editorReloadError" class="team-flow-error" data-test="team-flow-editor-reload-error" role="alert">
+                {{ editorReloadError }}
+              </p>
+              <TeamFlowEditor
+                ref="flowEditorRef"
+                :key="editorIdentityKey"
+                :flow="editorFlow"
+                :restored-draft="editorRestoredDraft"
+                :saving="editorSaving"
+                :reloading="editorReloading"
+                :save-error="editorSaveError"
+                :version-conflict="editorVersionConflict"
+                test-id="team-flow-editor"
+                @update:draft="onFlowEditorDraft"
+                @save="saveFlowDraft"
+                @reload="onFlowEditorReload"
+                @discard="onFlowEditorDiscard"
+                @switch-blocked="onFlowEditorSwitchBlocked"
+              />
+            </template>
+          </section>
           <!-- Saved flows are instance data, so their outcome belongs here: a blank
                conversation or a Team-off conversation has no goal section to show it. -->
           <p v-if="flowSuccess" class="team-flow-success" data-test="team-flow-success" role="status">{{ flowSuccess }}</p>
@@ -2098,8 +2238,24 @@ onBeforeUnmount(() => {
               <p class="team-flow-card-meta">
                 <span data-test="team-flow-card-nodes">{{ t("team.flow.nodesShort", { count: flow.taskCount }) }}</span>
                 <span data-test="team-flow-card-roles">{{ t("team.flow.rolesShort", { count: flow.roleCount }) }}</span>
+                <span
+                  v-if="!editorIsFor(flow.flowId) && flowHasUnsavedDraft(flow.flowId)"
+                  class="team-flow-draft-badge"
+                  data-test="team-flow-draft-badge"
+                >{{ t("team.flow.draftBadge") }}</span>
               </p>
               <div class="team-flow-card-actions">
+                <button
+                  type="button"
+                  class="team-inline-action"
+                  data-test="team-flow-edit"
+                  :data-flow-id="flow.flowId"
+                  :aria-pressed="editorIsFor(flow.flowId)"
+                  :disabled="editorSaving || editorLoading || editorReloading"
+                  @click="toggleFlowEditor(flow.flowId)"
+                >
+                  {{ editorIsFor(flow.flowId) ? t("team.flow.editClose") : t("team.flow.edit") }}
+                </button>
                 <button type="button" class="team-inline-action" data-test="team-flow-preview" @click="toggleFlowPreview(flow.flowId)">
                   {{ previewFlowId === flow.flowId ? t("team.flow.previewHide") : t("team.flow.preview") }}
                 </button>
@@ -2107,13 +2263,19 @@ onBeforeUnmount(() => {
                   type="button"
                   class="team-inline-button"
                   data-test="team-flow-run"
-                  :disabled="Boolean(runBlockedReason) || runningFlowId === flow.flowId"
-                  :title="runBlockedReason || undefined"
+                  :disabled="Boolean(runBlockedReason) || runningFlowId === flow.flowId || (editorSaving && editorIsFor(flow.flowId))"
+                  :title="runBlockedReason || (editorSaving && editorIsFor(flow.flowId) ? t('team.flow.runSaving') : undefined)"
                   @click="runFlow(flow.flowId)"
                 >
                   {{ runningFlowId === flow.flowId ? t("team.flow.running") : t("team.flow.run") }}
                 </button>
-                <button type="button" class="team-inline-action is-danger" data-test="team-flow-delete" @click="askDeleteFlow(flow.flowId)">
+                <button
+                  type="button"
+                  class="team-inline-action is-danger"
+                  data-test="team-flow-delete"
+                  :disabled="editorSaving && editorIsFor(flow.flowId)"
+                  @click="askDeleteFlow(flow.flowId)"
+                >
                   {{ t("team.flow.delete") }}
                 </button>
               </div>
@@ -2121,7 +2283,7 @@ onBeforeUnmount(() => {
               <p v-else-if="runProjectHint" class="team-hint is-warning" data-test="team-flow-run-hint">{{ runProjectHint }}</p>
 
               <div v-if="confirmingFlowId === flow.flowId" class="team-flow-confirm" data-test="team-flow-delete-confirm">
-                <p>{{ t("team.flow.deleteConfirm") }}</p>
+                <p data-test="team-flow-delete-confirm-text">{{ flowHasUnsavedDraft(flow.flowId) ? t("team.flow.deleteConfirmWithDraft") : t("team.flow.deleteConfirm") }}</p>
                 <div class="team-flow-form-actions">
                   <button type="button" class="team-inline-action" data-test="team-flow-delete-cancel" :disabled="deletingFlowId === flow.flowId" @click="cancelDeleteFlow">
                     {{ t("team.flow.deleteCancel") }}
@@ -2312,6 +2474,7 @@ onBeforeUnmount(() => {
 .team-icon-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .team-icon-button:disabled { opacity: 0.5; cursor: default; }
 .team-icon-button svg.is-spinning { animation: team-spin 0.9s linear infinite; }
+.team-icon-button[aria-busy="true"] { opacity: 0.55; }
 @keyframes team-spin { to { transform: rotate(360deg); } }
 .team-ready-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
 .team-ready h3 { margin: 0; font-size: 0.875rem; }
@@ -2343,6 +2506,14 @@ onBeforeUnmount(() => {
 .team-load-error { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
 .team-load-error p { margin: 0; color: var(--danger); font-size: 0.75rem; line-height: 1.45; }
 .team-flow { display: grid; gap: 0.5rem; min-width: 0; }
+.team-flow-editor-host { display: grid; gap: 0.5rem; min-width: 0; border: 1px solid var(--hairline); border-radius: 0.75rem; background: var(--raised); padding: 0.625rem; scroll-margin-top: 0.5rem; }
+.team-flow-editor-host:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.team-flow-editor-host-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.5rem; min-width: 0; }
+.team-flow-editor-host-title { display: grid; gap: 0.125rem; min-width: 0; }
+.team-flow-editor-kicker { color: var(--fg-muted); font-size: 0.6875rem; letter-spacing: 0.04em; text-transform: uppercase; }
+.team-flow-editor-host-title strong { min-width: 0; font-size: 0.8125rem; font-weight: 650; overflow-wrap: anywhere; }
+.team-flow-editor-note { margin: 0; color: var(--fg-muted); font-size: 0.75rem; line-height: 1.45; }
+.team-flow-editor-host .team-inline-action:disabled { opacity: 0.5; cursor: default; }
 .team-flow-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.5rem; min-width: 0; }
 .team-flow-head h3 { margin: 0; font-size: 0.8125rem; font-weight: 650; }
 .team-flow-head-text { min-width: 0; }
@@ -2373,7 +2544,8 @@ onBeforeUnmount(() => {
 .team-flow-card-head strong { min-width: 0; font-size: 0.8125rem; font-weight: 600; overflow-wrap: anywhere; }
 .team-flow-card-state { flex: none; color: var(--fg-muted); font-size: 0.6875rem; }
 .team-flow-card-desc { margin: 0; color: var(--fg-muted); font-size: 0.75rem; line-height: 1.45; }
-.team-flow-card-meta { display: flex; flex-wrap: wrap; gap: 0.375rem; margin: 0; color: var(--fg-muted); font-size: 0.6875rem; }
+.team-flow-card-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem; margin: 0; color: var(--fg-muted); font-size: 0.6875rem; }
+.team-flow-draft-badge { border-radius: 999px; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); padding: 0.0625rem 0.375rem; font-weight: 600; }
 .team-flow-card-actions { display: flex; flex-wrap: wrap; gap: 0.25rem; align-items: center; }
 .team-flow-card-actions .team-inline-button { background: var(--fill-hover); padding: 0.25rem 0.5rem; }
 .team-flow-confirm { display: grid; gap: 0.375rem; border-radius: 0.5rem; background: var(--fill-hover); padding: 0.5rem; }
@@ -2508,92 +2680,20 @@ onBeforeUnmount(() => {
 .team-mode-action.is-primary { border-color: transparent; background: var(--accent); color: var(--on-accent); }
 .team-mode-action:disabled { opacity: 0.5; cursor: default; }
 .team-mode-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.team-roster { display: grid; gap: 0.5rem; min-width: 0; }
-.team-roster-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.5rem; min-width: 0; }
-.team-roster-head-text { min-width: 0; }
-.team-roster-head .team-hint { margin-top: 0.1875rem; }
-.team-roster-count {
-  flex: none;
-  border-radius: 999px;
-  background: var(--fill-hover);
-  padding: 0.0625rem 0.4375rem;
-  color: var(--fg-muted);
-  font-size: 0.625rem;
-  font-weight: 600;
-  line-height: 1.4;
-  font-variant-numeric: tabular-nums;
-}
-.team-roster-block { display: grid; gap: 0.3125rem; min-width: 0; }
-.team-roster-label { margin: 0; color: var(--fg-muted); font-size: 0.6875rem; font-weight: 600; }
-.team-roster-formations { display: grid; gap: 0.375rem; min-width: 0; }
-.team-formation-button {
-  display: grid;
-  gap: 0.125rem;
-  min-width: 0;
-  border: 1px solid var(--hairline);
-  border-radius: 0.625rem;
-  background: var(--surface);
-  padding: 0.4375rem 0.5rem;
-  color: var(--fg);
-  text-align: left;
-  font: inherit;
-  cursor: pointer;
-  transition: border-color var(--dur-fast, 140ms) ease, background-color var(--dur-fast, 140ms) ease;
-}
-.team-formation-button strong { font-size: 0.75rem; font-weight: 600; }
-.team-formation-button span { color: var(--fg-muted); font-size: 0.6875rem; line-height: 1.4; }
-.team-formation-button:hover { border-color: var(--accent); background: var(--fill-hover); }
-.team-formation-button:disabled { opacity: 0.5; cursor: default; }
-.team-formation-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.team-roster-templates { display: flex; flex-wrap: wrap; gap: 0.3125rem; min-width: 0; }
-.team-template-chip {
-  flex: none;
-  border: 1px solid var(--hairline);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--fg);
-  padding: 0.1875rem 0.5rem;
-  font: inherit;
-  font-size: 0.6875rem;
-  cursor: pointer;
-  transition: background-color var(--dur-fast, 140ms) ease, border-color var(--dur-fast, 140ms) ease, color var(--dur-fast, 140ms) ease;
-}
-.team-template-chip.is-on { border-color: transparent; background: var(--accent); color: var(--on-accent); font-weight: 600; }
-.team-template-chip:disabled { opacity: 0.5; cursor: default; }
-.team-template-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.team-roster-bots { display: grid; gap: 0.3125rem; margin-top: 0.375rem; border: 1px solid var(--hairline); border-radius: 0.625rem; background: var(--surface); padding: 0.4375rem 0.5rem; }
-.team-roster-bot-list { display: grid; gap: 0.3125rem; margin: 0; padding: 0; list-style: none; }
-.team-roster-bot { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; min-width: 0; }
-.team-roster-bot-title { min-width: 0; font-size: 0.75rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.team-roster-list { display: grid; gap: 0.4375rem; margin: 0; padding: 0; list-style: none; }
-.team-roster-member { display: grid; gap: 0.25rem; min-width: 0; border: 1px solid var(--hairline); border-radius: 0.625rem; padding: 0.4375rem 0.5rem; }
-.team-roster-member-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; min-width: 0; }
-.team-roster-member-head strong { min-width: 0; font-size: 0.75rem; font-weight: 600; overflow-wrap: anywhere; }
-.team-roster-duty-field { display: block; min-width: 0; }
-.team-roster-duty {
-  width: 100%;
-  min-width: 0;
-  border: 1px solid transparent;
-  border-radius: 0.4375rem;
-  background: transparent;
-  padding: 0.25rem 0.375rem;
-  color: var(--fg-muted);
-  font: inherit;
-  font-size: 0.6875rem;
-  line-height: 1.45;
-}
-.team-roster-duty:hover { border-color: var(--hairline); }
-.team-roster-duty:focus-visible { border-color: var(--accent); background: var(--surface); color: var(--fg); outline: none; }
-.team-roster-duty:disabled { opacity: 0.6; }
-.team-roster-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.375rem; }
-.team-roster-actions .team-inline-button { background: var(--fill-hover); padding: 0.3125rem 0.625rem; }
-.team-roster-actions .team-inline-button:hover { background: var(--fill-active, var(--fill-hover)); }
-.team-roster-actions .team-inline-action.is-danger, .team-roster-actions .team-inline-action { color: var(--fg-muted); }
 @media (max-width: 390px) {
   .team-panel { padding: 0.625rem 0.625rem 0.875rem; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .team-mode-action, .team-formation-button, .team-template-chip { transition: none; }
-  .team-icon-button svg.is-spinning, .team-inline-button svg.is-spinning { animation: none; }
+  .team-panel *,
+  .team-panel *::before,
+  .team-panel *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  .team-inline-button:active,
+  .team-icon-button:active,
+  .team-mode-action:active {
+    transform: none;
+  }
 }
 </style>

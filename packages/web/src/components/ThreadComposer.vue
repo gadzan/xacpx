@@ -657,7 +657,7 @@ function onFocus(): void {
   focused.value = true;
 }
 
-const COMPOSER_LAYER_SELECTOR = '[data-test="thread-switch-sheet"], [data-test="composer-permission-menu"], [data-test="composer-permission-sheet"], .mobile-sheet-panel, .mobile-sheet-backdrop, [data-dd-panel]';
+const COMPOSER_LAYER_SELECTOR = '[data-test="thread-switch-sheet"], [data-test="composer-permission-menu"], [data-test="composer-permission-sheet"], .thread-composer-footer, .mobile-sheet-panel, .mobile-sheet-backdrop, [data-dd-panel]';
 
 function elementOf(target: EventTarget | null): Element | null {
   if (target instanceof Element) return target;

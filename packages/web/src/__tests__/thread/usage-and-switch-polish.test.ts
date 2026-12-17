@@ -140,6 +140,158 @@ describe("Usage and switch indicators", () => {
     wrapper.unmount();
   });
 
+  it("shows real usage totals, the honest action boundary and the reported breakdown", () => {
+    const wrapper = mount(UsageBody, {
+      props: {
+        usage: {
+          contextTokens: 58_000,
+          contextWindow: 128_000,
+          percent: 45.3,
+          inputTokens: 32_000,
+          outputTokens: 26_000,
+          totalTokens: 58_000,
+        },
+      },
+    });
+    expect(wrapper.get('[data-test="usage-context-hint"]').text()).toContain("working memory");
+    expect(wrapper.get('[data-test="usage-percent"]').text()).toBe("45.3%");
+    expect(wrapper.get('[data-test="usage-status"]').text()).toBe("Healthy");
+    expect(wrapper.get('[data-test="usage-status-detail"]').text()).toContain("plenty of room");
+    expect(wrapper.get('[data-test="usage-used"]').text()).toBe("58,000");
+    expect(wrapper.get('[data-test="usage-total"]').text()).toBe("128,000");
+    expect(wrapper.get('[data-test="usage-remaining"]').text()).toBe("70,000");
+    expect(wrapper.get('[data-test="usage-inputTokens"]').text()).toBe("32,000");
+    expect(wrapper.get('[data-test="usage-outputTokens"]').text()).toBe("26,000");
+    expect(wrapper.find('[data-test="usage-breakdown-note"]').exists()).toBe(false);
+
+    expect(wrapper.findAll('[data-test="usage-actions"] button')).toHaveLength(0);
+    expect(wrapper.findAll('[data-test="usage-actions"] [disabled]')).toHaveLength(0);
+    expect(wrapper.get('[data-test="usage-compact-unavailable"]').text()).toContain("compaction");
+    expect(wrapper.get('[data-test="usage-window-unavailable"]').text()).toContain("context-window");
+    wrapper.unmount();
+  });
+
+  it("expresses an over-limit event consistently in the headline, status, readout and overage", () => {
+    const wrapper = mount(UsageBody, {
+      props: {
+        usage: {
+          contextTokens: 105_000,
+          contextWindow: 100_000,
+          percent: 100,
+          inputTokens: 100_000,
+          outputTokens: 5_000,
+          totalTokens: 105_000,
+        },
+      },
+    });
+    expect(wrapper.get('[data-test="usage-percent"]').text()).toBe("105%");
+    expect(wrapper.get('[data-test="usage-status"]').text()).toBe("Over limit");
+    expect(wrapper.get('[data-test="usage-status-detail"]').text()).toContain("exceeded the context window limit");
+    expect(wrapper.get('[data-test="usage-remaining-label"]').text()).toBe("Over");
+    expect(wrapper.get('[data-test="usage-remaining"]').text()).toBe("5,000");
+    expect(wrapper.get('[data-test="usage-remaining"]').attributes("data-over")).toBe("true");
+    const meter = wrapper.get('[data-test="usage-meter"]');
+    expect(meter.attributes("aria-valuenow")).toBe("100");
+    expect(meter.attributes("aria-valuetext")).toBe("105% · Over limit");
+    expect(wrapper.get(".usage-popover-meter-fill").attributes("style")).toContain("scaleX(1)");
+    wrapper.unmount();
+  });
+
+  it("states when the breakdown is missing or only partially reported", () => {
+    const missing = mount(UsageBody, {
+      props: { usage: { contextTokens: 90_000, contextWindow: 100_000, percent: 90 } },
+    });
+    expect(missing.get('[data-test="usage-status"]').text()).toBe("Near limit");
+    expect(missing.get('[data-test="usage-status-detail"]').text()).toContain("close to the context window limit");
+    expect(missing.get('[data-test="usage-remaining"]').text()).toBe("10,000");
+    expect(missing.get('[data-test="usage-breakdown-note"]').text()).toContain("No token breakdown");
+    missing.unmount();
+
+    const totalOnly = mount(UsageBody, {
+      props: {
+        usage: {
+          contextTokens: 58_000,
+          contextWindow: 128_000,
+          percent: 45.3,
+          totalTokens: 58_000,
+        },
+      },
+    });
+    expect(totalOnly.get('[data-test="usage-totalTokens"]').text()).toBe("58,000");
+    expect(totalOnly.get('[data-test="usage-breakdown-note"]').text()).toContain("Only part");
+    totalOnly.unmount();
+
+    const partial = mount(UsageBody, {
+      props: {
+        usage: {
+          contextTokens: 58_000,
+          contextWindow: 128_000,
+          percent: 45.3,
+          inputTokens: 32_000,
+          totalTokens: 58_000,
+        },
+      },
+    });
+    expect(partial.get('[data-test="usage-breakdown-note"]').text()).toContain("Only part");
+    partial.unmount();
+  });
+
+  it("closes the desktop non-modal popover when Tab moves focus outside it", async () => {
+    const trigger = document.createElement("button");
+    const outside = document.createElement("button");
+    document.body.append(trigger, outside);
+    trigger.focus();
+    const wrapper = mount(UsagePopover, { props: { usage, trigger }, attachTo: document.body });
+    await nextTick();
+    await nextTick();
+    expect(document.activeElement).toBe(document.querySelector(".usage-popover"));
+    outside.focus();
+    await nextTick();
+    expect(wrapper.emitted("dismiss")).toHaveLength(1);
+    expect(document.activeElement).toBe(outside);
+    wrapper.unmount();
+    trigger.remove();
+    outside.remove();
+  });
+
+  it("uses the sheet initial-focus hook so keyboard scrolling starts inside the mobile modal", async () => {
+    const originalWidth = window.innerWidth;
+    window.innerWidth = 390;
+    const trigger = document.createElement("button");
+    document.body.append(trigger);
+    trigger.focus();
+    const wrapper = mount(UsagePopover, { props: { usage, trigger }, attachTo: document.body });
+    try {
+      await nextTick();
+      await nextTick();
+      const initial = document.querySelector<HTMLElement>("[data-sheet-initial-focus]");
+      expect(initial).not.toBeNull();
+      expect(document.activeElement).toBe(initial);
+    } finally {
+      wrapper.unmount();
+      window.innerWidth = originalWidth;
+      trigger.remove();
+      document.body.replaceChildren();
+    }
+  });
+
+  it("returns focus to the trigger when dismissed from the card", async () => {
+    const trigger = document.createElement("button");
+    document.body.append(trigger);
+    trigger.focus();
+    const wrapper = mount(UsagePopover, { props: { usage, trigger }, attachTo: document.body });
+    await nextTick();
+    await nextTick();
+    const card = document.querySelector<HTMLElement>(".usage-popover")!;
+    expect(document.activeElement).toBe(card);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    expect(wrapper.emitted("dismiss")).toHaveLength(1);
+    wrapper.unmount();
+    expect(document.activeElement).toBe(trigger);
+    trigger.remove();
+  });
+
   it("suppresses repeat cancellation taps and re-enables retry, honoring the parent busy flag", async () => {
     vi.useFakeTimers();
     const target = { agent: "codex", model: "model-with-a-long-name".repeat(15), executionInstanceId: "remote" };

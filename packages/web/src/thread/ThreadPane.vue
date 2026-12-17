@@ -328,7 +328,14 @@ const canSwitchTarget = computed(() => Boolean(
   && targetAgent.value,
 ));
 const composerControlsVisible = computed(() => canSwitchTarget.value);
-const usagePercent = computed(() => usage.value ? `${Math.round(usage.value.percent)}%` : "");
+const usagePercent = computed(() => {
+  const value = usage.value;
+  if (!value) return "";
+  const percent = value.contextTokens > value.contextWindow && value.contextWindow > 0
+    ? Math.round((value.contextTokens / value.contextWindow) * 1000) / 10
+    : value.percent;
+  return `${Math.round(percent)}%`;
+});
 const usageTone = computed(() => {
   const percent = usage.value?.percent ?? 0;
   return percent >= 90 ? "danger" : percent >= 75 ? "warn" : "accent";
@@ -597,17 +604,19 @@ function inspectMember(): void {
  *  fetched 2–3× for one opening. */
 const groupExtrasInFlight = new Map<string, { members?: Promise<unknown>; policy?: Promise<unknown> }>();
 function loadGroupExtrasOnce(): void {
-  const key = `${props.scope.instanceId}:${props.scope.threadId}`;
+  const scope = props.scope;
+  const pane = store.pane(scope);
+  const key = `${scope.instanceId}:${scope.threadId}`;
   const entry = groupExtrasInFlight.get(key) ?? {};
   groupExtrasInFlight.set(key, entry);
-  if (adapter.value.capabilities.participants && groupLike.value && !entry.members) {
-    entry.members = store.loadMembers(props.scope).catch(() => {});
+  if (adapter.value.capabilities.participants && groupLike.value && !entry.members && !pane?.membersLoaded && !pane?.membersLoading) {
+    entry.members = store.loadMembers(scope).catch(() => {});
     void entry.members.finally(() => {
       if (groupExtrasInFlight.get(key) === entry) groupExtrasInFlight.delete(key);
     });
   }
-  if (adapter.value.capabilities.policies && groupLike.value && !entry.policy) {
-    entry.policy = store.loadPolicy(props.scope).catch(() => {});
+  if (adapter.value.capabilities.policies && groupLike.value && !entry.policy && !pane?.policy) {
+    entry.policy = store.loadPolicy(scope).catch(() => {});
     void entry.policy.finally(() => {
       if (groupExtrasInFlight.get(key) === entry) groupExtrasInFlight.delete(key);
     });
@@ -617,10 +626,12 @@ function loadGroupExtrasOnce(): void {
 async function refresh(): Promise<void> {
   store.ensurePane(props.scope);
   if (props.autoLoad === false) return;
+  const account = store.accountEpoch();
   await Promise.allSettled([store.loadThread(props.scope), store.loadTimeline(props.scope)]);
   // A Topic's parent kind decides whether the group surfaces exist; resolving
   // it before the extras keeps a cold-open Group Topic from losing them.
   await resolveParentKind();
+  if (account !== store.accountEpoch()) return;
   if (pane.value?.thread) {
     const resolvedAvatar = avatarForThread(pane.value.thread, pane.value.events);
     rememberThreadAvatar(pane.value.thread.id, resolvedAvatar, pane.value.thread.revision);
@@ -660,6 +671,16 @@ const resolveParentKind = async (): Promise<void> => {
   }
 };
 
+// The pane refresh can finish before another caller's thread read (for
+// example the Team panel's cold-restore load) lands. Load group extras when
+// the group kind actually becomes available instead of only once in refresh().
+watch(
+  () => (groupLike.value && (adapter.value.capabilities.participants || adapter.value.capabilities.policies) ? kind.value : null),
+  (availableKind) => {
+    if (availableKind) loadGroupExtrasOnce();
+  },
+);
+
 onMounted(() => {
   // The active transcript owns scrolling. Add the mobile prelude before its first
   // child so banners and panels share its inset, scroll, and keyboard reading order.
@@ -689,6 +710,14 @@ onBeforeUnmount(() => {
   statusExecutorEpoch += 1;
   store.closePane(props.scope);
 });
+watch(
+  () => store.recentNamespace(),
+  () => {
+    groupExtrasInFlight.clear();
+    void refresh();
+    void resolveParentKind();
+  },
+);
 watch(
   () => [props.scope.instanceId, props.scope.threadId],
   (_next, previous) => {
@@ -1429,6 +1458,8 @@ function botRemoved(): void {
           :data-source="usageSource ?? 'none'"
           :aria-label="usageLabel"
           :title="usageLabel"
+          aria-haspopup="dialog"
+          :aria-expanded="showUsage"
           @click="toggleUsage"
         >
           <svg
@@ -1654,6 +1685,10 @@ function botRemoved(): void {
 .thread-pane-usage:hover {
   background: var(--fill-hover);
   color: var(--fg);
+}
+.thread-pane-usage:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .thread-pane-usage[data-tone="accent"] { color: var(--fg-muted); }
 .thread-pane-usage[data-tone="warn"] { color: var(--warning); }
