@@ -2,12 +2,13 @@
 // Mock ACP agent for native context compaction tests.
 // argv: <recordFile> [mode=compact|no-compact|fail-compact]
 // Records every received ACP method and prompt payload without any real model.
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync, unlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 
 const recordFile = process.argv[2];
 const mode = process.argv[3] ?? "compact";
+const holdReleaseFile = `${recordFile}.release`;
 const writeFrame = (frame) => process.stdout.write(`${JSON.stringify(frame)}\n`);
 const respond = (id, result) => writeFrame({ jsonrpc: "2.0", id, result });
 const respondError = (id, code, message) => writeFrame({ jsonrpc: "2.0", id, error: { code, message } });
@@ -73,12 +74,17 @@ rl.on("line", (line) => {
         respond(id, { stopReason: "end_turn" });
         break;
       }
-      if (text === "hold") {
+      if (text === "hold" || text.endsWith("\n\nhold")) {
         const reply = () => {
           emitText("ack:hold");
           respond(id, { stopReason: "end_turn" });
         };
-        setTimeout(reply, 300);
+        const poll = setInterval(() => {
+          if (!existsSync(holdReleaseFile)) return;
+          clearInterval(poll);
+          try { unlinkSync(holdReleaseFile); } catch {}
+          reply();
+        }, 10);
         break;
       }
       if (text === "/compact" || text.startsWith("/")) {
