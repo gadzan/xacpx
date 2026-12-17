@@ -983,3 +983,197 @@ test("a flow result is returned to the current unique qualified Lead instead of 
   coreDb.close();
   expect(reportWork.map((row) => row.member_id)).toEqual([replacement.member.id]);
 }, 30_000);
+
+test("flow save expectedVersion rejects stale writers atomically while legacy calls keep working", async () => {
+  root = mkdtempSync(join(tmpdir(), "xacpx-team-flows-version-"));
+  const traceFile = join(root, "trace.ndjson");
+  kernel = await bootAt(root, traceFile);
+
+  const created = await saveFlow({
+    name: "Versioned flow",
+    description: "v1",
+    roles: [{ key: "dev", title: "Developer", responsibility: "implement" }],
+    tasks: [{ id: "work", title: "Work v1", roleId: "dev", dependsOn: [] }],
+  });
+  expect(created.version).toBe(1);
+
+  const v2 = await saveFlow({
+    flowId: created.flowId,
+    expectedVersion: 1,
+    name: "Versioned flow v2",
+    description: "v2",
+    roles: [{ key: "dev", title: "Developer", responsibility: "implement" }],
+    tasks: [{ id: "work", title: "Work v2", roleId: "dev", dependsOn: [] }],
+  });
+  expect(v2.version).toBe(2);
+  expect(v2.name).toBe("Versioned flow v2");
+  expect(v2.tasks).toEqual([{ id: "work", title: "Work v2", roleId: "dev", dependsOn: [] }]);
+
+  const beforeConflict = await getFlow(created.flowId);
+  const conflict = await rpc<{ flow: Flow }>("plugin.team.flow.save", {
+    flowId: created.flowId,
+    expectedVersion: 1,
+    name: "Stale writer overwrite",
+    description: "stale",
+    roles: [{ key: "dev", title: "Developer", responsibility: "implement" }],
+    tasks: [{ id: "work", title: "Stale task", roleId: "dev", dependsOn: [] }],
+  }).then(
+    () => null,
+    (error: unknown) => error as { code?: string; message?: string },
+  );
+  expect(conflict?.code).toBe("flow-version-conflict");
+  expect(conflict?.message).toContain("expected 1, current 2");
+  expect(await getFlow(created.flowId)).toEqual(beforeConflict);
+  expect(await listFlows()).toEqual([
+    expect.objectContaining({
+      flowId: created.flowId,
+      name: "Versioned flow v2",
+      version: 2,
+      updatedAt: beforeConflict.updatedAt,
+      taskCount: 1,
+    }),
+  ]);
+
+  const v3 = await saveFlow({
+    flowId: created.flowId,
+    expectedVersion: 2,
+    name: "Versioned flow v3",
+    roles: [{ key: "dev", title: "Developer", responsibility: "implement" }],
+    tasks: [{ id: "work", title: "Work v3", roleId: "dev", dependsOn: [] }],
+  });
+  expect(v3.version).toBe(3);
+  expect(v3.tasks[0]!.title).toBe("Work v3");
+
+  const legacy = await saveFlow({
+    flowId: created.flowId,
+    name: "Legacy caller update",
+    roles: [{ key: "dev", title: "Developer", responsibility: "implement" }],
+    tasks: [{ id: "work", title: "Legacy work", roleId: "dev", dependsOn: [] }],
+  });
+  expect(legacy.version).toBe(4);
+  expect(legacy.name).toBe("Legacy caller update");
+
+  const flowCountBeforeInvalid = (await listFlows()).length;
+  await expect(saveFlow({
+    expectedVersion: 1,
+    name: "Invalid expected version on create",
+    roles: [{ key: "dev", title: "Developer", responsibility: "implement" }],
+    tasks: [{ id: "work", title: "Work", roleId: "dev", dependsOn: [] }],
+  })).rejects.toMatchObject({ code: "invalid-flow" });
+  expect(await listFlows()).toHaveLength(flowCountBeforeInvalid);
+}, 30_000);
+
+test("flow run keeps parallel branches concurrent, starts dependents only after all prerequisites succeed, and requestId replay does not redispatch", async () => {
+  root = mkdtempSync(join(tmpdir(), "xacpx-team-flows-parallel-"));
+  let startAlpha!: () => void;
+  let startBeta!: () => void;
+  let releaseAlpha!: () => void;
+  let releaseBeta!: () => void;
+  const alphaStarted = new Promise<void>((resolve) => { startAlpha = resolve; });
+  const betaStarted = new Promise<void>((resolve) => { startBeta = resolve; });
+  const alphaGate = new Promise<void>((resolve) => { releaseAlpha = resolve; });
+  const betaGate = new Promise<void>((resolve) => { releaseBeta = resolve; });
+  const promptLog: string[] = [];
+  let checkPromptText = "";
+  const fakeEngine = {
+    start() {},
+    async dispose() {},
+    async prompt(input: EnginePromptInput) {
+      const text = input.text;
+      if (text.includes("[Team task] alpha:")) {
+        promptLog.push("alpha");
+        startAlpha();
+        await alphaGate;
+        return { text: "task-result:alpha:Alpha done" };
+      }
+      if (text.includes("[Team task] beta:")) {
+        promptLog.push("beta");
+        startBeta();
+        await betaGate;
+        return { text: "task-result:beta:Beta done" };
+      }
+      if (text.includes("[Team task] check:")) {
+        promptLog.push("check");
+        checkPromptText = text;
+        return { text: "task-result:check:Checked" };
+      }
+      if (text.includes("[Team result]")) {
+        promptLog.push("report");
+        return { text: "lead-report-ack" };
+      }
+      return { text: "reply" };
+    },
+    async cancel() { return { cancelled: true, message: "cancelled" }; },
+    currentPermissionMode() { return "approve-all" as const; },
+  } as unknown as RuntimeEngineLike;
+  mkdirSync(join(root, "home"), { recursive: true });
+  kernel = await bootXacpxKernel({
+    instanceId: INSTANCE,
+    stateDir: root,
+    dbPath: join(root, "xacpx.sqlite"),
+    workspaces: [{ name: "home", cwd: join(root, "home") }],
+    runtime: { createEngine: () => fakeEngine },
+    scheduler: { intervalMs: 5, leaseMs: 5_000, maxConcurrent: 4 },
+    schedulerPlugin: false,
+    mcpPlugin: false,
+    marketPlugin: false,
+    webShellPlugin: false,
+    autoUpdate: false,
+  });
+  const leadThread = await createThread("Flow parallel lead");
+  const flow = await saveFlow({
+    name: "Parallel flow",
+    roles: [
+      { key: "alpha", title: "Alpha", responsibility: "alpha branch" },
+      { key: "beta", title: "Beta", responsibility: "beta branch" },
+      { key: "check", title: "Checker", responsibility: "verify both branches" },
+    ],
+    tasks: [
+      { id: "alpha", title: "Alpha task", roleId: "alpha", dependsOn: [] },
+      { id: "beta", title: "Beta task", roleId: "beta", dependsOn: [] },
+      { id: "check", title: "Check task", roleId: "check", dependsOn: ["alpha", "beta"] },
+    ],
+  });
+
+  const run = await runFlow({ flowId: flow.flowId, leadThreadId: leadThread, requestId: "flow-parallel-request" });
+  await Promise.all([alphaStarted, betaStarted]);
+  expect(promptLog.filter((entry) => entry === "alpha")).toHaveLength(1);
+  expect(promptLog.filter((entry) => entry === "beta")).toHaveLength(1);
+  expect(promptLog).not.toContain("check");
+
+  releaseAlpha();
+  await Bun.sleep(120);
+  expect(promptLog).not.toContain("check");
+  let progress = await progressOf(run.goalId);
+  const alphaState = progress.batches[0]?.tasks.find((task) => task.id === "alpha")?.status;
+  const betaState = progress.batches[0]?.tasks.find((task) => task.id === "beta")?.status;
+  const checkState = progress.batches[0]?.tasks.find((task) => task.id === "check")?.status;
+  expect(alphaState).toBe("succeeded");
+  expect(["dispatching", "dispatched", "running"]).toContain(betaState);
+  expect(checkState).not.toBe("succeeded");
+  expect(promptLog).not.toContain("check");
+
+  releaseBeta();
+  progress = await waitProgress(run.goalId,
+    (value) => value.batches.length === 1 && value.batches[0]!.reportStatus === "reported",
+    "parallel flow report");
+  await waitUntil(() => promptLog.includes("report"), "parallel flow lead report");
+  expect(promptLog).toEqual(["alpha", "beta", "check", "report"]);
+  expect(progress.batches[0]).toMatchObject({
+    batchSeq: 1,
+    status: "completed",
+    reportStatus: "reported",
+    reportOutcome: "completed",
+  });
+  expect(progress.batches[0]!.tasks.map((task) => [task.id, task.status])).toEqual([
+    ["alpha", "succeeded"],
+    ["beta", "succeeded"],
+    ["check", "succeeded"],
+  ]);
+  expect(checkPromptText).toContain("task-result:alpha:Alpha done");
+  expect(checkPromptText).toContain("task-result:beta:Beta done");
+  const replay = await runFlow({ flowId: flow.flowId, leadThreadId: leadThread, requestId: "flow-parallel-request" });
+  expect(replay).toEqual(run);
+  await Bun.sleep(80);
+  expect(promptLog).toEqual(["alpha", "beta", "check", "report"]);
+}, 30_000);

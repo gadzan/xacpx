@@ -327,6 +327,7 @@ const saveFlowRpc = defineRpc(
     batchSeq: s.number().int().min(1).optional(),
     roles: s.array(flowRoleInputSchema).max(MAX_TEAM_ROLES).optional(),
     tasks: s.array(flowTaskInputSchema).max(MAX_TEAM_PLAN_ASSIGNMENTS).optional(),
+    expectedVersion: s.number().int().min(1).optional(),
   }),
   s.object({ flow: flowSchema }),
 );
@@ -1262,6 +1263,9 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
 
     let existing: TeamFlow | undefined;
     let flowId: string;
+    if (input.expectedVersion !== undefined && input.flowId === undefined) {
+      throw new RpcError("invalid-flow", "expectedVersion requires flowId");
+    }
     if (input.flowId !== undefined) {
       if (!FLOW_ID_PATTERN.test(input.flowId)) throw new RpcError("invalid-flow", "flowId is invalid");
       existing = requireFlow(instanceId, input.flowId);
@@ -1321,11 +1325,18 @@ export const teamPlugin: KernelPlugin<TeamPluginOptions> = (ctx, options) => {
         executionWorkspaceId,
         roles: dag.roles,
         tasks: dag.tasks,
-        version: existing.version + 1,
         updatedAt: timestamp,
-      });
-      if (!updated) throw new RpcError("not-found", `team flow not found: ${flowId}`);
-      return { flow: updated };
+      }, input.expectedVersion);
+      if (!updated.ok) {
+        if (updated.reason === "version-conflict") {
+          throw new RpcError(
+            "flow-version-conflict",
+            `team flow version conflict: expected ${input.expectedVersion}, current ${updated.flow.version}`,
+          );
+        }
+        throw new RpcError("not-found", `team flow not found: ${flowId}`);
+      }
+      return { flow: updated.flow };
     }
     return {
       flow: store.insertFlow({

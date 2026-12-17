@@ -78,7 +78,9 @@ const PRESETS = [
 
 function clearSidebarStorage(): void {
   for (const key of Object.keys(localStorage)) {
-    if (key === STORAGE_KEY || key.startsWith(`${STORAGE_KEY}.`)) localStorage.removeItem(key);
+    if (key === STORAGE_KEY || key.startsWith(`${STORAGE_KEY}.`) || key.startsWith("xacpx.teamRosterDraft.v1.") || key.startsWith("xacpx.windowTabs.v1.")) {
+      localStorage.removeItem(key);
+    }
   }
 }
 
@@ -100,6 +102,8 @@ interface SetupOptions {
   cancelDeferred?: ReturnType<typeof deferred<unknown>>;
   retryDeferred?: ReturnType<typeof deferred<unknown>>;
   conflictOnce?: boolean;
+  remoteInstances?: Array<ReturnType<typeof makeRuntimeStatus>>;
+  seedPaneThread?: boolean;
 }
 
 function setup(options: SetupOptions = {}) {
@@ -128,7 +132,7 @@ function setup(options: SetupOptions = {}) {
   const botListCalls: Array<Record<string, any>> = [];
 
   const handlers: Record<string, (input: unknown, routing?: any) => unknown> = {
-    "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1", { name: "Workbench" })] }),
+    "remote.instances.list": () => ({ instances: options.remoteInstances ?? [makeRuntimeStatus("i1", { name: "Workbench" })] }),
     "threads.list": (input) => {
       const payload = input as { kind?: string } | undefined;
       if (payload?.kind === "direct") {
@@ -246,9 +250,11 @@ function setup(options: SetupOptions = {}) {
   };
   const fake = fakeClient(handlers);
   const store = createThreadEngine(fake.client);
-  for (const [key, thread] of threads) {
-    const [instanceId, ...rest] = key.split(":");
-    store.ensurePane({ instanceId, threadId: rest.join(":") }).thread = thread;
+  if (options.seedPaneThread !== false) {
+    for (const [key, thread] of threads) {
+      const [instanceId, ...rest] = key.split(":");
+      store.ensurePane({ instanceId, threadId: rest.join(":") }).thread = thread;
+    }
   }
   if (options.members) {
     store.pane(scope)!.members = options.members;
@@ -256,6 +262,8 @@ function setup(options: SetupOptions = {}) {
   return {
     fake,
     store,
+    handlers,
+    threads,
     updates,
     cancelCalls,
     retryCalls,
@@ -267,14 +275,14 @@ function setup(options: SetupOptions = {}) {
 
 async function mountShell(
   fixture: ReturnType<typeof setup>,
-  options: { width?: number; panes?: Array<{ instanceId: string; threadId: string }>; locale?: string } = {},
+  options: { width?: number; panes?: Array<{ instanceId: string; threadId: string }>; locale?: string; autoLoad?: boolean } = {},
 ) {
   window.innerWidth = options.width ?? 1280;
   const wrapper = mount(WorkbenchShell, {
     props: {
       store: fixture.store,
       initialPanes: options.panes ?? [scope],
-      autoLoad: false,
+      autoLoad: options.autoLoad ?? false,
       ...(options.locale ? { locale: options.locale } : {}),
     },
     attachTo: document.body,
@@ -452,150 +460,83 @@ describe("team mode defaults and explicit exit", () => {
   });
 });
 
-describe("team roster: templates, formations and existing partners", () => {
-  it("asks the backend for templates and renders the formations and role chips", async () => {
-    const fixture = setup();
+describe("team roster editor", () => {
+  it("shows the current conversation and Lead, groups by device, and disables remote targets even when online", async () => {
+    const fixture = setup({
+      members: [makeMember("t1", { id: "mb-lead", profileId: "lead-agent", role: "lead" })],
+      remoteInstances: [
+        makeRuntimeStatus("i1", { name: "Workbench" }),
+        makeRuntimeStatus("i2", { name: "Build box", online: true }),
+        makeRuntimeStatus("i3", { name: "Spare", online: false }),
+      ],
+      settings: { teamRoster: [{ id: "developer", title: "Developer", responsibility: "Own code" }] },
+    });
     const wrapper = await mountShell(fixture);
     await openTeam(wrapper);
 
-    expect(fixture.templatesCalls[0]).toMatchObject({ instanceId: "i1" });
-    expect(wrapper.find('[data-test="team-roster-formation-standard-dev"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="team-roster-formation-fast-pair"]').exists()).toBe(true);
-    expect(wrapper.get('[data-test="team-roster-formation-standard-dev"]').text()).toContain("Standard Dev Team");
-    for (const id of ["developer", "reviewer", "tester"]) {
-      expect(wrapper.find(`[data-test="team-roster-template-${id}"]`).exists()).toBe(true);
+    expect(wrapper.get('[data-test="team-roster-conversation"]').text()).toContain("Ship");
+    expect(wrapper.get('[data-test="team-roster-conversation"]').text()).toContain("Session");
+    expect(wrapper.get('[data-test="team-roster-lead"]').text()).toContain("Lead");
+    expect(wrapper.get('[data-test="team-roster-lead"]').text()).toContain("@lead-agent");
+
+    expect(wrapper.find('[data-test="team-roster-device-current"]').exists()).toBe(true);
+    const disabled = wrapper.findAll('[data-test="team-roster-device-disabled"]');
+    expect(disabled).toHaveLength(2);
+    expect(disabled[0]!.text()).toContain("Build box");
+    expect(disabled[0]!.text()).toContain("Dispatch permission not verified");
+    expect(disabled[0]!.text()).toContain("Online does not grant dispatch permission");
+    expect(disabled[1]!.text()).toContain("Spare");
+    expect(disabled[1]!.text()).toContain("Offline");
+    expect(disabled[1]!.text()).toContain("This device is offline.");
+    for (const button of wrapper.findAll('[data-test="team-roster-device-disabled"] button')) {
+      expect(button.attributes("disabled")).toBeDefined();
     }
-    expect(wrapper.get('[data-test="team-roster-count"]').text()).toContain("0/8");
-    expect(wrapper.find('[data-test="team-roster-empty"]').exists()).toBe(true);
+    expect(wrapper.findAll('[data-test="team-roster-member"]')).toHaveLength(1);
     wrapper.unmount();
   });
 
-  it("applies a one-click formation as one CAS write that preserves other settings", async () => {
-    const fixture = setup({ settings: { somethingElse: "keep-me" } });
-    const wrapper = await mountShell(fixture);
-    await openTeam(wrapper);
-    await wrapper.get('[data-test="team-roster-formation-standard-dev"]').trigger("click");
-    await settle();
-
-    expect(fixture.updates).toHaveLength(1);
-    const payload = fixture.updates[0]!;
-    expect(payload).toMatchObject({ instanceId: "i1", threadId: "t1", expectedRevision: 1 });
-    expect(Object.keys(payload.settings)).toEqual(["teamRoster"]);
-    expect(payload.settings.teamRoster).toEqual([
-      { id: "developer", templateId: "developer", title: "Developer", responsibility: "Own implementation and code changes" },
-      { id: "reviewer", templateId: "reviewer", title: "Reviewer", responsibility: "Review read-only; never edit files" },
-      { id: "tester", templateId: "tester", title: "Tester", responsibility: "Own acceptance and verification steps" },
-    ]);
-    expect(fixture.getThread()!.settings).toMatchObject({ somethingElse: "keep-me" });
-    expect(wrapper.get('[data-test="team-roster-count"]').text()).toContain("3/8");
-    expect(wrapper.get('[data-test="team-roster-success"]').text()).toContain("saved");
-    expect(wrapper.findAll('[data-test="team-roster-member"]')).toHaveLength(3);
-    wrapper.unmount();
-  });
-
-  it("toggles a role chip on and back off, and edits then saves a responsibility", async () => {
-    const fixture = setup();
+  it("previews template roles without writing, applies once, and can undo the apply", async () => {
+    const saved = [{ id: "developer", title: "Developer", responsibility: "Old duty" }];
+    const fixture = setup({ settings: { theme: "custom", teamRoster: saved } });
     const wrapper = await mountShell(fixture);
     await openTeam(wrapper);
 
-    await wrapper.get('[data-test="team-roster-template-developer"]').trigger("click");
+    await wrapper.get('[data-test="team-roster-formation-fast-pair"]').trigger("click");
     await settle();
-    expect(fixture.updates).toHaveLength(1);
-    expect(fixture.updates[0]!.settings.teamRoster.map((entry: { id: string }) => entry.id)).toEqual(["developer"]);
-    expect(wrapper.get('[data-test="team-roster-template-developer"]').attributes("aria-pressed")).toBe("true");
+    expect(fixture.updates).toHaveLength(0);
+    expect(wrapper.findAll('[data-test="team-roster-member"]')).toHaveLength(1);
+    expect(wrapper.get('[data-test="team-roster-preview"]').text()).toContain("Developer");
+    expect(wrapper.get('[data-test="team-roster-preview"]').text()).toContain("Reviewer");
 
-    const duty = wrapper.get('[data-test="team-roster-responsibility-developer"]');
-    await duty.setValue("Ship the slice and prove it runs");
+    await wrapper.get('[data-test="team-roster-template-use"]').trigger("click");
     await settle();
-    // Editing is local until saved; nothing is written per keystroke.
-    expect(fixture.updates).toHaveLength(1);
-    expect(wrapper.get('[data-test="team-roster-save"]').attributes("disabled")).toBeUndefined();
+    expect(fixture.updates).toHaveLength(0);
+    expect(wrapper.findAll('[data-test="team-roster-member"]').map((row) => row.attributes("data-entry-id"))).toEqual(["developer", "reviewer"]);
+    expect(wrapper.get('[data-test="team-roster-pending"]').text()).toContain("Add Reviewer");
+    expect(wrapper.get('[data-test="team-roster-save"]').text()).toBe("Apply 1 change");
+
     await wrapper.get('[data-test="team-roster-save"]').trigger("click");
+    await settle();
+    expect(fixture.updates).toHaveLength(1);
+    expect(fixture.updates[0]).toMatchObject({ expectedRevision: 1 });
+    expect(fixture.updates[0]!.settings.teamRoster.map((entry: { id: string }) => entry.id)).toEqual(["developer", "reviewer"]);
+    expect(fixture.getThread()!.settings).toMatchObject({ theme: "custom" });
+    expect(wrapper.get('[data-test="team-roster-success"]').text()).toContain("Team members saved.");
+    expect(wrapper.find('[data-test="team-roster-undo-apply"]').exists()).toBe(true);
+    expect(fixture.fake.calls.filter((call) => call.name === "threads.update")).toHaveLength(1);
+
+    await wrapper.get('[data-test="team-roster-undo-apply"]').trigger("click");
     await settle();
     expect(fixture.updates).toHaveLength(2);
     expect(fixture.updates[1]).toMatchObject({ expectedRevision: 2 });
-    expect(fixture.updates[1]!.settings.teamRoster[0]).toMatchObject({
-      id: "developer",
-      responsibility: "Ship the slice and prove it runs",
-    });
-
-    await wrapper.get('[data-test="team-roster-template-developer"]').trigger("click");
-    await settle();
-    expect(fixture.updates).toHaveLength(3);
-    expect(fixture.updates[2]!.settings.teamRoster).toEqual([]);
-    expect(wrapper.get('[data-test="team-roster-count"]').text()).toContain("0/8");
+    expect(fixture.updates[1]!.settings.teamRoster.map((entry: { id: string }) => entry.id)).toEqual(["developer"]);
+    expect(wrapper.findAll('[data-test="team-roster-member"]').map((row) => row.attributes("data-entry-id"))).toEqual(["developer"]);
+    expect(wrapper.get('[data-test="team-roster-success"]').text()).toContain("restored to the previous configuration");
+    expect(wrapper.find('[data-test="team-roster-undo-apply"]').exists()).toBe(false);
     wrapper.unmount();
   });
 
-  it("removes a member, clears the roster, and never exceeds the eight-member cap", async () => {
-    const roster = Array.from({ length: 8 }, (_, index) => ({
-      id: `member-${index + 1}`,
-      title: `Member ${index + 1}`,
-      responsibility: `Owns area ${index + 1}`,
-    }));
-    const fixture = setup({ settings: { teamRoster: roster } });
-    const wrapper = await mountShell(fixture);
-    await openTeam(wrapper);
-    expect(wrapper.get('[data-test="team-roster-count"]').text()).toContain("8/8");
-    expect(wrapper.findAll('[data-test="team-roster-member"]')).toHaveLength(8);
-    // At the cap, a new chip cannot be added: the local validation explains why.
-    await wrapper.get('[data-test="team-roster-template-tester"]').trigger("click");
-    await settle();
-    expect(fixture.updates).toHaveLength(0);
-    expect(wrapper.get('[data-test="team-roster-error"]').text()).toContain("at most 8");
-
-    await wrapper.get('[data-test="team-roster-remove-member-1"]').trigger("click");
-    await settle();
-    expect(fixture.updates).toHaveLength(1);
-    expect(fixture.updates[0]!.settings.teamRoster).toHaveLength(7);
-
-    await wrapper.get('[data-test="team-roster-clear"]').trigger("click");
-    await settle();
-    expect(fixture.updates).toHaveLength(2);
-    expect(fixture.updates[1]!.settings.teamRoster).toEqual([]);
-    expect(wrapper.get('[data-test="team-roster-success"]').text()).toContain("Team cleared");
-    wrapper.unmount();
-  });
-
-  it("lists enabled local partners, adds one with a unique roster id, and does not double-add", async () => {
-    const fixture = setup({
-      threadsList: [
-        makeThread({ id: "bot-a", title: "Researcher Bot", kind: "direct", workspaceId: "w1" }),
-        makeThread({ id: "bot-b", title: "Disabled Bot", kind: "direct", workspaceId: "w1", settings: { botDisabled: true } }),
-        makeThread({ id: "bot-c", title: "Archived Bot", kind: "direct", workspaceId: "w1", status: "archived" }),
-        makeThread({ id: "t1", title: "Ship", workspaceId: "w1" }),
-      ],
-    });
-    const wrapper = await mountShell(fixture);
-    await openTeam(wrapper);
-    await wrapper.get('[data-test="team-roster-bots-open"]').trigger("click");
-    await settle();
-
-    expect(fixture.botListCalls.some((call) => call.limit === 100)).toBe(true);
-    const bots = wrapper.findAll('[data-test="team-roster-bot"]');
-    expect(bots.map((bot) => bot.attributes("data-bot-id"))).toEqual(["bot-a"]);
-
-    await wrapper.get('[data-test="team-roster-bot-add-bot-a"]').trigger("click");
-    await settle();
-    expect(fixture.updates).toHaveLength(1);
-    expect(fixture.updates[0]!.settings.teamRoster).toEqual([
-      {
-        id: "bot-bot-a",
-        title: "Researcher Bot",
-        responsibility: expect.stringContaining("Researcher Bot"),
-      },
-    ]);
-    expect(wrapper.get('[data-test="team-roster-bot-add-bot-a"]').attributes("disabled")).toBeDefined();
-    expect(wrapper.findAll('[data-test="team-roster-member"]')).toHaveLength(1);
-
-    await wrapper.get('[data-test="team-roster-bot-add-bot-a"]').trigger("click");
-    await settle();
-    expect(fixture.updates).toHaveLength(1);
-    wrapper.unmount();
-  });
-
-  it("binds a conversation member directly and imports only local partners", async () => {
-    addRightSidebarTab("i1:t1", "team");
+  it("adds roles, partners, and conversation members only to the draft and enforces the cap", async () => {
     const fixture = setup({
       kind: "group",
       settings: { teamMode: true },
@@ -607,45 +548,551 @@ describe("team roster: templates, formations and existing partners", () => {
       ],
       threadsList: [
         makeThread({ id: "bot-local", title: "Local Partner", kind: "direct", profileId: "pf-lead", workspaceId: "w1" }),
+        makeThread({ id: "bot-off", title: "Disabled Bot", kind: "direct", workspaceId: "w1", settings: { botDisabled: true } }),
+        makeThread({ id: "bot-arch", title: "Archived Bot", kind: "direct", workspaceId: "w1", status: "archived" }),
         makeThread({ id: "bot-remote", title: "Remote Partner", kind: "direct", workspaceId: "w1", executionInstanceId: "i-remote" } as never),
       ],
     });
     const wrapper = await mountShell(fixture);
-    await settle();
+    await openTeam(wrapper);
+    await wrapper.get('[data-test="team-roster-add-open"]').trigger("click");
     await settle();
 
-    // Only real working members of this conversation are offered; only enabled
-    // members even carry a direct-binding row.
     const memberRows = wrapper.findAll('[data-test="team-roster-thread-member"]');
     expect(memberRows.map((row) => row.attributes("data-member-id"))).toEqual(["mb-lead", "mb-dev"]);
-    expect(wrapper.get('[data-test="team-roster-thread-members-hint"]').text()).toContain("binds the role directly");
+    expect(wrapper.get('[data-test="team-roster-thread-members"]').text()).toContain("binds the role directly");
+
+    await wrapper.get('[data-test="team-roster-template-reviewer"]').trigger("click");
+    await settle();
+    expect(fixture.updates).toHaveLength(0);
+    expect(wrapper.findAll('[data-test="team-roster-member"]').map((row) => row.attributes("data-entry-id"))).toEqual(["reviewer"]);
+    expect(wrapper.get('[data-test="team-roster-pending"]').text()).toContain("Add Reviewer");
 
     await wrapper.get('[data-test="team-roster-thread-member-add-mb-dev"]').trigger("click");
     await settle();
-    expect(fixture.updates).toHaveLength(1);
-    // The kernel only runs this role on that exact member when memberId is set.
-    expect(fixture.updates[0]!.settings.teamRoster).toEqual([
-      {
-        id: "bot-mb-dev",
-        title: "pf-dev",
-        responsibility: expect.stringContaining("binds the role directly"),
-        memberId: "mb-dev",
-      },
-    ]);
+    expect(fixture.updates).toHaveLength(0);
+    expect(wrapper.find('[data-test="team-roster-responsibility-bot-mb-dev"]').exists()).toBe(true);
 
-    // A remote Bot is never offered as a local partner import.
     await wrapper.get('[data-test="team-roster-bots-open"]').trigger("click");
     await settle();
+    expect(fixture.botListCalls.some((call) => call.limit === 100)).toBe(true);
     expect(wrapper.findAll('[data-test="team-roster-bot"]').map((bot) => bot.attributes("data-bot-id"))).toEqual(["bot-local"]);
-    // The import path is labelled honestly: it shapes a role, it does not bind.
-    expect(wrapper.get('[data-test="team-roster-import-hint"]').text()).toContain("does not bind");
     await wrapper.get('[data-test="team-roster-bot-add-bot-local"]').trigger("click");
     await settle();
-    expect(fixture.updates).toHaveLength(2);
-    expect(fixture.updates[1]!.settings.teamRoster.at(-1)).not.toHaveProperty("memberId");
+    expect(fixture.updates).toHaveLength(0);
+    expect(wrapper.get('[data-test="team-roster-bot-add-bot-local"]').attributes("disabled")).toBeDefined();
+    expect(wrapper.findAll('[data-test="team-roster-member"]')).toHaveLength(3);
+    expect(wrapper.findAll('[data-test="team-roster-member"]').at(-1)!.text()).toContain("Partner");
+    wrapper.unmount();
+    clearSidebarStorage();
+
+    const seven = Array.from({ length: 7 }, (_, index) => ({
+      id: `member-${index + 1}`,
+      title: `Member ${index + 1}`,
+      responsibility: `Owns area ${index + 1}`,
+    }));
+    const capped = setup({ settings: { teamRoster: seven } });
+    const cappedWrapper = await mountShell(capped);
+    await openTeam(cappedWrapper);
+    await cappedWrapper.get('[data-test="team-roster-add-open"]').trigger("click");
+    await settle();
+    await cappedWrapper.get('[data-test="team-roster-template-developer"]').trigger("click");
+    await settle();
+    expect(capped.updates).toHaveLength(0);
+    expect(cappedWrapper.get('[data-test="team-roster-count"]').text()).toContain("8/8");
+    expect(cappedWrapper.get('[data-test="team-roster-add-open"]').attributes("disabled")).toBeDefined();
+    await cappedWrapper.get('[data-test="team-roster-template-reviewer"]').trigger("click");
+    await settle();
+    expect(capped.updates).toHaveLength(0);
+    expect(cappedWrapper.findAll('[data-test="team-roster-member"]')).toHaveLength(8);
+    expect(cappedWrapper.get('[data-test="team-roster-error"]').text()).toContain("at most 8");
+    cappedWrapper.unmount();
+  });
+
+  it("keeps edits in the draft, validates responsibilities, and writes once on apply", async () => {
+    const fixture = setup({
+      settings: { teamRoster: [{ id: "developer", title: "Developer", responsibility: "Old duty" }] },
+    });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+
+    const duty = wrapper.get('[data-test="team-roster-responsibility-developer"]');
+    await duty.setValue("   ");
+    await settle();
+    expect(fixture.updates).toHaveLength(0);
+    await wrapper.get('[data-test="team-roster-save"]').trigger("click");
+    await settle();
+    expect(fixture.updates).toHaveLength(0);
+    expect(wrapper.get('[data-test="team-roster-error"]').text().toLowerCase()).toContain("responsibility");
+    expect(wrapper.findAll('[data-test="team-roster-member"]')).toHaveLength(1);
+
+    await duty.setValue("Ship the slice and prove it runs");
+    await settle();
+    expect(wrapper.get('[data-test="team-roster-pending"]').text()).toContain("Update Developer");
+    await wrapper.get('[data-test="team-roster-save"]').trigger("click");
+    await settle();
+    expect(fixture.updates).toHaveLength(1);
+    expect(fixture.updates[0]!.settings.teamRoster[0]).toMatchObject({
+      id: "developer",
+      responsibility: "Ship the slice and prove it runs",
+    });
     wrapper.unmount();
   });
 
+  it("reorders within the device by drag handle and keyboard, with live announcements, and blocks cross-device drops", async () => {
+    const saved = [
+      { id: "alpha", title: "Alpha", responsibility: "Owns A" },
+      { id: "beta", title: "Beta", responsibility: "Owns B" },
+      { id: "gamma", title: "Gamma", responsibility: "Owns C" },
+    ];
+    const fixture = setup({
+      settings: { teamRoster: saved },
+      remoteInstances: [
+        makeRuntimeStatus("i1", { name: "Workbench" }),
+        makeRuntimeStatus("i2", { name: "Build box", online: true }),
+      ],
+    });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+
+    const order = () => wrapper.findAll('[data-test="team-roster-member"]').map((row) => row.attributes("data-entry-id"));
+    const handles = () => wrapper.findAll('[data-test="team-roster-drag-handle"]');
+    expect(order()).toEqual(["alpha", "beta", "gamma"]);
+
+    await handles()[2]!.trigger("keydown", { key: "ArrowUp" });
+    await settle();
+    expect(order()).toEqual(["alpha", "gamma", "beta"]);
+    expect(wrapper.get('[data-test="team-roster-live"]').text()).toContain("moved to position 2 of 3");
+    expect(fixture.updates).toHaveLength(0);
+    await handles()[1]!.trigger("keydown", { key: "ArrowDown" });
+    await settle();
+    expect(order()).toEqual(["alpha", "beta", "gamma"]);
+
+    const items = wrapper.findAll('[data-test="team-roster-member"]');
+    items.forEach((item, index) => {
+      const element = item.element as HTMLElement;
+      element.getBoundingClientRect = () => ({
+        x: 0, y: index * 40, top: index * 40, left: 0, right: 120, bottom: index * 40 + 36,
+        width: 120, height: 36, toJSON: () => ({}),
+      } as DOMRect);
+    });
+    const pointer = (type: string, clientY: number) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 10, clientY });
+      Object.defineProperty(event, "pointerId", { value: 7 });
+      Object.defineProperty(event, "pointerType", { value: "mouse" });
+      Object.defineProperty(event, "button", { value: 0 });
+      return event;
+    };
+    const lastHandle = handles()[2]!;
+    lastHandle.element.dispatchEvent(pointer("pointerdown", 84));
+    await nextTick();
+    window.dispatchEvent(pointer("pointermove", 4));
+    await nextTick();
+    expect(wrapper.get('[data-test="team-roster-live"]').text()).toContain("will move before Alpha");
+    window.dispatchEvent(pointer("pointerup", 4));
+    await settle();
+    expect(order()).toEqual(["gamma", "alpha", "beta"]);
+    expect(wrapper.get('[data-test="team-roster-live"]').text()).toContain("moved to position 1 of 3");
+    expect(fixture.updates).toHaveLength(0);
+
+    const remoteGroup = wrapper.get('[data-test="team-roster-device-disabled"]').element;
+    const previousElementFromPoint = document.elementFromPoint;
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => remoteGroup });
+    try {
+      const before = order();
+      handles()[0]!.element.dispatchEvent(pointer("pointerdown", 4));
+      await nextTick();
+      window.dispatchEvent(pointer("pointermove", 4));
+      await nextTick();
+      window.dispatchEvent(pointer("pointerup", 4));
+      await settle();
+      expect(order()).toEqual(before);
+      expect(wrapper.get('[data-test="team-roster-live"]').text()).toContain("Can't move");
+      expect(wrapper.get('[data-test="team-roster-live"]').text()).toContain("Online does not grant dispatch permission");
+    } finally {
+      Object.defineProperty(document, "elementFromPoint", { configurable: true, value: previousElementFromPoint });
+    }
+    wrapper.unmount();
+  });
+
+  it("keeps template feedback inline, focuses Apply after using a template, and reports duplicates", async () => {
+    const fixture = setup({
+      settings: { teamRoster: [{ id: "developer", title: "Developer", responsibility: "Old duty" }] },
+    });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    await wrapper.get('[data-test="team-roster-formation-fast-pair"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-template-use"]').trigger("click");
+    await settle();
+    expect(fixture.updates).toHaveLength(0);
+    expect(document.activeElement).toBe(wrapper.get('[data-test="team-roster-save"]').element);
+    expect(wrapper.get('[data-test="team-roster-success"]').text()).toContain("Added 1 role");
+    expect(wrapper.find('[data-test="team-roster-preview"]').exists()).toBe(false);
+
+    await wrapper.get('[data-test="team-roster-formation-fast-pair"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-template-use"]').trigger("click");
+    await settle();
+    expect(wrapper.find('[data-test="team-roster-preview"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="team-roster-template-feedback"]').text()).toContain("already");
+    expect(wrapper.findAll('[data-test="team-roster-member"]')).toHaveLength(2);
+    wrapper.unmount();
+  });
+
+  it("keeps over-limit template feedback inside the preview instead of the page bottom", async () => {
+    const seven = Array.from({ length: 7 }, (_, index) => ({
+      id: `member-${index + 1}`,
+      title: `Member ${index + 1}`,
+      responsibility: `Owns area ${index + 1}`,
+    }));
+    const fixture = setup({ settings: { teamRoster: seven } });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    await wrapper.get('[data-test="team-roster-formation-fast-pair"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-template-use"]').trigger("click");
+    await settle();
+    expect(wrapper.find('[data-test="team-roster-preview"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="team-roster-template-error"]').text()).toContain("at most 8");
+    expect(wrapper.find('[data-test="team-roster-error"]').exists()).toBe(false);
+    expect(wrapper.findAll('[data-test="team-roster-member"]')).toHaveLength(7);
+    wrapper.unmount();
+  });
+
+  it("persists a local draft across close and remount, restores it, and discards on request", async () => {
+    const saved = { teamRoster: [{ id: "developer", title: "Developer", responsibility: "Old duty" }] };
+    const first = setup({ settings: saved });
+    const wrapper = await mountShell(first);
+    await openTeam(wrapper);
+    await wrapper.get('[data-test="team-roster-formation-fast-pair"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-template-use"]').trigger("click");
+    await settle();
+    expect(first.updates).toHaveLength(0);
+    wrapper.unmount();
+
+    const storedKeys = Object.keys(localStorage).filter((key) => key.startsWith("xacpx.teamRosterDraft.v1."));
+    expect(storedKeys).toHaveLength(1);
+
+    const second = setup({ settings: saved });
+    const reopened = await mountShell(second);
+    await openTeam(reopened);
+    expect(reopened.get('[data-test="team-roster-draft-restored"]').text()).toContain("Unsaved team draft restored");
+    expect(reopened.findAll('[data-test="team-roster-member"]').map((row) => row.attributes("data-entry-id"))).toEqual(["developer", "reviewer"]);
+    expect(second.updates).toHaveLength(0);
+
+    await reopened.get('[data-test="team-roster-discard"]').trigger("click");
+    await settle();
+    expect(reopened.findAll('[data-test="team-roster-member"]').map((row) => row.attributes("data-entry-id"))).toEqual(["developer"]);
+    expect(Object.keys(localStorage).filter((key) => key.startsWith("xacpx.teamRosterDraft.v1."))).toHaveLength(0);
+    reopened.unmount();
+  });
+
+  it("keeps the draft when the server changes, reloads latest on request, and reapplies to the latest revision", async () => {
+    const fixture = setup({
+      settings: { teamRoster: [{ id: "developer", title: "Developer", responsibility: "Old duty" }] },
+    });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    await wrapper.get('[data-test="team-roster-formation-fast-pair"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-template-use"]').trigger("click");
+    await settle();
+
+    await fixture.fake.client.rpc["threads.update"]({
+      instanceId: "i1",
+      threadId: "t1",
+      expectedRevision: 1,
+      settings: { teamRoster: [{ id: "tester", title: "Tester", responsibility: "Verify" }] },
+    });
+    await settle();
+    expect(wrapper.find('[data-test="team-roster-conflict"]').exists()).toBe(true);
+    expect(wrapper.findAll('[data-test="team-roster-member"]').map((row) => row.attributes("data-entry-id"))).toEqual(["developer", "reviewer"]);
+    expect(Object.keys(localStorage).filter((key) => key.startsWith("xacpx.teamRosterDraft.v1."))).toHaveLength(1);
+
+    await wrapper.get('[data-test="team-roster-conflict-reload"]').trigger("click");
+    await settle();
+    expect(wrapper.find('[data-test="team-roster-conflict"]').exists()).toBe(false);
+    expect(wrapper.findAll('[data-test="team-roster-member"]').map((row) => row.attributes("data-entry-id"))).toEqual(["tester"]);
+    expect(fixture.updates).toHaveLength(1);
+    wrapper.unmount();
+
+    const reapplyFixture = setup({
+      settings: { teamRoster: [{ id: "developer", title: "Developer", responsibility: "Old duty" }] },
+    });
+    const reapplying = await mountShell(reapplyFixture);
+    await openTeam(reapplying);
+    await reapplying.get('[data-test="team-roster-formation-fast-pair"]').trigger("click");
+    await settle();
+    await reapplying.get('[data-test="team-roster-template-use"]').trigger("click");
+    await settle();
+    await reapplyFixture.fake.client.rpc["threads.update"]({
+      instanceId: "i1",
+      threadId: "t1",
+      expectedRevision: 1,
+      settings: { teamRoster: [{ id: "tester", title: "Tester", responsibility: "Verify" }] },
+    });
+    await settle();
+    expect(reapplying.find('[data-test="team-roster-conflict"]').exists()).toBe(true);
+    await reapplying.get('[data-test="team-roster-conflict-reapply"]').trigger("click");
+    await settle();
+    expect(reapplyFixture.updates).toHaveLength(2);
+    expect(reapplyFixture.updates[1]).toMatchObject({ expectedRevision: 2 });
+    expect(reapplyFixture.updates[1]!.settings.teamRoster.map((entry: { id: string }) => entry.id)).toEqual(["developer", "reviewer"]);
+    expect(reapplying.find('[data-test="team-roster-conflict"]').exists()).toBe(false);
+    reapplying.unmount();
+  });
+
+  it("reports a revision conflict on apply, keeps the draft, and applies again on the reloaded revision", async () => {
+    const fixture = setup({ conflictOnce: true });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    await wrapper.get('[data-test="team-roster-formation-fast-pair"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-template-use"]').trigger("click");
+    await settle();
+    expect(fixture.updates).toHaveLength(0);
+    await wrapper.get('[data-test="team-roster-save"]').trigger("click");
+    await settle();
+    await settle();
+
+    expect(fixture.updates).toHaveLength(1);
+    expect(wrapper.get('[data-test="team-roster-conflict"]').text()).toContain("changed elsewhere");
+    expect(fixture.getThread()!.settings).not.toHaveProperty("teamRoster");
+    expect(fixture.getThread()!.revision).toBe(2);
+    expect(wrapper.findAll('[data-test="team-roster-member"]').map((row) => row.attributes("data-entry-id"))).toEqual(["developer", "reviewer"]);
+
+    await wrapper.get('[data-test="team-roster-conflict-reapply"]').trigger("click");
+    await settle();
+    expect(fixture.updates).toHaveLength(2);
+    expect(fixture.updates[1]).toMatchObject({ expectedRevision: 2 });
+    expect(wrapper.find('[data-test="team-roster-conflict"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("persists the original saved roster baseline and enters conflict when the server changed while closed", async () => {
+    const saved = [{ id: "developer", title: "Developer", responsibility: "Old duty" }];
+    const first = setup({ settings: { teamRoster: saved } });
+    const wrapper = await mountShell(first);
+    await openTeam(wrapper);
+    await wrapper.get('[data-test="team-roster-formation-fast-pair"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-template-use"]').trigger("click");
+    await settle();
+    const storedKey = Object.keys(localStorage).find((key) => key.startsWith("xacpx.teamRosterDraft.v1."));
+    expect(storedKey).toBeTruthy();
+    const stored = JSON.parse(localStorage.getItem(storedKey!)!);
+    expect(stored.baseline).toEqual(saved);
+    wrapper.unmount();
+
+    const changed = [{ id: "tester", title: "Tester", responsibility: "Verify" }];
+    const second = setup({ settings: { teamRoster: changed } });
+    const reopened = await mountShell(second);
+    await openTeam(reopened);
+    expect(reopened.get('[data-test="team-roster-draft-restored"]').text()).toContain("Unsaved team draft restored");
+    expect(reopened.find('[data-test="team-roster-conflict"]').exists()).toBe(true);
+    expect(reopened.findAll('[data-test="team-roster-member"]').map((row) => row.attributes("data-entry-id"))).toEqual(["developer", "reviewer"]);
+    expect(second.updates).toHaveLength(0);
+    await reopened.get('[data-test="team-roster-save"]').trigger("click");
+    await settle();
+    expect(second.updates).toHaveLength(0);
+    await reopened.get('[data-test="team-roster-conflict-reapply"]').trigger("click");
+    await settle();
+    expect(second.updates).toHaveLength(1);
+    expect(second.updates[0]).toMatchObject({ expectedRevision: 1 });
+    expect(second.updates[0]!.settings.teamRoster.map((entry: { id: string }) => entry.id)).toEqual(["developer", "reviewer"]);
+    expect(reopened.find('[data-test="team-roster-conflict"]').exists()).toBe(false);
+    reopened.unmount();
+  });
+
+  it("accepts a legacy v1 stored draft without a baseline and protects it behind conflict confirmation", async () => {
+    const saved = [{ id: "developer", title: "Developer", responsibility: "Old duty" }];
+    const fixture = setup({ settings: { teamRoster: saved } });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    const storedKey = Object.keys(localStorage).find((key) => key.startsWith("xacpx.teamRosterDraft.v1."))
+      ?? "xacpx.teamRosterDraft.v1.local.i1.t1";
+    wrapper.unmount();
+    localStorage.setItem(storedKey, JSON.stringify({
+      version: 1,
+      roster: [{ id: "developer", title: "Developer", responsibility: "Legacy draft duty" }],
+    }));
+    const second = setup({ settings: { teamRoster: saved } });
+    const reopened = await mountShell(second);
+    await openTeam(reopened);
+    expect(reopened.find('[data-test="team-roster-draft-restored"]').exists()).toBe(true);
+    expect(reopened.get('[data-test="team-roster-responsibility-developer"]').element).toHaveProperty("value", "Legacy draft duty");
+    expect(reopened.find('[data-test="team-roster-conflict"]').exists()).toBe(true);
+    reopened.unmount();
+  });
+
+  it("drops Undo apply after edits or external changes so it cannot overwrite a newer server revision", async () => {
+    const fixture = setup({
+      settings: { teamRoster: [{ id: "developer", title: "Developer", responsibility: "Old duty" }] },
+    });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    await wrapper.get('[data-test="team-roster-formation-fast-pair"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-template-use"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-save"]').trigger("click");
+    await settle();
+    expect(wrapper.find('[data-test="team-roster-undo-apply"]').exists()).toBe(true);
+
+    await wrapper.get('[data-test="team-roster-responsibility-developer"]').setValue("Edited after apply");
+    await settle();
+    expect(wrapper.find('[data-test="team-roster-undo-apply"]').exists()).toBe(false);
+    await wrapper.get('[data-test="team-roster-save"]').trigger("click");
+    await settle();
+    expect(fixture.updates).toHaveLength(2);
+    expect(fixture.updates[1]!.settings.teamRoster.find((entry: { id: string }) => entry.id === "developer").responsibility).toBe("Edited after apply");
+    wrapper.unmount();
+  });
+
+  it("does not let a stale Undo apply overwrite another device's conflicting roster", async () => {
+    const fixture = setup({
+      settings: { teamRoster: [{ id: "developer", title: "Developer", responsibility: "Old duty" }] },
+    });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    await wrapper.get('[data-test="team-roster-formation-fast-pair"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-template-use"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-save"]').trigger("click");
+    await settle();
+    expect(wrapper.find('[data-test="team-roster-undo-apply"]').exists()).toBe(true);
+
+    await fixture.fake.client.rpc["threads.update"]({
+      instanceId: "i1",
+      threadId: "t1",
+      expectedRevision: 2,
+      settings: { teamRoster: [{ id: "tester", title: "Tester", responsibility: "From another device" }] },
+    });
+    await settle();
+    expect(wrapper.find('[data-test="team-roster-undo-apply"]').exists()).toBe(false);
+    expect(fixture.updates).toHaveLength(2);
+    const persisted = fixture.getThread()!.settings as { teamRoster: Array<Record<string, unknown>> };
+    expect(persisted.teamRoster[0]).toMatchObject({ id: "tester" });
+    wrapper.unmount();
+  });
+
+  it("shows a removed member binding as unavailable, blocks applying it, and rebinds to an active member", async () => {
+    const staleEntry = {
+      id: "bot-mb-dev",
+      title: "Dev role",
+      responsibility: "Owns the slice",
+      memberId: "mb-dev",
+    };
+    const fixture = setup({
+      kind: "group",
+      settings: { teamMode: true, teamRoster: [staleEntry] },
+      members: [makeMember("t1", { id: "mb-lead", profileId: "pf-lead", role: "lead" })],
+    });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    await wrapper.get('[data-test="team-roster-add-open"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-template-reviewer"]').trigger("click");
+    await settle();
+
+    expect(wrapper.find('[data-test="team-roster-invalid-binding"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="team-roster-invalid-binding"]').text()).toContain("mb-dev");
+    expect(wrapper.get('[data-test="team-roster-invalid-binding"]').text().toLowerCase()).toContain("unavailable");
+    await wrapper.get('[data-test="team-roster-save"]').trigger("click");
+    await settle();
+    expect(fixture.updates).toHaveLength(0);
+    expect(wrapper.get('[data-test="team-roster-error"]').text().toLowerCase()).toContain("binding");
+
+    const select = wrapper.get('[data-test="team-roster-rebind-bot-mb-dev"]');
+    await select.setValue("mb-lead");
+    await settle();
+    expect(wrapper.find('[data-test="team-roster-invalid-binding"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="team-roster-member"][data-entry-id="bot-mb-dev"]').text()).toContain("Bound");
+    await wrapper.get('[data-test="team-roster-save"]').trigger("click");
+    await settle();
+    expect(fixture.updates).toHaveLength(1);
+    const saved = fixture.updates[0]!.settings.teamRoster.find((entry: { id: string }) => entry.id === "bot-mb-dev");
+    expect(saved).toMatchObject({ id: "bot-mb-dev", memberId: "mb-lead" });
+    const rebound = fixture.getThread()!.settings as { teamRoster: Array<Record<string, unknown>> };
+    expect(rebound.teamRoster.find((entry) => entry.id === "bot-mb-dev")).toMatchObject({ memberId: "mb-lead" });
+    wrapper.unmount();
+  });
+
+  it("persists a conversation-member binding when applying a new role", async () => {
+    const fixture = setup({
+      kind: "group",
+      settings: { teamMode: true },
+      members: [
+        makeMember("t1", { id: "mb-lead", profileId: "pf-lead", role: "lead" }),
+        makeMember("t1", { id: "mb-dev", profileId: "pf-dev", role: "member" }),
+      ],
+    });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    await wrapper.get('[data-test="team-roster-add-open"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-thread-member-add-mb-dev"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-save"]').trigger("click");
+    await settle();
+    expect(fixture.updates).toHaveLength(1);
+    expect(fixture.updates[0]!.settings.teamRoster).toEqual([
+      expect.objectContaining({ id: "bot-mb-dev", memberId: "mb-dev" }),
+    ]);
+    const persisted = fixture.getThread()!.settings as { teamRoster: Array<Record<string, unknown>> };
+    expect(persisted.teamRoster).toEqual([
+      expect.objectContaining({ id: "bot-mb-dev", memberId: "mb-dev" }),
+    ]);
+    wrapper.unmount();
+  });
+
+  it("falls back to the built-in catalog quietly when the backend answers unknown-rpc", async () => {
+    const fixture = setup({ templates: null });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+
+    expect(wrapper.find('[data-test="team-roster-formation-standard-dev"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="team-roster-formations"]').text()).toContain("Fast Pair");
+    await wrapper.get('[data-test="team-roster-add-open"]').trigger("click");
+    await settle();
+    expect(wrapper.find('[data-test="team-roster-template-reviewer"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="team-roster-error"]').exists()).toBe(false);
+    await wrapper.get('[data-test="team-roster-formation-fast-pair"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="team-roster-template-use"]').trigger("click");
+    await settle();
+    expect(fixture.updates).toHaveLength(0);
+    expect(wrapper.findAll('[data-test="team-roster-member"]').map((row) => row.attributes("data-entry-id"))).toEqual(["developer", "reviewer"]);
+    wrapper.unmount();
+  });
+
+  it("localizes the roster editor in zh-CN and writes Chinese role text", async () => {
+    const fixture = setup();
+    const wrapper = await mountShell(fixture, { locale: "zh-CN" });
+    i18n.global.locale.value = "zh-CN";
+    await openTeam(wrapper);
+    expect(wrapper.get('[data-test="team-roster-formations"]').text()).toContain("双人快跑");
+    expect(wrapper.get('[data-test="team-roster-formations"]').text()).toContain("研发标准队");
+    await wrapper.get('[data-test="team-roster-formation-fast-pair"]').trigger("click");
+    await settle();
+    expect(wrapper.get('[data-test="team-roster-preview"]').text()).toContain("研发");
+    expect(wrapper.get('[data-test="team-roster-preview"]').text()).toContain("评审");
+    await wrapper.get('[data-test="team-roster-template-use"]').trigger("click");
+    await settle();
+    expect(wrapper.get('[data-test="team-roster-save"]').text()).toBe("应用 2 项更改");
+    await wrapper.get('[data-test="team-roster-save"]').trigger("click");
+    await settle();
+    expect(fixture.updates).toHaveLength(1);
+    expect(fixture.updates[0]!.settings.teamRoster.map((entry: { title: string }) => entry.title)).toEqual(["研发", "评审"]);
+    expect(wrapper.get('[data-test="team-roster-success"]').text()).toContain("团队成员已保存");
+    wrapper.unmount();
+  });
+});
+
+describe("team panel flow, task and sidebar guards", () => {
   it("never offers a retry button on a blocked task the kernel refuses to retry", async () => {
     const fixture = setup({ goals: [makeGoal()], progress: makeProgress() });
     const wrapper = await mountShell(fixture);
@@ -702,57 +1149,6 @@ describe("team roster: templates, formations and existing partners", () => {
     expect(session.open).toBe(false);
     const stored = JSON.parse(localStorage.getItem(accountKey)!);
     expect(stored.sessions["i1:t1"].open).toBe(false);
-  });
-
-  it("falls back to the built-in catalog quietly when the backend answers unknown-rpc", async () => {
-    const fixture = setup({ templates: null });
-    const wrapper = await mountShell(fixture);
-    await openTeam(wrapper);
-
-    expect(wrapper.find('[data-test="team-roster-formation-standard-dev"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="team-roster-template-reviewer"]').exists()).toBe(true);
-    // The degradation is silent: no error banner, and the roster still works.
-    expect(wrapper.find('[data-test="team-roster-error"]').exists()).toBe(false);
-    await wrapper.get('[data-test="team-roster-formation-fast-pair"]').trigger("click");
-    await settle();
-    expect(fixture.updates).toHaveLength(1);
-    expect(fixture.updates[0]!.settings.teamRoster.map((entry: { id: string }) => entry.id)).toEqual(["developer", "reviewer"]);
-    wrapper.unmount();
-  });
-
-  it("localizes the roster in zh-CN and writes Chinese role text", async () => {
-    const fixture = setup();
-    const wrapper = await mountShell(fixture, { locale: "zh-CN" });
-    i18n.global.locale.value = "zh-CN";
-    await openTeam(wrapper);
-    expect(wrapper.get('[data-test="team-roster-formations"]').text()).toContain("研发标准队");
-    expect(wrapper.get('[data-test="team-roster-template-developer"]').text()).toBe("研发");
-    await wrapper.get('[data-test="team-roster-formation-standard-dev"]').trigger("click");
-    await settle();
-    expect(fixture.updates[0]!.settings.teamRoster.map((entry: { title: string }) => entry.title)).toEqual(["研发", "评审", "测试"]);
-    wrapper.unmount();
-  });
-
-  it("reports a revision-conflict, reloads the conversation and never retries on its own", async () => {
-    const fixture = setup({ conflictOnce: true });
-    const wrapper = await mountShell(fixture);
-    await openTeam(wrapper);
-    await wrapper.get('[data-test="team-roster-formation-fast-pair"]').trigger("click");
-    await settle();
-
-    expect(fixture.updates).toHaveLength(1);
-    expect(wrapper.get('[data-test="team-conflict"]').text()).toContain("changed elsewhere");
-    expect(fixture.getThread()!.settings).not.toHaveProperty("teamRoster");
-    expect(fixture.getThread()!.revision).toBe(2);
-    expect(wrapper.findAll('[data-test="team-roster-member"]')).toHaveLength(0);
-
-    // An explicit second attempt uses the reloaded revision.
-    await wrapper.get('[data-test="team-roster-formation-fast-pair"]').trigger("click");
-    await settle();
-    expect(fixture.updates).toHaveLength(2);
-    expect(fixture.updates[1]).toMatchObject({ expectedRevision: 2 });
-    expect(wrapper.find('[data-test="team-conflict"]').exists()).toBe(false);
-    wrapper.unmount();
   });
 });
 
@@ -888,6 +1284,45 @@ describe("fused task cancel and retry", () => {
     wrapper.unmount();
   });
 
+  it("drops a stale task action when the same panel switches to another conversation with its own goal", async () => {
+    const pending = deferred<unknown>();
+    const fixture = setup({
+      goals: [
+        makeGoal(),
+        makeGoal({ id: "g2", leadThreadId: "t2", goalKey: "conversation:t2", title: "Other goal" }),
+      ],
+      progress: makeProgress(),
+      threads: [
+        makeThread({ id: "t1", title: "Ship", workspaceId: "w1", revision: 1, settings: { teamMode: true } }),
+        makeThread({ id: "t2", title: "Other", workspaceId: "w1", revision: 1, settings: { teamMode: true } }),
+      ],
+      cancelDeferred: pending,
+    });
+    const wrapper = await mountShell(fixture, {
+      width: 390,
+      panes: [{ instanceId: "i1", threadId: "t1" }, { instanceId: "i1", threadId: "t2" }],
+    });
+    await wrapper.get('[data-test="mobile-team-open"]').trigger("click");
+    await settle();
+    await settle();
+    const sheet = () => document.querySelector<HTMLElement>('[data-test="mobile-team-sheet"]')!;
+    const task = Array.from(sheet().querySelectorAll<HTMLElement>('[data-test="team-progress-task"]'))
+      .find((entry) => entry.dataset.taskId === "build")!;
+    task.querySelector<HTMLElement>('[data-test="team-task-cancel"]')!.click();
+    await settle();
+
+    await wrapper.get('[data-test="mobile-pane-next"]').trigger("click");
+    await settle();
+    await settle();
+    pending.resolve(undefined);
+    await settle();
+    await settle();
+    expect(sheet().querySelector('[data-test="team-goal-title"]')?.textContent).toBe("Other goal");
+    expect(sheet().querySelector('[data-test="team-task-success"]')).toBeNull();
+    expect(sheet().querySelector('[data-test="team-task-action-error"]')).toBeNull();
+    wrapper.unmount();
+  });
+
   it("degrades quietly on unknown-rpc and keeps the rest of the panel usable", async () => {
     const fixture = setup({
       goals: [makeGoal()],
@@ -941,5 +1376,166 @@ describe("fused task cancel and retry", () => {
       expect(message.toLowerCase()).toContain(expected);
       wrapper.unmount();
     }
+  });
+
+  it("keeps a group binding valid before members are authoritative and reloads them across account namespaces", async () => {
+    const lead = makeMember("t1", { id: "mb-lead", profileId: "pf-lead", role: "lead" });
+    const dev = makeMember("t1", { id: "mock2", profileId: "pf-dev", role: "member" });
+    const oldMembers = deferred<{ members: Member[] }>();
+    const newMembers = deferred<{ members: Member[] }>();
+    let memberCalls = 0;
+    const fixture = setup({
+      kind: "group",
+      settings: {
+        teamMode: true,
+        teamRoster: [{
+          id: "dev",
+          title: "Developer",
+          responsibility: "Builds",
+          memberId: "mock2",
+        }],
+      },
+    });
+    fixture.handlers["participants.list"] = () => {
+      memberCalls += 1;
+      return memberCalls === 1 ? oldMembers.promise : newMembers.promise;
+    };
+    const persisted = JSON.stringify({ version: 1, tabs: [scope], activeKey: "i1:t1" });
+    localStorage.setItem("xacpx.windowTabs.v1.local", persisted);
+    localStorage.setItem("xacpx.windowTabs.v1.relay%3Aacct", persisted);
+    const wrapper = await mountShell(fixture, { autoLoad: true });
+    await settle();
+    await openTeam(wrapper);
+    await vi.waitFor(() => expect(memberCalls).toBe(1));
+
+    // Members are still being checked: the saved binding is neither confirmed nor rejected.
+    expect(wrapper.find('[data-test="team-roster-binding-pending"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="team-roster-bound"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-roster-invalid-binding"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-roster-invalid-binding-badge"]').exists()).toBe(false);
+    await wrapper.get('[data-test="team-roster-responsibility-dev"]').setValue("Builds carefully");
+    await settle();
+    await wrapper.get('[data-test="team-roster-save"]').trigger("click");
+    await settle();
+    expect(fixture.updates).toHaveLength(1);
+    expect(fixture.updates[0]!.settings.teamRoster[0].memberId).toBe("mock2");
+
+    // Startup namespace resolution (accountEpoch changes) drops the old request;
+    // the mounted group pane must issue a fresh load for the new account.
+    fixture.store.setRecentNamespace("relay:acct");
+    await settle();
+    await settle();
+    expect(memberCalls).toBeGreaterThanOrEqual(2);
+    if (!wrapper.find('[data-test="team-roster"]').exists()) await openTeam(wrapper);
+    expect(wrapper.find('[data-test="team-roster-binding-pending"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="team-roster-bound"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-roster-invalid-binding"]').exists()).toBe(false);
+    oldMembers.resolve({ members: [lead, dev] });
+    await settle();
+    newMembers.resolve({ members: [lead, dev] });
+    await settle();
+    await settle();
+    expect(wrapper.find('[data-test="team-roster-bound"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="team-roster-invalid-binding"]').exists()).toBe(false);
+
+    // Only after an authoritative load proves the member gone may we mark/rebind it.
+    fixture.handlers["participants.list"] = () => ({ members: [lead] });
+    await fixture.store.loadMembers(scope);
+    await settle();
+    await settle();
+    expect(wrapper.find('[data-test="team-roster-invalid-binding"]').exists()).toBe(true);
+    await wrapper.get('[data-test="team-roster-rebind-dev"]').setValue("mb-lead");
+    await settle();
+    expect(wrapper.find('[data-test="team-roster-invalid-binding"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("loads group members when a concurrent thread read wins the refresh race", async () => {
+    const lead = makeMember("t1", { id: "mb-lead", profileId: "pf-lead", role: "lead" });
+    const dev = makeMember("t1", { id: "mock2", profileId: "pf-dev", role: "member" });
+    const firstThread = deferred<{ thread: Thread }>();
+    const secondThread = deferred<{ thread: Thread }>();
+    const members = deferred<{ members: Member[] }>();
+    let threadCalls = 0;
+    let memberCalls = 0;
+    const fixture = setup({
+      kind: "group",
+      seedPaneThread: false,
+      settings: {
+        teamMode: true,
+        teamRoster: [{
+          id: "dev",
+          title: "Developer",
+          responsibility: "Builds",
+          memberId: "mock2",
+        }],
+      },
+    });
+    const thread = fixture.threads.get("i1:t1")!;
+    fixture.handlers["threads.get"] = () => {
+      threadCalls += 1;
+      return threadCalls === 1 ? firstThread.promise : secondThread.promise;
+    };
+    fixture.handlers["participants.list"] = () => {
+      memberCalls += 1;
+      return members.promise;
+    };
+    const wrapper = await mountShell(fixture, { autoLoad: true });
+    await vi.waitFor(() => expect(threadCalls).toBe(1));
+
+    // The Team panel's cold-restore path also calls loadThread when the pane has
+    // no thread yet, superseding the pane refresh's in-flight epoch.
+    const teamLoad = fixture.store.loadThread(scope);
+    await vi.waitFor(() => expect(threadCalls).toBe(2));
+    firstThread.resolve({ thread });
+    await settle();
+    await settle();
+    expect(memberCalls).toBe(0);
+
+    // When the winning thread read lands later, the group's members still load.
+    secondThread.resolve({ thread });
+    await teamLoad;
+    await settle();
+    await settle();
+    await vi.waitFor(() => expect(memberCalls).toBe(1));
+    await openTeam(wrapper);
+    await settle();
+    await vi.waitFor(() => expect(wrapper.find('[data-test="team-roster"]').exists()).toBe(true));
+    expect(wrapper.find('[data-test="team-roster-binding-pending"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="team-roster-bound"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-roster-invalid-binding"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-roster-invalid-binding-badge"]').exists()).toBe(false);
+
+    members.resolve({ members: [lead, dev] });
+    await settle();
+    await settle();
+    await vi.waitFor(() => expect(wrapper.find('[data-test="team-roster-bound"]').exists()).toBe(true));
+    expect(wrapper.find('[data-test="team-roster-binding-pending"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-roster-invalid-binding"]').exists()).toBe(false);
+    expect(memberCalls).toBe(1);
+    wrapper.unmount();
+  });
+
+  it("shows membership unknown instead of bound or invalid when no authoritative read is in flight", async () => {
+    const fixture = setup({
+      kind: "group",
+      settings: {
+        teamMode: true,
+        teamRoster: [{
+          id: "dev",
+          title: "Developer",
+          responsibility: "Builds",
+          memberId: "mock2",
+        }],
+      },
+    });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    expect(wrapper.find('[data-test="team-roster-binding-unknown"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="team-roster-binding-pending"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-roster-bound"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-roster-invalid-binding"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-roster-invalid-binding-badge"]').exists()).toBe(false);
+    wrapper.unmount();
   });
 });
