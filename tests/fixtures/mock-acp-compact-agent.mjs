@@ -1,0 +1,117 @@
+#!/usr/bin/env node
+// Mock ACP agent for native context compaction tests.
+// argv: <recordFile> [mode=compact|no-compact|fail-compact]
+// Records every received ACP method and prompt payload without any real model.
+import { appendFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { createInterface } from "node:readline";
+
+const recordFile = process.argv[2];
+const mode = process.argv[3] ?? "compact";
+const writeFrame = (frame) => process.stdout.write(`${JSON.stringify(frame)}\n`);
+const respond = (id, result) => writeFrame({ jsonrpc: "2.0", id, result });
+const respondError = (id, code, message) => writeFrame({ jsonrpc: "2.0", id, error: { code, message } });
+const record = (entry) => appendFileSync(recordFile, `${JSON.stringify(entry)}\n`);
+
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  let message;
+  try { message = JSON.parse(line); } catch { return; }
+  if (!message || typeof message.method !== "string") return;
+  const { id, method, params } = message;
+  const recordMethod = () => record({ method, ...(method === "session/prompt" ? { prompt: params?.prompt } : {}) });
+  switch (method) {
+    case "initialize":
+      recordMethod();
+      respond(id, {
+        protocolVersion: 1,
+        authMethods: [],
+        agentCapabilities: {
+          loadSession: true,
+          promptCapabilities: {},
+          sessionCapabilities: { new: {}, load: {}, resume: {}, close: {}, list: {}, cancel: {}, setMode: {}, setModel: {} },
+        },
+      });
+      break;
+    case "session/new": {
+      recordMethod();
+      const availableCommands = [
+        ...(mode === "no-compact" ? [] : [{ name: "compact", description: "Compact the conversation context", _meta: { kind: "command" } }]),
+        { name: "review", description: "Review changes", input: { hint: "scope" } },
+      ];
+      respond(id, { sessionId: `compact-${randomUUID()}`, availableCommands });
+      break;
+    }
+    case "session/prompt": {
+      recordMethod();
+      const text = Array.isArray(params?.prompt)
+        ? params.prompt.map((block) => typeof block?.text === "string" ? block.text : "").join("")
+        : "";
+      const emitText = (value) => writeFrame({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: params?.sessionId,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: value } },
+        },
+      });
+      const emitUsage = (used, size) => writeFrame({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: params?.sessionId,
+          update: { sessionUpdate: "usage_update", used, size },
+        },
+      });
+      if (text === "/compact") {
+        if (mode === "fail-compact") {
+          respondError(id, -32000, "mock compaction failed");
+          break;
+        }
+        emitUsage(300, 1000);
+        emitText("compaction complete");
+        respond(id, { stopReason: "end_turn" });
+        break;
+      }
+      if (text === "hold") {
+        const reply = () => {
+          emitText("ack:hold");
+          respond(id, { stopReason: "end_turn" });
+        };
+        setTimeout(reply, 300);
+        break;
+      }
+      if (text === "/compact" || text.startsWith("/")) {
+        // Ordinary prompt path (including a memory-prefixed /compact) is an ordinary message.
+        emitText(`ordinary:${text}`);
+        respond(id, { stopReason: "end_turn" });
+        break;
+      }
+      emitUsage(100, 1000);
+      emitText(`ack:${text}`);
+      respond(id, { stopReason: "end_turn" });
+      break;
+    }
+    case "session/cancel":
+      recordMethod();
+      if (id !== undefined) respond(id, { cancelled: true });
+      break;
+    case "session/close":
+    case "session/set_mode":
+    case "session/set_model":
+      recordMethod();
+      respond(id, {});
+      break;
+    case "session/set_config_option":
+      recordMethod();
+      respond(id, { configOptions: [] });
+      break;
+    case "session/list":
+      respond(id, { sessions: [], nextCursor: null });
+      break;
+    default:
+      respond(id, {});
+      break;
+  }
+});
+process.stdin.on("end", () => process.exit(0));
