@@ -444,6 +444,27 @@ export declare const CORE_RPCS: {
             }) | undefined;
         };
     } & {}>>;
+    readonly "turns.compact": RpcDefinition<Schema<{
+        threadId: string;
+        instanceId: string;
+    } & {}>, Schema<{
+        compacted: true;
+    } & {
+        usage?: ({
+            contextTokens: number;
+            contextWindow: number;
+        } & {
+            percent?: number | undefined;
+        }) | undefined;
+    }>>;
+    readonly "turns.compact.status": RpcDefinition<Schema<{
+        threadId: string;
+        instanceId: string;
+    } & {}>, Schema<{
+        available: boolean;
+    } & {
+        reason?: "thread-unavailable" | "remote-unavailable" | "runtime-busy" | "pending-switch" | "ambiguous-target" | "no-warm-session" | "compact-unsupported" | undefined;
+    }>>;
     readonly "turns.queue.list": RpcDefinition<Schema<{
         threadId: string;
         instanceId: string;

@@ -89,7 +89,7 @@ function switchTargetValue(value: unknown): Record<string, unknown> | undefined 
   return Object.keys(record).length > 0 ? record : undefined;
 }
 
-interface PendingSwitchState {
+export interface PendingSwitchState {
   pending: boolean;
   hasPrevious: boolean;
   previous?: Record<string, unknown>;
@@ -144,7 +144,7 @@ function appliedTargetAfterClear(
  *  clear boundary. A message or turn.started is the latest applied boundary;
  *  switch events after it form the pending chain, whose first event carries
  *  the effective base target. */
-function pendingSwitchState(db: DbSession, threadId: string): PendingSwitchState {
+export function pendingSwitchState(db: DbSession, threadId: string): PendingSwitchState {
   const cleared = db.get<{ seq: number | null }>(
     "SELECT MAX(seq) AS seq FROM events WHERE thread_id = ? AND kind = 'thread.cleared'",
     [threadId],

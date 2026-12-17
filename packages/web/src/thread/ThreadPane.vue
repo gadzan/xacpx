@@ -25,6 +25,7 @@ import PeerChipGroup from "../components/PeerChipGroup.vue";
 import UsagePopover from "../components/UsagePopover.vue";
 import MobileSessionDetailsSheet, { type MobileConversationAction, type MobileWorkbenchAction } from "../components/MobileSessionDetailsSheet.vue";
 import { useThreadUsage } from "../components/usage-state";
+import { compactErrorMessageKey, type CompactAvailability, type CompactOutcome } from "../lib/compact-status";
 import PluginSlot from "./PluginSlot.vue";
 import { timelinePart } from "../lib/turn-parts";
 import { forkOriginFor } from "../lib/topic-nav";
@@ -347,6 +348,246 @@ const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 const usageDashOffset = computed(() => {
   const pct = Math.min(100, Math.max(0, Math.round(usage.value?.percent ?? 0)));
   return RING_CIRCUMFERENCE - (RING_CIRCUMFERENCE * pct) / 100;
+});
+
+/** Native context compaction: one state shared by the popover button and an
+ *  exact attachment-less `/compact` submission. */
+const compactAvailability = ref<CompactAvailability>("idle");
+const compactReason = ref<string | null>(null);
+const compactBusy = ref(false);
+const compactOutcome = ref<CompactOutcome>(null);
+const compactErrorReason = ref<string | null>(null);
+let compactEpoch = 0;
+let compactStatusEpoch = 0;
+let compactOpenEpoch = 0;
+let compactStatusInFlight: {
+  key: string;
+  account: number;
+  cycle: number;
+  epoch: number;
+  dirty: boolean;
+  promise: Promise<void>;
+} | null = null;
+let compactOpToken: symbol | null = null;
+let compactSuccessTimer: ReturnType<typeof setTimeout> | null = null;
+const COMPACT_SUCCESS_DISMISS_MS = 3000;
+const compactErrorText = computed(() => i18nT(compactErrorMessageKey(compactErrorReason.value)));
+const compactThreadBusy = computed(() => Boolean(activeTurn.value)
+  || (pane.value?.queue ?? []).some((item) => item.state !== "terminal")
+  || Boolean(store.activeTurn(props.scope)));
+const latestSnapshotUsageSeq = computed(() => {
+  let latest = 0;
+  for (const event of timelineEvents.value) {
+    const payload = recordOf(event.payload);
+    if (payload?.snapshotOnly !== true) continue;
+    const stream = recordOf(payload.stream);
+    if (stream?.type !== "prompt.usage") continue;
+    if (event.seq > latest) latest = event.seq;
+  }
+  return latest;
+});
+let compactSnapshotBaseline: number | null = null;
+
+function clearCompactSuccessTimer(): void {
+  if (compactSuccessTimer === null) return;
+  clearTimeout(compactSuccessTimer);
+  compactSuccessTimer = null;
+}
+
+function resetCompactState(): void {
+  compactEpoch += 1;
+  compactStatusEpoch += 1;
+  compactOpenEpoch += 1;
+  compactStatusInFlight = null;
+  compactOpToken = null;
+  compactSnapshotBaseline = null;
+  clearCompactSuccessTimer();
+  compactAvailability.value = "idle";
+  compactReason.value = null;
+  compactBusy.value = false;
+  compactOutcome.value = null;
+  compactErrorReason.value = null;
+}
+
+async function refreshCompactStatus(options: { followUp?: boolean } = {}): Promise<void> {
+  // A local compaction owns the shared state while it runs; background reads
+  // must not start and race the operation's own result or error lookup.
+  if (compactBusy.value) return;
+  const scope = { ...props.scope };
+  const key = scopeKey(scope);
+  const account = store.accountEpoch();
+  const cycle = compactOpenEpoch;
+  const existing = compactStatusInFlight;
+  if (existing && existing.key === key && existing.account === account && existing.cycle === cycle) {
+    // Only a real state transition asks for one trailing check; duplicate
+    // focus revalidations still merge into the current request without one.
+    if (options.followUp) existing.dirty = true;
+    return existing.promise;
+  }
+  const epoch = ++compactStatusEpoch;
+  const isCurrentStatus = (): boolean => epoch === compactStatusEpoch
+    && cycle === compactOpenEpoch
+    && account === store.accountEpoch()
+    && scopeKey(props.scope) === key;
+  // A background recheck keeps the currently rendered action in place; only
+  // the very first lookup shows the checking state.
+  if (compactAvailability.value === "idle") {
+    compactAvailability.value = "loading";
+    compactReason.value = null;
+  }
+  const inFlight = { key, account, cycle, epoch, dirty: false, promise: Promise.resolve() };
+  compactStatusInFlight = inFlight;
+  inFlight.promise = (async () => {
+    try {
+      while (true) {
+        if (!isCurrentStatus()) return;
+        inFlight.dirty = false;
+        let status: Awaited<ReturnType<typeof store.compactStatus>> | undefined;
+        let failed = false;
+        try {
+          status = await store.compactStatus(scope);
+        } catch {
+          if (!isCurrentStatus()) return;
+          failed = true;
+        }
+        if (!isCurrentStatus()) return;
+        // A real state change arrived while this response was in flight: the
+        // response is stale, so skip it and run one trailing check.
+        if (inFlight.dirty) continue;
+        if (failed) {
+          compactAvailability.value = "unavailable";
+          compactReason.value = null;
+          if (compactOutcome.value === "error" && compactErrorReason.value === "runtime-busy") {
+            compactOutcome.value = null;
+            compactErrorReason.value = null;
+          }
+        } else if (status?.available === true) {
+          compactAvailability.value = "available";
+          compactReason.value = null;
+          if (compactOutcome.value === "error") {
+            compactOutcome.value = null;
+            compactErrorReason.value = null;
+          }
+        } else {
+          const reason = typeof status?.reason === "string" ? status.reason : null;
+          compactAvailability.value = "unavailable";
+          compactReason.value = reason;
+          if (compactOutcome.value === "error" && compactErrorReason.value !== reason) {
+            compactOutcome.value = null;
+            compactErrorReason.value = null;
+          }
+        }
+        return;
+      }
+    } finally {
+      if (compactStatusInFlight === inFlight) compactStatusInFlight = null;
+    }
+  })();
+  return inFlight.promise;
+}
+
+async function compactContext(): Promise<void> {
+  if (compactBusy.value) return;
+  const scope = { ...props.scope };
+  const key = scopeKey(scope);
+  const account = store.accountEpoch();
+  const generation = compactEpoch;
+  const token = Symbol();
+  // Invalidate any generic status query before local compaction takes over.
+  compactStatusEpoch += 1;
+  compactStatusInFlight = null;
+  compactOpToken = token;
+  clearCompactSuccessTimer();
+  compactBusy.value = true;
+  compactOutcome.value = null;
+  compactErrorReason.value = null;
+  composerError.value = null;
+  const isCurrentOp = (): boolean => generation === compactEpoch
+    && account === store.accountEpoch()
+    && scopeKey(props.scope) === key;
+  try {
+    await store.compact(scope);
+    if (!isCurrentOp()) return;
+    compactOutcome.value = "success";
+    compactAvailability.value = "available";
+    compactReason.value = null;
+    clearCompactSuccessTimer();
+    compactSuccessTimer = setTimeout(() => {
+      compactSuccessTimer = null;
+      if (!isCurrentOp() || compactOutcome.value !== "success") return;
+      compactOutcome.value = null;
+    }, COMPACT_SUCCESS_DISMISS_MS);
+  } catch (error) {
+    if (!isCurrentOp()) return;
+    let code = error instanceof ThreadRpcError ? error.code : null;
+    if (code === "compact-unsupported") {
+      // The kernel folds pending-switch / no-warm-session / ambiguous-target
+      // into compact-unsupported. Ask the existing status RPC for the real
+      // reason before telling the user why it could not compact.
+      try {
+        const status = await store.compactStatus(scope);
+        if (!isCurrentOp()) return;
+        if (status?.available === false && typeof status.reason === "string" && status.reason !== "compact-unsupported") {
+          code = status.reason;
+        }
+      } catch {
+        if (!isCurrentOp()) return;
+      }
+    }
+    if (!isCurrentOp()) return;
+    compactOutcome.value = "error";
+    compactErrorReason.value = code;
+    if (code && [
+      "runtime-busy",
+      "compact-unsupported",
+      "remote-unavailable",
+      "thread-unavailable",
+      "pending-switch",
+      "ambiguous-target",
+      "no-warm-session",
+    ].includes(code)) {
+      compactAvailability.value = "unavailable";
+      compactReason.value = code;
+    }
+  } finally {
+    if (compactOpToken === token) {
+      compactOpToken = null;
+      compactBusy.value = false;
+    }
+  }
+}
+
+function recheckCompactOnWindowFocus(): void {
+  if (!showUsage.value || compactBusy.value) return;
+  void refreshCompactStatus();
+}
+watch(showUsage, (open) => {
+  // A new open/close lifecycle owns a fresh status cycle: any response from
+  // the previous lifecycle is stale and must not write into this one.
+  compactOpenEpoch += 1;
+  compactStatusInFlight = null;
+  if (open) {
+    compactSnapshotBaseline = latestSnapshotUsageSeq.value;
+    window.addEventListener("focus", recheckCompactOnWindowFocus);
+    void refreshCompactStatus();
+  } else {
+    compactSnapshotBaseline = null;
+    window.removeEventListener("focus", recheckCompactOnWindowFocus);
+  }
+});
+// Existing turns/queue can make compaction busy after the popover opened.
+// Refresh once on the busy→idle edge only; never poll.
+watch(compactThreadBusy, (busy, wasBusy) => {
+  if (busy || wasBusy !== true || !showUsage.value || compactBusy.value) return;
+  void refreshCompactStatus({ followUp: true });
+});
+// Another client's compaction has no local busy signal; its completed
+// snapshotOnly usage event is the reliable completion cue. Recheck once.
+watch(latestSnapshotUsageSeq, (seq) => {
+  if (!showUsage.value || compactBusy.value || compactSnapshotBaseline === null) return;
+  if (seq <= compactSnapshotBaseline) return;
+  compactSnapshotBaseline = seq;
+  void refreshCompactStatus({ followUp: true });
 });
 
 const PERMISSION_MODES: readonly ThreadPermissionMode[] = ["default", "acceptEdits", "plan", "bypassPermissions"];
@@ -704,6 +945,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   unsubscribeEvents?.();
   unsubscribeEvents = null;
+  window.removeEventListener("focus", recheckCompactOnWindowFocus);
+  resetCompactState();
   // A pending executor write must not fire after this pane is gone:
   // WorkbenchShell keys panes by scope, so leaving a session unmounts
   // rather than switching props, and the scope watch never runs.
@@ -714,6 +957,7 @@ watch(
   () => store.recentNamespace(),
   () => {
     groupExtrasInFlight.clear();
+    resetCompactState();
     void refresh();
     void resolveParentKind();
   },
@@ -732,6 +976,8 @@ watch(
     showImpact.value = false;
     showSubagents.value = false;
     closeWorktree();
+    resetCompactState();
+    showUsage.value = false;
     permissionPending.value = null;
     permissionEpoch += 1;
     statusExecutorError.value = null;
@@ -775,6 +1021,13 @@ async function retryFailedTurn(payload: { turnId: string; draft: ThreadSendDraft
 async function send(payload: ThreadComposerPayload): Promise<void> {
   composerError.value = null;
   const text = payload.text.trim();
+  if (!payload.attachments?.length && text === "/compact") {
+    // Exact, attachment-less `/compact` is native compaction — the same
+    // request and state as the popover action. It must never fall through
+    // to plugin commands, turns.send, or memory injection.
+    await compactContext();
+    return;
+  }
   if (!payload.attachments?.length && text.startsWith("/")) {
     try {
       const command = await store.execCommand(props.scope, text);
@@ -1285,12 +1538,29 @@ function botRemoved(): void {
         :anchor="usageAnchor"
         :trigger="usageTrigger"
         :locale="locale"
+        :compact-availability="compactAvailability"
+        :compact-reason="compactReason"
+        :compact-busy="compactBusy"
+        :compact-outcome="compactOutcome"
+        :compact-error-reason="compactErrorReason"
+        @compact="compactContext"
         @dismiss="showUsage = false"
       />
     </Transition>
     <p v-if="statusExecutorError" class="thread-pane-error" role="alert" data-test="status-executor-error">
       {{ statusExecutorError }}
     </p>
+    <Transition name="thread-fade">
+      <p v-if="!showUsage && compactBusy" class="thread-compact-status" role="status" data-test="thread-compact-status">
+        {{ i18nT("chat.usage.compactBusy") }}
+      </p>
+      <p v-else-if="!showUsage && compactOutcome === 'success'" class="thread-compact-status" role="status" data-test="thread-compact-success">
+        {{ i18nT("chat.usage.compactSuccess") }}
+      </p>
+      <p v-else-if="!showUsage && compactOutcome === 'error'" class="thread-pane-error" role="alert" data-test="thread-compact-error">
+        {{ compactErrorText }}
+      </p>
+    </Transition>
     <Transition name="thread-fade">
       <p v-if="composerError" class="thread-pane-error" role="alert" data-test="thread-pane-error">
         {{ composerError }}
@@ -1706,6 +1976,13 @@ function botRemoved(): void {
   padding: 0.5rem 1rem;
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 8%, transparent);
+  font-size: 0.8125rem;
+}
+.thread-compact-status {
+  margin: 0;
+  padding: 0.5rem 1rem;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
   font-size: 0.8125rem;
 }
 .thread-pane-handoff {

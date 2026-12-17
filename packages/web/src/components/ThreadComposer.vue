@@ -558,6 +558,7 @@ interface EditingQueueState {
   originalText: string;
   requestId: string;
   lastAttemptText?: string;
+  hasAttachments: boolean;
 }
 
 const editingQueueItem = ref<EditingQueueState | null>(null);
@@ -1326,7 +1327,7 @@ function mentionsFromText(value: string): ThreadMentionDraft[] | undefined {
   return mentions.length ? mentions : undefined;
 }
 
-function startEditQueued(payload: { queueItemId: string; turnId: string; text: string }): void {
+function startEditQueued(payload: { queueItemId: string; turnId: string; text: string; hasAttachments?: boolean }): void {
   if (props.disabled || editingSaving.value) return;
   if (editingQueueItem.value?.queueItemId === payload.queueItemId) {
     void nextTick(() => {
@@ -1348,6 +1349,7 @@ function startEditQueued(payload: { queueItemId: string; turnId: string; text: s
     turnId: payload.turnId,
     originalText: payload.text,
     requestId: randomUuid(),
+    hasAttachments: payload.hasAttachments === true,
   };
   applyingHistory = true;
   text.value = normalizeComposerNewlines(payload.text);
@@ -1386,6 +1388,12 @@ async function saveEditQueued(): Promise<void> {
   if (!active || !store || !scope || editingSaving.value) return;
   const nextText = composeTextWithPastedSnippets(text.value, pastedSnippets.value);
   if (!nextText.trim()) return;
+  if (nextText.trim() === "/compact" && !active.hasAttachments) {
+    // Exact attachment-less `/compact` is the native compaction action, never
+    // a queued user message. Keep the original queue item and draft in place.
+    queueError.value = t("queueEditCompactNotQueueable");
+    return;
+  }
   if (nextText === active.originalText) {
     cancelEditQueued({ restoreDraft: true });
     return;

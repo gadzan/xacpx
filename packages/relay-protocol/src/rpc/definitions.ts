@@ -160,6 +160,10 @@ const turnsInput = {
     runId: idSchema.optional(),
     requestId: idSchema.optional(),
   }), (value) => value.runId !== undefined || value.requestId !== undefined, "cancel requires runId or requestId"),
+  compact: s.object({
+    instanceId: idSchema,
+    threadId: idSchema,
+  }),
   "queue.list": threadScope,
   "queue.pause": s.object({
     instanceId: idSchema,
@@ -259,6 +263,26 @@ export const CORE_RPCS = {
 
   "turns.send": defineRpc("turns.send", "turns", turnsInput.send, s.object({ turn: turnSchema, event: threadEventSchema })),
   "turns.cancel": defineRpc("turns.cancel", "turns", turnsInput.cancel, s.object({ turn: turnSchema })),
+  "turns.compact": defineRpc("turns.compact", "turns", turnsInput.compact, s.object({
+    compacted: s.literal(true),
+    usage: s.object({
+      contextTokens: s.number().int().min(0),
+      contextWindow: s.number().int().min(1),
+      percent: s.number().min(0).max(100).optional(),
+    }).optional(),
+  })),
+  "turns.compact.status": defineRpc("turns.compact.status", "turns", turnsInput.compact, s.object({
+    available: s.boolean(),
+    reason: s.enum(
+      "thread-unavailable",
+      "remote-unavailable",
+      "runtime-busy",
+      "pending-switch",
+      "ambiguous-target",
+      "no-warm-session",
+      "compact-unsupported",
+    ).optional(),
+  })),
   "turns.queue.list": defineRpc("turns.queue.list", "turns", turnsInput["queue.list"], s.object({ items: s.array(workItemSchema).max(200), paused: s.boolean().optional() })),
   "turns.queue.pause": defineRpc("turns.queue.pause", "turns", turnsInput["queue.pause"], s.object({ paused: s.boolean(), items: s.array(workItemSchema).max(200) })),
   "turns.queue.cancel": defineRpc("turns.queue.cancel", "turns", turnsInput["queue.cancel"], ok()),

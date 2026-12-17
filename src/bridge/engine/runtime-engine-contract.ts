@@ -27,6 +27,11 @@ export interface RuntimeEngineContract {
     onEvent?: (event: EnginePromptStreamEvent) => void,
   ): Promise<{ text: string }>;
   injectMessage(input: EngineInjectInput): Promise<SessionMessageReceiptLike>;
+  compact?(input: EngineSessionInput, options?: EngineCompactOptions): Promise<EngineCompactResult>;
+  /** Side-effect-free lookup over the engine's existing warm-session catalog. */
+  resolveWarmSession?(query: EngineWarmSessionQuery): Promise<{ matches: EngineSessionInput[] }>;
+  /** Side-effect-free current-session capability check for compaction. */
+  inspectCompact?(input: EngineSessionInput): Promise<EngineCompactInspection>;
   setMode(input: EngineSessionInput & { modeId: string }): Promise<Record<string, never>>;
   setModel(input: EngineSessionInput & { modelId: string }): Promise<Record<string, never>>;
   prepareSessionCommands?(input: EngineSessionInput): Promise<AgentCommand[] | undefined>;
@@ -131,6 +136,44 @@ export interface EnginePromptInput extends EngineSessionInput {
   toolEventMode?: ToolEventMode;
   media?: PromptMediaInput;
   interactionId?: string;
+}
+
+export interface EngineCompactUsage {
+  used: number;
+  size: number;
+  cost?: UsageCost;
+  breakdown?: UsageBreakdown;
+}
+
+export interface EngineCompactResult {
+  text: string;
+  usage?: EngineCompactUsage;
+}
+
+/** Per-operation cancellation for the compact dispatch boundary; no new RPC protocol. */
+export interface EngineCompactOptions {
+  signal?: AbortSignal;
+}
+
+export interface EngineWarmSessionQuery {
+  /** Thread/member/epoch session identity prefix shared by existing hook identities. */
+  sessionPrefix: string;
+  agent: string;
+  driver?: string;
+  cwd: string;
+  model?: string;
+  effort?: string;
+}
+
+export type EngineCompactUnavailableReason =
+  | "remote-unavailable"
+  | "runtime-busy"
+  | "no-warm-session"
+  | "compact-unsupported";
+
+export interface EngineCompactInspection {
+  available: boolean;
+  reason?: EngineCompactUnavailableReason;
 }
 
 export interface EngineInjectInput extends EngineSessionInput {

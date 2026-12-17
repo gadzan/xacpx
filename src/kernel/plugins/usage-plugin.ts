@@ -299,13 +299,16 @@ function readHistoryFacts(db: DbService): UsageFacts[] {
   const latestByTurn = new Map<string, HistoryEventRow & { stream: Record<string, unknown> }>();
   const independent: Array<HistoryEventRow & { stream: Record<string, unknown> }> = [];
   for (const row of rows) {
-    let stream: Record<string, unknown>;
+    let payload: Record<string, unknown>;
     try {
-      stream = recordValue(recordValue(JSON.parse(row.payload_json)).stream);
+      payload = recordValue(JSON.parse(row.payload_json));
     } catch {
       continue;
     }
+    const stream = recordValue(payload.stream);
     if (stream.type !== "prompt.usage") continue;
+    // Context-compaction snapshots refresh current usage only; they are not turns.
+    if (payload.snapshotOnly === true) continue;
     const parsed = { ...row, stream };
     if (row.turn_id) latestByTurn.set(`${row.thread_id}\u0000${row.turn_id}`, parsed);
     else independent.push(parsed);

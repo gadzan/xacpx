@@ -18,7 +18,7 @@ import type {
   SessionModelState,
 } from "../../transport/types";
 import type { NonInteractivePermissions, PermissionMode } from "../../config/types";
-import type { RuntimeEngineContract, EngineInjectInput, EngineListInput, EnginePromptInput, EnginePromptStreamEvent, EngineSessionInput } from "./runtime-engine-contract";
+import type { RuntimeEngineContract, EngineInjectInput, EngineListInput, EnginePromptInput, EnginePromptStreamEvent, EngineSessionInput, EngineCompactOptions, EngineCompactResult, EngineCompactUsage, EngineWarmSessionQuery, EngineCompactInspection } from "./runtime-engine-contract";
 import type { PlanEntry, ToolUseEvent, ToolUseKind, ToolUseStatus } from "../../channels/types.js";
 import { formatToolUseEventForText } from "../../transport/tool-use-text-format.js";
 import { summarizeToolInput, summarizeToolOutput } from "../../transport/tool-summary.js";
@@ -845,131 +845,143 @@ export class RuntimeEngine implements RuntimeEngineContract {
     options: { onEvent?: (event: EnginePromptStreamEvent) => void; media?: PromptMediaInput; toolEventMode?: string; toolEvents?: boolean; interactionId?: string },
   ): Promise<{ text: string }> {
     this.assertPermissionPlaneHealthy();
+    return await this.withEnsuredSession(input, async (client) => await this.runRuntimeTurn(client, input, text, options));
+  }
+
+  private async runRuntimeTurn(
+    client: RuntimeSession,
+    input: EngineSessionInput,
+    text: string,
+    options: { onEvent?: (event: EnginePromptStreamEvent) => void; media?: PromptMediaInput; toolEventMode?: string; toolEvents?: boolean; interactionId?: string; signal?: AbortSignal },
+  ): Promise<{ text: string }> {
     const key = this.sessionKey(input);
+    if (options.signal?.aborted) {
+      throw new RuntimeError("RUNTIME_TURN_CANCELLED", "operation was cancelled before dispatch");
+    }
     const toolEventMode = options.toolEventMode ?? (options.toolEvents ? "structured" : "text");
     const renderText = toolEventMode === "text" || toolEventMode === "both";
     const renderStructured = toolEventMode === "structured" || toolEventMode === "both" || options.toolEvents === true;
     const textRenderState = { emittedToolCallIds: new Set<string>() };
-    return await this.withEnsuredSession(input, async (client, agentProcessEnv) => {
-      client.lifecycle = "busy";
-      try {
-        const attachments = await buildRuntimeAttachments(options.media);
-        // The user-facing Agent alias (input.agent), NOT the transport
-        // selector (input.acpxAgent ?? input.agent) that buildEnsureParams
-        // uses for session construction. ACP requires the client to identify
-        // the requesting Agent in terms the user recognises.
-        const requestingAgentName = input.agent;
-        const idleTimeoutMs = (this.options.turnIdleTimeoutSeconds ?? 600) * 1000;
-        let idleTimer: ReturnType<typeof setTimeout> | undefined;
-        let idleTimedOut = false;
-        let armIdleTimeout = (): void => {};
-        const idleError = (): RuntimeError => new RuntimeError(
-          "RUNTIME_TURN_IDLE_TIMEOUT",
-          `turn idle timeout after ${this.options.turnIdleTimeoutSeconds ?? 600}s`,
-        );
-        let request: Promise<{ result: XacpxTurnResult; finalText: string }>;
-        const idleTimeout = idleTimeoutMs > 0
-          ? new Promise<never>((_, reject) => {
-            armIdleTimeout = () => {
+    client.lifecycle = "busy";
+    try {
+      const attachments = await buildRuntimeAttachments(options.media);
+      // The user-facing Agent alias (input.agent), NOT the transport
+      // selector (input.acpxAgent ?? input.agent) that buildEnsureParams
+      // uses for session construction. ACP requires the client to identify
+      // the requesting Agent in terms the user recognises.
+      const requestingAgentName = input.agent;
+      const idleTimeoutMs = (this.options.turnIdleTimeoutSeconds ?? 600) * 1000;
+      let idleTimer: ReturnType<typeof setTimeout> | undefined;
+      let idleTimedOut = false;
+      let armIdleTimeout = (): void => {};
+      const idleError = (): RuntimeError => new RuntimeError(
+        "RUNTIME_TURN_IDLE_TIMEOUT",
+        `turn idle timeout after ${this.options.turnIdleTimeoutSeconds ?? 600}s`,
+      );
+      let request: Promise<{ result: XacpxTurnResult; finalText: string }>;
+      const idleTimeout = idleTimeoutMs > 0
+        ? new Promise<never>((_, reject) => {
+          armIdleTimeout = () => {
+            if (idleTimedOut) return;
+            if (idleTimer) clearTimeout(idleTimer);
+            idleTimer = setTimeout(async () => {
               if (idleTimedOut) return;
-              if (idleTimer) clearTimeout(idleTimer);
-              idleTimer = setTimeout(async () => {
-                if (idleTimedOut) return;
-                idleTimedOut = true;
-                let settled = false;
-                void request.then(() => { settled = true; }, () => { settled = true; });
-                const deadline = Date.now() + (this.options.sessionQuiescenceTimeoutMs ?? 8_000);
-                const wait = async (work: Promise<unknown>): Promise<void> => {
-                  let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
-                  await Promise.race([
-                    work.catch(() => {}),
-                    new Promise<void>((resolve) => {
-                      cleanupTimer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
-                      cleanupTimer.unref?.();
-                    }),
-                  ]);
-                  if (cleanupTimer) clearTimeout(cleanupTimer);
-                };
-                await wait(client.request("cancel").catch(() => {}));
-                await wait(request.catch(() => {}));
-                if (!settled) await wait(client.shutdown().catch(() => {}));
-                reject(idleError());
-              }, idleTimeoutMs);
-              idleTimer.unref?.();
-            };
-            armIdleTimeout();
-          })
-          : undefined;
-        request = client.request<{ result: XacpxTurnResult; finalText: string }>(
-          "prompt",
-          {
-            text,
-            ...(attachments.length > 0 ? { attachments } : {}),
-            ...(options.interactionId ? { interactionId: options.interactionId } : {}),
-            ...(requestingAgentName ? { requestingAgentName } : {}),
-          },
-          {
-            onEvent: (payload) => {
-              armIdleTimeout();
-              const event = payload as XacpxRuntimeEvent;
-              const sink = options.onEvent;
-              if (!sink) return;
-              if (event.type === "text_delta") {
-                sink(event.stream === "thought" ? { type: "prompt.thought", text: event.text } : { type: "prompt.segment", text: event.text });
-              } else if (event.type === "tool_call") {
-                const toolEvent = mapRuntimeToolEvent(event);
-                if (renderStructured) sink({ type: "prompt.tool_event", event: toolEvent });
-                if (renderText) {
-                  const formatted = formatToolUseEventForText(toolEvent, textRenderState);
-                  if (formatted) sink({ type: "prompt.segment", text: formatted + "\n" });
-                }
-              } else if (event.type === "status") {
-                if ((event as { tag?: string }).tag === "plan") {
-                  // Structured entries (newer acpx) go to the plan panel with
-                  // replace semantics. Text-only plan (older acpx) is dropped:
-                  // fabricating entries would mislead, and a "plan: ..." chat
-                  // line misrenders as a broken tool call (CLI parity: plan
-                  // never appears as chat text).
-                  const entries = toPromptPlanEntries(event.entries);
-                  if (entries) sink({ type: "prompt.plan", entries });
-                  return;
-                }
-                if (typeof event.used === "number" && typeof event.size === "number") {
-                  sink({ type: "prompt.usage", used: event.used, size: event.size, ...(event.cost ? { cost: event.cost as never } : {}), ...(event.breakdown ? { breakdown: event.breakdown as never } : {}) });
-                }
-                if (event.availableCommands !== undefined) {
-                  sink({ type: "prompt.commands", commands: event.availableCommands.map((c) => ({ name: c.name, ...(c.description ? { description: c.description } : {}), ...(c.hasInput !== undefined ? { hasInput: c.hasInput } : {}), ...(c.kind === 'skill' || c.kind === 'command' ? { kind: c.kind } : {}) })) as never });
-                }
-              }
-            },
-          },
-        );
-        let outcome: { result: XacpxTurnResult; finalText: string };
-        try {
-          outcome = idleTimeout ? await Promise.race([request, idleTimeout]) : await request;
-        } catch (error) {
-          if (idleTimedOut) throw idleError();
-          throw error;
-        } finally {
-          if (idleTimer) clearTimeout(idleTimer);
-        }
-        if (idleTimedOut) throw idleError();
-        if (outcome.result.status === "cancelled") {
-          throw new RuntimeError("RUNTIME_TURN_CANCELLED", outcome.result.stopReason || "turn was cancelled");
-        }
-        if (outcome.result.status === "failed") {
-          const err = new Error(outcome.result.error.message);
-          if (outcome.result.error.code) (err as { code?: string }).code = outcome.result.error.code;
-          const mapped = mapRuntimeError(err);
-          throw new RuntimeError(mapped.code, mapped.message);
-        }
-        return { text: outcome.finalText };
-      } finally {
-        if (client.alive && !client.shuttingDown) client.lifecycle = "idle";
+              idleTimedOut = true;
+              let settled = false;
+              void request.then(() => { settled = true; }, () => { settled = true; });
+              const deadline = Date.now() + (this.options.sessionQuiescenceTimeoutMs ?? 8_000);
+              const wait = async (work: Promise<unknown>): Promise<void> => {
+                let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
+                await Promise.race([
+                  work.catch(() => {}),
+                  new Promise<void>((resolve) => {
+                    cleanupTimer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
+                    cleanupTimer.unref?.();
+                  }),
+                ]);
+                if (cleanupTimer) clearTimeout(cleanupTimer);
+              };
+              await wait(client.request("cancel").catch(() => {}));
+              await wait(request.catch(() => {}));
+              if (!settled) await wait(client.shutdown().catch(() => {}));
+              reject(idleError());
+            }, idleTimeoutMs);
+            idleTimer.unref?.();
+          };
+          armIdleTimeout();
+        })
+        : undefined;
+      if (options.signal?.aborted) {
+        throw new RuntimeError("RUNTIME_TURN_CANCELLED", "operation was cancelled before dispatch");
       }
-    });
+      request = client.request<{ result: XacpxTurnResult; finalText: string }>(
+        "prompt",
+        {
+          text,
+          ...(attachments.length > 0 ? { attachments } : {}),
+          ...(options.interactionId ? { interactionId: options.interactionId } : {}),
+          ...(requestingAgentName ? { requestingAgentName } : {}),
+        },
+        {
+          onEvent: (payload) => {
+            armIdleTimeout();
+            const event = payload as XacpxRuntimeEvent;
+            const sink = options.onEvent;
+            if (!sink) return;
+            if (event.type === "text_delta") {
+              sink(event.stream === "thought" ? { type: "prompt.thought", text: event.text } : { type: "prompt.segment", text: event.text });
+            } else if (event.type === "tool_call") {
+              const toolEvent = mapRuntimeToolEvent(event);
+              if (renderStructured) sink({ type: "prompt.tool_event", event: toolEvent });
+              if (renderText) {
+                const formatted = formatToolUseEventForText(toolEvent, textRenderState);
+                if (formatted) sink({ type: "prompt.segment", text: formatted + "\n" });
+              }
+            } else if (event.type === "status") {
+              if ((event as { tag?: string }).tag === "plan") {
+                // Structured entries (newer acpx) go to the plan panel with
+                // replace semantics. Text-only plan (older acpx) is dropped:
+                // fabricating entries would mislead, and a "plan: ..." chat
+                // line misrenders as a broken tool call (CLI parity: plan
+                // never appears as chat text).
+                const entries = toPromptPlanEntries(event.entries);
+                if (entries) sink({ type: "prompt.plan", entries });
+                return;
+              }
+              if (typeof event.used === "number" && typeof event.size === "number") {
+                sink({ type: "prompt.usage", used: event.used, size: event.size, ...(event.cost ? { cost: event.cost as never } : {}), ...(event.breakdown ? { breakdown: event.breakdown as never } : {}) });
+              }
+              if (event.availableCommands !== undefined) {
+                sink({ type: "prompt.commands", commands: event.availableCommands.map((c) => ({ name: c.name, ...(c.description ? { description: c.description } : {}), ...(c.hasInput !== undefined ? { hasInput: c.hasInput } : {}), ...(c.kind === 'skill' || c.kind === 'command' ? { kind: c.kind } : {}) })) as never });
+              }
+            }
+          },
+        },
+      );
+      let outcome: { result: XacpxTurnResult; finalText: string };
+      try {
+        outcome = idleTimeout ? await Promise.race([request, idleTimeout]) : await request;
+      } catch (error) {
+        if (idleTimedOut) throw idleError();
+        throw error;
+      } finally {
+        if (idleTimer) clearTimeout(idleTimer);
+      }
+      if (idleTimedOut) throw idleError();
+      if (outcome.result.status === "cancelled") {
+        throw new RuntimeError("RUNTIME_TURN_CANCELLED", outcome.result.stopReason || "turn was cancelled");
+      }
+      if (outcome.result.status === "failed") {
+        const err = new Error(outcome.result.error.message);
+        if (outcome.result.error.code) (err as { code?: string }).code = outcome.result.error.code;
+        const mapped = mapRuntimeError(err);
+        throw new RuntimeError(mapped.code, mapped.message);
+      }
+      return { text: outcome.finalText };
+    } finally {
+      if (client.alive && !client.shuttingDown) client.lifecycle = "idle";
+    }
   }
-
   private kickDrain(input: EngineSessionInput): Promise<void> {
     if (this.shuttingDown) return Promise.resolve();
     const key = this.sessionKey(input);
@@ -1512,7 +1524,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
       `remote-execution-unsupported: execution instance "${input.executionInstanceId}" requires a remote runtime transport`,
     );
   }
-  private async withSession<T>(input: EngineSessionInput, run: (client: RuntimeSession, agentProcessEnv: Record<string, string> | undefined) => Promise<T>): Promise<T> {
+  private async withSession<T>(input: EngineSessionInput, run: (client: RuntimeSession, agentProcessEnv: Record<string, string> | undefined) => Promise<T>, options?: { existingSessionOnly?: boolean }): Promise<T> {
     this.assertLocalExecutionTarget(input);
     const key = this.sessionKey(input);
     const _lifecycleEpochAtEntry = this.deleteGenerations.get(key) ?? 0;
@@ -1525,14 +1537,21 @@ export class RuntimeEngine implements RuntimeEngineContract {
     this.incBusinessOp(key);
     let client: RuntimeSession | undefined;
     try {
-      // Single construction snapshot per op: the rotation check, the ensure
-      // params, and the recorded identity all observe this one resolution, so
-      // a mid-flight settings mutation cannot split the recorded identity
-      // from the params the session snapshots. Resolved INSIDE the balance
-      // scope: a throwing resolver (e.g. failed Claude profile FS work) must
-      // still reach the finally below, or its phantom count would block every
-      // later permission policy transition with RUNTIME_PERMISSION_BUSY.
-      const agentProcessEnv = this.resolveAgentProcessEnv(input);
+      let agentProcessEnv: Record<string, string> | undefined;
+      if (options?.existingSessionOnly) {
+        const existing = this.manager?.get(key);
+        if (!existing || !existing.alive || !existing.isBootstrapVerified) {
+          throw new RuntimeError("RUNTIME_COMPACT_UNSUPPORTED", `runtime session for "${key}" is not warm`);
+        }
+        if (existing.lifecycle === "busy" || existing.lifecycle === "cooling" || existing.lifecycle === "failed" || existing.lifecycle === "stopped" || existing.hasInFlight > 0) {
+          throw new RuntimeError("RUNTIME_COMPACT_BUSY", `runtime session for "${key}" is busy`);
+        }
+        if (this.deleting.has(key) || (this.deleteGenerations.get(key) ?? 0) !== _lifecycleEpochAtEntry) {
+          throw new RuntimeError("RUNTIME_INIT_FAILED", `session "${key}" is being deleted`);
+        }
+        client = existing;
+      } else {
+      agentProcessEnv = this.resolveAgentProcessEnv(input);
       try {
         await this.checkMcpStaleAndRotate(input, false);
         // Construction-identity drift (hot-updated agent command / workspace
@@ -1619,6 +1638,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
         } else {
           throw new RuntimeSessionUnavailableError(error instanceof Error ? error.message : String(error));
         }
+      }
       }
       try {
         client.lifecycle = "busy";
@@ -2216,6 +2236,175 @@ export class RuntimeEngine implements RuntimeEngineContract {
     return receipt;
   }
 
+  async resolveWarmSession(query: EngineWarmSessionQuery): Promise<{ matches: EngineSessionInput[] }> {
+    const matches: EngineSessionInput[] = [];
+    const prefix = query.sessionPrefix;
+    for (const [key, input] of this.sessionCatalog) {
+      if (key !== prefix && !key.startsWith(`${prefix}:`)) continue;
+      if (!this.manager?.isWarm(key)) continue;
+      if (input.agent !== query.agent) continue;
+      if (typeof input.cwd !== "string" || normalizePathForComparison(input.cwd) !== normalizePathForComparison(query.cwd)) continue;
+      if ((input.driver ?? undefined) !== (query.driver ?? undefined)) continue;
+      if ((input.model ?? undefined) !== (query.model ?? undefined)) continue;
+      if ((input.effort ?? undefined) !== (query.effort ?? undefined)) continue;
+      matches.push(input);
+    }
+    return { matches };
+  }
+
+  private hasCompactCommand(commands: readonly AgentCommand[] | undefined): boolean {
+    return Array.isArray(commands)
+      && commands.some((command) => command?.name === "compact" && (command as { kind?: unknown }).kind !== "skill");
+  }
+
+  private matchesCompactCatalog(catalog: EngineSessionInput, input: EngineSessionInput): boolean {
+    return catalog.agent === input.agent
+      && normalizePathForComparison(catalog.cwd) === normalizePathForComparison(input.cwd)
+      && (catalog.driver ?? undefined) === (input.driver ?? undefined)
+      && (catalog.model ?? undefined) === (input.model ?? undefined)
+      && (catalog.effort ?? undefined) === (input.effort ?? undefined);
+  }
+
+  async inspectCompact(input: EngineSessionInput): Promise<EngineCompactInspection> {
+    if (input.executionInstanceId) return { available: false, reason: "remote-unavailable" };
+    if (this.shuttingDown || this.lifecycle !== "started") return { available: false, reason: "compact-unsupported" };
+    const key = this.sessionKey(input);
+    if (this.policyTransitionLock || this.hasActiveTurn(key) || this.draining.has(key) || this.acquiring.has(key)) {
+      return { available: false, reason: "runtime-busy" };
+    }
+    const existing = this.manager?.get(key);
+    if (!existing || !existing.alive || !existing.isBootstrapVerified) {
+      return { available: false, reason: "no-warm-session" };
+    }
+    if (existing.lifecycle === "busy" || existing.hasInFlight > 0) {
+      return { available: false, reason: "runtime-busy" };
+    }
+    if (existing.lifecycle !== "ready" && existing.lifecycle !== "idle") {
+      return { available: false, reason: "compact-unsupported" };
+    }
+    const catalog = this.sessionCatalog.get(key);
+    if (!catalog || !this.matchesCompactCatalog(catalog, input)) {
+      return { available: false, reason: "compact-unsupported" };
+    }
+    try {
+      const status = await existing.request<{ availableCommands?: AgentCommand[] }>("status");
+      return this.hasCompactCommand(status?.availableCommands)
+        ? { available: true }
+        : { available: false, reason: "compact-unsupported" };
+    } catch {
+      return { available: false, reason: "compact-unsupported" };
+    }
+  }
+
+  async compact(input: EngineSessionInput, options?: EngineCompactOptions): Promise<EngineCompactResult> {
+    this.assertPermissionPlaneHealthy();
+    this.assertLocalExecutionTarget(input);
+    if (this.shuttingDown) throw new RuntimeError("RUNTIME_INIT_FAILED", "runtime engine is shutting down");
+    if (this.lifecycle !== "started") throw new RuntimeError("RUNTIME_INIT_FAILED", "runtime engine is not started");
+    const key = this.sessionKey(input);
+    const _lifecycleEpochAtEntry = this.deleteGenerations.get(key) ?? 0;
+    if (options?.signal?.aborted) {
+      throw new RuntimeError("RUNTIME_TURN_CANCELLED", `compaction for "${key}" was cancelled before dispatch`);
+    }
+    if (this.policyTransitionLock) {
+      throw new RuntimeError("RUNTIME_COMPACT_BUSY", `cannot compact session "${key}" while permission policy transition is in flight`);
+    }
+    if (this.deleting.has(key) || (this.deleteGenerations.get(key) ?? 0) !== _lifecycleEpochAtEntry) {
+      throw new RuntimeError("RUNTIME_INIT_FAILED", `session "${key}" is being deleted`);
+    }
+    if (this.hasActiveTurn(key) || this.draining.has(key) || this.acquiring.has(key)) {
+      throw new RuntimeError("RUNTIME_COMPACT_BUSY", `cannot compact session "${key}" while a turn or session acquisition is active`);
+    }
+    const existing = this.manager?.get(key);
+    if (!existing || !existing.alive || !existing.isBootstrapVerified) {
+      throw new RuntimeError("RUNTIME_COMPACT_UNSUPPORTED", `compact requires an existing warm session for "${key}"`);
+    }
+    if (existing.lifecycle === "busy" || existing.hasInFlight > 0) {
+      throw new RuntimeError("RUNTIME_COMPACT_BUSY", `cannot compact session "${key}" while another operation is in flight`);
+    }
+    if (existing.lifecycle !== "ready" && existing.lifecycle !== "idle") {
+      throw new RuntimeError("RUNTIME_COMPACT_UNSUPPORTED", `compact requires a ready warm session for "${key}"`);
+    }
+    const catalog = this.sessionCatalog.get(key);
+    if (!catalog) {
+      throw new RuntimeError("RUNTIME_COMPACT_UNSUPPORTED", `compact has no current session identity for "${key}"`);
+    }
+    if (!this.matchesCompactCatalog(catalog, input)) {
+      throw new RuntimeError("RUNTIME_COMPACT_UNSUPPORTED", `compact target does not match the current warm session for "${key}"`);
+    }
+    this.incActiveTurn(key);
+    let releaseTurn: (() => void) | undefined;
+    try {
+      releaseTurn = await this.acquireTurnLease(key);
+    } catch (error) {
+      this.decActiveTurn(key);
+      throw error;
+    }
+    let attempted = false;
+    try {
+      if (this.shuttingDown) throw new RuntimeError("RUNTIME_INIT_FAILED", "runtime engine is shutting down");
+      if (this.policyTransitionLock) {
+        throw new RuntimeError("RUNTIME_COMPACT_BUSY", `cannot compact session "${key}" while permission policy transition is in flight`);
+      }
+      if (options?.signal?.aborted) {
+        throw new RuntimeError("RUNTIME_TURN_CANCELLED", `compaction for "${key}" was cancelled before dispatch`);
+      }
+      if (this.deleting.has(key) || (this.deleteGenerations.get(key) ?? 0) !== _lifecycleEpochAtEntry) {
+        throw new RuntimeError("RUNTIME_INIT_FAILED", `session "${key}" is being deleted`);
+      }
+      if (await this.getQueueStore().hasPending(key)) {
+        throw new RuntimeError("RUNTIME_COMPACT_BUSY", `cannot compact session "${key}" while queued work is pending`);
+      }
+      attempted = true;
+      return await this.withSession(input, async (client) => {
+        if (client !== existing) {
+          throw new RuntimeError("RUNTIME_COMPACT_UNSUPPORTED", `compact requires the existing warm session for "${key}"`);
+        }
+        if (options?.signal?.aborted) {
+          throw new RuntimeError("RUNTIME_TURN_CANCELLED", `compaction for "${key}" was cancelled before dispatch`);
+        }
+        const status = await client.request<{ availableCommands?: AgentCommand[] }>("status");
+        if (!this.hasCompactCommand(status?.availableCommands)) {
+          throw new RuntimeError("RUNTIME_COMPACT_UNSUPPORTED", `current session "${key}" does not advertise /compact`);
+        }
+        if (options?.signal?.aborted) {
+          throw new RuntimeError("RUNTIME_TURN_CANCELLED", `compaction for "${key}" was cancelled before dispatch`);
+        }
+        let usage: EngineCompactUsage | undefined;
+        const result = await this.runRuntimeTurn(client, input, "/compact", {
+          ...(options?.signal ? { signal: options.signal } : {}),
+          onEvent: (event) => {
+            if (event.type === "prompt.usage" && event.size > 0) {
+              usage = {
+                used: event.used,
+                size: event.size,
+                ...(event.cost ? { cost: event.cost } : {}),
+                ...(event.breakdown ? { breakdown: event.breakdown } : {}),
+              };
+            }
+          },
+        });
+        return { text: result.text, ...(usage ? { usage } : {}) };
+      }, { existingSessionOnly: true });
+    } finally {
+      try {
+        this.decActiveTurn(key);
+      } finally {
+        releaseTurn?.();
+      }
+      if (attempted) {
+        try {
+          if (this.queueStore && await this.queueStore.hasPending(key)) {
+            const latest = this.sessionCatalog.get(key) ?? input;
+            if (latest) this.kickDrain(latest).catch(() => {});
+          } else if (existing.alive && (existing.lifecycle === "idle" || existing.lifecycle === "ready") && !this.hasActiveTurn(key)) {
+            this.scheduleIdleTtl(key, existing);
+          }
+        } catch {}
+      }
+    }
+  }
+
   async setMode(input: EngineSessionInput & { modeId: string }) {
     await this.withSession(input, async (client, agentProcessEnv) => {
       await this.ensureSessionHandle(input, client, agentProcessEnv);
@@ -2439,7 +2628,9 @@ export class RuntimeEngine implements RuntimeEngineContract {
       await this.policyTransitionLock;
     }
     const key = this.sessionKey(input);
-    this.sessionCatalog.set(key, input);
+    // Cancel carries partial identity; never overwrite the launch/ensure identity that
+    // warm-session resolution and compact matching rely on (model/effort/driver/cwd).
+    if (!this.sessionCatalog.has(key)) this.sessionCatalog.set(key, input);
     const client = this.manager?.get(key);
     let cancelledActive = false;
     if (client && client.alive) {

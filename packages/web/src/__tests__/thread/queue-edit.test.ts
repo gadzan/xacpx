@@ -86,6 +86,7 @@ describe("QueueStrip editing affordance", () => {
       queueItemId: "wi_q1",
       turnId: "turn_q1",
       text: "Revised line 1\nRevised line 2",
+      hasAttachments: false,
     }]]);
   });
 });
@@ -160,6 +161,113 @@ describe("ThreadComposer queued message editing", () => {
     expect(wrapper.find('[data-test="composer-queue-edit-banner"]').exists()).toBe(false);
     expect((textarea.element as HTMLTextAreaElement).value).toBe("My unsent draft");
     expect(pane.events.some((event) => event.id === revisedEvent.id)).toBe(true);
+  });
+
+  it("refuses to save an exact /compact queue edit as a message, keeping the item and editable draft", async () => {
+    const { fake, store } = setupStore({
+      "turns.queue.edit": () => {
+        throw new Error("should not save /compact as a queued message");
+      },
+      "turns.compact": () => {
+        throw new Error("should not run compaction from queue editing");
+      },
+    });
+    const wrapper = mount(ThreadComposer, {
+      props: {
+        adapter: adapterFor("session"),
+        store,
+        scope,
+        draftKey: "i1:t1",
+        locale: "en",
+        queue: [makeQueueItem({ id: "wi_q1", turnId: "turn_q1", state: "queued" })],
+        events: [makeEvent("t1", 1, { turnId: "turn_q1", payload: { text: "Original queued prompt", role: "user" } })],
+      },
+    });
+
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    await textarea.setValue("Unsent draft");
+    await wrapper.get('[data-test="queue-edit"]').trigger("click");
+    await nextTick();
+    await textarea.setValue("/compact");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+
+    expect(fake.calls.filter((call) => call.name === "turns.queue.edit")).toHaveLength(0);
+    expect(fake.calls.some((call) => call.name === "turns.compact")).toBe(false);
+    expect(wrapper.emitted("send")).toBeUndefined();
+    expect(wrapper.find('[data-test="composer-queue-edit-banner"]').exists()).toBe(true);
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("/compact");
+    expect(wrapper.get('[data-test="queue-item-wi_q1"]').text()).toContain("Original queued prompt");
+    expect(wrapper.get('[data-test="composer-queue-error"]').text()).toContain("/compact");
+    expect(wrapper.get('[data-test="composer-queue-error"]').text()).toContain("queued message");
+
+    await wrapper.get('[data-test="composer-queue-edit-cancel"]').trigger("click");
+    await nextTick();
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("Unsent draft");
+  });
+
+  it("allows exact /compact edit for a queued message with attachments and keeps ordinary edit RPC semantics", async () => {
+    const revisedEvent = makeEvent("t1", 3, {
+      turnId: "turn_q1",
+      kind: "lifecycle",
+      payload: { action: "message.revised", text: "/compact", revision: 2 },
+    });
+    const { fake, store } = setupStore({
+      "turns.queue.edit": (input) => {
+        const req = input as { queueItemId: string; text: string };
+        return {
+          ok: true,
+          turnId: "turn_q1",
+          queueItemId: req.queueItemId,
+          text: req.text,
+          revision: 2,
+          event: revisedEvent,
+        };
+      },
+      "turns.compact": () => {
+        throw new Error("queue edit must not invoke compaction");
+      },
+    });
+    const wrapper = mount(ThreadComposer, {
+      props: {
+        adapter: adapterFor("session"),
+        store,
+        scope,
+        draftKey: "i1:t1",
+        locale: "en",
+        queue: [makeQueueItem({ id: "wi_q1", turnId: "turn_q1", state: "queued" })],
+        events: [makeEvent("t1", 1, {
+          turnId: "turn_q1",
+          payload: {
+            text: "Queued with an attachment",
+            role: "user",
+            attachments: [{ id: "att-1", filename: "note.txt", mimeType: "text/plain", size: 4, kind: "file", filePath: "thread/att-1/note.txt" }],
+          },
+        })],
+      },
+    });
+
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    await textarea.setValue("Unsent draft");
+    await wrapper.get('[data-test="queue-edit"]').trigger("click");
+    await nextTick();
+    await textarea.setValue("/compact");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+
+    const editCalls = fake.calls.filter((call) => call.name === "turns.queue.edit");
+    expect(editCalls).toHaveLength(1);
+    expect(editCalls[0]!.input).toMatchObject({
+      instanceId: "i1",
+      threadId: "t1",
+      queueItemId: "wi_q1",
+      text: "/compact",
+    });
+    expect(editCalls[0]!.input).not.toHaveProperty("hasAttachments");
+    expect(fake.calls.some((call) => call.name === "turns.compact")).toBe(false);
+    expect(wrapper.emitted("send")).toBeUndefined();
+    expect(wrapper.find('[data-test="composer-queue-edit-banner"]').exists()).toBe(false);
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("Unsent draft");
   });
 
   it("treats unchanged submit and Escape cancel as no-ops that restore the stashed draft", async () => {
