@@ -471,9 +471,10 @@ export class RemoteExecutionHost {
       const cancelMessage = error instanceof Error ? error.message : String(error);
       let stopError: unknown;
       try {
-        if (session.handle) await this.runtime.close(session.handle);
+        if (session.handle) await this.runtime.close(session.handle, { discardPersistentState: true });
         if (this.sessions.get(session.leaseId) === session) this.sessions.delete(session.leaseId);
         session.turn = undefined;
+        await this.store.remove(session.sessionKey);
         await rm(session.mirrorRoot, { recursive: true, force: true }).catch(() => {});
       } catch (caught) {
         stopError = caught;

@@ -159,6 +159,7 @@ interface ExecutionContext {
   effectiveExecutionInstanceId: string;
   abortController: AbortController;
   deferredTurnCancel?: boolean;
+  cancelOutcome?: Promise<{ ok: true; delivered: boolean } | { ok: false; error: unknown }>;
 }
 /** Drains the physical `attempts` queue; route/start settle all invariants in `ctx.threads`. */
 export class TurnScheduler {
@@ -453,6 +454,13 @@ export class TurnScheduler {
       this.markHandoffDelivered(info.thread.id, info.turn.id);
       const result = await this.promptExecution(info);
       if (info.abortController.signal.aborted) {
+        if (!info.deferredTurnCancel && info.cancelOutcome) {
+          const outcome = await info.cancelOutcome;
+          if (!outcome.ok) {
+            await this.settleFailure(claim, { error: outcome.error instanceof Error ? outcome.error.message : String(outcome.error) });
+            return;
+          }
+        }
         if (info.deferredTurnCancel) {
           const beforeCancel = this.latestSeq(info.thread.id);
           this.options.threads.cancel(info.turn.id);
@@ -1006,7 +1014,18 @@ export class TurnScheduler {
     if (exec?.abortController) exec.abortController.abort();
     const target = this.remoteTargetFor(input);
     if (target && this.options.getRemoteTransport?.()) {
-      const result = await this.remoteRouterFor().cancel(this.remoteResolvedSession(input, target));
+      const cancelPromise = this.remoteRouterFor().cancel(this.remoteResolvedSession(input, target));
+      if (exec) {
+        exec.cancelOutcome ??= cancelPromise.then(
+          (result) => {
+            if (!result.cancelled) exec.deferredTurnCancel = true;
+            return { ok: true as const, delivered: result.cancelled };
+          },
+          (error) => ({ ok: false as const, error }),
+        );
+      }
+      const result = await cancelPromise;
+      if (!result.cancelled && exec) exec.deferredTurnCancel = true;
       return result.cancelled;
     }
     try {

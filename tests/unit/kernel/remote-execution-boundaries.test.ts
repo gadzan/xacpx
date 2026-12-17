@@ -64,6 +64,7 @@ class ControlledTransport implements RemoteSessionTransport {
   readonly disconnects = new Set<() => void>();
   readonly sessions = new Map<string, ControlledSession>();
   promptGate?: Promise<void>;
+  cancelGate?: Promise<void>;
   autoDoneOnCancel: boolean;
   failCancel: boolean;
   failClose: boolean;
@@ -127,6 +128,7 @@ class ControlledTransport implements RemoteSessionTransport {
       return { accepted: true, runId } as T;
     }
     if (type === MSG.remoteSessionCancel) {
+      if (this.cancelGate) await this.cancelGate;
       if (this.failCancel) throw new Error("remote cancel request failed");
       const session = this.sessions.get(String(data.leaseId));
       const run = session?.run;
@@ -949,4 +951,87 @@ test("a run-scoped cancel failure after a pending prompt is accepted fails the t
   const settled = snapshot.events.find((event) => event.payload?.action === "turn.settled");
   expect(settled?.payload).toMatchObject({ status: "failed" });
   expect(JSON.stringify(settled?.payload)).toContain("REMOTE_CANCEL_FAILED");
+});
+
+test("idle timeout with a failed cancel closes the old lease and the next turn opens a fresh lease", async () => {
+  const { transport } = await bootBoundary({
+    permissionMode: "approve-all",
+    turnIdleTimeoutSeconds: 0.05,
+    autoDoneOnCancel: false,
+    failCancel: true,
+    behavior: (run) => {
+      if (String(run.payload.text).endsWith("idle-cancel-fail-second")) {
+        run.finishCompleted("recovered after lease invalidation");
+      }
+    },
+  });
+  const { threadId, turnId } = await startRemoteThread(transport, "idle-cancel-fail-first");
+  const first = await waitPromptRun(transport, "idle-cancel-fail-first");
+  await waitTerminal(threadId, turnId, 150);
+  const firstSnapshot = await timeline(threadId);
+  const firstSettled = firstSnapshot.events.find((event) => event.payload?.action === "turn.settled");
+  expect(firstSettled?.payload).toMatchObject({ status: "failed" });
+  const firstResult = JSON.stringify(firstSettled?.payload);
+  expect(firstResult).toContain("timed out");
+  expect(firstResult).toContain("REMOTE_CANCEL_FAILED");
+  expect(firstResult).toContain("lease closed");
+  expect(firstResult).not.toContain("replaced by a newer run");
+  expect(transport.requests.some((entry) => entry.type === MSG.remoteSessionClose && entry.payload.leaseId === first.leaseId)).toBe(true);
+
+  const secondSent = await kernel!.rpc.dispatch("turns.send", {
+    instanceId: INSTANCE_A,
+    threadId,
+    text: "idle-cancel-fail-second",
+    requestId: "idle-cancel-fail-second",
+  }) as { turn: { id: string } };
+  await waitTerminal(threadId, secondSent.turn.id, 200);
+  const second = await waitFor(
+    () => transport.promptRequests().find((entry) => entry.text.endsWith("idle-cancel-fail-second")),
+    "second remote prompt",
+  );
+  expect(second.leaseId).not.toBe(first.leaseId);
+  expect(transport.requests.filter((entry) => entry.type === MSG.remoteSessionOpen)).toHaveLength(2);
+  const secondSnapshot = await timeline(threadId);
+  const secondSettled = secondSnapshot.events.find(
+    (event) => event.payload?.action === "turn.settled"
+      && (event as { turnId?: string }).turnId === secondSent.turn.id,
+  );
+  expect(secondSettled?.payload).toMatchObject({ status: "completed" });
+  expect(JSON.stringify(secondSettled?.payload)).toContain("recovered after lease invalidation");
+});
+
+test("a cancel failure arriving after the remote prompt completed settles the turn failed instead of leaving it running", async () => {
+  const { transport } = await bootBoundary({
+    permissionMode: "approve-all",
+    autoDoneOnCancel: false,
+    failCancel: true,
+  });
+  let releaseCancel: (() => void) | undefined;
+  transport.cancelGate = new Promise<void>((resolveGate) => { releaseCancel = resolveGate; });
+  const { threadId, turnId } = await startRemoteThread(transport, "cancel-fail-after-done");
+  const promptRun = await waitPromptRun(transport, "cancel-fail-after-done");
+  const cancelDispatch = kernel!.rpc.dispatch("turns.cancel", {
+    instanceId: INSTANCE_A,
+    threadId,
+    runId: turnId,
+  });
+  await waitFor(() => transport.requests.some((entry) => entry.type === MSG.remoteSessionCancel), "cancel request started");
+  promptRun.run.finishCompleted("finished before cancel failed");
+  await waitFor(() => promptRun.session.finished === true, "remote prompt completed");
+  await Bun.sleep(30);
+  releaseCancel?.();
+  let cancelError: Error | undefined;
+  try {
+    await cancelDispatch;
+  } catch (caught) {
+    cancelError = caught as Error;
+  }
+  expect(cancelError?.message).toContain("REMOTE_CANCEL_FAILED");
+  await waitTerminal(threadId, turnId, 200);
+  const snapshot = await timeline(threadId);
+  expect(snapshot.events.some((event) => event.kind === "turn.cancelled")).toBe(false);
+  const settled = snapshot.events.find((event) => event.payload?.action === "turn.settled");
+  expect(settled?.payload).toMatchObject({ status: "failed" });
+  expect(JSON.stringify(settled?.payload)).toContain("REMOTE_CANCEL_FAILED");
+  expect(transport.requests.some((entry) => entry.type === MSG.remoteSessionClose)).toBe(true);
 });
