@@ -1974,6 +1974,8 @@ export default {
       addConversationMembersHint: "添加后直接绑定到该成员，由它作为这个角色真实执行。",
       partnerBadge: "伙伴",
       boundBadge: "已绑定",
+      boundPendingBadge: "正在核对成员…",
+      boundUnknownBadge: "成员状态未知",
       boundInvalidBadge: "成员不可用",
       invalidBinding: "绑定已失效：{id} 已不是当前会话的可用成员。应用前请重绑或解除绑定。",
       rebindLabel: "将此角色重绑到可用成员",

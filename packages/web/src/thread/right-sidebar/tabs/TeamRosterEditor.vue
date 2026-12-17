@@ -141,6 +141,7 @@ const membersAuthoritative = computed(() => {
   const pane = props.store.pane(props.scope);
   return Boolean(pane?.membersLoaded) || groupMembers.value.length > 0;
 });
+const membersLoading = computed(() => Boolean(props.scope && props.store.pane(props.scope)?.membersLoading));
 const staleBindings = computed(() => draft.value.filter((entry) => Boolean(entry.memberId && !activeMemberIds.value.has(entry.memberId))));
 
 const leadMember = computed<Member | undefined>(() => (
@@ -1313,7 +1314,12 @@ onBeforeUnmount(onBeforeUnmountCleanup);
                       <span v-else-if="editedIds.has(entry.id)" class="tr-badge">{{ t("team.editor.editedBadge") }}</span>
                       <span v-if="isPartnerEntry(entry)" class="tr-badge">{{ t("team.editor.partnerBadge") }}</span>
                       <span
-                        v-if="entry.memberId && memberBindingAvailable(entry)"
+                        v-if="entry.memberId && !membersAuthoritative"
+                        class="tr-badge tr-badge--pending"
+                        :data-test="membersLoading ? 'team-roster-binding-pending' : 'team-roster-binding-unknown'"
+                      >{{ t(membersLoading ? "team.editor.boundPendingBadge" : "team.editor.boundUnknownBadge") }}</span>
+                      <span
+                        v-else-if="entry.memberId && memberBindingAvailable(entry)"
                         class="tr-badge tr-badge--bound"
                         data-test="team-roster-bound"
                       >{{ t("team.editor.boundBadge") }}</span>

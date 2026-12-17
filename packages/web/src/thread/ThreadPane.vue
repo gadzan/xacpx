@@ -597,17 +597,19 @@ function inspectMember(): void {
  *  fetched 2–3× for one opening. */
 const groupExtrasInFlight = new Map<string, { members?: Promise<unknown>; policy?: Promise<unknown> }>();
 function loadGroupExtrasOnce(): void {
-  const key = `${props.scope.instanceId}:${props.scope.threadId}`;
+  const scope = props.scope;
+  const pane = store.pane(scope);
+  const key = `${scope.instanceId}:${scope.threadId}`;
   const entry = groupExtrasInFlight.get(key) ?? {};
   groupExtrasInFlight.set(key, entry);
-  if (adapter.value.capabilities.participants && groupLike.value && !entry.members) {
-    entry.members = store.loadMembers(props.scope).catch(() => {});
+  if (adapter.value.capabilities.participants && groupLike.value && !entry.members && !pane?.membersLoaded && !pane?.membersLoading) {
+    entry.members = store.loadMembers(scope).catch(() => {});
     void entry.members.finally(() => {
       if (groupExtrasInFlight.get(key) === entry) groupExtrasInFlight.delete(key);
     });
   }
-  if (adapter.value.capabilities.policies && groupLike.value && !entry.policy) {
-    entry.policy = store.loadPolicy(props.scope).catch(() => {});
+  if (adapter.value.capabilities.policies && groupLike.value && !entry.policy && !pane?.policy) {
+    entry.policy = store.loadPolicy(scope).catch(() => {});
     void entry.policy.finally(() => {
       if (groupExtrasInFlight.get(key) === entry) groupExtrasInFlight.delete(key);
     });
@@ -661,6 +663,16 @@ const resolveParentKind = async (): Promise<void> => {
     parentResolution.value = null;
   }
 };
+
+// The pane refresh can finish before another caller's thread read (for
+// example the Team panel's cold-restore load) lands. Load group extras when
+// the group kind actually becomes available instead of only once in refresh().
+watch(
+  () => (groupLike.value && (adapter.value.capabilities.participants || adapter.value.capabilities.policies) ? kind.value : null),
+  (availableKind) => {
+    if (availableKind) loadGroupExtrasOnce();
+  },
+);
 
 onMounted(() => {
   // The active transcript owns scrolling. Add the mobile prelude before its first

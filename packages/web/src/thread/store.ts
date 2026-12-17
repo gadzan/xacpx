@@ -141,6 +141,7 @@ export interface ThreadPaneState {
    *  binding may only be judged stale after this is true; before that an empty
    *  list is merely "not loaded yet", not proof the member is gone. */
   membersLoaded: boolean;
+  membersLoading: boolean;
   policy: Policy | null;
   runs: Turn[];
   runsNextCursor?: string;
@@ -329,6 +330,7 @@ function createPane(scope: ThreadScope): ThreadPaneState {
     interactionDrafts: {},
     members: [],
     membersLoaded: false,
+    membersLoading: false,
     policy: null,
     runs: [],
     runsNextCursor: undefined,
@@ -1065,6 +1067,7 @@ export function createThreadEngine(client: ThreadClient) {
       p.interactionDrafts = {};
       p.members = [];
       p.membersLoaded = false;
+      p.membersLoading = false;
       p.policy = null;
       p.runs = [];
       p.runsNextCursor = undefined;
@@ -2210,6 +2213,7 @@ export function createThreadEngine(client: ThreadClient) {
     const p = ensurePane(scope);
     const epoch = ++p.epochs.members;
     const account = accountEpoch;
+    p.membersLoading = true;
     try {
       const result = await client.rpc["participants.list"]({ ...scope });
       if (p.epochs.members === epoch && account === accountEpoch) {
@@ -2220,6 +2224,8 @@ export function createThreadEngine(client: ThreadClient) {
     } catch (error) {
       if (p.epochs.members === epoch && account === accountEpoch) p.error = errorMessage(error);
       throw error;
+    } finally {
+      if (p.epochs.members === epoch && account === accountEpoch) p.membersLoading = false;
     }
   }
 

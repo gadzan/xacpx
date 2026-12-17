@@ -103,6 +103,7 @@ interface SetupOptions {
   retryDeferred?: ReturnType<typeof deferred<unknown>>;
   conflictOnce?: boolean;
   remoteInstances?: Array<ReturnType<typeof makeRuntimeStatus>>;
+  seedPaneThread?: boolean;
 }
 
 function setup(options: SetupOptions = {}) {
@@ -249,9 +250,11 @@ function setup(options: SetupOptions = {}) {
   };
   const fake = fakeClient(handlers);
   const store = createThreadEngine(fake.client);
-  for (const [key, thread] of threads) {
-    const [instanceId, ...rest] = key.split(":");
-    store.ensurePane({ instanceId, threadId: rest.join(":") }).thread = thread;
+  if (options.seedPaneThread !== false) {
+    for (const [key, thread] of threads) {
+      const [instanceId, ...rest] = key.split(":");
+      store.ensurePane({ instanceId, threadId: rest.join(":") }).thread = thread;
+    }
   }
   if (options.members) {
     store.pane(scope)!.members = options.members;
@@ -1405,8 +1408,9 @@ describe("fused task cancel and retry", () => {
     await openTeam(wrapper);
     await vi.waitFor(() => expect(memberCalls).toBe(1));
 
-    // Members have not loaded yet: a saved binding must not look broken or be dropped.
-    expect(wrapper.find('[data-test="team-roster-bound"]').exists()).toBe(true);
+    // Members are still being checked: the saved binding is neither confirmed nor rejected.
+    expect(wrapper.find('[data-test="team-roster-binding-pending"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="team-roster-bound"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="team-roster-invalid-binding"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="team-roster-invalid-binding-badge"]').exists()).toBe(false);
     await wrapper.get('[data-test="team-roster-responsibility-dev"]').setValue("Builds carefully");
@@ -1423,7 +1427,8 @@ describe("fused task cancel and retry", () => {
     await settle();
     expect(memberCalls).toBeGreaterThanOrEqual(2);
     if (!wrapper.find('[data-test="team-roster"]').exists()) await openTeam(wrapper);
-    expect(wrapper.find('[data-test="team-roster-bound"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="team-roster-binding-pending"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="team-roster-bound"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="team-roster-invalid-binding"]').exists()).toBe(false);
     oldMembers.resolve({ members: [lead, dev] });
     await settle();
@@ -1442,6 +1447,95 @@ describe("fused task cancel and retry", () => {
     await wrapper.get('[data-test="team-roster-rebind-dev"]').setValue("mb-lead");
     await settle();
     expect(wrapper.find('[data-test="team-roster-invalid-binding"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("loads group members when a concurrent thread read wins the refresh race", async () => {
+    const lead = makeMember("t1", { id: "mb-lead", profileId: "pf-lead", role: "lead" });
+    const dev = makeMember("t1", { id: "mock2", profileId: "pf-dev", role: "member" });
+    const firstThread = deferred<{ thread: Thread }>();
+    const secondThread = deferred<{ thread: Thread }>();
+    const members = deferred<{ members: Member[] }>();
+    let threadCalls = 0;
+    let memberCalls = 0;
+    const fixture = setup({
+      kind: "group",
+      seedPaneThread: false,
+      settings: {
+        teamMode: true,
+        teamRoster: [{
+          id: "dev",
+          title: "Developer",
+          responsibility: "Builds",
+          memberId: "mock2",
+        }],
+      },
+    });
+    const thread = fixture.threads.get("i1:t1")!;
+    fixture.handlers["threads.get"] = () => {
+      threadCalls += 1;
+      return threadCalls === 1 ? firstThread.promise : secondThread.promise;
+    };
+    fixture.handlers["participants.list"] = () => {
+      memberCalls += 1;
+      return members.promise;
+    };
+    const wrapper = await mountShell(fixture, { autoLoad: true });
+    await vi.waitFor(() => expect(threadCalls).toBe(1));
+
+    // The Team panel's cold-restore path also calls loadThread when the pane has
+    // no thread yet, superseding the pane refresh's in-flight epoch.
+    const teamLoad = fixture.store.loadThread(scope);
+    await vi.waitFor(() => expect(threadCalls).toBe(2));
+    firstThread.resolve({ thread });
+    await settle();
+    await settle();
+    expect(memberCalls).toBe(0);
+
+    // When the winning thread read lands later, the group's members still load.
+    secondThread.resolve({ thread });
+    await teamLoad;
+    await settle();
+    await settle();
+    await vi.waitFor(() => expect(memberCalls).toBe(1));
+    await openTeam(wrapper);
+    await settle();
+    await vi.waitFor(() => expect(wrapper.find('[data-test="team-roster"]').exists()).toBe(true));
+    expect(wrapper.find('[data-test="team-roster-binding-pending"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="team-roster-bound"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-roster-invalid-binding"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-roster-invalid-binding-badge"]').exists()).toBe(false);
+
+    members.resolve({ members: [lead, dev] });
+    await settle();
+    await settle();
+    await vi.waitFor(() => expect(wrapper.find('[data-test="team-roster-bound"]').exists()).toBe(true));
+    expect(wrapper.find('[data-test="team-roster-binding-pending"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-roster-invalid-binding"]').exists()).toBe(false);
+    expect(memberCalls).toBe(1);
+    wrapper.unmount();
+  });
+
+  it("shows membership unknown instead of bound or invalid when no authoritative read is in flight", async () => {
+    const fixture = setup({
+      kind: "group",
+      settings: {
+        teamMode: true,
+        teamRoster: [{
+          id: "dev",
+          title: "Developer",
+          responsibility: "Builds",
+          memberId: "mock2",
+        }],
+      },
+    });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    expect(wrapper.find('[data-test="team-roster-binding-unknown"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="team-roster-binding-pending"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-roster-bound"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-roster-invalid-binding"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-roster-invalid-binding-badge"]').exists()).toBe(false);
     wrapper.unmount();
   });
 });

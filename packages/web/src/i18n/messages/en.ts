@@ -1981,6 +1981,8 @@ export default {
       addConversationMembersHint: "Adding binds the role directly to that member; the Lead runs it as that member.",
       partnerBadge: "Partner",
       boundBadge: "Bound",
+      boundPendingBadge: "Checking membership…",
+      boundUnknownBadge: "Membership unknown",
       boundInvalidBadge: "Member unavailable",
       invalidBinding: "Binding unavailable: {id} is no longer an active member. Rebind or remove the binding before applying.",
       rebindLabel: "Rebind this role to an active member",
