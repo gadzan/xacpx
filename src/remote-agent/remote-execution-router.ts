@@ -37,15 +37,32 @@ export class RemoteExecutionRouter implements SessionTransport {
 
   constructor(private readonly options: RemoteExecutionRouterOptions) {}
 
-  private target(session: ResolvedSession): string {
-    return session.executionInstanceId ?? this.options.getLocalInstanceId();
+  private isLocalTarget(session: ResolvedSession): boolean {
+    const id = session.executionInstanceId;
+    return !id || id === "local" || id === this.options.getLocalInstanceId();
   }
 
-  private transport(session: ResolvedSession): SessionTransport {
-    const target = this.target(session);
-    if (!session.executionInstanceId || target === this.options.getLocalInstanceId()) {
-      return this.options.localTransport;
+  private target(session: ResolvedSession): string {
+    const id = session.executionInstanceId;
+    if (!id || id === "local") return this.options.getLocalInstanceId();
+    return id;
+  }
+
+  private localSession(session: ResolvedSession): ResolvedSession {
+    if (!session.executionInstanceId) return session;
+    const { executionInstanceId: _ignored, ...local } = session;
+    return local;
+  }
+
+  private route(session: ResolvedSession): { transport: SessionTransport; session: ResolvedSession } {
+    if (this.isLocalTarget(session)) {
+      return { transport: this.options.localTransport, session: this.localSession(session) };
     }
+    return { transport: this.remoteTransport(session), session };
+  }
+
+  private remoteTransport(session: ResolvedSession): SessionTransport {
+    const target = this.target(session);
     if (session.executionPolicy) {
       throw new Error("REMOTE_EXECUTION_POLICY_UNSUPPORTED: enforced execution policies require a local executor");
     }
@@ -65,12 +82,6 @@ export class RemoteExecutionRouter implements SessionTransport {
     this.remote.set(target, transport);
     this.remoteClients.set(target, client);
     return transport;
-  }
-
-  private transportForInstance(instanceId: string | undefined, fallback: ResolvedSession): SessionTransport {
-    return instanceId === undefined
-      ? this.options.localTransport
-      : this.transport({ ...fallback, executionInstanceId: instanceId });
   }
 
   async listRemoteAgents(instanceId: string): Promise<Array<{ name: string; driver?: string }>> {
@@ -93,21 +104,25 @@ export class RemoteExecutionRouter implements SessionTransport {
   }
 
   async prepareSessionCommands(session: ResolvedSession): Promise<AgentCommand[] | undefined> {
-    return await this.transport(session).prepareSessionCommands?.(session);
+    const { transport, session: target } = this.route(session);
+    return await transport.prepareSessionCommands?.(target);
   }
 
   async ensureSession(session: ResolvedSession, onProgress?: (progress: EnsureSessionProgress) => void): Promise<void> {
-    await this.transport(session).ensureSession(session, onProgress);
+    const { transport, session: target } = this.route(session);
+    await transport.ensureSession(target, onProgress);
   }
 
   async tailSessionHistory(session: ResolvedSession, lines: number): Promise<{ text: string }> {
-    return await this.transport(session).tailSessionHistory(session, lines);
+    const { transport, session: target } = this.route(session);
+    return await transport.tailSessionHistory(target, lines);
   }
 
   async readNativeHistory(session: ResolvedSession, limit?: number): Promise<{ messages: Awaited<ReturnType<NonNullable<SessionTransport["readNativeHistory"]>>>["messages"] }> {
-    const read = this.transport(session).readNativeHistory;
+    const { transport, session: target } = this.route(session);
+    const read = transport.readNativeHistory;
     if (!read) throw new Error("the selected transport does not expose native history");
-    return await read.call(this.transport(session), session, limit);
+    return await read.call(transport, target, limit);
   }
 
   async prompt(
@@ -117,53 +132,60 @@ export class RemoteExecutionRouter implements SessionTransport {
     replyContext?: Parameters<SessionTransport["prompt"]>[3],
     options?: PromptOptions,
   ): Promise<{ text: string }> {
-    return await this.transport(session).prompt(session, text, reply, replyContext, options);
+    const { transport, session: target } = this.route(session);
+    return await transport.prompt(target, text, reply, replyContext, options);
   }
 
   async injectMessage(session: ResolvedSession, input: SessionMessageInput): Promise<SessionMessageReceipt> {
-    const inject = this.transport(session).injectMessage;
+    const { transport, session: target } = this.route(session);
+    const inject = transport.injectMessage;
     if (!inject) throw new Error("the selected transport does not support message injection");
-    return await inject.call(this.transport(session), session, input);
+    return await inject.call(transport, target, input);
   }
 
   async setMode(session: ResolvedSession, modeId: string): Promise<void> {
-    await this.transport(session).setMode(session, modeId);
+    const { transport, session: target } = this.route(session);
+    await transport.setMode(target, modeId);
   }
 
   async setModel(session: ResolvedSession, modelId: string): Promise<void> {
-    const set = this.transport(session).setModel;
+    const { transport, session: target } = this.route(session);
+    const set = transport.setModel;
     if (!set) throw new Error("the selected transport does not support switching models");
-    await set.call(this.transport(session), session, modelId);
+    await set.call(transport, target, modelId);
   }
 
   async getSessionModel(session: ResolvedSession, options?: { refresh?: boolean }): Promise<SessionModelState> {
-    const get = this.transport(session).getSessionModel;
+    const { transport, session: target } = this.route(session);
+    const get = transport.getSessionModel;
     if (!get) throw new Error("the selected transport does not expose model state");
-    return await get.call(this.transport(session), session, options);
+    return await get.call(transport, target, options);
   }
 
   async setSessionEffort(session: ResolvedSession, effort: string): Promise<void> {
-    const set = this.transport(session).setSessionEffort;
+    const { transport, session: target } = this.route(session);
+    const set = transport.setSessionEffort;
     if (!set) throw new Error("the selected transport does not support setting reasoning effort");
-    await set.call(this.transport(session), session, effort);
+    await set.call(transport, target, effort);
   }
 
   async getSessionEffort(session: ResolvedSession): Promise<SessionEffortState> {
-    const get = this.transport(session).getSessionEffort;
+    const { transport, session: target } = this.route(session);
+    const get = transport.getSessionEffort;
     if (!get) throw new Error("the selected transport does not expose reasoning effort");
-    return await get.call(this.transport(session), session);
+    return await get.call(transport, target);
   }
 
   async probeAgentCapabilities(input: AgentCapabilityProbeRequest): Promise<AgentCapabilityProbeResult> {
     const transport = input.executionInstanceId
-      ? this.transportForInstance(input.executionInstanceId, {
+      ? this.route({
           alias: input.agent,
           agent: input.agent,
           workspace: input.cwd,
           transportSession: input.agent,
           cwd: input.cwd,
           executionInstanceId: input.executionInstanceId,
-        })
+        }).transport
       : this.options.localTransport;
     const probe = transport.probeAgentCapabilities;
     if (!probe) throw new Error("the selected transport does not support capability probes");
@@ -171,11 +193,13 @@ export class RemoteExecutionRouter implements SessionTransport {
   }
 
   async cancel(session: ResolvedSession): Promise<{ cancelled: boolean; message: string }> {
-    return await this.transport(session).cancel(session);
+    const { transport, session: target } = this.route(session);
+    return await transport.cancel(target);
   }
 
   async hasSession(session: ResolvedSession): Promise<boolean> {
-    return await this.transport(session).hasSession(session);
+    const { transport, session: target } = this.route(session);
+    return await transport.hasSession(target);
   }
 
   async listAgentSessions(query: AgentSessionListQuery): Promise<AgentSessionListResult | undefined> {
@@ -183,35 +207,42 @@ export class RemoteExecutionRouter implements SessionTransport {
   }
 
   async resumeAgentSession(session: ResolvedSession, agentSessionId: string): Promise<void> {
-    const resume = this.transport(session).resumeAgentSession;
+    const { transport, session: target } = this.route(session);
+    const resume = transport.resumeAgentSession;
     if (!resume) throw new Error("the selected transport does not support native resume");
-    await resume.call(this.transport(session), session, agentSessionId);
+    await resume.call(transport, target, agentSessionId);
   }
 
   async removeSession(session: ResolvedSession): Promise<void> {
-    await this.transport(session).removeSession?.(session);
+    const { transport, session: target } = this.route(session);
+    await transport.removeSession?.(target);
   }
 
   async deleteSession(session: ResolvedSession): Promise<void> {
-    await this.transport(session).deleteSession?.(session);
+    const { transport, session: target } = this.route(session);
+    await transport.deleteSession?.(target);
   }
 
   async releaseLogicalSession(session: ResolvedSession): Promise<void> {
-    const release = this.transport(session).releaseLogicalSession;
-    if (release) await release.call(this.transport(session), session);
+    const { transport, session: target } = this.route(session);
+    const release = transport.releaseLogicalSession;
+    if (release) await release.call(transport, target);
   }
 
   async freeWarmProcess(session: ResolvedSession): Promise<void> {
-    const free = this.transport(session).freeWarmProcess;
-    if (free) await free.call(this.transport(session), session);
+    const { transport, session: target } = this.route(session);
+    const free = transport.freeWarmProcess;
+    if (free) await free.call(transport, target);
   }
 
   async isSessionWarm(session: ResolvedSession): Promise<boolean> {
-    return await this.transport(session).isSessionWarm?.(session) ?? false;
+    const { transport, session: target } = this.route(session);
+    return await transport.isSessionWarm?.(target) ?? false;
   }
 
   async getAgentSessionId(session: ResolvedSession): Promise<string | undefined> {
-    return await this.transport(session).getAgentSessionId?.(session);
+    const { transport, session: target } = this.route(session);
+    return await transport.getAgentSessionId?.(target);
   }
 
   async updatePermissionPolicy(policy: Parameters<NonNullable<SessionTransport["updatePermissionPolicy"]>>[0]): Promise<void> {

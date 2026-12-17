@@ -1505,7 +1505,15 @@ export class RuntimeEngine implements RuntimeEngineContract {
   private physicalFenceKeyForInput(input: EngineSessionInput): string {
     return physicalFenceKeyForSession(input);
   }
+  private assertLocalExecutionTarget(input: EngineSessionInput): void {
+    if (!input.executionInstanceId) return;
+    throw new RuntimeError(
+      "RUNTIME_ENGINE_UNSUPPORTED",
+      `remote-execution-unsupported: execution instance "${input.executionInstanceId}" requires a remote runtime transport`,
+    );
+  }
   private async withSession<T>(input: EngineSessionInput, run: (client: RuntimeSession, agentProcessEnv: Record<string, string> | undefined) => Promise<T>): Promise<T> {
+    this.assertLocalExecutionTarget(input);
     const key = this.sessionKey(input);
     const _lifecycleEpochAtEntry = this.deleteGenerations.get(key) ?? 0;
     if (this.policyTransitionLock) {
@@ -1870,6 +1878,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
   }
 
   async hasSession(input: EngineSessionInput): Promise<{ exists: boolean }> {
+    this.assertLocalExecutionTarget(input);
     // Record lookup must NOT heat a cold session (plan §39).
     const key = this.sessionKey(input);
     if (this.manager?.isWarm(key)) {
@@ -1895,6 +1904,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
   }
 
   async tailSessionHistory(input: EngineSessionInput & { lines: number }): Promise<{ text: string }> {
+    this.assertLocalExecutionTarget(input);
     const recordId = await this.resolveRecordId(input);
     if (!recordId) return { text: "" };
     let record: AcpSessionRecord | undefined;
@@ -2031,6 +2041,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
   }
 
   async ensureSession(input: EngineSessionInput): Promise<Record<string, never>> {
+    this.assertLocalExecutionTarget(input);
     this.sessionCatalog.set(this.sessionKey(input), input);
     await this.withEnsuredSession(input, async () => ({}));
     // PR6: after ensure, if durable queue has pending items (bridge restart recovery), kick drain
@@ -2043,6 +2054,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
   }
 
   async resumeAgentSession(input: EngineSessionInput & { agentSessionId: string }): Promise<Record<string, never>> {
+    this.assertLocalExecutionTarget(input);
     this.sessionCatalog.set(this.sessionKey(input), input);
     await this.withEnsuredSession(input, async () => ({}), { resumeSessionId: input.agentSessionId });
     return {};
@@ -2052,6 +2064,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
     onEvent?: (event: EnginePromptStreamEvent) => void,
   ): Promise<{ text: string }> {
     if (this.shuttingDown) throw new RuntimeError("RUNTIME_INIT_FAILED", "runtime engine is shutting down");
+    this.assertLocalExecutionTarget(input);
     const key = this.sessionKey(input);
     const _lifecycleEpochAtEntry = this.deleteGenerations.get(key) ?? 0;
     if (this.policyTransitionLock) {
@@ -2141,6 +2154,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
     }
   }
   async injectMessage(input: EngineInjectInput): Promise<{ status: "queued"; modeUsed: "queue"; queueItemId: string }> {
+    this.assertLocalExecutionTarget(input);
     this.assertPermissionPlaneHealthy();
     if (this.shuttingDown) throw new RuntimeError("RUNTIME_INIT_FAILED", "runtime engine is shutting down");
     const key = this.sessionKey(input);
@@ -2245,6 +2259,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
   }
 
   async getSessionModel(input: EngineSessionInput): Promise<SessionModelState> {
+    this.assertLocalExecutionTarget(input);
     if (input.refresh) {
       const snapshot = await this.readSessionMetadata(input);
       return { current: snapshot.model, available: snapshot.availableModels ?? [] };
@@ -2287,6 +2302,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
   }
 
   async getSessionEffort(input: EngineSessionInput): Promise<SessionEffortState> {
+    this.assertLocalExecutionTarget(input);
     if (input.refresh) {
       const snapshot = await this.readSessionMetadata(input);
       return { current: snapshot.effort, available: snapshot.availableEfforts ?? [] };
@@ -2417,6 +2433,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
     this.sessionMetadataCache.set(sessionKey, { ...entry, refreshedAt: 0 });
   }
   async cancel(input: EngineSessionInput): Promise<{ cancelled: boolean; message: string }> {
+    this.assertLocalExecutionTarget(input);
     // Admission gate: wait for any in-flight policy transition (plan §32)
     if (this.policyTransitionLock) {
       await this.policyTransitionLock;
@@ -2439,6 +2456,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
     return { cancelled: false, message: "cancel delivered to runtime session" };
   }
   async removeSession(input: EngineSessionInput): Promise<Record<string, never>> {
+    this.assertLocalExecutionTarget(input);
     // Soft close (CLI `sessions close` parity, proven in runtime-close-parity.test.ts):
     // terminate the warm session, mark the persistent record closed (history
     // preserved, journal preserved), and verify physical ownership quiesced.
@@ -2515,6 +2533,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
   }
 
   async deleteSession(input: EngineSessionInput): Promise<Record<string, never>> {
+    this.assertLocalExecutionTarget(input);
     if (this.shuttingDown) throw new RuntimeError("RUNTIME_INIT_FAILED", "runtime engine is shutting down");
     // Admission gate: wait for any in-flight policy transition
     if (this.policyTransitionLock) {
@@ -2781,6 +2800,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
   }
 
   async freeWarmProcess(input: EngineSessionInput): Promise<Record<string, never>> {
+    this.assertLocalExecutionTarget(input);
     const key = this.sessionKey(input);
     this.dropSessionMetadata(key);
     this.sessionCatalog.set(key, input);
@@ -2842,6 +2862,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
    * Never unlinks record files or tombstones.
    */
   async releaseLogicalSession(input: EngineSessionInput): Promise<Record<string, never>> {
+    this.assertLocalExecutionTarget(input);
     if (this.shuttingDown) throw new RuntimeError("RUNTIME_INIT_FAILED", "runtime engine is shutting down");
     if (this.policyTransitionLock) {
       await this.policyTransitionLock;
@@ -2934,6 +2955,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
   }
 
   async isSessionWarm(input: EngineSessionInput): Promise<{ warm: boolean }> {
+    this.assertLocalExecutionTarget(input);
     const key = this.sessionKey(input);
     return { warm: this.manager?.isWarm(key) === true };
   }
