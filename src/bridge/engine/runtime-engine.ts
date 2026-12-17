@@ -18,7 +18,7 @@ import type {
   SessionModelState,
 } from "../../transport/types";
 import type { NonInteractivePermissions, PermissionMode } from "../../config/types";
-import type { RuntimeEngineContract, EngineInjectInput, EngineListInput, EnginePromptInput, EnginePromptStreamEvent, EngineSessionInput, EngineCompactResult, EngineCompactUsage, EngineWarmSessionQuery, EngineCompactInspection } from "./runtime-engine-contract";
+import type { RuntimeEngineContract, EngineInjectInput, EngineListInput, EnginePromptInput, EnginePromptStreamEvent, EngineSessionInput, EngineCompactOptions, EngineCompactResult, EngineCompactUsage, EngineWarmSessionQuery, EngineCompactInspection } from "./runtime-engine-contract";
 import type { PlanEntry, ToolUseEvent, ToolUseKind, ToolUseStatus } from "../../channels/types.js";
 import { formatToolUseEventForText } from "../../transport/tool-use-text-format.js";
 import { summarizeToolInput, summarizeToolOutput } from "../../transport/tool-summary.js";
@@ -852,9 +852,12 @@ export class RuntimeEngine implements RuntimeEngineContract {
     client: RuntimeSession,
     input: EngineSessionInput,
     text: string,
-    options: { onEvent?: (event: EnginePromptStreamEvent) => void; media?: PromptMediaInput; toolEventMode?: string; toolEvents?: boolean; interactionId?: string },
+    options: { onEvent?: (event: EnginePromptStreamEvent) => void; media?: PromptMediaInput; toolEventMode?: string; toolEvents?: boolean; interactionId?: string; signal?: AbortSignal },
   ): Promise<{ text: string }> {
     const key = this.sessionKey(input);
+    if (options.signal?.aborted) {
+      throw new RuntimeError("RUNTIME_TURN_CANCELLED", "operation was cancelled before dispatch");
+    }
     const toolEventMode = options.toolEventMode ?? (options.toolEvents ? "structured" : "text");
     const renderText = toolEventMode === "text" || toolEventMode === "both";
     const renderStructured = toolEventMode === "structured" || toolEventMode === "both" || options.toolEvents === true;
@@ -908,6 +911,9 @@ export class RuntimeEngine implements RuntimeEngineContract {
           armIdleTimeout();
         })
         : undefined;
+      if (options.signal?.aborted) {
+        throw new RuntimeError("RUNTIME_TURN_CANCELLED", "operation was cancelled before dispatch");
+      }
       request = client.request<{ result: XacpxTurnResult; finalText: string }>(
         "prompt",
         {
@@ -2290,13 +2296,16 @@ export class RuntimeEngine implements RuntimeEngineContract {
     }
   }
 
-  async compact(input: EngineSessionInput): Promise<EngineCompactResult> {
+  async compact(input: EngineSessionInput, options?: EngineCompactOptions): Promise<EngineCompactResult> {
     this.assertPermissionPlaneHealthy();
     this.assertLocalExecutionTarget(input);
     if (this.shuttingDown) throw new RuntimeError("RUNTIME_INIT_FAILED", "runtime engine is shutting down");
     if (this.lifecycle !== "started") throw new RuntimeError("RUNTIME_INIT_FAILED", "runtime engine is not started");
     const key = this.sessionKey(input);
     const _lifecycleEpochAtEntry = this.deleteGenerations.get(key) ?? 0;
+    if (options?.signal?.aborted) {
+      throw new RuntimeError("RUNTIME_TURN_CANCELLED", `compaction for "${key}" was cancelled before dispatch`);
+    }
     if (this.policyTransitionLock) {
       throw new RuntimeError("RUNTIME_COMPACT_BUSY", `cannot compact session "${key}" while permission policy transition is in flight`);
     }
@@ -2337,6 +2346,9 @@ export class RuntimeEngine implements RuntimeEngineContract {
       if (this.policyTransitionLock) {
         throw new RuntimeError("RUNTIME_COMPACT_BUSY", `cannot compact session "${key}" while permission policy transition is in flight`);
       }
+      if (options?.signal?.aborted) {
+        throw new RuntimeError("RUNTIME_TURN_CANCELLED", `compaction for "${key}" was cancelled before dispatch`);
+      }
       if (this.deleting.has(key) || (this.deleteGenerations.get(key) ?? 0) !== _lifecycleEpochAtEntry) {
         throw new RuntimeError("RUNTIME_INIT_FAILED", `session "${key}" is being deleted`);
       }
@@ -2348,12 +2360,19 @@ export class RuntimeEngine implements RuntimeEngineContract {
         if (client !== existing) {
           throw new RuntimeError("RUNTIME_COMPACT_UNSUPPORTED", `compact requires the existing warm session for "${key}"`);
         }
+        if (options?.signal?.aborted) {
+          throw new RuntimeError("RUNTIME_TURN_CANCELLED", `compaction for "${key}" was cancelled before dispatch`);
+        }
         const status = await client.request<{ availableCommands?: AgentCommand[] }>("status");
         if (!this.hasCompactCommand(status?.availableCommands)) {
           throw new RuntimeError("RUNTIME_COMPACT_UNSUPPORTED", `current session "${key}" does not advertise /compact`);
         }
+        if (options?.signal?.aborted) {
+          throw new RuntimeError("RUNTIME_TURN_CANCELLED", `compaction for "${key}" was cancelled before dispatch`);
+        }
         let usage: EngineCompactUsage | undefined;
         const result = await this.runRuntimeTurn(client, input, "/compact", {
+          ...(options?.signal ? { signal: options.signal } : {}),
           onEvent: (event) => {
             if (event.type === "prompt.usage" && event.size > 0) {
               usage = {
@@ -2609,7 +2628,9 @@ export class RuntimeEngine implements RuntimeEngineContract {
       await this.policyTransitionLock;
     }
     const key = this.sessionKey(input);
-    this.sessionCatalog.set(key, input);
+    // Cancel carries partial identity; never overwrite the launch/ensure identity that
+    // warm-session resolution and compact matching rely on (model/effort/driver/cwd).
+    if (!this.sessionCatalog.has(key)) this.sessionCatalog.set(key, input);
     const client = this.manager?.get(key);
     let cancelledActive = false;
     if (client && client.alive) {

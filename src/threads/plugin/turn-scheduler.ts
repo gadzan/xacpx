@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isAbsolute, resolve as resolvePath } from "node:path";
-import type { EngineCompactResult, EnginePromptInput, EngineSessionInput } from "../../bridge/engine/runtime-engine-contract";
+import type { EngineCompactOptions, EngineCompactResult, EnginePromptInput, EngineSessionInput } from "../../bridge/engine/runtime-engine-contract";
 import { rememberAgentCommands } from "../../kernel/agent-command-cache";
 import { validateTurnAttachmentPaths } from "../attachment-guard";
 import { getAgentTemplate } from "../../config/agent-templates";
@@ -109,7 +109,7 @@ export interface SchedulerRuntime {
   ensureSession?(input: EngineSessionInput): Promise<unknown>;
   resumeAgentSession?(input: EngineSessionInput & { agentSessionId: string }): Promise<unknown>;
   prompt(input: EnginePromptInput, onEvent?: (event: unknown) => void): Promise<{ text: string }>;
-  compact?(input: EngineSessionInput): Promise<EngineCompactResult>;
+  compact?(input: EngineSessionInput, options?: EngineCompactOptions): Promise<EngineCompactResult>;
   resolveWarmSession?(query: import("../../bridge/engine/runtime-engine-contract").EngineWarmSessionQuery): Promise<{ matches: EngineSessionInput[] }>;
   inspectCompact?(input: EngineSessionInput): Promise<import("../../bridge/engine/runtime-engine-contract").EngineCompactInspection>;
   cancel?(input: EngineSessionInput): Promise<unknown>;
@@ -173,7 +173,7 @@ export class TurnScheduler {
   private readonly active = new Set<Promise<void>>();
   private readonly claims = new Map<string, Claim>();
   private readonly contexts = new Map<string, ExecutionContext>();
-  private readonly compactions = new Map<string, { threadId: string; clearEpoch: number; input: EngineSessionInput }>();
+  private readonly compactions = new Map<string, { threadId: string; clearEpoch: number; memberId: string; input: EngineSessionInput; controller: AbortController }>();
   private compactionSeq = 0;
   private readonly pending = new Map<string, {
     threadId: string;
@@ -220,7 +220,7 @@ export class TurnScheduler {
       this.resolvePending(info.thread.id, info.turn.id);
       await this.cancelRuntime(info);
     }));
-    await Promise.allSettled([...this.compactions.values()].map((operation) => this.cancelCompaction(operation.input)));
+    await Promise.allSettled([...this.compactions.values()].map((operation) => this.cancelCompaction(operation)));
     await Promise.race([
       Promise.allSettled([...this.active]),
       new Promise<void>((resolve) => { const timer = setTimeout(resolve, 250); timer.unref?.(); }),
@@ -323,26 +323,30 @@ export class TurnScheduler {
     }
     await Promise.allSettled([...this.compactions.values()]
       .filter((operation) => operation.threadId === threadId && operation.clearEpoch < olderThanEpoch)
-      .map((operation) => this.cancelCompaction(operation.input)));
+      .map((operation) => this.cancelCompaction(operation)));
   }
 
-  /** Register a compaction so existing clear/archive cancellation can reach its session. */
-  registerCompaction(input: { threadId: string; clearEpoch: number; input: EngineSessionInput }): () => void {
+  /** Register a compaction so existing clear/archive cancellation can reach its session and dispatch gate. */
+  registerCompaction(input: { threadId: string; clearEpoch: number; memberId: string; input: EngineSessionInput }): { signal: AbortSignal; unregister: () => void } {
     const token = `${input.threadId}:${++this.compactionSeq}`;
-    this.compactions.set(token, input);
-    return () => { this.compactions.delete(token); };
+    const controller = new AbortController();
+    this.compactions.set(token, { ...input, controller });
+    return { signal: controller.signal, unregister: () => { this.compactions.delete(token); } };
   }
 
   async cancelThreadCompactions(threadId: string): Promise<void> {
     await Promise.allSettled([...this.compactions.values()]
       .filter((operation) => operation.threadId === threadId)
-      .map((operation) => this.cancelCompaction(operation.input)));
+      .map((operation) => this.cancelCompaction(operation)));
   }
 
-  private async cancelCompaction(input: EngineSessionInput): Promise<void> {
+  private async cancelCompaction(operation: { input: EngineSessionInput; controller: AbortController }): Promise<void> {
+    if (!operation.controller.signal.aborted) {
+      operation.controller.abort(new Error("compaction cancelled by thread lifecycle"));
+    }
     if (!this.options.runtime?.cancel) return;
     try {
-      await this.options.runtime.cancel(input);
+      await this.options.runtime.cancel(operation.input);
     } catch (error) {
       this.options.ctx.logger.debug(error);
     }
@@ -413,16 +417,22 @@ export class TurnScheduler {
     void task.catch((error) => this.options.ctx.logger.warn(error)).finally(() => this.active.delete(task));
   }
   private sessionBusy(claim: Claim): boolean {
-    const key = this.sessionKey(claim);
-    return !key ? false : [...this.claims.values()].some((entry) => this.sessionKey(entry) === key)
+    const identity = this.sessionIdentity(claim);
+    if (!identity) return false;
+    const { key, threadId, memberId } = identity;
+    return [...this.claims.values()].some((entry) => this.sessionIdentity(entry)?.key === key)
       || [...this.contexts.values()].some((entry) =>
         `${entry.workItem.threadId}:${entry.workItem.memberId}` === key
-        || entry.input.logicalSessionId === key);
+        || entry.input.logicalSessionId === key)
+      || [...this.compactions.values()].some((operation) =>
+        operation.threadId === threadId
+        && operation.memberId === memberId
+        && operation.clearEpoch === claim.clearEpoch);
   }
-  private sessionKey(claim: Claim): string | undefined {
+  private sessionIdentity(claim: Claim): { threadId: string; memberId: string; key: string } | undefined {
     return this.options.db.transaction((db) => {
       const row = db.get<{ thread_id: string; member_id: string }>("SELECT thread_id, member_id FROM work_items WHERE id = ?", [claim.workItemId]);
-      return row ? `${row.thread_id}:${row.member_id}` : undefined;
+      return row ? { threadId: row.thread_id, memberId: row.member_id, key: `${row.thread_id}:${row.member_id}` } : undefined;
     }, "deferred");
   }
   private release(claim: Claim): void {
@@ -1043,6 +1053,7 @@ export class TurnScheduler {
     }
   }
   private recordStream(info: ExecutionContext, event: unknown): void {
+    if (!this.streamStillActive(info)) return;
     const stream = recordValue(event);
     if (stream.type === "prompt.commands" && Array.isArray(stream.commands)) {
       rememberAgentCommands(info.instanceId, info.input.agent, info.input.cwd, stream.commands as AgentCommand[]);
@@ -1061,6 +1072,9 @@ export class TurnScheduler {
       payload: { stream: event, memberId: info.workItem.memberId },
     }), "deferred");
     this.emitEvent(info.instanceId, inserted);
+  }
+  private streamStillActive(info: ExecutionContext): boolean {
+    return this.attemptStillActive(info.attempt.id, info.turn.clearEpoch, info.attempt.generation);
   }
   private interactionPayload(info: ExecutionContext, raw: Record<string, unknown>): InteractionPayload {
     const offered = offeredPermissionKinds(raw.availableOutcomes);
@@ -1108,7 +1122,9 @@ export class TurnScheduler {
     }
     try {
       if (!this.options.runtime?.cancel) return true;
-      await this.options.runtime.cancel(input);
+      // Local cancellation keeps the full launch identity (model/effort/driver/cwd)
+      // so warm-session resolution and compact matching are not erased by partial cancel input.
+      await this.options.runtime.cancel(exec ? exec.input : input);
     } catch (error) { this.options.ctx.logger.debug(error); }
     return true;
   }

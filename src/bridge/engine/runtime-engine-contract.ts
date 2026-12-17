@@ -27,7 +27,7 @@ export interface RuntimeEngineContract {
     onEvent?: (event: EnginePromptStreamEvent) => void,
   ): Promise<{ text: string }>;
   injectMessage(input: EngineInjectInput): Promise<SessionMessageReceiptLike>;
-  compact?(input: EngineSessionInput): Promise<EngineCompactResult>;
+  compact?(input: EngineSessionInput, options?: EngineCompactOptions): Promise<EngineCompactResult>;
   /** Side-effect-free lookup over the engine's existing warm-session catalog. */
   resolveWarmSession?(query: EngineWarmSessionQuery): Promise<{ matches: EngineSessionInput[] }>;
   /** Side-effect-free current-session capability check for compaction. */
@@ -148,6 +148,11 @@ export interface EngineCompactUsage {
 export interface EngineCompactResult {
   text: string;
   usage?: EngineCompactUsage;
+}
+
+/** Per-operation cancellation for the compact dispatch boundary; no new RPC protocol. */
+export interface EngineCompactOptions {
+  signal?: AbortSignal;
 }
 
 export interface EngineWarmSessionQuery {
