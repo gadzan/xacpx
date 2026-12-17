@@ -1429,6 +1429,8 @@ function botRemoved(): void {
           :data-source="usageSource ?? 'none'"
           :aria-label="usageLabel"
           :title="usageLabel"
+          aria-haspopup="dialog"
+          :aria-expanded="showUsage"
           @click="toggleUsage"
         >
           <svg
@@ -1654,6 +1656,10 @@ function botRemoved(): void {
 .thread-pane-usage:hover {
   background: var(--fill-hover);
   color: var(--fg);
+}
+.thread-pane-usage:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .thread-pane-usage[data-tone="accent"] { color: var(--fg-muted); }
 .thread-pane-usage[data-tone="warn"] { color: var(--warning); }

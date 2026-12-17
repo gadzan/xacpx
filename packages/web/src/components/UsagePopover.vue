@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, Teleport, watch } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, ref, Teleport, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import type { UsageSnapshot } from "../lib/turn-parts";
 import { useIsMobile } from "../lib/use-dropdown";
@@ -24,6 +24,31 @@ const card = ref<HTMLElement | null>(null);
 const style = ref<Record<string, string>>({ visibility: "hidden" });
 let frame: number | undefined;
 let pointerListenerTimer: ReturnType<typeof setTimeout> | undefined;
+let previousFocus: HTMLElement | null = null;
+let dismissFromPointer = false;
+
+function restoreFocus(): void {
+  const active = document.activeElement;
+  const activeInsideCard = active instanceof Node && Boolean(card.value?.contains(active));
+  if (active !== null && active !== document.body && !activeInsideCard) return;
+  const target = props.trigger?.isConnected ? props.trigger : previousFocus;
+  if (target?.isConnected) target.focus({ preventScroll: true });
+}
+
+function restoreFocusAfterPointer(): void {
+  const target = props.trigger;
+  // The browser's default pointer action can move focus after unmount; restore
+  // once the gesture settles unless the user focused another control.
+  if (!target) return;
+  const restore = () => {
+    if (!target.isConnected) return;
+    const active = document.activeElement;
+    if (active === null || active === document.body) target.focus({ preventScroll: true });
+  };
+  window.addEventListener("pointerup", () => window.setTimeout(restore, 0), { once: true, capture: true });
+  window.setTimeout(restore, 0);
+  window.requestAnimationFrame(restore);
+}
 
 function reposition(): void {
   frame = undefined;
@@ -77,12 +102,16 @@ function onDocPointer(event: PointerEvent): void {
   if (!isTopmost()) return;
   const path = event.composedPath();
   if (path.includes(card.value!) || (props.trigger && path.includes(props.trigger))) return;
+  dismissFromPointer = true;
   emit("dismiss");
 }
 
 watch(card, (element, _, onCleanup) => {
   if (!element) return;
-  schedulePosition();
+  reposition();
+  if (!isMobile.value) void nextTick(() => {
+    if (card.value === element) element.focus({ preventScroll: true });
+  });
   if (typeof ResizeObserver === "undefined") return;
   const observer = new ResizeObserver(schedulePosition);
   observer.observe(element);
@@ -91,6 +120,8 @@ watch(card, (element, _, onCleanup) => {
 watch(() => [props.anchor, props.trigger], schedulePosition, { flush: "post" });
 
 onMounted(() => {
+  const active = document.activeElement;
+  previousFocus = active instanceof HTMLElement && active !== document.body ? active : null;
   window.addEventListener("keydown", onKey);
   window.addEventListener("resize", schedulePosition);
   window.addEventListener("scroll", schedulePosition, { capture: true, passive: true });
@@ -100,6 +131,8 @@ onMounted(() => {
   }, 0);
 });
 onBeforeUnmount(() => {
+  restoreFocus();
+  if (dismissFromPointer) restoreFocusAfterPointer();
   if (frame !== undefined) window.cancelAnimationFrame(frame);
   clearTimeout(pointerListenerTimer);
   window.removeEventListener("keydown", onKey);
@@ -125,6 +158,7 @@ onBeforeUnmount(() => {
       class="usage-popover thin-scroll"
       :style="style"
       role="dialog"
+      tabindex="-1"
       :aria-label="t('chat.usage.contextWindow')"
     >
       <UsageBody :usage="usage" :source="source" />
@@ -133,7 +167,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.usage-popover { position: fixed; z-index: 60; box-sizing: border-box; width: min(22rem, calc(100vw - 1.5rem)); max-height: calc(100dvh - 1.5rem); overflow: auto; overscroll-behavior: contain; border: 1px solid var(--hairline); border-radius: var(--r-menu); background: rgb(var(--c-raised)); box-shadow: var(--shadow-pop); padding: 1rem; color: var(--fg); font-size: .8125rem; animation: usage-popover-pop var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
+.usage-popover { position: fixed; z-index: 60; box-sizing: border-box; width: min(23rem, calc(100vw - 1.5rem)); max-height: calc(100dvh - 1.5rem); overflow: auto; overscroll-behavior: contain; border: 1px solid var(--hairline); border-radius: var(--r-card); background: rgb(var(--c-raised)); box-shadow: var(--shadow-pop); padding: 1rem; color: var(--fg); font-size: .8125rem; outline: none; animation: usage-popover-pop var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
 @keyframes usage-popover-pop { from { transform: scale(0.96) translateY(-4px); opacity: 0; } to { transform: scale(1) translateY(0); opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
   .usage-popover { animation: none; }

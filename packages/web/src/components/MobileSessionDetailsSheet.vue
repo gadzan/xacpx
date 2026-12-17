@@ -256,7 +256,7 @@ function openScope(scope: ThreadScope): void {
         </div>
         <p v-if="description" class="details-description" data-test="thread-group-description">{{ description }}</p>
         <!-- UsageBody already hosts thread.usage; keep the slot alive even before usage arrives. -->
-        <UsageBody v-if="usage" class="details-usage" :usage="usage" :source="usageSource" show-title />
+        <UsageBody v-if="usage" class="details-usage" :usage="usage" :source="usageSource" show-title :show-actions="false" />
         <PluginSlot v-else name="thread.usage" :context="{ usage, source: usageSource }" />
       </section>
       <section v-if="outputs.length" class="details-card details-outputs" data-test="mobile-session-outputs" :aria-label="zh ? '近期产出' : 'Recent outputs'">

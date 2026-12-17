@@ -140,6 +140,83 @@ describe("Usage and switch indicators", () => {
     wrapper.unmount();
   });
 
+  it("shows real usage totals, the honest action boundary and the reported breakdown", () => {
+    const wrapper = mount(UsageBody, {
+      props: {
+        usage: {
+          contextTokens: 58_000,
+          contextWindow: 128_000,
+          percent: 45.3,
+          inputTokens: 32_000,
+          outputTokens: 26_000,
+          totalTokens: 58_000,
+        },
+      },
+    });
+    expect(wrapper.get('[data-test="usage-context-hint"]').text()).toContain("working memory");
+    expect(wrapper.get('[data-test="usage-percent"]').text()).toBe("45.3%");
+    expect(wrapper.get('[data-test="usage-status"]').text()).toBe("Healthy");
+    expect(wrapper.get('[data-test="usage-status-detail"]').text()).toContain("plenty of room");
+    expect(wrapper.get('[data-test="usage-used"]').text()).toBe("58,000");
+    expect(wrapper.get('[data-test="usage-total"]').text()).toBe("128,000");
+    expect(wrapper.get('[data-test="usage-remaining"]').text()).toBe("70,000");
+    expect(wrapper.get('[data-test="usage-inputTokens"]').text()).toBe("32,000");
+    expect(wrapper.get('[data-test="usage-outputTokens"]').text()).toBe("26,000");
+    expect(wrapper.find('[data-test="usage-breakdown-note"]').exists()).toBe(false);
+
+    const compact = wrapper.get<HTMLButtonElement>('[data-test="usage-compact"]');
+    const adjust = wrapper.get<HTMLButtonElement>('[data-test="usage-adjust-window"]');
+    expect(compact.element.disabled).toBe(true);
+    expect(adjust.element.disabled).toBe(true);
+    expect(wrapper.get('[data-test="usage-compact-unavailable"]').text()).toContain("compaction");
+    expect(wrapper.get('[data-test="usage-window-unavailable"]').text()).toContain("context-window");
+    wrapper.unmount();
+  });
+
+  it("states when the breakdown is missing or only partially reported, and when usage exceeds the window", () => {
+    const missing = mount(UsageBody, {
+      props: { usage: { contextTokens: 90_000, contextWindow: 100_000, percent: 90 } },
+    });
+    expect(missing.get('[data-test="usage-status"]').text()).toBe("Near limit");
+    expect(missing.get('[data-test="usage-status-detail"]').text()).toContain("close to the context window limit");
+    expect(missing.get('[data-test="usage-remaining"]').text()).toBe("10,000");
+    expect(missing.get('[data-test="usage-breakdown-note"]').text()).toContain("No token breakdown");
+    missing.unmount();
+
+    const over = mount(UsageBody, {
+      props: {
+        usage: {
+          contextTokens: 105_000,
+          contextWindow: 100_000,
+          percent: 105,
+          inputTokens: 1_000,
+        },
+      },
+    });
+    expect(over.get('[data-test="usage-remaining"]').text()).toBe("-5,000");
+    expect(over.get('[data-test="usage-remaining"]').attributes("data-over")).toBe("true");
+    expect(over.get('[data-test="usage-status-detail"]').text()).toContain("exceeded the context window limit");
+    expect(over.get('[data-test="usage-breakdown-note"]').text()).toContain("Only the token fields");
+    over.unmount();
+  });
+
+  it("returns focus to the trigger when dismissed from the card", async () => {
+    const trigger = document.createElement("button");
+    document.body.append(trigger);
+    trigger.focus();
+    const wrapper = mount(UsagePopover, { props: { usage, trigger }, attachTo: document.body });
+    await nextTick();
+    await nextTick();
+    const card = document.querySelector<HTMLElement>(".usage-popover")!;
+    expect(document.activeElement).toBe(card);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    expect(wrapper.emitted("dismiss")).toHaveLength(1);
+    wrapper.unmount();
+    expect(document.activeElement).toBe(trigger);
+    trigger.remove();
+  });
+
   it("suppresses repeat cancellation taps and re-enables retry, honoring the parent busy flag", async () => {
     vi.useFakeTimers();
     const target = { agent: "codex", model: "model-with-a-long-name".repeat(15), executionInstanceId: "remote" };
