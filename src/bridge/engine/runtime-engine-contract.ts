@@ -104,6 +104,8 @@ export interface EngineSessionInput {
   permissionPolicy?: unknown;
   /** Daemon-declared persisted engine for this session (plan §48). */
   transportEngine?: "cli" | "runtime";
+  /** Non-local execution target; local RuntimeEngine refuses it instead of spawning locally. */
+  executionInstanceId?: string;
   /** Bypass engine-side metadata caches and read the transport directly. */
   refresh?: boolean;
 }

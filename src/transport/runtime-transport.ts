@@ -321,6 +321,7 @@ export class RuntimeTransport implements SessionTransport {
       mcpSourceHandle: session.mcpSourceHandle,
       logicalSessionId: session.logicalSessionId,
       transportEngine,
+      ...(session.executionInstanceId ? { executionInstanceId: session.executionInstanceId } : {}),
       ...(session.model?.trim() ? { model: session.model.trim() } : {}),
       ...(session.effort?.trim() ? { effort: session.effort.trim() } : {}),
     };

@@ -1506,6 +1506,12 @@ export class RuntimeEngine implements RuntimeEngineContract {
     return physicalFenceKeyForSession(input);
   }
   private async withSession<T>(input: EngineSessionInput, run: (client: RuntimeSession, agentProcessEnv: Record<string, string> | undefined) => Promise<T>): Promise<T> {
+    if (input.executionInstanceId) {
+      throw new RuntimeError(
+        "RUNTIME_ENGINE_UNSUPPORTED",
+        `remote-execution-unsupported: execution instance "${input.executionInstanceId}" requires a remote runtime transport`,
+      );
+    }
     const key = this.sessionKey(input);
     const _lifecycleEpochAtEntry = this.deleteGenerations.get(key) ?? 0;
     if (this.policyTransitionLock) {
