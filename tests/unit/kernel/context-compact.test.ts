@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -219,29 +219,36 @@ test("turns.compact rejects a cold thread without spawning a session or writing 
 
 test("turns.compact rejects while a turn is in progress without sending compact or changing state", async () => {
   await boot();
+  const releaseFile = `${recordFile}.release`;
+  const release = () => writeFileSync(releaseFile, "release\n");
   const threadId = await createWarmThread();
   const sent = await kernel!.rpc.dispatch("turns.send", {
     instanceId: INSTANCE, threadId, text: "hold", requestId: "hold-1",
   }) as { turn: { id: string } };
   await waitForPromptCount(2);
-  const before = await kernel!.rpc.dispatch("threads.timeline.get", {
-    instanceId: INSTANCE, threadId, limit: 200,
-  }) as { events: unknown[] };
-  await expect(dispatchRaw("turns.compact", { instanceId: INSTANCE, threadId }))
-    .rejects.toMatchObject({ code: "runtime-busy" });
-  const inProgressPrompts = prompts();
-  expect(inProgressPrompts).toHaveLength(2);
-  expect(inProgressPrompts[0]).toEqual([{ type: "text", text: "hello" }]);
-  expect(inProgressPrompts[1]?.[0]?.text).toContain("hold");
-  expect(inProgressPrompts.flat().some((block) => block.text?.includes("/compact"))).toBe(false);
-  expect(countMethod("session/new")).toBe(1);
-  expect(countMethod("session/cancel")).toBe(0);
-  await waitTerminal(threadId, sent.turn.id);
-  const after = await kernel!.rpc.dispatch("threads.timeline.get", {
-    instanceId: INSTANCE, threadId, limit: 200,
-  }) as { events: unknown[] };
-  expect(after.events.length).toBeGreaterThanOrEqual(before.events.length);
-  expect(prompts()).toEqual(inProgressPrompts);
+  try {
+    const before = await kernel!.rpc.dispatch("threads.timeline.get", {
+      instanceId: INSTANCE, threadId, limit: 200,
+    }) as { events: unknown[] };
+    await expect(dispatchRaw("turns.compact", { instanceId: INSTANCE, threadId }))
+      .rejects.toMatchObject({ code: "runtime-busy" });
+    const inProgressPrompts = prompts();
+    expect(inProgressPrompts).toHaveLength(2);
+    expect(inProgressPrompts[0]).toEqual([{ type: "text", text: "hello" }]);
+    expect(inProgressPrompts[1]?.[0]?.text).toContain("hold");
+    expect(inProgressPrompts.flat().some((block) => block.text?.includes("/compact"))).toBe(false);
+    expect(countMethod("session/new")).toBe(1);
+    expect(countMethod("session/cancel")).toBe(0);
+    release();
+    await waitTerminal(threadId, sent.turn.id);
+    const after = await kernel!.rpc.dispatch("threads.timeline.get", {
+      instanceId: INSTANCE, threadId, limit: 200,
+    }) as { events: unknown[] };
+    expect(after.events.length).toBeGreaterThanOrEqual(before.events.length);
+    expect(prompts()).toEqual(inProgressPrompts);
+  } finally {
+    release();
+  }
 }, 60_000);
 
 test("turns.compact reports an engine error without appending usage or a fake message", async () => {
