@@ -170,7 +170,14 @@ export class TurnScheduler {
   private readonly active = new Set<Promise<void>>();
   private readonly claims = new Map<string, Claim>();
   private readonly contexts = new Map<string, ExecutionContext>();
-  private readonly pending = new Map<string, { threadId: string; turnId: string; payload: InteractionPayload; resolve: (answer: unknown) => void }>();
+  private readonly pending = new Map<string, {
+    threadId: string;
+    turnId: string;
+    attemptId: string;
+    attemptGeneration: number;
+    payload: InteractionPayload;
+    resolve: (answer: unknown) => void;
+  }>();
   private timer?: ReturnType<typeof setInterval>;
   private stopped = false;
   private ticking = false;
@@ -341,7 +348,7 @@ export class TurnScheduler {
     }, "immediate");
     if (!applied) return false;
     if (info) {
-      this.resolvePending(info.thread.id, turnId);
+      this.resolvePending(info.thread.id, turnId, { workItemId: info.workItem.id });
       await this.cancelRuntime(info);
       await this.notifyWorkItem(info, "cancelled").catch((error) => this.options.ctx.logger.debug(error));
     }
@@ -771,12 +778,43 @@ export class TurnScheduler {
     }), "deferred");
     if (!current.turn || !current.attempt || current.attempt.status === "cancelled" || current.turn.status === "cancelled") return;
     const before = this.latestSeq(info.thread.id);
-    this.resolvePending(info.thread.id, info.turn.id);
+    if (this.settleClaimActive(claim)) {
+      this.resolvePending(info.thread.id, info.turn.id, {
+        workItemId: info.workItem.id,
+        attemptId: info.attempt.id,
+        attemptGeneration: claim.generation,
+      });
+    }
     try {
       await this.options.threads.settle({ claim, status, result });
       await this.notifyWorkItem(info, status).catch((error) => this.options.ctx.logger.debug(error));
       this.emitPending(info.thread, before);
     } catch (error) { this.options.ctx.logger.debug(error); }
+  }
+  private settleClaimActive(claim: Claim): boolean {
+    return this.options.db.transaction((db) => {
+      const row = db.get<{
+        attempt_status: string;
+        attempt_generation: number;
+        attempt_owner: string | null;
+        work_status: string;
+        turn_status: string;
+        turn_epoch: number;
+        thread_epoch: number;
+      }>(
+        `SELECT a.status AS attempt_status, a.generation AS attempt_generation, a.owner_id AS attempt_owner,
+                w.status AS work_status, t.status AS turn_status, t.clear_epoch AS turn_epoch,
+                th.clear_epoch AS thread_epoch
+         FROM attempts a JOIN work_items w ON w.id = a.work_item_id JOIN turns t ON t.id = w.turn_id
+         JOIN threads th ON th.id = t.thread_id
+         WHERE a.id = ? AND w.id = ? AND t.id = ? AND th.id = ?`,
+        [claim.attemptId, claim.workItemId, claim.turnId, claim.threadId],
+      );
+      return !!row && row.attempt_status === "started" && row.attempt_generation === claim.generation
+        && row.attempt_owner === claim.ownerId && row.work_status === "running"
+        && row.turn_status !== "cancelled" && row.turn_epoch === row.thread_epoch
+        && row.thread_epoch === claim.clearEpoch;
+    }, "deferred");
   }
   private executionContext(claim: Claim, started?: Attempt): ExecutionContext | undefined {
     const runtime = this.options.runtime;
@@ -948,13 +986,27 @@ export class TurnScheduler {
         finish({ action: "cancel" });
       }, timeoutMs);
       timer.unref?.();
-      this.pending.set(payload.id, { threadId: info.thread.id, turnId: info.turn.id, payload, resolve: finish });
+      this.pending.set(payload.id, {
+        threadId: info.thread.id,
+        turnId: info.turn.id,
+        attemptId: info.attempt.id,
+        attemptGeneration: info.attempt.generation,
+        payload,
+        resolve: finish,
+      });
       emitInteractionUpdated(this.options.ctx, toRpcInteraction(payload));
     });
   }
-  private resolvePending(threadId: string, turnId: string): void {
+  private resolvePending(
+    threadId: string,
+    turnId: string,
+    filter?: { workItemId?: string; attemptId?: string; attemptGeneration?: number },
+  ): void {
     for (const [id, entry] of this.pending) {
       if (entry.threadId !== threadId || entry.turnId !== turnId) continue;
+      if (filter?.workItemId !== undefined && entry.payload.workItemId !== filter.workItemId) continue;
+      if (filter?.attemptId !== undefined && entry.attemptId !== filter.attemptId) continue;
+      if (filter?.attemptGeneration !== undefined && entry.attemptGeneration !== filter.attemptGeneration) continue;
       const cancelled = { ...entry.payload, status: "cancelled" as const };
       const event = this.options.db.transaction((db) => appendEvent(db, threadId, {
         turnId, workItemId: entry.payload.workItemId, kind: "interaction", actor: "system", payload: cancelled,
