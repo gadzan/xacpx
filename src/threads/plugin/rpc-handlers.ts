@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
+import { isAbsolute, resolve as resolvePath } from "node:path";
 import { CORE_RPCS, RpcError, type CoreRpcInput, type CoreRpcName, type CoreRpcOutput, type JsonValue, type Policy, type SwitchTarget } from "@ganglion/xacpx-relay-protocol";
+import type { EngineSessionInput } from "../../bridge/engine/runtime-engine-contract";
 import { getAgentTemplate } from "../../config/agent-templates";
 import type { AppConfig } from "../../config/types";
 import type { Context } from "../../kernel/context";
@@ -15,7 +17,7 @@ import { toRpcAttempt, toRpcEvent, toRpcInteraction, toRpcMember, toRpcPolicy, t
 import { MAX_HOOK_INPUT_CHARS } from "./limits";
 import { emitInteractionUpdated, emitThreadEvent } from "./realtime";
 import { canonicalPermissionAnswer } from "./permission-answer";
-import type { TurnScheduler } from "./turn-scheduler";
+import type { SchedulerRuntime, TurnScheduler } from "./turn-scheduler";
 type Handler<K extends CoreRpcName> = (input: CoreRpcInput<K>) => CoreRpcOutput<K> | Promise<CoreRpcOutput<K>>;
 export interface ThreadRpcDependencies {
   ctx: Context;
@@ -24,6 +26,7 @@ export interface ThreadRpcDependencies {
   instanceId: string;
   getInstanceId?: () => string;
   config?: AppConfig;
+  runtime?: SchedulerRuntime;
   scheduler?: TurnScheduler;
 }
 const now = (): string => new Date().toISOString();
@@ -129,6 +132,7 @@ export class ThreadRpcHandlers {
     this.register("threads.timeline.get", (input) => this.timeline(input));
     this.register("turns.send", (input) => this.sendTurn(input));
     this.register("turns.cancel", (input) => this.cancelTurn(input));
+    this.register("turns.compact", (input) => this.compactTurn(input));
     this.register("turns.queue.list", (input) => this.turnsQueueList(input));
     this.register("turns.queue.cancel", (input) => this.cancelQueueItem(input));
     this.register("turns.queue.edit", (input) => this.editQueueItem(input));
@@ -354,6 +358,121 @@ export class ThreadRpcHandlers {
       event: toRpcEvent(event),
     };
   }
+  private async compactTurn(input: CoreRpcInput<"turns.compact">): Promise<CoreRpcOutput<"turns.compact">> {
+    const thread = this.requireThread(input.threadId, input.instanceId);
+    if (thread.archived || thread.policy.status === "deleting") {
+      throw new RpcError("thread-unavailable", "thread is not active");
+    }
+    const rawTarget = recordValue(thread.switchTarget);
+    const target = typeof rawTarget.agent === "string"
+      ? this.normalizeTarget(rawTarget as unknown as SwitchTarget)
+      : undefined;
+    const targetInstanceId = typeof target?.executionInstanceId === "string"
+      ? this.normalizeInstance(target.executionInstanceId)
+      : thread.executionInstanceId
+        ? this.normalizeInstance(thread.executionInstanceId)
+        : undefined;
+    if (targetInstanceId && targetInstanceId !== this.currentInstanceId()) {
+      throw new RpcError("remote-unavailable", `context compaction is not available for remote execution target "${targetInstanceId}"`);
+    }
+    const active = this.deps.db.transaction((db) => db.all<{ status: string }>(
+      "SELECT status FROM turns WHERE thread_id = ?", [thread.id],
+    ).some((row) => !isTurnTerminal(row.status as never)), "deferred");
+    if (active) {
+      throw new RpcError("runtime-busy", "cannot compact while a turn is queued or running");
+    }
+    const runtime = this.deps.runtime;
+    if (!runtime?.compact) {
+      throw new RpcError("compact-unsupported", "this runtime does not support native context compaction");
+    }
+    const rows = this.deps.db.transaction((db) => memberProfileRows(db, thread.id), "deferred")
+      .filter(({ member }) => member.enabled === 1);
+    const selected = typeof target?.agent === "string"
+      ? rows.find(({ profile }) => profile.agent === target.agent)
+      : rows.find(({ member }) => member.role === "lead") ?? rows[0];
+    if (!selected) {
+      throw new RpcError("compact-unsupported", "thread has no enabled agent member to compact");
+    }
+    const agentName = typeof target?.agent === "string" ? target.agent : selected.profile.agent;
+    const agentConfig = this.deps.config?.agents?.[agentName];
+    const template = agentConfig ?? getAgentTemplate(agentName);
+    const driver = agentConfig?.driver ?? template?.driver ?? selected.profile.driver ?? thread.executionDriver ?? agentName;
+    const model = typeof target?.model === "string" ? target.model : selected.profile.model;
+    const effort = typeof target?.effort === "string" ? target.effort : selected.profile.effort;
+    const boundWorktree = recordValue(thread.policy.worktree);
+    const boundPath = typeof boundWorktree.path === "string" && isAbsolute(boundWorktree.path) && !boundWorktree.path.includes("\0")
+      ? boundWorktree.path : undefined;
+    const ws = this.deps.db.transaction((db) => workspace(db, thread.workspaceId), "deferred");
+    const cwd = boundPath ? resolvePath(boundPath) : ws?.path ?? process.cwd();
+    const baseSessionId = thread.clearEpoch > 0
+      ? `${thread.id}:${selected.member.id}:clear:${thread.clearEpoch}`
+      : `${thread.id}:${selected.member.id}`;
+    const latestAttempt = this.deps.db.transaction((db) => db.get<{ result_json: string | null }>(
+      `SELECT a.result_json FROM attempts a
+       JOIN work_items w ON w.id = a.work_item_id
+       JOIN turns t ON t.id = w.turn_id
+       WHERE t.thread_id = ? AND w.member_id = ? AND t.clear_epoch = ?
+       ORDER BY a.updated_at DESC, a.id DESC LIMIT 1`,
+      [thread.id, selected.member.id, thread.clearEpoch],
+    ), "deferred");
+    let logicalSessionId = baseSessionId;
+    if (latestAttempt?.result_json) {
+      try {
+        const annotations = recordValue(recordValue(JSON.parse(latestAttempt.result_json)).annotations);
+        if (typeof annotations.logicalSessionId === "string" && annotations.logicalSessionId.startsWith(baseSessionId)) {
+          logicalSessionId = annotations.logicalSessionId;
+        }
+      } catch {}
+    }
+    const sessionInput: EngineSessionInput = {
+      agent: agentName,
+      driver,
+      cwd,
+      name: logicalSessionId,
+      logicalSessionId,
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
+    };
+    let result;
+    try {
+      result = await runtime.compact(sessionInput);
+    } catch (error) {
+      const code = typeof (error as { code?: unknown } | null)?.code === "string"
+        ? (error as { code: string }).code : "";
+      const message = error instanceof Error ? error.message : String(error);
+      if (code === "RUNTIME_COMPACT_UNSUPPORTED" || code === "RUNTIME_ENGINE_UNSUPPORTED") {
+        throw new RpcError("compact-unsupported", message);
+      }
+      if (code === "RUNTIME_COMPACT_BUSY" || code === "RUNTIME_PERMISSION_BUSY") {
+        throw new RpcError("runtime-busy", message);
+      }
+      throw new RpcError("compact-failed", message);
+    }
+    if (!result.usage) return { compacted: true as const };
+    const { used, size, cost, breakdown } = result.usage;
+    const stream = {
+      type: "prompt.usage",
+      used,
+      size,
+      ...(cost ? { cost } : {}),
+      ...(breakdown ? { breakdown } : {}),
+    };
+    const event = this.deps.db.transaction((db) => appendEvent(db, thread.id, {
+      kind: "trace",
+      actor: "runtime",
+      payload: { stream },
+    }), "deferred");
+    this.emitEvent(thread, event);
+    return {
+      compacted: true as const,
+      usage: {
+        contextTokens: used,
+        contextWindow: size,
+        percent: Math.min(100, Math.max(0, Math.round((used / size) * 1000) / 10)),
+      },
+    };
+  }
+
   private async validateAttachments(thread: Thread, attachments: CoreRpcInput<"turns.send">["attachments"]): Promise<void> {
     if (!attachments || attachments.length === 0) return;
     const ws = this.deps.db.transaction((db) => workspace(db, thread.workspaceId), "deferred");

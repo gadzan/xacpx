@@ -444,6 +444,19 @@ export declare const CORE_RPCS: {
             }) | undefined;
         };
     } & {}>>;
+    readonly "turns.compact": RpcDefinition<Schema<{
+        threadId: string;
+        instanceId: string;
+    } & {}>, Schema<{
+        compacted: true;
+    } & {
+        usage?: ({
+            contextTokens: number;
+            contextWindow: number;
+        } & {
+            percent?: number | undefined;
+        }) | undefined;
+    }>>;
     readonly "turns.queue.list": RpcDefinition<Schema<{
         threadId: string;
         instanceId: string;
