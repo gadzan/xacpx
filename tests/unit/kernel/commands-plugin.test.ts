@@ -40,6 +40,7 @@ test("CommandsPlugin runs built-ins through ChannelBridge and scopes third-party
     instanceId: "i1",
     workspaces: [{ name: "ws", cwd: root }],
     runtime: { createEngine: () => runtime },
+    config: { agents: { alpha: { driver: "codex" } }, workspaces: {}, channel: { ownerIds: [] } } as never,
     channelRuntimes: [fake],
     channelBridge: { agent: "claude", turnTimeoutMs: 5_000 },
     remote: {
