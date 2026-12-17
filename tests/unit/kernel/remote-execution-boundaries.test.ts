@@ -1083,3 +1083,72 @@ test("a settled turn cancels its pending remote interaction and rejects a late o
   })).rejects.toThrow("interaction is no longer open");
   expect(await Promise.race([reverseResult, Bun.sleep(500).then(() => "pending")])).toEqual({ action: "cancel" });
 });
+
+test("a recovered indeterminate remote execution still settles and rejects a late owner answer", async () => {
+  let allowFinish: (() => void) | undefined;
+  const finishGate = new Promise<void>((resolve) => { allowFinish = resolve; });
+  let reverseResult: Promise<unknown> | undefined;
+  const { transport } = await bootBoundary({
+    permissionMode: "approve-all",
+    behavior: async (run) => {
+      reverseResult = transport.reverseCall(run.leaseId, "resolveElicitationRequest", {
+        logicalSessionId: "remote:lease",
+        sessionKey: "remote:lease",
+        promptRequestId: run.runId,
+        elicitationRequestId: "elicit-recovered-indeterminate",
+        interactionId: run.payload.interactionId,
+        request: {
+          mode: "form",
+          message: "Question before indeterminate recovery",
+          requestedSchema: { type: "object", properties: { answer: { type: "string" } }, required: ["answer"] },
+        },
+      });
+      await finishGate;
+      run.finishCompleted("finished after indeterminate recovery");
+    },
+  });
+  const { threadId, turnId } = await startRemoteThread(transport, "recovered-indeterminate");
+  const interaction = await waitOpenInteraction(threadId);
+  const threads = (kernel as unknown as {
+    threads: {
+      core: { recoverExpired(currentTime?: string): { requeued: number; indeterminate: number } };
+      db: { transaction<T>(fn: (db: { get<T>(sql: string, params?: unknown[]): T | undefined }) => T, mode?: string): T };
+    };
+  }).threads;
+  expect(threads.core.recoverExpired(new Date(Date.now() + 120_000).toISOString())).toEqual({ requeued: 0, indeterminate: 1 });
+  expect((await openInteractions()).some((item) => item.id === interaction.id)).toBe(true);
+  allowFinish?.();
+  let rows: { attempt?: { status: string }; work?: { status: string }; turn?: { status: string } } = {};
+  let settledEvent: { kind?: string; payload?: Record<string, unknown> } | undefined;
+  for (let index = 0; index < 400; index += 1) {
+    rows = threads.db.transaction((db) => ({
+      attempt: db.get<{ status: string }>("SELECT status FROM attempts WHERE work_item_id = (SELECT id FROM work_items WHERE turn_id = ?)", [turnId]),
+      work: db.get<{ status: string }>("SELECT status FROM work_items WHERE turn_id = ?", [turnId]),
+      turn: db.get<{ status: string }>("SELECT status FROM turns WHERE id = ?", [turnId]),
+    }), "deferred");
+    const snapshot = await timeline(threadId);
+    settledEvent = snapshot.events.find((event) =>
+      event.kind === "lifecycle" && event.payload?.action === "turn.settled" && (event as { turnId?: string }).turnId === turnId);
+    if (rows.turn?.status === "completed" && rows.work?.status === "completed" && rows.attempt?.status === "completed" && settledEvent) break;
+    await Bun.sleep(10);
+  }
+  expect({ attempt: rows.attempt?.status, work: rows.work?.status, turn: rows.turn?.status }).toEqual({
+    attempt: "completed",
+    work: "completed",
+    turn: "completed",
+  });
+  expect(settledEvent).toBeDefined();
+  expect(settledEvent?.kind).toBe("lifecycle");
+  expect(settledEvent?.payload).toMatchObject({ action: "turn.settled", status: "completed", turnTerminal: true });
+  const snapshot = await timeline(threadId);
+  const interactionEvents = snapshot.events.filter((event) => event.kind === "interaction" && event.payload?.id === interaction.id);
+  expect(interactionEvents.at(-1)?.payload?.status).toBe("cancelled");
+  expect((await openInteractions()).some((item) => item.id === interaction.id)).toBe(false);
+  await expect(kernel!.rpc.dispatch("interactions.respond", {
+    instanceId: INSTANCE_A,
+    interactionId: interaction.id,
+    answer: "late-answer",
+    requestId: "late-recovered-indeterminate",
+  })).rejects.toThrow("interaction is no longer open");
+  expect(await Promise.race([reverseResult, Bun.sleep(500).then(() => "pending")])).toEqual({ action: "cancel" });
+});
