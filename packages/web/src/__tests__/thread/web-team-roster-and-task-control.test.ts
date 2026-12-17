@@ -78,7 +78,7 @@ const PRESETS = [
 
 function clearSidebarStorage(): void {
   for (const key of Object.keys(localStorage)) {
-    if (key === STORAGE_KEY || key.startsWith(`${STORAGE_KEY}.`) || key.startsWith("xacpx.teamRosterDraft.v1.")) {
+    if (key === STORAGE_KEY || key.startsWith(`${STORAGE_KEY}.`) || key.startsWith("xacpx.teamRosterDraft.v1.") || key.startsWith("xacpx.windowTabs.v1.")) {
       localStorage.removeItem(key);
     }
   }
@@ -259,6 +259,7 @@ function setup(options: SetupOptions = {}) {
   return {
     fake,
     store,
+    handlers,
     threads,
     updates,
     cancelCalls,
@@ -271,14 +272,14 @@ function setup(options: SetupOptions = {}) {
 
 async function mountShell(
   fixture: ReturnType<typeof setup>,
-  options: { width?: number; panes?: Array<{ instanceId: string; threadId: string }>; locale?: string } = {},
+  options: { width?: number; panes?: Array<{ instanceId: string; threadId: string }>; locale?: string; autoLoad?: boolean } = {},
 ) {
   window.innerWidth = options.width ?? 1280;
   const wrapper = mount(WorkbenchShell, {
     props: {
       store: fixture.store,
       initialPanes: options.panes ?? [scope],
-      autoLoad: false,
+      autoLoad: options.autoLoad ?? false,
       ...(options.locale ? { locale: options.locale } : {}),
     },
     attachTo: document.body,
@@ -1327,5 +1328,75 @@ describe("fused task cancel and retry", () => {
       expect(message.toLowerCase()).toContain(expected);
       wrapper.unmount();
     }
+  });
+
+  it("keeps a group binding valid before members are authoritative and reloads them across account namespaces", async () => {
+    const lead = makeMember("t1", { id: "mb-lead", profileId: "pf-lead", role: "lead" });
+    const dev = makeMember("t1", { id: "mock2", profileId: "pf-dev", role: "member" });
+    const oldMembers = deferred<{ members: Member[] }>();
+    const newMembers = deferred<{ members: Member[] }>();
+    let memberCalls = 0;
+    const fixture = setup({
+      kind: "group",
+      settings: {
+        teamMode: true,
+        teamRoster: [{
+          id: "dev",
+          title: "Developer",
+          responsibility: "Builds",
+          memberId: "mock2",
+        }],
+      },
+    });
+    fixture.handlers["participants.list"] = () => {
+      memberCalls += 1;
+      return memberCalls === 1 ? oldMembers.promise : newMembers.promise;
+    };
+    const persisted = JSON.stringify({ version: 1, tabs: [scope], activeKey: "i1:t1" });
+    localStorage.setItem("xacpx.windowTabs.v1.local", persisted);
+    localStorage.setItem("xacpx.windowTabs.v1.relay%3Aacct", persisted);
+    const wrapper = await mountShell(fixture, { autoLoad: true });
+    await settle();
+    await openTeam(wrapper);
+    await vi.waitFor(() => expect(memberCalls).toBe(1));
+
+    // Members have not loaded yet: a saved binding must not look broken or be dropped.
+    expect(wrapper.find('[data-test="team-roster-bound"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="team-roster-invalid-binding"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-roster-invalid-binding-badge"]').exists()).toBe(false);
+    await wrapper.get('[data-test="team-roster-responsibility-dev"]').setValue("Builds carefully");
+    await settle();
+    await wrapper.get('[data-test="team-roster-save"]').trigger("click");
+    await settle();
+    expect(fixture.updates).toHaveLength(1);
+    expect(fixture.updates[0]!.settings.teamRoster[0].memberId).toBe("mock2");
+
+    // Startup namespace resolution (accountEpoch changes) drops the old request;
+    // the mounted group pane must issue a fresh load for the new account.
+    fixture.store.setRecentNamespace("relay:acct");
+    await settle();
+    await settle();
+    expect(memberCalls).toBeGreaterThanOrEqual(2);
+    if (!wrapper.find('[data-test="team-roster"]').exists()) await openTeam(wrapper);
+    expect(wrapper.find('[data-test="team-roster-bound"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="team-roster-invalid-binding"]').exists()).toBe(false);
+    oldMembers.resolve({ members: [lead, dev] });
+    await settle();
+    newMembers.resolve({ members: [lead, dev] });
+    await settle();
+    await settle();
+    expect(wrapper.find('[data-test="team-roster-bound"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="team-roster-invalid-binding"]').exists()).toBe(false);
+
+    // Only after an authoritative load proves the member gone may we mark/rebind it.
+    fixture.handlers["participants.list"] = () => ({ members: [lead] });
+    await fixture.store.loadMembers(scope);
+    await settle();
+    await settle();
+    expect(wrapper.find('[data-test="team-roster-invalid-binding"]').exists()).toBe(true);
+    await wrapper.get('[data-test="team-roster-rebind-dev"]').setValue("mb-lead");
+    await settle();
+    expect(wrapper.find('[data-test="team-roster-invalid-binding"]').exists()).toBe(false);
+    wrapper.unmount();
   });
 });

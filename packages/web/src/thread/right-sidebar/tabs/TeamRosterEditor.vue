@@ -133,6 +133,11 @@ const groupMembers = computed<Member[]>(() => {
   });
 });
 const activeMemberIds = computed(() => new Set(groupMembers.value.map((member) => member.id)));
+const membersAuthoritative = computed(() => {
+  if (!props.scope) return true;
+  const pane = props.store.pane(props.scope);
+  return Boolean(pane?.membersLoaded) || groupMembers.value.length > 0;
+});
 const staleBindings = computed(() => draft.value.filter((entry) => Boolean(entry.memberId && !activeMemberIds.value.has(entry.memberId))));
 
 const leadMember = computed<Member | undefined>(() => (
@@ -284,7 +289,9 @@ function validationText(reason: "limit" | "title" | "responsibility" | "id"): st
 }
 
 function memberBindingAvailable(entry: TeamRosterEntry): boolean {
-  return !entry.memberId || activeMemberIds.value.has(entry.memberId);
+  if (!entry.memberId) return true;
+  if (!membersAuthoritative.value) return true;
+  return activeMemberIds.value.has(entry.memberId);
 }
 
 function readStoredDraft(): StoredRosterDraft | null {

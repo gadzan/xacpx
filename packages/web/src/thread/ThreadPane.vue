@@ -617,10 +617,12 @@ function loadGroupExtrasOnce(): void {
 async function refresh(): Promise<void> {
   store.ensurePane(props.scope);
   if (props.autoLoad === false) return;
+  const account = store.accountEpoch();
   await Promise.allSettled([store.loadThread(props.scope), store.loadTimeline(props.scope)]);
   // A Topic's parent kind decides whether the group surfaces exist; resolving
   // it before the extras keeps a cold-open Group Topic from losing them.
   await resolveParentKind();
+  if (account !== store.accountEpoch()) return;
   if (pane.value?.thread) {
     const resolvedAvatar = avatarForThread(pane.value.thread, pane.value.events);
     rememberThreadAvatar(pane.value.thread.id, resolvedAvatar, pane.value.thread.revision);
@@ -689,6 +691,14 @@ onBeforeUnmount(() => {
   statusExecutorEpoch += 1;
   store.closePane(props.scope);
 });
+watch(
+  () => store.recentNamespace(),
+  () => {
+    groupExtrasInFlight.clear();
+    void refresh();
+    void resolveParentKind();
+  },
+);
 watch(
   () => [props.scope.instanceId, props.scope.threadId],
   (_next, previous) => {

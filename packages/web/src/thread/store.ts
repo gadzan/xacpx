@@ -137,6 +137,10 @@ export interface ThreadPaneState {
    *  question leaves `open` (answered here, answered elsewhere, or withdrawn). */
   interactionDrafts: Record<string, string>;
   members: Member[];
+  /** True once participants.list succeeded for the current account. A group
+   *  binding may only be judged stale after this is true; before that an empty
+   *  list is merely "not loaded yet", not proof the member is gone. */
+  membersLoaded: boolean;
   policy: Policy | null;
   runs: Turn[];
   runsNextCursor?: string;
@@ -324,6 +328,7 @@ function createPane(scope: ThreadScope): ThreadPaneState {
     interactions: [],
     interactionDrafts: {},
     members: [],
+    membersLoaded: false,
     policy: null,
     runs: [],
     runsNextCursor: undefined,
@@ -1059,6 +1064,7 @@ export function createThreadEngine(client: ThreadClient) {
       p.interactions = [];
       p.interactionDrafts = {};
       p.members = [];
+      p.membersLoaded = false;
       p.policy = null;
       p.runs = [];
       p.runsNextCursor = undefined;
@@ -2206,7 +2212,10 @@ export function createThreadEngine(client: ThreadClient) {
     const account = accountEpoch;
     try {
       const result = await client.rpc["participants.list"]({ ...scope });
-      if (p.epochs.members === epoch && account === accountEpoch) p.members = result.members;
+      if (p.epochs.members === epoch && account === accountEpoch) {
+        p.members = result.members;
+        p.membersLoaded = true;
+      }
       return result.members;
     } catch (error) {
       if (p.epochs.members === epoch && account === accountEpoch) p.error = errorMessage(error);
