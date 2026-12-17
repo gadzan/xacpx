@@ -314,6 +314,7 @@ function setup(options: SetupOptions = {}) {
     setFlows: (next: FlowSummary[]) => { flows.splice(0, flows.length, ...next); },
     setFlowDetails: (next: Record<string, FlowDetail>) => { for (const key of Object.keys(flowDetails)) delete flowDetails[key]; Object.assign(flowDetails, next); },
     getThread: (id = "t1") => threads.get(`i1:${id}`),
+    getFlowDetail: (id = "f1") => flowDetails[id],
   };
 }
 
@@ -1875,6 +1876,233 @@ describe("team flow DAG board", () => {
     expect(sheet().querySelector('[data-test="team-flow-editor-card"][data-task-id="plan"]')!.textContent).toContain("Stale reload draft");
     expect(sheet().querySelector('[data-test="team-flow-editor-dirty"]')).not.toBeNull();
     expect(localStorage.getItem(key)).toContain("Stale reload draft");
+    wrapper.unmount();
+  });
+
+  it("shows explicit reload pending, blocks re-requests and editing, and unlocks on failure", async () => {
+    const flow = makeFlow();
+    const fixture = setup({
+      settings: { teamMode: true },
+      goals: [makeGoal()],
+      progress: makeProgress(),
+      flows: [summaryOf(flow)],
+      flowDetails: { f1: flow },
+    });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    await wrapper.get('[data-test="team-flow-edit"]').trigger("click");
+    await settle();
+    await settle();
+    await editFlowTaskTitle(wrapper, "Local draft");
+
+    const remote = await (fixture.fake.client.rpc as unknown as Record<string, (input: unknown) => Promise<{ flow: FlowDetail }>>)["plugin.team.flow.save"]!({
+      instanceId: "i1",
+      flowId: "f1",
+      name: "Release flow",
+      description: "Ship a release",
+      workspaceId: "w1",
+      expectedVersion: 1,
+      roles: flow.roles,
+      tasks: flow.tasks,
+    });
+    expect(remote.flow.version).toBe(2);
+    await wrapper.get('[data-test="team-flow-editor-save"]').trigger("click");
+    await settle();
+    await settle();
+    expect(wrapper.get('[data-test="team-flow-editor-conflict"]').text()).toContain("2");
+
+    const originalGet = fixture.handlers["plugin.team.flow.get"]!;
+    const reloadGate = deferred<unknown>();
+    let getCalls = 0;
+    fixture.handlers["plugin.team.flow.get"] = async (input) => {
+      getCalls += 1;
+      await reloadGate.promise;
+      return originalGet(input);
+    };
+    const reloadButton = wrapper.get('[data-test="team-flow-editor-reload"]');
+    await reloadButton.trigger("click");
+    await settle();
+    expect(getCalls).toBe(1);
+    expect(reloadButton.attributes("disabled")).toBeDefined();
+    expect(reloadButton.text()).toContain("Reloading");
+    expect(wrapper.get('[data-test="team-flow-editor-title-input"]').attributes("disabled")).toBeDefined();
+    expect(wrapper.get('[data-test="team-flow-editor-undo"]').attributes("disabled")).toBeDefined();
+    expect(wrapper.get('[data-test="team-flow-editor-discard"]').attributes("disabled")).toBeDefined();
+    expect(wrapper.get('[data-test="team-flow-editor-save"]').attributes("disabled")).toBeDefined();
+
+    await reloadButton.trigger("click");
+    await settle();
+    expect(getCalls).toBe(1);
+
+    reloadGate.reject(RPC("network-error", "offline"));
+    await settle();
+    await settle();
+    expect(wrapper.get('[data-test="team-flow-editor-reload-error"]').text()).toContain("offline");
+    expect(reloadButton.attributes("disabled")).toBeUndefined();
+    expect(reloadButton.text()).not.toContain("Reloading");
+    expect(wrapper.get('[data-test="team-flow-editor-title-input"]').attributes("disabled")).toBeUndefined();
+    expect(wrapper.find('[data-test="team-flow-editor-conflict"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="team-flow-editor-card"][data-task-id="plan"]').text()).toContain("Local draft");
+    const key = flowEditorDraftStorageKey(fixture.store.recentNamespace(), "i1:t1", "f1")!;
+    expect(localStorage.getItem(key)).toContain("Local draft");
+    wrapper.unmount();
+  });
+
+  it("disables Run for the same flow while saving and allows it only after the saved version lands", async () => {
+    const flow = makeFlow();
+    const saveGate = deferred<unknown>();
+    const fixture = setup({
+      settings: { teamMode: true },
+      goals: [makeGoal()],
+      progress: makeProgress(),
+      flows: [summaryOf(flow)],
+      flowDetails: { f1: flow },
+      flowSaveDeferred: saveGate,
+    });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    await wrapper.get('[data-test="team-flow-edit"]').trigger("click");
+    await settle();
+    await settle();
+    await editFlowTaskTitle(wrapper, "Plan saved");
+    const runButton = () => wrapper.get('[data-test="team-flow-run"]');
+    expect(runButton().attributes("disabled")).toBeUndefined();
+
+    await wrapper.get('[data-test="team-flow-editor-save"]').trigger("click");
+    await settle();
+    expect(fixture.flowSaveCalls).toHaveLength(1);
+    expect(runButton().attributes("disabled")).toBeDefined();
+    (runButton().element as HTMLButtonElement).disabled = false;
+    await runButton().trigger("click");
+    await settle();
+    expect(fixture.flowRunCalls).toHaveLength(0);
+
+    saveGate.resolve(undefined);
+    await settle();
+    await settle();
+    await settle();
+    expect(fixture.getFlowDetail("f1")?.version).toBe(2);
+    expect(fixture.getFlowDetail("f1")?.tasks.find((task) => task.id === "plan")?.title).toBe("Plan saved");
+    expect(runButton().attributes("disabled")).toBeUndefined();
+    await runButton().trigger("click");
+    await settle();
+    await settle();
+    expect(fixture.flowRunCalls).toHaveLength(1);
+    expect(fixture.flowRunCalls[0]).toMatchObject({ instanceId: "i1", flowId: "f1", leadThreadId: "t1" });
+    wrapper.unmount();
+  });
+
+  it("refreshes saved flow summaries after conflict adopts a newer version and after reload", async () => {
+    const flow = makeFlow();
+    const fixture = setup({
+      settings: { teamMode: true },
+      goals: [makeGoal()],
+      progress: makeProgress(),
+      flows: [summaryOf(flow)],
+      flowDetails: { f1: flow },
+    });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    await wrapper.get('[data-test="team-flow-edit"]').trigger("click");
+    await settle();
+    await settle();
+    await editFlowTaskTitle(wrapper, "Local draft");
+    const save = (fixture.fake.client.rpc as unknown as Record<string, (input: unknown) => Promise<{ flow: FlowDetail }>>)["plugin.team.flow.save"]!;
+    await save({
+      instanceId: "i1",
+      flowId: "f1",
+      name: "Release flow v2",
+      description: "Ship a release",
+      workspaceId: "w1",
+      expectedVersion: 1,
+      roles: flow.roles,
+      tasks: [...flow.tasks, { id: "verify", title: "Verify", roleId: "dev", dependsOn: ["ship"] }],
+    });
+    await wrapper.get('[data-test="team-flow-editor-save"]').trigger("click");
+    await settle();
+    await settle();
+    await settle();
+    expect(wrapper.find('[data-test="team-flow-editor-conflict"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="team-flow-editor-host-name"]').text()).toBe("Release flow v2");
+    expect(wrapper.get('[data-test="team-flow-editor-card"][data-task-id="plan"]').text()).toContain("Local draft");
+    expect(wrapper.get('[data-test="team-flow-card"]').text()).toContain("Release flow v2");
+    expect(wrapper.get('[data-test="team-flow-card-nodes"]').text()).toBe("3 tasks");
+
+    await save({
+      instanceId: "i1",
+      flowId: "f1",
+      name: "Release flow v3",
+      description: "Ship a release",
+      workspaceId: "w1",
+      expectedVersion: 2,
+      roles: flow.roles,
+      tasks: [
+        ...flow.tasks,
+        { id: "verify", title: "Verify", roleId: "dev", dependsOn: ["ship"] },
+        { id: "announce", title: "Announce", roleId: "lead", dependsOn: ["verify"] },
+      ],
+    });
+    await wrapper.get('[data-test="team-flow-editor-reload"]').trigger("click");
+    await settle();
+    await settle();
+    await settle();
+    expect(wrapper.find('[data-test="team-flow-editor-conflict"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="team-flow-editor-host-name"]').text()).toBe("Release flow v3");
+    expect(wrapper.get('[data-test="team-flow-card"]').text()).toContain("Release flow v3");
+    expect(wrapper.get('[data-test="team-flow-card-nodes"]').text()).toBe("4 tasks");
+    wrapper.unmount();
+  });
+
+  it("shows conflict immediately when a restored draft was saved against an older flow version", async () => {
+    const flow = makeFlow();
+    const fixture = setup({
+      settings: { teamMode: true },
+      goals: [makeGoal()],
+      progress: makeProgress(),
+      flows: [summaryOf(flow)],
+      flowDetails: { f1: flow },
+    });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    await wrapper.get('[data-test="team-flow-edit"]').trigger("click");
+    await settle();
+    await settle();
+    await editFlowTaskTitle(wrapper, "Closed draft");
+    const key = flowEditorDraftStorageKey(fixture.store.recentNamespace(), "i1:t1", "f1")!;
+    expect(localStorage.getItem(key)).toContain("Closed draft");
+    await wrapper.get('[data-test="team-flow-editor-close"]').trigger("click");
+    await settle();
+
+    const save = (fixture.fake.client.rpc as unknown as Record<string, (input: unknown) => Promise<{ flow: FlowDetail }>>)["plugin.team.flow.save"]!;
+    await save({
+      instanceId: "i1",
+      flowId: "f1",
+      name: "Release flow v2",
+      description: "Ship a release",
+      workspaceId: "w1",
+      expectedVersion: 1,
+      roles: flow.roles,
+      tasks: flow.tasks,
+    });
+    expect(fixture.flowSaveCalls).toHaveLength(1);
+
+    await wrapper.get('[data-test="team-flow-edit"]').trigger("click");
+    await settle();
+    await settle();
+    expect(wrapper.find('[data-test="team-flow-editor-draft-restored"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="team-flow-editor-conflict"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="team-flow-editor-conflict"]').text()).toContain("2");
+    expect(wrapper.get('[data-test="team-flow-editor-save"]').attributes("disabled")).toBeDefined();
+    expect(wrapper.get('[data-test="team-flow-editor-card"][data-task-id="plan"]').text()).toContain("Closed draft");
+    expect(fixture.flowSaveCalls).toHaveLength(1);
+
+    await wrapper.get('[data-test="team-flow-editor-reload"]').trigger("click");
+    await settle();
+    await settle();
+    expect(wrapper.find('[data-test="team-flow-editor-conflict"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-flow-editor-draft-restored"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="team-flow-editor-card"][data-task-id="plan"]').text()).toContain("Plan");
+    expect(localStorage.getItem(key)).toBeNull();
     wrapper.unmount();
   });
 });

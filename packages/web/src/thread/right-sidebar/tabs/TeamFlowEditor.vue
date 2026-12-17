@@ -55,6 +55,8 @@ const props = withDefaults(defineProps<{
    */
   restoredDraft?: TeamFlowDraft | null;
   saving?: boolean;
+  /** Host is fetching the saved flow for an explicit reload; locks edits/requests. */
+  reloading?: boolean;
   saveError?: string;
   versionConflict?: TeamFlowVersionConflict | null;
   testId?: string;
@@ -62,6 +64,7 @@ const props = withDefaults(defineProps<{
 }>(), {
   flow: null,
   saving: false,
+  reloading: false,
   saveError: "",
   versionConflict: null,
   testId: "team-flow-editor",
@@ -77,6 +80,9 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+
+/** Saving or reloading the saved flow both lock editing until the host settles. */
+const locked = computed(() => Boolean(props.saving || props.reloading));
 
 function flowKey(flow: TeamFlowDetail | null): string {
   return flow ? `${flow.flowId}:${flow.version}:${flow.updatedAt}` : "none";
@@ -273,7 +279,7 @@ function setTaskError(error: FlowDraftError, fallbackTaskId?: string): void {
 }
 
 function commitResult(result: FlowDraftResult): boolean {
-  if (!result.ok) return false;
+  if (locked.value || !result.ok) return false;
   const next = commitFlowDraftHistory(history.value, result.draft);
   if (next === history.value) return false;
   history.value = next;
@@ -339,6 +345,7 @@ const addTitleInput = ref<HTMLInputElement | null>(null);
 const addRoleError = ref(false);
 
 function openAdd(roleId?: string): void {
+  if (locked.value) return;
   if (!draft.value.roles.length) {
     announce("team.flowEditor.noRoles");
     return;
@@ -496,7 +503,7 @@ function deleteSelectedTask(): void {
 // ---- history and draft actions ----
 
 function undo(): void {
-  if (props.saving || !canUndo.value) return;
+  if (locked.value || !canUndo.value) return;
   history.value = undoFlowDraftHistory(history.value);
   taskError.value = null;
   addError.value = null;
@@ -507,7 +514,7 @@ function undo(): void {
 }
 
 function redo(): void {
-  if (props.saving || !canRedo.value) return;
+  if (locked.value || !canRedo.value) return;
   history.value = redoFlowDraftHistory(history.value);
   taskError.value = null;
   addError.value = null;
@@ -539,12 +546,13 @@ function reloadSavedFlow(flow?: TeamFlowDetail | null): void {
 
 /** Ask the host to fetch the latest saved flow; keep the draft until it succeeds. */
 function requestReload(): void {
-  if (props.saving) return;
+  if (locked.value) return;
   emit("reload", { flowId: draft.value.flowId });
 }
 
 /** Discard local edits and return to the active flow's latest saved baseline. */
 function resetDraft(): void {
+  if (locked.value) return;
   loadFromSaved(savedFlow.value, null, true);
   emit("discard");
   announce("team.flowEditor.discarded");
@@ -561,7 +569,7 @@ function switchFlow(flow?: TeamFlowDetail | null, restoredDraft?: TeamFlowDraft 
 }
 
 function requestSave(): void {
-  if (props.saving || props.versionConflict || !dirty.value) return;
+  if (locked.value || props.versionConflict || !dirty.value) return;
   taskError.value = null;
   addError.value = null;
   cancelConnection();
@@ -603,7 +611,7 @@ function toggleConnection(taskId: string): void {
 
 function completeConnection(targetTaskId: string): void {
   const sourceId = connectingFrom.value;
-  if (!sourceId) return;
+  if (locked.value || !sourceId) return;
   const sourceName = taskTitle(sourceId);
   const targetTask = draft.value.tasks.find((task) => task.id === targetTaskId);
   connectingFrom.value = null;
@@ -898,6 +906,7 @@ function cancelTaskDrag(announceCancel: boolean): void {
 }
 
 function startTaskDrag(task: FlowDraftTask, event: PointerEvent): void {
+  if (locked.value) return;
   if (event.pointerType === "mouse" && event.button !== 0) return;
   event.stopPropagation();
   event.preventDefault();
@@ -1110,7 +1119,12 @@ defineExpose({
 </script>
 
 <template>
-  <section class="team-flow-editor" :data-test="testId" @keydown="onRootKeydown">
+  <section
+    class="team-flow-editor"
+    :data-test="testId"
+    :aria-busy="reloading ? 'true' : undefined"
+    @keydown="onRootKeydown"
+  >
     <header class="flow-editor-toolbar">
       <div class="flow-editor-heading">
         <strong>{{ t("team.flowEditor.title") }}</strong>
@@ -1123,7 +1137,7 @@ defineExpose({
           type="button"
           class="flow-editor-button"
           data-test="team-flow-editor-add-open"
-          :disabled="saving || !draft.roles.length"
+          :disabled="locked || !draft.roles.length"
           :title="draft.roles.length ? t('team.flowEditor.addStep') : t('team.flowEditor.noRoles')"
           @click="openAdd()"
         >
@@ -1136,7 +1150,7 @@ defineExpose({
           data-test="team-flow-editor-undo"
           :aria-label="t('team.flowEditor.undo')"
           :title="t('team.flowEditor.undo')"
-          :disabled="saving || !canUndo"
+          :disabled="locked || !canUndo"
           @click="undo"
         >
           <Undo2 :size="14" aria-hidden="true" />
@@ -1147,7 +1161,7 @@ defineExpose({
           data-test="team-flow-editor-redo"
           :aria-label="t('team.flowEditor.redo')"
           :title="t('team.flowEditor.redo')"
-          :disabled="saving || !canRedo"
+          :disabled="locked || !canRedo"
           @click="redo"
         >
           <Redo2 :size="14" aria-hidden="true" />
@@ -1156,7 +1170,7 @@ defineExpose({
           type="button"
           class="flow-editor-button"
           data-test="team-flow-editor-discard"
-          :disabled="saving || !dirty"
+          :disabled="locked || !dirty"
           @click="resetDraft"
         >
           {{ t("team.flowEditor.discard") }}
@@ -1165,7 +1179,7 @@ defineExpose({
           type="button"
           class="flow-editor-button is-primary"
           data-test="team-flow-editor-save"
-          :disabled="saving || !dirty || Boolean(versionConflict)"
+          :disabled="locked || !dirty || Boolean(versionConflict)"
           @click="requestSave"
         >
           <Save :size="13" aria-hidden="true" />
@@ -1180,9 +1194,10 @@ defineExpose({
         type="button"
         class="flow-editor-inline-button"
         data-test="team-flow-editor-reload"
-        :disabled="saving"
+        :disabled="locked"
+        :aria-busy="reloading ? 'true' : undefined"
         @click="requestReload"
-      >{{ t("team.flowEditor.reload") }}</button>
+      >{{ reloading ? t("team.flowEditor.reloading") : t("team.flowEditor.reload") }}</button>
     </p>
     <p v-if="saveError" class="flow-editor-alert" data-test="team-flow-editor-save-error" role="alert">{{ saveError }}</p>
 
@@ -1201,7 +1216,7 @@ defineExpose({
           maxlength="200"
           data-test="team-flow-editor-add-title"
           :placeholder="t('team.flowEditor.addTitlePlaceholder')"
-          :disabled="saving"
+          :disabled="locked"
         >
       </label>
       <label class="flow-editor-field">
@@ -1209,7 +1224,7 @@ defineExpose({
         <select
           v-model="addRoleId"
           data-test="team-flow-editor-add-role"
-          :disabled="saving"
+          :disabled="locked"
           :aria-invalid="addRoleError || undefined"
         >
           <option v-for="role in draft.roles" :key="role.key" :value="role.key">
@@ -1221,10 +1236,10 @@ defineExpose({
         {{ addErrorText }}
       </p>
       <div class="flow-editor-form-actions">
-        <button type="button" class="flow-editor-button" data-test="team-flow-editor-add-cancel" :disabled="saving" @click="cancelAdd">
+        <button type="button" class="flow-editor-button" data-test="team-flow-editor-add-cancel" :disabled="locked" @click="cancelAdd">
           {{ t("team.flowEditor.cancel") }}
         </button>
-        <button type="submit" class="flow-editor-button is-primary" data-test="team-flow-editor-add-submit" :disabled="saving">
+        <button type="submit" class="flow-editor-button is-primary" data-test="team-flow-editor-add-submit" :disabled="locked">
           {{ t("team.flowEditor.submitAdd") }}
         </button>
       </div>
@@ -1273,7 +1288,7 @@ defineExpose({
               data-test="team-flow-editor-lane-add"
               :aria-label="t('team.flowEditor.laneAdd', { role: lane.role.title?.trim() || lane.role.key })"
               :title="t('team.flowEditor.laneAdd', { role: lane.role.title?.trim() || lane.role.key })"
-              :disabled="saving"
+              :disabled="locked"
               @click="openAdd(lane.role.key)"
             >
               <Plus :size="12" aria-hidden="true" />
@@ -1293,7 +1308,7 @@ defineExpose({
                   'is-connect-source': connectingFrom === task.id,
                   'is-connect-target': Boolean(connectingFrom) && connectingFrom !== task.id,
                 }"
-                :tabindex="saving ? -1 : 0"
+                :tabindex="locked ? -1 : 0"
                 role="group"
                 data-test="team-flow-editor-card"
                 :data-task-id="task.id"
@@ -1316,7 +1331,7 @@ defineExpose({
                     data-test="team-flow-editor-drag-handle"
                     :aria-label="t('team.flowEditor.dragHandle', { title: task.title })"
                     :title="t('team.flowEditor.dragHandle', { title: task.title })"
-                    :disabled="saving"
+                    :disabled="locked"
                     @click.stop.prevent
                     @pointerdown.stop.prevent="startTaskDrag(task, $event)"
                   >
@@ -1338,7 +1353,7 @@ defineExpose({
                     :title="connectingFrom === task.id
                       ? t('team.flowEditor.connectPortActive', { title: task.title })
                       : t('team.flowEditor.connectPort', { title: task.title })"
-                    :disabled="saving"
+                    :disabled="locked"
                     @click.stop="onConnectClick(task.id)"
                     @pointerdown.stop="onConnectPointerDown(task, $event)"
                   >
@@ -1361,7 +1376,7 @@ defineExpose({
                   type="button"
                   class="flow-editor-connect-target"
                   data-test="team-flow-editor-connect-target"
-                  :disabled="saving"
+                  :disabled="locked"
                   @click.stop="completeConnection(task.id)"
                 >{{ t("team.flowEditor.connectTarget") }}</button>
                 <span
@@ -1401,10 +1416,10 @@ defineExpose({
             type="text"
             maxlength="200"
             data-test="team-flow-editor-title-input"
-            :disabled="saving"
+            :disabled="locked"
           >
         </label>
-        <button type="submit" class="flow-editor-button" data-test="team-flow-editor-title-save" :disabled="saving">
+        <button type="submit" class="flow-editor-button" data-test="team-flow-editor-title-save" :disabled="locked">
           {{ t("team.flowEditor.saveTitle") }}
         </button>
       </form>
@@ -1415,7 +1430,7 @@ defineExpose({
           <select
             :value="selectedTask.roleId"
             data-test="team-flow-editor-role-select"
-            :disabled="saving"
+            :disabled="locked"
             @change="changeRole(($event.target as HTMLSelectElement).value)"
           >
             <option v-for="role in draft.roles" :key="role.key" :value="role.key">
@@ -1431,7 +1446,7 @@ defineExpose({
               type="button"
               class="flow-editor-button"
               data-test="team-flow-editor-move-up"
-              :disabled="saving || !canMoveUp"
+              :disabled="locked || !canMoveUp"
               @click="moveTaskInLane(selectedTask.id, -1)"
             >
               <ArrowUp :size="13" aria-hidden="true" />
@@ -1441,7 +1456,7 @@ defineExpose({
               type="button"
               class="flow-editor-button"
               data-test="team-flow-editor-move-down"
-              :disabled="saving || !canMoveDown"
+              :disabled="locked || !canMoveDown"
               @click="moveTaskInLane(selectedTask.id, 1)"
             >
               <ArrowDown :size="13" aria-hidden="true" />
@@ -1462,7 +1477,7 @@ defineExpose({
               data-test="team-flow-editor-dep-remove"
               :aria-label="t('team.flowEditor.removeDependency', { title: taskTitle(dep) })"
               :title="t('team.flowEditor.removeDependency', { title: taskTitle(dep) })"
-              :disabled="saving"
+              :disabled="locked"
               @click="removeDependency(selectedTask.id, dep)"
             >
               <X :size="11" aria-hidden="true" />
@@ -1475,7 +1490,7 @@ defineExpose({
             v-model="newDependencyId"
             data-test="team-flow-editor-dep-select"
             :aria-label="t('team.flowEditor.prerequisiteSelect')"
-            :disabled="saving || !addableDependencies.length"
+            :disabled="locked || !addableDependencies.length"
           >
             <option value="">{{ t("team.flowEditor.prerequisiteSelect") }}</option>
             <option v-for="candidate in addableDependencies" :key="candidate.id" :value="candidate.id">
@@ -1486,7 +1501,7 @@ defineExpose({
             type="button"
             class="flow-editor-button"
             data-test="team-flow-editor-dep-add"
-            :disabled="saving || !newDependencyId"
+            :disabled="locked || !newDependencyId"
             @click="submitDependency"
           >{{ t("team.flowEditor.addPrerequisite") }}</button>
         </div>
@@ -1506,7 +1521,7 @@ defineExpose({
           type="button"
           class="flow-editor-button is-danger"
           data-test="team-flow-editor-delete"
-          :disabled="saving"
+          :disabled="locked"
           @click="deleteSelectedTask"
         >
           <Trash2 :size="13" aria-hidden="true" />

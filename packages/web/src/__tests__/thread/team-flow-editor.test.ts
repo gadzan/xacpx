@@ -1143,4 +1143,33 @@ describe("TeamFlowEditor", () => {
     expect(edges[0]!.attributes("data-to")).toBe("b");
     expect(edges[0]!.attributes("d")).toMatch(/^M .* C .*$/);
   });
+
+  it("locks editing and labels explicit reload pending while the host fetches", async () => {
+    const wrapper = await mountEditor(makeFlow(), { versionConflict: { serverVersion: 4 } });
+    await card(wrapper, "a").trigger("click");
+    await wrapper.find('[data-test="team-flow-editor-title-input"]').setValue("Pending edit");
+    await wrapper.find('[data-test="team-flow-editor-title-save"]').trigger("click");
+    await settle();
+
+    await wrapper.setProps({ reloading: true });
+    await settle();
+    const reload = wrapper.find('[data-test="team-flow-editor-reload"]');
+    expect(reload.attributes("disabled")).toBeDefined();
+    expect(reload.text()).toContain("Reloading");
+    expect(reload.attributes("aria-busy")).toBe("true");
+    expect(wrapper.find(".team-flow-editor").attributes("aria-busy")).toBe("true");
+    expect(wrapper.find('[data-test="team-flow-editor-title-input"]').attributes("disabled")).toBeDefined();
+    expect(wrapper.find('[data-test="team-flow-editor-add-open"]').attributes("disabled")).toBeDefined();
+    expect(wrapper.find('[data-test="team-flow-editor-discard"]').attributes("disabled")).toBeDefined();
+    expect(wrapper.find('[data-test="team-flow-editor-save"]').attributes("disabled")).toBeDefined();
+    await reload.trigger("click");
+    await settle();
+    expect(wrapper.emitted("reload")).toBeUndefined();
+
+    await wrapper.setProps({ reloading: false });
+    await settle();
+    expect(wrapper.find('[data-test="team-flow-editor-reload"]').attributes("disabled")).toBeUndefined();
+    expect(wrapper.find('[data-test="team-flow-editor-reload"]').text()).toContain("Reload saved flow");
+    expect(wrapper.find('[data-test="team-flow-editor-title-input"]').attributes("disabled")).toBeUndefined();
+  });
 });

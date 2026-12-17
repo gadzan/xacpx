@@ -824,6 +824,7 @@ async function toggleFlowPreview(flowId: string): Promise<void> {
 async function runFlow(flowId: string): Promise<void> {
   const scope = props.scope;
   if (!scope || runningFlowId.value || runBlockedReason.value) return;
+  if (editorSaving.value && editorIsFor(flowId)) return;
   const key = scopeKey(scope);
   const epoch = ++runEpoch;
   runningFlowId.value = flowId;
@@ -1028,6 +1029,15 @@ async function openFlowEditor(flowId: string): Promise<void> {
     editorRestoredDraft.value = restored;
     editorDraft.value = restored ?? createFlowDraft(flow);
     editorRestoredNotice.value = Boolean(restored);
+    // A restored draft saved against an older version is stale immediately:
+    // reuse the conflict state instead of waiting for a doomed save round-trip.
+    if (restored && restored.baseVersion !== null && restored.baseVersion !== flow.version) {
+      editorVersionConflict.value = { serverVersion: flow.version };
+    }
+    const summary = flows.value.find((entry) => entry.flowId === flowId);
+    if (!summary || summary.version !== flow.version || summary.name !== flow.name) {
+      void loadFlows();
+    }
   } catch (error) {
     if (!editorContextCurrent(session, load, key, account, flowId)) return;
     editorError.value = rpcMessage(error) || t("team.flow.editorLoadFailed");
@@ -1068,6 +1078,12 @@ function onFlowEditorDraft(next: TeamFlowDraft): void {
   const account = accountNamespace.value;
   editorDraft.value = cloneFlowDraft(next);
   if (editorApplyingClean) return;
+  if (editorReloading.value) {
+    // A newer edit wins over an in-flight reload; the old response must not overwrite it.
+    editorReloadEpoch += 1;
+    editorReloading.value = false;
+    editorReloadError.value = "";
+  }
   if (flowDraftMatchesDetail(next, flow)) {
     clearStoredFlowDraft(account, key, flow.flowId);
   } else {
@@ -1080,7 +1096,7 @@ function onFlowEditorDraft(next: TeamFlowDraft): void {
 async function saveFlowDraft(input: TeamFlowSaveInput): Promise<void> {
   const scope = props.scope;
   const flow = editorFlow.value;
-  if (!scope || !flow || editorSaving.value || editorVersionConflict.value) return;
+  if (!scope || !flow || editorSaving.value || editorReloading.value || editorVersionConflict.value) return;
   if (input.flowId !== flow.flowId) return;
   const flowId = flow.flowId;
   const key = scopeKey(scope);
@@ -1146,6 +1162,7 @@ async function saveFlowDraft(input: TeamFlowSaveInput): Promise<void> {
         // Refresh the saved baseline used by Discard/Reload without touching the dirty draft.
         editorFlow.value = latest;
         editorVersionConflict.value = { serverVersion: latest.version };
+        void loadFlows();
       } else {
         editorVersionConflict.value = { serverVersion: fallbackVersion };
       }
@@ -1198,6 +1215,7 @@ async function reloadFlowEditor(info: { flowId: string | null }): Promise<void> 
     editorRestoredNotice.value = false;
     clearStoredFlowDraft(account, key, flowId);
     flowSuccess.value = t("team.flowEditor.reloaded");
+    void loadFlows();
   } catch (error) {
     if (!editorContextCurrent(session, editorLoadEpoch, key, account, flowId) || reload !== editorReloadEpoch) return;
     editorReloadError.value = rpcMessage(error) || t("team.flowEditor.reloadFailed");
@@ -1215,7 +1233,7 @@ function onFlowEditorReload(info: { flowId: string | null }): void {
 function onFlowEditorDiscard(): void {
   const flow = editorFlow.value;
   const scope = props.scope;
-  if (!flow || !scope || editorSaving.value) return;
+  if (!flow || !scope || editorSaving.value || editorReloading.value) return;
   const flowId = flow.flowId;
   const key = scopeKey(scope);
   const account = accountNamespace.value;
@@ -2120,6 +2138,7 @@ onBeforeUnmount(() => {
                 :flow="editorFlow"
                 :restored-draft="editorRestoredDraft"
                 :saving="editorSaving"
+                :reloading="editorReloading"
                 :save-error="editorSaveError"
                 :version-conflict="editorVersionConflict"
                 test-id="team-flow-editor"
@@ -2166,8 +2185,8 @@ onBeforeUnmount(() => {
                   type="button"
                   class="team-inline-button"
                   data-test="team-flow-run"
-                  :disabled="Boolean(runBlockedReason) || runningFlowId === flow.flowId"
-                  :title="runBlockedReason || undefined"
+                  :disabled="Boolean(runBlockedReason) || runningFlowId === flow.flowId || (editorSaving && editorIsFor(flow.flowId))"
+                  :title="runBlockedReason || (editorSaving && editorIsFor(flow.flowId) ? t('team.flow.runSaving') : undefined)"
                   @click="runFlow(flow.flowId)"
                 >
                   {{ runningFlowId === flow.flowId ? t("team.flow.running") : t("team.flow.run") }}

@@ -73,10 +73,16 @@ function summaryOf(flow: FlowDetail): Record<string, unknown> {
   };
 }
 
-function installFlowHub(hub: MockHub): { flow: () => FlowDetail } {
+function installFlowHub(hub: MockHub): {
+  flow: () => FlowDetail;
+  runVersions: number[];
+  gateSave: () => () => void;
+} {
   let flow = makeFlow();
+  let saveGate: Promise<void> | null = null;
+  const runVersions: number[] = [];
   const base = hub.handle.bind(hub);
-  hub.handle = (name: string, input: Record<string, unknown>) => {
+  hub.handle = async (name: string, input: Record<string, unknown>) => {
     if (name === "plugins.list") {
       const result = base(name, input) as { plugins?: Array<Record<string, unknown>> };
       const plugins = Array.isArray(result?.plugins) ? [...result.plugins] : [];
@@ -91,6 +97,7 @@ function installFlowHub(hub: MockHub): { flow: () => FlowDetail } {
       return { flow };
     }
     if (name === "plugin.team.flow.save") {
+      if (saveGate) await saveGate;
       if (input.flowId !== flow.flowId) throw new Error(`team flow not found: ${String(input.flowId)}`);
       if (typeof input.expectedVersion === "number" && input.expectedVersion !== flow.version) {
         throw new Error(`team flow version conflict: expected ${input.expectedVersion}, current ${flow.version}`);
@@ -112,6 +119,7 @@ function installFlowHub(hub: MockHub): { flow: () => FlowDetail } {
       return { flow };
     }
     if (name === "plugin.team.flow.run") {
+      runVersions.push(flow.version);
       return { flowId: String(input.flowId), goalId: "g1", batchSeq: 1, started: true };
     }
     if (name === "plugin.team.goal.progress") {
@@ -119,7 +127,18 @@ function installFlowHub(hub: MockHub): { flow: () => FlowDetail } {
     }
     return base(name, input);
   };
-  return { flow: () => flow };
+  return {
+    flow: () => flow,
+    runVersions,
+    gateSave: () => {
+      let release!: () => void;
+      saveGate = new Promise<void>((resolve) => { release = resolve; });
+      return () => {
+        saveGate = null;
+        release();
+      };
+    },
+  };
 }
 
 test.beforeAll(() => {
@@ -197,15 +216,27 @@ test("wires the saved flow editor through draft, run, save and mobile layout", a
   expect(runCall.input.roles).toBeUndefined();
   await expect(page.getByTestId("team-flow-editor-dirty")).toBeVisible();
 
-  // Save uses the applied saved version and clears the dirty draft.
+  // While the save is in flight the same flow's Run entry is disabled and guarded.
+  const releaseSave = state.gateSave();
   await page.getByTestId("team-flow-editor-save").click();
-  await expect.poll(() => hub.calls.some((call) => call.name === "plugin.team.flow.save")).toBe(true);
+  await expect(page.getByTestId("team-flow-editor-save")).toContainText("Saving");
+  await expect(page.getByTestId("team-flow-editor-save")).toBeDisabled();
+  await expect(page.getByTestId("team-flow-run")).toBeDisabled();
+  await expect.poll(() => hub.calls.filter((call) => call.name === "plugin.team.flow.save").length).toBe(1);
+  expect(hub.calls.filter((call) => call.name === "plugin.team.flow.run")).toHaveLength(1);
   const saveCall = hub.calls.find((call) => call.name === "plugin.team.flow.save")!;
   expect(saveCall.input).toMatchObject({ flowId: "f1", expectedVersion: 1 });
   expect((saveCall.input.tasks as Array<{ id: string; title: string }>).find((task) => task.id === "plan")?.title).toBe("Plan saved");
+
+  // Save success clears the draft and unlocks Run on the newly saved version.
+  releaseSave();
+  await expect(page.getByTestId("team-flow-run")).toBeEnabled();
   await expect(page.getByTestId("team-flow-editor-dirty")).toHaveCount(0);
   await expect(page.getByTestId("team-flow-success")).toContainText("Release flow");
   await expect(page.locator('[data-test="team-flow-editor-card"][data-task-id="plan"]')).toContainText("Plan saved");
+  await page.getByTestId("team-flow-run").click();
+  await expect.poll(() => state.runVersions.length).toBe(2);
+  expect(state.runVersions).toEqual([1, 2]);
 
   // The control fits the viewport on both desktop and the phone layout.
   const overflow = await page.evaluate(() => ({
