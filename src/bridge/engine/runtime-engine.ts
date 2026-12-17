@@ -18,7 +18,7 @@ import type {
   SessionModelState,
 } from "../../transport/types";
 import type { NonInteractivePermissions, PermissionMode } from "../../config/types";
-import type { RuntimeEngineContract, EngineInjectInput, EngineListInput, EnginePromptInput, EnginePromptStreamEvent, EngineSessionInput, EngineCompactResult, EngineCompactUsage } from "./runtime-engine-contract";
+import type { RuntimeEngineContract, EngineInjectInput, EngineListInput, EnginePromptInput, EnginePromptStreamEvent, EngineSessionInput, EngineCompactResult, EngineCompactUsage, EngineWarmSessionQuery, EngineCompactInspection } from "./runtime-engine-contract";
 import type { PlanEntry, ToolUseEvent, ToolUseKind, ToolUseStatus } from "../../channels/types.js";
 import { formatToolUseEventForText } from "../../transport/tool-use-text-format.js";
 import { summarizeToolInput, summarizeToolOutput } from "../../transport/tool-summary.js";
@@ -2230,6 +2230,66 @@ export class RuntimeEngine implements RuntimeEngineContract {
     return receipt;
   }
 
+  async resolveWarmSession(query: EngineWarmSessionQuery): Promise<{ matches: EngineSessionInput[] }> {
+    const matches: EngineSessionInput[] = [];
+    const prefix = query.sessionPrefix;
+    for (const [key, input] of this.sessionCatalog) {
+      if (key !== prefix && !key.startsWith(`${prefix}:`)) continue;
+      if (!this.manager?.isWarm(key)) continue;
+      if (input.agent !== query.agent) continue;
+      if (typeof input.cwd !== "string" || normalizePathForComparison(input.cwd) !== normalizePathForComparison(query.cwd)) continue;
+      if ((input.driver ?? undefined) !== (query.driver ?? undefined)) continue;
+      if ((input.model ?? undefined) !== (query.model ?? undefined)) continue;
+      if ((input.effort ?? undefined) !== (query.effort ?? undefined)) continue;
+      matches.push(input);
+    }
+    return { matches };
+  }
+
+  private hasCompactCommand(commands: readonly AgentCommand[] | undefined): boolean {
+    return Array.isArray(commands)
+      && commands.some((command) => command?.name === "compact" && (command as { kind?: unknown }).kind !== "skill");
+  }
+
+  private matchesCompactCatalog(catalog: EngineSessionInput, input: EngineSessionInput): boolean {
+    return catalog.agent === input.agent
+      && normalizePathForComparison(catalog.cwd) === normalizePathForComparison(input.cwd)
+      && (catalog.driver ?? undefined) === (input.driver ?? undefined)
+      && (catalog.model ?? undefined) === (input.model ?? undefined)
+      && (catalog.effort ?? undefined) === (input.effort ?? undefined);
+  }
+
+  async inspectCompact(input: EngineSessionInput): Promise<EngineCompactInspection> {
+    if (input.executionInstanceId) return { available: false, reason: "remote-unavailable" };
+    if (this.shuttingDown || this.lifecycle !== "started") return { available: false, reason: "compact-unsupported" };
+    const key = this.sessionKey(input);
+    if (this.policyTransitionLock || this.hasActiveTurn(key) || this.draining.has(key) || this.acquiring.has(key)) {
+      return { available: false, reason: "runtime-busy" };
+    }
+    const existing = this.manager?.get(key);
+    if (!existing || !existing.alive || !existing.isBootstrapVerified) {
+      return { available: false, reason: "no-warm-session" };
+    }
+    if (existing.lifecycle === "busy" || existing.hasInFlight > 0) {
+      return { available: false, reason: "runtime-busy" };
+    }
+    if (existing.lifecycle !== "ready" && existing.lifecycle !== "idle") {
+      return { available: false, reason: "compact-unsupported" };
+    }
+    const catalog = this.sessionCatalog.get(key);
+    if (!catalog || !this.matchesCompactCatalog(catalog, input)) {
+      return { available: false, reason: "compact-unsupported" };
+    }
+    try {
+      const status = await existing.request<{ availableCommands?: AgentCommand[] }>("status");
+      return this.hasCompactCommand(status?.availableCommands)
+        ? { available: true }
+        : { available: false, reason: "compact-unsupported" };
+    } catch {
+      return { available: false, reason: "compact-unsupported" };
+    }
+  }
+
   async compact(input: EngineSessionInput): Promise<EngineCompactResult> {
     this.assertPermissionPlaneHealthy();
     this.assertLocalExecutionTarget(input);
@@ -2260,11 +2320,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
     if (!catalog) {
       throw new RuntimeError("RUNTIME_COMPACT_UNSUPPORTED", `compact has no current session identity for "${key}"`);
     }
-    if (catalog.agent !== input.agent
-      || normalizePathForComparison(catalog.cwd) !== normalizePathForComparison(input.cwd)
-      || (catalog.driver ?? undefined) !== (input.driver ?? undefined)
-      || (catalog.model ?? undefined) !== (input.model ?? undefined)
-      || (catalog.effort ?? undefined) !== (input.effort ?? undefined)) {
+    if (!this.matchesCompactCatalog(catalog, input)) {
       throw new RuntimeError("RUNTIME_COMPACT_UNSUPPORTED", `compact target does not match the current warm session for "${key}"`);
     }
     this.incActiveTurn(key);
@@ -2293,8 +2349,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
           throw new RuntimeError("RUNTIME_COMPACT_UNSUPPORTED", `compact requires the existing warm session for "${key}"`);
         }
         const status = await client.request<{ availableCommands?: AgentCommand[] }>("status");
-        const commands = Array.isArray(status?.availableCommands) ? status.availableCommands : [];
-        if (!commands.some((command) => command?.name === "compact" && (command as { kind?: unknown }).kind !== "skill")) {
+        if (!this.hasCompactCommand(status?.availableCommands)) {
           throw new RuntimeError("RUNTIME_COMPACT_UNSUPPORTED", `current session "${key}" does not advertise /compact`);
         }
         let usage: EngineCompactUsage | undefined;

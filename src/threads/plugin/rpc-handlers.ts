@@ -7,12 +7,12 @@ import type { AppConfig } from "../../config/types";
 import type { Context } from "../../kernel/context";
 import type { KernelExtensionRegistry } from "../../kernel/extensions";
 import type { DbService, DbSession } from "../db";
-import { toThread, toTurn, type TurnRow } from "../rows";
+import { toThread, toTurn, type ThreadRow, type TurnRow } from "../rows";
 import { aggregateTurnStatus, assertTurnTransition, isTurnTerminal } from "../transitions";
 import { validateTurnAttachmentPaths } from "../attachment-guard";
 import type { DirectedDeliveryInput, DirectedDeliveryResult, Thread, ThreadService } from "../types";
-import { threadHasConversation } from "../thread-service";
-import { appendEvent, attempts, countTurnEvents, decodeTurnCursor, encodeTurnCursor, eventById, firstProfileId, interactionEvent, interactionEvents, latestEvent, listThreadEvents, listTraceEvents, memberProfileRows, messageEvent, messageText, profile, queueItems, turn, turnByRequest, workItems, members, recordValue, workspace } from "./store";
+import { pendingSwitchState, threadHasConversation } from "../thread-service";
+import { appendEvent, attempts, countTurnEvents, decodeTurnCursor, encodeTurnCursor, eventById, firstProfileId, interactionEvent, interactionEvents, latestEvent, listThreadEvents, listTraceEvents, memberProfile, memberProfileRows, messageEvent, messagePayload, messageText, profile, queueItems, turn, turnByRequest, workItems, members, recordValue, workspace } from "./store";
 import { toRpcAttempt, toRpcEvent, toRpcInteraction, toRpcMember, toRpcPolicy, toRpcThread, toRpcTurn, toRpcWorkItem, threadInstance, type InteractionPayload } from "./protocol";
 import { MAX_HOOK_INPUT_CHARS } from "./limits";
 import { emitInteractionUpdated, emitThreadEvent } from "./realtime";
@@ -30,6 +30,35 @@ export interface ThreadRpcDependencies {
   scheduler?: TurnScheduler;
 }
 const now = (): string => new Date().toISOString();
+type CompactUnavailableReason =
+  | "thread-unavailable"
+  | "remote-unavailable"
+  | "runtime-busy"
+  | "pending-switch"
+  | "ambiguous-target"
+  | "no-warm-session"
+  | "compact-unsupported";
+interface CompactResolutionFailure {
+  ok: false;
+  reason: CompactUnavailableReason;
+  message: string;
+}
+interface CompactSnapshot {
+  ok: true;
+  thread: Thread;
+  clearEpoch: number;
+  memberId: string;
+  agent: string;
+  model?: string;
+  effort?: string;
+  driver?: string;
+  cwd: string;
+  sessionPrefix: string;
+}
+type CompactResolution = CompactResolutionFailure | (CompactSnapshot & { sessionInput: EngineSessionInput });
+function failureSummary(reason: CompactUnavailableReason): string {
+  return reason;
+}
 export class ThreadRpcHandlers {
   constructor(private readonly deps: ThreadRpcDependencies) {}
   /**
@@ -133,6 +162,7 @@ export class ThreadRpcHandlers {
     this.register("turns.send", (input) => this.sendTurn(input));
     this.register("turns.cancel", (input) => this.cancelTurn(input));
     this.register("turns.compact", (input) => this.compactTurn(input));
+    this.register("turns.compact.status", (input) => this.compactStatus(input));
     this.register("turns.queue.list", (input) => this.turnsQueueList(input));
     this.register("turns.queue.cancel", (input) => this.cancelQueueItem(input));
     this.register("turns.queue.edit", (input) => this.editQueueItem(input));
@@ -257,17 +287,19 @@ export class ThreadRpcHandlers {
     }
     return { thread: this.threadOutput(thread) };
   }
-  private archiveThread(input: CoreRpcInput<"threads.archive">): CoreRpcOutput<"threads.archive"> {
+  private async archiveThread(input: CoreRpcInput<"threads.archive">): Promise<CoreRpcOutput<"threads.archive">> {
     const thread = this.requireThread(input.threadId, input.instanceId);
     this.assertRevision(thread, input.expectedRevision);
     const archived = this.deps.threads.archive(thread.id, input.archived);
     this.emitLatest(archived);
+    if (input.archived) await this.deps.scheduler?.cancelThreadCompactions(thread.id);
     return { thread: this.threadOutput(archived) };
   }
-  private deleteThread(input: CoreRpcInput<"threads.delete">): CoreRpcOutput<"threads.delete"> {
+  private async deleteThread(input: CoreRpcInput<"threads.delete">): Promise<CoreRpcOutput<"threads.delete">> {
     const thread = this.requireThread(input.threadId, input.instanceId);
     this.assertRevision(thread, input.expectedRevision);
     this.deps.threads.delete(thread.id, input.mode);
+    await this.deps.scheduler?.cancelThreadCompactions(thread.id);
     return { ok: true };
   }
   private forkThread(input: CoreRpcInput<"threads.fork">): CoreRpcOutput<"threads.fork"> {
@@ -358,85 +390,195 @@ export class ThreadRpcHandlers {
       event: toRpcEvent(event),
     };
   }
-  private async compactTurn(input: CoreRpcInput<"turns.compact">): Promise<CoreRpcOutput<"turns.compact">> {
-    const thread = this.requireThread(input.threadId, input.instanceId);
+  private compactFailure(reason: CompactUnavailableReason, message: string): CompactResolutionFailure {
+    return { ok: false, reason, message };
+  }
+
+  private compactError(failure: CompactResolutionFailure): RpcError {
+    if (failure.reason === "thread-unavailable" || failure.reason === "remote-unavailable" || failure.reason === "runtime-busy") {
+      return new RpcError(failure.reason, failure.message);
+    }
+    return new RpcError("compact-unsupported", failure.message);
+  }
+
+  private threadStillCurrent(db: DbSession, threadId: string, clearEpoch: number): Thread | undefined {
+    const row = db.get<ThreadRow>("SELECT * FROM threads WHERE id = ?", [threadId]);
+    if (!row) return undefined;
+    const current = toThread(row);
+    if (current.archived || current.policy.status === "deleting" || current.clearEpoch !== clearEpoch) return undefined;
+    return current;
+  }
+
+  private async resolveCompactContext(threadId: string, instanceId: string): Promise<CompactResolution> {
+    const thread = this.requireThread(threadId, instanceId);
     if (thread.archived || thread.policy.status === "deleting") {
-      throw new RpcError("thread-unavailable", "thread is not active");
+      return this.compactFailure("thread-unavailable", "thread is not active");
     }
-    const rawTarget = recordValue(thread.switchTarget);
-    const target = typeof rawTarget.agent === "string"
-      ? this.normalizeTarget(rawTarget as unknown as SwitchTarget)
-      : undefined;
-    const targetInstanceId = typeof target?.executionInstanceId === "string"
-      ? this.normalizeInstance(target.executionInstanceId)
-      : thread.executionInstanceId
-        ? this.normalizeInstance(thread.executionInstanceId)
-        : undefined;
-    if (targetInstanceId && targetInstanceId !== this.currentInstanceId()) {
-      throw new RpcError("remote-unavailable", `context compaction is not available for remote execution target "${targetInstanceId}"`);
+    const declaredTarget = recordValue(thread.switchTarget);
+    const declaredRawInstance = typeof declaredTarget.executionInstanceId === "string"
+      ? declaredTarget.executionInstanceId
+      : thread.executionInstanceId;
+    const declaredInstanceId = declaredRawInstance === "local" ? this.currentInstanceId() : declaredRawInstance;
+    if (declaredInstanceId && declaredInstanceId !== this.currentInstanceId()) {
+      return this.compactFailure("remote-unavailable", `context compaction is not available for remote execution target "${declaredInstanceId}"`);
     }
-    const active = this.deps.db.transaction((db) => db.all<{ status: string }>(
-      "SELECT status FROM turns WHERE thread_id = ?", [thread.id],
-    ).some((row) => !isTurnTerminal(row.status as never)), "deferred");
-    if (active) {
-      throw new RpcError("runtime-busy", "cannot compact while a turn is queued or running");
+    const snapshot = this.deps.db.transaction((db): CompactResolutionFailure | CompactSnapshot => {
+      if (pendingSwitchState(db, thread.id).pending) {
+        return this.compactFailure("pending-switch", "apply or cancel the pending switch before compacting");
+      }
+      const active = db.all<{ status: string }>(
+        "SELECT status FROM turns WHERE thread_id = ?", [thread.id],
+      ).some((row) => !isTurnTerminal(row.status as never));
+      if (active) {
+        return this.compactFailure("runtime-busy", "cannot compact while a turn is queued or running");
+      }
+      const latestTurnRow = db.get<TurnRow>(
+        "SELECT * FROM turns WHERE thread_id = ? AND clear_epoch = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        [thread.id, thread.clearEpoch],
+      );
+      if (!latestTurnRow) {
+        const rawInstance = thread.executionInstanceId;
+        const targetInstance = rawInstance === "local" ? this.currentInstanceId() : rawInstance;
+        if (targetInstance && targetInstance !== this.currentInstanceId()) {
+          return this.compactFailure("remote-unavailable", `context compaction is not available for remote execution target "${targetInstance}"`);
+        }
+        return this.compactFailure("no-warm-session", "thread has no applied turn with a warm session");
+      }
+      const latestTurn = toTurn(latestTurnRow);
+      const turnItems = workItems(db, latestTurn.id);
+      if (turnItems.length !== 1) {
+        return this.compactFailure("ambiguous-target", "current turn has multiple members; compaction target is ambiguous");
+      }
+      const item = turnItems[0]!;
+      if (latestTurn.directedMemberId !== undefined && latestTurn.directedMemberId !== item.memberId) {
+        return this.compactFailure("ambiguous-target", "directed turn target does not match its member");
+      }
+      const found = memberProfile(db, item.memberId);
+      if (!found || !found.member.enabled) {
+        return this.compactFailure("compact-unsupported", "current target member is unavailable");
+      }
+      const payload = messagePayload(db, latestTurn.id);
+      const metadata = recordValue(payload.metadata);
+      const switchTarget = recordValue(thread.switchTarget);
+      const directed = latestTurn.directedMemberId !== undefined;
+      const target: Record<string, unknown> = directed
+        ? {
+            ...(found.profile.agent ? { agent: found.profile.agent } : {}),
+            ...(found.profile.model ? { model: found.profile.model } : {}),
+            ...(found.profile.effort ? { effort: found.profile.effort } : {}),
+            ...(typeof switchTarget.executionInstanceId === "string"
+              ? { executionInstanceId: switchTarget.executionInstanceId }
+              : {}),
+          }
+        : { ...switchTarget, ...recordValue(metadata.target) };
+      const rawInstance = typeof target.executionInstanceId === "string"
+        ? target.executionInstanceId
+        : thread.executionInstanceId;
+      const targetInstanceId = rawInstance === "local" ? this.currentInstanceId() : rawInstance;
+      if (targetInstanceId && targetInstanceId !== this.currentInstanceId()) {
+        return this.compactFailure("remote-unavailable", `context compaction is not available for remote execution target "${targetInstanceId}"`);
+      }
+      const agentName = typeof target.agent === "string" && target.agent.length > 0
+        ? target.agent
+        : found.profile.agent;
+      const agentConfig = this.deps.config?.agents?.[agentName];
+      const template = agentConfig ?? getAgentTemplate(agentName);
+      const driver = agentConfig?.driver ?? template?.driver ?? found.profile.driver ?? thread.executionDriver ?? agentName;
+      const model = typeof target.model === "string" ? target.model : found.profile.model;
+      const effort = typeof target.effort === "string" ? target.effort : found.profile.effort;
+      const boundWorktree = recordValue(thread.policy.worktree);
+      const boundPath = typeof boundWorktree.path === "string" && isAbsolute(boundWorktree.path) && !boundWorktree.path.includes("\0")
+        ? boundWorktree.path : undefined;
+      const ws = workspace(db, thread.workspaceId);
+      const cwd = boundPath ? resolvePath(boundPath) : ws?.path ?? process.cwd();
+      const sessionPrefix = thread.clearEpoch > 0
+        ? `${thread.id}:${item.memberId}:clear:${thread.clearEpoch}`
+        : `${thread.id}:${item.memberId}`;
+      return {
+        ok: true as const,
+        thread,
+        clearEpoch: thread.clearEpoch,
+        memberId: item.memberId,
+        agent: agentName,
+        ...(model !== undefined ? { model } : {}),
+        ...(effort !== undefined ? { effort } : {}),
+        driver,
+        cwd,
+        sessionPrefix,
+      };
+    }, "deferred");
+    if (!snapshot.ok) return snapshot;
+    const runtime = this.deps.runtime;
+    if (!runtime?.resolveWarmSession || !runtime.inspectCompact) {
+      return this.compactFailure("compact-unsupported", "this runtime cannot resolve the current warm session");
     }
+    const resolved = await runtime.resolveWarmSession({
+      sessionPrefix: snapshot.sessionPrefix,
+      agent: snapshot.agent,
+      ...(snapshot.driver !== undefined ? { driver: snapshot.driver } : {}),
+      cwd: snapshot.cwd,
+      ...(snapshot.model !== undefined ? { model: snapshot.model } : {}),
+      ...(snapshot.effort !== undefined ? { effort: snapshot.effort } : {}),
+    });
+    if (resolved.matches.length === 0) {
+      return this.compactFailure("no-warm-session", "the current target has no warm runtime session");
+    }
+    if (resolved.matches.length > 1) {
+      return this.compactFailure("ambiguous-target", "multiple warm sessions match the current target");
+    }
+    const sessionInput = resolved.matches[0]!;
+    const inspection = await runtime.inspectCompact(sessionInput);
+    if (!inspection.available) {
+      const reason: CompactUnavailableReason = inspection.reason === "remote-unavailable"
+        ? "remote-unavailable"
+        : inspection.reason === "runtime-busy"
+          ? "runtime-busy"
+          : inspection.reason === "no-warm-session"
+            ? "no-warm-session"
+            : "compact-unsupported";
+      return this.compactFailure(reason, `current warm session cannot compact (${failureSummary(reason)})`);
+    }
+    const current = this.deps.db.transaction((db) => this.threadStillCurrent(db, snapshot.thread.id, snapshot.clearEpoch), "deferred");
+    if (!current) {
+      return this.compactFailure("thread-unavailable", "thread changed while resolving the warm session");
+    }
+    return { ...snapshot, thread: current, sessionInput };
+  }
+
+  private async compactStatus(input: CoreRpcInput<"turns.compact.status">): Promise<CoreRpcOutput<"turns.compact.status">> {
+    let resolved: CompactResolution;
+    try {
+      resolved = await this.resolveCompactContext(input.threadId, input.instanceId);
+    } catch (error) {
+      if (error instanceof RpcError && error.code === "not-found") {
+        return { available: false, reason: "thread-unavailable" };
+      }
+      throw error;
+    }
+    if (!resolved.ok) return { available: false, reason: resolved.reason };
+    return { available: true };
+  }
+
+  private async compactTurn(input: CoreRpcInput<"turns.compact">): Promise<CoreRpcOutput<"turns.compact">> {
+    const resolved = await this.resolveCompactContext(input.threadId, input.instanceId);
+    if (!resolved.ok) throw this.compactError(resolved);
     const runtime = this.deps.runtime;
     if (!runtime?.compact) {
       throw new RpcError("compact-unsupported", "this runtime does not support native context compaction");
     }
-    const rows = this.deps.db.transaction((db) => memberProfileRows(db, thread.id), "deferred")
-      .filter(({ member }) => member.enabled === 1);
-    const selected = typeof target?.agent === "string"
-      ? rows.find(({ profile }) => profile.agent === target.agent)
-      : rows.find(({ member }) => member.role === "lead") ?? rows[0];
-    if (!selected) {
-      throw new RpcError("compact-unsupported", "thread has no enabled agent member to compact");
-    }
-    const agentName = typeof target?.agent === "string" ? target.agent : selected.profile.agent;
-    const agentConfig = this.deps.config?.agents?.[agentName];
-    const template = agentConfig ?? getAgentTemplate(agentName);
-    const driver = agentConfig?.driver ?? template?.driver ?? selected.profile.driver ?? thread.executionDriver ?? agentName;
-    const model = typeof target?.model === "string" ? target.model : selected.profile.model;
-    const effort = typeof target?.effort === "string" ? target.effort : selected.profile.effort;
-    const boundWorktree = recordValue(thread.policy.worktree);
-    const boundPath = typeof boundWorktree.path === "string" && isAbsolute(boundWorktree.path) && !boundWorktree.path.includes("\0")
-      ? boundWorktree.path : undefined;
-    const ws = this.deps.db.transaction((db) => workspace(db, thread.workspaceId), "deferred");
-    const cwd = boundPath ? resolvePath(boundPath) : ws?.path ?? process.cwd();
-    const baseSessionId = thread.clearEpoch > 0
-      ? `${thread.id}:${selected.member.id}:clear:${thread.clearEpoch}`
-      : `${thread.id}:${selected.member.id}`;
-    const latestAttempt = this.deps.db.transaction((db) => db.get<{ result_json: string | null }>(
-      `SELECT a.result_json FROM attempts a
-       JOIN work_items w ON w.id = a.work_item_id
-       JOIN turns t ON t.id = w.turn_id
-       WHERE t.thread_id = ? AND w.member_id = ? AND t.clear_epoch = ?
-       ORDER BY a.updated_at DESC, a.id DESC LIMIT 1`,
-      [thread.id, selected.member.id, thread.clearEpoch],
-    ), "deferred");
-    let logicalSessionId = baseSessionId;
-    if (latestAttempt?.result_json) {
-      try {
-        const annotations = recordValue(recordValue(JSON.parse(latestAttempt.result_json)).annotations);
-        if (typeof annotations.logicalSessionId === "string" && annotations.logicalSessionId.startsWith(baseSessionId)) {
-          logicalSessionId = annotations.logicalSessionId;
-        }
-      } catch {}
-    }
-    const sessionInput: EngineSessionInput = {
-      agent: agentName,
-      driver,
-      cwd,
-      name: logicalSessionId,
-      logicalSessionId,
-      ...(model ? { model } : {}),
-      ...(effort ? { effort } : {}),
-    };
+    const unregister = this.deps.scheduler?.registerCompaction({
+      threadId: resolved.thread.id,
+      clearEpoch: resolved.clearEpoch,
+      input: resolved.sessionInput,
+    });
     let result;
     try {
-      result = await runtime.compact(sessionInput);
+      result = await runtime.compact(resolved.sessionInput);
     } catch (error) {
+      const stillCurrent = this.deps.db.transaction((db) => this.threadStillCurrent(db, resolved.thread.id, resolved.clearEpoch), "deferred");
+      if (!stillCurrent) {
+        throw new RpcError("thread-unavailable", "thread was cleared, archived, or removed while compaction was in progress");
+      }
       const code = typeof (error as { code?: unknown } | null)?.code === "string"
         ? (error as { code: string }).code : "";
       const message = error instanceof Error ? error.message : String(error);
@@ -447,8 +589,16 @@ export class ThreadRpcHandlers {
         throw new RpcError("runtime-busy", message);
       }
       throw new RpcError("compact-failed", message);
+    } finally {
+      unregister?.();
     }
-    if (!result.usage) return { compacted: true as const };
+    if (!result.usage) {
+      const stillCurrent = this.deps.db.transaction((db) => this.threadStillCurrent(db, resolved.thread.id, resolved.clearEpoch), "deferred");
+      if (!stillCurrent) {
+        throw new RpcError("thread-unavailable", "thread was cleared, archived, or removed while compaction was in progress");
+      }
+      return { compacted: true as const };
+    }
     const { used, size, cost, breakdown } = result.usage;
     const stream = {
       type: "prompt.usage",
@@ -457,12 +607,18 @@ export class ThreadRpcHandlers {
       ...(cost ? { cost } : {}),
       ...(breakdown ? { breakdown } : {}),
     };
-    const event = this.deps.db.transaction((db) => appendEvent(db, thread.id, {
-      kind: "trace",
-      actor: "runtime",
-      payload: { stream },
-    }), "deferred");
-    this.emitEvent(thread, event);
+    const event = this.deps.db.transaction((db) => {
+      if (!this.threadStillCurrent(db, resolved.thread.id, resolved.clearEpoch)) return undefined;
+      return appendEvent(db, resolved.thread.id, {
+        kind: "trace",
+        actor: "runtime",
+        payload: { stream, snapshotOnly: true },
+      });
+    }, "deferred");
+    if (!event) {
+      throw new RpcError("thread-unavailable", "thread was cleared, archived, or removed while compaction was in progress");
+    }
+    this.emitEvent(resolved.thread, event);
     return {
       compacted: true as const,
       usage: {

@@ -110,6 +110,8 @@ export interface SchedulerRuntime {
   resumeAgentSession?(input: EngineSessionInput & { agentSessionId: string }): Promise<unknown>;
   prompt(input: EnginePromptInput, onEvent?: (event: unknown) => void): Promise<{ text: string }>;
   compact?(input: EngineSessionInput): Promise<EngineCompactResult>;
+  resolveWarmSession?(query: import("../../bridge/engine/runtime-engine-contract").EngineWarmSessionQuery): Promise<{ matches: EngineSessionInput[] }>;
+  inspectCompact?(input: EngineSessionInput): Promise<import("../../bridge/engine/runtime-engine-contract").EngineCompactInspection>;
   cancel?(input: EngineSessionInput): Promise<unknown>;
   respondInteraction?(interactionId: string, answer: unknown): Promise<unknown> | unknown;
   /** Current engine-level default permission mode; optional for fake engines. */
@@ -171,6 +173,8 @@ export class TurnScheduler {
   private readonly active = new Set<Promise<void>>();
   private readonly claims = new Map<string, Claim>();
   private readonly contexts = new Map<string, ExecutionContext>();
+  private readonly compactions = new Map<string, { threadId: string; clearEpoch: number; input: EngineSessionInput }>();
+  private compactionSeq = 0;
   private readonly pending = new Map<string, {
     threadId: string;
     turnId: string;
@@ -216,6 +220,7 @@ export class TurnScheduler {
       this.resolvePending(info.thread.id, info.turn.id);
       await this.cancelRuntime(info);
     }));
+    await Promise.allSettled([...this.compactions.values()].map((operation) => this.cancelCompaction(operation.input)));
     await Promise.race([
       Promise.allSettled([...this.active]),
       new Promise<void>((resolve) => { const timer = setTimeout(resolve, 250); timer.unref?.(); }),
@@ -315,6 +320,31 @@ export class TurnScheduler {
       this.resolvePending(threadId, info.turn.id);
       await this.cancelRuntime(info);
       await this.notifyWorkItem(info, "cancelled").catch((error) => this.options.ctx.logger.debug(error));
+    }
+    await Promise.allSettled([...this.compactions.values()]
+      .filter((operation) => operation.threadId === threadId && operation.clearEpoch < olderThanEpoch)
+      .map((operation) => this.cancelCompaction(operation.input)));
+  }
+
+  /** Register a compaction so existing clear/archive cancellation can reach its session. */
+  registerCompaction(input: { threadId: string; clearEpoch: number; input: EngineSessionInput }): () => void {
+    const token = `${input.threadId}:${++this.compactionSeq}`;
+    this.compactions.set(token, input);
+    return () => { this.compactions.delete(token); };
+  }
+
+  async cancelThreadCompactions(threadId: string): Promise<void> {
+    await Promise.allSettled([...this.compactions.values()]
+      .filter((operation) => operation.threadId === threadId)
+      .map((operation) => this.cancelCompaction(operation.input)));
+  }
+
+  private async cancelCompaction(input: EngineSessionInput): Promise<void> {
+    if (!this.options.runtime?.cancel) return;
+    try {
+      await this.options.runtime.cancel(input);
+    } catch (error) {
+      this.options.ctx.logger.debug(error);
     }
   }
   /** Cancel one member's work without cancelling sibling members of the same turn. */
