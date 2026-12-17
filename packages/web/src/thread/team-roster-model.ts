@@ -177,6 +177,16 @@ const BUILTIN_FORMATIONS: readonly TeamFormationView[] = [
     roleIds: ["developer", "reviewer"],
     roles: presetRoles(["developer", "reviewer"]),
   },
+  {
+    id: "dev-test",
+    name: { zh: "研发 + 测试", en: "Developer + Tester" },
+    description: {
+      zh: "研发实现 + 测试验收的组合，适合需要独立验证的小步交付。",
+      en: "Developer implementation plus independent tester verification for small deliveries.",
+    },
+    roleIds: ["developer", "tester"],
+    roles: presetRoles(["developer", "tester"]),
+  },
 ];
 
 /** Same structure as `plugin.team.templates.list`; used when the backend predates it. */
