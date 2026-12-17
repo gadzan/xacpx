@@ -28,6 +28,10 @@ export interface RuntimeEngineContract {
   ): Promise<{ text: string }>;
   injectMessage(input: EngineInjectInput): Promise<SessionMessageReceiptLike>;
   compact?(input: EngineSessionInput): Promise<EngineCompactResult>;
+  /** Side-effect-free lookup over the engine's existing warm-session catalog. */
+  resolveWarmSession?(query: EngineWarmSessionQuery): Promise<{ matches: EngineSessionInput[] }>;
+  /** Side-effect-free current-session capability check for compaction. */
+  inspectCompact?(input: EngineSessionInput): Promise<EngineCompactInspection>;
   setMode(input: EngineSessionInput & { modeId: string }): Promise<Record<string, never>>;
   setModel(input: EngineSessionInput & { modelId: string }): Promise<Record<string, never>>;
   prepareSessionCommands?(input: EngineSessionInput): Promise<AgentCommand[] | undefined>;
@@ -144,6 +148,27 @@ export interface EngineCompactUsage {
 export interface EngineCompactResult {
   text: string;
   usage?: EngineCompactUsage;
+}
+
+export interface EngineWarmSessionQuery {
+  /** Thread/member/epoch session identity prefix shared by existing hook identities. */
+  sessionPrefix: string;
+  agent: string;
+  driver?: string;
+  cwd: string;
+  model?: string;
+  effort?: string;
+}
+
+export type EngineCompactUnavailableReason =
+  | "remote-unavailable"
+  | "runtime-busy"
+  | "no-warm-session"
+  | "compact-unsupported";
+
+export interface EngineCompactInspection {
+  available: boolean;
+  reason?: EngineCompactUnavailableReason;
 }
 
 export interface EngineInjectInput extends EngineSessionInput {

@@ -271,6 +271,18 @@ export const CORE_RPCS = {
       percent: s.number().min(0).max(100).optional(),
     }).optional(),
   })),
+  "turns.compact.status": defineRpc("turns.compact.status", "turns", turnsInput.compact, s.object({
+    available: s.boolean(),
+    reason: s.enum(
+      "thread-unavailable",
+      "remote-unavailable",
+      "runtime-busy",
+      "pending-switch",
+      "ambiguous-target",
+      "no-warm-session",
+      "compact-unsupported",
+    ).optional(),
+  })),
   "turns.queue.list": defineRpc("turns.queue.list", "turns", turnsInput["queue.list"], s.object({ items: s.array(workItemSchema).max(200), paused: s.boolean().optional() })),
   "turns.queue.pause": defineRpc("turns.queue.pause", "turns", turnsInput["queue.pause"], s.object({ paused: s.boolean(), items: s.array(workItemSchema).max(200) })),
   "turns.queue.cancel": defineRpc("turns.queue.cancel", "turns", turnsInput["queue.cancel"], ok()),

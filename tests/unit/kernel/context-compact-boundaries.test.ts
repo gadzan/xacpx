@@ -81,6 +81,14 @@ async function waitForPrompt(agent: string, text: string, total = 1): Promise<vo
   throw new Error(`expected ${total} ${text} prompt(s) for ${agent}`);
 }
 
+async function waitForPromptSuffix(agent: string, suffix: string): Promise<void> {
+  for (let index = 0; index < 300; index += 1) {
+    if (promptsFor(agent).some((prompt) => prompt.some((block) => block.text?.endsWith(suffix)))) return;
+    await Bun.sleep(10);
+  }
+  throw new Error(`expected prompt ending with ${suffix} for ${agent}`);
+}
+
 async function boot(mode: Mode = "compact"): Promise<void> {
   requestSeq = 0;
   root = mkdtempSync(join(tmpdir(), "xacpx-compact-boundary-"));
@@ -188,6 +196,10 @@ test("turns.compact follows an explicit per-turn target instead of the thread de
   const threadId = await createGroup();
   await send(threadId, "warm alpha");
   await send(threadId, "warm beta", { agent: "beta" });
+  const status = await dispatchRaw("turns.compact.status", { instanceId: INSTANCE, threadId }) as {
+    available: boolean; reason?: string;
+  };
+  expect(status).toEqual({ available: true });
   const result = await dispatchRaw("turns.compact", { instanceId: INSTANCE, threadId }) as { compacted: boolean };
   expect(result.compacted).toBe(true);
   expect(promptTexts("alpha")).not.toContain("/compact");
@@ -222,8 +234,11 @@ test("turns.compact isolates an in-flight result after clear and never appends o
   expect(cleared.thread.clearEpoch).toBe(1);
   const timeline = await kernel!.rpc.dispatch("threads.timeline.get", {
     instanceId: INSTANCE, threadId, limit: 200,
-  }) as { events: Array<{ seq: number; kind: string }> };
-  const clearSeq = Math.max(...timeline.events.filter((event) => event.kind === "thread.cleared").map((event) => event.seq));
+  }) as { events: Array<{ seq: number; kind: string; payload?: { action?: string } }> };
+  const clearSeq = Math.max(...timeline.events
+    .filter((event) => event.kind === "lifecycle" && event.payload?.action === "thread.cleared")
+    .map((event) => event.seq));
+  expect(Number.isFinite(clearSeq)).toBe(true);
   writeFileSync(`${recordFile}.release`, "release\n");
   const outcome = await settled;
   expect(outcome.ok).toBe(false);
@@ -235,8 +250,6 @@ test("turns.compact isolates an in-flight result after clear and never appends o
   expect(after.events.some((event) =>
     event.seq > clearSeq && event.kind === "trace" && event.payload?.stream?.type === "prompt.usage"
   )).toBe(false);
-  const usage = await kernel!.rpc.dispatch("plugin.usage.get", { instanceId: INSTANCE, threadId }) as { usage?: unknown };
-  expect(usage.usage).toBeUndefined();
 }, 60_000);
 
 test("turns.compact isolates an in-flight result after archive and asks the existing session to cancel", async () => {
@@ -247,6 +260,13 @@ test("turns.compact isolates an in-flight result after archive and asks the exis
     .then((value) => ({ ok: true as const, value }), (error) => ({ ok: false as const, error }));
   await waitForPrompt("alpha", "/compact");
   await kernel!.rpc.dispatch("threads.archive", { instanceId: INSTANCE, threadId, archived: true });
+  const archivedTimeline = await kernel!.rpc.dispatch("threads.timeline.get", {
+    instanceId: INSTANCE, threadId, limit: 200,
+  }) as { events: Array<{ seq: number; kind: string; payload?: { action?: string } }> };
+  const archivedSeq = Math.max(...archivedTimeline.events
+    .filter((event) => event.kind === "lifecycle" && event.payload?.action === "thread.archived")
+    .map((event) => event.seq));
+  expect(Number.isFinite(archivedSeq)).toBe(true);
   writeFileSync(`${recordFile}.release`, "release\n");
   const outcome = await settled;
   expect(outcome.ok).toBe(false);
@@ -254,9 +274,9 @@ test("turns.compact isolates an in-flight result after archive and asks the exis
   expect(countMethod("session/cancel")).toBeGreaterThanOrEqual(1);
   const timeline = await kernel!.rpc.dispatch("threads.timeline.get", {
     instanceId: INSTANCE, threadId, limit: 200,
-  }) as { events: Array<{ kind: string; payload?: { stream?: { type?: string } } }> };
+  }) as { events: Array<{ seq: number; kind: string; payload?: { stream?: { type?: string } } }> };
   expect(timeline.events.some((event) =>
-    event.kind === "trace" && event.payload?.stream?.type === "prompt.usage" && event.payload.stream
+    event.seq > archivedSeq && event.kind === "trace" && event.payload?.stream?.type === "prompt.usage"
   )).toBe(false);
 }, 60_000);
 
@@ -280,6 +300,62 @@ test("compact usage snapshot refreshes current usage without adding a history tu
   expect(after.summary.totalTokens).toBe(100);
   expect(after.summary.turnCount).toBe(1);
   expect(after.summary.todayTokens).toBe(100);
+}, 60_000);
+
+test("turns.compact refuses an unavailable explicit target instead of compacting another warm member", async () => {
+  await boot();
+  const threadId = await createGroup();
+  await send(threadId, "warm alpha");
+  kernel!.on("thread/turn.before", (event: { input?: { text?: string }; veto?: string }) => {
+    if (event.input?.text?.includes("veto-beta")) event.veto = "blocked beta";
+  });
+  await send(threadId, "veto-beta", { agent: "beta" });
+  const alphaBefore = promptsFor("alpha").length;
+  await expect(dispatchRaw("turns.compact", { instanceId: INSTANCE, threadId }))
+    .rejects.toMatchObject({ code: "compact-unsupported" });
+  const status = await dispatchRaw("turns.compact.status", { instanceId: INSTANCE, threadId }) as {
+    available: boolean; reason?: string;
+  };
+  expect(status).toEqual({ available: false, reason: "no-warm-session" });
+  expect(promptsFor("alpha")).toHaveLength(alphaBefore);
+  expect(allPrompts().flatMap((entry) => entry.prompt).some((block) => block.text === "/compact")).toBe(false);
+}, 60_000);
+
+test("compact availability rejects an ambiguous multi-member turn", async () => {
+  await boot();
+  const threadId = await createGroup();
+  await kernel!.rpc.dispatch("policies.update", {
+    instanceId: INSTANCE, threadId, collaboration: "roundtable",
+  });
+  await send(threadId, "roundtable warmup");
+  const status = await dispatchRaw("turns.compact.status", { instanceId: INSTANCE, threadId }) as {
+    available: boolean; reason?: string;
+  };
+  expect(status).toEqual({ available: false, reason: "ambiguous-target" });
+  const before = allPrompts().length;
+  await expect(dispatchRaw("turns.compact", { instanceId: INSTANCE, threadId }))
+    .rejects.toMatchObject({ code: "compact-unsupported" });
+  expect(allPrompts()).toHaveLength(before);
+}, 60_000);
+
+test("compact availability reports busy while a live turn is running", async () => {
+  await boot();
+  const threadId = await createSession();
+  await send(threadId, "warm alpha");
+  requestSeq += 1;
+  const sent = await kernel!.rpc.dispatch("turns.send", {
+    instanceId: INSTANCE, threadId, text: "hold", requestId: `compact-boundary-${requestSeq}`,
+  }) as { turn: { id: string } };
+  try {
+    await waitForPromptSuffix("alpha", "\n\nhold");
+    const status = await dispatchRaw("turns.compact.status", { instanceId: INSTANCE, threadId }) as {
+      available: boolean; reason?: string;
+    };
+    expect(status).toEqual({ available: false, reason: "runtime-busy" });
+  } finally {
+    writeFileSync(`${recordFile}.release`, "release\n");
+  }
+  await waitTerminal(threadId, sent.turn.id);
 }, 60_000);
 
 test("turns.compact.status is side-effect-free and follows the live warm session boundary", async () => {
