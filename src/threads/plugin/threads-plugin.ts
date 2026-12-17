@@ -93,6 +93,7 @@ export class ThreadsPlugin extends Service {
       ctx, db: this.db, threads: this.core, instanceId: this.instanceId,
       getInstanceId: () => this.instanceId,
       ...(config.config ? { config: config.config } : {}),
+      ...(runtime ? { runtime } : {}),
       ...(this.scheduler ? { scheduler: this.scheduler } : {}),
     });
     handlers.registerAll();

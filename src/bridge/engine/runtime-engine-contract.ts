@@ -27,6 +27,7 @@ export interface RuntimeEngineContract {
     onEvent?: (event: EnginePromptStreamEvent) => void,
   ): Promise<{ text: string }>;
   injectMessage(input: EngineInjectInput): Promise<SessionMessageReceiptLike>;
+  compact?(input: EngineSessionInput): Promise<EngineCompactResult>;
   setMode(input: EngineSessionInput & { modeId: string }): Promise<Record<string, never>>;
   setModel(input: EngineSessionInput & { modelId: string }): Promise<Record<string, never>>;
   prepareSessionCommands?(input: EngineSessionInput): Promise<AgentCommand[] | undefined>;
@@ -131,6 +132,18 @@ export interface EnginePromptInput extends EngineSessionInput {
   toolEventMode?: ToolEventMode;
   media?: PromptMediaInput;
   interactionId?: string;
+}
+
+export interface EngineCompactUsage {
+  used: number;
+  size: number;
+  cost?: UsageCost;
+  breakdown?: UsageBreakdown;
+}
+
+export interface EngineCompactResult {
+  text: string;
+  usage?: EngineCompactUsage;
 }
 
 export interface EngineInjectInput extends EngineSessionInput {
