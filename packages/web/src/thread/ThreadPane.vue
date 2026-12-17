@@ -360,12 +360,24 @@ const compactErrorReason = ref<string | null>(null);
 let compactEpoch = 0;
 let compactStatusEpoch = 0;
 let compactOpToken: symbol | null = null;
+let compactSuccessTimer: ReturnType<typeof setTimeout> | null = null;
+const COMPACT_SUCCESS_DISMISS_MS = 3000;
 const compactErrorText = computed(() => i18nT(compactErrorMessageKey(compactErrorReason.value)));
+const compactThreadBusy = computed(() => Boolean(activeTurn.value)
+  || (pane.value?.queue ?? []).some((item) => item.state !== "terminal")
+  || Boolean(store.activeTurn(props.scope)));
+
+function clearCompactSuccessTimer(): void {
+  if (compactSuccessTimer === null) return;
+  clearTimeout(compactSuccessTimer);
+  compactSuccessTimer = null;
+}
 
 function resetCompactState(): void {
   compactEpoch += 1;
   compactStatusEpoch += 1;
   compactOpToken = null;
+  clearCompactSuccessTimer();
   compactAvailability.value = "idle";
   compactReason.value = null;
   compactBusy.value = false;
@@ -381,6 +393,7 @@ async function refreshCompactStatus(): Promise<void> {
   const isCurrentStatus = (): boolean => epoch === compactStatusEpoch
     && account === store.accountEpoch()
     && scopeKey(props.scope) === key;
+  const hadBusyError = compactOutcome.value === "error" && compactErrorReason.value === "runtime-busy";
   compactAvailability.value = "loading";
   compactReason.value = null;
   try {
@@ -389,14 +402,27 @@ async function refreshCompactStatus(): Promise<void> {
     if (status?.available === true) {
       compactAvailability.value = "available";
       compactReason.value = null;
+      if (hadBusyError) {
+        compactOutcome.value = null;
+        compactErrorReason.value = null;
+      }
     } else {
+      const reason = typeof status?.reason === "string" ? status.reason : null;
       compactAvailability.value = "unavailable";
-      compactReason.value = typeof status?.reason === "string" ? status.reason : null;
+      compactReason.value = reason;
+      if (hadBusyError && reason !== "runtime-busy") {
+        compactOutcome.value = null;
+        compactErrorReason.value = null;
+      }
     }
   } catch {
     if (!isCurrentStatus()) return;
     compactAvailability.value = "unavailable";
     compactReason.value = null;
+    if (hadBusyError) {
+      compactOutcome.value = null;
+      compactErrorReason.value = null;
+    }
   }
 }
 
@@ -408,6 +434,7 @@ async function compactContext(): Promise<void> {
   const generation = compactEpoch;
   const token = Symbol();
   compactOpToken = token;
+  clearCompactSuccessTimer();
   compactBusy.value = true;
   compactOutcome.value = null;
   compactErrorReason.value = null;
@@ -421,10 +448,31 @@ async function compactContext(): Promise<void> {
     compactOutcome.value = "success";
     compactAvailability.value = "available";
     compactReason.value = null;
+    clearCompactSuccessTimer();
+    compactSuccessTimer = setTimeout(() => {
+      compactSuccessTimer = null;
+      if (!isCurrentOp() || compactOutcome.value !== "success") return;
+      compactOutcome.value = null;
+    }, COMPACT_SUCCESS_DISMISS_MS);
   } catch (error) {
     if (!isCurrentOp()) return;
+    let code = error instanceof ThreadRpcError ? error.code : null;
+    if (code === "compact-unsupported") {
+      // The kernel folds pending-switch / no-warm-session / ambiguous-target
+      // into compact-unsupported. Ask the existing status RPC for the real
+      // reason before telling the user why it could not compact.
+      try {
+        const status = await store.compactStatus(scope);
+        if (!isCurrentOp()) return;
+        if (status?.available === false && typeof status.reason === "string" && status.reason !== "compact-unsupported") {
+          code = status.reason;
+        }
+      } catch {
+        if (!isCurrentOp()) return;
+      }
+    }
+    if (!isCurrentOp()) return;
     compactOutcome.value = "error";
-    const code = error instanceof ThreadRpcError ? error.code : null;
     compactErrorReason.value = code;
     if (code && [
       "runtime-busy",
@@ -433,6 +481,7 @@ async function compactContext(): Promise<void> {
       "thread-unavailable",
       "pending-switch",
       "ambiguous-target",
+      "no-warm-session",
     ].includes(code)) {
       compactAvailability.value = "unavailable";
       compactReason.value = code;
@@ -447,6 +496,12 @@ async function compactContext(): Promise<void> {
 
 watch(showUsage, (open) => {
   if (open) void refreshCompactStatus();
+});
+// Existing turns/queue can make compaction busy after the popover opened.
+// Refresh once on the busy→idle edge only; never poll.
+watch(compactThreadBusy, (busy, wasBusy) => {
+  if (busy || wasBusy !== true || !showUsage.value || compactBusy.value) return;
+  void refreshCompactStatus();
 });
 
 const PERMISSION_MODES: readonly ThreadPermissionMode[] = ["default", "acceptEdits", "plan", "bypassPermissions"];

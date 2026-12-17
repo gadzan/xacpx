@@ -120,8 +120,9 @@ test("queries availability on open, compacts once with shared state and shows re
   await expect(button).toContainText("Compact now");
 
   await button.click();
-  await expect(button).toBeDisabled();
-  await expect(button).toContainText("Compacting");
+  await expect(button).toHaveAttribute("aria-disabled", "true");
+  await expect(button).toHaveAttribute("aria-busy", "true");
+  await expect(page.getByTestId("usage-compact-busy")).toContainText("Compacting");
   await expect.poll(() => compactStarts).toBe(1);
   await button.evaluate((element) => (element as HTMLButtonElement).click());
   await expect.poll(() => compactStarts).toBe(1);
@@ -149,6 +150,7 @@ test("queries availability on open, compacts once with shared state and shows re
   await expect(button).toBeEnabled();
   expect(callsNamed(hub, "plugin.commands.exec")).toHaveLength(0);
   expect(callsNamed(hub, "turns.send")).toHaveLength(0);
+  await expect(page.getByTestId("usage-compact-success")).toHaveCount(0, { timeout: 6_000 });
 
   await closeUsage(page);
   await expect(composer).toHaveValue("Leave this draft alone");
@@ -294,6 +296,179 @@ test("keeps previous usage when none is returned and keeps its capability bounda
   await expect(page.getByTestId("usage-total")).toHaveText("128,000");
   await expect(page.getByTestId("usage-remaining")).toHaveText("70,000");
   await closeUsage(page);
+});
+
+test("keeps keyboard focus on the busy compact action and traps mobile Tab inside the sheet", async ({ page, hub }) => {
+  await boot(page);
+  await openThread(page);
+  emitUsage(hub);
+
+  const base = hub.handle;
+  let releaseCompact: (() => void) | null = null;
+  hub.handle = (name, input) => {
+    if (name === "turns.compact.status") return { available: true };
+    if (name === "turns.compact") {
+      return new Promise((resolve) => {
+        releaseCompact = () => resolve({ compacted: true });
+      });
+    }
+    return base(name, input);
+  };
+
+  await openUsage(page);
+  const button = page.getByTestId("usage-compact-button");
+  await button.focus();
+  await page.keyboard.press("Enter");
+  await expect(button).toHaveAttribute("aria-disabled", "true");
+  await expect(button).toHaveAttribute("aria-busy", "true");
+  expect(await button.getAttribute("disabled")).toBeNull();
+  expect(await button.evaluate((element) => (element as HTMLButtonElement).disabled)).toBe(false);
+  await expect(page.getByTestId("usage-compact-busy")).toBeVisible();
+  expect(await page.evaluate(() => document.activeElement?.getAttribute("data-test"))).toBe("usage-compact-button");
+  if (isMobile()) {
+    await page.keyboard.press("Tab");
+    await expect.poll(() => page.evaluate(() =>
+      Boolean(document.activeElement?.closest('[data-test="usage-sheet"]')))).toBe(true);
+    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
+  }
+  expect(callsNamed(hub, "turns.compact")).toHaveLength(1);
+  await expect.poll(() => releaseCompact !== null).toBe(true);
+  releaseCompact!();
+  await expect(page.getByTestId("usage-compact-success")).toBeVisible();
+  await closeUsage(page);
+});
+
+test("resolves a folded compact-unsupported rejection with the real status reason", async ({ page, hub }) => {
+  await boot(page);
+  await openThread(page);
+  emitUsage(hub);
+
+  const base = hub.handle;
+  let status: { available: boolean; reason?: string } = { available: true };
+  let statusCalls = 0;
+  hub.handle = (name, input) => {
+    if (name === "turns.compact.status") {
+      statusCalls += 1;
+      return status;
+    }
+    if (name === "turns.compact") {
+      status = { available: false, reason: "pending-switch" };
+      throw Object.assign(new Error("pending switch"), { code: "compact-unsupported" });
+    }
+    return base(name, input);
+  };
+
+  await openUsage(page);
+  await page.getByTestId("usage-compact-button").click();
+  await expect(page.getByTestId("usage-compact-error")).toContainText("pending target switch");
+  await expect(page.getByTestId("usage-compact-error")).not.toContainText("does not support native compaction");
+  await expect(page.getByTestId("usage-compact-unavailable")).toContainText("pending target switch");
+  expect(statusCalls).toBeGreaterThanOrEqual(2);
+  expect(callsNamed(hub, "turns.compact")).toHaveLength(1);
+  expect(callsNamed(hub, "turns.send")).toHaveLength(0);
+  await closeUsage(page);
+});
+
+test("updates busy availability point-in-time when the existing queue clears and clears stale busy feedback", async ({ page, hub }) => {
+  let queued = true;
+  let busy = true;
+  let statusCalls = 0;
+  const queuedItem = {
+    id: "wi-q1",
+    threadId: "t1",
+    turnId: "turn-q1",
+    kind: "member-turn",
+    state: "queued",
+    dependsOn: [],
+    attempt: 0,
+    revision: 1,
+  };
+  const base = hub.handle;
+  hub.handle = (name, input) => {
+    if (name === "turns.queue.list") return { items: queued ? [queuedItem] : [] };
+    if (name === "turns.compact.status") {
+      statusCalls += 1;
+      return busy ? { available: false, reason: "runtime-busy" } : { available: true };
+    }
+    if (name === "turns.compact") {
+      throw Object.assign(new Error("cannot compact while a turn is queued or running"), { code: "runtime-busy" });
+    }
+    return base(name, input);
+  };
+
+  await boot(page);
+  await openThread(page);
+  emitUsage(hub);
+
+  const composer = page.getByTestId("thread-composer-text");
+  await composer.click();
+  await composer.fill("/compact");
+  await page.getByTestId("thread-composer-send").click();
+  await expect(page.getByTestId("thread-compact-error")).toContainText("busy");
+  expect(statusCalls).toBe(0);
+
+  await openUsage(page);
+  await expect(page.getByTestId("usage-compact-unavailable")).toContainText("busy");
+  await expect(page.getByTestId("usage-compact-error")).toContainText("busy");
+  await expect(page.getByTestId("usage-compact-button")).toHaveCount(0);
+  expect(statusCalls).toBe(1);
+
+  queued = false;
+  busy = false;
+  hub.emitThread("t1", "lifecycle", { action: "queue.reordered" });
+  await expect.poll(() => statusCalls).toBe(2);
+  await expect(page.getByTestId("usage-compact-button")).toBeVisible();
+  await expect(page.getByTestId("usage-compact-unavailable")).toHaveCount(0);
+  await expect(page.getByTestId("usage-compact-error")).toHaveCount(0);
+  await page.waitForTimeout(300);
+  expect(statusCalls).toBe(2);
+  await closeUsage(page);
+});
+
+test("refuses to save an exact /compact queue edit while preserving the queued item and draft", async ({ page, hub }) => {
+  let queued = true;
+  const queuedItem = {
+    id: "wi-q1",
+    threadId: "t1",
+    turnId: "turn-q1",
+    kind: "member-turn",
+    state: "queued",
+    dependsOn: [],
+    attempt: 0,
+    revision: 1,
+  };
+  const base = hub.handle;
+  hub.handle = (name, input) => {
+    if (name === "turns.queue.list") return { items: queued ? [queuedItem] : [] };
+    return base(name, input);
+  };
+
+  await boot(page);
+  await openThread(page);
+  hub.emitThread("t1", "message", { text: "Original queued prompt", role: "user" }, { turnId: "turn-q1" });
+  await expect(page.getByTestId("queue-item-wi-q1")).toBeVisible();
+  await expect(page.getByTestId("queue-item-wi-q1")).toContainText("Original queued prompt");
+
+  const composer = page.getByTestId("thread-composer-text");
+  await composer.click();
+  await composer.fill("Unsent draft");
+  await page.getByTestId("queue-item-wi-q1").getByTestId("queue-edit").click();
+  await expect(composer).toHaveValue("Original queued prompt");
+  await composer.fill("/compact");
+  await page.getByTestId("thread-composer-send").click();
+
+  await expect(page.getByTestId("composer-queue-edit-banner")).toBeVisible();
+  await expect(composer).toHaveValue("/compact");
+  await expect(page.getByTestId("composer-queue-error")).toContainText("/compact");
+  await expect(page.getByTestId("composer-queue-error")).toContainText("queued message");
+  await expect(page.getByTestId("queue-item-wi-q1")).toContainText("Original queued prompt");
+  expect(callsNamed(hub, "turns.queue.edit")).toHaveLength(0);
+  expect(callsNamed(hub, "turns.compact")).toHaveLength(0);
+  expect(callsNamed(hub, "turns.send")).toHaveLength(0);
+  queued = true;
+  await page.getByTestId("composer-queue-edit-cancel").click();
+  await expect(composer).toHaveValue("Unsent draft");
+  await expect(page.getByTestId("queue-item-wi-q1")).toBeVisible();
 });
 
 test("an exact attachment-less /compact in the composer uses turns.compact and never sends an ordinary prompt", async ({ page, hub }) => {

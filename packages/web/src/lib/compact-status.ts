@@ -31,6 +31,7 @@ export function compactErrorMessageKey(code: string | null | undefined): string 
     case "compact-unsupported": return "chat.usage.compactUnsupported";
     case "remote-unavailable": return "chat.usage.compactRemoteUnavailable";
     case "thread-unavailable": return "chat.usage.compactThreadChanged";
+    case "no-warm-session": return "chat.usage.compactNoWarmSession";
     case "pending-switch": return "chat.usage.compactPendingSwitch";
     case "ambiguous-target": return "chat.usage.compactAmbiguousTarget";
     default: return "chat.usage.compactFailed";
