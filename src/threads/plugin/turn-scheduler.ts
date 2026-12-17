@@ -15,6 +15,12 @@ import type { Attempt, Claim, Thread, ThreadService, Turn, WorkItem, ThreadWorkI
 import { emitInteractionUpdated, emitThreadEvent, threadEventWasEmitted } from "./realtime";
 import { appendEvent, attempt, eventsAfterSeq, memberProfile, messagePayload, recordValue, threadOfTurn, turn, workspace } from "./store";
 import { toRpcEvent, toRpcInteraction, type InteractionPayload, type OfferedPermissionOutcome } from "./protocol";
+import { RemoteExecutionRouter } from "../../remote-agent/remote-execution-router";
+import type { RemoteSessionTransport } from "../../remote-agent/remote-agent-contract";
+import { evaluateRemotePermission, type RemotePermissionPolicyConfig } from "../../remote-agent/remote-interaction-authority";
+import { buildInteractionElicitationRequest, isAgentInteractionQuestion, readInteractionQuestionText } from "../../bridge/engine/runtime/agent-interaction-question";
+import type { RuntimePermissionInteractionRequest } from "../../permissions/permission-types";
+import type { ResolvedSession, SessionTransport } from "../../transport/types";
 const PERMISSION_OUTCOMES = ["allow_once", "allow_always", "reject_once", "reject_always", "cancel"] as const;
 const OFFERED_PERMISSION_KINDS = ["allow_once", "allow_always", "reject_once", "reject_always"] as const;
 
@@ -51,6 +57,16 @@ export function resolveThreadPermissionOverride(
 function permissionOutcome(answer: unknown): typeof PERMISSION_OUTCOMES[number] {
   const value = typeof answer === "string" ? answer : recordValue(answer).outcome;
   return PERMISSION_OUTCOMES.includes(value as never) ? value as typeof PERMISSION_OUTCOMES[number] : "reject_once";
+}
+function selectedOptionId(answer: unknown): string | undefined {
+  if (typeof answer === "string" && answer.length > 0 && answer !== "cancel") return answer;
+  const value = recordValue(answer);
+  if (value.action === "decline" || value.action === "cancel") return undefined;
+  if (typeof value.answer === "string" && value.answer.length > 0) return value.answer;
+  const content = recordValue(value.content);
+  if (typeof content.answer === "string" && content.answer.length > 0) return content.answer;
+  if (typeof content.value === "string" && content.value.length > 0) return content.value;
+  return undefined;
 }
 function elicitationDecision(answer: unknown): { action: "accept"; content?: Record<string, unknown> | null } | { action: "decline" } | { action: "cancel" } {
   if (typeof answer === "string") return { action: "accept", content: { value: answer } };
@@ -96,6 +112,8 @@ export interface SchedulerOptions extends TurnSchedulerConfig {
   getInstanceId?: () => string;
   config?: AppConfig;
   runtimeRoot?: string;
+  /** A-side Relay transport for explicit remote targets; absent fails closed. */
+  getRemoteTransport?: () => RemoteSessionTransport | undefined;
 }
 interface ExecutionContext {
   thread: Thread;
@@ -124,6 +142,16 @@ export class TurnScheduler {
   private timer?: ReturnType<typeof setInterval>;
   private stopped = false;
   private ticking = false;
+  private remoteRouter?: RemoteExecutionRouter;
+  private readonly localRemoteRouterTransport: SessionTransport = {
+    ensureSession: async () => { throw new Error("local transport must not be used for a remote target"); },
+    tailSessionHistory: async () => ({ text: "" }),
+    prompt: async () => { throw new Error("local transport must not be used for a remote target"); },
+    setMode: async () => {},
+    cancel: async () => ({ cancelled: false, message: "local transport must not be used for a remote target" }),
+    hasSession: async () => false,
+    dispose: async () => {},
+  };
   constructor(private readonly options: SchedulerOptions) {
     this.ownerId = `threads-scheduler:${options.instanceId}`;
     this.intervalMs = options.intervalMs ?? 200;
@@ -361,14 +389,10 @@ export class TurnScheduler {
           managedRoot: pluginHost?.storageDir("plugin-attachments"),
         });
       }
-      if (info.nativeAgentSessionId && info.runtime.resumeAgentSession) {
-        await info.runtime.resumeAgentSession({ ...info.input, agentSessionId: info.nativeAgentSessionId });
-      } else {
-        await info.runtime.ensureSession?.(info.input);
-      }
+      await this.ensureExecution(info);
       if (!this.stillActive(claim)) return;
       this.markHandoffDelivered(info.thread.id, info.turn.id);
-      const result = await info.runtime.prompt(info.input, (event) => this.recordStream(info, event));
+      const result = await this.promptExecution(info);
       await this.settle(claim, info, "completed", { text: result.text });
     } catch (error) {
       await this.settleFailure(claim, { error: error instanceof Error ? error.message : String(error) });
@@ -376,6 +400,129 @@ export class TurnScheduler {
       stopHeartbeat();
       this.contexts.delete(key);
     }
+  }
+  private remoteTargetFor(input: { executionInstanceId?: string }): string | undefined {
+    if (!input.executionInstanceId) return undefined;
+    const target = this.normalizeInstance(input.executionInstanceId);
+    return target === this.normalizeInstance(this.currentInstanceId()) ? undefined : target;
+  }
+  private remoteRouterFor(): RemoteExecutionRouter {
+    this.remoteRouter ??= new RemoteExecutionRouter({
+      localTransport: this.localRemoteRouterTransport,
+      getRemoteTransport: () => this.options.getRemoteTransport?.(),
+      getLocalInstanceId: () => this.currentInstanceId(),
+      onRemoteInteraction: (request) => this.resolveRemoteInteraction(request),
+    });
+    return this.remoteRouter;
+  }
+  private remoteResolvedSession(input: EngineSessionInput, target: string): ResolvedSession {
+    const sessionId = input.logicalSessionId ?? input.name;
+    return {
+      alias: sessionId,
+      agent: input.agent,
+      workspace: input.cwd,
+      transportSession: sessionId,
+      cwd: input.cwd,
+      executionInstanceId: target,
+      ...(input.model ? { model: input.model } : {}),
+      ...(input.effort ? { effort: input.effort } : {}),
+    };
+  }
+  private async ensureExecution(info: ExecutionContext): Promise<void> {
+    const target = this.remoteTargetFor(info.input);
+    if (target && this.options.getRemoteTransport?.()) {
+      // The remote host owns its own physical session. Never resume an A-side
+      // native session id against another machine or bounce back to A.
+      await this.remoteRouterFor().ensureSession(this.remoteResolvedSession(info.input, target));
+      return;
+    }
+    if (info.nativeAgentSessionId && info.runtime.resumeAgentSession) {
+      await info.runtime.resumeAgentSession({ ...info.input, agentSessionId: info.nativeAgentSessionId });
+    } else {
+      await info.runtime.ensureSession?.(info.input);
+    }
+  }
+  private async promptExecution(info: ExecutionContext): Promise<{ text: string }> {
+    const target = this.remoteTargetFor(info.input);
+    if (target && this.options.getRemoteTransport?.()) {
+      return await this.remoteRouterFor().prompt(
+        this.remoteResolvedSession(info.input, target),
+        info.input.text,
+        undefined,
+        undefined,
+        {
+          ...(info.input.interactionId ? { interactionId: info.input.interactionId } : {}),
+          ...(info.input.toolEventMode ? { toolEventMode: info.input.toolEventMode } : {}),
+          ...(info.input.toolEvents !== undefined ? { toolEvents: info.input.toolEvents } : {}),
+          onSegment: (text) => { this.recordStream(info, { type: "prompt.segment", text }); },
+          onToolEvent: (event) => { this.recordStream(info, { type: "prompt.tool_event", event }); },
+          onThought: (text) => { this.recordStream(info, { type: "prompt.thought", text }); },
+          onPlan: (entries) => { this.recordStream(info, { type: "prompt.plan", entries }); },
+          onUsage: (usage) => { this.recordStream(info, { type: "prompt.usage", used: usage.used, size: usage.size, ...(usage.cost ? { cost: usage.cost } : {}), ...(usage.breakdown ? { breakdown: usage.breakdown } : {}) }); },
+          onCommands: (commands) => { this.recordStream(info, { type: "prompt.commands", commands }); },
+        },
+      );
+    }
+    return await info.runtime.prompt(info.input, (event) => this.recordStream(info, event));
+  }
+  private remotePermissionConfig(info: ExecutionContext): RemotePermissionPolicyConfig {
+    const options = (info.runtime as { options?: Record<string, unknown> } | undefined)?.options ?? {};
+    const mode = info.input.permissionMode ?? options.permissionMode;
+    const permissionMode = mode === "approve-all" || mode === "approve-reads" || mode === "deny-all" ? mode : "deny-all";
+    const permissionPolicy = info.input.permissionMode !== undefined ? info.input.permissionPolicy : options.permissionPolicy;
+    return {
+      permissionMode,
+      nonInteractivePermissions: options.nonInteractivePermissions === "fail" ? "fail" : "deny",
+      ...(permissionPolicy !== undefined ? { permissionPolicy } : {}),
+    };
+  }
+  private async resolveRemoteInteraction(request: { leaseId: string; targetInstanceId: string; method: string; params: Record<string, unknown> }): Promise<unknown> {
+    const params = request.params ?? {};
+    const interactionId = typeof params.interactionId === "string" ? params.interactionId : undefined;
+    const logicalSessionId = typeof params.logicalSessionId === "string" ? params.logicalSessionId : "";
+    const info = this.contextFor(logicalSessionId, interactionId);
+    const options = (info?.runtime as { options?: Record<string, unknown> } | undefined)?.options ?? {};
+    const permissionTimeout = Number(options.permissionRequestTimeoutMs) || 125_000;
+    const elicitationTimeout = Number(options.elicitationRequestTimeoutMs) || 305_000;
+    if (request.method === "resolveElicitationRequest") {
+      if (!info) return { action: "cancel" };
+      const answer = await this.openInteraction(info, "question", "Agent requested input", String(params.elicitationRequestId ?? interactionId ?? ""), elicitationTimeout);
+      return elicitationDecision(answer);
+    }
+    if (request.method !== "resolvePermissionRequest") return { outcome: "reject_once" };
+    if (!info) return { outcome: "reject_once" };
+    const permissionRequest = params as unknown as RuntimePermissionInteractionRequest;
+    if (isAgentInteractionQuestion(permissionRequest.raw)) {
+      const synthesized = buildInteractionElicitationRequest(permissionRequest.raw);
+      if (!synthesized.ok) return { outcome: "cancel" };
+      const prompt = recordValue(synthesized.request).message;
+      const answer = await this.openInteraction(
+        info,
+        "question",
+        typeof prompt === "string" && prompt.length > 0 ? prompt : readInteractionQuestionText(permissionRequest.raw),
+        String(permissionRequest.requestId ?? interactionId ?? ""),
+        elicitationTimeout,
+      );
+      const optionId = selectedOptionId(answer);
+      return optionId === undefined ? { outcome: "cancel" } : { outcome: "selected", optionId };
+    }
+    let decision;
+    try {
+      decision = evaluateRemotePermission(this.remotePermissionConfig(info), permissionRequest);
+    } catch {
+      return { outcome: "reject_once" };
+    }
+    if (decision.outcome === "allow_once") return { outcome: "allow_once" };
+    if (decision.outcome === "reject_once") return { outcome: "reject_once" };
+    const answer = await this.openInteraction(
+      info,
+      "permission",
+      String(permissionRequest.title ?? permissionRequest.kind ?? "Permission required"),
+      String(permissionRequest.requestId ?? interactionId ?? ""),
+      permissionTimeout,
+      offeredPermissionKinds(permissionRequest.availableOutcomes),
+    );
+    return { outcome: permissionOutcome(answer) };
   }
   private stillActive(claim: Claim): boolean {
     return this.options.db.transaction((db) => {
@@ -645,7 +792,6 @@ export class TurnScheduler {
     };
   }
   private async cancelRuntime(info: ExecutionContext | { thread: Thread; memberId?: string; profileAgent?: string; driver?: string; cwd?: string }): Promise<void> {
-    if (!this.options.runtime?.cancel) return;
     try {
       const exec: ExecutionContext | undefined = "input" in info ? info : undefined;
       const plain = exec ? undefined : (info as { thread: Thread; memberId?: string; profileAgent?: string; driver?: string; cwd?: string });
@@ -656,11 +802,19 @@ export class TurnScheduler {
       const profileAgent = exec ? exec.input.agent : plain?.profileAgent;
       const driver = exec ? exec.input.driver : plain?.driver;
       const cwd = exec ? exec.input.cwd : plain?.cwd;
-      await this.options.runtime.cancel({
+      const input: EngineSessionInput = {
         agent: profileAgent ?? "codex", driver, cwd: cwd ?? process.cwd(),
         name: sessionId,
         logicalSessionId: sessionId,
-      });
+        ...(exec?.input.executionInstanceId ? { executionInstanceId: exec.input.executionInstanceId } : {}),
+      };
+      const target = this.remoteTargetFor(input);
+      if (target && this.options.getRemoteTransport?.()) {
+        await this.remoteRouterFor().cancel(this.remoteResolvedSession(input, target));
+        return;
+      }
+      if (!this.options.runtime?.cancel) return;
+      await this.options.runtime.cancel(input);
     } catch (error) { this.options.ctx.logger.debug(error); }
   }
   /** Highest durable seq for a thread, used as the start of a publish window. */

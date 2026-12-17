@@ -141,6 +141,8 @@ export interface BootXacpxKernelOptions {
   };
   /** Defaults to true for durable databases; pass true to persist a memory database too. */
   persistBuiltinPlugins?: boolean;
+  /** A-side Relay transport used for explicit non-local execution targets. */
+  getRemoteTransport?: () => import("../remote-agent/remote-agent-contract").RemoteSessionTransport | undefined;
 }
 
 export interface BootedXacpxKernel extends XacpxKernel {
@@ -464,6 +466,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         runtimeRoot: stateDir,
         dedicatedWorkspaceRoot: managedBotWorkspaceRoot(stateDir),
         ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
+        ...(options.getRemoteTransport ? { getRemoteTransport: options.getRemoteTransport } : {}),
       });
       await ctx.plugin(kernelExtensionsPlugin, {});
       const schedulerOptions: SchedulerPluginOptions | undefined = options.schedulerPlugin === false
