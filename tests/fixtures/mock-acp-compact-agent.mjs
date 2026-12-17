@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Mock ACP agent for native context compaction tests.
-// argv: <recordFile> [mode=compact|no-compact|fail-compact]
+// argv: <recordFile> [mode=compact|no-compact|fail-compact|hold-compact] [agentTag=mock]
 // Records every received ACP method and prompt payload without any real model.
 import { appendFileSync, existsSync, unlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -8,11 +8,12 @@ import { createInterface } from "node:readline";
 
 const recordFile = process.argv[2];
 const mode = process.argv[3] ?? "compact";
+const agentTag = process.argv[4] ?? "mock";
 const holdReleaseFile = `${recordFile}.release`;
 const writeFrame = (frame) => process.stdout.write(`${JSON.stringify(frame)}\n`);
 const respond = (id, result) => writeFrame({ jsonrpc: "2.0", id, result });
 const respondError = (id, code, message) => writeFrame({ jsonrpc: "2.0", id, error: { code, message } });
-const record = (entry) => appendFileSync(recordFile, `${JSON.stringify(entry)}\n`);
+const record = (entry) => appendFileSync(recordFile, `${JSON.stringify({ ...entry, agent: agentTag })}\n`);
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on("line", (line) => {
@@ -64,14 +65,26 @@ rl.on("line", (line) => {
           update: { sessionUpdate: "usage_update", used, size },
         },
       });
+      const waitForRelease = (reply) => {
+        const poll = setInterval(() => {
+          if (!existsSync(holdReleaseFile)) return;
+          clearInterval(poll);
+          try { unlinkSync(holdReleaseFile); } catch {}
+          reply();
+        }, 10);
+      };
       if (text === "/compact") {
         if (mode === "fail-compact") {
           respondError(id, -32000, "mock compaction failed");
           break;
         }
-        emitUsage(300, 1000);
-        emitText("compaction complete");
-        respond(id, { stopReason: "end_turn" });
+        const reply = () => {
+          emitUsage(300, 1000);
+          emitText("compaction complete");
+          respond(id, { stopReason: "end_turn" });
+        };
+        if (mode === "hold-compact") waitForRelease(reply);
+        else reply();
         break;
       }
       if (text === "hold" || text.endsWith("\n\nhold")) {
@@ -79,12 +92,7 @@ rl.on("line", (line) => {
           emitText("ack:hold");
           respond(id, { stopReason: "end_turn" });
         };
-        const poll = setInterval(() => {
-          if (!existsSync(holdReleaseFile)) return;
-          clearInterval(poll);
-          try { unlinkSync(holdReleaseFile); } catch {}
-          reply();
-        }, 10);
+        waitForRelease(reply);
         break;
       }
       if (text === "/compact" || text.startsWith("/")) {
