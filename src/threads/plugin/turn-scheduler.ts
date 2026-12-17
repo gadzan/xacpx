@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isAbsolute, resolve as resolvePath } from "node:path";
-import type { EnginePromptInput, EngineSessionInput } from "../../bridge/engine/runtime-engine-contract";
+import type { EngineCompactResult, EnginePromptInput, EngineSessionInput } from "../../bridge/engine/runtime-engine-contract";
 import { rememberAgentCommands } from "../../kernel/agent-command-cache";
 import { validateTurnAttachmentPaths } from "../attachment-guard";
 import { getAgentTemplate } from "../../config/agent-templates";
@@ -109,6 +109,7 @@ export interface SchedulerRuntime {
   ensureSession?(input: EngineSessionInput): Promise<unknown>;
   resumeAgentSession?(input: EngineSessionInput & { agentSessionId: string }): Promise<unknown>;
   prompt(input: EnginePromptInput, onEvent?: (event: unknown) => void): Promise<{ text: string }>;
+  compact?(input: EngineSessionInput): Promise<EngineCompactResult>;
   cancel?(input: EngineSessionInput): Promise<unknown>;
   respondInteraction?(interactionId: string, answer: unknown): Promise<unknown> | unknown;
   /** Current engine-level default permission mode; optional for fake engines. */

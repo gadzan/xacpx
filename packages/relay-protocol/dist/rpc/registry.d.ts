@@ -511,6 +511,18 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
     threadId: string;
     instanceId: string;
 } & {}>, Schema<{
+    compacted: true;
+} & {
+    usage?: ({
+        contextTokens: number;
+        contextWindow: number;
+    } & {
+        percent?: number | undefined;
+    }) | undefined;
+}>> | RpcDefinition<Schema<{
+    threadId: string;
+    instanceId: string;
+} & {}>, Schema<{
     items: ({
         id: string;
         state: "running" | "terminal" | "queued" | "blocked";

@@ -76,7 +76,7 @@ async function removeTemp(path: string): Promise<void> {
   }
 }
 
-test("bootstrap assembles all 48 RPCs, threads, plugins, channels, and a clean stop", async () => {
+test("bootstrap assembles all 49 RPCs, threads, plugins, channels, and a clean stop", async () => {
   const root = mkdtempSync(join(tmpdir(), "xacpx-kernel-e2e-"));
   const extra = join(root, "extra");
   mkdirSync(extra);
@@ -162,7 +162,7 @@ test("bootstrap assembles all 48 RPCs, threads, plugins, channels, and a clean s
   try {
     const names = boot.rpc.listManifest().map((rpc) => rpc.name);
     const coreNames = names.filter((name) => (CORE_RPC_NAMES as readonly string[]).includes(name));
-    expect(coreNames).toHaveLength(48);
+    expect(coreNames).toHaveLength(49);
     expect(new Set(coreNames)).toEqual(new Set(CORE_RPC_NAMES));
     expect(names).toEqual(expect.arrayContaining([
       "plugin.scheduler.list",
