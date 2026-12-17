@@ -460,6 +460,7 @@ export class RemoteExecutionHost {
 
   async handleCancel(payload: RemoteSessionCancelPayload): Promise<{ ok: true }> {
     const session = this.requireSession(payload.leaseId);
+    if (payload.runId && payload.runId !== session.runId) return { ok: true };
     session.abort.abort();
     if (session.turn) await session.turn.cancel().catch(() => {});
     return { ok: true };

@@ -317,7 +317,10 @@ test("B question-style permission requests select the owner's answer option and 
   const transport = await boot("question", "approve-all");
   const { threadId, turnId } = await startRemoteThread("remote-question");
   const interaction = await waitOpenInteraction(threadId);
-  expect(interaction).toMatchObject({ kind: "question", prompt: "Pick a release channel" });
+  expect(interaction).toMatchObject({ kind: "question" });
+  expect((interaction as { prompt: string }).prompt).toContain("Pick a release channel");
+  expect((interaction as { prompt: string }).prompt).toContain("Canary (canary)");
+  expect((interaction as { prompt: string }).prompt).toContain("Stable (stable)");
   await kernel!.rpc.dispatch("interactions.respond", {
     instanceId: INSTANCE_A,
     interactionId: interaction.id,

@@ -28,6 +28,21 @@ export interface RemoteExecutionRouterOptions {
     method: string;
     params: Record<string, unknown>;
   }) => Promise<unknown>;
+  onRemoteLease?: (event: {
+    state: "active" | "released";
+    leaseId: string;
+    targetInstanceId: string;
+    sessionKey: string;
+  }) => void;
+  /** Owner authorization gate; absent means reverse execution is denied. */
+  authorizeReverseCall?: (request: {
+    leaseId: string;
+    targetInstanceId: string;
+    method: string;
+    params: Record<string, unknown>;
+  }) => Promise<void> | void;
+  /** Optional per-turn remote deadline; expiry cancels and fails the turn. */
+  promptTimeoutMs?: number;
 }
 
 /** Routes each resolved session to its local or Relay-backed remote transport. */
@@ -36,6 +51,18 @@ export class RemoteExecutionRouter implements SessionTransport {
   private readonly remoteClients = new Map<string, RemoteSessionClient>();
 
   constructor(private readonly options: RemoteExecutionRouterOptions) {}
+
+  private readonly authorizeReverseExecution = async (request: {
+    leaseId: string;
+    targetInstanceId: string;
+    method: string;
+    params: Record<string, unknown>;
+  }): Promise<void> => {
+    if (!this.options.authorizeReverseCall) {
+      throw new Error("REMOTE_REVERSE_EXECUTION_DENIED: reverse workspace execution is not authorized");
+    }
+    await this.options.authorizeReverseCall(request);
+  };
 
   private isLocalTarget(session: ResolvedSession): boolean {
     const id = session.executionInstanceId;
@@ -74,10 +101,13 @@ export class RemoteExecutionRouter implements SessionTransport {
       workspaceCwd: session.cwd,
       transport: relay,
       ...(this.options.onRemoteInteraction ? { onRemoteInteraction: this.options.onRemoteInteraction } : {}),
+      authorizeReverseExecution: this.authorizeReverseExecution,
     });
     const transport = new RemoteSessionTransportAdapter({
       client,
       targetInstanceId: target,
+      ...(this.options.onRemoteLease ? { onRemoteLease: this.options.onRemoteLease } : {}),
+      ...(this.options.promptTimeoutMs !== undefined ? { promptTimeoutMs: this.options.promptTimeoutMs } : {}),
     });
     this.remote.set(target, transport);
     this.remoteClients.set(target, client);
@@ -93,11 +123,14 @@ export class RemoteExecutionRouter implements SessionTransport {
         workspaceCwd: process.cwd(),
         transport: relay,
         ...(this.options.onRemoteInteraction ? { onRemoteInteraction: this.options.onRemoteInteraction } : {}),
+        authorizeReverseExecution: this.authorizeReverseExecution,
       });
       this.remoteClients.set(instanceId, client);
       this.remote.set(instanceId, new RemoteSessionTransportAdapter({
         client,
         targetInstanceId: instanceId,
+        ...(this.options.onRemoteLease ? { onRemoteLease: this.options.onRemoteLease } : {}),
+        ...(this.options.promptTimeoutMs !== undefined ? { promptTimeoutMs: this.options.promptTimeoutMs } : {}),
       }));
     }
     return (await client.listAgents(instanceId)).agents;

@@ -27,6 +27,13 @@ export interface RemoteSessionTransportAdapterOptions {
     method: string;
     params: Record<string, unknown>;
   }) => Promise<unknown>;
+  /** Reports lease ownership so the owner scheduler can bind reverse calls. */
+  onRemoteLease?: (event: {
+    state: "active" | "released";
+    leaseId: string;
+    targetInstanceId: string;
+    sessionKey: string;
+  }) => void;
 }
 
 interface TransportSession {
@@ -67,7 +74,8 @@ function toolStatus(value: string | undefined): ToolUseStatus {
 /** Adapts the relay remote-session client to xacpx's SessionTransport contract. */
 export class RemoteSessionTransportAdapter implements SessionTransport {
   private readonly sessions = new Map<string, TransportSession>();
-  private readonly activeRuns = new Map<string, { leaseId: string; runId: string }>();
+  private readonly activeRuns = new Map<string, { leaseId: string; runId: string; ownerCancelRequested: boolean }>();
+  private readonly startingRuns = new Map<string, { ownerCancelRequested: boolean }>();
   private readonly resumeAnchors = new Map<string, string>();
 
   constructor(private readonly options: RemoteSessionTransportAdapterOptions) {
@@ -96,10 +104,17 @@ export class RemoteSessionTransportAdapter implements SessionTransport {
           await this.options.client.setEffort(existing.leaseId, session.effort);
           existing.effort = session.effort;
         }
+        this.options.onRemoteLease?.({
+          state: "active",
+          leaseId: existing.leaseId,
+          targetInstanceId: existing.targetInstanceId,
+          sessionKey: key,
+        });
         return;
       }
       this.sessions.delete(key);
       this.activeRuns.delete(key);
+      this.startingRuns.delete(key);
       this.resumeAnchors.delete(key);
     }
     onProgress?.("spawn");
@@ -112,13 +127,20 @@ export class RemoteSessionTransportAdapter implements SessionTransport {
       workspaceCwd: session.cwd,
     });
     this.resumeAnchors.delete(key);
-    this.sessions.set(key, {
+    const openedSession = {
       leaseId: opened.leaseId,
       sessionId: opened.sessionId,
       targetInstanceId: this.target(session),
       agent: session.agent,
       ...(session.model ? { model: session.model } : {}),
       ...(session.effort ? { effort: session.effort } : {}),
+    };
+    this.sessions.set(key, openedSession);
+    this.options.onRemoteLease?.({
+      state: "active",
+      leaseId: openedSession.leaseId,
+      targetInstanceId: openedSession.targetInstanceId,
+      sessionKey: key,
     });
     onProgress?.("initializing");
     onProgress?.("ready");
@@ -138,30 +160,66 @@ export class RemoteSessionTransportAdapter implements SessionTransport {
     _replyContext?: unknown,
     options: PromptOptions = {},
   ): Promise<{ text: string }> {
+    if (options.signal?.aborted) {
+      throw new Error("REMOTE_TURN_CANCELLED: remote prompt cancelled before start");
+    }
     await this.ensureSession(session);
+    if (options.signal?.aborted) {
+      throw new Error("REMOTE_TURN_CANCELLED: remote prompt cancelled before start");
+    }
     const entry = this.require(session);
-    const turn = await this.options.client.prompt(entry.leaseId, text, {
-      ...(options.interactionId ? { interactionId: options.interactionId } : {}),
-    });
     const key = sessionKey(session);
-    this.activeRuns.set(key, { leaseId: entry.leaseId, runId: turn.runId });
+    const starting = { ownerCancelRequested: false };
+    this.startingRuns.set(key, starting);
+    const onStartingAbort = (): void => {
+      starting.ownerCancelRequested = true;
+      void this.options.client.cancel(entry.leaseId).catch(() => {});
+    };
+    options.signal?.addEventListener("abort", onStartingAbort, { once: true });
+    if (options.signal?.aborted) starting.ownerCancelRequested = true;
+    let turn: Awaited<ReturnType<RemoteSessionClient["prompt"]>>;
+    try {
+      turn = await this.options.client.prompt(entry.leaseId, text, {
+        ...(options.interactionId ? { interactionId: options.interactionId } : {}),
+      });
+    } finally {
+      options.signal?.removeEventListener("abort", onStartingAbort);
+      if (this.startingRuns.get(key) === starting) this.startingRuns.delete(key);
+    }
+    const runState = { leaseId: entry.leaseId, runId: turn.runId, ownerCancelRequested: starting.ownerCancelRequested };
+    this.activeRuns.set(key, runState);
     let output = "";
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let rejectTimeout: ((error: Error) => void) | undefined;
+    const timeoutPromise = this.options.promptTimeoutMs !== undefined
+      ? new Promise<never>((_resolve, reject) => { rejectTimeout = reject; })
+      : undefined;
     const onAbort = (): void => {
+      runState.ownerCancelRequested = true;
       void this.options.client.cancel(entry.leaseId, turn.runId).catch(() => {});
     };
     options.signal?.addEventListener("abort", onAbort, { once: true });
-    if (options.signal?.aborted) onAbort();
-    if (this.options.promptTimeoutMs !== undefined) {
-      timer = setTimeout(() => {
-        timedOut = true;
-        onAbort();
-      }, this.options.promptTimeoutMs);
-    }
+    const ownerCancelled = (): boolean => Boolean(options.signal?.aborted) || runState.ownerCancelRequested;
     const segment = options.onSegment ?? reply;
     try {
-      for await (const event of turn.events) {
+      if (ownerCancelled()) {
+        runState.ownerCancelRequested = true;
+        await this.options.client.cancel(entry.leaseId, turn.runId);
+      }
+      if (this.options.promptTimeoutMs !== undefined) {
+        timer = setTimeout(() => {
+          timedOut = true;
+          rejectTimeout?.(new Error(`remote prompt timed out after ${this.options.promptTimeoutMs}ms`));
+          void this.options.client.cancel(entry.leaseId, turn.runId).catch(() => {});
+        }, this.options.promptTimeoutMs);
+        timer.unref?.();
+      }
+      const iterator = turn.events[Symbol.asyncIterator]();
+      for (;;) {
+        const next = timeoutPromise ? await Promise.race([iterator.next(), timeoutPromise]) : await iterator.next();
+        if (next.done) break;
+        const event = next.value;
         if (event.type === "text_delta") {
           if (event.stream === "thought") {
             await options.onThought?.(event.text);
@@ -205,9 +263,12 @@ export class RemoteSessionTransportAdapter implements SessionTransport {
           }
         }
       }
-      const result = await turn.result;
+      const result = timeoutPromise ? await Promise.race([turn.result, timeoutPromise]) : await turn.result;
       if (timedOut) throw new Error(`remote prompt timed out after ${this.options.promptTimeoutMs}ms`);
       if (result.status === "failed") throw new Error(result.error.message);
+      if (result.status === "cancelled" && !ownerCancelled()) {
+        throw new Error("REMOTE_TURN_INCOMPLETE: remote turn ended without a completed result");
+      }
       return { text: output };
     } finally {
       if (timer) clearTimeout(timer);
@@ -304,7 +365,14 @@ export class RemoteSessionTransportAdapter implements SessionTransport {
     await this.options.client.releaseSession(entry.leaseId);
     this.sessions.delete(key);
     this.activeRuns.delete(key);
+    this.startingRuns.delete(key);
     this.resumeAnchors.delete(key);
+    this.options.onRemoteLease?.({
+      state: "released",
+      leaseId: entry.leaseId,
+      targetInstanceId: entry.targetInstanceId,
+      sessionKey: key,
+    });
   }
 
   async removeSession(session: ResolvedSession): Promise<void> {
@@ -320,11 +388,22 @@ export class RemoteSessionTransportAdapter implements SessionTransport {
   }
 
   async cancel(session: ResolvedSession): Promise<{ cancelled: boolean; message: string }> {
-    const entry = this.sessions.get(sessionKey(session));
-    const run = this.activeRuns.get(sessionKey(session));
-    if (!entry || !run) return { cancelled: false, message: "No active remote turn" };
-    await this.options.client.cancel(entry.leaseId, run.runId);
-    return { cancelled: true, message: "Remote turn cancellation requested" };
+    const key = sessionKey(session);
+    const entry = this.sessions.get(key);
+    if (!entry) return { cancelled: false, message: "No active remote turn" };
+    const run = this.activeRuns.get(key);
+    if (run) {
+      run.ownerCancelRequested = true;
+      await this.options.client.cancel(entry.leaseId, run.runId);
+      return { cancelled: true, message: "Remote turn cancellation requested" };
+    }
+    const starting = this.startingRuns.get(key);
+    if (starting) {
+      starting.ownerCancelRequested = true;
+      await this.options.client.cancel(entry.leaseId).catch(() => {});
+      return { cancelled: true, message: "Remote turn cancellation requested" };
+    }
+    return { cancelled: false, message: "No active remote turn" };
   }
 
   async hasSession(session: ResolvedSession): Promise<boolean> {
@@ -347,7 +426,14 @@ export class RemoteSessionTransportAdapter implements SessionTransport {
     await this.options.client.closeSession(entry.leaseId);
     this.sessions.delete(key);
     this.activeRuns.delete(key);
+    this.startingRuns.delete(key);
     this.resumeAnchors.delete(key);
+    this.options.onRemoteLease?.({
+      state: "released",
+      leaseId: entry.leaseId,
+      targetInstanceId: entry.targetInstanceId,
+      sessionKey: key,
+    });
   }
 
   async dispose(): Promise<void> {
@@ -356,6 +442,7 @@ export class RemoteSessionTransportAdapter implements SessionTransport {
     }
     this.sessions.clear();
     this.activeRuns.clear();
+    this.startingRuns.clear();
     this.resumeAnchors.clear();
     this.options.client.dispose();
   }

@@ -18,7 +18,7 @@ import { toRpcEvent, toRpcInteraction, type InteractionPayload, type OfferedPerm
 import { RemoteExecutionRouter } from "../../remote-agent/remote-execution-router";
 import type { RemoteSessionTransport } from "../../remote-agent/remote-agent-contract";
 import { evaluateRemotePermission, type RemotePermissionPolicyConfig } from "../../remote-agent/remote-interaction-authority";
-import { buildInteractionElicitationRequest, isAgentInteractionQuestion, readInteractionQuestionText } from "../../bridge/engine/runtime/agent-interaction-question";
+import { buildInteractionElicitationRequest, isAgentInteractionQuestion, readInteractionOfferedOptions, readInteractionQuestionText } from "../../bridge/engine/runtime/agent-interaction-question";
 import type { RuntimePermissionInteractionRequest } from "../../permissions/permission-types";
 import type { ResolvedSession, SessionTransport } from "../../transport/types";
 const PERMISSION_OUTCOMES = ["allow_once", "allow_always", "reject_once", "reject_always", "cancel"] as const;
@@ -76,6 +76,31 @@ function elicitationDecision(answer: unknown): { action: "accept"; content?: Rec
   if (typeof answer === "object" && answer !== null) return { action: "accept", content: value };
   return { action: "cancel" };
 }
+/** Only a single plain string field can be rendered by the existing question UI. */
+function singleStringFormField(value: unknown): { key: string; message: string } | undefined {
+  const request = recordValue(value);
+  if (request.mode !== "form") return undefined;
+  const schema = recordValue(request.requestedSchema);
+  if (schema.type !== "object") return undefined;
+  const properties = recordValue(schema.properties);
+  const keys = Object.keys(properties);
+  if (keys.length !== 1) return undefined;
+  const key = keys[0]!;
+  const field = recordValue(properties[key]);
+  if (field.type !== "string" || field.oneOf !== undefined || field.enum !== undefined) return undefined;
+  const message = typeof request.message === "string" && request.message.trim().length > 0
+    ? request.message.trim()
+    : "Agent requested input";
+  return { key, message };
+}
+function singleStringFormDecision(key: string, answer: unknown): { action: "accept"; content: Record<string, unknown> } | { action: "decline" } | { action: "cancel" } {
+  if (typeof answer === "string") return { action: "accept", content: { [key]: answer } };
+  const value = recordValue(answer);
+  if (value.action === "decline" || value.action === "cancel") return { action: value.action };
+  if (typeof value.answer === "string") return { action: "accept", content: { [key]: value.answer } };
+  if (typeof value.value === "string") return { action: "accept", content: { [key]: value.value } };
+  return { action: "cancel" };
+}
 export interface SchedulerRuntime {
   ensureSession?(input: EngineSessionInput): Promise<unknown>;
   resumeAgentSession?(input: EngineSessionInput & { agentSessionId: string }): Promise<unknown>;
@@ -128,6 +153,7 @@ interface ExecutionContext {
   sessionKey: string;
   localExecution: boolean;
   effectiveExecutionInstanceId: string;
+  abortController: AbortController;
 }
 /** Drains the physical `attempts` queue; route/start settle all invariants in `ctx.threads`. */
 export class TurnScheduler {
@@ -143,6 +169,7 @@ export class TurnScheduler {
   private stopped = false;
   private ticking = false;
   private remoteRouter?: RemoteExecutionRouter;
+  private readonly remoteLeases = new Map<string, { sessionKey: string; targetInstanceId: string }>();
   private readonly localRemoteRouterTransport: SessionTransport = {
     ensureSession: async () => { throw new Error("local transport must not be used for a remote target"); },
     tailSessionHistory: async () => ({ text: "" }),
@@ -407,13 +434,37 @@ export class TurnScheduler {
     return target === this.normalizeInstance(this.currentInstanceId()) ? undefined : target;
   }
   private remoteRouterFor(): RemoteExecutionRouter {
-    this.remoteRouter ??= new RemoteExecutionRouter({
-      localTransport: this.localRemoteRouterTransport,
-      getRemoteTransport: () => this.options.getRemoteTransport?.(),
-      getLocalInstanceId: () => this.currentInstanceId(),
-      onRemoteInteraction: (request) => this.resolveRemoteInteraction(request),
-    });
+    if (!this.remoteRouter) {
+      const promptTimeoutMs = this.remotePromptTimeoutMs();
+      this.remoteRouter = new RemoteExecutionRouter({
+        localTransport: this.localRemoteRouterTransport,
+        getRemoteTransport: () => this.options.getRemoteTransport?.(),
+        getLocalInstanceId: () => this.currentInstanceId(),
+        onRemoteInteraction: (request) => this.resolveRemoteInteraction(request),
+        authorizeReverseCall: (request) => this.authorizeRemoteReverseCall(request),
+        onRemoteLease: (event) => this.bindRemoteLease(event),
+        ...(promptTimeoutMs !== undefined ? { promptTimeoutMs } : {}),
+      });
+    }
     return this.remoteRouter;
+  }
+  private remotePromptTimeoutMs(): number | undefined {
+    const seconds = this.options.config?.transport?.turnIdleTimeoutSeconds ?? 600;
+    if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) return undefined;
+    return Math.round(seconds * 1000);
+  }
+  private bindRemoteLease(event: { state: "active" | "released"; leaseId: string; targetInstanceId: string; sessionKey: string }): void {
+    if (event.state === "released") {
+      const existing = this.remoteLeases.get(event.leaseId);
+      if (existing && existing.sessionKey === event.sessionKey && existing.targetInstanceId === event.targetInstanceId) {
+        this.remoteLeases.delete(event.leaseId);
+      }
+      return;
+    }
+    for (const [leaseId, binding] of this.remoteLeases) {
+      if (binding.sessionKey === event.sessionKey) this.remoteLeases.delete(leaseId);
+    }
+    this.remoteLeases.set(event.leaseId, { sessionKey: event.sessionKey, targetInstanceId: event.targetInstanceId });
   }
   private remoteResolvedSession(input: EngineSessionInput, target: string): ResolvedSession {
     const sessionId = input.logicalSessionId ?? input.name;
@@ -454,6 +505,7 @@ export class TurnScheduler {
           ...(info.input.interactionId ? { interactionId: info.input.interactionId } : {}),
           ...(info.input.toolEventMode ? { toolEventMode: info.input.toolEventMode } : {}),
           ...(info.input.toolEvents !== undefined ? { toolEvents: info.input.toolEvents } : {}),
+          signal: info.abortController.signal,
           onSegment: (text) => { this.recordStream(info, { type: "prompt.segment", text }); },
           onToolEvent: (event) => { this.recordStream(info, { type: "prompt.tool_event", event }); },
           onThought: (text) => { this.recordStream(info, { type: "prompt.thought", text }); },
@@ -476,37 +528,148 @@ export class TurnScheduler {
       ...(permissionPolicy !== undefined ? { permissionPolicy } : {}),
     };
   }
+  private remoteContextForLease(
+    request: { leaseId: string; targetInstanceId: string },
+    interactionId?: string,
+  ): ExecutionContext | undefined {
+    const binding = this.remoteLeases.get(request.leaseId);
+    if (!binding || binding.targetInstanceId !== request.targetInstanceId) return undefined;
+    const candidates = [...this.contexts.values()].filter((info) =>
+      info.input.logicalSessionId === binding.sessionKey
+      && !info.localExecution
+      && info.effectiveExecutionInstanceId === request.targetInstanceId
+      && this.remoteTargetFor(info.input) === request.targetInstanceId);
+    if (candidates.length !== 1) return undefined;
+    const info = candidates[0]!;
+    if (this.contexts.get(this.contextKey(info)) !== info) return undefined;
+    if (interactionId !== undefined && info.input.interactionId !== interactionId) return undefined;
+    return info;
+  }
+  private attemptStillActive(attemptId: string, clearEpoch: number, generation: number): boolean {
+    return this.options.db.transaction((db) => {
+      const row = db.get<{
+        attempt_status: string; attempt_generation: number;
+        turn_status: string; turn_epoch: number; thread_epoch: number;
+      }>(
+        `SELECT a.status AS attempt_status, a.generation AS attempt_generation,
+                t.status AS turn_status, t.clear_epoch AS turn_epoch, th.clear_epoch AS thread_epoch
+         FROM attempts a JOIN work_items w ON w.id = a.work_item_id JOIN turns t ON t.id = w.turn_id
+         JOIN threads th ON th.id = t.thread_id WHERE a.id = ?`,
+        [attemptId],
+      );
+      return !!row && row.attempt_status === "started" && row.attempt_generation === generation
+        && row.turn_status !== "cancelled" && row.turn_epoch === row.thread_epoch && row.thread_epoch === clearEpoch;
+    }, "deferred");
+  }
+  private remoteContextStillActive(info: ExecutionContext): boolean {
+    return this.attemptStillActive(info.attempt.id, info.turn.clearEpoch, info.attempt.generation);
+  }
+  private async authorizeRemoteReverseCall(request: {
+    leaseId: string;
+    targetInstanceId: string;
+    method: string;
+    params: Record<string, unknown>;
+  }): Promise<void> {
+    const info = this.remoteContextForLease(request);
+    if (!info || !this.remoteContextStillActive(info)) {
+      throw new Error("REMOTE_REVERSE_EXECUTION_DENIED: remote lease is not owned by an active local turn");
+    }
+    if (!["fs/read_text_file", "fs/write_text_file", "terminal/create", "terminal/output", "terminal/wait_for_exit", "terminal/kill", "terminal/release"].includes(request.method)) {
+      throw new Error(`REMOTE_REVERSE_EXECUTION_DENIED: unsupported reverse method ${request.method}`);
+    }
+    const params = request.params ?? {};
+    const method = request.method;
+    const toolCallId = `reverse-${method}`;
+    let kind: string;
+    let title: string;
+    let rawInput: unknown;
+    if (method === "fs/read_text_file") {
+      kind = "read";
+      title = `Read file: ${String(params.path ?? "")}`;
+      rawInput = { path: params.path, ...(typeof params.line === "number" ? { line: params.line } : {}), ...(typeof params.limit === "number" ? { limit: params.limit } : {}) };
+    } else if (method === "fs/write_text_file") {
+      kind = "edit";
+      title = `Write file: ${String(params.path ?? "")}`;
+      rawInput = { path: params.path, content: params.content };
+    } else if (method === "terminal/create") {
+      const command = typeof params.command === "string" ? params.command : "";
+      const args = Array.isArray(params.args) ? params.args.map(String) : [];
+      kind = "execute";
+      title = `Run command: ${[command, ...args].join(" ")}`;
+      rawInput = { command, args, ...(params.cwd !== undefined ? { cwd: params.cwd } : {}) };
+    } else {
+      kind = "execute";
+      title = `Terminal ${method.slice("terminal/".length)}`;
+      rawInput = { terminalId: params.terminalId };
+    }
+    let decision: ReturnType<typeof evaluateRemotePermission>;
+    try {
+      decision = evaluateRemotePermission(this.remotePermissionConfig(info), {
+        logicalSessionId: info.input.logicalSessionId ?? info.input.name,
+        sessionKey: info.input.logicalSessionId ?? info.input.name,
+        requestId: `reverse-${method}-${randomUUID()}`,
+        toolCallId,
+        title,
+        kind,
+        rawInput,
+        raw: { toolCall: { toolCallId, title, kind, rawInput } },
+        policyGeneration: 0,
+        workerGeneration: "remote",
+      });
+    } catch {
+      throw new Error("REMOTE_REVERSE_EXECUTION_DENIED: owner permission policy could not evaluate the request");
+    }
+    if (decision.outcome !== "allow_once") {
+      throw new Error(`REMOTE_REVERSE_EXECUTION_DENIED: owner permission policy rejected ${method}`);
+    }
+  }
   private async resolveRemoteInteraction(request: { leaseId: string; targetInstanceId: string; method: string; params: Record<string, unknown> }): Promise<unknown> {
     const params = request.params ?? {};
-    const interactionId = typeof params.interactionId === "string" ? params.interactionId : undefined;
-    const logicalSessionId = typeof params.logicalSessionId === "string" ? params.logicalSessionId : "";
-    const info = this.contextFor(logicalSessionId, interactionId);
-    const options = (info?.runtime as { options?: Record<string, unknown> } | undefined)?.options ?? {};
+    const method = request.method;
+    const reject = method === "resolveElicitationRequest" ? { action: "cancel" as const } : { outcome: "reject_once" as const };
+    if (method !== "resolveElicitationRequest" && method !== "resolvePermissionRequest") return { outcome: "reject_once" };
+    const interactionId = typeof params.interactionId === "string" && params.interactionId.length > 0 ? params.interactionId : undefined;
+    if (!interactionId) return reject;
+    const info = this.remoteContextForLease(request, interactionId);
+    if (!info || !this.remoteContextStillActive(info)) return reject;
+    const options = (info.runtime as { options?: Record<string, unknown> } | undefined)?.options ?? {};
     const permissionTimeout = Number(options.permissionRequestTimeoutMs) || 125_000;
     const elicitationTimeout = Number(options.elicitationRequestTimeoutMs) || 305_000;
-    if (request.method === "resolveElicitationRequest") {
-      if (!info) return { action: "cancel" };
-      const answer = await this.openInteraction(info, "question", "Agent requested input", String(params.elicitationRequestId ?? interactionId ?? ""), elicitationTimeout);
-      return elicitationDecision(answer);
+    if (method === "resolveElicitationRequest") {
+      const form = singleStringFormField(params.request);
+      if (!form) return { action: "cancel" };
+      const answer = await this.openInteraction(
+        info,
+        "question",
+        form.message,
+        String(params.elicitationRequestId ?? interactionId),
+        elicitationTimeout,
+      );
+      return singleStringFormDecision(form.key, answer);
     }
-    if (request.method !== "resolvePermissionRequest") return { outcome: "reject_once" };
-    if (!info) return { outcome: "reject_once" };
     const permissionRequest = params as unknown as RuntimePermissionInteractionRequest;
     if (isAgentInteractionQuestion(permissionRequest.raw)) {
       const synthesized = buildInteractionElicitationRequest(permissionRequest.raw);
       if (!synthesized.ok) return { outcome: "cancel" };
-      const prompt = recordValue(synthesized.request).message;
+      const offered = readInteractionOfferedOptions(permissionRequest.raw);
+      if (!offered.ok) return { outcome: "cancel" };
+      const message = recordValue(synthesized.request).message;
+      const question = typeof message === "string" && message.length > 0 ? message : readInteractionQuestionText(permissionRequest.raw);
+      const choices = offered.options.map((option) => `${option.name ?? option.optionId} (${option.optionId})`).join("\n");
       const answer = await this.openInteraction(
         info,
         "question",
-        typeof prompt === "string" && prompt.length > 0 ? prompt : readInteractionQuestionText(permissionRequest.raw),
-        String(permissionRequest.requestId ?? interactionId ?? ""),
+        `${question}\n\n${choices}`,
+        String(permissionRequest.requestId ?? interactionId),
         elicitationTimeout,
       );
       const optionId = selectedOptionId(answer);
-      return optionId === undefined ? { outcome: "cancel" } : { outcome: "selected", optionId };
+      if (optionId === undefined || !offered.options.some((option) => option.optionId === optionId)) {
+        return { outcome: "cancel" };
+      }
+      return { outcome: "selected", optionId };
     }
-    let decision;
+    let decision: ReturnType<typeof evaluateRemotePermission>;
     try {
       decision = evaluateRemotePermission(this.remotePermissionConfig(info), permissionRequest);
     } catch {
@@ -518,23 +681,14 @@ export class TurnScheduler {
       info,
       "permission",
       String(permissionRequest.title ?? permissionRequest.kind ?? "Permission required"),
-      String(permissionRequest.requestId ?? interactionId ?? ""),
+      String(permissionRequest.requestId ?? interactionId),
       permissionTimeout,
       offeredPermissionKinds(permissionRequest.availableOutcomes),
     );
     return { outcome: permissionOutcome(answer) };
   }
   private stillActive(claim: Claim): boolean {
-    return this.options.db.transaction((db) => {
-      const row = db.get<{ attempt_status: string; turn_status: string; turn_epoch: number; thread_epoch: number }>(
-        `SELECT a.status AS attempt_status, t.status AS turn_status, t.clear_epoch AS turn_epoch, th.clear_epoch AS thread_epoch
-         FROM attempts a JOIN work_items w ON w.id = a.work_item_id JOIN turns t ON t.id = w.turn_id
-         JOIN threads th ON th.id = t.thread_id WHERE a.id = ?`,
-        [claim.attemptId],
-      );
-      return !!row && row.attempt_status === "started" && row.turn_status !== "cancelled"
-        && row.turn_epoch === row.thread_epoch && claim.clearEpoch === row.thread_epoch;
-    }, "deferred");
+    return this.attemptStillActive(claim.attemptId, claim.clearEpoch, claim.generation);
   }
   private contextKey(info: ExecutionContext): string { return `${info.thread.id}:${info.turn.id}:${info.workItem.id}`; }
   private contextFor(logicalSessionId: string, interactionId?: string): ExecutionContext | undefined {
@@ -657,6 +811,7 @@ export class TurnScheduler {
         sessionKey: effectiveSessionId,
         localExecution: !remoteExecution,
         effectiveExecutionInstanceId: normalizedTargetInstanceId ?? currentInstanceId,
+        abortController: new AbortController(),
         instanceId: this.normalizeInstance(
           typeof thread.policy.instanceId === "string" ? thread.policy.instanceId : currentInstanceId,
         ),
@@ -808,6 +963,7 @@ export class TurnScheduler {
         logicalSessionId: sessionId,
         ...(exec?.input.executionInstanceId ? { executionInstanceId: exec.input.executionInstanceId } : {}),
       };
+      if (exec?.abortController) exec.abortController.abort();
       const target = this.remoteTargetFor(input);
       if (target && this.options.getRemoteTransport?.()) {
         await this.remoteRouterFor().cancel(this.remoteResolvedSession(input, target));
