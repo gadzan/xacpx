@@ -9,6 +9,7 @@ import type { AppConfig } from "../../../src/config/types.js";
 import type { RuntimeEngineLike } from "../../../src/kernel/runtime-service.js";
 import type { bootXacpxKernel as BootXacpxKernel } from "../../../src/kernel/bootstrap.js";
 import { RemoteHostService } from "../../../src/remote-agent/remote-host-service.js";
+import type { RemoteSessionTransport } from "../../../src/remote-agent/remote-agent-contract.js";
 
 // This worker has no Linux prebuild for node-pty; the kernel boot path imports
 // it through terminal-service even when no terminal is opened.
@@ -104,8 +105,30 @@ async function tunnelDirectory(root: string): Promise<RemoteAgentsListResult> {
   }
 }
 
-function removeTemp(root: string): void {
-  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 });
+async function removeTemp(root: string): Promise<void> {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    try {
+      rmSync(root, { recursive: true, force: true });
+      return;
+    } catch {
+      await Bun.sleep(25);
+    }
+  }
+}
+
+function fakeRemoteTransport(
+  handler: (type: string, payload: unknown) => Promise<unknown>,
+): { transport: RemoteSessionTransport; calls: Array<{ type: string; payload: unknown }> } {
+  const calls: Array<{ type: string; payload: unknown }> = [];
+  const transport: RemoteSessionTransport = {
+    async request<T>(type: string, payload: unknown): Promise<T> {
+      calls.push({ type, payload });
+      return await handler(type, payload) as T;
+    },
+    onEvent: () => () => {},
+    onReverseCall: () => () => {},
+  };
+  return { transport, calls };
 }
 
 test("local target keeps the full ordinary directory even when a remote tunnel callback exists", async () => {
@@ -125,7 +148,7 @@ test("local target keeps the full ordinary directory even when a remote tunnel c
       expect(names).toContain("beta");
     });
   } finally {
-    removeTemp(root);
+    await removeTemp(root);
   }
 });
 
@@ -137,7 +160,7 @@ test("remote target without an owner tunnel binding fails closed as unavailable"
         .rejects.toMatchObject({ code: "remote-unavailable" });
     });
   } finally {
-    removeTemp(root);
+    await removeTemp(root);
   }
 });
 
@@ -161,6 +184,115 @@ test("remote target resolves through the tunnel directory and lists only allowed
       expect(remote.agents.map((agent) => agent.name)).toEqual(["alpha"]);
     });
   } finally {
-    removeTemp(root);
+    await removeTemp(root);
+  }
+});
+
+test("production owner tunnel keeps local discovery complete and tunnels only remote directory queries", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-remote-directory-wired-"));
+  const host = new RemoteHostService({
+    stateDir: join(root, "host-state"),
+    allowedAgents: ["alpha"],
+    agentDrivers: { alpha: "codex", beta: "claude" },
+  });
+  try {
+    const { transport, calls } = fakeRemoteTransport(async (type, payload) => {
+      expect(type).toBe(MSG.remoteAgentsList);
+      return await host.handleRequest({
+        type,
+        payload,
+        sourceInstanceId: "instance-a",
+      });
+    });
+    await withKernel(root, {
+      instanceId: "instance-a",
+      getRemoteTransport: () => transport,
+    }, async (boot) => {
+      const local = await boot.rpc.dispatch("remote.agents.list", {
+        executionInstanceId: "instance-a",
+      }) as RemoteAgentsListResult;
+      const localNames = local.agents.map((agent) => agent.name);
+      expect(localNames).toContain("alpha");
+      expect(localNames).toContain("beta");
+      expect(calls).toEqual([]);
+
+      const remote = await boot.rpc.dispatch("remote.agents.list", {
+        executionInstanceId: "instance-b",
+      }) as RemoteAgentsListResult;
+      expect(remote.agents).toEqual([{ name: "alpha", driver: "codex" }]);
+      expect(calls).toEqual([{ type: MSG.remoteAgentsList, payload: { targetInstanceId: "instance-b" } }]);
+    });
+  } finally {
+    await host.dispose();
+    await removeTemp(root);
+  }
+});
+
+test("production owner tunnel fails closed when the relay transport is not connected", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-remote-directory-no-relay-"));
+  try {
+    await withKernel(root, {
+      instanceId: "instance-a",
+      getRemoteTransport: () => undefined,
+    }, async (boot) => {
+      const local = await boot.rpc.dispatch("remote.agents.list", {
+        executionInstanceId: "instance-a",
+      }) as RemoteAgentsListResult;
+      const localNames = local.agents.map((agent) => agent.name);
+      expect(localNames).toContain("alpha");
+      expect(localNames).toContain("beta");
+
+      let error: (Error & { code?: string }) | undefined;
+      try {
+        await boot.rpc.dispatch("remote.agents.list", { executionInstanceId: "instance-b" });
+      } catch (caught) {
+        error = caught as Error & { code?: string };
+      }
+      expect(error?.code).toBe("remote-unavailable");
+      expect(error?.message).toContain("REMOTE_AGENT_DISABLED");
+    });
+  } finally {
+    await removeTemp(root);
+  }
+});
+
+test("production owner tunnel surfaces target offline and unauthorized failures without local fallback", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-remote-directory-errors-"));
+  let failure = { code: "TARGET_OFFLINE", message: "Remote execution instance instance-b is offline" };
+  try {
+    const { transport, calls } = fakeRemoteTransport(async () => {
+      throw Object.assign(new Error(failure.message), { code: failure.code });
+    });
+    await withKernel(root, {
+      instanceId: "instance-a",
+      getRemoteTransport: () => transport,
+    }, async (boot) => {
+      for (const expected of [
+        { code: "TARGET_OFFLINE", message: "Remote execution instance instance-b is offline" },
+        { code: "DELIVERY_DENIED", message: "Remote execution target belongs to another account" },
+      ]) {
+        failure = expected;
+        let error: (Error & { code?: string }) | undefined;
+        try {
+          await boot.rpc.dispatch("remote.agents.list", { executionInstanceId: "instance-b" });
+        } catch (caught) {
+          error = caught as Error & { code?: string };
+        }
+        expect(error?.code).toBe(expected.code);
+        expect(error?.message).toContain(expected.message);
+      }
+      expect(calls).toEqual([
+        { type: MSG.remoteAgentsList, payload: { targetInstanceId: "instance-b" } },
+        { type: MSG.remoteAgentsList, payload: { targetInstanceId: "instance-b" } },
+      ]);
+      const local = await boot.rpc.dispatch("remote.agents.list", {
+        executionInstanceId: "instance-a",
+      }) as RemoteAgentsListResult;
+      const localNames = local.agents.map((agent) => agent.name);
+      expect(localNames).toContain("alpha");
+      expect(localNames).toContain("beta");
+    });
+  } finally {
+    await removeTemp(root);
   }
 });

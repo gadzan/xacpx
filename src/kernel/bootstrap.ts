@@ -57,6 +57,7 @@ import {
 } from "./channel-bridge";
 import { createDesktopPort } from "./ports/desktop-port";
 import { createRemotePort, type RemotePortHost } from "./ports/remote-port";
+import { RemoteExecutionRouter } from "../remote-agent/remote-execution-router";
 import { createKernelRpcGateway, type KernelRpcGateway } from "./ports/rpc-gateway";
 import { createSettingsStore } from "./ports/settings-port";
 import { createTerminalPort, type TerminalPort, type TerminalPortInput } from "./ports/terminal-port";
@@ -718,11 +719,33 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         ...(desktopAvailable && options.desktop?.host ? { host: options.desktop.host } : {}),
       });
       const settingsOptions = { store: settings, localInstanceId: currentInstanceId };
+      const explicitRemote = createRemotePort(options.remote);
+      const remoteAgentDirectory = !explicitRemote.listAgents && options.getRemoteTransport
+        ? new RemoteExecutionRouter({
+            getRemoteTransport: options.getRemoteTransport,
+            getLocalInstanceId: () => currentInstanceId,
+          })
+        : undefined;
+      if (remoteAgentDirectory) {
+        ctx.effect(() => () => remoteAgentDirectory.dispose(), "kernel-remote-agent-directory");
+      }
       await installBuiltinBlocks(ctx, {
         runtime: runtimeOptions,
         remote: {
-          ...createRemotePort(options.remote),
+          ...explicitRemote,
           localInstance: localStatus,
+          ...(remoteAgentDirectory ? {
+            listAgents: async (executionInstanceId: string) => {
+              try {
+                return await remoteAgentDirectory.listRemoteAgents(executionInstanceId);
+              } catch (error) {
+                if (error instanceof RpcError) throw error;
+                const errorCode = (error as { code?: unknown } | null)?.code;
+                const code = typeof errorCode === "string" && errorCode.length > 0 ? errorCode : "remote-unavailable";
+                throw new RpcError(code, error instanceof Error ? error.message : String(error));
+              }
+            },
+          } : {}),
           localAgents: () => {
             const workspaceNames = workspace!.publicRefs().map((ref) => ref.name);
             const catalogConfig = config ?? { agents: {}, workspaces: {} } as AppConfig;
