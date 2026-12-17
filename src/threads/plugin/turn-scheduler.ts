@@ -482,6 +482,16 @@ export class TurnScheduler {
     } finally {
       stopHeartbeat();
       this.contexts.delete(key);
+      // This execution is over for good, including when the settlement above
+      // was refused (a recovered/requeued attempt) or the turn was cancelled:
+      // its own interaction can no longer be answered. The exact
+      // workItem/attempt/generation identity keeps a replacement attempt of the
+      // same work item and the turn's other members untouched.
+      this.resolvePending(info.thread.id, info.turn.id, {
+        workItemId: info.workItem.id,
+        attemptId: info.attempt.id,
+        attemptGeneration: info.attempt.generation,
+      });
     }
   }
   private remoteTargetFor(input: { executionInstanceId?: string }): string | undefined {
@@ -778,43 +788,27 @@ export class TurnScheduler {
     }), "deferred");
     if (!current.turn || !current.attempt || current.attempt.status === "cancelled" || current.turn.status === "cancelled") return;
     const before = this.latestSeq(info.thread.id);
-    if (this.settleClaimActive(claim)) {
-      this.resolvePending(info.thread.id, info.turn.id, {
-        workItemId: info.workItem.id,
-        attemptId: info.attempt.id,
-        attemptGeneration: claim.generation,
-      });
-    }
     try {
       await this.options.threads.settle({ claim, status, result });
-      await this.notifyWorkItem(info, status).catch((error) => this.options.ctx.logger.debug(error));
-      this.emitPending(info.thread, before);
-    } catch (error) { this.options.ctx.logger.debug(error); }
-  }
-  private settleClaimActive(claim: Claim): boolean {
-    return this.options.db.transaction((db) => {
-      const row = db.get<{
-        attempt_status: string;
-        attempt_generation: number;
-        attempt_owner: string | null;
-        work_status: string;
-        turn_status: string;
-        turn_epoch: number;
-        thread_epoch: number;
-      }>(
-        `SELECT a.status AS attempt_status, a.generation AS attempt_generation, a.owner_id AS attempt_owner,
-                w.status AS work_status, t.status AS turn_status, t.clear_epoch AS turn_epoch,
-                th.clear_epoch AS thread_epoch
-         FROM attempts a JOIN work_items w ON w.id = a.work_item_id JOIN turns t ON t.id = w.turn_id
-         JOIN threads th ON th.id = t.thread_id
-         WHERE a.id = ? AND w.id = ? AND t.id = ? AND th.id = ?`,
-        [claim.attemptId, claim.workItemId, claim.turnId, claim.threadId],
-      );
-      return !!row && row.attempt_status === "started" && row.attempt_generation === claim.generation
-        && row.attempt_owner === claim.ownerId && row.work_status === "running"
-        && row.turn_status !== "cancelled" && row.turn_epoch === row.thread_epoch
-        && row.thread_epoch === claim.clearEpoch;
-    }, "deferred");
+    } catch (error) {
+      // Refused (stale claim, recovered/requeued attempt): nothing was settled,
+      // so this path must not withdraw any interaction. The execution teardown
+      // still closes the interactions this attempt itself opened.
+      this.options.ctx.logger.debug(error);
+      return;
+    }
+    // The authoritative settle just committed a terminal state, so this
+    // attempt's own questions can no longer be answered. Closing here, with no
+    // await in between, keeps a late answer from being accepted after the turn
+    // finished; the cancelled frames ride the same publish window as
+    // `turn.settled` because they land before `emitPending` below.
+    this.resolvePending(info.thread.id, info.turn.id, {
+      workItemId: claim.workItemId,
+      attemptId: claim.attemptId,
+      attemptGeneration: claim.generation,
+    });
+    await this.notifyWorkItem(info, status).catch((error) => this.options.ctx.logger.debug(error));
+    this.emitPending(info.thread, before);
   }
   private executionContext(claim: Claim, started?: Attempt): ExecutionContext | undefined {
     const runtime = this.options.runtime;
