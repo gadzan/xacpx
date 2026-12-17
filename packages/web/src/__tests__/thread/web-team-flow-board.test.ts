@@ -10,6 +10,7 @@ import { modalLayers } from "../../lib/mobile-back";
 import { createThreadEngine } from "../../thread/store";
 import { i18n } from "../../i18n";
 import TeamFlowCanvas from "../../thread/right-sidebar/tabs/TeamFlowCanvas.vue";
+import { flowEditorDraftStorageKey } from "../../thread/team-flow-editor-host";
 import { deferred, fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
 
 const STORAGE_KEY = "xacpx.rightSidebar.v1";
@@ -21,6 +22,12 @@ const RPC = (code: string, message = code) => Object.assign(new Error(message), 
 function clearSidebarStorage(): void {
   for (const key of Object.keys(localStorage)) {
     if (key === STORAGE_KEY || key.startsWith(`${STORAGE_KEY}.`)) localStorage.removeItem(key);
+  }
+}
+
+function clearTeamDraftStorage(): void {
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith("xacpx.teamFlowDraft.") || key.startsWith("xacpx.teamRosterDraft.")) localStorage.removeItem(key);
   }
 }
 
@@ -161,6 +168,45 @@ function setup(options: SetupOptions = {}) {
       flowSaveCalls.push(payload);
       if (options.flowSaveDeferred) await options.flowSaveDeferred.promise;
       if (options.flowSaveError) throw options.flowSaveError;
+      if (payload.flowId) {
+        const existing = flowDetails[payload.flowId];
+        if (!existing) throw RPC("not-found", `team flow not found: ${payload.flowId}`);
+        if (typeof payload.expectedVersion === "number" && payload.expectedVersion !== existing.version) {
+          throw RPC("flow-version-conflict", `team flow version conflict: expected ${payload.expectedVersion}, current ${existing.version}`);
+        }
+        const roles = Array.isArray(payload.roles)
+          ? payload.roles.map((role: any) => ({
+            key: role.key,
+            title: role.title,
+            responsibility: role.responsibility ?? "",
+          }))
+          : existing.roles;
+        const tasks = Array.isArray(payload.tasks)
+          ? payload.tasks.map((task: any) => ({
+            id: task.id,
+            title: task.title,
+            roleId: task.roleId,
+            dependsOn: [...(task.dependsOn ?? [])],
+          }))
+          : existing.tasks;
+        const now = "2026-12-04T06:00:00.000Z";
+        const updated: FlowDetail = {
+          ...existing,
+          name: payload.name ?? existing.name,
+          description: payload.description ?? existing.description,
+          executionWorkspaceId: payload.workspaceId !== undefined ? payload.workspaceId : existing.executionWorkspaceId,
+          roles,
+          tasks,
+          version: existing.version + 1,
+          updatedAt: now,
+          roleCount: roles.length,
+          taskCount: tasks.length,
+        };
+        flowDetails[payload.flowId] = updated;
+        const flowIndex = flows.findIndex((flow) => flow.flowId === payload.flowId);
+        if (flowIndex >= 0) flows.splice(flowIndex, 1, summaryOf(updated));
+        return { flow: updated };
+      }
       saveCounter += 1;
       const goal = goals.find((entry) => entry.id === payload.fromGoalId);
       const current = typeof progress === "function" ? undefined : progress;
@@ -255,6 +301,7 @@ function setup(options: SetupOptions = {}) {
   return {
     fake,
     store,
+    handlers,
     updates,
     goalListCalls,
     progressCalls,
@@ -401,8 +448,18 @@ function summaryOf(flow: FlowDetail): FlowSummary {
   };
 }
 
+async function editFlowTaskTitle(wrapper: Awaited<ReturnType<typeof mountShell>>, title: string): Promise<void> {
+  const card = wrapper.get('[data-test="team-flow-editor-card"][data-task-id="plan"]');
+  await card.trigger("click");
+  await nextTick();
+  await wrapper.get('[data-test="team-flow-editor-title-input"]').setValue(title);
+  await wrapper.get('[data-test="team-flow-editor-title-save"]').trigger("click");
+  await settle();
+}
+
 beforeEach(() => {
   clearSidebarStorage();
+  clearTeamDraftStorage();
   localStorage.removeItem("relay-locale");
   document.documentElement.lang = "en";
   resetRightSidebarStore();
@@ -412,6 +469,7 @@ beforeEach(() => {
 
 afterEach(() => {
   clearSidebarStorage();
+  clearTeamDraftStorage();
   localStorage.removeItem("relay-locale");
   document.documentElement.lang = "en";
   resetRightSidebarStore();
@@ -1403,6 +1461,420 @@ describe("team flow DAG board", () => {
     (modal!.querySelector('[data-test="team-flow-board-modal-close"]') as HTMLElement).click();
     await settle();
     expect(document.body.querySelector('[data-test="team-flow-board-modal"]')).toBeNull();
+    wrapper.unmount();
+  });
+
+  it("edits a saved flow, saves with CAS, and runs only the saved version", async () => {
+    const flow = makeFlow();
+    const goal = makeGoal();
+    const fixture = setup({
+      settings: { teamMode: true },
+      goals: [goal],
+      progress: makeProgress(),
+      flows: [summaryOf(flow)],
+      flowDetails: { f1: flow },
+    });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    await wrapper.get('[data-test="team-flow-edit"]').trigger("click");
+    await settle();
+    await settle();
+    expect(fixture.flowGetCalls).toEqual([{ instanceId: "i1", flowId: "f1" }]);
+    const host = wrapper.get('[data-test="team-flow-editor-host"]');
+    expect(host.find('[data-test="team-flow-editor"]').exists()).toBe(true);
+    expect(host.get('[data-test="team-flow-editor-host-name"]').text()).toBe("Release flow");
+    expect(wrapper.find('[data-test="team-flow-editor-dirty"]').exists()).toBe(false);
+
+    await editFlowTaskTitle(wrapper, "Plan saved");
+    expect(wrapper.find('[data-test="team-flow-editor-dirty"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="team-flow-editor-run-note"]').text()).toContain("saved version");
+    const key = flowEditorDraftStorageKey(fixture.store.recentNamespace(), "i1:t1", "f1")!;
+    expect(localStorage.getItem(key)).toContain("Plan saved");
+
+    // A dirty draft never travels with Run: only the saved flow identity does.
+    await wrapper.get('[data-test="team-flow-run"]').trigger("click");
+    await settle();
+    await settle();
+    expect(fixture.flowRunCalls).toHaveLength(1);
+    expect(fixture.flowRunCalls[0]).toMatchObject({ instanceId: "i1", flowId: "f1", leadThreadId: "t1" });
+    expect(fixture.flowRunCalls[0]).not.toHaveProperty("tasks");
+    expect(fixture.flowRunCalls[0]).not.toHaveProperty("roles");
+    expect(wrapper.find('[data-test="team-flow-editor-dirty"]').exists()).toBe(true);
+
+    await wrapper.get('[data-test="team-flow-editor-save"]').trigger("click");
+    await settle();
+    await settle();
+    expect(fixture.flowSaveCalls).toHaveLength(1);
+    expect(fixture.flowSaveCalls[0]).toMatchObject({
+      instanceId: "i1",
+      flowId: "f1",
+      expectedVersion: 1,
+      name: "Release flow",
+      description: "Ship a release",
+      workspaceId: "w1",
+    });
+    const savedTasks = fixture.flowSaveCalls[0]!.tasks as Array<{ id: string; title: string }>;
+    expect(savedTasks.find((task) => task.id === "plan")?.title).toBe("Plan saved");
+    expect(wrapper.find('[data-test="team-flow-editor-dirty"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-flow-editor-save-error"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="team-flow-success"]').text()).toContain("Release flow");
+    expect(localStorage.getItem(key)).toBeNull();
+
+    // applySavedFlow adopted version 2 as the new baseline for the next save.
+    await editFlowTaskTitle(wrapper, "Plan v3");
+    await wrapper.get('[data-test="team-flow-editor-save"]').trigger("click");
+    await settle();
+    await settle();
+    expect(fixture.flowSaveCalls).toHaveLength(2);
+    expect(fixture.flowSaveCalls[1]).toMatchObject({ flowId: "f1", expectedVersion: 2 });
+    expect((fixture.flowSaveCalls[1]!.tasks as Array<{ id: string; title: string }>).find((task) => task.id === "plan")?.title).toBe("Plan v3");
+
+    await wrapper.get('[data-test="team-flow-editor-close"]').trigger("click");
+    await settle();
+    expect(wrapper.find('[data-test="team-flow-editor-host"]').exists()).toBe(false);
+    await wrapper.get('[data-test="team-flow-edit"]').trigger("click");
+    await settle();
+    await settle();
+    expect(wrapper.find('[data-test="team-flow-editor-dirty"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="team-flow-editor-card"][data-task-id="plan"]').text()).toContain("Plan v3");
+    wrapper.unmount();
+  });
+
+  it("keeps a conflicting draft, preserves it on reload failure, and reloads only a successful matching snapshot", async () => {
+    const flow = makeFlow();
+    const fixture = setup({
+      settings: { teamMode: true },
+      goals: [makeGoal()],
+      progress: makeProgress(),
+      flows: [summaryOf(flow)],
+      flowDetails: { f1: flow },
+    });
+    const wrapper = await mountShell(fixture);
+    await openTeam(wrapper);
+    await wrapper.get('[data-test="team-flow-edit"]').trigger("click");
+    await settle();
+    await settle();
+    await editFlowTaskTitle(wrapper, "Local draft");
+
+    // Simulate another device saving the same flow while this draft is open.
+    const remote = await (fixture.fake.client.rpc as unknown as Record<string, (input: unknown) => Promise<{ flow: FlowDetail }>>)["plugin.team.flow.save"]!({
+      instanceId: "i1",
+      flowId: "f1",
+      name: "Release flow",
+      description: "Ship a release",
+      workspaceId: "w1",
+      expectedVersion: 1,
+      roles: flow.roles,
+      tasks: flow.tasks,
+    });
+    expect(remote.flow.version).toBe(2);
+
+    await wrapper.get('[data-test="team-flow-editor-save"]').trigger("click");
+    await settle();
+    await settle();
+    expect(fixture.flowSaveCalls).toHaveLength(2);
+    expect(fixture.flowSaveCalls[1]).toMatchObject({ flowId: "f1", expectedVersion: 1 });
+    expect(wrapper.get('[data-test="team-flow-editor-conflict"]').text()).toContain("2");
+    expect(wrapper.get('[data-test="team-flow-editor-card"][data-task-id="plan"]').text()).toContain("Local draft");
+    expect(wrapper.get('[data-test="team-flow-editor-save"]').attributes("disabled")).toBeDefined();
+    const key = flowEditorDraftStorageKey(fixture.store.recentNamespace(), "i1:t1", "f1")!;
+    expect(localStorage.getItem(key)).toContain("Local draft");
+
+    // Reload failure keeps the draft and the conflict confirmation.
+    const originalGet = fixture.handlers["plugin.team.flow.get"]!;
+    let failGet = true;
+    fixture.handlers["plugin.team.flow.get"] = (input) => {
+      if (failGet) return Promise.reject(RPC("network-error", "offline"));
+      return originalGet(input);
+    };
+    await wrapper.get('[data-test="team-flow-editor-reload"]').trigger("click");
+    await settle();
+    await settle();
+    expect(wrapper.get('[data-test="team-flow-editor-reload-error"]').text()).toContain("offline");
+    expect(wrapper.get('[data-test="team-flow-editor-card"][data-task-id="plan"]').text()).toContain("Local draft");
+    expect(wrapper.find('[data-test="team-flow-editor-conflict"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="team-flow-editor-dirty"]').exists()).toBe(true);
+    expect(localStorage.getItem(key)).toContain("Local draft");
+
+    // A newer remote snapshot arrives; explicit reload adopts only that fetch.
+    await (fixture.fake.client.rpc as unknown as Record<string, (input: unknown) => Promise<unknown>>)["plugin.team.flow.save"]!({
+      instanceId: "i1",
+      flowId: "f1",
+      name: "Release flow v3",
+      description: "Ship a release",
+      workspaceId: "w1",
+      expectedVersion: 2,
+      roles: flow.roles,
+      tasks: flow.tasks,
+    });
+    failGet = false;
+    await wrapper.get('[data-test="team-flow-editor-reload"]').trigger("click");
+    await settle();
+    await settle();
+    expect(wrapper.find('[data-test="team-flow-editor-conflict"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-flow-editor-dirty"]').exists()).toBe(false);
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(wrapper.get('[data-test="team-flow-editor-host-name"]').text()).toBe("Release flow v3");
+    expect(wrapper.get('[data-test="team-flow-editor-card"][data-task-id="plan"]').text()).toContain("Plan");
+
+    // The reloaded version is the next save's expectedVersion.
+    await editFlowTaskTitle(wrapper, "After reload");
+    await wrapper.get('[data-test="team-flow-editor-save"]').trigger("click");
+    await settle();
+    await settle();
+    expect(fixture.flowSaveCalls.at(-1)).toMatchObject({ flowId: "f1", expectedVersion: 3 });
+    wrapper.unmount();
+  });
+
+  it("keeps mobile flow drafts isolated by scope and flow identity and restores only the matching draft", async () => {
+    const flow1 = makeFlow({ flowId: "f1", name: "Release flow" });
+    const flow2 = makeFlow({ flowId: "f2", name: "Second flow" });
+    const fixture = setup({
+      threads: [
+        makeThread({ id: "t1", title: "Ship", workspaceId: "w1", revision: 1, settings: { teamMode: true } }),
+        makeThread({ id: "t2", title: "Other", workspaceId: "w1", revision: 1, settings: { teamMode: true } }),
+      ],
+      goals: [makeGoal()],
+      progress: makeProgress(),
+      flows: [summaryOf(flow1), summaryOf(flow2)],
+      flowDetails: { f1: flow1, f2: flow2 },
+    });
+    const wrapper = await mountShell(fixture, {
+      width: 390,
+      panes: [{ instanceId: "i1", threadId: "t1" }, { instanceId: "i1", threadId: "t2" }],
+    });
+    await wrapper.get('[data-test="mobile-team-open"]').trigger("click");
+    await settle();
+    await settle();
+    const sheet = () => document.querySelector<HTMLElement>('[data-test="mobile-team-sheet"]')!;
+    const clickInSheet = async (selector: string): Promise<void> => {
+      const element = sheet().querySelector<HTMLElement>(selector)!;
+      expect(element, selector).not.toBeNull();
+      element.click();
+      await settle();
+      await settle();
+    };
+    const editMobileTitle = async (title: string): Promise<void> => {
+      const card = sheet().querySelector<HTMLElement>('[data-test="team-flow-editor-card"][data-task-id="plan"]')!;
+      card.click();
+      await settle();
+      const input = sheet().querySelector<HTMLInputElement>('[data-test="team-flow-editor-title-input"]')!;
+      input.value = title;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+      sheet().querySelector<HTMLElement>('[data-test="team-flow-editor-title-save"]')!.click();
+      await settle();
+    };
+
+    // Draft for f1 in conversation t1.
+    await clickInSheet('[data-test="team-flow-card"][data-flow-id="f1"] [data-test="team-flow-edit"]');
+    expect(sheet().querySelector('[data-test="team-flow-editor-host-name"]')!.textContent).toContain("Release flow");
+    await editMobileTitle("T1 draft");
+    const t1Key = flowEditorDraftStorageKey(fixture.store.recentNamespace(), "i1:t1", "f1")!;
+    expect(localStorage.getItem(t1Key)).toContain("T1 draft");
+    await clickInSheet('[data-test="team-flow-editor-close"]');
+    expect(sheet().querySelector('[data-test="team-flow-editor-host"]')).toBeNull();
+
+    // Another flow identity in the same scope has no bleed from f1.
+    await clickInSheet('[data-test="team-flow-card"][data-flow-id="f2"] [data-test="team-flow-edit"]');
+    expect(sheet().querySelector('[data-test="team-flow-editor-host-name"]')!.textContent).toContain("Second flow");
+    expect(sheet().querySelector('[data-test="team-flow-editor-dirty"]')).toBeNull();
+    expect(sheet().querySelector('[data-test="team-flow-editor-card"][data-task-id="plan"]')!.textContent).toContain("Plan");
+    await clickInSheet('[data-test="team-flow-editor-close"]');
+    expect(flowEditorDraftStorageKey(fixture.store.recentNamespace(), "i1:t1", "f2")).not.toBeNull();
+    expect(localStorage.getItem(flowEditorDraftStorageKey(fixture.store.recentNamespace(), "i1:t1", "f2")!)).toBeNull();
+
+    // Same flow in another conversation starts clean, with its own storage key.
+    await wrapper.get('[data-test="mobile-pane-next"]').trigger("click");
+    await settle();
+    await settle();
+    await clickInSheet('[data-test="team-flow-card"][data-flow-id="f1"] [data-test="team-flow-edit"]');
+    expect(sheet().querySelector('[data-test="team-flow-editor-dirty"]')).toBeNull();
+    expect(sheet().querySelector('[data-test="team-flow-editor-draft-restored"]')).toBeNull();
+    await editMobileTitle("T2 draft");
+    const t2Key = flowEditorDraftStorageKey(fixture.store.recentNamespace(), "i1:t2", "f1")!;
+    expect(t2Key).not.toBe(t1Key);
+    expect(localStorage.getItem(t2Key)).toContain("T2 draft");
+    expect(localStorage.getItem(t1Key)).toContain("T1 draft");
+    await clickInSheet('[data-test="team-flow-editor-close"]');
+
+    // Returning restores only the matching conversation's draft.
+    await wrapper.get('[data-test="mobile-pane-previous"]').trigger("click");
+    await settle();
+    await settle();
+    await clickInSheet('[data-test="team-flow-card"][data-flow-id="f1"] [data-test="team-flow-edit"]');
+    expect(sheet().querySelector('[data-test="team-flow-editor-draft-restored"]')).not.toBeNull();
+    expect(sheet().querySelector('[data-test="team-flow-editor-card"][data-task-id="plan"]')!.textContent).toContain("T1 draft");
+    await clickInSheet('[data-test="team-flow-editor-close"]');
+
+    await wrapper.get('[data-test="mobile-pane-next"]').trigger("click");
+    await settle();
+    await settle();
+    await clickInSheet('[data-test="team-flow-card"][data-flow-id="f1"] [data-test="team-flow-edit"]');
+    expect(sheet().querySelector('[data-test="team-flow-editor-draft-restored"]')).not.toBeNull();
+    expect(sheet().querySelector('[data-test="team-flow-editor-card"][data-task-id="plan"]')!.textContent).toContain("T2 draft");
+    wrapper.unmount();
+  });
+
+  it("ignores late flow load and save responses after the same panel switches conversations", async () => {
+    const flow = makeFlow();
+    const getGate = deferred<unknown>();
+    const saveGate = deferred<unknown>();
+    let gatedGets = 0;
+    const fixture = setup({
+      threads: [
+        makeThread({ id: "t1", title: "Ship", workspaceId: "w1", revision: 1, settings: { teamMode: true } }),
+        makeThread({ id: "t2", title: "Other", workspaceId: "w1", revision: 1, settings: { teamMode: true } }),
+      ],
+      goals: [makeGoal()],
+      progress: makeProgress(),
+      flows: [summaryOf(flow)],
+      flowDetails: { f1: flow },
+      flowSaveDeferred: saveGate,
+    });
+    const originalGet = fixture.handlers["plugin.team.flow.get"]!;
+    fixture.handlers["plugin.team.flow.get"] = async (input) => {
+      gatedGets += 1;
+      if (gatedGets === 1) await getGate.promise;
+      return originalGet(input);
+    };
+    const wrapper = await mountShell(fixture, {
+      width: 390,
+      panes: [{ instanceId: "i1", threadId: "t1" }, { instanceId: "i1", threadId: "t2" }],
+    });
+    await wrapper.get('[data-test="mobile-team-open"]').trigger("click");
+    await settle();
+    await settle();
+    const sheet = () => document.querySelector<HTMLElement>('[data-test="mobile-team-sheet"]')!;
+    sheet().querySelector<HTMLElement>('[data-test="team-flow-edit"]')!.click();
+    await settle();
+    expect(sheet().querySelector('[data-test="team-flow-editor-loading"]')).not.toBeNull();
+    await wrapper.get('[data-test="mobile-pane-next"]').trigger("click");
+    await settle();
+    await settle();
+    getGate.resolve(undefined);
+    await settle();
+    await settle();
+    expect(sheet().querySelector('[data-test="team-flow-editor-host"]')).toBeNull();
+
+    // A fresh open in the second conversation works and resolves the late response harmlessly.
+    sheet().querySelector<HTMLElement>('[data-test="team-flow-edit"]')!.click();
+    await settle();
+    await settle();
+    expect(gatedGets).toBe(2);
+    expect(sheet().querySelector('[data-test="team-flow-editor-host-name"]')!.textContent).toContain("Release flow");
+    expect(sheet().querySelector('[data-test="team-flow-editor-dirty"]')).toBeNull();
+    sheet().querySelector<HTMLElement>('[data-test="team-flow-editor-card"][data-task-id="plan"]')!.click();
+    await settle();
+    const input = sheet().querySelector<HTMLInputElement>('[data-test="team-flow-editor-title-input"]')!;
+    input.value = "Stale save";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    sheet().querySelector<HTMLElement>('[data-test="team-flow-editor-title-save"]')!.click();
+    await settle();
+    sheet().querySelector<HTMLElement>('[data-test="team-flow-editor-save"]')!.click();
+    await settle();
+    expect(fixture.flowSaveCalls).toHaveLength(1);
+
+    // Switch again while the save is in flight; resolving it must not leak into t1.
+    await wrapper.get('[data-test="mobile-pane-previous"]').trigger("click");
+    await settle();
+    await settle();
+    saveGate.resolve(undefined);
+    await settle();
+    await settle();
+    expect(sheet().querySelector('[data-test="team-flow-editor-host"]')).toBeNull();
+    expect(sheet().querySelector('[data-test="team-flow-success"]')).toBeNull();
+    const editButton = sheet().querySelector<HTMLElement>('[data-test="team-flow-edit"]')!;
+    expect(editButton.hasAttribute("disabled")).toBe(false);
+    editButton.click();
+    await settle();
+    await settle();
+    expect(sheet().querySelector('[data-test="team-flow-editor-host"]')).not.toBeNull();
+    wrapper.unmount();
+  });
+
+  it("drops a late reload snapshot after switching conversations and keeps the draft", async () => {
+    const flow = makeFlow();
+    const fixture = setup({
+      threads: [
+        makeThread({ id: "t1", title: "Ship", workspaceId: "w1", revision: 1, settings: { teamMode: true } }),
+        makeThread({ id: "t2", title: "Other", workspaceId: "w1", revision: 1, settings: { teamMode: true } }),
+      ],
+      goals: [makeGoal()],
+      progress: makeProgress(),
+      flows: [summaryOf(flow)],
+      flowDetails: { f1: flow },
+    });
+    const wrapper = await mountShell(fixture, {
+      width: 390,
+      panes: [{ instanceId: "i1", threadId: "t1" }, { instanceId: "i1", threadId: "t2" }],
+    });
+    await wrapper.get('[data-test="mobile-team-open"]').trigger("click");
+    await settle();
+    await settle();
+    const sheet = () => document.querySelector<HTMLElement>('[data-test="mobile-team-sheet"]')!;
+    const click = async (selector: string): Promise<void> => {
+      const element = sheet().querySelector<HTMLElement>(selector)!;
+      expect(element, selector).not.toBeNull();
+      element.click();
+      await settle();
+      await settle();
+    };
+    await click('[data-test="team-flow-edit"]');
+    await click('[data-test="team-flow-editor-card"][data-task-id="plan"]');
+    const input = sheet().querySelector<HTMLInputElement>('[data-test="team-flow-editor-title-input"]')!;
+    input.value = "Stale reload draft";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    await click('[data-test="team-flow-editor-title-save"]');
+    const key = flowEditorDraftStorageKey(fixture.store.recentNamespace(), "i1:t1", "f1")!;
+    expect(localStorage.getItem(key)).toContain("Stale reload draft");
+
+    await (fixture.fake.client.rpc as unknown as Record<string, (input: unknown) => Promise<unknown>>)["plugin.team.flow.save"]!({
+      instanceId: "i1",
+      flowId: "f1",
+      name: "Release flow",
+      description: "Ship a release",
+      workspaceId: "w1",
+      expectedVersion: 1,
+      roles: flow.roles,
+      tasks: flow.tasks,
+    });
+    await click('[data-test="team-flow-editor-save"]');
+    expect(sheet().querySelector('[data-test="team-flow-editor-conflict"]')!.textContent).toContain("2");
+
+    const originalGet = fixture.handlers["plugin.team.flow.get"]!;
+    const reloadGate = deferred<unknown>();
+    let reloadGated = false;
+    fixture.handlers["plugin.team.flow.get"] = async (request) => {
+      if (!reloadGated) {
+        reloadGated = true;
+        await reloadGate.promise;
+      }
+      return originalGet(request);
+    };
+    sheet().querySelector<HTMLElement>('[data-test="team-flow-editor-reload"]')!.click();
+    await settle();
+    expect(reloadGated).toBe(true);
+    await wrapper.get('[data-test="mobile-pane-next"]').trigger("click");
+    await settle();
+    await settle();
+    reloadGate.resolve(undefined);
+    await settle();
+    await settle();
+    expect(sheet().querySelector('[data-test="team-flow-editor-host"]')).toBeNull();
+    expect(sheet().querySelector('[data-test="team-flow-success"]')).toBeNull();
+    expect(localStorage.getItem(key)).toContain("Stale reload draft");
+
+    await wrapper.get('[data-test="mobile-pane-previous"]').trigger("click");
+    await settle();
+    await settle();
+    await click('[data-test="team-flow-edit"]');
+    expect(sheet().querySelector('[data-test="team-flow-editor-draft-restored"]')).not.toBeNull();
+    expect(sheet().querySelector('[data-test="team-flow-editor-card"][data-task-id="plan"]')!.textContent).toContain("Stale reload draft");
+    expect(sheet().querySelector('[data-test="team-flow-editor-dirty"]')).not.toBeNull();
+    expect(localStorage.getItem(key)).toContain("Stale reload draft");
     wrapper.unmount();
   });
 });

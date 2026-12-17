@@ -39,7 +39,20 @@ import {
   type TeamFlowSummary,
 } from "../../team-flow-model";
 import TeamFlowCanvas from "./TeamFlowCanvas.vue";
+import TeamFlowEditor from "./TeamFlowEditor.vue";
 import TeamRosterEditor from "./TeamRosterEditor.vue";
+import {
+  cloneFlowDraft,
+  createFlowDraft,
+  type TeamFlowDraft,
+  type TeamFlowSaveInput,
+} from "../../team-flow-draft";
+import {
+  flowDraftMatchesDetail,
+  flowEditorDraftStorageKey,
+  parseFlowDraftSnapshot,
+  serializeFlowDraftSnapshot,
+} from "../../team-flow-editor-host";
 import TeamTaskActions from "./TeamTaskActions.vue";
 import { rpcCode, rpcMessage } from "../../../lib/workspace-files";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../../plugin-ui";
@@ -106,6 +119,26 @@ const previewError = ref("");
 const runningFlowId = ref<string | null>(null);
 const confirmingFlowId = ref<string | null>(null);
 const deletingFlowId = ref<string | null>(null);
+const flowEditorRef = ref<InstanceType<typeof TeamFlowEditor> | null>(null);
+const editorOpen = ref(false);
+const editorLoading = ref(false);
+const editorTargetFlowId = ref<string | null>(null);
+const editorFlow = ref<TeamFlowDetail | null>(null);
+const editorRestoredDraft = ref<TeamFlowDraft | null>(null);
+const editorDraft = ref<TeamFlowDraft | null>(null);
+const editorRestoredNotice = ref(false);
+const editorError = ref("");
+const editorSaving = ref(false);
+const editorSaveError = ref("");
+const editorVersionConflict = ref<{ serverVersion: number } | null>(null);
+const editorReloading = ref(false);
+const editorReloadError = ref("");
+const flowDraftCache = new Map<string, TeamFlowDraft>();
+let editorSessionEpoch = 0;
+let editorLoadEpoch = 0;
+let editorSaveEpoch = 0;
+let editorReloadEpoch = 0;
+let editorApplyingClean = false;
 /** One epoch per flow action: a second action must never clear another's busy flag. */
 let flowsEpoch = 0;
 let saveEpoch = 0;
@@ -308,6 +341,18 @@ const projectActionLabel = computed(() => {
 });
 
 const uiLocale = computed(() => props.locale || "en");
+const accountNamespace = computed(() => props.store.recentNamespace());
+const editorDirty = computed(() => Boolean(
+  editorDraft.value && editorFlow.value && !flowDraftMatchesDetail(editorDraft.value, editorFlow.value),
+));
+const editorIdentityKey = computed(() => (
+  `${accountNamespace.value ?? ""}|${currentScopeKey()}|${editorFlow.value?.flowId ?? editorTargetFlowId.value ?? ""}`
+));
+const editorHostName = computed(() => (
+  editorFlow.value?.name
+  ?? flows.value.find((flow) => flow.flowId === editorTargetFlowId.value)?.name
+  ?? ""
+));
 
 const canLiveRefresh = computed(() => Boolean(
   props.active
@@ -453,6 +498,29 @@ function resetFlowState(): void {
   flowsLoading.value = false;
   flowSuccess.value = "";
   flowsError.value = "";
+  resetFlowEditorState();
+}
+
+/** Closes the flow editor and invalidates every in-flight editor request. */
+function resetFlowEditorState(): void {
+  editorSessionEpoch += 1;
+  editorLoadEpoch += 1;
+  editorSaveEpoch += 1;
+  editorReloadEpoch += 1;
+  editorOpen.value = false;
+  editorLoading.value = false;
+  editorTargetFlowId.value = null;
+  editorFlow.value = null;
+  editorRestoredDraft.value = null;
+  editorDraft.value = null;
+  editorRestoredNotice.value = false;
+  editorError.value = "";
+  editorSaving.value = false;
+  editorSaveError.value = "";
+  editorVersionConflict.value = null;
+  editorReloading.value = false;
+  editorReloadError.value = "";
+  editorApplyingClean = false;
 }
 
 function resetTaskActionState(): void {
@@ -645,6 +713,7 @@ async function loadFlows(): Promise<void> {
       flowsUnavailable.value = true;
       flows.value = [];
       flowsError.value = "";
+      resetFlowEditorState();
     } else {
       flowsError.value = rpcMessage(error) || t("team.flow.loadFailed");
     }
@@ -681,6 +750,7 @@ async function submitSaveFlow(): Promise<void> {
     return;
   }
   const key = scopeKey(scope);
+  const account = accountNamespace.value;
   const epoch = ++saveEpoch;
   saveBusy.value = true;
   saveError.value = "";
@@ -688,7 +758,7 @@ async function submitSaveFlow(): Promise<void> {
   const routing = props.store.isConfirmedRelay() ? { instanceId: scope.instanceId } : undefined;
   try {
     const description = saveDescription.value.trim();
-    await props.store.rpc("plugin.team.flow.save", {
+    const result = await props.store.rpc<{ flow?: unknown }>("plugin.team.flow.save", {
       instanceId: scope.instanceId,
       name,
       ...(description ? { description } : {}),
@@ -696,8 +766,19 @@ async function submitSaveFlow(): Promise<void> {
       ...(saveBatchSeq.value ? { batchSeq: saveBatchSeq.value } : {}),
     }, routing);
     if (disposed || epoch !== saveEpoch || currentScopeKey() !== key) return;
+    const saved = normalizeFlowDetail(result?.flow);
     saveOpen.value = false;
-    flowSuccess.value = t("team.flow.saved", { name });
+    flowSuccess.value = t("team.flow.saved", { name: saved?.name ?? name });
+    if (saved) {
+      // Saving a new flow opens its editor on the newly saved version.
+      resetFlowEditorState();
+      if (accountNamespace.value !== account) return;
+      editorOpen.value = true;
+      editorTargetFlowId.value = saved.flowId;
+      editorFlow.value = saved;
+      editorDraft.value = createFlowDraft(saved);
+      editorRestoredDraft.value = null;
+    }
     await loadFlows();
   } catch (error) {
     if (disposed || epoch !== saveEpoch || currentScopeKey() !== key) return;
@@ -785,7 +866,9 @@ function cancelDeleteFlow(): void {
 async function deleteFlow(flowId: string): Promise<void> {
   const scope = props.scope;
   if (!scope || deletingFlowId.value || confirmingFlowId.value !== flowId) return;
+  if (editorSaving.value && (editorFlow.value?.flowId === flowId || editorTargetFlowId.value === flowId)) return;
   const key = scopeKey(scope);
+  const account = accountNamespace.value;
   const epoch = ++deleteEpoch;
   const confirmation = ++confirmEpoch;
   deletingFlowId.value = flowId;
@@ -805,6 +888,10 @@ async function deleteFlow(flowId: string): Promise<void> {
       previewLoading.value = false;
       previewError.value = "";
     }
+    if (editorOpen.value && (editorFlow.value?.flowId === flowId || editorTargetFlowId.value === flowId)) {
+      resetFlowEditorState();
+    }
+    clearStoredFlowDraft(account, key, flowId);
     flows.value = flows.value.filter((flow) => flow.flowId !== flowId);
     flowSuccess.value = t("team.flow.deleted");
     await loadFlows();
@@ -814,6 +901,349 @@ async function deleteFlow(flowId: string): Promise<void> {
     flowsError.value = rpcMessage(error) || t("team.flow.deleteFailed");
   } finally {
     if (!disposed && epoch === deleteEpoch && currentScopeKey() === key) deletingFlowId.value = null;
+  }
+}
+
+function flowDraftCacheKey(account: string | null | undefined, key: string, flowId: string): string {
+  return `${account ?? ""}|${key}|${flowId}`;
+}
+
+function readStoredFlowDraft(account: string | null | undefined, key: string, flowId: string): TeamFlowDraft | null {
+  const cacheKey = flowDraftCacheKey(account, key, flowId);
+  const storageKey = flowEditorDraftStorageKey(account, key, flowId);
+  if (storageKey) {
+    try {
+      const parsed = parseFlowDraftSnapshot(window.localStorage.getItem(storageKey), flowId);
+      if (parsed) {
+        flowDraftCache.set(cacheKey, cloneFlowDraft(parsed));
+        return parsed;
+      }
+    } catch {
+      // Storage can be unavailable; the in-memory cache below still survives tab switches.
+    }
+  }
+  const cached = flowDraftCache.get(cacheKey);
+  return cached ? cloneFlowDraft(cached) : null;
+}
+
+function writeStoredFlowDraft(
+  account: string | null | undefined,
+  key: string,
+  flowId: string,
+  draft: TeamFlowDraft,
+): void {
+  if (!key || !flowId || draft.flowId !== flowId) return;
+  flowDraftCache.set(flowDraftCacheKey(account, key, flowId), cloneFlowDraft(draft));
+  const storageKey = flowEditorDraftStorageKey(account, key, flowId);
+  if (!storageKey) return;
+  try {
+    window.localStorage.setItem(storageKey, serializeFlowDraftSnapshot(draft));
+  } catch {
+    // Keep the in-memory draft; storage failures must not interrupt editing.
+  }
+}
+
+function clearStoredFlowDraft(account: string | null | undefined, key: string, flowId: string): void {
+  if (!key || !flowId) return;
+  flowDraftCache.delete(flowDraftCacheKey(account, key, flowId));
+  const storageKey = flowEditorDraftStorageKey(account, key, flowId);
+  if (!storageKey) return;
+  try {
+    window.localStorage.removeItem(storageKey);
+  } catch {
+    // Nothing else to clear when storage is unavailable.
+  }
+}
+
+function editorContextCurrent(
+  session: number,
+  load: number,
+  key: string,
+  account: string | null,
+  flowId: string,
+): boolean {
+  return !disposed
+    && session === editorSessionEpoch
+    && load === editorLoadEpoch
+    && currentScopeKey() === key
+    && accountNamespace.value === account
+    && editorOpen.value
+    && editorTargetFlowId.value === flowId;
+}
+
+function flowEditorSaveError(error: unknown): string {
+  const code = rpcCode(error).toLowerCase();
+  if (code === "unknown-rpc" || code === "plugin-disabled" || code === "method-not-found") {
+    return t("team.flow.unavailable");
+  }
+  if (code === "flow-version-conflict") return t("team.flowEditor.saveFailed");
+  return rpcMessage(error) || t("team.flowEditor.saveFailed");
+}
+
+function flowConflictServerVersion(error: unknown, fallback: number): number {
+  const message = rpcMessage(error);
+  const match = /current\s+(\d+)/i.exec(message);
+  const parsed = match ? Number(match[1]) : NaN;
+  return Number.isInteger(parsed) && parsed >= 1 ? parsed : fallback;
+}
+
+async function openFlowEditor(flowId: string): Promise<void> {
+  const scope = props.scope;
+  if (!scope || !canLoadFlows.value || editorSaving.value) return;
+  const key = scopeKey(scope);
+  const account = accountNamespace.value;
+  const session = ++editorSessionEpoch;
+  const load = ++editorLoadEpoch;
+  editorSaveEpoch += 1;
+  editorReloadEpoch += 1;
+  editorOpen.value = true;
+  editorLoading.value = true;
+  editorTargetFlowId.value = flowId;
+  editorError.value = "";
+  editorFlow.value = null;
+  editorRestoredDraft.value = null;
+  editorDraft.value = null;
+  editorRestoredNotice.value = false;
+  editorSaving.value = false;
+  editorSaveError.value = "";
+  editorVersionConflict.value = null;
+  editorReloading.value = false;
+  editorReloadError.value = "";
+  const routing = props.store.isConfirmedRelay() ? { instanceId: scope.instanceId } : undefined;
+  try {
+    const result = await props.store.rpc<{ flow?: unknown }>("plugin.team.flow.get", {
+      instanceId: scope.instanceId,
+      flowId,
+    }, routing);
+    if (!editorContextCurrent(session, load, key, account, flowId)) return;
+    const flow = normalizeFlowDetail(result?.flow);
+    if (!flow || flow.flowId !== flowId) {
+      editorError.value = t("team.flow.editorLoadFailed");
+      return;
+    }
+    editorFlow.value = flow;
+    const stored = readStoredFlowDraft(account, key, flowId);
+    const restored = stored && !flowDraftMatchesDetail(stored, flow) ? stored : null;
+    if (stored && !restored) clearStoredFlowDraft(account, key, flowId);
+    editorRestoredDraft.value = restored;
+    editorDraft.value = restored ?? createFlowDraft(flow);
+    editorRestoredNotice.value = Boolean(restored);
+  } catch (error) {
+    if (!editorContextCurrent(session, load, key, account, flowId)) return;
+    editorError.value = rpcMessage(error) || t("team.flow.editorLoadFailed");
+  } finally {
+    if (editorContextCurrent(session, load, key, account, flowId)) editorLoading.value = false;
+  }
+}
+
+function editorIsFor(flowId: string): boolean {
+  return editorOpen.value && (editorFlow.value?.flowId === flowId || editorTargetFlowId.value === flowId);
+}
+
+function closeFlowEditor(): void {
+  if (editorSaving.value) return;
+  resetFlowEditorState();
+}
+
+function toggleFlowEditor(flowId: string): void {
+  if (editorSaving.value || editorReloading.value) return;
+  if (editorIsFor(flowId)) {
+    closeFlowEditor();
+    return;
+  }
+  if (editorLoading.value) return;
+  void openFlowEditor(flowId);
+}
+
+function retryFlowEditor(): void {
+  const flowId = editorTargetFlowId.value;
+  if (flowId) void openFlowEditor(flowId);
+}
+
+function onFlowEditorDraft(next: TeamFlowDraft): void {
+  const flow = editorFlow.value;
+  const scope = props.scope;
+  if (!flow || !scope || next.flowId !== flow.flowId) return;
+  const key = scopeKey(scope);
+  const account = accountNamespace.value;
+  editorDraft.value = cloneFlowDraft(next);
+  if (editorApplyingClean) return;
+  if (flowDraftMatchesDetail(next, flow)) {
+    clearStoredFlowDraft(account, key, flow.flowId);
+  } else {
+    editorRestoredNotice.value = false;
+    editorSaveError.value = "";
+    writeStoredFlowDraft(account, key, flow.flowId, next);
+  }
+}
+
+async function saveFlowDraft(input: TeamFlowSaveInput): Promise<void> {
+  const scope = props.scope;
+  const flow = editorFlow.value;
+  if (!scope || !flow || editorSaving.value || editorVersionConflict.value) return;
+  if (input.flowId !== flow.flowId) return;
+  const flowId = flow.flowId;
+  const key = scopeKey(scope);
+  const account = accountNamespace.value;
+  const session = editorSessionEpoch;
+  const save = ++editorSaveEpoch;
+  const expectedVersion = input.expectedVersion ?? flow.version;
+  editorSaving.value = true;
+  editorSaveError.value = "";
+  editorReloadError.value = "";
+  editorReloadEpoch += 1;
+  editorReloading.value = false;
+  const routing = props.store.isConfirmedRelay() ? { instanceId: scope.instanceId } : undefined;
+  try {
+    const result = await props.store.rpc<{ flow?: unknown }>("plugin.team.flow.save", {
+      instanceId: scope.instanceId,
+      flowId,
+      name: input.name,
+      description: input.description,
+      workspaceId: input.workspaceId,
+      roles: input.roles,
+      tasks: input.tasks,
+      expectedVersion,
+    }, routing);
+    if (!editorContextCurrent(session, editorLoadEpoch, key, account, flowId) || save !== editorSaveEpoch) return;
+    const saved = normalizeFlowDetail(result?.flow);
+    if (!saved || saved.flowId !== flowId) {
+      editorSaveError.value = t("team.flowEditor.saveFailed");
+      return;
+    }
+    editorApplyingClean = true;
+    flowEditorRef.value?.applySavedFlow(saved);
+    editorApplyingClean = false;
+    editorFlow.value = saved;
+    editorDraft.value = createFlowDraft(saved);
+    editorRestoredDraft.value = null;
+    editorRestoredNotice.value = false;
+    editorVersionConflict.value = null;
+    editorSaveError.value = "";
+    editorReloadError.value = "";
+    clearStoredFlowDraft(account, key, flowId);
+    flowSuccess.value = t("team.flow.saved", { name: saved.name });
+    await loadFlows();
+  } catch (error) {
+    if (!editorContextCurrent(session, editorLoadEpoch, key, account, flowId) || save !== editorSaveEpoch) return;
+    const code = rpcCode(error).toLowerCase();
+    if (code === "flow-version-conflict") {
+      const fallbackVersion = flowConflictServerVersion(error, flow.version + 1);
+      let latest: TeamFlowDetail | null = null;
+      try {
+        const result = await props.store.rpc<{ flow?: unknown }>("plugin.team.flow.get", {
+          instanceId: scope.instanceId,
+          flowId,
+        }, routing);
+        if (!editorContextCurrent(session, editorLoadEpoch, key, account, flowId) || save !== editorSaveEpoch) return;
+        const normalized = normalizeFlowDetail(result?.flow);
+        latest = normalized && normalized.flowId === flowId ? normalized : null;
+      } catch {
+        if (!editorContextCurrent(session, editorLoadEpoch, key, account, flowId) || save !== editorSaveEpoch) return;
+      }
+      if (!editorContextCurrent(session, editorLoadEpoch, key, account, flowId) || save !== editorSaveEpoch) return;
+      if (latest) {
+        // Refresh the saved baseline used by Discard/Reload without touching the dirty draft.
+        editorFlow.value = latest;
+        editorVersionConflict.value = { serverVersion: latest.version };
+      } else {
+        editorVersionConflict.value = { serverVersion: fallbackVersion };
+      }
+      editorSaveError.value = "";
+      editorRestoredNotice.value = false;
+    } else {
+      editorSaveError.value = flowEditorSaveError(error);
+    }
+  } finally {
+    if (!disposed && session === editorSessionEpoch && save === editorSaveEpoch && currentScopeKey() === key && accountNamespace.value === account) {
+      editorSaving.value = false;
+    }
+  }
+}
+
+/** Reload only requests a fetch; the draft changes after a matching success. */
+async function reloadFlowEditor(info: { flowId: string | null }): Promise<void> {
+  const scope = props.scope;
+  const flow = editorFlow.value;
+  if (!scope || !flow || !info || info.flowId !== flow.flowId) return;
+  if (editorSaving.value || editorReloading.value) return;
+  const flowId = flow.flowId;
+  const key = scopeKey(scope);
+  const account = accountNamespace.value;
+  const session = editorSessionEpoch;
+  const reload = ++editorReloadEpoch;
+  editorReloading.value = true;
+  editorReloadError.value = "";
+  const routing = props.store.isConfirmedRelay() ? { instanceId: scope.instanceId } : undefined;
+  try {
+    const result = await props.store.rpc<{ flow?: unknown }>("plugin.team.flow.get", {
+      instanceId: scope.instanceId,
+      flowId,
+    }, routing);
+    if (!editorContextCurrent(session, editorLoadEpoch, key, account, flowId) || reload !== editorReloadEpoch) return;
+    const latest = normalizeFlowDetail(result?.flow);
+    if (!latest || latest.flowId !== flowId) {
+      editorReloadError.value = t("team.flowEditor.reloadFailed");
+      return;
+    }
+    editorFlow.value = latest;
+    editorVersionConflict.value = null;
+    editorSaveError.value = "";
+    editorReloadError.value = "";
+    editorApplyingClean = true;
+    flowEditorRef.value?.reloadSavedFlow(latest);
+    editorApplyingClean = false;
+    editorDraft.value = createFlowDraft(latest);
+    editorRestoredDraft.value = null;
+    editorRestoredNotice.value = false;
+    clearStoredFlowDraft(account, key, flowId);
+    flowSuccess.value = t("team.flowEditor.reloaded");
+  } catch (error) {
+    if (!editorContextCurrent(session, editorLoadEpoch, key, account, flowId) || reload !== editorReloadEpoch) return;
+    editorReloadError.value = rpcMessage(error) || t("team.flowEditor.reloadFailed");
+  } finally {
+    if (!disposed && session === editorSessionEpoch && reload === editorReloadEpoch && currentScopeKey() === key && accountNamespace.value === account) {
+      editorReloading.value = false;
+    }
+  }
+}
+
+function onFlowEditorReload(info: { flowId: string | null }): void {
+  void reloadFlowEditor(info);
+}
+
+function onFlowEditorDiscard(): void {
+  const flow = editorFlow.value;
+  const scope = props.scope;
+  if (!flow || !scope || editorSaving.value) return;
+  const flowId = flow.flowId;
+  const key = scopeKey(scope);
+  const account = accountNamespace.value;
+  const conflict = editorVersionConflict.value;
+  const needsLatest = Boolean(conflict && conflict.serverVersion > flow.version);
+  editorReloadEpoch += 1;
+  editorReloading.value = false;
+  editorReloadError.value = "";
+  editorSaveError.value = "";
+  editorVersionConflict.value = null;
+  editorRestoredDraft.value = null;
+  editorRestoredNotice.value = false;
+  clearStoredFlowDraft(account, key, flowId);
+  editorDraft.value = createFlowDraft(flow);
+  if (needsLatest) void reloadFlowEditor({ flowId });
+}
+
+function onFlowEditorSwitchBlocked(info: {
+  fromFlowId: string | null;
+  toFlowId: string | null;
+  draft: TeamFlowDraft;
+}): void {
+  if (!props.scope || !info?.draft?.flowId) return;
+  const key = currentScopeKey();
+  const account = accountNamespace.value;
+  writeStoredFlowDraft(account, key, info.draft.flowId, info.draft);
+  if (editorFlow.value?.flowId === info.draft.flowId) {
+    editorDraft.value = cloneFlowDraft(info.draft);
   }
 }
 
@@ -1197,6 +1627,15 @@ watch(
   },
   { immediate: true },
 );
+
+watch(accountNamespace, (next, previous) => {
+  if (previous === undefined || next === previous) return;
+  resetFlowState();
+  resetTaskActionState();
+  flows.value = [];
+  flowsUnavailable.value = false;
+  if (props.active) void loadAll({ probe: false });
+});
 
 watch(
   () => props.activationToken,
@@ -1639,6 +2078,59 @@ onBeforeUnmount(() => {
               <RefreshCw :size="14" :class="{ 'is-spinning': flowsLoading }" aria-hidden="true" />
             </button>
           </header>
+          <section
+            v-if="editorOpen"
+            class="team-flow-editor-host"
+            data-test="team-flow-editor-host"
+            :data-flow-id="editorFlow?.flowId ?? editorTargetFlowId ?? ''"
+          >
+            <header class="team-flow-editor-host-head">
+              <div class="team-flow-editor-host-title">
+                <span class="team-flow-editor-kicker">{{ t("team.flow.edit") }}</span>
+                <strong data-test="team-flow-editor-host-name">{{ editorHostName }}</strong>
+              </div>
+              <button
+                type="button"
+                class="team-inline-action"
+                data-test="team-flow-editor-close"
+                :disabled="editorSaving || editorReloading"
+                @click="closeFlowEditor"
+              >{{ t("team.flow.editClose") }}</button>
+            </header>
+            <p v-if="editorLoading" class="team-muted" data-test="team-flow-editor-loading">{{ t("team.flow.editorLoading") }}</p>
+            <div v-else-if="editorError" class="team-flow-error" data-test="team-flow-editor-load-error" role="alert">
+              <span>{{ editorError }}</span>
+              <button type="button" class="team-inline-action" data-test="team-flow-editor-retry" @click="retryFlowEditor">
+                {{ t("team.retry") }}
+              </button>
+            </div>
+            <template v-else-if="editorFlow">
+              <p v-if="editorRestoredNotice" class="team-flow-success" data-test="team-flow-editor-draft-restored" role="status">
+                {{ t("team.flowEditor.draftRestored") }}
+              </p>
+              <p v-if="editorDirty" class="team-flow-editor-note" data-test="team-flow-editor-run-note">
+                {{ t("team.flowEditor.runSavedNote") }}
+              </p>
+              <p v-if="editorReloadError" class="team-flow-error" data-test="team-flow-editor-reload-error" role="alert">
+                {{ editorReloadError }}
+              </p>
+              <TeamFlowEditor
+                ref="flowEditorRef"
+                :key="editorIdentityKey"
+                :flow="editorFlow"
+                :restored-draft="editorRestoredDraft"
+                :saving="editorSaving"
+                :save-error="editorSaveError"
+                :version-conflict="editorVersionConflict"
+                test-id="team-flow-editor"
+                @update:draft="onFlowEditorDraft"
+                @save="saveFlowDraft"
+                @reload="onFlowEditorReload"
+                @discard="onFlowEditorDiscard"
+                @switch-blocked="onFlowEditorSwitchBlocked"
+              />
+            </template>
+          </section>
           <!-- Saved flows are instance data, so their outcome belongs here: a blank
                conversation or a Team-off conversation has no goal section to show it. -->
           <p v-if="flowSuccess" class="team-flow-success" data-test="team-flow-success" role="status">{{ flowSuccess }}</p>
@@ -1657,6 +2149,16 @@ onBeforeUnmount(() => {
                 <span data-test="team-flow-card-roles">{{ t("team.flow.rolesShort", { count: flow.roleCount }) }}</span>
               </p>
               <div class="team-flow-card-actions">
+                <button
+                  type="button"
+                  class="team-inline-action"
+                  data-test="team-flow-edit"
+                  :aria-pressed="editorIsFor(flow.flowId)"
+                  :disabled="editorSaving || editorLoading || editorReloading"
+                  @click="toggleFlowEditor(flow.flowId)"
+                >
+                  {{ editorIsFor(flow.flowId) ? t("team.flow.editClose") : t("team.flow.edit") }}
+                </button>
                 <button type="button" class="team-inline-action" data-test="team-flow-preview" @click="toggleFlowPreview(flow.flowId)">
                   {{ previewFlowId === flow.flowId ? t("team.flow.previewHide") : t("team.flow.preview") }}
                 </button>
@@ -1670,7 +2172,13 @@ onBeforeUnmount(() => {
                 >
                   {{ runningFlowId === flow.flowId ? t("team.flow.running") : t("team.flow.run") }}
                 </button>
-                <button type="button" class="team-inline-action is-danger" data-test="team-flow-delete" @click="askDeleteFlow(flow.flowId)">
+                <button
+                  type="button"
+                  class="team-inline-action is-danger"
+                  data-test="team-flow-delete"
+                  :disabled="editorSaving && editorIsFor(flow.flowId)"
+                  @click="askDeleteFlow(flow.flowId)"
+                >
                   {{ t("team.flow.delete") }}
                 </button>
               </div>
@@ -1900,6 +2408,13 @@ onBeforeUnmount(() => {
 .team-load-error { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
 .team-load-error p { margin: 0; color: var(--danger); font-size: 0.75rem; line-height: 1.45; }
 .team-flow { display: grid; gap: 0.5rem; min-width: 0; }
+.team-flow-editor-host { display: grid; gap: 0.5rem; min-width: 0; border: 1px solid var(--hairline); border-radius: 0.75rem; background: var(--raised); padding: 0.625rem; }
+.team-flow-editor-host-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.5rem; min-width: 0; }
+.team-flow-editor-host-title { display: grid; gap: 0.125rem; min-width: 0; }
+.team-flow-editor-kicker { color: var(--fg-muted); font-size: 0.6875rem; letter-spacing: 0.04em; text-transform: uppercase; }
+.team-flow-editor-host-title strong { min-width: 0; font-size: 0.8125rem; font-weight: 650; overflow-wrap: anywhere; }
+.team-flow-editor-note { margin: 0; color: var(--fg-muted); font-size: 0.75rem; line-height: 1.45; }
+.team-flow-editor-host .team-inline-action:disabled { opacity: 0.5; cursor: default; }
 .team-flow-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.5rem; min-width: 0; }
 .team-flow-head h3 { margin: 0; font-size: 0.8125rem; font-weight: 650; }
 .team-flow-head-text { min-width: 0; }
