@@ -70,6 +70,8 @@ function runtimeInstanceName(instance: RuntimeStatus | undefined): string | unde
   const name = (instance as NamedRuntimeStatus | undefined)?.name;
   return typeof name === "string" && name.trim().length > 0 ? name.trim() : undefined;
 }
+export type ThreadCompactStatus = CoreRpcOutput<"turns.compact.status">;
+export type ThreadCompactResult = CoreRpcOutput<"turns.compact">;
 export type ThreadSwitchTarget = CoreRpcInput<"threads.switch.set">["target"];
 export type ThreadPolicyPatch = DistributiveOmit<CoreRpcInput<"policies.update">, "instanceId" | "threadId">;
 
@@ -1827,6 +1829,17 @@ export function createThreadEngine(client: ThreadClient) {
     }
   }
 
+  /** Native context compaction for the authoritative warm session. The
+   *  request carries only scope: the kernel resolves and fences the session
+   *  itself and never falls through to an ordinary prompt. */
+  async function compactStatus(scope: ThreadScope): Promise<ThreadCompactStatus> {
+    return client.rpc["turns.compact.status"]({ instanceId: scope.instanceId, threadId: scope.threadId });
+  }
+
+  async function compact(scope: ThreadScope): Promise<ThreadCompactResult> {
+    return client.rpc["turns.compact"]({ instanceId: scope.instanceId, threadId: scope.threadId });
+  }
+
   async function send(scope: ThreadScope, draft: ThreadSendDraft): Promise<CoreRpcOutput<"turns.send">> {
     const p = ensurePane(scope);
     const { requestId, ...body } = draft;
@@ -2778,6 +2791,8 @@ export function createThreadEngine(client: ThreadClient) {
     switchSet,
     switchCancel,
     send,
+    compactStatus,
+    compact,
     loadCommands,
     commandsFor,
     execCommand,
