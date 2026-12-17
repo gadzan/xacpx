@@ -314,7 +314,7 @@ export class AcpClient {
         }
       : suppliedCapabilities?.elicitation;
 
-    return await this.connection.agent.request(AGENT_METHODS.initialize, {
+    return await surfaceAcpRequest(this.connection.agent.request(AGENT_METHODS.initialize, {
       protocolVersion: params.protocolVersion ?? PROTOCOL_VERSION,
       clientInfo: params.clientInfo ?? { name: "xacpx", version: "0.0.0" },
       clientCapabilities: {
@@ -328,29 +328,29 @@ export class AcpClient {
         ...(elicitation !== undefined ? { elicitation } : {}),
       },
       ...(params._meta !== undefined ? { _meta: params._meta } : {}),
-    });
+    }));
   }
 
   async authenticate(params: AuthenticateRequest): Promise<AuthenticateResponse> {
-    return await this.connection.agent.request(AGENT_METHODS.authenticate, params);
+    return await surfaceAcpRequest(this.connection.agent.request(AGENT_METHODS.authenticate, params));
   }
 
   async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
-    const response = await this.connection.agent.request(AGENT_METHODS.session_new, params);
+    const response = await surfaceAcpRequest(this.connection.agent.request(AGENT_METHODS.session_new, params));
     this.rememberSession(response.sessionId, params.cwd, response.configOptions);
     await this.announceResponseCommands(response.sessionId, response);
     return response;
   }
 
   async loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse> {
-    const response = await this.connection.agent.request(AGENT_METHODS.session_load, params);
+    const response = await surfaceAcpRequest(this.connection.agent.request(AGENT_METHODS.session_load, params));
     this.rememberSession(params.sessionId, params.cwd, response?.configOptions);
     await this.announceResponseCommands(params.sessionId, response);
     return response;
   }
 
   async resumeSession(params: ResumeSessionRequest): Promise<ResumeSessionResponse> {
-    const response = await this.connection.agent.request(AGENT_METHODS.session_resume, params);
+    const response = await surfaceAcpRequest(this.connection.agent.request(AGENT_METHODS.session_resume, params));
     this.rememberSession(params.sessionId, params.cwd, response.configOptions);
     await this.announceResponseCommands(params.sessionId, response);
     return response;
@@ -427,7 +427,9 @@ export class AcpClient {
   }
 
   async setConfigOption(params: SetSessionConfigOptionRequest): Promise<SetSessionConfigOptionResponse> {
-    const response = await this.connection.agent.request(AGENT_METHODS.session_set_config_option, params);
+    const response = await surfaceAcpRequest(
+      this.connection.agent.request(AGENT_METHODS.session_set_config_option, params),
+    );
     this.sessionConfigOptions.set(params.sessionId, response.configOptions);
     return response;
   }
@@ -440,10 +442,10 @@ export class AcpClient {
    */
   async setModel(params: SetSessionModelParams): Promise<SetSessionConfigOptionResponse | undefined> {
     try {
-      await this.connection.agent.request("session/set_model", params);
+      await surfaceAcpRequest(this.connection.agent.request("session/set_model", params));
       return undefined;
     } catch (error) {
-      if (!isUnsupportedSetModelError(error)) throw error;
+      if (!isUnsupportedSetModelError(error)) throw surfaceAcpError(error);
       return await this.setConfigOption({
         sessionId: params.sessionId,
         configId: this.modelConfigId(params.sessionId),
@@ -913,11 +915,46 @@ function defaultPermissionResponse(params: RequestPermissionRequest): RequestPer
     : { outcome: { outcome: "cancelled" } };
 }
 
+/** ACP servers disagree on where the actionable reason lives. `data.message`
+ *  is the ACP-typed field; `data.details` is what OMP sends, and it is usually
+ *  the only place the real cause appears while the outer error is a generic
+ *  "Internal error". Prefer whichever adds information. */
+export function acpErrorDetail(error: unknown): string | undefined {
+  const data = (error as { data?: unknown } | null)?.data;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
+  const base = error instanceof Error ? error.message : undefined;
+  const record = data as { message?: unknown; details?: unknown };
+  for (const value of [record.message, record.details]) {
+    if (typeof value !== "string") continue;
+    const trimmed = value.trim();
+    if (trimmed && trimmed !== base) return trimmed;
+  }
+  return undefined;
+}
+
+/** Surface the actionable ACP data payload instead of the SDK's bare wrapper. */
+export function surfaceAcpError(error: unknown): Error {
+  if (error instanceof RequestError) {
+    const detail = acpErrorDetail(error);
+    if (detail && detail !== error.message) return new RequestError(error.code, detail, error.data);
+  }
+  return error instanceof Error ? error : new Error(String(error));
+}
+
+async function surfaceAcpRequest<T>(request: Promise<T>): Promise<T> {
+  try {
+    return await request;
+  } catch (error) {
+    throw surfaceAcpError(error);
+  }
+}
+
 function isUnsupportedSetModelError(error: unknown): boolean {
   const code = error instanceof RequestError ? error.code : (error as { code?: unknown } | null)?.code;
   if (code === -32601) return true;
-  const message = error instanceof Error ? error.message : String(error);
-  return /method not found|unknown method|(?:session\/)?set_model[^\n]*(?:unsupported|not supported)|(?:unsupported|not supported)[^\n]*(?:session\/)?set_model/iu.test(message);
+  const detail = acpErrorDetail(error);
+  const message = [error instanceof Error ? error.message : String(error), detail].filter(Boolean).join("\n");
+  return /method not found|unknown (?:acp )?(?:ext )?method|(?:session\/)?set_model[^\n]*(?:unsupported|not supported)|(?:unsupported|not supported)[^\n]*(?:session\/)?set_model/iu.test(message);
 }
 
 function assertWithinRoot(root: string, target: string): void {

@@ -24,7 +24,7 @@ function send(message) {
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
 }
 function respond(id, result) { send({ id, result }); }
-function fail(id, code, message) { send({ id, error: { code, message } }); }
+function fail(id, code, message, data) { send({ id, error: { code, message, ...(data === undefined ? {} : { data }) } }); }
 function update(sessionId, value) {
   send({ method: "session/update", params: { sessionId, update: value } });
 }
@@ -163,9 +163,17 @@ async function handle(message) {
       return;
     case "session/set_model":
       if (params.modelId === "bad") fail(id, -32602, "model does not exist");
-      else fail(id, -32602, "session/set_model semantics are unsupported");
+      else if (params._meta?.ompWrappedUnknown) {
+        fail(id, -32603, "Internal error", { details: "Unknown ACP ext method: session/set_model" });
+      } else if (params._meta?.ompWrappedAuth) {
+        fail(id, -32603, "Internal error", { details: "No API key for magpie/zcode/GLM-5.4" });
+      } else fail(id, -32602, "session/set_model semantics are unsupported");
       return;
     case "session/set_config_option":
+      if (params.value === "failing-model") {
+        fail(id, -32603, "Internal error", { details: "Unknown ACP model: failing-model" });
+        return;
+      }
       respond(id, {
         configOptions: [modelOption, effortOption].map((option) =>
           option.id === params.configId
@@ -545,6 +553,61 @@ describe("AcpClient", () => {
         },
       });
     expect(log.some((message) => message.method === "session/close")).toBe(true);
+  }, 20_000);
+
+  test("falls back to the model config option when OMP wraps unknown session/set_model as Internal error", async () => {
+    const { client, directory, logPath } = await startClient();
+    await client.initialize();
+    const created = await client.newSession({ cwd: directory, mcpServers: [] });
+    const response = await client.setModel({
+      sessionId: created.sessionId,
+      modelId: "model-b",
+      _meta: { ompWrappedUnknown: true },
+    });
+    expect(response?.configOptions.find((option) => option.id === "model")?.currentValue).toBe("model-b");
+    const log = await readLog(logPath);
+    expect(log.filter((message) => message.method === "session/set_model")).toHaveLength(1);
+    expect(log.filter((message) => message.method === "session/set_config_option")).toEqual([
+      expect.objectContaining({
+        params: expect.objectContaining({
+          sessionId: created.sessionId,
+          configId: "model",
+          value: "model-b",
+        }),
+      }),
+    ]);
+  }, 20_000);
+
+  test("surfaces ACP data.details for real model failures without falling back or hiding the cause", async () => {
+    const { client, directory, logPath } = await startClient();
+    await client.initialize();
+    const created = await client.newSession({ cwd: directory, mcpServers: [] });
+
+    try {
+      await client.setModel({
+        sessionId: created.sessionId,
+        modelId: "failing-model",
+        _meta: { ompWrappedUnknown: true },
+      });
+      expect.unreachable("a real config-option failure must reject");
+    } catch (error) {
+      expect((error as Error).message).toBe("Unknown ACP model: failing-model");
+    }
+
+    try {
+      await client.setModel({
+        sessionId: created.sessionId,
+        modelId: "model-b",
+        _meta: { ompWrappedAuth: true },
+      });
+      expect.unreachable("a real credential failure must reject");
+    } catch (error) {
+      expect((error as Error).message).toBe("No API key for magpie/zcode/GLM-5.4");
+    }
+
+    const log = await readLog(logPath);
+    expect(log.filter((message) => message.method === "session/set_config_option" && message.params.configId === "model"))
+      .toHaveLength(1);
   }, 20_000);
 
   test("delegates permission, elicitation, filesystem, and terminal callbacks", async () => {

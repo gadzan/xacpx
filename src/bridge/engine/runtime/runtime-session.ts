@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { ELICITATION_RPC_TIMEOUT_MS } from "../../../interactions/elicitation-interaction-broker.js";
 import type { AcpClientFactory } from "../../../acp/native-acp-runtime";
-import type { AcpRuntimeEvent } from "../../../acp/acp-client";
+import { surfaceAcpError, type AcpRuntimeEvent } from "../../../acp/acp-client";
 import { parseSessionEffortRecord } from "../../../transport/session-effort";
 import { raceWithTimeout } from "../../../util/async.js";
 import {
@@ -324,7 +324,7 @@ export class RuntimeSession {
         await initializer.promise;
       } catch (error) {
         this.state.initFailed = true;
-        const message = error instanceof Error ? error.message : String(error);
+        const message = surfaceAcpError(error).message;
         throw new RuntimeSessionError(
           "RUNTIME_WORKER_POISONED_INIT",
           `runtime initialization failed for session "${params.sessionKey}": ${message}`,
