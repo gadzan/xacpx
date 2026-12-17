@@ -1001,10 +1001,13 @@ export const test = base.extend<{ hub: MockHub }>({
           body: JSON.stringify({ ok: true, data }),
         });
       } catch (error) {
+        const code = error && typeof error === "object" && typeof (error as { code?: unknown }).code === "string"
+          ? (error as { code: string }).code
+          : "rpc-failed";
         return route.fulfill({
           status: 400,
           contentType: "application/json",
-          body: JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error), code: "rpc-failed" }),
+          body: JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error), code }),
         });
       }
     });

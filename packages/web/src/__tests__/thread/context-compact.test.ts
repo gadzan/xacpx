@@ -24,8 +24,9 @@ const USAGE_EVENT = {
 const usage = { contextTokens: 90_000, contextWindow: 100_000, percent: 90 };
 
 describe("UsageBody native compaction states", () => {
-  it("offers a real action only when availability is confirmed and reports busy feedback", async () => {
+  it("offers a real action only when availability is confirmed and reports busy feedback without losing focus", async () => {
     const wrapper = mount(UsageBody, {
+      attachTo: document.body,
       props: { usage, compactAvailability: "loading" },
     });
     expect(wrapper.find('[data-test="usage-compact-button"]').exists()).toBe(false);
@@ -35,13 +36,18 @@ describe("UsageBody native compaction states", () => {
     const button = wrapper.get<HTMLButtonElement>('[data-test="usage-compact-button"]');
     expect(button.text()).toBe("Compact now");
     expect(wrapper.find('[data-test="usage-compact-unavailable"]').exists()).toBe(false);
+    button.element.focus();
     await button.trigger("click");
     expect(wrapper.emitted("compact")).toHaveLength(1);
 
     await wrapper.setProps({ compactBusy: true });
-    expect(button.element.disabled).toBe(true);
+    expect(button.element.disabled).toBe(false);
+    expect(button.attributes("aria-disabled")).toBe("true");
     expect(button.attributes("aria-busy")).toBe("true");
-    expect(button.text()).toContain("Compacting");
+    expect(document.activeElement).toBe(button.element);
+    expect(wrapper.get('[data-test="usage-compact-busy"]').text()).toContain("Compacting context");
+    await button.trigger("click");
+    expect(wrapper.emitted("compact")).toHaveLength(1);
     expect(wrapper.get('[data-test="usage-window-unavailable"]').text()).toContain("context-window");
 
     await wrapper.setProps({ compactBusy: false, compactOutcome: "success" });
@@ -50,6 +56,7 @@ describe("UsageBody native compaction states", () => {
     await wrapper.setProps({ compactOutcome: "error", compactErrorReason: "compact-unsupported" });
     expect(wrapper.get('[data-test="usage-compact-error"]').text()).toContain("does not support native compaction");
     wrapper.unmount();
+    expect(document.activeElement).toBe(document.body);
   });
 
   it("explains busy or unavailable sessions without showing a button", async () => {
@@ -73,7 +80,13 @@ describe("UsageBody native compaction states", () => {
 });
 
 describe("ThreadPane native compaction", () => {
-  function mountPane(overrides: Record<string, (input: unknown) => unknown> = {}) {
+  function mountPane(
+    overrides: Record<string, (input: unknown) => unknown> = {},
+    seed: (pane: {
+      turns: unknown[];
+      queue: unknown[];
+    }) => void = () => {},
+  ) {
     const scope = { instanceId: "i1", threadId: "t1" };
     const thread = makeThread({ id: "t1", title: "T", kind: "session" });
     const fake = fakeClient({
@@ -95,6 +108,7 @@ describe("ThreadPane native compaction", () => {
     seeded.thread = thread;
     seeded.events = [USAGE_EVENT];
     seeded.timelineLoaded = true;
+    seed(seeded as never);
     const wrapper = mount(ThreadPane, {
       attachTo: document.body,
       props: { scope, store, autoLoad: false },
@@ -137,18 +151,22 @@ describe("ThreadPane native compaction", () => {
     await flush();
     const button = document.querySelector<HTMLButtonElement>('[data-test="usage-compact-button"]');
     expect(button).not.toBeNull();
+    button!.focus();
     button!.click();
     button!.click();
     await flush();
     expect(fake.calls.filter((call) => call.name === "turns.compact")).toHaveLength(1);
-    expect(button!.disabled).toBe(true);
+    expect(button!.disabled).toBe(false);
+    expect(button!.getAttribute("aria-disabled")).toBe("true");
     expect(button!.getAttribute("aria-busy")).toBe("true");
-    expect(document.activeElement?.getAttribute("data-test")).not.toBe("thread-composer-text");
+    expect(document.activeElement).toBe(button);
+    expect(document.querySelector('[data-test="usage-compact-busy"]')?.textContent).toContain("Compacting");
 
     pending.resolve({ compacted: true });
     await flush();
     expect(document.querySelector('[data-test="usage-compact-success"]')?.textContent).toContain("Context compacted.");
-    expect(button!.disabled).toBe(false);
+    expect(button!.getAttribute("aria-disabled")).toBeNull();
+    expect(document.activeElement).toBe(button);
     wrapper.unmount();
   });
 
@@ -183,6 +201,114 @@ describe("ThreadPane native compaction", () => {
     expect(document.querySelector('[data-test="usage-compact-error"]')?.textContent).toContain("busy");
     expect(fake.calls.filter((call) => call.name === "turns.compact")).toHaveLength(1);
     expect(fake.calls.some((call) => ["plugin.commands.exec", "turns.send"].includes(call.name))).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("resolves a folded compact-unsupported rejection with the real status reason", async () => {
+    let status: { available: boolean; reason?: string } = { available: true };
+    const { wrapper, fake } = mountPane({
+      "turns.compact.status": () => status,
+      "turns.compact": () => {
+        status = { available: false, reason: "pending-switch" };
+        throw new ThreadRpcError("compact-unsupported", 400, "pending switch");
+      },
+    });
+    await flush();
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    const button = document.querySelector<HTMLButtonElement>('[data-test="usage-compact-button"]');
+    expect(button).not.toBeNull();
+    button!.click();
+    await flush();
+    expect(fake.calls.filter((call) => call.name === "turns.compact.status").length).toBeGreaterThanOrEqual(2);
+    expect(document.querySelector('[data-test="usage-compact-error"]')?.textContent).toContain("pending target switch");
+    expect(document.querySelector('[data-test="usage-compact-unavailable"]')?.textContent).toContain("pending target switch");
+    expect(document.body.textContent).not.toContain("does not support native compaction");
+    expect(fake.calls.filter((call) => call.name === "turns.compact")).toHaveLength(1);
+    expect(fake.calls.some((call) => ["plugin.commands.exec", "turns.send"].includes(call.name))).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("refreshes point-in-time when a queued turn clears and clears stale busy feedback", async () => {
+    let statusCalls = 0;
+    let busy = true;
+    let compactCalls = 0;
+    const { wrapper, store, fake } = mountPane({
+      "turns.compact.status": () => {
+        statusCalls += 1;
+        return busy ? { available: false, reason: "runtime-busy" } : { available: true };
+      },
+      "turns.compact": () => {
+        compactCalls += 1;
+        throw new ThreadRpcError("runtime-busy", 400, "queued turn");
+      },
+    }, (pane) => {
+      pane.queue = [{ id: "wi-q1", threadId: "t1", turnId: "turn-q1", kind: "member-turn", state: "queued", dependsOn: [], attempt: 0, revision: 1 }];
+    });
+    await flush();
+    wrapper.findComponent(ThreadComposer).vm.$emit("send", { text: "/compact" });
+    await flush();
+    expect(wrapper.get('[data-test="thread-compact-error"]').text()).toContain("busy");
+    expect(compactCalls).toBe(1);
+
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    expect(statusCalls).toBe(1);
+    expect(document.querySelector('[data-test="usage-compact-unavailable"]')?.textContent).toContain("busy");
+    expect(document.querySelector('[data-test="usage-compact-error"]')?.textContent).toContain("busy");
+    expect(document.querySelector('[data-test="usage-compact-button"]')).toBeNull();
+
+    busy = false;
+    store.pane({ instanceId: "i1", threadId: "t1" })!.queue = [];
+    await flush();
+    await flush();
+    expect(statusCalls).toBe(2);
+    expect(document.querySelector('[data-test="usage-compact-button"]')).not.toBeNull();
+    expect(document.querySelector('[data-test="usage-compact-error"]')).toBeNull();
+    expect(document.querySelector('[data-test="usage-compact-unavailable"]')).toBeNull();
+
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    await flush();
+    expect(statusCalls).toBe(2);
+    expect(fake.calls.filter((call) => call.name === "turns.compact")).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("refreshes point-in-time when an existing active turn settles", async () => {
+    let statusCalls = 0;
+    let busy = true;
+    const { wrapper, store } = mountPane({
+      "turns.compact.status": () => {
+        statusCalls += 1;
+        return busy ? { available: false, reason: "runtime-busy" } : { available: true };
+      },
+    }, (pane) => {
+      pane.turns = [makeTurn("t1", { id: "turn-active", state: "running" })];
+    });
+    await flush();
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    expect(statusCalls).toBe(1);
+    expect(document.querySelector('[data-test="usage-compact-unavailable"]')?.textContent).toContain("busy");
+
+    busy = false;
+    store.pane({ instanceId: "i1", threadId: "t1" })!.turns = [makeTurn("t1", { id: "turn-active", state: "terminal" })];
+    await flush();
+    await flush();
+    expect(statusCalls).toBe(2);
+    expect(document.querySelector('[data-test="usage-compact-button"]')).not.toBeNull();
+    wrapper.unmount();
+  });
+
+  it("lets success feedback fade naturally", async () => {
+    const { wrapper } = mountPane();
+    await flush();
+    wrapper.findComponent(ThreadComposer).vm.$emit("send", { text: "/compact" });
+    await flush();
+    expect(wrapper.find('[data-test="thread-compact-success"]').exists()).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 3300));
+    await flush();
+    expect(wrapper.find('[data-test="thread-compact-success"]').exists()).toBe(false);
     wrapper.unmount();
   });
 

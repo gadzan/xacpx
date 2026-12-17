@@ -100,6 +100,10 @@ const breakdownNote = computed(() => {
 });
 const compactUnavailableText = computed(() => t(compactStatusMessageKey(props.compactReason)));
 const compactErrorText = computed(() => t(compactErrorMessageKey(props.compactErrorReason)));
+function onCompactClick(): void {
+  if (props.compactBusy) return;
+  emit("compact");
+}
 </script>
 
 <template>
@@ -164,13 +168,11 @@ const compactErrorText = computed(() => t(compactErrorMessageKey(props.compactEr
             type="button"
             class="usage-compact-button"
             data-test="usage-compact-button"
-            :disabled="compactBusy"
+            :aria-disabled="compactBusy ? 'true' : undefined"
             :aria-busy="compactBusy ? 'true' : undefined"
-            @click="emit('compact')"
-          >
-            <LoaderCircle v-if="compactBusy" class="usage-compact-spinner" :size="13" aria-hidden="true" />
-            {{ compactBusy ? t("chat.usage.compactBusy") : t("chat.usage.compactAction") }}
-          </button>
+            :aria-describedby="compactBusy ? 'usage-compact-busy' : undefined"
+            @click="onCompactClick"
+          >{{ t("chat.usage.compactAction") }}</button>
           <p
             v-else-if="compactAvailability === 'loading' || compactAvailability === 'idle'"
             class="usage-action-note"
@@ -182,17 +184,30 @@ const compactErrorText = computed(() => t(compactErrorMessageKey(props.compactEr
             data-test="usage-compact-unavailable"
           >{{ compactUnavailableText }}</p>
           <p
-            v-if="compactOutcome === 'success'"
-            class="usage-action-note usage-action-feedback is-success"
+            v-if="compactBusy"
+            id="usage-compact-busy"
+            class="usage-action-note usage-action-feedback is-busy"
             role="status"
-            data-test="usage-compact-success"
-          >{{ t("chat.usage.compactSuccess") }}</p>
-          <p
-            v-else-if="compactOutcome === 'error'"
-            class="usage-action-note usage-action-feedback is-error"
-            role="alert"
-            data-test="usage-compact-error"
-          >{{ compactErrorText }}</p>
+            aria-live="polite"
+            data-test="usage-compact-busy"
+          >
+            <LoaderCircle class="usage-compact-spinner" :size="13" aria-hidden="true" />
+            <span>{{ t("chat.usage.compactBusy") }}</span>
+          </p>
+          <Transition name="usage-feedback">
+            <p
+              v-if="compactOutcome === 'success'"
+              class="usage-action-note usage-action-feedback is-success"
+              role="status"
+              data-test="usage-compact-success"
+            >{{ t("chat.usage.compactSuccess") }}</p>
+            <p
+              v-else-if="compactOutcome === 'error'"
+              class="usage-action-note usage-action-feedback is-error"
+              role="alert"
+              data-test="usage-compact-error"
+            >{{ compactErrorText }}</p>
+          </Transition>
         </div>
         <div class="usage-action" data-test="usage-window-unavailable">
           <div class="usage-action-head">
@@ -243,13 +258,16 @@ const compactErrorText = computed(() => t(compactErrorMessageKey(props.compactEr
 .usage-action-badge { flex: none; border-radius: var(--r-pill); background: var(--fill-track); padding: .0625rem .375rem; color: var(--fg-muted); font-size: .625rem; font-weight: 600; white-space: nowrap; }
 .usage-action-note { margin: 0; color: var(--fg-muted); font-size: .6875rem; line-height: 1.45; }
 .usage-compact-button { display: inline-flex; align-items: center; justify-content: center; gap: .375rem; align-self: flex-start; min-height: 2rem; padding: .3125rem .75rem; border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--hairline)); border-radius: var(--r-btn); background: color-mix(in srgb, var(--accent) 10%, var(--c-raised)); color: var(--accent); font: inherit; font-size: .75rem; font-weight: 600; line-height: 1.2; cursor: pointer; transition: background-color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), opacity var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
-.usage-compact-button:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 16%, var(--c-raised)); border-color: color-mix(in srgb, var(--accent) 52%, var(--hairline)); }
-.usage-compact-button:active:not(:disabled) { background: color-mix(in srgb, var(--accent) 20%, var(--c-raised)); }
+.usage-compact-button:hover:not([aria-disabled="true"]) { background: color-mix(in srgb, var(--accent) 16%, var(--c-raised)); border-color: color-mix(in srgb, var(--accent) 52%, var(--hairline)); }
+.usage-compact-button:active:not([aria-disabled="true"]) { background: color-mix(in srgb, var(--accent) 20%, var(--c-raised)); }
 .usage-compact-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.usage-compact-button:disabled { cursor: default; opacity: .72; }
-.usage-compact-spinner { animation: usage-compact-spin 900ms linear infinite; }
+.usage-compact-button[aria-disabled="true"] { cursor: default; opacity: .72; }
+.usage-compact-spinner { flex: none; animation: usage-compact-spin 900ms linear infinite; }
+.usage-action-feedback.is-busy { display: inline-flex; align-items: center; gap: .375rem; color: var(--fg-muted); }
 .usage-action-feedback.is-success { color: var(--success, var(--accent)); }
 .usage-action-feedback.is-error { color: var(--danger); }
+.usage-feedback-enter-active, .usage-feedback-leave-active { transition: opacity var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
+.usage-feedback-enter-from, .usage-feedback-leave-to { opacity: 0; transform: translateY(-2px); }
 @keyframes usage-compact-spin { to { transform: rotate(360deg); } }
 .usage-visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 @media (max-width: 360px) {
@@ -261,5 +279,6 @@ const compactErrorText = computed(() => t(compactErrorMessageKey(props.compactEr
   .usage-popover-meter-fill { transition: none; }
   .usage-compact-button { transition: none; }
   .usage-compact-spinner { animation: none; }
+  .usage-feedback-enter-active, .usage-feedback-leave-active { transition: none; }
 }
 </style>

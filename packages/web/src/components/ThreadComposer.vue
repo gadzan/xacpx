@@ -1386,6 +1386,12 @@ async function saveEditQueued(): Promise<void> {
   if (!active || !store || !scope || editingSaving.value) return;
   const nextText = composeTextWithPastedSnippets(text.value, pastedSnippets.value);
   if (!nextText.trim()) return;
+  if (nextText.trim() === "/compact") {
+    // Exact `/compact` is the native compaction action, never a queued user
+    // message. Keep the original queue item and the editable draft in place.
+    queueError.value = t("queueEditCompactNotQueueable");
+    return;
+  }
   if (nextText === active.originalText) {
     cancelEditQueued({ restoreDraft: true });
     return;
