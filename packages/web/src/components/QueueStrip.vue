@@ -32,7 +32,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   cancel: [queueItemId: string];
-  edit: [payload: { queueItemId: string; turnId: string; text: string }];
+  edit: [payload: { queueItemId: string; turnId: string; text: string; hasAttachments: boolean }];
   move: [payload: { queueItemId: string; targetIndex: number }];
   togglePause: [paused: boolean];
   merge: [queueItemIds: string[]];
@@ -264,7 +264,12 @@ function editItem(item: WorkItem): void {
   if (!canEdit(item)) return;
   const text = turnTextState.value.raw.get(item.turnId);
   if (typeof text !== "string") return;
-  emit("edit", { queueItemId: item.id, turnId: item.turnId, text });
+  emit("edit", {
+    queueItemId: item.id,
+    turnId: item.turnId,
+    text,
+    hasAttachments: turnTextState.value.hasAttachments.has(item.turnId),
+  });
 }
 
 // Merge mirrors edit eligibility on both neighbours and additionally

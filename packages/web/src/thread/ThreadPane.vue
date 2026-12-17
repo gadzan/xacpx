@@ -366,6 +366,18 @@ const compactErrorText = computed(() => i18nT(compactErrorMessageKey(compactErro
 const compactThreadBusy = computed(() => Boolean(activeTurn.value)
   || (pane.value?.queue ?? []).some((item) => item.state !== "terminal")
   || Boolean(store.activeTurn(props.scope)));
+const latestSnapshotUsageSeq = computed(() => {
+  let latest = 0;
+  for (const event of timelineEvents.value) {
+    const payload = recordOf(event.payload);
+    if (payload?.snapshotOnly !== true) continue;
+    const stream = recordOf(payload.stream);
+    if (stream?.type !== "prompt.usage") continue;
+    if (event.seq > latest) latest = event.seq;
+  }
+  return latest;
+});
+let compactSnapshotBaseline: number | null = null;
 
 function clearCompactSuccessTimer(): void {
   if (compactSuccessTimer === null) return;
@@ -377,6 +389,7 @@ function resetCompactState(): void {
   compactEpoch += 1;
   compactStatusEpoch += 1;
   compactOpToken = null;
+  compactSnapshotBaseline = null;
   clearCompactSuccessTimer();
   compactAvailability.value = "idle";
   compactReason.value = null;
@@ -393,7 +406,7 @@ async function refreshCompactStatus(): Promise<void> {
   const isCurrentStatus = (): boolean => epoch === compactStatusEpoch
     && account === store.accountEpoch()
     && scopeKey(props.scope) === key;
-  const hadBusyError = compactOutcome.value === "error" && compactErrorReason.value === "runtime-busy";
+  const previousErrorReason = compactOutcome.value === "error" ? compactErrorReason.value : null;
   compactAvailability.value = "loading";
   compactReason.value = null;
   try {
@@ -402,7 +415,7 @@ async function refreshCompactStatus(): Promise<void> {
     if (status?.available === true) {
       compactAvailability.value = "available";
       compactReason.value = null;
-      if (hadBusyError) {
+      if (previousErrorReason !== null) {
         compactOutcome.value = null;
         compactErrorReason.value = null;
       }
@@ -410,7 +423,7 @@ async function refreshCompactStatus(): Promise<void> {
       const reason = typeof status?.reason === "string" ? status.reason : null;
       compactAvailability.value = "unavailable";
       compactReason.value = reason;
-      if (hadBusyError && reason !== "runtime-busy") {
+      if (previousErrorReason !== null && previousErrorReason !== reason) {
         compactOutcome.value = null;
         compactErrorReason.value = null;
       }
@@ -419,7 +432,7 @@ async function refreshCompactStatus(): Promise<void> {
     if (!isCurrentStatus()) return;
     compactAvailability.value = "unavailable";
     compactReason.value = null;
-    if (hadBusyError) {
+    if (previousErrorReason === "runtime-busy") {
       compactOutcome.value = null;
       compactErrorReason.value = null;
     }
@@ -494,13 +507,32 @@ async function compactContext(): Promise<void> {
   }
 }
 
+function recheckCompactOnWindowFocus(): void {
+  if (!showUsage.value || compactBusy.value) return;
+  void refreshCompactStatus();
+}
 watch(showUsage, (open) => {
-  if (open) void refreshCompactStatus();
+  if (open) {
+    compactSnapshotBaseline = latestSnapshotUsageSeq.value;
+    window.addEventListener("focus", recheckCompactOnWindowFocus);
+    void refreshCompactStatus();
+  } else {
+    compactSnapshotBaseline = null;
+    window.removeEventListener("focus", recheckCompactOnWindowFocus);
+  }
 });
 // Existing turns/queue can make compaction busy after the popover opened.
 // Refresh once on the busy→idle edge only; never poll.
 watch(compactThreadBusy, (busy, wasBusy) => {
   if (busy || wasBusy !== true || !showUsage.value || compactBusy.value) return;
+  void refreshCompactStatus();
+});
+// Another client's compaction has no local busy signal; its completed
+// snapshotOnly usage event is the reliable completion cue. Recheck once.
+watch(latestSnapshotUsageSeq, (seq) => {
+  if (!showUsage.value || compactBusy.value || compactSnapshotBaseline === null) return;
+  if (seq <= compactSnapshotBaseline) return;
+  compactSnapshotBaseline = seq;
   void refreshCompactStatus();
 });
 
@@ -859,6 +891,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   unsubscribeEvents?.();
   unsubscribeEvents = null;
+  window.removeEventListener("focus", recheckCompactOnWindowFocus);
   resetCompactState();
   // A pending executor write must not fire after this pane is gone:
   // WorkbenchShell keys panes by scope, so leaving a session unmounts

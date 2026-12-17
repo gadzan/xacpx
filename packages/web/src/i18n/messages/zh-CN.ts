@@ -337,7 +337,7 @@ export default {
       compactChecking: "正在检查当前对话是否可压缩…",
       compactAction: "立即压缩",
       compactBusy: "正在压缩上下文…",
-      compactBusyUnavailable: "当前对话正忙，请在本轮结束后再试。",
+      compactBusyUnavailable: "当前会话正在执行操作，请稍候再试。",
       compactNoWarmSession: "当前对话启动会话后才可压缩。",
       compactUnsupported: "当前运行时不支持原生压缩。",
       compactRemoteUnavailable: "只有本地会话支持压缩上下文。",

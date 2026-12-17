@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { LoaderCircle, Minimize2, SlidersHorizontal } from "lucide-vue-next";
 import type { UsageSnapshot } from "../lib/turn-parts";
@@ -104,6 +104,23 @@ function onCompactClick(): void {
   if (props.compactBusy) return;
   emit("compact");
 }
+const compactButton = ref<HTMLButtonElement | null>(null);
+const compactError = ref<HTMLElement | null>(null);
+watch(
+  () => props.compactAvailability,
+  async (next, previous) => {
+    if (previous !== "available" || next === "available") return;
+    const button = compactButton.value;
+    if (!button || document.activeElement !== button) return;
+    await nextTick();
+    const target = compactError.value;
+    if (!target) return;
+    const active = document.activeElement;
+    if (active === null || active === document.body || !(active instanceof Node) || !active.isConnected) {
+      target.focus({ preventScroll: true });
+    }
+  },
+);
 </script>
 
 <template>
@@ -165,6 +182,7 @@ function onCompactClick(): void {
           </div>
           <button
             v-if="compactAvailability === 'available'"
+            ref="compactButton"
             type="button"
             class="usage-compact-button"
             data-test="usage-compact-button"
@@ -203,8 +221,10 @@ function onCompactClick(): void {
             >{{ t("chat.usage.compactSuccess") }}</p>
             <p
               v-else-if="compactOutcome === 'error'"
+              ref="compactError"
               class="usage-action-note usage-action-feedback is-error"
               role="alert"
+              tabindex="0"
               data-test="usage-compact-error"
             >{{ compactErrorText }}</p>
           </Transition>
@@ -263,6 +283,7 @@ function onCompactClick(): void {
 .usage-compact-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .usage-compact-button[aria-disabled="true"] { cursor: default; opacity: .72; }
 .usage-compact-spinner { flex: none; animation: usage-compact-spin 900ms linear infinite; }
+.usage-action-feedback:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .usage-action-feedback.is-busy { display: inline-flex; align-items: center; gap: .375rem; color: var(--fg-muted); }
 .usage-action-feedback.is-success { color: var(--success, var(--accent)); }
 .usage-action-feedback.is-error { color: var(--danger); }

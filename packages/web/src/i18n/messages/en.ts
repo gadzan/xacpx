@@ -342,7 +342,7 @@ export default {
       compactChecking: "Checking whether this conversation can compact…",
       compactAction: "Compact now",
       compactBusy: "Compacting context…",
-      compactBusyUnavailable: "This conversation is busy. Try again when the current turn finishes.",
+      compactBusyUnavailable: "This conversation is busy running an operation. Try again when it finishes.",
       compactNoWarmSession: "Compaction is available once this conversation has a running session.",
       compactUnsupported: "The current runtime does not support native compaction.",
       compactRemoteUnavailable: "Context compaction is only available for local sessions.",

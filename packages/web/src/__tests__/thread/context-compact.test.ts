@@ -59,6 +59,58 @@ describe("UsageBody native compaction states", () => {
     expect(document.activeElement).toBe(document.body);
   });
 
+  it("moves focus to the announced failure node only when the removed button really held focus", async () => {
+    const outside = document.createElement("button");
+    outside.dataset.test = "outside-control";
+    document.body.append(outside);
+    const wrapper = mount(UsageBody, {
+      attachTo: document.body,
+      props: {
+        usage,
+        compactAvailability: "available",
+        compactBusy: true,
+        compactOutcome: "error",
+        compactErrorReason: "runtime-busy",
+      },
+    });
+    const button = wrapper.get<HTMLButtonElement>('[data-test="usage-compact-button"]');
+    await wrapper.setProps({ compactBusy: false });
+    button.element.focus();
+    expect(document.activeElement).toBe(button.element);
+    await wrapper.setProps({
+      compactAvailability: "unavailable",
+      compactReason: "runtime-busy",
+      compactOutcome: "error",
+      compactErrorReason: "runtime-busy",
+    });
+    await flushPromises();
+    await nextTick();
+    const errorNode = document.querySelector<HTMLElement>('[data-test="usage-compact-error"]');
+    expect(errorNode).not.toBeNull();
+    expect(document.activeElement).toBe(errorNode);
+    expect(errorNode!.getAttribute("tabindex")).toBe("0");
+    expect(errorNode!.getAttribute("role")).toBe("alert");
+
+    wrapper.unmount();
+    const second = mount(UsageBody, {
+      attachTo: document.body,
+      props: { usage, compactAvailability: "available" },
+    });
+    outside.focus();
+    expect(document.activeElement).toBe(outside);
+    await second.setProps({
+      compactAvailability: "unavailable",
+      compactReason: "runtime-busy",
+      compactOutcome: "error",
+      compactErrorReason: "runtime-busy",
+    });
+    await flushPromises();
+    await nextTick();
+    expect(document.activeElement).toBe(outside);
+    second.unmount();
+    outside.remove();
+  });
+
   it("explains busy or unavailable sessions without showing a button", async () => {
     for (const [reason, expected] of [
       ["runtime-busy", "busy"],
@@ -297,6 +349,94 @@ describe("ThreadPane native compaction", () => {
     await flush();
     expect(statusCalls).toBe(2);
     expect(document.querySelector('[data-test="usage-compact-button"]')).not.toBeNull();
+    wrapper.unmount();
+  });
+
+  it("clears stale cold and pending errors when status becomes available or changes reason", async () => {
+    let status: { available: boolean; reason?: string } = { available: true };
+    const { wrapper, fake } = mountPane({
+      "turns.compact.status": () => status,
+      "turns.compact": () => {
+        status = { available: false, reason: "no-warm-session" };
+        throw new ThreadRpcError("compact-unsupported", 400, "folded cold reason");
+      },
+    });
+    await flush();
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    const button = document.querySelector<HTMLButtonElement>('[data-test="usage-compact-button"]');
+    expect(button).not.toBeNull();
+    button!.focus();
+    button!.click();
+    await flush();
+    expect(document.querySelector('[data-test="usage-compact-error"]')?.textContent).toContain("running session");
+
+    // Status now reports a different reason: drop the stale cold-session error.
+    status = { available: false, reason: "pending-switch" };
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    expect(document.querySelector('[data-test="usage-compact-error"]')).toBeNull();
+    expect(document.querySelector('[data-test="usage-compact-unavailable"]')?.textContent).toContain("pending target switch");
+
+    // Status becomes available: stale pending-switch error stays gone and the action returns.
+    status = { available: true };
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    expect(document.querySelector('[data-test="usage-compact-error"]')).toBeNull();
+    expect(document.querySelector('[data-test="usage-compact-unavailable"]')).toBeNull();
+    expect(document.querySelector('[data-test="usage-compact-button"]')).not.toBeNull();
+    expect(fake.calls.filter((call) => call.name === "turns.compact")).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("revalidates cross-client busy state once on snapshotOnly usage or window focus", async () => {
+    let busy = true;
+    let statusCalls = 0;
+    const { wrapper, fake } = mountPane({
+      "turns.compact.status": () => {
+        statusCalls += 1;
+        return busy ? { available: false, reason: "runtime-busy" } : { available: true };
+      },
+    });
+    await flush();
+    await wrapper.get('[data-test="thread-usage"]').trigger("click");
+    await flush();
+    expect(statusCalls).toBe(1);
+    expect(document.querySelector('[data-test="usage-compact-unavailable"]')?.textContent).toContain("operation");
+
+    busy = false;
+    fake.emit({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "t1",
+      seq: 3,
+      event: {
+        id: "event-t1-snapshot",
+        threadId: "t1",
+        seq: 3,
+        kind: "trace",
+        payload: {
+          snapshotOnly: true,
+          stream: { type: "prompt.usage", used: 42_000, size: 100_000, breakdown: { inputTokens: 30_000, outputTokens: 12_000, totalTokens: 42_000 } },
+        },
+        createdAt: "2026-12-04T00:00:01.000Z",
+      } as never,
+    } as never);
+    await flush();
+    expect(statusCalls).toBe(2);
+    expect(document.querySelector('[data-test="usage-compact-button"]')).not.toBeNull();
+    expect(document.querySelector('[data-test="usage-percent"]')?.textContent).toBe("42%");
+
+    window.dispatchEvent(new Event("focus"));
+    await flush();
+    expect(statusCalls).toBe(3);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    await flush();
+    expect(statusCalls).toBe(3);
     wrapper.unmount();
   });
 
