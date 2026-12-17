@@ -534,6 +534,7 @@ export class TurnScheduler {
           ...(typeof target.model === "string" ? { model: target.model } : member.profile.model ? { model: member.profile.model } : {}),
           ...(typeof target.effort === "string" ? { effort: target.effort } : member.profile.effort ? { effort: member.profile.effort } : {}),
           ...(media.length > 0 ? { media } : {}),
+          ...(remoteExecution && normalizedTargetInstanceId ? { executionInstanceId: normalizedTargetInstanceId } : {}),
           interactionId: `${thread.id}:${foundTurn.id}:${work.id}`,
           toolEventMode: "structured",
           toolEvents: true,
