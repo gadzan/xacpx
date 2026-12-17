@@ -14,7 +14,7 @@ import { RemoteHostService } from "../../../src/remote-agent/remote-host-service
 // it through terminal-service even when no terminal is opened.
 mock.module("node-pty", () => ({
   spawn: () => {
-    throw new Error("node-pty is not used by this reproduction");
+    throw new Error("node-pty is not used by this test");
   },
 }));
 const { bootXacpxKernel } = await import("../../../src/kernel/bootstrap.js");
@@ -108,33 +108,29 @@ function removeTemp(root: string): void {
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 });
 }
 
-test("repro: B remote.agents.list advertises agents outside its remoteExecution.allowedAgents", async () => {
-  const root = mkdtempSync(join(tmpdir(), "xacpx-remote-directory-repro-"));
+test("local target keeps the full ordinary directory even when a remote tunnel callback exists", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-remote-directory-local-"));
   try {
     const tunnel = await tunnelDirectory(root);
-    const direct = await withKernel(root, {}, async (boot) =>
-      await boot.rpc.dispatch("remote.agents.list", { executionInstanceId: "instance-b" }) as RemoteAgentsListResult);
-
-    const directNames = direct.agents.map((agent) => agent.name).sort();
-    const tunnelNames = tunnel.agents.map((agent) => agent.name).sort();
-
-    // Existing tunnel directory is the execution-eligibility authority: B's
-    // allowedAgents contains only "alpha".
     expect(tunnel.agents).toEqual([{ name: "alpha", driver: "codex" }]);
 
-    // Actual reproduction: Web routes remote.agents.list to B's own /api/rpc,
-    // where executionInstanceId === B's local instance, so localAgents() wins
-    // and the ordinary local catalog (including disallowed "beta") is exposed.
-    expect(directNames).toContain("alpha");
-    expect(directNames).toContain("beta");
-    expect(directNames).not.toEqual(tunnelNames);
+    await withKernel(root, {
+      remote: { agents: async () => tunnel.agents },
+    }, async (boot) => {
+      const local = await boot.rpc.dispatch("remote.agents.list", {
+        executionInstanceId: "instance-b",
+      }) as RemoteAgentsListResult;
+      const names = local.agents.map((agent) => agent.name);
+      expect(names).toContain("alpha");
+      expect(names).toContain("beta");
+    });
   } finally {
     removeTemp(root);
   }
 });
 
-test("repro: owner kernel has no tunnel binding for a remote target directory yet", async () => {
-  const root = mkdtempSync(join(tmpdir(), "xacpx-remote-directory-owner-gap-"));
+test("remote target without an owner tunnel binding fails closed as unavailable", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-remote-directory-unavailable-"));
   try {
     await withKernel(root, { instanceId: "instance-a" }, async (boot) => {
       await expect(boot.rpc.dispatch("remote.agents.list", { executionInstanceId: "instance-b" }))
@@ -145,26 +141,24 @@ test("repro: owner kernel has no tunnel binding for a remote target directory ye
   }
 });
 
-test("contract red: wiring the tunnel on the owner must keep the local target directory intact", async () => {
-  const root = mkdtempSync(join(tmpdir(), "xacpx-remote-directory-contract-"));
+test("remote target resolves through the tunnel directory and lists only allowed agents", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-remote-directory-remote-"));
   try {
     const tunnel = await tunnelDirectory(root);
-
-    // Thin wiring payload for owner A: existing remotePlugin already accepts
-    // listAgents; after Awei wires it to RemoteExecutionRouter.listRemoteAgents,
-    // both local and remote targets are served by the same plugin.
     await withKernel(root, {
+      instanceId: "instance-a",
       remote: {
-        agents: async () => tunnel.agents,
+        agents: async (executionInstanceId) => {
+          expect(executionInstanceId).toBe("instance-b");
+          return tunnel.agents;
+        },
       },
     }, async (boot) => {
-      const local = await boot.rpc.dispatch("remote.agents.list", { executionInstanceId: "instance-b" }) as RemoteAgentsListResult;
-      const remote = await boot.rpc.dispatch("remote.agents.list", { executionInstanceId: "instance-a" }) as RemoteAgentsListResult;
-
-      // Ordinary local directory must stay the full local catalog.
-      expect(local.agents.map((agent) => agent.name)).toEqual(expect.arrayContaining(["alpha", "beta"]));
-      // A remote target must resolve through the tunnel directory (allowedAgents).
+      const remote = await boot.rpc.dispatch("remote.agents.list", {
+        executionInstanceId: "instance-b",
+      }) as RemoteAgentsListResult;
       expect(remote.agents).toEqual(tunnel.agents);
+      expect(remote.agents.map((agent) => agent.name)).toEqual(["alpha"]);
     });
   } finally {
     removeTemp(root);
