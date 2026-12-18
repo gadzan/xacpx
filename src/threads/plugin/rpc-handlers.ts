@@ -111,7 +111,7 @@ export class ThreadRpcHandlers {
         source: input.source ?? "host",
         requestId: input.requestId,
         directedMemberId: target.member.id,
-        payload: { source: input.source ?? "host" },
+        payload: { ...(input.metadata ?? {}), source: input.source ?? "host" },
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

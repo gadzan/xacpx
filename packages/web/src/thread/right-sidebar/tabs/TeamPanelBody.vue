@@ -67,16 +67,20 @@ const props = withDefaults(defineProps<{
   state?: Record<string, unknown>;
   /** A host entry click asks the fresh panel to perform the one-step enable. */
   activationToken?: string | number | null;
+  /** A notification click asks the panel to reveal one authoritative batch. */
+  focusRequest?: { scopeKey: string; goalId: string; batchSeq: number; token: number } | null;
 }>(), {
   tabId: "team",
   active: true,
   locale: "en",
   state: () => ({}),
   activationToken: null,
+  focusRequest: null,
 });
 
 const emit = defineEmits<{
   "activation-consumed": [payload: { tabId: string; token: number }];
+  "focus-consumed": [payload: { token: number }];
 }>();
 
 const { t } = useI18n();
@@ -155,6 +159,9 @@ const cancellingTasks = ref<Record<string, boolean>>({});
 const retryingTasks = ref<Record<string, boolean>>({});
 const taskActionErrors = ref<Record<string, string>>({});
 const taskSuccess = ref("");
+const notifiedBatchSeq = ref<number | null>(null);
+let notifiedBatchTimer: ReturnType<typeof setTimeout> | null = null;
+let handledFocusToken: number | null = null;
 const taskControlUnavailable = ref(false);
 const taskActionTokens = new Map<string, number>();
 let taskScopeEpoch = 0;
@@ -997,6 +1004,41 @@ function focusFlowEditorHost(): void {
   });
 }
 
+function clearNotifiedBatch(): void {
+  if (notifiedBatchTimer) {
+    clearTimeout(notifiedBatchTimer);
+    notifiedBatchTimer = null;
+  }
+  notifiedBatchSeq.value = null;
+}
+
+function maybeRevealFocusRequest(attempt = 0): void {
+  const request = props.focusRequest;
+  if (!request || handledFocusToken === request.token) return;
+  if (!props.scope || request.scopeKey !== currentScopeKey()) return;
+  if (!activeGoal.value || activeGoal.value.id !== request.goalId) return;
+  if (!activeProgressBatches.value.some((batch) => batch.batchSeq === request.batchSeq)) return;
+  const target = panelRoot.value?.querySelector<HTMLElement>(
+    `[data-test="team-progress-batch"][data-batch-seq="${request.batchSeq}"]`,
+  );
+  if (!target) {
+    if (attempt >= 24) return;
+    const token = request.token;
+    const retry = () => {
+      if (props.focusRequest?.token === token && handledFocusToken !== token) maybeRevealFocusRequest(attempt + 1);
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(retry);
+    else setTimeout(retry, 16);
+    return;
+  }
+  handledFocusToken = request.token;
+  if (notifiedBatchTimer) clearTimeout(notifiedBatchTimer);
+  notifiedBatchSeq.value = request.batchSeq;
+  notifiedBatchTimer = setTimeout(() => clearNotifiedBatch(), 3200);
+  emit("focus-consumed", { token: request.token });
+  void nextTick(() => { revealAndFocus(target, "nearest"); });
+}
+
 function focusFlowEntry(flowId: string | null): void {
   const key = currentScopeKey();
   void nextTick(() => {
@@ -1684,6 +1726,8 @@ watch(
       goals.value = [];
       workspaces.value = [];
       progress.value = null;
+      handledFocusToken = null;
+      clearNotifiedBatch();
       notice.value = null;
       loadError.value = "";
       goalsError.value = "";
@@ -1707,6 +1751,19 @@ watch(
   () => props.activationToken,
   () => { void maybeAutoActivate(); },
   { immediate: true },
+);
+
+watch(
+  () => [
+    props.focusRequest?.token,
+    props.focusRequest?.scopeKey,
+    props.focusRequest?.goalId,
+    props.focusRequest?.batchSeq,
+    activeGoal.value?.id ?? "",
+    activeProgressBatches.value.map((batch) => batch.batchSeq).join(","),
+  ],
+  () => { maybeRevealFocusRequest(); },
+  { immediate: true, flush: "post" },
 );
 
 watch(
@@ -1774,6 +1831,7 @@ onBeforeUnmount(() => {
   confirmEpoch += 1;
   resetFlowState();
   resetTaskActionState();
+  clearNotifiedBatch();
 
   clearLiveTimers();
 });
@@ -2082,8 +2140,10 @@ onBeforeUnmount(() => {
                   v-for="batch in activeProgressBatches"
                   :key="`batch:${batch.batchSeq}`"
                   class="team-progress-batch"
+                  :class="{ 'is-notified': notifiedBatchSeq === batch.batchSeq }"
                   data-test="team-progress-batch"
                   :data-batch-seq="String(batch.batchSeq)"
+                  tabindex="-1"
                 >
                   <div class="team-progress-head">
                     <strong>{{ t("team.batch") }} {{ batch.batchSeq }}</strong>
@@ -2553,8 +2613,21 @@ onBeforeUnmount(() => {
 .team-flow-preview { display: grid; gap: 0.375rem; min-width: 0; }
 .team-progress h3 { margin: 0 0 0.5rem; }
 .team-progress-list, .team-progress-tasks { display: grid; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
-.team-progress-batch { min-width: 0; }
+.team-progress-batch {
+  min-width: 0;
+  border-radius: 0.5rem;
+  scroll-margin: 0.75rem 0;
+}
 .team-progress-batch + .team-progress-batch { border-top: 1px solid var(--hairline); padding-top: 0.5rem; }
+.team-progress-batch:focus { outline: none; }
+.team-progress-batch:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 52%, transparent);
+  outline-offset: 2px;
+}
+.team-progress-batch.is-notified {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 38%, transparent);
+}
 .team-progress-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; min-width: 0; }
 .team-progress-head strong { min-width: 0; font-size: 0.8125rem; font-weight: 600; }
 .team-progress-report, .team-progress-reason, .team-progress-summary, .team-progress-error {

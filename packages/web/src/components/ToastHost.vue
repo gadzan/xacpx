@@ -1,10 +1,17 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { AlertCircle, CheckCircle2, Info, X } from "lucide-vue-next";
 import type { RealtimeEvent } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadScope, ThreadEngine } from "../thread/store";
 import { scopeKey } from "../thread/store";
 import type { PluginToast, PluginUIHost } from "../thread/plugin-ui";
+import {
+  readTeamTurnMarker,
+  teamBatchSeenKey,
+  teamBatchToastKey,
+  teamBatchToastMessage,
+  type TeamReportMarker,
+} from "../thread/team-notifications";
 
 type ToastQueue = Pick<PluginUIHost, "toasts" | "toast" | "dismissToast" | "runToastAction">;
 type Tone = NonNullable<PluginToast["tone"]>;
@@ -14,24 +21,54 @@ const props = withDefaults(defineProps<{
   host: ToastQueue;
   locale?: string;
   activeScope?: ThreadScope | null;
-}>(), { locale: "en", activeScope: null });
-const emit = defineEmits<{ "open-scope": [scope: ThreadScope] }>();
+  sidebarOpen?: boolean;
+  sidebarWidth?: number;
+  hideTeamToasts?: boolean;
+}>(), { locale: "en", activeScope: null, sidebarOpen: false, sidebarWidth: 0, hideTeamToasts: false });
+const emit = defineEmits<{
+  "open-scope": [scope: ThreadScope];
+  "open-team": [payload: { scope: ThreadScope; goalId: string; batchSeq: number }];
+}>();
 
 const zh = computed(() => props.locale.startsWith("zh"));
 const dismissLabel = computed(() => (zh.value ? "关闭通知" : "Dismiss notification"));
-const visible = computed(() => props.host.toasts.value.slice(-4));
+const isTeamToast = (toast: PluginToast): boolean => toast.key?.startsWith("team-batch:") === true;
+const visible = computed(() => props.host.toasts.value.filter((toast) => !isTeamToast(toast)).slice(-4));
+const composerInset = ref(0);
+const normalClearance = ref(0);
+const teamHasSpace = ref(true);
+// One stable slot so a newer batch patches the visible summary instead of overlap/leave+enter.
+const teamImmediateHide = computed(() => props.hideTeamToasts || !teamHasSpace.value);
+const teamToast = computed(() => {
+  if (teamImmediateHide.value) return null;
+  return props.host.toasts.value.filter(isTeamToast).slice(-1)[0] ?? null;
+});
+const teamHostStyle = computed(() => {
+  const style: Record<string, string> = {};
+  if (props.sidebarOpen && props.sidebarWidth > 0) style["--team-toast-right"] = `${props.sidebarWidth + 16}px`;
+  const bottom = Math.max(composerInset.value > 0 ? composerInset.value + 8 : 0, normalClearance.value);
+  if (bottom > 0) style["--team-toast-bottom"] = `${bottom}px`;
+  return Object.keys(style).length ? style : undefined;
+});
 const seen = new Set<string>();
+const latestBatch = new Map<string, number>();
 
 function remember(key: string): void {
   seen.add(key);
   if (seen.size > 200) seen.delete(seen.values().next().value!);
 }
+function rememberBatch(key: string, batchSeq: number): void {
+  latestBatch.set(key, batchSeq);
+  if (latestBatch.size > 200) latestBatch.delete(latestBatch.keys().next().value!);
+}
 
+function scopeThread(scope: ThreadScope) {
+  return props.store.pane(scope)?.thread
+    ?? props.store.data.recentThreads.find((entry) => scopeKey(entry) === scopeKey(scope))
+    ?? props.store.threadsFor(scope.instanceId).find((entry) => entry.id === scope.threadId);
+}
 function threadTitle(scope: ThreadScope): string {
-  return props.store.pane(scope)?.thread?.title
-    || props.store.data.recentThreads.find((entry) => scopeKey(entry) === scopeKey(scope))?.title
-    || props.store.threadsFor(scope.instanceId).find((entry) => entry.id === scope.threadId)?.title
-    || props.store.instanceNameFor(scope.instanceId);
+  return scopeThread(scope)?.title || props.store.instanceNameFor(scope.instanceId);
 }
 function push(text: string, tone: Tone, scope: ThreadScope): void {
   props.host.toast(text, {
@@ -44,6 +81,18 @@ function push(text: string, tone: Tone, scope: ThreadScope): void {
     },
   });
 }
+function pushTeamReport(scope: ThreadScope, marker: TeamReportMarker): void {
+  props.host.toast(teamBatchToastMessage(marker, zh.value), {
+    key: teamBatchToastKey(scope.instanceId, marker),
+    tone: marker.outcome === "failed" ? "error" : "success",
+    duration: 8_000,
+    scope,
+    action: {
+      label: zh.value ? "查看" : "View",
+      run: () => emit("open-team", { scope, goalId: marker.goalId, batchSeq: marker.batchSeq }),
+    },
+  });
+}
 function isActive(scope: ThreadScope): boolean {
   return props.activeScope ? scopeKey(scope) === scopeKey(props.activeScope) : false;
 }
@@ -52,7 +101,6 @@ function payloadRecord(value: unknown): Record<string, unknown> {
 }
 function onThreadEvent(event: Extract<RealtimeEvent, { type: "thread.event" }>): void {
   const scope = { instanceId: event.instanceId, threadId: event.threadId };
-  if (isActive(scope)) return;
   const payload = payloadRecord(event.event.payload);
   const kind = String((event.event as { kind?: unknown }).kind ?? "");
   const action = typeof payload.action === "string" ? payload.action : kind;
@@ -60,6 +108,23 @@ function onThreadEvent(event: Extract<RealtimeEvent, { type: "thread.event" }>):
   if (payload.turnTerminal !== true) return;
   const turnStatus = typeof payload.turnStatus === "string" ? payload.turnStatus : "";
   if (turnStatus !== "completed" && turnStatus !== "failed") return;
+  const team = readTeamTurnMarker(payload);
+  if (team.present) {
+    const marker = team.marker;
+    if (!marker || marker.kind === "task") return;
+    if (event.threadId !== marker.leadThreadId) return;
+    const targetKey = teamBatchToastKey(event.instanceId, marker);
+    if (marker.batchSeq < (latestBatch.get(targetKey) ?? 0)) return;
+    const summaryKey = teamBatchSeenKey(event.instanceId, marker);
+    if (seen.has(summaryKey)) return;
+    remember(summaryKey);
+    rememberBatch(targetKey, marker.batchSeq);
+    if (isActive(scope)) return;
+    pushTeamReport(scope, marker);
+    return;
+  }
+  if (payload.threadInternal === true) return;
+  if (isActive(scope)) return;
   const key = `turn:${event.instanceId}:${event.threadId}:${event.event.turnId ?? event.event.seq}`;
   if (seen.has(key)) return;
   remember(key);
@@ -81,8 +146,126 @@ function onEvent(event: RealtimeEvent): void {
 }
 
 let off: (() => void) | undefined;
-onMounted(() => { off = props.store.subscribe(onEvent); });
-onBeforeUnmount(() => { off?.(); });
+let composerObserver: ResizeObserver | undefined;
+let composerMutation: MutationObserver | undefined;
+let composerRaf = 0;
+const observedComposers = new WeakSet<Element>();
+
+function visibleComposer(): HTMLElement | null {
+  const visible = (el: HTMLElement) => {
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < window.innerHeight;
+  };
+  const focused = document.querySelector<HTMLElement>('.workbench-pane.focused [data-test="thread-composer"]');
+  if (focused && visible(focused)) return focused;
+  return Array.from(document.querySelectorAll<HTMLElement>('[data-test="thread-composer"]')).find(visible) ?? null;
+}
+function measureComposer(): void {
+  const el = visibleComposer();
+  if (!el) {
+    composerInset.value = 0;
+    teamHasSpace.value = true;
+    return;
+  }
+  const rect = el.getBoundingClientRect();
+  composerInset.value = Math.max(0, Math.ceil(window.innerHeight - rect.top));
+  teamHasSpace.value = rect.top >= 76;
+}
+function measureNormalToasts(): void {
+  const host = document.querySelector<HTMLElement>('[data-test="global-toast-host"]');
+  const rect = host?.getBoundingClientRect();
+  normalClearance.value = rect && rect.height > 0 ? Math.max(0, Math.ceil(window.innerHeight - rect.top) + 6) : 0;
+}
+function applyTeamHostStyleNow(): void {
+  const host = document.querySelector<HTMLElement>('[data-test="global-toast-host-team"]');
+  if (!host) return;
+  const style = teamHostStyle.value ?? {};
+  for (const key of ["--team-toast-right", "--team-toast-bottom"]) {
+    const value = style[key];
+    if (value === undefined) host.style.removeProperty(key);
+    else host.style.setProperty(key, value);
+  }
+}
+function measureLayout(): void {
+  measureComposer();
+  measureNormalToasts();
+  applyTeamHostStyleNow();
+}
+function syncComposers(): void {
+  if (composerObserver) {
+    for (const el of document.querySelectorAll<HTMLElement>('[data-test="thread-composer"], [data-test="global-toast-host"]')) {
+      if (observedComposers.has(el)) continue;
+      observedComposers.add(el);
+      composerObserver.observe(el);
+    }
+  }
+  measureLayout();
+}
+function scheduleComposerMeasure(): void {
+  if (composerRaf) return;
+  if (typeof requestAnimationFrame !== "function") {
+    syncComposers();
+    return;
+  }
+  composerRaf = requestAnimationFrame(() => {
+    composerRaf = 0;
+    syncComposers();
+  });
+}
+function onComposerLayoutEvent(): void {
+  syncComposers();
+  scheduleComposerMeasure();
+}
+function insideComposer(node: Node | null): boolean {
+  if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
+  const el = node as Element;
+  return el.matches('[data-test="thread-composer"]') || Boolean(el.closest('[data-test="thread-composer"]'));
+}
+function touchesComposerLayout(node: Node): boolean {
+  if (node.nodeType !== Node.ELEMENT_NODE) return false;
+  const el = node as Element;
+  return insideComposer(el) || Boolean(el.querySelector('[data-test="thread-composer"]'));
+}
+function composerLayoutMutation(record: MutationRecord): boolean {
+  if (record.type === "attributes") return insideComposer(record.target as Node);
+  if (record.type !== "childList") return false;
+  if (insideComposer(record.target as Node)) return true;
+  return Array.from(record.addedNodes).some(touchesComposerLayout)
+    || Array.from(record.removedNodes).some(touchesComposerLayout);
+}
+watch(visible, () => { syncComposers(); }, { flush: "post" });
+onMounted(() => {
+  off = props.store.subscribe(onEvent);
+  if (typeof ResizeObserver !== "undefined") composerObserver = new ResizeObserver(measureLayout);
+  syncComposers();
+  if (typeof MutationObserver !== "undefined" && document.body) {
+    composerMutation = new MutationObserver((records) => {
+      if (!records.some(composerLayoutMutation)) return;
+      syncComposers();
+      scheduleComposerMeasure();
+    });
+    composerMutation.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["class", "style", "hidden"],
+    });
+  }
+  document.addEventListener("focusin", onComposerLayoutEvent, true);
+  document.addEventListener("focusout", onComposerLayoutEvent, true);
+  window.addEventListener("resize", onComposerLayoutEvent);
+  window.visualViewport?.addEventListener("resize", onComposerLayoutEvent);
+});
+onBeforeUnmount(() => {
+  off?.();
+  composerObserver?.disconnect();
+  composerMutation?.disconnect();
+  if (composerRaf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(composerRaf);
+  document.removeEventListener("focusin", onComposerLayoutEvent, true);
+  document.removeEventListener("focusout", onComposerLayoutEvent, true);
+  window.removeEventListener("resize", onComposerLayoutEvent);
+  window.visualViewport?.removeEventListener("resize", onComposerLayoutEvent);
+});
 </script>
 
 <template>
@@ -123,6 +306,51 @@ onBeforeUnmount(() => { off?.(); });
         </span>
       </div>
     </TransitionGroup>
+    <!-- Plain wrapper, not TransitionGroup: its FLIP move lags this host when the measured bottom follows the composer. -->
+    <div
+      class="global-toast-host global-toast-host-team"
+      data-test="global-toast-host-team"
+      :style="teamHostStyle"
+      aria-live="polite"
+      aria-atomic="false"
+      aria-relevant="additions text"
+    >
+      <Transition name="global-toast" :css="!teamImmediateHide">
+        <div
+          v-if="teamToast"
+          :key="'team-batch-slot'"
+          class="global-toast is-team-batch"
+          :class="`is-${teamToast.tone ?? 'info'}`"
+          data-test="global-toast"
+          data-team-batch="true"
+        >
+          <span class="global-toast-icon" data-test="global-toast-icon" aria-hidden="true">
+            <CheckCircle2 v-if="teamToast.tone === 'success'" :size="15" />
+            <AlertCircle v-else-if="teamToast.tone === 'error'" :size="15" />
+            <Info v-else :size="15" />
+          </span>
+          <span class="global-toast-message" data-test="global-toast-message" :title="teamToast.text">{{ teamToast.text }}</span>
+          <span class="global-toast-actions">
+            <button
+              v-if="teamToast.action"
+              type="button"
+              class="global-toast-action"
+              data-test="global-toast-open"
+              :title="teamToast.action.label"
+              @click="host.runToastAction(teamToast.id)"
+            >{{ teamToast.action.label }}</button>
+            <button
+              type="button"
+              class="global-toast-dismiss"
+              data-test="global-toast-dismiss"
+              :aria-label="dismissLabel"
+              :title="dismissLabel"
+              @click="host.dismissToast(teamToast.id)"
+            ><X :size="14" /></button>
+          </span>
+        </div>
+      </Transition>
+    </div>
   </Teleport>
 </template>
 
@@ -137,6 +365,16 @@ onBeforeUnmount(() => { off?.(); });
   flex-direction: column;
   gap: 0.375rem;
   pointer-events: none;
+}
+.global-toast-host-team {
+  right: var(--team-toast-right, 0.75rem);
+  bottom: var(--team-toast-bottom, calc(8.5rem + env(safe-area-inset-bottom, 0px)));
+  width: min(25rem, calc(100vw - var(--team-toast-right, 0.75rem) - 0.75rem));
+  max-width: calc(100vw - 1.5rem);
+  z-index: 96;
+}
+.global-toast.is-team-batch .global-toast-message {
+  font-weight: 550;
 }
 .global-toast {
   display: flex;
@@ -246,6 +484,9 @@ onBeforeUnmount(() => { off?.(); });
     right: 0.5rem;
     bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
     width: calc(100vw - 1rem);
+  }
+  .global-toast-host-team {
+    bottom: var(--team-toast-bottom, calc(4.75rem + env(safe-area-inset-bottom, 0px)));
   }
 }
 @media (max-width: 720px), (pointer: coarse) {

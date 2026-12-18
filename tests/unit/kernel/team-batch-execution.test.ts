@@ -460,3 +460,120 @@ test("read-only progress summaries are bounded, redact credential-like text, and
   expect(serialized).not.toContain("requestId");
   expect(await progressOf(goal.id)).toEqual(progress);
 }, 30_000);
+
+test("team task and report settlements carry batch notification metadata while normal turns stay unmarked", async () => {
+  root = mkdtempSync(join(tmpdir(), "xacpx-team-batch-notify-meta-"));
+  const traceFile = join(root, "trace.ndjson");
+  kernel = await bootAt(root, traceFile);
+  const threadId = await createThread("Notify metadata lead");
+  await enableConversation(threadId);
+  const normal = await sendTurn(threadId, "plain normal chat", "notify-normal");
+  await waitTerminal(threadId, normal.turn.id);
+
+  const submitted = await sendTurn(threadId, `team-plan:${JSON.stringify(plan("Notify batch", "Developer", "implement"))}`, "notify-plan-1");
+  await waitTerminal(threadId, submitted.turn.id);
+  const goal = await waitUntil(async () => (await listGoals(threadId))[0], "notify metadata goal");
+  await waitProgress(goal.id,
+    (progress) => progress.batches.length === 1 && progress.batches[0]!.reportStatus === "reported",
+    "notify metadata report");
+
+  type Row = { thread_id: string; turn_id: string; usage: string; payload_json: string; request_id: string };
+  const db = new Database(join(root, "xacpx.sqlite"));
+  const rows = await waitUntil(() => {
+    const all = db.query(`SELECT e.thread_id, e.turn_id, th.usage, e.payload_json, t.request_id
+      FROM events e JOIN threads th ON th.id = e.thread_id JOIN turns t ON t.id = e.turn_id
+      WHERE e.kind = 'turn.settled' ORDER BY e.id`).all() as Row[];
+    const reportTurn = all.find((row) => row.request_id.startsWith("team-report:"));
+    return reportTurn ? all : undefined;
+  }, "report settlement event");
+  db.close();
+
+  const parsed = rows.map((row) => ({ ...row, payload: JSON.parse(row.payload_json) as Record<string, unknown> }));
+  const normalSettled = parsed.find((row) => row.request_id === "notify-normal");
+  expect(normalSettled).toBeDefined();
+  expect((normalSettled!.payload.metadata as { team?: unknown } | undefined)?.team).toBeUndefined();
+  expect(normalSettled!.payload.threadInternal).toBeUndefined();
+
+  const taskSettled = parsed.filter((row) => row.request_id.startsWith("team-task:"));
+  expect(taskSettled).toHaveLength(2);
+  for (const row of taskSettled) {
+    expect(row.usage).toBe("team-internal");
+    expect(row.payload.threadInternal).toBe(true);
+    expect(row.payload).toMatchObject({
+      turnTerminal: true,
+      metadata: {
+        team: {
+          kind: "task",
+          goalId: goal.id,
+          batchSeq: 1,
+          leadThreadId: threadId,
+        },
+      },
+    });
+    expect((row.payload.metadata as { team: Record<string, unknown> }).team).not.toHaveProperty("title");
+    expect((row.payload.metadata as { team: Record<string, unknown> }).team).not.toHaveProperty("outcome");
+  }
+
+  const reportSettled = parsed.find((row) => row.request_id.startsWith("team-report:"));
+  expect(reportSettled).toBeDefined();
+  expect(reportSettled!.usage).toBe("chat");
+  expect(reportSettled!.payload).toMatchObject({
+    turnTerminal: true,
+    metadata: {
+      team: {
+        kind: "report",
+        goalId: goal.id,
+        batchSeq: 1,
+        leadThreadId: threadId,
+        title: "Notify metadata lead",
+        outcome: "completed",
+        taskCount: 2,
+        succeeded: 2,
+        failed: 0,
+        blocked: 0,
+      },
+    },
+  });
+}, 30_000);
+
+test("hidden team-internal threads stay out of normal lists and legacy settlements carry the host internal marker", async () => {
+  root = mkdtempSync(join(tmpdir(), "xacpx-team-internal-marker-"));
+  const traceFile = join(root, "trace.ndjson");
+  kernel = await bootAt(root, traceFile);
+  const threadId = await createThread("Internal marker lead");
+  await enableConversation(threadId);
+  const submitted = await sendTurn(threadId, `team-plan:${JSON.stringify(plan("Hidden internal", "Developer", "implement"))}`, "internal-marker-plan");
+  await waitTerminal(threadId, submitted.turn.id);
+  const goal = await waitUntil(async () => (await listGoals(threadId))[0], "internal marker goal");
+  await waitProgress(goal.id,
+    (progress) => progress.batches.length === 1 && progress.batches[0]!.reportStatus === "reported",
+    "internal marker report");
+  const internalThreadId = goal.roles[0]?.executionThreadId;
+  expect(internalThreadId).toBeTruthy();
+
+  const normalList = await rpc<{ items: Array<{ id: string; usage?: string }> }>("threads.list", { limit: 100 });
+  expect(normalList.items.some((thread) => thread.id === internalThreadId)).toBe(false);
+  expect(normalList.items.every((thread) => thread.usage !== "team-internal")).toBe(true);
+
+  const legacy = await rpc<{ turn: { id: string } }>("turns.send", {
+    threadId: internalThreadId,
+    text: "legacy plain internal turn",
+    requestId: "internal-legacy-plain",
+    target: { agent: "mock" },
+  });
+  await waitTerminal(internalThreadId!, legacy.turn.id);
+  type Row = { payload_json: string; usage: string };
+  const db = new Database(join(root, "xacpx.sqlite"));
+  const row = await waitUntil(() => {
+    const found = db.query(`SELECT e.payload_json, th.usage FROM events e JOIN threads th ON th.id = e.thread_id
+      WHERE e.thread_id = ? AND e.turn_id = ? AND e.kind = 'turn.settled' ORDER BY e.seq DESC LIMIT 1`)
+      .get(internalThreadId, legacy.turn.id) as Row | undefined;
+    return found ? found : undefined;
+  }, "legacy internal settlement");
+  db.close();
+  const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+  expect(row.usage).toBe("team-internal");
+  expect((payload.metadata as { team?: unknown } | undefined)?.team).toBeUndefined();
+  expect(payload.threadInternal).toBe(true);
+  expect(payload.turnTerminal).toBe(true);
+}, 30_000);

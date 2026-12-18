@@ -241,6 +241,8 @@ export interface DirectedDeliveryInput {
   text: string;
   requestId: string;
   source?: string;
+  /** Host-only turn metadata (for example team batch attribution); stored on the message event. */
+  metadata?: Record<string, unknown>;
 }
 
 export interface DirectedDeliveryResult {
