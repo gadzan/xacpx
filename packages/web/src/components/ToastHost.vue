@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { AlertCircle, CheckCircle2, Info, X } from "lucide-vue-next";
 import type { RealtimeEvent } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadScope, ThreadEngine } from "../thread/store";
@@ -35,6 +35,7 @@ const dismissLabel = computed(() => (zh.value ? "关闭通知" : "Dismiss notifi
 const isTeamToast = (toast: PluginToast): boolean => toast.key?.startsWith("team-batch:") === true;
 const visible = computed(() => props.host.toasts.value.filter((toast) => !isTeamToast(toast)).slice(-4));
 const composerInset = ref(0);
+const normalClearance = ref(0);
 const teamHasSpace = ref(true);
 // One stable slot so a newer batch patches the visible summary instead of overlap/leave+enter.
 const teamToast = computed(() => {
@@ -44,14 +45,20 @@ const teamToast = computed(() => {
 const teamHostStyle = computed(() => {
   const style: Record<string, string> = {};
   if (props.sidebarOpen && props.sidebarWidth > 0) style["--team-toast-right"] = `${props.sidebarWidth + 16}px`;
-  if (composerInset.value > 0) style["--team-toast-bottom"] = `${composerInset.value + 8}px`;
+  const bottom = Math.max(composerInset.value > 0 ? composerInset.value + 8 : 0, normalClearance.value);
+  if (bottom > 0) style["--team-toast-bottom"] = `${bottom}px`;
   return Object.keys(style).length ? style : undefined;
 });
 const seen = new Set<string>();
+const latestBatch = new Map<string, number>();
 
 function remember(key: string): void {
   seen.add(key);
   if (seen.size > 200) seen.delete(seen.values().next().value!);
+}
+function rememberBatch(key: string, batchSeq: number): void {
+  latestBatch.set(key, batchSeq);
+  if (latestBatch.size > 200) latestBatch.delete(latestBatch.keys().next().value!);
 }
 
 function scopeThread(scope: ThreadScope) {
@@ -61,9 +68,6 @@ function scopeThread(scope: ThreadScope) {
 }
 function threadTitle(scope: ThreadScope): string {
   return scopeThread(scope)?.title || props.store.instanceNameFor(scope.instanceId);
-}
-function isInternalThread(scope: ThreadScope): boolean {
-  return (scopeThread(scope) as { usage?: string } | undefined)?.usage === "team-internal";
 }
 function push(text: string, tone: Tone, scope: ThreadScope): void {
   props.host.toast(text, {
@@ -108,15 +112,18 @@ function onThreadEvent(event: Extract<RealtimeEvent, { type: "thread.event" }>):
     const marker = team.marker;
     if (!marker || marker.kind === "task") return;
     if (event.threadId !== marker.leadThreadId) return;
+    const targetKey = teamBatchToastKey(event.instanceId, marker);
+    if (marker.batchSeq < (latestBatch.get(targetKey) ?? 0)) return;
     const summaryKey = teamBatchSeenKey(event.instanceId, marker);
     if (seen.has(summaryKey)) return;
     remember(summaryKey);
+    rememberBatch(targetKey, marker.batchSeq);
     if (isActive(scope)) return;
     pushTeamReport(scope, marker);
     return;
   }
+  if (payload.threadInternal === true) return;
   if (isActive(scope)) return;
-  if (isInternalThread(scope)) return;
   const key = `turn:${event.instanceId}:${event.threadId}:${event.event.turnId ?? event.event.seq}`;
   if (seen.has(key)) return;
   remember(key);
@@ -163,15 +170,24 @@ function measureComposer(): void {
   composerInset.value = Math.max(0, Math.ceil(window.innerHeight - rect.top));
   teamHasSpace.value = rect.top >= 76;
 }
+function measureNormalToasts(): void {
+  const host = document.querySelector<HTMLElement>('[data-test="global-toast-host"]');
+  const rect = host?.getBoundingClientRect();
+  normalClearance.value = rect && rect.height > 0 ? Math.max(0, Math.ceil(window.innerHeight - rect.top) + 6) : 0;
+}
+function measureLayout(): void {
+  measureComposer();
+  measureNormalToasts();
+}
 function syncComposers(): void {
   if (composerObserver) {
-    for (const el of document.querySelectorAll<HTMLElement>('[data-test="thread-composer"]')) {
+    for (const el of document.querySelectorAll<HTMLElement>('[data-test="thread-composer"], [data-test="global-toast-host"]')) {
       if (observedComposers.has(el)) continue;
       observedComposers.add(el);
       composerObserver.observe(el);
     }
   }
-  measureComposer();
+  measureLayout();
 }
 function scheduleComposerMeasure(): void {
   if (composerRaf) return;
@@ -193,9 +209,10 @@ function touchesComposer(node: Node): boolean {
   const el = node as Element;
   return el.matches('[data-test="thread-composer"]') || Boolean(el.querySelector('[data-test="thread-composer"]'));
 }
+watch(visible, () => { syncComposers(); }, { flush: "post" });
 onMounted(() => {
   off = props.store.subscribe(onEvent);
-  if (typeof ResizeObserver !== "undefined") composerObserver = new ResizeObserver(measureComposer);
+  if (typeof ResizeObserver !== "undefined") composerObserver = new ResizeObserver(measureLayout);
   syncComposers();
   if (typeof MutationObserver !== "undefined" && document.body) {
     composerMutation = new MutationObserver((records) => {

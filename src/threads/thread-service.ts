@@ -764,6 +764,7 @@ export class SqliteThreadService implements ThreadService {
       );
       const messageMetadata = objectValue(metadataValue(messageRow?.payload_json ?? null).metadata);
       const hasTeamMetadata = Object.prototype.hasOwnProperty.call(messageMetadata, "team");
+      const internalThread = thread.usage === "team-internal";
       this.appendEvent(db, thread.id, {
         turnId: turn.id,
         workItemId: workItem.id,
@@ -774,6 +775,7 @@ export class SqliteThreadService implements ThreadService {
           result: input.result,
           turnStatus,
           turnTerminal: isTurnTerminal(turnStatus),
+          ...(internalThread ? { threadInternal: true } : {}),
           ...(hasTeamMetadata ? { metadata: { team: messageMetadata.team } } : {}),
         },
       });
@@ -1194,7 +1196,12 @@ export class SqliteThreadService implements ThreadService {
         workItemId: workItem.id,
         kind: "turn.failed",
         actor: claim.ownerId,
-        payload: { reason, turnStatus: status, turnTerminal: isTurnTerminal(status) },
+        payload: {
+          reason,
+          turnStatus: status,
+          turnTerminal: isTurnTerminal(status),
+          ...(thread.usage === "team-internal" ? { threadInternal: true } : {}),
+        },
       });
     });
   }

@@ -492,11 +492,13 @@ test("team task and report settlements carry batch notification metadata while n
   const normalSettled = parsed.find((row) => row.request_id === "notify-normal");
   expect(normalSettled).toBeDefined();
   expect((normalSettled!.payload.metadata as { team?: unknown } | undefined)?.team).toBeUndefined();
+  expect(normalSettled!.payload.threadInternal).toBeUndefined();
 
   const taskSettled = parsed.filter((row) => row.request_id.startsWith("team-task:"));
   expect(taskSettled).toHaveLength(2);
   for (const row of taskSettled) {
     expect(row.usage).toBe("team-internal");
+    expect(row.payload.threadInternal).toBe(true);
     expect(row.payload).toMatchObject({
       turnTerminal: true,
       metadata: {
@@ -532,4 +534,46 @@ test("team task and report settlements carry batch notification metadata while n
       },
     },
   });
+}, 30_000);
+
+test("hidden team-internal threads stay out of normal lists and legacy settlements carry the host internal marker", async () => {
+  root = mkdtempSync(join(tmpdir(), "xacpx-team-internal-marker-"));
+  const traceFile = join(root, "trace.ndjson");
+  kernel = await bootAt(root, traceFile);
+  const threadId = await createThread("Internal marker lead");
+  await enableConversation(threadId);
+  const submitted = await sendTurn(threadId, `team-plan:${JSON.stringify(plan("Hidden internal", "Developer", "implement"))}`, "internal-marker-plan");
+  await waitTerminal(threadId, submitted.turn.id);
+  const goal = await waitUntil(async () => (await listGoals(threadId))[0], "internal marker goal");
+  await waitProgress(goal.id,
+    (progress) => progress.batches.length === 1 && progress.batches[0]!.reportStatus === "reported",
+    "internal marker report");
+  const internalThreadId = goal.roles[0]?.executionThreadId;
+  expect(internalThreadId).toBeTruthy();
+
+  const normalList = await rpc<{ items: Array<{ id: string; usage?: string }> }>("threads.list", { limit: 100 });
+  expect(normalList.items.some((thread) => thread.id === internalThreadId)).toBe(false);
+  expect(normalList.items.every((thread) => thread.usage !== "team-internal")).toBe(true);
+
+  const legacy = await rpc<{ turn: { id: string } }>("turns.send", {
+    threadId: internalThreadId,
+    text: "legacy plain internal turn",
+    requestId: "internal-legacy-plain",
+    target: { agent: "mock" },
+  });
+  await waitTerminal(internalThreadId!, legacy.turn.id);
+  type Row = { payload_json: string; usage: string };
+  const db = new Database(join(root, "xacpx.sqlite"));
+  const row = await waitUntil(() => {
+    const found = db.query(`SELECT e.payload_json, th.usage FROM events e JOIN threads th ON th.id = e.thread_id
+      WHERE e.thread_id = ? AND e.turn_id = ? AND e.kind = 'turn.settled' ORDER BY e.seq DESC LIMIT 1`)
+      .get(internalThreadId, legacy.turn.id) as Row | undefined;
+    return found ? found : undefined;
+  }, "legacy internal settlement");
+  db.close();
+  const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+  expect(row.usage).toBe("team-internal");
+  expect((payload.metadata as { team?: unknown } | undefined)?.team).toBeUndefined();
+  expect(payload.threadInternal).toBe(true);
+  expect(payload.turnTerminal).toBe(true);
 }, 30_000);

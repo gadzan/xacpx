@@ -10,7 +10,7 @@ import {
   type TeamReportMarker,
 } from "../../thread/team-notifications";
 
-type FixtureThread = { id: string; title: string; usage?: "chat" | "team-internal" };
+type FixtureThread = { id: string; title: string };
 
 function reportMarker(overrides: Partial<TeamReportMarker> = {}): TeamReportMarker {
   return {
@@ -56,8 +56,8 @@ function toastFixture(options: { locale?: string; threads?: FixtureThread[] } = 
   const threads = (options.threads ?? [
     { id: "lead-1", title: "Lead session" },
     { id: "normal-1", title: "Normal chat" },
-    { id: "task-1", title: "Developer", usage: "team-internal" },
-    { id: "legacy-task", title: "Legacy role", usage: "team-internal" },
+    { id: "task-1", title: "Developer" },
+    { id: "legacy-task", title: "Legacy role" },
   ]).map((thread) => ({ ...thread, instanceId: "local", threadId: thread.id }));
   const store = {
     pane: () => undefined,
@@ -123,11 +123,12 @@ describe("ToastHost team batch notifications", () => {
   it("suppresses per-task and legacy internal completion toasts while normal background turns still notify", async () => {
     const { emit } = toastFixture();
     await emit(event("task-1", 1, {
+      threadInternal: true,
       metadata: { team: { kind: "task", goalId: "goal-1", batchSeq: 1, leadThreadId: "lead-1" } },
     }));
     expect(document.querySelectorAll('[data-test="global-toast"]')).toHaveLength(0);
 
-    await emit(event("legacy-task", 2));
+    await emit(event("legacy-task", 2, { threadInternal: true }));
     expect(document.querySelectorAll('[data-test="global-toast"]')).toHaveLength(0);
 
     await emit(event("normal-1", 3));
@@ -213,5 +214,51 @@ describe("ToastHost team batch notifications", () => {
     window.dispatchEvent(new Event("resize"));
     await nextTick();
     expect(teamHost?.style.getPropertyValue("--team-toast-bottom")).toBe("76px");
+  });
+
+  it("ignores a late older batch report for the same goal after a newer batch summary", async () => {
+    const { wrapper, emit } = toastFixture();
+    await emit(event("lead-1", 1, {
+      metadata: { team: reportMarker({ batchSeq: 2, outcome: "completed" }) },
+    }));
+    let toasts = document.querySelectorAll<HTMLElement>('[data-test="global-toast"]');
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]!.textContent).toContain("发布验收流程 · 6 个任务完成");
+
+    await emit(event("lead-1", 2, {
+      metadata: { team: reportMarker({ batchSeq: 1, outcome: "failed", succeeded: 3, failed: 2, blocked: 1 }) },
+    }));
+    toasts = document.querySelectorAll<HTMLElement>('[data-test="global-toast"]');
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]!.textContent).toContain("发布验收流程 · 6 个任务完成");
+    expect(toasts[0]!.classList.contains("is-success")).toBe(true);
+
+    document.querySelector<HTMLButtonElement>('[data-test="global-toast-open"]')?.click();
+    await nextTick();
+    expect(wrapper.emitted("open-team")).toEqual([[{
+      scope: { instanceId: "local", threadId: "lead-1" },
+      goalId: "goal-1",
+      batchSeq: 2,
+    }]]);
+  });
+
+  it("stacks the team summary above visible normal toasts instead of sharing their anchor", async () => {
+    const originalHeight = window.innerHeight;
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
+    onTestFinished(() => { Object.defineProperty(window, "innerHeight", { configurable: true, value: originalHeight }); });
+    const { emit } = toastFixture();
+    await emit(event("normal-1", 1));
+    const normalHost = document.querySelector<HTMLElement>('[data-test="global-toast-host"]')!;
+    const rect = { x: 1028, y: 718, width: 400, height: 46, top: 718, right: 1428, bottom: 764, left: 1028, toJSON() {} };
+    normalHost.getBoundingClientRect = () => rect as unknown as DOMRect;
+    window.dispatchEvent(new Event("resize"));
+    await nextTick();
+    await nextTick();
+
+    await emit(event("lead-1", 2, { metadata: { team: reportMarker() } }));
+    const teamHost = document.querySelector<HTMLElement>('[data-test="global-toast-host-team"]');
+    expect(teamHost?.style.getPropertyValue("--team-toast-bottom")).toBe("188px");
+    expect(normalHost.style.getPropertyValue("--team-toast-bottom")).toBe("");
+    expect(document.querySelectorAll('[data-test="global-toast"]')).toHaveLength(2);
   });
 });
