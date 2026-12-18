@@ -193,11 +193,11 @@ describe("ToastHost team batch notifications", () => {
   it("anchors the team toast above the measured composer without moving the normal toast host", async () => {
     const originalHeight = window.innerHeight;
     Object.defineProperty(window, "innerHeight", { configurable: true, value: 844 });
-    onTestFinished(() => Object.defineProperty(window, "innerHeight", { configurable: true, value: originalHeight }));
-    const rect = { x: 0, y: 707.8, width: 390, height: 136.2, top: 707.8, right: 390, bottom: 844, left: 0, toJSON() {} } as DOMRect;
+    onTestFinished(() => { Object.defineProperty(window, "innerHeight", { configurable: true, value: originalHeight }); });
+    const rect = { x: 0, y: 707.8, width: 390, height: 136.2, top: 707.8, right: 390, bottom: 844, left: 0, toJSON() {} };
     const composer = document.createElement("div");
     composer.setAttribute("data-test", "thread-composer");
-    composer.getBoundingClientRect = () => rect;
+    composer.getBoundingClientRect = () => rect as unknown as DOMRect;
     document.body.appendChild(composer);
 
     const { emit } = toastFixture();
