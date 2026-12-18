@@ -261,4 +261,73 @@ describe("ToastHost team batch notifications", () => {
     expect(normalHost.style.getPropertyValue("--team-toast-bottom")).toBe("");
     expect(document.querySelectorAll('[data-test="global-toast"]')).toHaveLength(2);
   });
+
+  it("withdraws the team summary immediately while the sheet hide state is active and restores it after", async () => {
+    const { wrapper, emit } = toastFixture();
+    await emit(event("lead-1", 1, { metadata: { team: reportMarker() } }));
+    const team = () => document.querySelectorAll<HTMLElement>('[data-test="global-toast"][data-team-batch="true"]');
+    expect(team()).toHaveLength(1);
+    expect(team()[0]!.textContent).toContain("发布验收流程 · 6 个任务完成");
+
+    await wrapper.setProps({ hideTeamToasts: true });
+    await nextTick();
+    expect(team()).toHaveLength(0);
+    expect(document.querySelector('[data-test="global-toast-leave-active"]')).toBeNull();
+
+    await wrapper.setProps({ hideTeamToasts: false });
+    await nextTick();
+    await nextTick();
+    expect(team()).toHaveLength(1);
+    expect(team()[0]!.textContent).toContain("发布验收流程 · 6 个任务完成");
+  });
+
+  it("hides the team summary immediately when the composer leaves no safe space and restores it while valid", async () => {
+    const originalHeight = window.innerHeight;
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 844 });
+    onTestFinished(() => { Object.defineProperty(window, "innerHeight", { configurable: true, value: originalHeight }); });
+    const rect = { x: 0, y: 707.8, width: 390, height: 136.2, top: 707.8, right: 390, bottom: 844, left: 0, toJSON() {} };
+    const composer = document.createElement("div");
+    composer.setAttribute("data-test", "thread-composer");
+    composer.getBoundingClientRect = () => rect as unknown as DOMRect;
+    document.body.appendChild(composer);
+    const { emit, host } = toastFixture();
+    await emit(event("lead-1", 1, { metadata: { team: reportMarker() } }));
+    expect(document.querySelectorAll('[data-test="global-toast"][data-team-batch="true"]')).toHaveLength(1);
+
+    rect.top = 60; rect.y = 60; rect.height = 120;
+    window.dispatchEvent(new Event("resize"));
+    await nextTick();
+    await nextTick();
+    expect(document.querySelectorAll('[data-test="global-toast"][data-team-batch="true"]')).toHaveLength(0);
+    expect(host.toasts.value.some((toast) => toast.key?.startsWith("team-batch:"))).toBe(true);
+
+    rect.top = 707.8; rect.y = 707.8; rect.height = 136.2;
+    window.dispatchEvent(new Event("resize"));
+    await nextTick();
+    await nextTick();
+    const restored = document.querySelectorAll<HTMLElement>('[data-test="global-toast"][data-team-batch="true"]');
+    expect(restored).toHaveLength(1);
+    expect(restored[0]!.textContent).toContain("发布验收流程 · 6 个任务完成");
+  });
+
+  it("re-anchors the team summary when the composer layout DOM mutates without a resize event", async () => {
+    const originalHeight = window.innerHeight;
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 844 });
+    onTestFinished(() => { Object.defineProperty(window, "innerHeight", { configurable: true, value: originalHeight }); });
+    const rect = { x: 0, y: 707.8, width: 390, height: 136.2, top: 707.8, right: 390, bottom: 844, left: 0, toJSON() {} };
+    const composer = document.createElement("div");
+    composer.setAttribute("data-test", "thread-composer");
+    composer.getBoundingClientRect = () => rect as unknown as DOMRect;
+    document.body.appendChild(composer);
+    const { emit } = toastFixture();
+    await emit(event("lead-1", 1, { metadata: { team: reportMarker() } }));
+    const teamHost = document.querySelector<HTMLElement>('[data-test="global-toast-host-team"]');
+    expect(teamHost?.style.getPropertyValue("--team-toast-bottom")).toBe("145px");
+
+    rect.top = 671.8; rect.y = 671.8; rect.height = 172.2;
+    composer.classList.add("is-expanded");
+    await nextTick();
+    await nextTick();
+    expect(teamHost?.style.getPropertyValue("--team-toast-bottom")).toBe("181px");
+  });
 });

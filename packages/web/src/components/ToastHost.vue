@@ -38,8 +38,9 @@ const composerInset = ref(0);
 const normalClearance = ref(0);
 const teamHasSpace = ref(true);
 // One stable slot so a newer batch patches the visible summary instead of overlap/leave+enter.
+const teamImmediateHide = computed(() => props.hideTeamToasts || !teamHasSpace.value);
 const teamToast = computed(() => {
-  if (props.hideTeamToasts || !teamHasSpace.value) return null;
+  if (teamImmediateHide.value) return null;
   return props.host.toasts.value.filter(isTeamToast).slice(-1)[0] ?? null;
 });
 const teamHostStyle = computed(() => {
@@ -175,9 +176,20 @@ function measureNormalToasts(): void {
   const rect = host?.getBoundingClientRect();
   normalClearance.value = rect && rect.height > 0 ? Math.max(0, Math.ceil(window.innerHeight - rect.top) + 6) : 0;
 }
+function applyTeamHostStyleNow(): void {
+  const host = document.querySelector<HTMLElement>('[data-test="global-toast-host-team"]');
+  if (!host) return;
+  const style = teamHostStyle.value ?? {};
+  for (const key of ["--team-toast-right", "--team-toast-bottom"]) {
+    const value = style[key];
+    if (value === undefined) host.style.removeProperty(key);
+    else host.style.setProperty(key, value);
+  }
+}
 function measureLayout(): void {
   measureComposer();
   measureNormalToasts();
+  applyTeamHostStyleNow();
 }
 function syncComposers(): void {
   if (composerObserver) {
@@ -204,10 +216,22 @@ function onComposerLayoutEvent(): void {
   syncComposers();
   scheduleComposerMeasure();
 }
-function touchesComposer(node: Node): boolean {
+function insideComposer(node: Node | null): boolean {
+  if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
+  const el = node as Element;
+  return el.matches('[data-test="thread-composer"]') || Boolean(el.closest('[data-test="thread-composer"]'));
+}
+function touchesComposerLayout(node: Node): boolean {
   if (node.nodeType !== Node.ELEMENT_NODE) return false;
   const el = node as Element;
-  return el.matches('[data-test="thread-composer"]') || Boolean(el.querySelector('[data-test="thread-composer"]'));
+  return insideComposer(el) || Boolean(el.querySelector('[data-test="thread-composer"]'));
+}
+function composerLayoutMutation(record: MutationRecord): boolean {
+  if (record.type === "attributes") return insideComposer(record.target as Node);
+  if (record.type !== "childList") return false;
+  if (insideComposer(record.target as Node)) return true;
+  return Array.from(record.addedNodes).some(touchesComposerLayout)
+    || Array.from(record.removedNodes).some(touchesComposerLayout);
 }
 watch(visible, () => { syncComposers(); }, { flush: "post" });
 onMounted(() => {
@@ -216,11 +240,16 @@ onMounted(() => {
   syncComposers();
   if (typeof MutationObserver !== "undefined" && document.body) {
     composerMutation = new MutationObserver((records) => {
-      if (!records.some((record) => Array.from(record.addedNodes).some(touchesComposer) || Array.from(record.removedNodes).some(touchesComposer))) return;
+      if (!records.some(composerLayoutMutation)) return;
       syncComposers();
       scheduleComposerMeasure();
     });
-    composerMutation.observe(document.body, { childList: true, subtree: true });
+    composerMutation.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["class", "style", "hidden"],
+    });
   }
   document.addEventListener("focusin", onComposerLayoutEvent, true);
   document.addEventListener("focusout", onComposerLayoutEvent, true);
@@ -286,7 +315,7 @@ onBeforeUnmount(() => {
       aria-atomic="false"
       aria-relevant="additions text"
     >
-      <Transition name="global-toast">
+      <Transition name="global-toast" :css="!teamImmediateHide">
         <div
           v-if="teamToast"
           :key="'team-batch-slot'"
