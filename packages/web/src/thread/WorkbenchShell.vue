@@ -1173,6 +1173,8 @@ function openSplitThread(scope: ThreadScope): void {
  *  the host clears it once consumed, the scope changes, or the surface closes. */
 const teamActivation = ref<Record<string, number>>({});
 let teamActivationSeq = 0;
+const teamFocusRequest = ref<{ scopeKey: string; goalId: string; batchSeq: number; token: number } | null>(null);
+let teamFocusSeq = 0;
 
 const teamInstances = computed(() => {
   const ids = new Set<string>();
@@ -1235,6 +1237,7 @@ watch(teamManifestStates, (next, previous) => {
 watch(() => store.recentNamespace(), () => {
   teamActivation.value = {};
   mobileTeamToken.value = null;
+  teamFocusRequest.value = null;
   if (safeMode) return;
   for (const instanceId of teamInstances.value) void ensureTeamAvailability(store, instanceId, activeScope.value?.threadId);
 });
@@ -1245,6 +1248,7 @@ watch(
     if (previous === undefined || next === previous) return;
     teamActivation.value = {};
     mobileTeamToken.value = null;
+    teamFocusRequest.value = null;
   },
   { flush: "sync" },
 );
@@ -1263,6 +1267,10 @@ function clearTeamActivation(tabId: string, token?: number): void {
 
 function onTeamActivationConsumed(payload: { tabId: string; token: number }): void {
   clearTeamActivation(payload.tabId, payload.token);
+}
+
+function onTeamFocusConsumed(payload: { token: number }): void {
+  if (teamFocusRequest.value?.token === payload.token) teamFocusRequest.value = null;
 }
 
 function closeMobileTeamSheet(): void {
@@ -1838,6 +1846,18 @@ function openNotificationScope(scope: ThreadScope): void {
   const key = centerSessionKey(scope.instanceId, scope.threadId);
   setCenterActive(key, "chat");
   openScope(scope);
+}
+
+function openNotificationTeam(request: { scope: ThreadScope; goalId: string; batchSeq: number }): void {
+  openNotificationScope(request.scope);
+  if (!openTeamHost(request.scope)) return;
+  teamFocusSeq += 1;
+  teamFocusRequest.value = {
+    scopeKey: scopeKey(request.scope),
+    goalId: request.goalId,
+    batchSeq: request.batchSeq,
+    token: teamFocusSeq,
+  };
 }
 
 function swipeExcluded(target: EventTarget | null, container: EventTarget | null): boolean {
@@ -3022,7 +3042,9 @@ onBeforeUnmount(() => {
                   :locale="activeLocale"
                   :state="tab.state"
                   :activation-token="teamActivation[tab.id] ?? null"
+                  :focus-request="teamFocusRequest"
                   @activation-consumed="onTeamActivationConsumed"
+                  @focus-consumed="onTeamFocusConsumed"
                 />
               </div>
               <div v-else-if="tab.kind === 'split-thread'" class="rsb-tab-body" data-test="right-sidebar-split-thread">
@@ -3107,7 +3129,11 @@ onBeforeUnmount(() => {
       :host="pluginHost"
       :locale="activeLocale"
       :active-scope="visibleScope"
+      :sidebar-open="rsbOpen"
+      :sidebar-width="rsbWidth"
+      :hide-team-toasts="isMobile && mobileTeamOpen"
       @open-scope="openNotificationScope($event)"
+      @open-team="openNotificationTeam($event)"
     />
 
     <PluginSlot name="modal.overlay" :context="workbenchContext" />
@@ -3151,7 +3177,9 @@ onBeforeUnmount(() => {
         :active="true"
         :locale="activeLocale"
         :activation-token="mobileTeamToken"
+        :focus-request="teamFocusRequest"
         @activation-consumed="onTeamActivationConsumed"
+        @focus-consumed="onTeamFocusConsumed"
       />
     </MobileSheet>
 

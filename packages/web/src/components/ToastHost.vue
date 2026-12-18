@@ -5,6 +5,13 @@ import type { RealtimeEvent } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadScope, ThreadEngine } from "../thread/store";
 import { scopeKey } from "../thread/store";
 import type { PluginToast, PluginUIHost } from "../thread/plugin-ui";
+import {
+  readTeamTurnMarker,
+  teamBatchSeenKey,
+  teamBatchToastKey,
+  teamBatchToastMessage,
+  type TeamReportMarker,
+} from "../thread/team-notifications";
 
 type ToastQueue = Pick<PluginUIHost, "toasts" | "toast" | "dismissToast" | "runToastAction">;
 type Tone = NonNullable<PluginToast["tone"]>;
@@ -14,12 +21,27 @@ const props = withDefaults(defineProps<{
   host: ToastQueue;
   locale?: string;
   activeScope?: ThreadScope | null;
-}>(), { locale: "en", activeScope: null });
-const emit = defineEmits<{ "open-scope": [scope: ThreadScope] }>();
+  sidebarOpen?: boolean;
+  sidebarWidth?: number;
+  hideTeamToasts?: boolean;
+}>(), { locale: "en", activeScope: null, sidebarOpen: false, sidebarWidth: 0, hideTeamToasts: false });
+const emit = defineEmits<{
+  "open-scope": [scope: ThreadScope];
+  "open-team": [payload: { scope: ThreadScope; goalId: string; batchSeq: number }];
+}>();
 
 const zh = computed(() => props.locale.startsWith("zh"));
 const dismissLabel = computed(() => (zh.value ? "关闭通知" : "Dismiss notification"));
-const visible = computed(() => props.host.toasts.value.slice(-4));
+const isTeamToast = (toast: PluginToast): boolean => toast.key?.startsWith("team-batch:") === true;
+const visible = computed(() => props.host.toasts.value.filter((toast) => !isTeamToast(toast)).slice(-4));
+const teamVisible = computed(() => (
+  props.hideTeamToasts ? [] : props.host.toasts.value.filter(isTeamToast).slice(-1)
+));
+const teamHostStyle = computed(() => (
+  props.sidebarOpen && props.sidebarWidth > 0
+    ? { "--team-toast-right": `${props.sidebarWidth + 16}px` }
+    : undefined
+));
 const seen = new Set<string>();
 
 function remember(key: string): void {
@@ -27,11 +49,16 @@ function remember(key: string): void {
   if (seen.size > 200) seen.delete(seen.values().next().value!);
 }
 
+function scopeThread(scope: ThreadScope) {
+  return props.store.pane(scope)?.thread
+    ?? props.store.data.recentThreads.find((entry) => scopeKey(entry) === scopeKey(scope))
+    ?? props.store.threadsFor(scope.instanceId).find((entry) => entry.id === scope.threadId);
+}
 function threadTitle(scope: ThreadScope): string {
-  return props.store.pane(scope)?.thread?.title
-    || props.store.data.recentThreads.find((entry) => scopeKey(entry) === scopeKey(scope))?.title
-    || props.store.threadsFor(scope.instanceId).find((entry) => entry.id === scope.threadId)?.title
-    || props.store.instanceNameFor(scope.instanceId);
+  return scopeThread(scope)?.title || props.store.instanceNameFor(scope.instanceId);
+}
+function isInternalThread(scope: ThreadScope): boolean {
+  return (scopeThread(scope) as { usage?: string } | undefined)?.usage === "team-internal";
 }
 function push(text: string, tone: Tone, scope: ThreadScope): void {
   props.host.toast(text, {
@@ -44,6 +71,18 @@ function push(text: string, tone: Tone, scope: ThreadScope): void {
     },
   });
 }
+function pushTeamReport(scope: ThreadScope, marker: TeamReportMarker): void {
+  props.host.toast(teamBatchToastMessage(marker, zh.value), {
+    key: teamBatchToastKey(scope.instanceId, marker),
+    tone: marker.outcome === "failed" ? "error" : "success",
+    duration: 8_000,
+    scope,
+    action: {
+      label: zh.value ? "查看" : "View",
+      run: () => emit("open-team", { scope, goalId: marker.goalId, batchSeq: marker.batchSeq }),
+    },
+  });
+}
 function isActive(scope: ThreadScope): boolean {
   return props.activeScope ? scopeKey(scope) === scopeKey(props.activeScope) : false;
 }
@@ -52,7 +91,6 @@ function payloadRecord(value: unknown): Record<string, unknown> {
 }
 function onThreadEvent(event: Extract<RealtimeEvent, { type: "thread.event" }>): void {
   const scope = { instanceId: event.instanceId, threadId: event.threadId };
-  if (isActive(scope)) return;
   const payload = payloadRecord(event.event.payload);
   const kind = String((event.event as { kind?: unknown }).kind ?? "");
   const action = typeof payload.action === "string" ? payload.action : kind;
@@ -60,6 +98,20 @@ function onThreadEvent(event: Extract<RealtimeEvent, { type: "thread.event" }>):
   if (payload.turnTerminal !== true) return;
   const turnStatus = typeof payload.turnStatus === "string" ? payload.turnStatus : "";
   if (turnStatus !== "completed" && turnStatus !== "failed") return;
+  const team = readTeamTurnMarker(payload);
+  if (team.present) {
+    const marker = team.marker;
+    if (!marker || marker.kind === "task") return;
+    if (event.threadId !== marker.leadThreadId) return;
+    const summaryKey = teamBatchSeenKey(event.instanceId, marker);
+    if (seen.has(summaryKey)) return;
+    remember(summaryKey);
+    if (isActive(scope)) return;
+    pushTeamReport(scope, marker);
+    return;
+  }
+  if (isActive(scope)) return;
+  if (isInternalThread(scope)) return;
   const key = `turn:${event.instanceId}:${event.threadId}:${event.event.turnId ?? event.event.seq}`;
   if (seen.has(key)) return;
   remember(key);
@@ -123,6 +175,50 @@ onBeforeUnmount(() => { off?.(); });
         </span>
       </div>
     </TransitionGroup>
+    <TransitionGroup
+      name="global-toast"
+      tag="div"
+      class="global-toast-host global-toast-host-team"
+      data-test="global-toast-host-team"
+      :style="teamHostStyle"
+      aria-live="polite"
+      aria-atomic="false"
+      aria-relevant="additions text"
+    >
+      <div
+        v-for="toast in teamVisible"
+        :key="toast.id"
+        class="global-toast is-team-batch"
+        :class="`is-${toast.tone ?? 'info'}`"
+        data-test="global-toast"
+        data-team-batch="true"
+      >
+        <span class="global-toast-icon" data-test="global-toast-icon" aria-hidden="true">
+          <CheckCircle2 v-if="toast.tone === 'success'" :size="15" />
+          <AlertCircle v-else-if="toast.tone === 'error'" :size="15" />
+          <Info v-else :size="15" />
+        </span>
+        <span class="global-toast-message" data-test="global-toast-message" :title="toast.text">{{ toast.text }}</span>
+        <span class="global-toast-actions">
+          <button
+            v-if="toast.action"
+            type="button"
+            class="global-toast-action"
+            data-test="global-toast-open"
+            :title="toast.action.label"
+            @click="host.runToastAction(toast.id)"
+          >{{ toast.action.label }}</button>
+          <button
+            type="button"
+            class="global-toast-dismiss"
+            data-test="global-toast-dismiss"
+            :aria-label="dismissLabel"
+            :title="dismissLabel"
+            @click="host.dismissToast(toast.id)"
+          ><X :size="14" /></button>
+        </span>
+      </div>
+    </TransitionGroup>
   </Teleport>
 </template>
 
@@ -137,6 +233,15 @@ onBeforeUnmount(() => { off?.(); });
   flex-direction: column;
   gap: 0.375rem;
   pointer-events: none;
+}
+.global-toast-host-team {
+  right: var(--team-toast-right, 0.75rem);
+  width: min(25rem, calc(100vw - var(--team-toast-right, 0.75rem) - 0.75rem));
+  max-width: calc(100vw - 1.5rem);
+  z-index: 96;
+}
+.global-toast.is-team-batch .global-toast-message {
+  font-weight: 550;
 }
 .global-toast {
   display: flex;

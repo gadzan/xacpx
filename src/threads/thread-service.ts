@@ -759,12 +759,23 @@ export class SqliteThreadService implements ThreadService {
       const statuses = db.all<{ status: WorkItem["status"] }>("SELECT status FROM work_items WHERE turn_id = ?", [turn.id])
         .map((row) => row.status);
       const turnStatus = aggregateTurnStatus(statuses);
+      const messageRow = db.get<{ payload_json: string }>(
+        "SELECT payload_json FROM events WHERE turn_id = ? AND kind = 'message' ORDER BY seq DESC LIMIT 1", [turn.id],
+      );
+      const messageMetadata = objectValue(metadataValue(messageRow?.payload_json ?? null).metadata);
+      const hasTeamMetadata = Object.prototype.hasOwnProperty.call(messageMetadata, "team");
       this.appendEvent(db, thread.id, {
         turnId: turn.id,
         workItemId: workItem.id,
         kind: "turn.settled",
         actor: input.claim.ownerId,
-        payload: { status: input.status, result: input.result, turnStatus, turnTerminal: isTurnTerminal(turnStatus) },
+        payload: {
+          status: input.status,
+          result: input.result,
+          turnStatus,
+          turnTerminal: isTurnTerminal(turnStatus),
+          ...(hasTeamMetadata ? { metadata: { team: messageMetadata.team } } : {}),
+        },
       });
       if (turnStatus !== turn.status && isTurnTerminal(turnStatus)) {
         assertTurnTransition(turn.status, turnStatus);

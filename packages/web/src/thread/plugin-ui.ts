@@ -177,6 +177,8 @@ export interface PluginToast {
   tone?: "success" | "error" | "info";
   /** A toast that belongs to a workbench surface can jump back to it from Open. */
   scope?: ThreadScope;
+  /** Coalesces consecutive updates into one toast with the same key. */
+  key?: string;
   action?: { label: string; run: () => void };
 }
 
@@ -1125,7 +1127,16 @@ directly, optionally applying this thread's pinned implementation choices. */
     };
   }
 
-  toast(message: string, options: { duration?: number; pluginId?: string; tone?: PluginToast["tone"]; scope?: ThreadScope; action?: { label: string; run: () => void } } = {}): void {
+  toast(message: string, options: { duration?: number; pluginId?: string; tone?: PluginToast["tone"]; scope?: ThreadScope; key?: string; action?: { label: string; run: () => void } } = {}): void {
+    if (options.key) {
+      for (const existing of this.toasts.value) {
+        if (existing.key !== options.key) continue;
+        const existingTimer = this.toastTimers.get(existing.id);
+        if (existingTimer) clearTimeout(existingTimer);
+        this.toastTimers.delete(existing.id);
+      }
+      this.toasts.value = this.toasts.value.filter((toast) => toast.key !== options.key);
+    }
     const id = ++this.nextToast;
     this.toasts.value = [...this.toasts.value, { id, text: message, ...options }];
     while (this.toasts.value.length > 24) {

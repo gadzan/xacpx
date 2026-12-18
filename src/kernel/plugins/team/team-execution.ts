@@ -250,6 +250,14 @@ export class TeamExecutionService extends Service {
           text,
           requestId,
           source: "team",
+          metadata: {
+            team: {
+              kind: "task",
+              goalId: goal.id,
+              batchSeq: batch.seq,
+              leadThreadId: goal.leadThreadId,
+            },
+          },
         });
         if (delivered.memberId !== target.memberId) {
           throw new Error("directed-delivery-target-mismatch");
@@ -830,6 +838,13 @@ export class TeamExecutionService extends Service {
       return;
     }
     const text = this.reportText(goal, batch, outcome, runs);
+    const counts = { succeeded: 0, failed: 0, blocked: 0 };
+    for (const task of batch.tasks) {
+      const status = runs.get(task.id)?.status;
+      if (status === "succeeded") counts.succeeded += 1;
+      else if (status === "blocked") counts.blocked += 1;
+      else counts.failed += 1;
+    }
     try {
       const delivered = await delivery.deliver({
         instanceId: this.localInstance(),
@@ -838,6 +853,18 @@ export class TeamExecutionService extends Service {
         text,
         requestId,
         source: "team-report",
+        metadata: {
+          team: {
+            kind: "report",
+            goalId: goal.id,
+            batchSeq: batch.seq,
+            leadThreadId: goal.leadThreadId,
+            title: goal.title,
+            outcome,
+            taskCount: batch.tasks.length,
+            ...counts,
+          },
+        },
       });
       this.options.store.recordReport({
         goalId: goal.id, planSource, outcome, status: "reported", requestId,
