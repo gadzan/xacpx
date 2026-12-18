@@ -143,9 +143,10 @@ describe("ToastHost team batch notifications", () => {
     }));
     await emit(event("lead-1", 2, { metadata: { team: reportMarker() } }));
     let toasts = document.querySelectorAll<HTMLElement>('[data-test="global-toast"]');
-    expect(toasts[0]!.textContent).toContain("发布验收流程 · 6 个任务完成");
-    expect(toasts[0]!.classList.contains("is-success")).toBe(true);
-    expect(toasts[0]!.classList.contains("is-team-batch")).toBe(true);
+    const slot = toasts[0]!;
+    expect(slot.textContent).toContain("发布验收流程 · 6 个任务完成");
+    expect(slot.classList.contains("is-success")).toBe(true);
+    expect(slot.classList.contains("is-team-batch")).toBe(true);
 
     await emit(event("lead-1", 3, { metadata: { team: reportMarker() } }));
     expect(document.querySelectorAll('[data-test="global-toast"]')).toHaveLength(1);
@@ -155,6 +156,7 @@ describe("ToastHost team batch notifications", () => {
     }));
     toasts = document.querySelectorAll<HTMLElement>('[data-test="global-toast"]');
     expect(toasts).toHaveLength(1);
+    expect(toasts[0]).toBe(slot);
     expect(toasts[0]!.textContent).toContain("发布验收流程 · 6 个任务：3 完成，2 失败，1 受阻");
     expect(toasts[0]!.classList.contains("is-error")).toBe(true);
     expect(document.querySelectorAll('[data-test="global-toast"]')).toHaveLength(1);
@@ -186,5 +188,30 @@ describe("ToastHost team batch notifications", () => {
 
     await emit(event("normal-1", 4));
     expect(document.querySelectorAll('[data-test="global-toast"]')).toHaveLength(1);
+  });
+
+  it("anchors the team toast above the measured composer without moving the normal toast host", async () => {
+    const originalHeight = window.innerHeight;
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 844 });
+    onTestFinished(() => Object.defineProperty(window, "innerHeight", { configurable: true, value: originalHeight }));
+    const rect = { x: 0, y: 707.8, width: 390, height: 136.2, top: 707.8, right: 390, bottom: 844, left: 0, toJSON() {} } as DOMRect;
+    const composer = document.createElement("div");
+    composer.setAttribute("data-test", "thread-composer");
+    composer.getBoundingClientRect = () => rect;
+    document.body.appendChild(composer);
+
+    const { emit } = toastFixture();
+    await emit(event("lead-1", 1, { metadata: { team: reportMarker() } }));
+    const teamHost = document.querySelector<HTMLElement>('[data-test="global-toast-host-team"]');
+    const normalHost = document.querySelector<HTMLElement>('[data-test="global-toast-host"]');
+    expect(teamHost?.style.getPropertyValue("--team-toast-bottom")).toBe("145px");
+    expect(normalHost?.style.getPropertyValue("--team-toast-bottom")).toBe("");
+
+    rect.y = 776;
+    rect.top = 776;
+    rect.height = 68;
+    window.dispatchEvent(new Event("resize"));
+    await nextTick();
+    expect(teamHost?.style.getPropertyValue("--team-toast-bottom")).toBe("76px");
   });
 });
