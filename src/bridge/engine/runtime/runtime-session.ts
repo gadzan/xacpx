@@ -39,7 +39,7 @@ import type {
   RuntimeSessionPromptParams,
 } from "./runtime-session-types";
 import type { XacpxTurnResult } from "./runtime-contract";
-import type { TeamPlanHost } from "./team-plan";
+import type { TeamToolsHost } from "./team-tools";
 
 export type RuntimeSessionLifecycle = "starting" | "ready" | "busy" | "idle" | "cooling" | "stopped" | "failed";
 
@@ -66,8 +66,8 @@ export interface RuntimeSessionHost {
     signal: AbortSignal,
   ): Promise<RuntimeElicitationDecision>;
   onSessionUpdate?(logicalSessionId: string, event: AcpRuntimeEvent): void;
-  /** Host-owned Lead plan binding; read once when the ACP adapter is created. */
-  getTeamPlanHost?(): TeamPlanHost | undefined;
+  /** Host-owned Lead team-tools binding; read once when the ACP adapter is created. */
+  getTeamToolsHost?(): TeamToolsHost | undefined;
 }
 
 export class RuntimeSessionError extends RuntimeSessionRpcError {
@@ -367,7 +367,7 @@ export class RuntimeSession {
       generation: () => this.state.workerGeneration,
       store: this.state.agentLeases,
     });
-    const teamPlanHost = this.host.getTeamPlanHost?.();
+    const teamToolsHost = this.host.getTeamToolsHost?.();
     this.state.adapter = createXacpxRuntimeAdapter({
       stateDir: params.stateDir,
       permissionMode: params.permissionMode,
@@ -380,7 +380,7 @@ export class RuntimeSession {
       ...(params.agentProcessEnvBlock !== undefined ? { agentProcessEnvBlock: params.agentProcessEnvBlock } : {}),
       ...(params.elicitationModes ? { elicitationModes: params.elicitationModes } : {}),
       ...(mcpServers ? { mcpServers } : {}),
-      ...(teamPlanHost ? { teamPlanHost } : {}),
+      ...(teamToolsHost ? { teamToolsHost } : {}),
       ...(this.clientFactory ? { clientFactory: this.clientFactory } : {}),
       onPermissionRequest: (req, ctx) => this.handlePermissionRequest(req, ctx),
       onSessionUpdate: (event) => this.host.onSessionUpdate?.(this.ref.logicalSessionId, event),
@@ -556,7 +556,7 @@ export class RuntimeSession {
   ): Promise<{ result: XacpxTurnResult; finalText: string }> {
     const adapter = this.requireAdapter();
     const handle = this.requireHandle();
-    if (adapter.syncTeamPlan) await adapter.syncTeamPlan(handle);
+    if (adapter.syncTeamTools) await adapter.syncTeamTools(handle);
     const requestId = randomUUID();
     const onElicitation: XacpxElicitationHandler = async (request, context) => {
       if (context.signal.aborted) throw new Error("elicitation cancelled");

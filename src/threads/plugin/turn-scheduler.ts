@@ -228,7 +228,7 @@ export class TurnScheduler {
   }
   kick(): void { void this.tick(); }
 
-  /** Read-only lookup for the in-process team-plan host; never exposes credentials. */
+  /** Read-only lookup for the in-process team host; never exposes credentials. */
   activeExecution(sessionKey: string): ActiveExecutionSnapshot | undefined {
     const matches = [...this.contexts.values()].filter((info) => info.sessionKey === sessionKey);
     if (matches.length !== 1) return undefined;

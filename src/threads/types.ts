@@ -4,6 +4,7 @@ import type { DbService } from "./db";
 
 export type ThreadKind = "session" | "direct" | "group" | "topic";
 export type ThreadUsage = "chat" | "team-internal";
+export const TEAM_INTERNAL_USAGE = "team-internal" as const;
 export type RemovalPhase = "active" | "previewed" | "deleting" | "indeterminate" | "retired";
 export type TurnKind = "prompt" | "orchestration" | "scheduled" | "group";
 export type TurnStatus =
@@ -232,7 +233,7 @@ export interface RouteResult {
 /**
  * Host-only delivery contract for a single verified member.
  * It is intentionally not exposed as a public RPC: callers (including the
- * team plugin) must provide a verified thread/member pair from host context.
+ * team host) must provide a verified thread/member pair from host context.
  */
 export interface DirectedDeliveryInput {
   instanceId: string;

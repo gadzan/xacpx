@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { RpcError, defineRpc, s } from "@ganglion/xacpx-relay-protocol";
 
 import type { DbService } from "../../../threads/db.js";
-import { toThread, type ThreadRow, type WorkspaceRow } from "../../../threads/rows.js";
+import type { WorkspaceRow } from "../../../threads/rows.js";
 import type { ThreadService } from "../../../threads/types.js";
 import type { Context } from "../../context.js";
 import { assertLocalInstance, type KernelPlugin } from "../shared.js";
@@ -22,7 +22,7 @@ export interface RunReceiptsPluginOptions {
   getInstanceId?: () => string;
   /** Host-owned test runner. Without it, run RPCs fail instead of reporting green. */
   provider?: RunReceiptTestProvider;
-  /** Optional host task verifier; defaults to the team goal contract. */
+  /** Optional host task verifier; without it, verified goal runs fail closed. */
   verifyTask?: RunReceiptTaskVerifier;
   /** Host-fixed project test step; defaults to "verify". Clients cannot pick another step. */
   stepKey?: string;
@@ -154,48 +154,6 @@ export const runReceiptsPlugin: KernelPlugin<RunReceiptsPluginOptions> = (ctx, o
     return { id: row.id, path: row.path };
   };
 
-  const readTaskThread = async (instanceId: string, goalId: string): Promise<ResolvedTask> => {
-    let goal: { leadThreadId?: unknown; executionWorkspaceId?: unknown };
-    try {
-      const result = await ctx.rpc.dispatch("plugin.team.goal.get", { instanceId, goalId }) as {
-        goal?: { leadThreadId?: unknown; executionWorkspaceId?: unknown };
-      };
-      goal = result.goal ?? {};
-    } catch (error) {
-      const code = (error as { code?: string }).code;
-      if (code === "not-found") throw new RpcError("goal-not-found", `team goal not found: ${goalId}`);
-      throw new RpcError(
-        "task-verification-unavailable",
-        "no verified task identity: the team goal contract is unavailable",
-      );
-    }
-    const leadThreadId = typeof goal.leadThreadId === "string" ? goal.leadThreadId : "";
-    if (!leadThreadId) throw new RpcError("task-verification-invalid", "verified task has no lead thread");
-    const executionWorkspaceId = typeof goal.executionWorkspaceId === "string" ? goal.executionWorkspaceId : "";
-    if (!executionWorkspaceId) {
-      throw new RpcError("task-verification-invalid", "verified task has no execution project");
-    }
-    const row = db.transaction((session) => session.get<ThreadRow>(
-      "SELECT * FROM threads WHERE id = ?", [leadThreadId],
-    ), "deferred");
-    if (!row) throw new RpcError("task-verification-invalid", "verified task lead thread does not exist");
-    const thread = toThread(row);
-    const policyInstance = typeof thread.policy.instanceId === "string" ? thread.policy.instanceId : undefined;
-    if (policyInstance && policyInstance !== "local" && policyInstance !== instanceId) {
-      throw new RpcError("task-verification-invalid", "verified task belongs to another instance");
-    }
-    if (thread.archived || thread.policy.status === "deleting") {
-      throw new RpcError("task-verification-invalid", "verified task lead thread is not usable");
-    }
-    const workspace = authorizeWorkspace(executionWorkspaceId);
-    return {
-      goalId,
-      leadThreadId: thread.id,
-      workspaceId: workspace.id,
-      workspacePath: workspace.path,
-    };
-  };
-
   const resolveTask = async (instanceId: string, goalId: string): Promise<ResolvedTask> => {
     if (options.verifyTask) {
       const scope = await options.verifyTask({ instanceId, goalId });
@@ -211,7 +169,10 @@ export const runReceiptsPlugin: KernelPlugin<RunReceiptsPluginOptions> = (ctx, o
         workspacePath: workspace.path,
       };
     }
-    return await readTaskThread(instanceId, goalId);
+    throw new RpcError(
+      "task-verification-unavailable",
+      "no verified task identity: the retired team goal contract is unavailable and no host verifier is attached",
+    );
   };
 
   const requireReceipt = (instanceId: string, runId: string): RunReceipt => {
@@ -321,7 +282,7 @@ export const runReceiptsPlugin: KernelPlugin<RunReceiptsPluginOptions> = (ctx, o
   ctx.rpc.register(listRpc, async (input) => {
     assertLocalInstance(input.instanceId, local());
     // History is read-only by instance/goal/step/run id; it must not need an
-    // active Lead, the team block, or current execution authorization.
+    // active Lead or current execution authorization.
     return {
       receipts: store.list(local(), input.goalId, input.stepKey, input.limit ?? 50),
     };

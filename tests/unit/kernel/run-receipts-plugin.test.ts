@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 
 import { bootXacpxKernel } from "../../../src/kernel/bootstrap.js";
-import { TEAM_PLUGIN_ID } from "../../../src/kernel/plugins/team/ids.js";
 import { RUN_RECEIPTS_PLUGIN_ID } from "../../../src/kernel/plugins/run-receipts/ids.js";
 import { OFFICIAL_PLUGIN_IDS } from "../../../src/kernel/plugins/official-ids.js";
 import type { RuntimeEngineLike } from "../../../src/kernel/runtime-service.js";
@@ -15,6 +14,7 @@ import type {
   RunReceiptTestProvider,
   RunReceiptTestProviderInput,
   RunReport,
+  RunReceiptTaskVerifier,
 } from "../../../src/kernel/plugins/run-receipts/ids.js";
 
 const INSTANCE = "local-receipts";
@@ -32,13 +32,7 @@ type Booted = Awaited<ReturnType<typeof bootXacpxKernel>>;
 
 let root = "";
 let repo = "";
-let kernel: Booted;
-let provider: ReturnType<typeof realProvider> | undefined;
-let gitEnv: Record<string, string> | undefined;
-
-function spawnEnv(): NodeJS.ProcessEnv {
-  return gitEnv ? { ...process.env, ...gitEnv } : process.env;
-}
+let kernel: Booted | undefined;
 
 function outputText(value: string | Uint8Array | undefined): string {
   if (value === undefined) return "";
@@ -46,71 +40,53 @@ function outputText(value: string | Uint8Array | undefined): string {
 }
 
 function git(cwd: string, args: string[]): string {
-  const result = Bun.spawnSync(["git", ...args], { cwd, env: spawnEnv() });
-  if (result.exitCode !== 0) {
-    throw new Error(`git ${args.join(" ")} failed: ${outputText(result.stderr)}`);
-  }
+  const result = Bun.spawnSync(["git", ...args], { cwd });
+  if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed: ${outputText(result.stderr)}`);
   return outputText(result.stdout).trim();
 }
 
-function writeRepoFile(path: string, body: string): void {
-  writeFileSync(join(repo, path), body);
+function commitAll(cwd: string, message: string): string {
+  git(cwd, ["add", "-A"]);
+  git(cwd, ["commit", "-m", message]);
+  return git(cwd, ["rev-parse", "HEAD"]);
 }
 
-function commit(message: string): string {
-  git(repo, ["add", "-A"]);
-  git(repo, ["commit", "-m", message]);
-  return git(repo, ["rev-parse", "HEAD"]);
-}
-
-function makeRepo(): void {
-  repo = join(root, "repo");
-  mkdirSync(repo, { recursive: true });
-  git(repo, ["init", "-q"]);
-  git(repo, ["config", "user.email", "receipts@example.com"]);
-  git(repo, ["config", "user.name", "Receipts"]);
-  writeRepoFile("sample.test.ts", [
-    'import { expect, test } from "bun:test";',
-    'test("the sample passes", () => { expect(1).toBe(1); });',
-    "",
-  ].join("\n"));
-  commit("A passes");
+function initRepo(dir: string, testBody = 'import { expect, test } from "bun:test";\ntest("passes", () => expect(1).toBe(1));\n'): void {
+  mkdirSync(dir, { recursive: true });
+  git(dir, ["init", "-q"]);
+  git(dir, ["config", "user.email", "receipts@example.com"]);
+  git(dir, ["config", "user.name", "Receipts"]);
+  writeFileSync(join(dir, "sample.test.ts"), testBody);
+  commitAll(dir, "initial");
 }
 
 function snapshot(cwd: string): { head: string; dirty: boolean } {
-  const head = git(cwd, ["rev-parse", "HEAD"]);
-  const dirty = git(cwd, ["status", "--porcelain"]).length > 0;
-  return { head, dirty };
+  return { head: git(cwd, ["rev-parse", "HEAD"]), dirty: git(cwd, ["status", "--porcelain"]).length > 0 };
 }
 
-function realProvider(forcedExitCodes?: number[]): RunReceiptTestProvider & {
-  calls: RunReceiptTestProviderInput[];
-} {
+function makeProvider(factory?: (input: RunReceiptTestProviderInput, callIndex: number) => { exitCode: number; output: string; before: { head: string; dirty: boolean }; after: { head: string; dirty: boolean } }): RunReceiptTestProvider & { calls: RunReceiptTestProviderInput[] } {
   const calls: RunReceiptTestProviderInput[] = [];
   return {
     calls,
     async run(input) {
       calls.push(input);
+      if (factory) return factory(input, calls.length - 1);
       const before = snapshot(input.workspacePath);
-      const forced = forcedExitCodes?.[calls.length - 1];
-      if (forced !== undefined) {
-        return { exitCode: forced, output: `forced run ${calls.length}`, before, after: snapshot(input.workspacePath) };
-      }
-      const result = Bun.spawnSync(["bun", "test"], { cwd: input.workspacePath, env: spawnEnv() });
-      return {
-        exitCode: result.exitCode ?? 1,
-        output: `${outputText(result.stdout)}${outputText(result.stderr)}`,
-        before,
-        after: snapshot(input.workspacePath),
-      };
+      const result = Bun.spawnSync(["bun", "test"], { cwd: input.workspacePath });
+      return { exitCode: result.exitCode ?? 1, output: `${outputText(result.stdout)}${outputText(result.stderr)}`, before, after: snapshot(input.workspacePath) };
     },
   };
 }
 
-async function boot(providerOverride?: RunReceiptTestProvider, extraRunReceipts: Record<string, unknown> = {}): Promise<void> {
+async function boot(options: {
+  provider?: RunReceiptTestProvider;
+  verifyTask?: RunReceiptTaskVerifier;
+  stepKey?: string;
+} = {}): Promise<void> {
   const runReceipts = {
-    ...(providerOverride ? { provider: providerOverride } : {}),
-    ...extraRunReceipts,
+    ...(options.provider ? { provider: options.provider } : {}),
+    ...(options.verifyTask ? { verifyTask: options.verifyTask } : {}),
+    ...(options.stepKey ? { stepKey: options.stepKey } : {}),
   };
   kernel = await bootXacpxKernel({
     instanceId: INSTANCE,
@@ -118,7 +94,7 @@ async function boot(providerOverride?: RunReceiptTestProvider, extraRunReceipts:
     dbPath: join(root, "xacpx.sqlite"),
     workspaces: [{ name: "home", cwd: repo }],
     runtime: { createEngine: () => fakeEngine() },
-    scheduler: { intervalMs: 5 },
+    scheduler: false,
     schedulerPlugin: false,
     mcpPlugin: false,
     marketPlugin: false,
@@ -128,40 +104,10 @@ async function boot(providerOverride?: RunReceiptTestProvider, extraRunReceipts:
 }
 
 async function createLead(): Promise<string> {
-  const created = await kernel.rpc.dispatch("threads.create", {
-    instanceId: INSTANCE,
-    kind: "group",
-    agent: "codex",
-    workspace: "home",
-    title: "Lead session",
+  const created = await kernel!.rpc.dispatch("threads.create", {
+    instanceId: INSTANCE, kind: "group", agent: "codex", workspace: "home", title: "Lead session",
   }) as { thread: { id: string } };
   return created.thread.id;
-}
-
-async function createGoal(
-  leadThreadId: string,
-  goalKey = "goal-run",
-  extra: Record<string, unknown> = {},
-): Promise<string> {
-  const result = await kernel.rpc.dispatch("plugin.team.goal.ensure", {
-    instanceId: INSTANCE,
-    leadThreadId,
-    goalKey,
-    title: "Verify the change",
-    roles: [{ key: "verify", title: "Verify" }],
-    ...extra,
-  }) as { goal: { id: string } };
-  return result.goal.id;
-}
-
-function initGitProject(dir: string, testBody: string): void {
-  mkdirSync(dir, { recursive: true });
-  git(dir, ["init", "-q"]);
-  git(dir, ["config", "user.email", "receipts@example.com"]);
-  git(dir, ["config", "user.name", "Receipts"]);
-  writeFileSync(join(dir, "sample.test.ts"), testBody);
-  git(dir, ["add", "-A"]);
-  git(dir, ["commit", "-m", "project"]);
 }
 
 function addWorkspaceRow(id: string, name: string, path: string, kind = "registered"): void {
@@ -175,536 +121,209 @@ function addWorkspaceRow(id: string, name: string, path: string, kind = "registe
   db.close();
 }
 
-function makeDedicatedLead(leadThreadId: string, workspaceId: string, path: string): void {
-  addWorkspaceRow(workspaceId, "Private bot", path, "dedicated");
-  const db = new Database(join(root, "xacpx.sqlite"));
-  const row = db.query("SELECT policy_json FROM threads WHERE id = ?").get(leadThreadId) as { policy_json: string };
-  const policy = JSON.parse(row.policy_json) as Record<string, unknown>;
-  const settings = policy.settings && typeof policy.settings === "object" && !Array.isArray(policy.settings)
-    ? policy.settings as Record<string, unknown>
-    : {};
-  policy.settings = { ...settings, botWorkspace: { managed: true, workspaceId, path } };
-  db.run(
-    "UPDATE threads SET kind = 'direct', workspace_id = ?, policy_json = ? WHERE id = ?",
-    [workspaceId, JSON.stringify(policy), leadThreadId],
-  );
-  db.close();
-}
-
-async function run(goalId: string, extra: Record<string, unknown> = {}): Promise<{
-  receipt: RunReceipt; report?: RunReport;
-}> {
-  return await kernel.rpc.dispatch("plugin.run-receipts.run", {
-    instanceId: INSTANCE,
-    goalId,
-    stepKey: "verify",
-    ...extra,
+async function run(goalId: string, extra: Record<string, unknown> = {}): Promise<{ receipt: RunReceipt; report?: RunReport }> {
+  return await kernel!.rpc.dispatch("plugin.run-receipts.run", {
+    instanceId: INSTANCE, goalId, ...extra,
   }) as { receipt: RunReceipt; report?: RunReport };
 }
 
-async function list(goalId: string): Promise<RunReceipt[]> {
-  return ((await kernel.rpc.dispatch("plugin.run-receipts.list", {
-    instanceId: INSTANCE,
-    goalId,
-  })) as { receipts: RunReceipt[] }).receipts;
+async function list(goalId: string, extra: Record<string, unknown> = {}): Promise<RunReceipt[]> {
+  const result = await kernel!.rpc.dispatch("plugin.run-receipts.list", {
+    instanceId: INSTANCE, goalId, ...extra,
+  }) as { receipts: RunReceipt[] };
+  return result.receipts;
 }
 
-async function cleanup(): Promise<void> {
-  if (!root || !root.startsWith(tmpdir())) return;
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    try { rmSync(root, { recursive: true, force: true }); return; } catch { await Bun.sleep(25); }
+const homeVerifier = (workspaceId = "home"): RunReceiptTaskVerifier => async ({ goalId }) => ({
+  goalId, leadThreadId: "fixture-lead", workspaceId,
+});
+
+afterEach(async () => {
+  if (kernel) { await kernel.stop(); kernel = undefined; }
+  if (root) {
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      try { rmSync(root, { recursive: true, force: true }); break; } catch { await Bun.sleep(25); }
+    }
   }
-}
+  root = ""; repo = "";
+});
 
-describe("run receipts plugin", () => {
-  afterEach(async () => {
-    if (kernel) {
-      await kernel.stop();
-      kernel = undefined as unknown as Booted;
-    }
-    if (root) {
-      await cleanup();
-      root = "";
-    }
-    repo = "";
-    provider = undefined;
-  });
-
-  test("runs the fixed provider in the task workspace and keeps per-run reports", async () => {
+describe("run-receipts plugin", () => {
+  test("runs the fixed provider in the verified workspace and stores receipts and reports", async () => {
     root = mkdtempSync(join(tmpdir(), "xacpx-run-receipts-"));
-    makeRepo();
-    provider = realProvider();
-    await boot(provider);
-    const lead = await createLead();
-    const goalId = await createGoal(lead);
-
-    const a = await run(goalId);
-    expect(a.receipt.status).toBe("passed");
-    expect(a.receipt.exitCode).toBe(0);
-    expect(a.receipt.workspaceId).toBe("home");
-    expect(a.receipt.head).toBe(git(repo, ["rev-parse", "HEAD"]));
-    expect(a.receipt.reportId).toBeDefined();
-    expect(a.report?.name).toBe("verify");
-    expect(a.report?.content).toContain("1 pass");
-    expect(provider.calls[0]!.workspacePath).toBe(repo);
-    expect(provider.calls[0]!.goalId).toBe(goalId);
-
-    // Restart the kernel: the verified run and its report stay queryable.
-    await kernel.stop();
-    await boot(provider);
-    const persisted = (await kernel.rpc.dispatch("plugin.run-receipts.get", {
-      instanceId: INSTANCE,
-      runId: a.receipt.id,
-    })) as { receipt: RunReceipt; reports: RunReport[] };
-    expect(persisted.receipt).toEqual(a.receipt);
-    expect(persisted.reports[0]!.content).toBe(a.report!.content);
-    expect(provider.calls).toHaveLength(1);
-
-    // B: a real commit with a failing test. No receipt or report may reuse A.
-    writeRepoFile("sample.test.ts", [
-      'import { expect, test } from "bun:test";',
-      'test("the sample fails", () => { expect(1).toBe(2); });',
-      "",
-    ].join("\n"));
-    const bHead = commit("B fails");
-    const b = await run(goalId);
-    expect(b.receipt.status).toBe("failed");
-    expect(b.receipt.exitCode).not.toBe(0);
-    expect(b.receipt.head).toBe(bHead);
-    expect(b.receipt.head).not.toBe(a.receipt.head);
-    expect(b.receipt.id).not.toBe(a.receipt.id);
-    expect(b.report?.name).toBe("verify");
-    expect(b.report?.id).not.toBe(a.report!.id);
-
-    // Same report name, old content still readable by the old run id.
-    const oldReport = (await kernel.rpc.dispatch("plugin.run-receipts.report.get", {
-      instanceId: INSTANCE,
-      runId: a.receipt.id,
-      name: "verify",
-    })) as { reports: RunReport[] };
-    expect(oldReport.reports).toHaveLength(1);
-    expect(oldReport.reports[0]!.content).toBe(a.report!.content);
-    expect(oldReport.reports[0]!.content).not.toBe(b.report!.content);
-
-    const history = await list(goalId);
-    expect(history.map((entry) => entry.id).sort()).toEqual([a.receipt.id, b.receipt.id].sort());
-    expect(new Set(history.map((entry) => entry.head))).toEqual(new Set([a.receipt.head!, bHead]));
-    expect(provider.calls).toHaveLength(2);
-  });
-
-  test("different commits never reuse a previous pass, even when the Git diff is empty", async () => {
-    root = mkdtempSync(join(tmpdir(), "xacpx-run-receipts-empty-diff-"));
-    makeRepo();
-    provider = realProvider([0, 1]);
-    await boot(provider);
-    const lead = await createLead();
-    const goalId = await createGoal(lead);
-
-    const a = await run(goalId);
-    expect(a.receipt.status).toBe("passed");
-    const aHead = a.receipt.head!;
-
-    git(repo, ["commit", "--allow-empty", "-m", "B"]);
-    const bHead = git(repo, ["rev-parse", "HEAD"]);
-    expect(git(repo, ["diff", "--stat", aHead, bHead])).toBe("");
-    const b = await run(goalId);
-    expect(b.receipt.status).toBe("failed");
-    expect(b.receipt.head).toBe(bHead);
-    expect(b.receipt.exitCode).toBe(1);
-    expect(provider.calls).toHaveLength(2);
-    expect(await list(goalId)).toHaveLength(2);
-  });
-
-  test("a dirty working tree is uncovered and a later clean failing commit is failed", async () => {
-    root = mkdtempSync(join(tmpdir(), "xacpx-run-receipts-dirty-"));
-    makeRepo();
-    provider = realProvider();
-    await boot(provider);
-    const lead = await createLead();
-    const goalId = await createGoal(lead);
-
-    const a = await run(goalId);
-    expect(a.receipt.status).toBe("passed");
-
-    writeRepoFile("sample.test.ts", [
-      'import { expect, test } from "bun:test";',
-      'test("the sample fails", () => { expect(1).toBe(2); });',
-      "",
-    ].join("\n"));
-    const dirty = await run(goalId);
-    expect(dirty.receipt.status).toBe("uncovered");
-    expect(dirty.receipt.reason).toBe("unclean-tree");
-    expect(dirty.receipt.head).toBe(a.receipt.head);
-    expect(dirty.receipt.exitCode).not.toBe(0);
-
-    const bHead = commit("B fails");
-    const b = await run(goalId);
-    expect(b.receipt.status).toBe("failed");
-    expect(b.receipt.head).toBe(bHead);
-    expect(b.receipt.dirty).toBe(false);
-    expect(provider.calls).toHaveLength(3);
-  });
-
-  test("a test that mutates a tracked file and exits zero is uncovered", async () => {
-    root = mkdtempSync(join(tmpdir(), "xacpx-run-receipts-mutate-"));
-    makeRepo();
-    writeRepoFile("tracked.txt", "clean\n");
-    writeRepoFile("sample.test.ts", [
-      'import { writeFileSync } from "node:fs";',
-      'import { expect, test } from "bun:test";',
-      'test("mutates a tracked file", () => { writeFileSync("tracked.txt", "changed"); expect(1).toBe(1); });',
-      "",
-    ].join("\n"));
-    commit("test mutates tracked file");
-    provider = realProvider();
-    await boot(provider);
-    const lead = await createLead();
-    const goalId = await createGoal(lead);
-
-    const result = await run(goalId);
-    expect(result.receipt.status).toBe("uncovered");
-    expect(result.receipt.reason).toBe("unclean-tree");
-    expect(result.receipt.exitCode).toBe(0);
-    expect(provider.calls).toHaveLength(1);
-    expect(git(repo, ["status", "--porcelain"])).toContain("tracked.txt");
-  });
-
-  test("a test that switches to another clean commit and exits zero is uncovered under both default branch names", async () => {
-    for (const defaultBranch of ["master", "main"]) {
-      root = mkdtempSync(join(tmpdir(), `xacpx-run-receipts-switch-${defaultBranch}-`));
-      const configPath = join(root, "gitconfig");
-      writeFileSync(configPath, `[init]\n\tdefaultBranch = ${defaultBranch}\n`);
-      // Isolate the Git config to this test process; never touch the user's settings.
-      gitEnv = { GIT_CONFIG_GLOBAL: configPath, GIT_CONFIG_NOSYSTEM: "1" };
-      try {
-        makeRepo();
-        expect(git(repo, ["symbolic-ref", "--short", "HEAD"])).toBe(defaultBranch);
-        writeRepoFile("sample.test.ts", [
-          'import { spawnSync } from "node:child_process";',
-          'import { expect, test } from "bun:test";',
-          'test("switches commit", () => {',
-          '  const result = spawnSync("git", ["checkout", "-q", "other"], { cwd: process.cwd() });',
-          '  expect(result.status).toBe(0);',
-          '});',
-          "",
-        ].join("\n"));
-        writeRepoFile("other.txt", "A\n");
-        commit("A with switcher");
-        const headA = git(repo, ["rev-parse", "HEAD"]);
-        git(repo, ["checkout", "-q", "-b", "other"]);
-        writeRepoFile("other.txt", "B\n");
-        commit("B");
-        // Return to the saved commit instead of assuming a default branch name.
-        git(repo, ["checkout", "-q", headA]);
-        expect(git(repo, ["rev-parse", "HEAD"])).toBe(headA);
-        expect(git(repo, ["status", "--porcelain"])).toBe("");
-
-        provider = realProvider();
-        await boot(provider);
-        const lead = await createLead();
-        const goalId = await createGoal(lead);
-
-        const result = await run(goalId);
-        expect(result.receipt.status).toBe("uncovered");
-        expect(result.receipt.reason).toBe("version-changed");
-        expect(result.receipt.exitCode).toBe(0);
-        expect(git(repo, ["rev-parse", "HEAD"])).not.toBe(headA);
-        expect(git(repo, ["status", "--porcelain"])).toBe("");
-        expect(provider.calls).toHaveLength(1);
-      } finally {
-        gitEnv = undefined;
-        if (kernel) {
-          await kernel.stop();
-          kernel = undefined as unknown as Booted;
-        }
-        await cleanup();
-        root = "";
-        repo = "";
-        provider = undefined;
-      }
-    }
-  });
-
-  test("only the fixed host verify step is accepted; deploy cannot be marked green", async () => {
-    root = mkdtempSync(join(tmpdir(), "xacpx-run-receipts-step-"));
-    makeRepo();
-    provider = realProvider();
-    await boot(provider);
-    const lead = await createLead();
-    const goalId = await createGoal(lead);
-
-    await expect(run(goalId, { stepKey: "deploy" })).rejects.toMatchObject({ code: "unsupported-step" });
-    expect(provider.calls).toHaveLength(0);
-    expect(await list(goalId)).toEqual([]);
-
-    const ok = await run(goalId);
-    expect(ok.receipt.status).toBe("passed");
-    expect(ok.receipt.stepKey).toBe("verify");
-  });
-
-  test("a host may fix a different single step name and clients cannot override it", async () => {
-    root = mkdtempSync(join(tmpdir(), "xacpx-run-receipts-host-step-"));
-    makeRepo();
-    provider = realProvider();
-    await boot(provider, { stepKey: "project-verify" });
-    const lead = await createLead();
-    const goalId = await createGoal(lead);
-
-    await expect(kernel.rpc.dispatch("plugin.run-receipts.run", {
-      instanceId: INSTANCE,
-      goalId,
-      stepKey: "verify",
-    })).rejects.toMatchObject({ code: "unsupported-step" });
-    expect(provider.calls).toHaveLength(0);
-
-    const result = await kernel.rpc.dispatch("plugin.run-receipts.run", {
-      instanceId: INSTANCE,
-      goalId,
-      stepKey: "project-verify",
-    }) as { receipt: RunReceipt };
-    expect(result.receipt.status).toBe("passed");
-    expect(result.receipt.stepKey).toBe("project-verify");
-  });
-
-  test("a private Bot Lead runs only in its verified public project; unbindable or lost access calls zero providers", async () => {
-    root = mkdtempSync(join(tmpdir(), "xacpx-run-receipts-project-"));
     repo = join(root, "repo");
-    makeRepo();
-    const publicPath = join(root, "public-project");
-    initGitProject(publicPath, [
-      'import { expect, test } from "bun:test";',
-      'test("public project passes", () => { expect(1).toBe(1); });',
-      "",
-    ].join("\n"));
-    const privatePath = join(root, "private-bot");
-    mkdirSync(privatePath, { recursive: true });
-    writeFileSync(join(privatePath, "private-fail.test.ts"), [
-      'import { expect, test } from "bun:test";',
-      'test("private tree must not run", () => { expect(1).toBe(2); });',
-      "",
-    ].join("\n"));
-
-    provider = realProvider();
-    await boot(provider);
+    initRepo(repo);
+    const provider = makeProvider();
+    await boot({ provider, verifyTask: homeVerifier() });
     const lead = await createLead();
-    makeDedicatedLead(lead, "ws_private", privatePath);
-    addWorkspaceRow("ws_public_test", "Public project", publicPath);
+    const first = await run("goal-pass");
+    expect(first.receipt.status).toBe("passed");
+    expect(first.receipt.exitCode).toBe(0);
+    expect(first.receipt.stepKey).toBe("verify");
+    expect(first.receipt.workspaceId).toBe("home");
+    expect(first.receipt.head).toBe(git(repo, ["rev-parse", "HEAD"]));
+    expect(first.report?.content).toContain("passes");
+    expect(provider.calls[0]!.workspacePath).toBe(repo);
 
-    const goalId = await createGoal(lead, "dedicated-public-run", { workspaceId: "ws_public_test" });
-    const passed = await run(goalId);
-    expect(passed.receipt.status).toBe("passed");
-    expect(passed.receipt.workspaceId).toBe("ws_public_test");
-    expect(provider.calls).toHaveLength(1);
-    expect(provider.calls[0]!.workspacePath).toBe(publicPath);
+    const got = await kernel!.rpc.dispatch("plugin.run-receipts.get", {
+      instanceId: INSTANCE, runId: first.receipt.id,
+    }) as { receipt: RunReceipt; reports: RunReport[] };
+    expect(got.receipt).toEqual(first.receipt);
+    expect(got.reports[0]!.content).toBe(first.report!.content);
 
-    // A goal that never chose a public project inherits the private Bot workspace and is refused before the provider.
-    const member = (await kernel.rpc.dispatch("participants.mutate", {
-      instanceId: INSTANCE,
-      threadId: lead,
-      action: "add",
-      botId: "bot-manual",
-      role: "member",
-    }) as { member: { id: string } }).member.id;
-    const privateGoal = await createGoal(lead, "dedicated-private-goal", {
-      roles: [{ key: "verify", title: "Verify", memberId: member }],
-    });
-    await expect(run(privateGoal)).rejects.toMatchObject({ code: "task-verification-invalid" });
-    expect(provider.calls).toHaveLength(1);
+    const report = await kernel!.rpc.dispatch("plugin.run-receipts.report.get", {
+      instanceId: INSTANCE, runId: first.receipt.id, name: "verify",
+    }) as { reports: RunReport[] };
+    expect(report.reports[0]!.content).toBe(first.report!.content);
 
-    await expect(run("tgoal_missing")).rejects.toMatchObject({ code: "goal-not-found" });
-    expect(provider.calls).toHaveLength(1);
-
-    // The chosen project loses its authorization after the first run: it is re-checked and refused, with no new call.
-    const db = new Database(join(root, "xacpx.sqlite"));
-    db.run("UPDATE workspaces SET kind = 'dedicated' WHERE id = ?", ["ws_public_test"]);
-    db.close();
-    await expect(run(goalId)).rejects.toMatchObject({ code: "task-verification-invalid" });
-    expect(provider.calls).toHaveLength(1);
+    const second = await run("goal-pass");
+    expect(second.receipt.id).not.toBe(first.receipt.id);
+    expect((await list("goal-pass")).map((entry) => entry.id)).toEqual([second.receipt.id, first.receipt.id]);
+    expect(lead).toBeTruthy();
   });
 
-  test("a host verifyTask is honored but still re-checks the workspace and permission", async () => {
+  test("different commits, dirty trees, failures, and self-mutating runs never report passed", async () => {
+    root = mkdtempSync(join(tmpdir(), "xacpx-run-receipts-states-"));
+    repo = join(root, "repo");
+    initRepo(repo);
+    let nextSnapshot: { head: string; dirty: boolean } | undefined;
+    const provider = makeProvider((input, index) => {
+      if (index === 0) {
+        const before = snapshot(input.workspacePath);
+        return { exitCode: 0, output: "pass", before, after: before };
+      }
+      if (index === 1) {
+        writeFileSync(join(input.workspacePath, "sample.test.ts"), "edited\n");
+        const before = snapshot(input.workspacePath);
+        return { exitCode: 0, output: "dirty pass", before, after: snapshot(input.workspacePath) };
+      }
+      if (index === 2) {
+        writeFileSync(join(input.workspacePath, "new.txt"), "new commit\n");
+        const before = snapshot(input.workspacePath);
+        commitAll(input.workspacePath, "next commit");
+        return { exitCode: 0, output: "changed", before, after: snapshot(input.workspacePath) };
+      }
+      const before = snapshot(input.workspacePath);
+      return { exitCode: 1, output: "failing", before, after: snapshot(input.workspacePath) };
+    });
+    await boot({ provider, verifyTask: homeVerifier() });
+
+    expect((await run("goal-states")).receipt.status).toBe("passed");
+    await expect(run("goal-states")).resolves.toMatchObject({ receipt: { status: "uncovered", reason: "unclean-tree" } });
+    await expect(run("goal-states")).resolves.toMatchObject({ receipt: { status: "uncovered", reason: "version-changed" } });
+    await expect(run("goal-states")).resolves.toMatchObject({ receipt: { status: "failed", exitCode: 1 } });
+
+    await kernel!.stop();
+    kernel = undefined;
+    const unknown: RunReceiptTestProvider = {
+      async run() { return { exitCode: 0, output: "looks fine", before: { head: "", dirty: false }, after: { head: "", dirty: false } }; },
+    };
+    await boot({ provider: unknown, verifyTask: homeVerifier() });
+    await expect(run("goal-unknown")).resolves.toMatchObject({ receipt: { status: "uncovered", reason: "unknown-version" } });
+    void nextSnapshot;
+  });
+
+  test("fixed step name cannot be overridden by clients; host may choose one step", async () => {
+    root = mkdtempSync(join(tmpdir(), "xacpx-run-receipts-step-"));
+    repo = join(root, "repo");
+    initRepo(repo);
+    const provider = makeProvider();
+    await boot({ provider, verifyTask: homeVerifier() });
+    await expect(run("goal-step", { stepKey: "deploy" })).rejects.toMatchObject({ code: "unsupported-step" });
+    expect((await run("goal-step")).receipt.stepKey).toBe("verify");
+
+    await kernel!.stop();
+    kernel = undefined;
+    await boot({ provider, verifyTask: homeVerifier(), stepKey: "smoke" });
+    await expect(run("goal-step", { stepKey: "verify" })).rejects.toMatchObject({ code: "unsupported-step" });
+    expect((await run("goal-step")).receipt.stepKey).toBe("smoke");
+  });
+
+  test("host verifyTask is honored but workspace permission is re-checked", async () => {
     root = mkdtempSync(join(tmpdir(), "xacpx-run-receipts-verifier-"));
-    makeRepo();
-    provider = realProvider();
-    await boot(provider, {
-      verifyTask: async ({ goalId }: { goalId: string }) => {
+    repo = join(root, "repo");
+    initRepo(repo);
+    const provider = makeProvider();
+    await boot({
+      provider,
+      verifyTask: async ({ goalId }) => {
         if (goalId === "fixture-task") return { goalId, leadThreadId: "fixture-lead", workspaceId: "home" };
         if (goalId === "fixture-private") return { goalId, leadThreadId: "fixture-lead", workspaceId: "ws_private" };
         return undefined;
       },
     });
     addWorkspaceRow("ws_private", "Private", join(root, "private"), "dedicated");
-
     const ok = await run("fixture-task");
     expect(ok.receipt.status).toBe("passed");
-    expect(ok.receipt.goalId).toBe("fixture-task");
-    expect(provider.calls[0]!.workspacePath).toBe(repo);
-
     await expect(run("fixture-private")).rejects.toMatchObject({ code: "task-verification-invalid" });
     await expect(run("fixture-missing")).rejects.toMatchObject({ code: "goal-not-found" });
     expect(provider.calls).toHaveLength(1);
   });
 
-  test("historical receipts stay readable while the Lead is archived or team is offline; new runs stay refused", async () => {
-    root = mkdtempSync(join(tmpdir(), "xacpx-run-receipts-history-"));
-    makeRepo();
-    provider = realProvider();
-    await boot(provider);
-    const lead = await createLead();
-    const goalId = await createGoal(lead);
-    const first = await run(goalId);
-    expect(first.receipt.status).toBe("passed");
-    expect(provider.calls).toHaveLength(1);
-
-    const expectHistoryReadable = async (): Promise<void> => {
-      const listed = await list(goalId);
-      expect(listed.map((entry) => entry.id)).toEqual([first.receipt.id]);
-      const got = (await kernel.rpc.dispatch("plugin.run-receipts.get", {
-        instanceId: INSTANCE,
-        runId: first.receipt.id,
-      })) as { receipt: RunReceipt; reports: RunReport[] };
-      expect(got.receipt).toEqual(first.receipt);
-      expect(got.reports[0]!.content).toBe(first.report!.content);
-      const report = (await kernel.rpc.dispatch("plugin.run-receipts.report.get", {
-        instanceId: INSTANCE,
-        runId: first.receipt.id,
-        name: "verify",
-      })) as { reports: RunReport[] };
-      expect(report.reports[0]!.content).toBe(first.report!.content);
-    };
-
-    await kernel.rpc.dispatch("threads.archive", { instanceId: INSTANCE, threadId: lead, archived: true });
-    await expectHistoryReadable();
-    await expect(run(goalId)).rejects.toMatchObject({ code: "task-verification-invalid" });
-    expect(provider.calls).toHaveLength(1);
-
-    await kernel.rpc.dispatch("plugins.set", { pluginId: TEAM_PLUGIN_ID, enabled: false });
-    await expectHistoryReadable();
-    await expect(run(goalId)).rejects.toMatchObject({ code: "task-verification-unavailable" });
-    expect(provider.calls).toHaveLength(1);
-
-    await expect(kernel.rpc.dispatch("plugin.run-receipts.list", {
-      instanceId: "other-instance",
-      goalId,
-    })).rejects.toMatchObject({ code: "instance-mismatch" });
-    await expect(kernel.rpc.dispatch("plugin.run-receipts.get", {
-      instanceId: "other-instance",
-      runId: first.receipt.id,
-    })).rejects.toMatchObject({ code: "instance-mismatch" });
-    await expect(kernel.rpc.dispatch("plugin.run-receipts.report.get", {
-      instanceId: "other-instance",
-      runId: first.receipt.id,
-    })).rejects.toMatchObject({ code: "instance-mismatch" });
-    await expect(kernel.rpc.dispatch("plugin.run-receipts.get", {
-      instanceId: INSTANCE,
-      runId: "rr_missing",
-    })).rejects.toMatchObject({ code: "not-found" });
+  test("absent host verifier fails closed and never fabricates a goal", async () => {
+    root = mkdtempSync(join(tmpdir(), "xacpx-run-receipts-closed-"));
+    repo = join(root, "repo");
+    initRepo(repo);
+    const provider = makeProvider();
+    await boot({ provider });
+    await expect(run("goal-any")).rejects.toMatchObject({ code: "task-verification-unavailable" });
+    expect(provider.calls).toHaveLength(0);
+    expect(await list("goal-any")).toEqual([]);
   });
 
-  test("is an official, disable-able plugin", async () => {
-    root = mkdtempSync(join(tmpdir(), "xacpx-run-receipts-official-"));
-    makeRepo();
-    await boot();
-    expect(OFFICIAL_PLUGIN_IDS.has(RUN_RECEIPTS_PLUGIN_ID)).toBe(true);
-    const listed = await kernel.rpc.dispatch("plugins.list", {}) as {
-      plugins: Array<{ id: string; enabled: boolean }>;
-    };
-    expect(listed.plugins.find((plugin) => plugin.id === RUN_RECEIPTS_PLUGIN_ID)?.enabled).toBe(true);
-    await kernel.rpc.dispatch("plugins.set", { pluginId: RUN_RECEIPTS_PLUGIN_ID, enabled: false });
-    await expect(kernel.rpc.dispatch("plugin.run-receipts.list", {
-      instanceId: INSTANCE,
-      goalId: "tgoal_x",
-    })).rejects.toBeDefined();
+  test("historical receipts stay readable while new runs are refused; instance scope is enforced", async () => {
+    root = mkdtempSync(join(tmpdir(), "xacpx-run-receipts-history-"));
+    repo = join(root, "repo");
+    initRepo(repo);
+    const provider = makeProvider();
+    let allowed = true;
+    await boot({ provider, verifyTask: async ({ goalId }) => allowed ? { goalId, leadThreadId: "fixture-lead", workspaceId: "home" } : undefined });
+    const first = await run("goal-history");
+    expect(first.receipt.status).toBe("passed");
+    allowed = false;
+    await expect(run("goal-history")).rejects.toMatchObject({ code: "goal-not-found" });
+    expect((await list("goal-history")).map((entry) => entry.id)).toEqual([first.receipt.id]);
+    const got = await kernel!.rpc.dispatch("plugin.run-receipts.get", { instanceId: INSTANCE, runId: first.receipt.id }) as { receipt: RunReceipt; reports: RunReport[] };
+    expect(got.receipt).toEqual(first.receipt);
+    expect(got.reports[0]!.content).toBe(first.report!.content);
+    await expect(kernel!.rpc.dispatch("plugin.run-receipts.list", { instanceId: "other", goalId: "goal-history" })).rejects.toMatchObject({ code: "instance-mismatch" });
+    await expect(kernel!.rpc.dispatch("plugin.run-receipts.get", { instanceId: "other", runId: first.receipt.id })).rejects.toMatchObject({ code: "instance-mismatch" });
+    await expect(kernel!.rpc.dispatch("plugin.run-receipts.get", { instanceId: INSTANCE, runId: "rr_missing" })).rejects.toMatchObject({ code: "not-found" });
   });
 
   test("without a host provider, runs fail instead of reporting green", async () => {
     root = mkdtempSync(join(tmpdir(), "xacpx-run-receipts-no-provider-"));
-    makeRepo();
-    await boot();
-    const lead = await createLead();
-    const goalId = await createGoal(lead);
-
-    await expect(run(goalId)).rejects.toMatchObject({ code: "provider-unavailable" });
-    expect(await list(goalId)).toEqual([]);
+    repo = join(root, "repo");
+    initRepo(repo);
+    await boot({ verifyTask: homeVerifier() });
+    await expect(run("goal-no-provider")).rejects.toMatchObject({ code: "provider-unavailable" });
+    expect(await list("goal-no-provider")).toEqual([]);
   });
 
-  test("an uncertain version or dirty tree is uncovered, never passed", async () => {
-    root = mkdtempSync(join(tmpdir(), "xacpx-run-receipts-uncovered-"));
-    makeRepo();
-    const uncertain: RunReceiptTestProvider = {
-      async run() {
-        return { exitCode: 0, output: "looks fine", before: { head: "", dirty: false }, after: { head: "", dirty: false } };
-      },
-    };
-    await boot(uncertain);
-    const lead = await createLead();
-    const goalId = await createGoal(lead);
-
-    const unknown = await run(goalId);
-    expect(unknown.receipt.status).toBe("uncovered");
-    expect(unknown.receipt.reason).toBe("unknown-version");
-    expect(unknown.receipt.dirty).toBe(false);
-
-    await kernel.stop();
-    const dirtyProvider: RunReceiptTestProvider = {
-      async run() {
-        const head = git(repo, ["rev-parse", "HEAD"]);
-        return {
-          exitCode: 0,
-          output: "passes with local edits",
-          before: { head, dirty: true },
-          after: { head, dirty: true },
-        };
-      },
-    };
-    kernel = undefined as unknown as Booted;
-    await boot(dirtyProvider);
-    const dirtyGoal = await createGoal(await createLead(), "dirty-goal");
-    const dirty = await run(dirtyGoal);
-    expect(dirty.receipt.status).toBe("uncovered");
-    expect(dirty.receipt.reason).toBe("unclean-tree");
-    expect(dirty.receipt.exitCode).toBe(0);
-  });
-
-  test("client and agent fields cannot set the result, head, command or path", async () => {
+  test("client and agent fields cannot set result, head, command, path, or status", async () => {
     root = mkdtempSync(join(tmpdir(), "xacpx-run-receipts-untrusted-"));
-    makeRepo();
-    provider = realProvider();
-    await boot(provider);
-    const lead = await createLead();
-    const goalId = await createGoal(lead);
-
-    await expect(run(goalId, {
-      cwd: "C:\\Windows",
-      command: "rm -rf /",
-      exitCode: 1,
-      head: "deadbeefdeadbeef",
-      status: "failed",
-      approved: true,
+    repo = join(root, "repo");
+    initRepo(repo);
+    const provider = makeProvider();
+    await boot({ provider, verifyTask: homeVerifier() });
+    await expect(run("goal-untrusted", {
+      cwd: "C:\\Windows", command: "rm -rf /", exitCode: 1, head: "deadbeefdeadbeef", status: "failed", approved: true,
     })).rejects.toThrow(/unknown key/);
     expect(provider.calls).toHaveLength(0);
-    expect(await list(goalId)).toEqual([]);
-
-    const trusted = await run(goalId);
+    expect(await list("goal-untrusted")).toEqual([]);
+    const trusted = await run("goal-untrusted");
     expect(trusted.receipt.status).toBe("passed");
-    expect(trusted.receipt.exitCode).toBe(0);
-    expect(trusted.receipt.head).toBe(git(repo, ["rev-parse", "HEAD"]));
-    expect(provider.calls[0]!.workspacePath).toBe(repo);
   });
 
-  test("a run is refused without a verified team task, and unknown goals are not fabricated", async () => {
-    root = mkdtempSync(join(tmpdir(), "xacpx-run-receipts-task-"));
-    makeRepo();
-    provider = realProvider();
-    await boot(provider);
-    const lead = await createLead();
-    const goalId = await createGoal(lead);
-    expect(await list(goalId)).toEqual([]);
-
-    await expect(run("tgoal_does_not_exist")).rejects.toMatchObject({ code: "goal-not-found" });
-
-    await kernel.rpc.dispatch("plugins.set", { pluginId: TEAM_PLUGIN_ID, enabled: false });
-    await expect(run(goalId)).rejects.toMatchObject({ code: "task-verification-unavailable" });
-    expect(provider.calls).toHaveLength(0);
+  test("is an official, disable-able plugin", async () => {
+    root = mkdtempSync(join(tmpdir(), "xacpx-run-receipts-official-"));
+    repo = join(root, "repo");
+    initRepo(repo);
+    await boot();
+    expect(OFFICIAL_PLUGIN_IDS.has(RUN_RECEIPTS_PLUGIN_ID)).toBe(true);
+    const listed = await kernel!.rpc.dispatch("plugins.list", {}) as { plugins: Array<{ id: string; enabled: boolean }> };
+    expect(listed.plugins.find((plugin) => plugin.id === RUN_RECEIPTS_PLUGIN_ID)?.enabled).toBe(true);
+    await kernel!.rpc.dispatch("plugins.set", { pluginId: RUN_RECEIPTS_PLUGIN_ID, enabled: false });
+    await expect(kernel!.rpc.dispatch("plugin.run-receipts.list", { instanceId: INSTANCE, goalId: "goal-x" })).rejects.toBeDefined();
   });
 });

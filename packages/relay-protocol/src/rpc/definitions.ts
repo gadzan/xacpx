@@ -12,6 +12,8 @@ import {
   runtimeStatusSchema,
   seqSchema,
   switchTargetSchema,
+  teamDispatchSchema,
+  teamMemberSchema,
   threadEventSchema,
   threadKindSchema,
   threadSchema,
@@ -203,6 +205,42 @@ const turnsInput = {
     memberTurnId: idSchema.optional(),
     attempt: revisionSchema.optional(),
     cursor: seqSchema.optional(),
+    limit: limitSchema.optional(),
+  }),
+};
+
+const teamInputs = {
+  membersList: s.object({ instanceId: idSchema, leadThreadId: idSchema }),
+  membersCreate: s.object({
+    instanceId: idSchema,
+    leadThreadId: idSchema,
+    label: s.string().max(500).optional(),
+    agent: idSchema.optional(),
+    model: s.string().min(1).max(200).optional(),
+    effort: s.string().min(1).max(100).optional(),
+  }),
+  membersAttach: s.object({
+    instanceId: idSchema,
+    leadThreadId: idSchema,
+    memberThreadId: idSchema,
+    label: s.string().max(500).optional(),
+  }),
+  membersDetach: s.object({
+    instanceId: idSchema,
+    leadThreadId: idSchema,
+    memberThreadId: idSchema,
+    stopActiveTurn: s.boolean().optional(),
+  }),
+  membersDispatch: s.refine(s.object({
+    instanceId: idSchema,
+    leadThreadId: idSchema,
+    memberThreadIds: s.array(idSchema).min(1).max(20),
+    text: s.string().min(1).max(100_000),
+    requestId: idSchema,
+  }), (value) => value.text.trim().length > 0 && new Set(value.memberThreadIds).size === value.memberThreadIds.length, "dispatch requires non-blank text and unique member threads"),
+  dispatchesList: s.object({
+    instanceId: idSchema,
+    leadThreadId: idSchema,
     limit: limitSchema.optional(),
   }),
 };
@@ -417,6 +455,29 @@ export const CORE_RPCS = {
     security: s.enum("none", "password", "token"),
   })),
   "desktop.close": defineRpc("desktop.close", "desktop", s.object({ instanceId: idSchema, streamId: idSchema }), ok()),
+
+  "team.members.list": defineRpc("team.members.list", "team", teamInputs.membersList, s.object({
+    members: s.array(teamMemberSchema).max(200),
+    dispatches: s.array(teamDispatchSchema).max(200),
+  })),
+  "team.members.create": defineRpc("team.members.create", "team", teamInputs.membersCreate, s.object({
+    member: teamMemberSchema,
+    thread: threadSchema,
+  })),
+  "team.members.attach": defineRpc("team.members.attach", "team", teamInputs.membersAttach, s.object({
+    member: teamMemberSchema,
+    alreadyMember: s.boolean(),
+  })),
+  "team.members.detach": defineRpc("team.members.detach", "team", teamInputs.membersDetach, s.object({
+    detached: s.boolean(),
+    stoppedTurnId: idSchema.optional(),
+  })),
+  "team.members.dispatch": defineRpc("team.members.dispatch", "team", teamInputs.membersDispatch, s.object({
+    dispatches: s.array(teamDispatchSchema).max(200),
+  })),
+  "team.dispatches.list": defineRpc("team.dispatches.list", "team", teamInputs.dispatchesList, s.object({
+    dispatches: s.array(teamDispatchSchema).max(200),
+  })),
 
   "plugins.list": defineRpc("plugins.list", "plugins", s.object({}), s.object({ plugins: s.array(pluginManifestSchema).max(500) })),
   "plugins.set": defineRpc("plugins.set", "plugins", s.object({

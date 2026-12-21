@@ -54,6 +54,12 @@ const validInputs: Record<CoreRpcName, unknown> = {
   "terminal.close": { instanceId: "i1", terminalId: "term1" },
   "desktop.open": { instanceId: "i1" },
   "desktop.close": { instanceId: "i1", streamId: "s1" },
+  "team.members.list": { instanceId: "i1", leadThreadId: "t1" },
+  "team.members.create": { instanceId: "i1", leadThreadId: "t1", label: "Worker", agent: "codex" },
+  "team.members.attach": { instanceId: "i1", leadThreadId: "t1", memberThreadId: "t2" },
+  "team.members.detach": { instanceId: "i1", leadThreadId: "t1", memberThreadId: "t2", stopActiveTurn: true },
+  "team.members.dispatch": { instanceId: "i1", leadThreadId: "t1", memberThreadIds: ["t2"], text: "do it", requestId: "req-1" },
+  "team.dispatches.list": { instanceId: "i1", leadThreadId: "t1", limit: 10 },
   "plugins.list": {},
   "plugins.set": { pluginId: "acme", enabled: true, config: { nested: [1, true] } },
   "settings.get": { scope: "user", key: "theme" },
@@ -83,6 +89,11 @@ const invalidInputs: Array<[CoreRpcName, unknown]> = [
   ["files.write", { instanceId: "i1", path: "/repo/a.ts", content: "x".repeat(1_000_001) }],
   ["terminal.input", { instanceId: "i1", terminalId: "term1", dataBase64: "***" }],
   ["terminal.resize", { instanceId: "i1", terminalId: "term1", cols: 501, rows: 24 }],
+  ["team.members.dispatch", { instanceId: "i1", leadThreadId: "t1", memberThreadIds: ["t2"], text: "   ", requestId: "req-1" }],
+  ["team.members.dispatch", { instanceId: "i1", leadThreadId: "t1", memberThreadIds: ["t2", "t2"], text: "go", requestId: "req-1" }],
+  ["team.members.dispatch", { instanceId: "i1", leadThreadId: "t1", memberThreadIds: [], text: "go", requestId: "req-1" }],
+  ["team.dispatches.list", { instanceId: "i1", leadThreadId: "t1", limit: 201 }],
+  ["team.members.create", { instanceId: "i1", leadThreadId: "t1", label: "x".repeat(501) }],
   ["plugins.set", { pluginId: "Bad_Id", enabled: true }],
   ["settings.get", { scope: "instance" }],
   ["settings.update", { scope: "instance", key: "theme", value: "dark" }],
@@ -120,8 +131,8 @@ describe("core RPC definitions", () => {
     }] });
   });
 
-  test("declares exactly 50 RPCs across 13 domains", () => {
-    expect(CORE_RPC_NAMES).toHaveLength(50);
+  test("declares exactly 56 RPCs across 14 domains", () => {
+    expect(CORE_RPC_NAMES).toHaveLength(56);
     const counts: Record<string, number> = {};
     for (const name of CORE_RPC_NAMES) {
       const domain = CORE_RPCS[name].domain;
@@ -139,6 +150,7 @@ describe("core RPC definitions", () => {
       files: 3,
       terminal: 4,
       desktop: 2,
+      team: 6,
       plugins: 2,
       settings: 2,
     });
