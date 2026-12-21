@@ -192,6 +192,10 @@ export class TeamService extends Service implements TeamToolsHost {
       for (const dispose of this.disposers.splice(0).reverse()) dispose();
       this.replyInFlight.clear();
     }, "team-service");
+    const staleTerminal = this.reconcileTerminalDispatchesSync();
+    if (staleTerminal.length > 0) {
+      void this.deliverTerminalReplies(staleTerminal).catch((error) => this.ctx.logger.debug(error));
+    }
   }
 
   private threadsPlugin(): ThreadsPlugin {
@@ -386,8 +390,10 @@ export class TeamService extends Service implements TeamToolsHost {
     register("team.dispatches.list", (input) => this.listDispatchesRpc(input));
   }
 
-  private listMembersRpc(input: CoreRpcInput<"team.members.list">): CoreRpcOutput<"team.members.list"> {
+  private async listMembersRpc(input: CoreRpcInput<"team.members.list">): Promise<CoreRpcOutput<"team.members.list">> {
     const instanceId = this.requireRequestInstance(input.instanceId);
+    this.withDb((db) => this.requireLeadRow(db, instanceId, input.leadThreadId));
+    await this.sweepTerminalDispatches({ leadThreadId: input.leadThreadId });
     return this.withDb((db) => {
       this.requireLeadRow(db, instanceId, input.leadThreadId);
       return {
@@ -566,7 +572,7 @@ export class TeamService extends Service implements TeamToolsHost {
     if (!existing) return { detached: false };
     let stoppedTurnId: string | undefined;
     if (input.stopActiveTurn) {
-      stoppedTurnId = await this.cancelActiveMemberTurn(input.memberThreadId);
+      stoppedTurnId = await this.cancelMemberTeamTurns(input.leadThreadId, input.memberThreadId);
     }
     const removed = this.withDb((db) => {
       const row = this.memberRow(db, input.leadThreadId, input.memberThreadId);
@@ -583,21 +589,29 @@ export class TeamService extends Service implements TeamToolsHost {
     return { detached: true, ...(stoppedTurnId ? { stoppedTurnId } : {}) };
   }
 
-  private async cancelActiveMemberTurn(memberThreadId: string): Promise<string | undefined> {
-    const active = this.withDb((db) => db.get<{ id: string }>(
-      `SELECT id FROM turns WHERE thread_id = ? AND status NOT IN ('completed', 'failed', 'cancelled', 'indeterminate')
-       ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'waiting-human' THEN 1 WHEN 'routing' THEN 2 ELSE 3 END,
-                created_at DESC, id DESC LIMIT 1`,
-      [memberThreadId],
+  private async cancelMemberTeamTurns(leadThreadId: string, memberThreadId: string): Promise<string | undefined> {
+    const pending = this.withDb((db) => db.all<TeamDispatchRow & { turn_id: string }>(
+      `SELECT d.*, t.id AS turn_id FROM team_dispatches d
+       JOIN turns t ON t.id = d.member_turn_id
+       WHERE d.lead_thread_id = ? AND d.member_thread_id = ?
+         AND d.status NOT IN ('completed', 'failed', 'stopped')
+         AND t.status NOT IN ('completed', 'failed', 'cancelled', 'indeterminate')
+       ORDER BY CASE t.status WHEN 'running' THEN 0 WHEN 'waiting-human' THEN 1 WHEN 'routing' THEN 2 ELSE 3 END,
+                d.created_at ASC, d.id ASC`,
+      [leadThreadId, memberThreadId],
     ));
-    if (!active) return undefined;
     const threads = this.threadsPlugin();
-    if (threads.scheduler) {
-      await threads.scheduler.cancel(active.id);
-    } else {
-      threads.core.cancel(active.id, "detached from team");
+    const cancelled: TeamDispatchRow[] = [];
+    for (const row of pending) {
+      if (threads.scheduler) {
+        await threads.scheduler.cancel(row.member_turn_id!);
+      } else {
+        threads.core.cancel(row.member_turn_id!, "detached from team");
+      }
+      await this.handleTerminalDispatch(row.id, "stopped", {});
+      cancelled.push(row);
     }
-    return active.id;
+    return cancelled[0]?.member_turn_id ?? undefined;
   }
 
   private async dispatchRpc(input: CoreRpcInput<"team.members.dispatch">): Promise<CoreRpcOutput<"team.members.dispatch">> {
@@ -613,8 +627,10 @@ export class TeamService extends Service implements TeamToolsHost {
     return { dispatches: result };
   }
 
-  private listDispatchesRpc(input: CoreRpcInput<"team.dispatches.list">): CoreRpcOutput<"team.dispatches.list"> {
+  private async listDispatchesRpc(input: CoreRpcInput<"team.dispatches.list">): Promise<CoreRpcOutput<"team.dispatches.list">> {
     const instanceId = this.requireRequestInstance(input.instanceId);
+    this.withDb((db) => this.requireLeadRow(db, instanceId, input.leadThreadId));
+    await this.sweepTerminalDispatches({ leadThreadId: input.leadThreadId });
     return this.withDb((db) => {
       this.requireLeadRow(db, instanceId, input.leadThreadId);
       return { dispatches: this.dispatchRows(db, input.leadThreadId, input.limit ?? 50).map(toTeamDispatch) };
@@ -769,6 +785,78 @@ export class TeamService extends Service implements TeamToolsHost {
     if (updated) this.emitTeamEvent(updated.lead_thread_id, "team.dispatch.updated", { dispatch: toTeamDispatch(updated) });
   }
 
+  private transitionDispatchInDb(
+    db: DbSession,
+    dispatchId: string,
+    dispatchStatus: TeamDispatchStatus,
+    outcome: { resultSummary?: string; error?: string } = {},
+  ): { row?: TeamDispatchRow; changed: boolean } {
+    const row = this.dispatchRow(db, dispatchId);
+    if (!row) return { changed: false };
+    if (isTerminalDispatch(row.status)) return { row, changed: false };
+    const resultSummary = dispatchStatus === "completed" ? outcome.resultSummary : undefined;
+    const errorText = dispatchStatus === "failed" || dispatchStatus === "stopped"
+      ? (outcome.error ?? (dispatchStatus === "stopped" ? "member turn stopped" : "member turn failed"))
+      : undefined;
+    const updated = db.run(
+      `UPDATE team_dispatches SET status = ?, result_summary = ?, error = ?, updated_at = ?
+       WHERE id = ? AND status NOT IN ('completed', 'failed', 'stopped')`,
+      [dispatchStatus, resultSummary ?? null, errorText ?? null, now(), row.id],
+    );
+    return { row: this.dispatchRow(db, row.id), changed: Number(updated.changes) === 1 };
+  }
+
+  /** Authoritative DB reconciliation for dispatches whose member turn is already terminal. */
+  private reconcileTerminalDispatchesSync(scope: { leadThreadId?: string; memberThreadId?: string } = {}): TeamDispatchRow[] {
+    const clauses = ["d.member_turn_id IS NOT NULL", "d.status NOT IN ('completed', 'failed', 'stopped')",
+      "t.status IN ('completed', 'failed', 'cancelled', 'indeterminate')"];
+    const params: string[] = [];
+    if (scope.leadThreadId) { clauses.push("d.lead_thread_id = ?"); params.push(scope.leadThreadId); }
+    if (scope.memberThreadId) { clauses.push("d.member_thread_id = ?"); params.push(scope.memberThreadId); }
+    let changed: TeamDispatchRow[] = [];
+    let terminal: TeamDispatchRow[] = [];
+    this.withDb((db) => {
+      const rows = db.all<TeamDispatchRow & { turn_status: string }>(
+        `SELECT d.*, t.status AS turn_status FROM team_dispatches d
+         JOIN turns t ON t.id = d.member_turn_id
+         WHERE ${clauses.join(" AND ")}
+         ORDER BY d.created_at ASC, d.id ASC`, params,
+      );
+      for (const row of rows) {
+        const status = dispatchStatusForTurn(row.turn_status);
+        if (!status) continue;
+        const outcome = this.terminalOutcomeFromDb(db, row.member_turn_id!);
+        const transitioned = this.transitionDispatchInDb(db, row.id, status, outcome);
+        if (!transitioned.row) continue;
+        terminal.push(transitioned.row);
+        if (transitioned.changed) changed.push(transitioned.row);
+      }
+    }, "immediate");
+    for (const row of changed) this.emitTeamEvent(row.lead_thread_id, "team.dispatch.updated", { dispatch: toTeamDispatch(row) });
+    return terminal;
+  }
+
+  private async sweepTerminalDispatches(scope: { leadThreadId?: string; memberThreadId?: string } = {}): Promise<void> {
+    await this.deliverTerminalReplies(this.reconcileTerminalDispatchesSync(scope));
+  }
+
+  private async deliverTerminalReplies(rows: readonly TeamDispatchRow[]): Promise<void> {
+    for (const row of rows) {
+      if (row.source !== "lead_tool" || row.reply_delivered_at) continue;
+      await this.ensureReplyDelivery(row);
+    }
+  }
+
+  private ensureReplyDelivery(row: TeamDispatchRow): Promise<void> {
+    const existing = this.replyInFlight.get(row.id);
+    if (existing) return existing;
+    const task = this.deliverMemberReply(row).finally(() => {
+      if (this.replyInFlight.get(row.id) === task) this.replyInFlight.delete(row.id);
+    });
+    this.replyInFlight.set(row.id, task);
+    return task;
+  }
+
   private resolveDispatchForTurn(db: DbSession, turnId: string, threadId: string): TeamDispatchRow | undefined {
     let row = db.get<TeamDispatchRow>(
       "SELECT * FROM team_dispatches WHERE member_turn_id = ? AND member_thread_id = ?",
@@ -819,6 +907,14 @@ export class TeamService extends Service implements TeamToolsHost {
       const reason = cleanText(payload.reason);
       return reason ? { error: reason } : {};
     }
+    const cancelled = db.get<{ payload_json: string }>(
+      "SELECT payload_json FROM events WHERE turn_id = ? AND kind = 'turn.cancelled' ORDER BY seq DESC LIMIT 1",
+      [turnId],
+    );
+    if (cancelled) {
+      const reason = cleanText(parseJsonRecord(cancelled.payload_json).reason);
+      return reason ? { error: reason } : {};
+    }
     return {};
   }
 
@@ -827,42 +923,16 @@ export class TeamService extends Service implements TeamToolsHost {
     dispatchStatus: TeamDispatchStatus,
     outcome: { resultSummary?: string; error?: string } = {},
   ): Promise<void> {
-    let terminalRow: TeamDispatchRow | undefined;
-    let changed = false;
-    this.withDb((db) => {
-      let row = this.dispatchRow(db, dispatchId);
-      if (!row) return;
-      if (isTerminalDispatch(row.status)) {
-        terminalRow = row;
-        return;
-      }
-      const resultSummary = dispatchStatus === "completed" ? outcome.resultSummary : undefined;
-      const errorText = dispatchStatus === "failed" || dispatchStatus === "stopped"
-        ? (outcome.error ?? (dispatchStatus === "stopped" ? "member turn stopped" : "member turn failed"))
-        : undefined;
-      const timestamp = now();
-      const updated = db.run(
-        `UPDATE team_dispatches SET status = ?, result_summary = ?, error = ?, updated_at = ?
-         WHERE id = ? AND status NOT IN ('completed', 'failed', 'stopped')`,
-        [dispatchStatus, resultSummary ?? null, errorText ?? null, timestamp, row.id],
-      );
-      if (Number(updated.changes) === 1) {
-        changed = true;
-        terminalRow = this.dispatchRow(db, row.id);
-      } else {
-        terminalRow = this.dispatchRow(db, row.id);
-      }
-    }, "immediate");
-    if (!terminalRow) return;
-    if (changed) this.emitTeamEvent(terminalRow.lead_thread_id, "team.dispatch.updated", { dispatch: toTeamDispatch(terminalRow) });
-    if (terminalRow.source === "lead_tool" && !terminalRow.reply_delivered_at) {
-      const row = terminalRow;
-      let task = this.replyInFlight.get(row.id);
-      if (!task) {
-        task = this.deliverMemberReply(row).finally(() => this.replyInFlight.delete(row.id));
-        this.replyInFlight.set(row.id, task);
-      }
-      await task;
+    const transitioned = this.withDb(
+      (db) => this.transitionDispatchInDb(db, dispatchId, dispatchStatus, outcome),
+      "immediate",
+    );
+    if (!transitioned.row) return;
+    if (transitioned.changed) {
+      this.emitTeamEvent(transitioned.row.lead_thread_id, "team.dispatch.updated", { dispatch: toTeamDispatch(transitioned.row) });
+    }
+    if (transitioned.row.source === "lead_tool" && !transitioned.row.reply_delivered_at) {
+      await this.ensureReplyDelivery(transitioned.row);
     }
   }
 
@@ -965,9 +1035,11 @@ export class TeamService extends Service implements TeamToolsHost {
         } else if (action === "turn.failed") {
           const reason = cleanText(payload.reason);
           await this.handleTerminalDispatch(dispatch.id, "failed", reason ? { error: reason } : {});
-        } else if (action === "turn.cancelled" || action === "work.cancelled") {
+        } else if (action === "turn.cancelled" || action === "work.cancelled" || action === "turn.queue.cancelled") {
           await this.handleTerminalDispatch(dispatch.id, "stopped", {});
         }
+      } else if (event.kind === "trace" && (payload.action === "work.cancelled" || payload.action === "turn.queue.cancelled")) {
+        await this.handleTerminalDispatch(dispatch.id, "stopped", {});
       } else if (event.kind === "interaction") {
         const status = typeof payload.status === "string" ? payload.status : "";
         if (status === "open") {
@@ -1078,6 +1150,7 @@ export class TeamService extends Service implements TeamToolsHost {
       if (!thread) return undefined;
       if (thread.archived === 1 || parseJsonRecord(thread.policy_json).status === "deleting") return undefined;
       if (thread.usage === TEAM_INTERNAL_USAGE) return undefined;
+      if (db.get<{ id: string }>("SELECT id FROM team_members WHERE member_thread_id = ? LIMIT 1", [thread.id])) return undefined;
       const policy = parseJsonRecord(thread.policy_json);
       if (recordValue(policy.settings).teamMode === false) return undefined;
       const policyInstance = this.normalizeInstance(typeof policy.instanceId === "string" ? policy.instanceId : undefined)
@@ -1170,6 +1243,7 @@ export class TeamService extends Service implements TeamToolsHost {
         if (!row) return false;
         if (row.archived === 1 || parseJsonRecord(row.policy_json).status === "deleting") return false;
         if (row.usage === TEAM_INTERNAL_USAGE) return false;
+        if (db.get<{ id: string }>("SELECT id FROM team_members WHERE member_thread_id = ? LIMIT 1", [row.id])) return false;
         const policy = parseJsonRecord(row.policy_json);
         if (recordValue(policy.settings).teamMode === false) return false;
         const policyInstance = this.normalizeInstance(typeof policy.instanceId === "string" ? policy.instanceId : undefined)
@@ -1200,7 +1274,7 @@ export class TeamService extends Service implements TeamToolsHost {
   ): Promise<unknown> {
     const instanceId = context.instanceId;
     if (name === "list_members") {
-      const listed = this.listMembersRpc({ instanceId, leadThreadId: context.leadThreadId });
+      const listed = await this.listMembersRpc({ instanceId, leadThreadId: context.leadThreadId });
       return { leadThreadId: context.leadThreadId, ...listed };
     }
     if (name === "create_worker") {
@@ -1240,18 +1314,25 @@ export class TeamService extends Service implements TeamToolsHost {
       return { dispatches };
     }
     if (name === "read_member") {
-      return this.readMember(context, args);
+      return await this.readMember(context, args);
     }
     throw new RpcError("team-tool-denied", `unknown team tool: ${String(name)}`);
   }
 
-  private readMember(
+  private async readMember(
     context: TeamToolContext,
     args: { [key: string]: unknown },
-  ): Record<string, unknown> {
+  ): Promise<Record<string, unknown>> {
     const memberThreadId = String(args.memberThreadId ?? "");
     const afterSeq = typeof args.afterSeq === "number" ? args.afterSeq : 0;
     const limit = typeof args.limit === "number" ? args.limit : 50;
+    this.withDb((db) => {
+      this.requireLeadRow(db, context.instanceId, context.leadThreadId);
+      if (!this.memberRow(db, context.leadThreadId, memberThreadId)) {
+        throw new RpcError("team-member-not-in-team", "thread is not a member of this lead");
+      }
+    });
+    await this.sweepTerminalDispatches({ leadThreadId: context.leadThreadId, memberThreadId });
     return this.withDb((db) => {
       this.requireLeadRow(db, context.instanceId, context.leadThreadId);
       const member = this.memberRow(db, context.leadThreadId, memberThreadId);
@@ -1293,4 +1374,3 @@ export class TeamService extends Service implements TeamToolsHost {
     });
   }
 }
-

@@ -11,6 +11,18 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 const argv = process.argv.slice(2);
 const tracePath = argv.find((arg) => !arg.startsWith("--"));
 const sessions = new Map();
+let selectedModel = "mock-default";
+let selectedEffort = "low";
+const configOptions = () => [
+  {
+    id: "model", name: "Model", type: "select", category: "model", currentValue: selectedModel,
+    options: [{ value: "mock-default", name: "Mock Default" }, { value: "mock-model", name: "Mock Model" }],
+  },
+  {
+    id: "effort", name: "Reasoning effort", type: "select", category: "thought_level", currentValue: selectedEffort,
+    options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }],
+  },
+];
 const pending = new Map();
 const clientPending = new Map();
 let clientRequestSeq = 1000;
@@ -150,6 +162,44 @@ async function handlePrompt(id, params) {
       respond(id, { sessionId, stopReason: "end_turn" });
       return;
     }
+    const holdFlow = /RUN_TEAM_HOLD_FLOW(?::([^\n]+))?/.exec(text);
+    if (holdFlow) {
+      const label = (holdFlow[1] || "Hold Worker").trim();
+      const created = await callTeamTool(sessionId, "create_worker", { label }, "create-hold");
+      const memberThreadId = created?.json?.thread?.id ?? created?.json?.member?.memberThreadId;
+      const dispatched = memberThreadId ? await callTeamTool(sessionId, "send_to_member", {
+        memberThreadId, text: "worker-task: HOLD_WORKER",
+      }, "dispatch-hold") : undefined;
+      emitText(sessionId, `lead-dispatched-hold:${memberThreadId ?? "none"}:${dispatched?.json?.dispatches?.[0]?.id ?? "none"}`);
+      respond(id, { sessionId, stopReason: "end_turn" });
+      return;
+    }
+    const queueFlow = /RUN_TEAM_QUEUE_FLOW(?::([^\n]+))?/.exec(text);
+    if (queueFlow) {
+      const label = (queueFlow[1] || "Queue Worker").trim();
+      const created = await callTeamTool(sessionId, "create_worker", { label }, "create-queue");
+      const memberThreadId = created?.json?.thread?.id ?? created?.json?.member?.memberThreadId;
+      let first;
+      let second;
+      if (memberThreadId) {
+        first = await callTeamTool(sessionId, "send_to_member", {
+          memberThreadId, text: "worker-task: HOLD_WORKER first",
+        }, "dispatch-queue-1");
+        second = await callTeamTool(sessionId, "send_to_member", {
+          memberThreadId, text: "worker-task: HOLD_WORKER second",
+        }, "dispatch-queue-2");
+      }
+      emitText(sessionId, `lead-queued:${memberThreadId ?? "none"}:${first?.json?.dispatches?.[0]?.id ?? "none"}:${second?.json?.dispatches?.[0]?.id ?? "none"}`);
+      respond(id, { sessionId, stopReason: "end_turn" });
+      return;
+    }
+    const readFlow = /READ_TEAM_MEMBER:([^\s]+)/.exec(text);
+    if (readFlow) {
+      const read = await callTeamTool(sessionId, "read_member", { memberThreadId: readFlow[1] }, "read-heal");
+      emitText(sessionId, `lead-read:${JSON.stringify(read?.json?.dispatches?.map((entry) => [entry.id, entry.status]) ?? read ?? null)}`);
+      respond(id, { sessionId, stopReason: "end_turn" });
+      return;
+    }
     const failFlow = /RUN_TEAM_FAIL_FLOW(?::([^\n]+))?/.exec(text);
     if (failFlow) {
       const label = (failFlow[1] || "Fail Worker").trim();
@@ -227,8 +277,8 @@ rl.on("line", (line) => {
       const sessionId = typeof params?.sessionId === "string" ? params.sessionId : `mock-${randomUUID()}`;
       const session = sessionOf(sessionId);
       if (Array.isArray(params?.mcpServers)) session.mcpServers = params.mcpServers;
-      trace({ event: method, sessionId, mcpServers: redactServers(session.mcpServers) });
-      respond(id, { sessionId, configOptions: [] });
+      trace({ event: method, sessionId, mcpServers: redactServers(session.mcpServers), model: selectedModel, effort: selectedEffort });
+      respond(id, { sessionId, configOptions: configOptions() });
       break;
     }
     case "session/prompt": {
@@ -248,11 +298,17 @@ rl.on("line", (line) => {
       break;
     }
     case "session/set_mode":
+      respond(id, {});
+      break;
     case "session/set_model":
+      if (typeof params?.modelId === "string") selectedModel = params.modelId;
+      trace({ event: "session/set_model", sessionId: params?.sessionId, modelId: params?.modelId });
       respond(id, {});
       break;
     case "session/set_config_option":
-      respond(id, { configOptions: [] });
+      if (params?.configId === "effort" && typeof params?.value === "string") selectedEffort = params.value;
+      trace({ event: "session/set_config_option", sessionId: params?.sessionId, configId: params?.configId, value: params?.value });
+      respond(id, { configOptions: configOptions() });
       break;
     case "session/list":
       respond(id, { sessions: [], nextCursor: null });

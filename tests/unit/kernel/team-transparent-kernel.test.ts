@@ -52,8 +52,8 @@ async function waitFor<T>(read: () => T | undefined | Promise<T | undefined>, la
 
 let tracePath = "";
 
-async function boot(options: { scheduler?: boolean; permissionMode?: "approve-all" | "approve-reads" } = {}): Promise<BootedXacpxKernel> {
-  root = mkdtempSync(join(tmpdir(), "xacpx-team-transparent-"));
+async function boot(options: { scheduler?: boolean; permissionMode?: "approve-all" | "approve-reads"; root?: string } = {}): Promise<BootedXacpxKernel> {
+  root = options.root ?? mkdtempSync(join(tmpdir(), "xacpx-team-transparent-"));
   const home = join(root, "home");
   mkdirSync(home, { recursive: true });
   tracePath = join(root, "trace.jsonl");
@@ -516,6 +516,358 @@ describe("transparent team protocol and kernel service", () => {
     expect((leadTimeline.payload as { metadata?: { speaker?: { status?: string } } })?.metadata?.speaker?.status).toBe("failed");
     const members = await kernel!.rpc.dispatch("team.members.list", { instanceId: INSTANCE, leadThreadId: lead }) as { members: Array<{ label: string }> };
     expect(members.members.map((member) => member.label)).toContain("Broken Worker");
+  });
+
+  test("turns.queue.cancel cancels a queued member turn, emits the frame, and delivers one idempotent reply", async () => {
+    await boot();
+    const lead = await createLead("Lead Queue");
+    const leadTurnId = await sendTurn(lead, "RUN_TEAM_QUEUE_FLOW:Queue Worker", "lead-queue-1");
+    await waitTurnTerminal(lead, leadTurnId);
+    await waitFor(() => trace(join(root, "trace.jsonl")).some((entry) => entry.event === "worker-hold") ? true : undefined, "worker hold");
+    const dispatches = await waitFor(async () => {
+      const result = await kernel!.rpc.dispatch("team.dispatches.list", { instanceId: INSTANCE, leadThreadId: lead, limit: 10 }) as {
+        dispatches: Array<{ id: string; memberThreadId: string; memberTurnId?: string; status: string; source: string }>;
+      };
+      return result.dispatches.length === 2 && result.dispatches.every((entry) => entry.memberTurnId) ? result.dispatches : undefined;
+    }, "two queued dispatches");
+    const worker = dispatches[0]!.memberThreadId;
+    const queuedItem = await waitFor(async () => {
+      const result = await kernel!.rpc.dispatch("turns.queue.list", { instanceId: INSTANCE, threadId: worker }) as {
+        items: Array<{ id: string; turnId: string; status: string }>;
+      };
+      return result.items.find((item) => item.state === "queued") ?? undefined;
+    }, "queued member turn");
+    const queuedDispatch = dispatches.find((entry) => entry.memberTurnId === queuedItem.turnId)!;
+    expect(queuedDispatch).toBeTruthy();
+    expect(queuedDispatch.source).toBe("lead_tool");
+
+    const events: RealtimeEvent[] = [];
+    kernel!.rpcGateway.subscribe((event) => events.push(event));
+    await kernel!.rpc.dispatch("turns.queue.cancel", { instanceId: INSTANCE, threadId: worker, queueItemId: queuedItem.id });
+    await waitFor(() => events.some((event) => event.type === "thread.event"
+      && (event as { threadId?: string }).threadId === worker
+      && (event as { event?: { kind?: string; payload?: { action?: string } } }).event?.kind === "lifecycle"
+      && (event as { event?: { payload?: { action?: string } } }).event?.payload?.action === "turn.queue.cancelled")
+      ? true : undefined, "queue cancelled realtime frame");
+    const stopped = await waitFor(async () => {
+      const result = await kernel!.rpc.dispatch("team.dispatches.list", { instanceId: INSTANCE, leadThreadId: lead, limit: 10 }) as {
+        dispatches: Array<{ id: string; status: string }>;
+      };
+      const entry = result.dispatches.find((item) => item.id === queuedDispatch.id);
+      return entry?.status === "stopped" ? entry : undefined;
+    }, "stopped queued dispatch");
+    expect(stopped.status).toBe("stopped");
+
+    const replies = async (): Promise<Array<{ text?: string; metadata?: { speaker?: { dispatchId?: string; status?: string } } }>> => {
+      const page = await kernel!.rpc.dispatch("threads.timeline.get", {
+        instanceId: INSTANCE, threadId: lead, afterSeq: 0, limit: 200,
+      }) as { events: Array<{ kind: string; payload?: { text?: string; metadata?: { speaker?: { dispatchId?: string; status?: string } } } }> };
+      return page.events
+        .filter((event) => event.kind === "message" && event.payload?.metadata?.speaker?.dispatchId === queuedDispatch.id)
+        .map((event) => event.payload!);
+    };
+    await waitFor(async () => (await replies()).length === 1 ? true : undefined, "one stopped reply");
+    const reply = (await replies())[0]!;
+    expect(reply.text).toContain("Task stopped:");
+    expect(reply.metadata?.speaker?.status).toBe("stopped");
+
+    // Repeated lists/read self-heal paths must never deliver the reply twice.
+    await kernel!.rpc.dispatch("team.members.list", { instanceId: INSTANCE, leadThreadId: lead });
+    await kernel!.rpc.dispatch("team.dispatches.list", { instanceId: INSTANCE, leadThreadId: lead, limit: 10 });
+    await Bun.sleep(100);
+    expect((await replies()).length).toBe(1);
+  });
+
+  test("startup sweep reconciles terminal member turns and returns one idempotent reply after restart", async () => {
+    await boot({ scheduler: false });
+    const lead = await createLead("Lead Restart");
+    const created = await kernel!.rpc.dispatch("team.members.create", {
+      instanceId: INSTANCE, leadThreadId: lead, label: "Restart Worker", agent: "mock",
+    }) as { member: { memberThreadId: string } };
+    const worker = created.member.memberThreadId;
+    const dispatched = await kernel!.rpc.dispatch("team.members.dispatch", {
+      instanceId: INSTANCE, leadThreadId: lead, memberThreadIds: [worker],
+      text: "worker-task: restart sweep", requestId: "restart-1",
+    }) as { dispatches: Array<{ id: string; memberTurnId: string; status: string }> };
+    const dispatch = dispatched.dispatches[0]!;
+    const db = kernel!.db as unknown as DbService;
+    db.transaction((session: DbSession) => {
+      session.run("UPDATE turns SET status = 'cancelled' WHERE id = ?", [dispatch.memberTurnId]);
+      session.run("UPDATE work_items SET status = 'cancelled' WHERE turn_id = ?", [dispatch.memberTurnId]);
+      session.run("UPDATE team_dispatches SET source = 'lead_tool' WHERE id = ?", [dispatch.id]);
+    }, "immediate");
+    const existingRoot = root;
+    await kernel!.stop();
+    kernel = undefined;
+
+    await boot({ root: existingRoot });
+    const stopped = await waitFor(async () => {
+      const result = await kernel!.rpc.dispatch("team.dispatches.list", { instanceId: INSTANCE, leadThreadId: lead, limit: 10 }) as {
+        dispatches: Array<{ id: string; status: string }>;
+      };
+      return result.dispatches.find((entry) => entry.id === dispatch.id)?.status === "stopped" ? true : undefined;
+    }, "restart sweep stopped dispatch");
+    expect(stopped).toBe(true);
+    const replies = async (): Promise<number> => {
+      const page = await kernel!.rpc.dispatch("threads.timeline.get", {
+        instanceId: INSTANCE, threadId: lead, afterSeq: 0, limit: 200,
+      }) as { events: Array<{ kind: string; payload?: { metadata?: { speaker?: { dispatchId?: string; status?: string } } } }> };
+      return page.events.filter((event) => event.kind === "message"
+        && event.payload?.metadata?.speaker?.dispatchId === dispatch.id
+        && event.payload?.metadata?.speaker?.status === "stopped").length;
+    };
+    await waitFor(async () => (await replies()) === 1 ? true : undefined, "restart stopped reply");
+    await kernel!.rpc.dispatch("team.members.list", { instanceId: INSTANCE, leadThreadId: lead });
+    await kernel!.rpc.dispatch("team.dispatches.list", { instanceId: INSTANCE, leadThreadId: lead, limit: 10 });
+    await Bun.sleep(100);
+    expect(await replies()).toBe(1);
+  });
+
+  test("graceful stop cancels an active member dispatch and restart returns one idempotent reply", async () => {
+    await boot();
+    const lead = await createLead("Lead Graceful Stop");
+    const leadTurnId = await sendTurn(lead, "RUN_TEAM_HOLD_FLOW:Graceful Worker", "lead-stop-1");
+    await waitTurnTerminal(lead, leadTurnId);
+    await waitFor(() => trace(join(root, "trace.jsonl")).some((entry) => entry.event === "worker-hold") ? true : undefined, "graceful worker hold");
+    const dispatch = await waitFor(async () => {
+      const result = await kernel!.rpc.dispatch("team.dispatches.list", { instanceId: INSTANCE, leadThreadId: lead, limit: 10 }) as {
+        dispatches: Array<{ id: string; status: string; source: string }>;
+      };
+      return result.dispatches[0]?.source === "lead_tool" && result.dispatches[0]?.status === "running"
+        ? result.dispatches[0] : undefined;
+    }, "running lead_tool dispatch");
+    const existingRoot = root;
+    await kernel!.stop();
+    kernel = undefined;
+
+    await boot({ root: existingRoot });
+    const replies = async (): Promise<number> => {
+      const page = await kernel!.rpc.dispatch("threads.timeline.get", {
+        instanceId: INSTANCE, threadId: lead, afterSeq: 0, limit: 200,
+      }) as { events: Array<{ kind: string; payload?: { metadata?: { speaker?: { dispatchId?: string; status?: string } } } }> };
+      return page.events.filter((event) => event.kind === "message"
+        && event.payload?.metadata?.speaker?.dispatchId === dispatch.id
+        && event.payload?.metadata?.speaker?.status === "stopped").length;
+    };
+    const stopped = await waitFor(async () => {
+      const result = await kernel!.rpc.dispatch("team.dispatches.list", { instanceId: INSTANCE, leadThreadId: lead, limit: 10 }) as {
+        dispatches: Array<{ id: string; status: string }>;
+      };
+      return result.dispatches.find((entry) => entry.id === dispatch.id)?.status === "stopped" ? true : undefined;
+    }, "graceful stop dispatch stopped");
+    expect(stopped).toBe(true);
+    await waitFor(async () => (await replies()) === 1 ? true : undefined, "graceful stop stopped reply");
+    await kernel!.rpc.dispatch("team.members.list", { instanceId: INSTANCE, leadThreadId: lead });
+    await Bun.sleep(100);
+    expect(await replies()).toBe(1);
+  });
+
+  test("listDispatches and read_member self-heal terminal member turns from the database", async () => {
+    await boot();
+    const lead = await createLead("Lead Heal");
+    const firstWorker = await kernel!.rpc.dispatch("team.members.create", {
+      instanceId: INSTANCE, leadThreadId: lead, label: "Heal One", agent: "mock",
+    }) as { member: { memberThreadId: string } };
+    const firstDispatch = await kernel!.rpc.dispatch("team.members.dispatch", {
+      instanceId: INSTANCE, leadThreadId: lead, memberThreadIds: [firstWorker.member.memberThreadId],
+      text: "worker-task: HOLD_WORKER heal one", requestId: "heal-1",
+    }) as { dispatches: Array<{ id: string; memberTurnId: string }> };
+    await waitFor(() => trace(join(root, "trace.jsonl")).some((entry) => entry.event === "worker-hold" && String(entry.text).includes("heal one")) ? true : undefined, "first hold");
+    const firstTurn = firstDispatch.dispatches[0]!;
+    const db = kernel!.db as unknown as DbService;
+    db.transaction((session: DbSession) => {
+      session.run("UPDATE turns SET status = 'cancelled' WHERE id = ?", [firstTurn.memberTurnId]);
+      session.run("UPDATE work_items SET status = 'cancelled' WHERE turn_id = ?", [firstTurn.memberTurnId]);
+    }, "immediate");
+    const listed = await kernel!.rpc.dispatch("team.dispatches.list", { instanceId: INSTANCE, leadThreadId: lead, limit: 10 }) as {
+      dispatches: Array<{ id: string; status: string }>;
+    };
+    expect(listed.dispatches.find((entry) => entry.id === firstTurn.id)?.status).toBe("stopped");
+
+    const secondWorker = await kernel!.rpc.dispatch("team.members.create", {
+      instanceId: INSTANCE, leadThreadId: lead, label: "Heal Two", agent: "mock",
+    }) as { member: { memberThreadId: string } };
+    const secondDispatch = await kernel!.rpc.dispatch("team.members.dispatch", {
+      instanceId: INSTANCE, leadThreadId: lead, memberThreadIds: [secondWorker.member.memberThreadId],
+      text: "worker-task: HOLD_WORKER heal two", requestId: "heal-2",
+    }) as { dispatches: Array<{ id: string; memberTurnId: string }> };
+    await waitFor(() => trace(join(root, "trace.jsonl")).some((entry) => entry.event === "worker-hold" && String(entry.text).includes("heal two")) ? true : undefined, "second hold");
+    const secondTurn = secondDispatch.dispatches[0]!;
+    db.transaction((session: DbSession) => {
+      session.run("UPDATE turns SET status = 'cancelled' WHERE id = ?", [secondTurn.memberTurnId]);
+      session.run("UPDATE work_items SET status = 'cancelled' WHERE turn_id = ?", [secondTurn.memberTurnId]);
+    }, "immediate");
+    const readTurnId = await sendTurn(lead, `READ_TEAM_MEMBER:${secondWorker.member.memberThreadId}`, "lead-read-heal");
+    await waitTurnTerminal(lead, readTurnId);
+    const readEntry = await waitFor(() => trace(join(root, "trace.jsonl")).find((entry) => entry.event === "team-tool"
+      && entry.label === "read-heal" && entry.tool === "read_member")
+      ?? undefined, "read_member self-heal");
+    const readResult = readEntry.result as { json?: { dispatches?: Array<{ id?: string; status?: string }> } };
+    expect(readResult.json?.dispatches?.find((entry) => entry.id === secondTurn.id)?.status).toBe("stopped");
+    const healed = await kernel!.rpc.dispatch("team.dispatches.list", { instanceId: INSTANCE, leadThreadId: lead, limit: 10 }) as {
+      dispatches: Array<{ id: string; status: string }>;
+    };
+    expect(healed.dispatches.find((entry) => entry.id === secondTurn.id)?.status).toBe("stopped");
+  });
+
+  test("detach with stopActiveTurn cancels active and queued member team turns", async () => {
+    await boot();
+    const lead = await createLead("Lead Detach Queue");
+    const created = await kernel!.rpc.dispatch("team.members.create", {
+      instanceId: INSTANCE, leadThreadId: lead, label: "Queued Worker", agent: "mock",
+    }) as { member: { memberThreadId: string } };
+    const worker = created.member.memberThreadId;
+    const first = await kernel!.rpc.dispatch("team.members.dispatch", {
+      instanceId: INSTANCE, leadThreadId: lead, memberThreadIds: [worker],
+      text: "worker-task: HOLD_WORKER first", requestId: "detach-1",
+    }) as { dispatches: Array<{ id: string; memberTurnId: string }> };
+    const second = await kernel!.rpc.dispatch("team.members.dispatch", {
+      instanceId: INSTANCE, leadThreadId: lead, memberThreadIds: [worker],
+      text: "worker-task: HOLD_WORKER second", requestId: "detach-2",
+    }) as { dispatches: Array<{ id: string; memberTurnId: string }> };
+    const firstTurn = first.dispatches[0]!;
+    const secondTurn = second.dispatches[0]!;
+    await waitFor(() => trace(join(root, "trace.jsonl")).some((entry) => entry.event === "worker-hold" && String(entry.text).includes("first")) ? true : undefined, "first hold");
+    const queued = await waitFor(async () => {
+      const result = await kernel!.rpc.dispatch("turns.queue.list", { instanceId: INSTANCE, threadId: worker }) as {
+        items: Array<{ id: string; turnId: string; status: string }>;
+      };
+      return result.items.find((item) => item.turnId === secondTurn.memberTurnId && item.state === "queued") ?? undefined;
+    }, "queued second turn");
+
+    const detached = await kernel!.rpc.dispatch("team.members.detach", {
+      instanceId: INSTANCE, leadThreadId: lead, memberThreadId: worker, stopActiveTurn: true,
+    }) as { detached: boolean; stoppedTurnId?: string };
+    expect(detached.detached).toBe(true);
+    expect(detached.stoppedTurnId).toBe(firstTurn.memberTurnId);
+    await waitTurnTerminal(worker, firstTurn.memberTurnId);
+    await waitTurnTerminal(worker, secondTurn.memberTurnId);
+    const queueAfter = await kernel!.rpc.dispatch("turns.queue.list", { instanceId: INSTANCE, threadId: worker }) as { items: unknown[] };
+    expect(queueAfter.items).toEqual([]);
+    const dispatches = await waitFor(async () => {
+      const result = await kernel!.rpc.dispatch("team.dispatches.list", { instanceId: INSTANCE, leadThreadId: lead, limit: 10 }) as {
+        dispatches: Array<{ id: string; status: string }>;
+      };
+      const byId = new Map(result.dispatches.map((entry) => [entry.id, entry.status]));
+      return byId.get(firstTurn.id) === "stopped" && byId.get(secondTurn.id) === "stopped" ? result.dispatches : undefined;
+    }, "both detached dispatches stopped");
+    expect(dispatches.filter((entry) => entry.id === firstTurn.id || entry.id === secondTurn.id).map((entry) => entry.status)).toEqual(["stopped", "stopped"]);
+    await Bun.sleep(150);
+    const prompts = trace(join(root, "trace.jsonl")).filter((entry) => entry.event === "prompt");
+    expect(prompts.some((entry) => String(entry.text).includes("second"))).toBe(false);
+    expect(queued.state).toBe("queued");
+  });
+
+  test("deleting a member thread cascades team_members but preserves dispatch history", async () => {
+    await boot({ scheduler: false });
+    const lead = await createLead("Lead Delete Cascade");
+    const first = await kernel!.rpc.dispatch("team.members.create", {
+      instanceId: INSTANCE, leadThreadId: lead, label: "Deleted Worker", agent: "mock",
+    }) as { member: { memberThreadId: string } };
+    const firstThread = await kernel!.rpc.dispatch("threads.get", { instanceId: INSTANCE, threadId: first.member.memberThreadId }) as {
+      thread: { id: string; revision: number };
+    };
+    await kernel!.rpc.dispatch("threads.delete", {
+      instanceId: INSTANCE, threadId: first.member.memberThreadId, mode: "delete", expectedRevision: firstThread.thread.revision,
+    });
+    const afterDelete = await kernel!.rpc.dispatch("team.members.list", { instanceId: INSTANCE, leadThreadId: lead }) as {
+      members: Array<{ memberThreadId: string }>;
+    };
+    expect(afterDelete.members.map((member) => member.memberThreadId)).not.toContain(first.member.memberThreadId);
+    expect(afterDelete.members).toEqual([]);
+
+    const second = await kernel!.rpc.dispatch("team.members.create", {
+      instanceId: INSTANCE, leadThreadId: lead, label: "History Worker", agent: "mock",
+    }) as { member: { memberThreadId: string } };
+    const dispatched = await kernel!.rpc.dispatch("team.members.dispatch", {
+      instanceId: INSTANCE, leadThreadId: lead, memberThreadIds: [second.member.memberThreadId],
+      text: "worker-task: history", requestId: "history-1",
+    }) as { dispatches: Array<{ id: string; memberTurnId: string }> };
+    const dispatch = dispatched.dispatches[0]!;
+    await kernel!.rpc.dispatch("turns.cancel", { instanceId: INSTANCE, threadId: second.member.memberThreadId, runId: dispatch.memberTurnId });
+    const secondThread = await kernel!.rpc.dispatch("threads.get", { instanceId: INSTANCE, threadId: second.member.memberThreadId }) as {
+      thread: { id: string; revision: number };
+    };
+    await kernel!.rpc.dispatch("threads.delete", {
+      instanceId: INSTANCE, threadId: second.member.memberThreadId, mode: "delete", expectedRevision: secondThread.thread.revision,
+    });
+    const afterSecondDelete = await kernel!.rpc.dispatch("team.members.list", { instanceId: INSTANCE, leadThreadId: lead }) as {
+      members: Array<{ memberThreadId: string }>;
+      dispatches: Array<{ id: string; memberThreadId: string }>;
+    };
+    expect(afterSecondDelete.members).toEqual([]);
+    expect(afterSecondDelete.dispatches.find((entry) => entry.id === dispatch.id)?.memberThreadId).toBe(second.member.memberThreadId);
+  });
+
+  test("directed turns fall back to the thread switchTarget model and effort", async () => {
+    await boot();
+    const partner = await createLead("Model Partner", "session");
+    await kernel!.rpc.dispatch("threads.switch.set", {
+      instanceId: INSTANCE, threadId: partner,
+      target: { agent: "mock", model: "mock-model", effort: "high" },
+    });
+    const lead = await createLead("Lead Model");
+    await kernel!.rpc.dispatch("team.members.attach", {
+      instanceId: INSTANCE, leadThreadId: lead, memberThreadId: partner,
+    });
+    const dispatched = await kernel!.rpc.dispatch("team.members.dispatch", {
+      instanceId: INSTANCE, leadThreadId: lead, memberThreadIds: [partner],
+      text: "partner-task: model fallback", requestId: "model-1",
+    }) as { dispatches: Array<{ id: string; memberTurnId: string }> };
+    const turnId = dispatched.dispatches[0]!.memberTurnId;
+    await waitTurnTerminal(partner, turnId);
+    const entries = trace(join(root, "trace.jsonl"));
+    expect(entries.find((entry) => entry.event === "prompt" && String(entry.text).includes("partner-task: model fallback"))).toBeTruthy();
+    expect(entries.some((entry) => entry.event === "session/set_model" && entry.modelId === "mock-model")).toBe(true);
+    expect(entries.some((entry) => entry.event === "session/set_config_option" && entry.configId === "effort" && entry.value === "high")).toBe(true);
+  });
+
+  test("member threads cannot recurse into child teams or receive team MCP tools", async () => {
+    await boot();
+    const lead = await createLead("Lead Recursion");
+    const created = await kernel!.rpc.dispatch("team.members.create", {
+      instanceId: INSTANCE, leadThreadId: lead, label: "Member Worker", agent: "mock",
+    }) as { member: { memberThreadId: string } };
+    const worker = created.member.memberThreadId;
+    const workerTurn = await sendTurn(worker, "RUN_TEAM_FLOW:Grandchild Worker", "worker-recursion-1");
+    await waitTurnTerminal(worker, workerTurn);
+    const entries = trace(join(root, "trace.jsonl"));
+    const workerPrompt = entries.find((entry) => entry.event === "prompt" && String(entry.text).includes("RUN_TEAM_FLOW:Grandchild"));
+    expect(workerPrompt).toBeTruthy();
+    expect(Array.isArray(workerPrompt?.mcpServers)
+      ? (workerPrompt!.mcpServers as Array<{ name?: string }>).some((server) => server?.name === "team")
+      : false).toBe(false);
+    expect(entries.some((entry) => entry.event === "team-tool" && entry.tool === "list_members" && entry.ok === false)
+      || entries.some((entry) => entry.event === "team-tool" && entry.tool === "create_worker" && entry.ok === false)).toBe(true);
+    const childMembers = await kernel!.rpc.dispatch("team.members.list", { instanceId: INSTANCE, leadThreadId: worker }) as {
+      members: unknown[];
+      dispatches: unknown[];
+    };
+    expect(childMembers.members).toEqual([]);
+    expect(childMembers.dispatches).toEqual([]);
+  });
+
+  test("threadInternal settlement marker and team-internal hidden list filter remain intact", async () => {
+    await boot();
+    const hidden = await createLead("Hidden Internal", "session");
+    const db = kernel!.db as unknown as DbService;
+    db.transaction((session: DbSession) => session.run("UPDATE threads SET usage = 'team-internal' WHERE id = ?", [hidden]), "immediate");
+    const hiddenTurn = await sendTurn(hidden, "hello hidden", "hidden-1");
+    await waitTurnTerminal(hidden, hiddenTurn);
+    const timeline = await kernel!.rpc.dispatch("threads.timeline.get", {
+      instanceId: INSTANCE, threadId: hidden, afterSeq: 0, limit: 100,
+    }) as { events: Array<{ kind: string; payload?: { threadInternal?: boolean } }> };
+    const settled = timeline.events.find((event) => event.kind === "lifecycle"
+      && (event.payload as { action?: string })?.action === "turn.settled");
+    expect(settled?.payload?.threadInternal).toBe(true);
+    const visible = await kernel!.rpc.dispatch("threads.list", { instanceId: INSTANCE, limit: 100 }) as {
+      items: Array<{ id: string; usage?: string }>;
+    };
+    expect(visible.items.map((thread) => thread.id)).not.toContain(hidden);
+    const internalList = await kernel!.rpc.dispatch("threads.list", { instanceId: INSTANCE, limit: 100, usage: "team-internal" }) as {
+      items: Array<{ id: string }>;
+    };
+    expect(internalList.items.map((thread) => thread.id)).toContain(hidden);
   });
 
   test("restricted sessions never receive the team MCP endpoint", async () => {

@@ -122,7 +122,7 @@ CREATE TABLE IF NOT EXISTS team_members (
   id TEXT PRIMARY KEY,
   instance_id TEXT NOT NULL,
   lead_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-  member_thread_id TEXT NOT NULL,
+  member_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
   kind TEXT NOT NULL CHECK(kind IN ('worker', 'partner')),
   label TEXT NOT NULL,
   created_at TEXT NOT NULL,
