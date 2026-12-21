@@ -515,6 +515,8 @@ describe("transparent team protocol and kernel service", () => {
       instanceId: INSTANCE, leadThreadId: lead, label: "Approval Worker", agent: "mock",
     }) as { member: { memberThreadId: string } };
     const worker = created.member.memberThreadId;
+    const events: RealtimeEvent[] = [];
+    kernel!.rpcGateway.subscribe((event) => events.push(event));
     await kernel!.rpc.dispatch("threads.update", {
       instanceId: INSTANCE, threadId: worker, settings: { permissionMode: "default" },
     });
@@ -540,6 +542,9 @@ describe("transparent team protocol and kernel service", () => {
       return found ?? undefined;
     }, "open permission interaction");
     expect(open.kind).toBe("permission");
+    expect(events.some((event) => event.type === "interaction.updated"
+      && event.interaction.threadId === worker
+      && event.interaction.teamMember === true)).toBe(true);
     await kernel!.rpc.dispatch("interactions.respond", {
       instanceId: INSTANCE, interactionId: open.id, answer: "allow_once",
     });
@@ -554,6 +559,11 @@ describe("transparent team protocol and kernel service", () => {
       dispatches: Array<{ id: string; status: string; resultSummary?: string }>;
     };
     expect(final.dispatches.find((entry) => entry.id === dispatchId)?.resultSummary).toContain("member-done:permission:");
+    const workerTimeline = await kernel!.rpc.dispatch("threads.timeline.get", {
+      instanceId: INSTANCE, threadId: worker, afterSeq: 0, limit: 100,
+    }) as { events: Array<{ kind: string; payload?: { action?: string; teamMember?: boolean } }> };
+    const settled = workerTimeline.events.find((event) => event.kind === "lifecycle" && event.payload?.action === "turn.settled");
+    expect(settled?.payload?.teamMember).toBe(true);
   });
 
   test("remote execution threads fail closed for team operations", async () => {
@@ -592,6 +602,12 @@ describe("transparent team protocol and kernel service", () => {
     expect((leadTimeline.payload as { metadata?: { speaker?: { status?: string } } })?.metadata?.speaker?.status).toBe("failed");
     const members = await kernel!.rpc.dispatch("team.members.list", { instanceId: INSTANCE, leadThreadId: lead }) as { members: Array<{ label: string }> };
     expect(members.members.map((member) => member.label)).toContain("Broken Worker");
+    const workerTimeline = await kernel!.rpc.dispatch("threads.timeline.get", {
+      instanceId: INSTANCE, threadId: failed.memberThreadId, afterSeq: 0, limit: 100,
+    }) as { events: Array<{ kind: string; payload?: { action?: string; turnStatus?: string; teamMember?: boolean } }> };
+    const failedEvent = workerTimeline.events.find((event) => event.kind === "lifecycle"
+      && event.payload?.action === "turn.settled" && event.payload?.turnStatus === "failed");
+    expect(failedEvent?.payload?.teamMember).toBe(true);
   });
 
   test("turns.queue.cancel cancels a queued member turn, emits the frame, and delivers one idempotent reply", async () => {
@@ -936,6 +952,7 @@ describe("transparent team protocol and kernel service", () => {
     const settled = timeline.events.find((event) => event.kind === "lifecycle"
       && (event.payload as { action?: string })?.action === "turn.settled");
     expect(settled?.payload?.threadInternal).toBe(true);
+    expect((settled?.payload as { teamMember?: boolean })?.teamMember).toBeUndefined();
     const visible = await kernel!.rpc.dispatch("threads.list", { instanceId: INSTANCE, limit: 100 }) as {
       items: Array<{ id: string; usage?: string }>;
     };

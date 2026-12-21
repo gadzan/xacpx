@@ -195,6 +195,7 @@ function onThreadEvent(event: Extract<RealtimeEvent, { type: "thread.event" }>):
     return;
   }
   if (action !== "turn.settled" && action !== "turn.failed") return;
+  if (payload.teamMember === true) return;
   if (payload.turnTerminal !== true) return;
   const turnStatus = typeof payload.turnStatus === "string" ? payload.turnStatus : "";
   if (turnStatus !== "completed" && turnStatus !== "failed") return;
@@ -208,6 +209,7 @@ function onThreadEvent(event: Extract<RealtimeEvent, { type: "thread.event" }>):
 }
 function onInteraction(event: Extract<RealtimeEvent, { type: "interaction.updated" }>): void {
   const interaction = event.interaction;
+  if (interaction.teamMember === true) return;
   if (interaction.status !== "open") return;
   const scope = { instanceId: interaction.instanceId, threadId: interaction.threadId };
   if (isTeamMemberThread(scope.threadId)) return;
@@ -349,6 +351,7 @@ onBeforeUnmount(() => {
   <Teleport to="body">
     <TransitionGroup
       name="global-toast"
+      :css="!hideTeamToasts"
       tag="div"
       class="global-toast-host"
       data-test="global-toast-host"

@@ -209,6 +209,7 @@ export declare const interactionSchema: import("./schema.js").Schema<{
     turnId?: string | undefined;
     workItemId?: string | undefined;
     answer?: import("./schema.js").JsonValue | undefined;
+    teamMember?: boolean | undefined;
 }>;
 export type Interaction = Infer<typeof interactionSchema>;
 export declare const runtimeStatusSchema: import("./schema.js").Schema<{

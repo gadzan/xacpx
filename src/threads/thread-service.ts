@@ -4,6 +4,7 @@ import { basename, isAbsolute, relative, resolve } from "node:path";
 import { RpcError } from "@ganglion/xacpx-relay-protocol";
 
 import type { DbService, DbSession } from "./db";
+import { isTeamMemberThread } from "./team-membership";
 import type {
   AcceptInput,
   AcceptResult,
@@ -774,6 +775,7 @@ export class SqliteThreadService implements ThreadService {
       const turnStatus = aggregateTurnStatus(statuses);
       const attribution = attributionMetadata(db, turn.id);
       const internalThread = thread.usage === "team-internal";
+      const teamMemberThread = isTeamMemberThread(db, thread.id);
       this.appendEvent(db, thread.id, {
         turnId: turn.id,
         workItemId: workItem.id,
@@ -785,6 +787,7 @@ export class SqliteThreadService implements ThreadService {
           turnStatus,
           turnTerminal: isTurnTerminal(turnStatus),
           ...(internalThread ? { threadInternal: true } : {}),
+          ...(teamMemberThread ? { teamMember: true } : {}),
           ...(Object.keys(attribution).length > 0 ? { metadata: attribution } : {}),
         },
       });
@@ -1201,6 +1204,7 @@ export class SqliteThreadService implements ThreadService {
         db.run("UPDATE turns SET status = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND status = ?", [status, timestamp, turn.id, turn.status]);
       }
       const attribution = attributionMetadata(db, turn.id);
+      const teamMemberThread = isTeamMemberThread(db, thread.id);
       this.appendEvent(db, turn.threadId, {
         turnId: turn.id,
         workItemId: workItem.id,
@@ -1211,6 +1215,7 @@ export class SqliteThreadService implements ThreadService {
           turnStatus: status,
           turnTerminal: isTurnTerminal(status),
           ...(thread.usage === "team-internal" ? { threadInternal: true } : {}),
+          ...(teamMemberThread ? { teamMember: true } : {}),
           ...(Object.keys(attribution).length > 0 ? { metadata: attribution } : {}),
         },
       });

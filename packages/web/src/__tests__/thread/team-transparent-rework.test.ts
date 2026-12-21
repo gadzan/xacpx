@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { nextTick } from "vue";
+import { TransitionGroup, nextTick } from "vue";
+import composerSource from "../../components/ThreadComposer.vue?raw";
 import { flushPromises, mount } from "@vue/test-utils";
 import WorkbenchShell from "../../thread/WorkbenchShell.vue";
 import ThreadTimeline from "../../thread/ThreadTimeline.vue";
@@ -112,6 +113,16 @@ async function mountShell(
   await flushPromises();
   await flushPromises();
   return { fake, store, wrapper };
+}
+
+async function waitForFocus(predicate: (active: Element | null) => boolean, timeoutMs = 2_000): Promise<Element | null> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    await flushPromises();
+    if (predicate(document.activeElement)) return document.activeElement;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  }
+  return document.activeElement;
 }
 
 beforeEach(() => {
@@ -491,4 +502,221 @@ describe("transparent team rework regressions", () => {
     wrapper.unmount();
   });
 
+
+  it("keeps the composer grid and action row strictly within the container width", () => {
+    expect(composerSource).toMatch(/\.thread-composer-inner\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+    expect(composerSource).toMatch(/\.thread-composer-inner\s*\{[^}]*min-width:\s*0/);
+    expect(composerSource).toMatch(/\.thread-composer-surface\s*\{[^}]*max-width:\s*100%/);
+    expect(composerSource).toMatch(/\.thread-composer-actions\s*\{[^}]*min-width:\s*0[^}]*max-width:\s*100%/s);
+  });
+
+  it("focuses the new worker composer after empty-state creation on desktop and mobile", async () => {
+    for (const width of [1440, 390]) {
+      let created: TeamMember | null = null;
+      const { wrapper } = await mountShell({
+        "team.members.list": () => ({ members: created ? [created] : [], dispatches: [] }),
+        "team.members.create": () => {
+          created = {
+            ...MEMBER,
+            id: "tm-new",
+            memberThreadId: "member-new",
+            label: "New Worker",
+          };
+          return { member: created, thread: makeThread({ id: "member-new", title: "New Worker" }) };
+        },
+      }, { width, panes: [LEAD_SCOPE] });
+      if (width === 390) {
+        await wrapper.get('[data-test="mobile-team-open"]').trigger("click");
+        await flushPromises();
+        document.querySelector<HTMLElement>('[data-test="mobile-team-create-worker"]')!.click();
+      } else {
+        await wrapper.get('[data-test="workbench-team-toggle"]').trigger("click");
+        await flushPromises();
+        await wrapper.get('[data-test="right-sidebar-empty-create-worker"]').trigger("click");
+      }
+      const focused = await waitForFocus((active) => active?.getAttribute("data-test") === "thread-composer-text");
+      expect(focused?.getAttribute("data-test")).toBe("thread-composer-text");
+      if (width === 390) {
+        expect(focused?.closest('[data-test="mobile-team-layer"]')).not.toBeNull();
+      } else {
+        expect(focused?.closest('[data-test="right-sidebar-team-member"]')).not.toBeNull();
+      }
+      wrapper.unmount();
+      document.body.innerHTML = "";
+    }
+  });
+
+  it("suppresses host-marked team member turns and interactions without relying on local Lead membership", async () => {
+    const fake = fakeClient(baseHandlers());
+    const store = createThreadEngine(fake.client);
+    const host = new PluginUIHost({
+      store,
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "dark" }),
+    });
+    const wrapper = mount(ToastHost, {
+      props: { store, host, locale: "en", activeScope: null },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    fake.emit({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "cross-lead-member",
+      seq: 1,
+      event: {
+        id: "event-cross-1",
+        threadId: "cross-lead-member",
+        seq: 1,
+        kind: "lifecycle",
+        payload: { action: "turn.settled", turnTerminal: true, turnStatus: "completed", teamMember: true },
+        turnId: "turn-cross",
+        createdAt: NOW,
+      },
+    } as never);
+    fake.emit({
+      type: "interaction.updated",
+      interaction: {
+        id: "interaction-cross",
+        instanceId: "i1",
+        threadId: "cross-lead-member",
+        kind: "permission",
+        status: "open",
+        prompt: "Allow?",
+        teamMember: true,
+        createdAt: NOW,
+      },
+    } as never);
+    await nextTick();
+    expect(host.toasts.value).toHaveLength(0);
+
+    fake.emit({
+      type: "interaction.updated",
+      interaction: {
+        id: "interaction-ordinary",
+        instanceId: "i1",
+        threadId: "ordinary-thread",
+        kind: "permission",
+        status: "open",
+        prompt: "Allow?",
+        createdAt: NOW,
+      },
+    } as never);
+    await nextTick();
+    expect(host.toasts.value).toHaveLength(1);
+    wrapper.unmount();
+    host.dispose();
+  });
+
+  it("disables ordinary toast leave transitions while the mobile member layer is open", async () => {
+    const fake = fakeClient(baseHandlers());
+    const store = createThreadEngine(fake.client);
+    const host = new PluginUIHost({
+      store,
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "dark" }),
+    });
+    const wrapper = mount(ToastHost, {
+      props: { store, host, locale: "en", activeScope: null },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    host.toast("ordinary toast", { tone: "success", duration: 6_000 });
+    await nextTick();
+    expect(document.querySelector('[data-test="global-toast-host"]')).not.toBeNull();
+    await wrapper.setProps({ hideTeamToasts: true });
+    await nextTick();
+    expect(wrapper.findComponent(TransitionGroup).props("css")).toBe(false);
+    expect(document.querySelectorAll('[data-test="global-toast"]')).toHaveLength(0);
+    await wrapper.setProps({ hideTeamToasts: false });
+    await nextTick();
+    expect(wrapper.findComponent(TransitionGroup).props("css")).toBe(true);
+    expect(document.querySelectorAll('[data-test="global-toast"]')).toHaveLength(1);
+    wrapper.unmount();
+    host.dispose();
+  });
+
+  it("restores focus to the mobile member menu trigger after detach cancel and Escape", async () => {
+    const { store, wrapper } = await mountShell({
+      "team.members.list": () => ({ members: [MEMBER, { ...MEMBER, id: "tm-2", memberThreadId: "member-2", label: "Vio" }], dispatches: [] }),
+      "threads.timeline.get": (input) => {
+        const { threadId } = input as { threadId: string };
+        const events = ["member-1", "member-2"].includes(threadId)
+          ? [makeEvent(threadId, 1, { kind: "lifecycle", turnId: `turn-${threadId}`, payload: { action: "turn.started" } } as never)]
+          : [];
+        return { events, hasMore: false, clearEpoch: 0, revision: 1, nextSeq: events.length };
+      },
+    }, { width: 390 });
+    store.data.activeTurns["i1:member-1"] = {
+      scope: { instanceId: "i1", threadId: "member-1" },
+      turnId: "turn-1",
+      state: "running",
+    } as never;
+    await wrapper.get('[data-test="mobile-team-open"]').trigger("click");
+    await flushPromises();
+    document.querySelector<HTMLElement>('[data-test="mobile-team-more"]')!.click();
+    await nextTick();
+    document.querySelector<HTMLElement>('[data-test="mobile-team-menu"] [data-test="mobile-team-detach"]')!.click();
+    await flushPromises();
+    expect(document.querySelector('[data-test="team-member-detach-dialog"]')).not.toBeNull();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await flushPromises();
+    expect(document.querySelector('[data-test="team-member-detach-dialog"]')).toBeNull();
+    expect(document.activeElement?.getAttribute("data-test")).toBe("mobile-team-more");
+
+    document.querySelector<HTMLElement>('[data-test="mobile-team-more"]')!.click();
+    await nextTick();
+    document.querySelector<HTMLElement>('[data-test="mobile-team-menu"] [data-test="mobile-team-detach"]')!.click();
+    await flushPromises();
+    document.querySelector<HTMLButtonElement>('[data-test="team-member-detach-cancel"]')!.click();
+    await flushPromises();
+    expect(document.querySelector('[data-test="team-member-detach-dialog"]')).toBeNull();
+    expect(document.activeElement?.getAttribute("data-test")).toBe("mobile-team-more");
+    wrapper.unmount();
+  });
+
+  it("visits and renders the remaining member after detaching the active mobile member", async () => {
+    let members: TeamMember[] = [MEMBER, { ...MEMBER, id: "tm-2", memberThreadId: "member-2", label: "Vio" }];
+    const { store, wrapper } = await mountShell({
+      "team.members.list": () => ({ members: [...members], dispatches: [] }),
+      "threads.timeline.get": (input) => {
+        const { threadId } = input as { threadId: string };
+        const events = ["member-1", "member-2"].includes(threadId)
+          ? [makeEvent(threadId, 1, { kind: "lifecycle", turnId: `turn-${threadId}`, payload: { action: "turn.started" } } as never)]
+          : [];
+        return { events, hasMore: false, clearEpoch: 0, revision: 1, nextSeq: events.length };
+      },
+      "team.members.detach": (input) => {
+        const id = (input as { memberThreadId: string }).memberThreadId;
+        members = members.filter((member) => member.memberThreadId !== id);
+        return { detached: true };
+      },
+    }, { width: 390 });
+    for (const memberThreadId of ["member-1", "member-2"]) {
+      store.data.activeTurns[`i1:${memberThreadId}`] = {
+        scope: { instanceId: "i1", threadId: memberThreadId },
+        turnId: `turn-${memberThreadId}`,
+        state: "running",
+      } as never;
+    }
+    await wrapper.get('[data-test="mobile-team-open"]').trigger("click");
+    await flushPromises();
+    const before = Array.from(document.querySelectorAll<HTMLElement>('[data-test="mobile-team-pane"]'))
+      .find((pane) => pane.style.display !== "none")?.dataset.memberId;
+    expect(before).toBeTruthy();
+    const remaining = before === "member-1" ? "member-2" : "member-1";
+    document.querySelector<HTMLElement>('[data-test="mobile-team-more"]')!.click();
+    await nextTick();
+    document.querySelector<HTMLElement>('[data-test="mobile-team-menu"] [data-test="mobile-team-detach"]')!.click();
+    await flushPromises();
+    document.querySelector<HTMLButtonElement>('[data-test="team-member-detach-keep"]')!.click();
+    await flushPromises();
+    await flushPromises();
+    expect(document.querySelector('[data-test="mobile-team-title"]')?.textContent).toContain(remaining === "member-2" ? "Vio" : "Ada");
+    const panes = Array.from(document.querySelectorAll<HTMLElement>('[data-test="mobile-team-pane"]'))
+      .filter((pane) => pane.style.display !== "none");
+    expect(panes.map((pane) => pane.dataset.memberId)).toEqual([remaining]);
+    expect(document.querySelectorAll('[data-test="mobile-team-layer"] [data-test="thread-composer-text"]')).toHaveLength(1);
+    wrapper.unmount();
+  });
 });

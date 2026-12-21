@@ -902,6 +902,7 @@ var interactionSchema = s.object({
   prompt: s.string().max(20000),
   availableOutcomes: s.array(offeredPermissionOutcomeSchema).max(4).optional(),
   answer: s.json().optional(),
+  teamMember: s.boolean().optional(),
   createdAt: timestampSchema,
   expiresAt: timestampSchema.optional()
 });

@@ -14,6 +14,7 @@ import { aggregateTurnStatus, assertTurnTransition, isTurnTerminal } from "../tr
 import type { Attempt, Claim, Thread, ThreadService, Turn, WorkItem, ThreadWorkItemSettledEvent } from "../types";
 import { emitInteractionUpdated, emitThreadEvent, threadEventWasEmitted } from "./realtime";
 import { appendEvent, attempt, eventsAfterSeq, memberProfile, messagePayload, recordValue, threadOfTurn, turn, workspace } from "./store";
+import { isTeamMemberThread } from "../team-membership";
 import { toRpcEvent, toRpcInteraction, type InteractionPayload, type OfferedPermissionOutcome } from "./protocol";
 import { RemoteExecutionRouter } from "../../remote-agent/remote-execution-router";
 import type { RemoteSessionTransport } from "../../remote-agent/remote-agent-contract";
@@ -1100,6 +1101,7 @@ export class TurnScheduler {
       kind: raw.kind === "permission" || raw.kind === "approval" ? raw.kind : "question", status: "open",
       prompt: typeof raw.prompt === "string" ? raw.prompt : "Runtime input required",
       ...(offered !== undefined ? { availableOutcomes: offered } : {}),
+      ...(this.options.db.transaction((db) => isTeamMemberThread(db, info.thread.id), "deferred") ? { teamMember: true } : {}),
       createdAt: new Date().toISOString(), ...(typeof raw.expiresAt === "string" ? { expiresAt: raw.expiresAt } : {}),
     };
   }

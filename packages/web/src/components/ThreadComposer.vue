@@ -1926,9 +1926,11 @@ onBeforeUnmount(() => {
 }
 .thread-composer-inner {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.5rem;
   width: 100%;
   max-width: 48rem;
+  min-width: 0;
   margin: 0 auto;
 }
 .thread-composer.is-dragging .thread-composer-surface,
@@ -1952,7 +1954,9 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  width: 100%;
   min-width: 0;
+  max-width: 100%;
 }
 .thread-composer-surface.is-editing-queue {
   border-color: color-mix(in srgb, var(--accent) 45%, var(--hairline));
@@ -2109,6 +2113,8 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.25rem;
+  min-width: 0;
+  max-width: 100%;
   max-height: 10rem;
   padding: 0.125rem 0.5rem 0.5rem;
   opacity: 1;

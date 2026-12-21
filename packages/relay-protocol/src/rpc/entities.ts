@@ -207,6 +207,8 @@ export const interactionSchema = s.object({
    *  "unknown", never "offers nothing". */
   availableOutcomes: s.array(offeredPermissionOutcomeSchema).max(4).optional(),
   answer: s.json().optional(),
+  /** Host-authoritative marker: this interaction belongs to a team member thread. */
+  teamMember: s.boolean().optional(),
   createdAt: timestampSchema,
   expiresAt: timestampSchema.optional(),
 });

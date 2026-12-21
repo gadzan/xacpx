@@ -1298,6 +1298,9 @@ const mobileTeamListRowMenu = ref("");
 const mobileTeamBackRef = ref<HTMLButtonElement | null>(null);
 const mobileTeamLayerRef = ref<HTMLElement | null>(null);
 let teamLocateToken = 0;
+let teamComposerFocusToken = 0;
+let pendingTeamFocusId = "";
+let mobileDetachReturnFocus: HTMLElement | null = null;
 let pendingDetachTab: { key: string; tabId: string; index: number; title: string; state: Record<string, unknown> } | null = null;
 // Local detach RPCs keep their tab alive until the response returns: the
 // server's realtime team.member.removed can arrive first, and unmounting the
@@ -1429,7 +1432,11 @@ function upsertTeamMember(member: TeamMember): void {
 
 function removeTeamMember(memberThreadId: string): void {
   teamMembers.value = teamMembers.value.filter((member) => member.memberThreadId !== memberThreadId);
-  if (mobileTeamActiveId.value === memberThreadId) mobileTeamActiveId.value = teamMembers.value[0]?.memberThreadId ?? "";
+  if (mobileTeamActiveId.value === memberThreadId) {
+    const nextId = teamMembers.value[0]?.memberThreadId ?? "";
+    mobileTeamActiveId.value = nextId;
+    if (!nextId) mobileTeamView.value = "list";
+  }
   reconcileTeamTabs();
 }
 
@@ -1491,6 +1498,13 @@ const unsubscribeTeamEvents = store.subscribe((event) => {
   }
 });
 
+watch(mobileTeamActiveId, (id) => {
+  if (!id) return;
+  if (!mobileTeamVisited.value.includes(id)) {
+    mobileTeamVisited.value = [...mobileTeamVisited.value, id];
+  }
+});
+
 watch(teamContextKey, () => {
   mobileTeamMenuId.value = "";
   mobileTeamListRowMenu.value = "";
@@ -1539,6 +1553,8 @@ store.onReconnect(() => {
 watch(() => rsbKey.value, () => {
   teamPickerOpen.value = false;
   pendingDetachTab = null;
+  pendingTeamFocusId = "";
+  teamComposerFocusToken += 1;
   if (mobileTeamLayerOpen.value) closeMobileTeamLayer();
 });
 
@@ -1577,6 +1593,63 @@ function focusTeamMemberTarget(memberThreadId: string, kind: "approval" | "error
   void nextTick(tryFocus);
 }
 
+function focusTeamMemberComposer(memberThreadId: string, options: { pending?: boolean } = {}): void {
+  const token = ++teamComposerFocusToken;
+  if (options.pending) pendingTeamFocusId = memberThreadId;
+  else if (pendingTeamFocusId && pendingTeamFocusId !== memberThreadId) pendingTeamFocusId = "";
+  let attempts = 0;
+  const tryFocus = (): void => {
+    if (token !== teamComposerFocusToken) return;
+    if (pendingTeamFocusId && pendingTeamFocusId !== memberThreadId) return;
+    let host: HTMLElement | null = null;
+    if (isMobile.value) {
+      if (mobileTeamLayerOpen.value && mobileTeamView.value === "member" && mobileTeamActiveId.value === memberThreadId) {
+        host = Array.from(document.querySelectorAll<HTMLElement>(".mobile-team-pane"))
+          .find((pane) => pane.dataset.memberId === memberThreadId && pane.style.display !== "none") ?? null;
+      }
+    } else if (mainSwap.value) {
+      if (mainSwap.value.memberScope.threadId === memberThreadId) {
+        host = document.querySelector<HTMLElement>(".workbench-pane.focused, .workbench-pane");
+      }
+    } else {
+      const session = rightSidebarSession(rsbKey.value);
+      const tab = session.tabs.find((entry) => entry.kind === "team-member"
+        && entry.id === session.activeTabId
+        && entry.state?.memberThreadId === memberThreadId)
+        ?? session.tabs.find((entry) => entry.kind === "team-member" && entry.state?.memberThreadId === memberThreadId);
+      host = tab
+        ? Array.from(document.querySelectorAll<HTMLElement>(".rsb-pane")).find((pane) => pane.dataset.tabId === tab.id) ?? null
+        : null;
+    }
+    const textarea = host?.querySelector<HTMLTextAreaElement>('[data-test="thread-composer-text"]') ?? null;
+    if (textarea && !textarea.disabled && textarea.isConnected) {
+      textarea.focus({ preventScroll: true });
+      if (document.activeElement === textarea) {
+        pendingTeamFocusId = "";
+        return;
+      }
+    }
+    const fallback = host?.querySelector<HTMLElement>(
+      '[data-test="team-member-open-main"], .mobile-team-title, .mobile-team-bar-button, [data-test="team-member-menu"]',
+    ) ?? (isMobile.value && mobileTeamLayerOpen.value
+      ? document.querySelector<HTMLElement>('[data-test="mobile-team-title"], [data-test="mobile-team-back"]')
+      : null);
+    // While the new member pane is still mounting its composer, park focus on
+    // its own control instead of letting the unmounted empty-state button drop
+    // it to document.body.
+    if (options.pending && fallback && fallback !== document.activeElement && !(document.activeElement instanceof HTMLTextAreaElement)) {
+      fallback.focus({ preventScroll: true });
+    }
+    if (attempts++ < 80) {
+      window.setTimeout(tryFocus, 50);
+      return;
+    }
+    fallback?.focus({ preventScroll: true });
+    pendingTeamFocusId = "";
+  };
+  void nextTick(tryFocus);
+}
+
 function openTeamMemberTab(member: TeamMember | TeamMemberTabInfo, options: { focus?: boolean; activate?: boolean } = {}): string {
   const lead = teamLeadScope.value;
   if (!lead) return "";
@@ -1601,14 +1674,7 @@ function openTeamMemberTab(member: TeamMember | TeamMemberTabInfo, options: { fo
   if (options.activate !== false) activateRightSidebarTab(key, tab.id);
   teamLastMemberByLead.set(key, member.memberThreadId);
   setRightSidebarOpen(key, true);
-  if (options.focus) {
-    void nextTick(() => {
-      const input = document.querySelector<HTMLTextAreaElement>(
-        `.rsb-pane[data-tab-id="${tab.id}"] [data-test="thread-composer-text"]`,
-      );
-      input?.focus({ preventScroll: true });
-    });
-  }
+  if (options.focus) focusTeamMemberComposer(member.memberThreadId);
   return tab.id;
 }
 
@@ -1678,13 +1744,14 @@ function onTeamCreateWorker(): void {
     upsertTeamMember(result.member);
     teamAgentUnavailable.value = "";
     void refreshTeamContext({ quiet: true });
+    pendingTeamFocusId = result.member.memberThreadId;
     if (isMobile.value) {
       mobileTeamView.value = "member";
       openMobileMemberLayer(result.member.memberThreadId);
-      void nextTick(() => focusTeamMemberTarget(result.member.memberThreadId, "member"));
     } else {
-      openTeamMemberTab(result.member, { focus: true, activate: true });
+      openTeamMemberTab(result.member, { focus: false, activate: true });
     }
+    focusTeamMemberComposer(result.member.memberThreadId, { pending: true });
   }).catch((error) => {
     const message = error instanceof Error ? error.message : String(error);
     if (/agent|team-agent-unavailable/i.test(message)) {
@@ -1918,10 +1985,7 @@ function openMobileMemberLayer(memberThreadId: string, view: "member" | "list" =
     mobileTeamVisited.value = [...mobileTeamVisited.value, member.memberThreadId];
   }
   if (view === "member") {
-    void nextTick(() => {
-      const pane = document.querySelector<HTMLElement>('.mobile-team-pane:not([style*="display: none"])');
-      pane?.querySelector<HTMLElement>('[data-test="thread-composer-text"]')?.focus({ preventScroll: true });
-    });
+    focusTeamMemberComposer(memberThreadId);
   } else {
     void nextTick(() => mobileTeamBackRef.value?.focus());
   }
@@ -1934,6 +1998,9 @@ function closeMobileTeamLayer(): void {
   mobileTeamListRowMenu.value = "";
   mobileTeamAddOpen.value = false;
   mobileTeamDetach.value = null;
+  mobileDetachReturnFocus = null;
+  pendingTeamFocusId = "";
+  teamComposerFocusToken += 1;
   void nextTick(() => {
     document.querySelector<HTMLElement>('[data-test="mobile-team-open"]')?.focus({ preventScroll: true });
   });
@@ -1955,7 +2022,20 @@ function onMobileTeamSwitch(memberThreadId: string): void {
   mobileTeamListRowMenu.value = "";
 }
 
+function mobileDetachTrigger(member: TeamMember): HTMLElement | null {
+  if (mobileTeamMenuId.value) {
+    return document.querySelector<HTMLElement>('[data-test="mobile-team-more"]');
+  }
+  if (mobileTeamListRowMenu.value === member.memberThreadId) {
+    return Array.from(document.querySelectorAll<HTMLElement>('[data-test="mobile-team-list-row-more"]'))
+      .find((button) => button.dataset.memberId === member.memberThreadId) ?? null;
+  }
+  return document.querySelector<HTMLElement>('[data-test="mobile-team-more"]')
+    ?? document.querySelector<HTMLElement>('[data-test="mobile-team-back"]');
+}
+
 function requestMobileDetach(member: TeamMember): void {
+  mobileDetachReturnFocus = mobileDetachTrigger(member);
   mobileTeamMenuId.value = "";
   mobileTeamListRowMenu.value = "";
   const active = store.activeTurn(teamScopeFor(member));
@@ -1964,6 +2044,21 @@ function requestMobileDetach(member: TeamMember): void {
     return;
   }
   void performMobileDetach(member, false);
+}
+
+function cancelMobileTeamDetach(): void {
+  if (mobileTeamDetach.value?.busy) return;
+  mobileTeamDetach.value = null;
+  const trigger = mobileDetachReturnFocus;
+  mobileDetachReturnFocus = null;
+  void nextTick(() => {
+    if (trigger?.isConnected) {
+      trigger.focus({ preventScroll: true });
+      return;
+    }
+    const fallback = document.querySelector<HTMLElement>('[data-test="mobile-team-more"], [data-test="mobile-team-back"], [data-test="mobile-team-title"]');
+    fallback?.focus({ preventScroll: true });
+  });
 }
 
 async function performMobileDetach(member: TeamMember, stopActiveTurn: boolean): Promise<void> {
@@ -1981,6 +2076,7 @@ async function performMobileDetach(member: TeamMember, stopActiveTurn: boolean):
       ...(stopActiveTurn ? { stopActiveTurn: true } : {}),
     });
     mobileTeamDetach.value = null;
+    mobileDetachReturnFocus = null;
     removeTeamMember(member.memberThreadId);
     void refreshTeamContext({ quiet: true });
     pluginHost.toast(ui(`${member.label} 已移出团队`, `${member.label} removed from team`), {
@@ -4217,6 +4313,7 @@ onBeforeUnmount(() => {
                   type="button"
                   class="mobile-team-row-more"
                   data-test="mobile-team-list-row-more"
+                  :data-member-id="member.memberThreadId"
                   :aria-label="ui(`${member.label} 更多操作`, `More actions for ${member.label}`)"
                   :title="ui('更多操作', 'More actions')"
                   aria-haspopup="menu"
@@ -4312,7 +4409,7 @@ onBeforeUnmount(() => {
           :locale="activeLocale"
           :busy="mobileTeamDetach.busy"
           :error="mobileTeamDetach.error"
-          @cancel="mobileTeamDetach = null"
+          @cancel="cancelMobileTeamDetach"
           @keep="performMobileDetach(mobileTeamDetach.member, false)"
           @stop="performMobileDetach(mobileTeamDetach.member, true)"
         />

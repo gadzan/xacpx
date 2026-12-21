@@ -56,6 +56,7 @@ export declare const realtimeEventSchema: Schema<({
         turnId?: string | undefined;
         workItemId?: string | undefined;
         answer?: import("./schema.js").JsonValue | undefined;
+        teamMember?: boolean | undefined;
     };
 } & {}) | ({
     status: {
@@ -735,6 +736,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         turnId?: string | undefined;
         workItemId?: string | undefined;
         answer?: import("./schema.js").JsonValue | undefined;
+        teamMember?: boolean | undefined;
     })[];
 } & {}>> | RpcDefinition<Schema<{
     interactionId: string;
@@ -757,6 +759,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         turnId?: string | undefined;
         workItemId?: string | undefined;
         answer?: import("./schema.js").JsonValue | undefined;
+        teamMember?: boolean | undefined;
     };
 } & {}>> | RpcDefinition<Schema<{
     agent: string;

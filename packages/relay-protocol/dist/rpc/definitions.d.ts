@@ -683,6 +683,7 @@ export declare const CORE_RPCS: {
             turnId?: string | undefined;
             workItemId?: string | undefined;
             answer?: import("./schema.js").JsonValue | undefined;
+            teamMember?: boolean | undefined;
         })[];
     } & {}>>;
     readonly "interactions.respond": RpcDefinition<Schema<{
@@ -706,6 +707,7 @@ export declare const CORE_RPCS: {
             turnId?: string | undefined;
             workItemId?: string | undefined;
             answer?: import("./schema.js").JsonValue | undefined;
+            teamMember?: boolean | undefined;
         };
     } & {}>>;
     readonly "runtime.models.get": RpcDefinition<Schema<{
