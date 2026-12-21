@@ -7,6 +7,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { bootXacpxKernel, type BootedXacpxKernel } from "../../../src/kernel/bootstrap";
 import type { RuntimeEngineLike } from "../../../src/kernel/runtime-service";
 import type { DbService, DbSession } from "../../../src/threads/db";
+import type { DirectedDeliveryInput, DirectedDeliveryResult } from "../../../src/threads/types";
 import type { RealtimeEvent } from "@ganglion/xacpx-relay-protocol";
 
 const INSTANCE = "local-team-transparent";
@@ -868,6 +869,143 @@ describe("transparent team protocol and kernel service", () => {
       items: Array<{ id: string }>;
     };
     expect(internalList.items.map((thread) => thread.id)).toContain(hidden);
+  });
+
+  test("terminal lead_tool dispatches retry missing replies after restart and read self-heal without duplicates", async () => {
+    await boot({ scheduler: false });
+    const lead = await createLead("Lead Reply Retry");
+    const created = await kernel!.rpc.dispatch("team.members.create", {
+      instanceId: INSTANCE, leadThreadId: lead, label: "Retry Worker", agent: "mock",
+    }) as { member: { memberThreadId: string } };
+    const worker = created.member.memberThreadId;
+    const dispatched = await kernel!.rpc.dispatch("team.members.dispatch", {
+      instanceId: INSTANCE, leadThreadId: lead, memberThreadIds: [worker],
+      text: "worker-task: reply retry", requestId: "reply-retry-1",
+    }) as { dispatches: Array<{ id: string; memberTurnId: string }> };
+    const dispatch = dispatched.dispatches[0]!;
+    const initialDb = kernel!.db as unknown as DbService;
+    initialDb.transaction((session: DbSession) => {
+      session.run("UPDATE turns SET status = 'completed' WHERE id = ?", [dispatch.memberTurnId]);
+      session.run("UPDATE work_items SET status = 'completed' WHERE turn_id = ?", [dispatch.memberTurnId]);
+      session.run("UPDATE team_dispatches SET source = 'lead_tool', status = 'completed', result_summary = 'crash recovered reply', reply_delivered_at = NULL WHERE id = ?", [dispatch.id]);
+    }, "immediate");
+    const existingRoot = root;
+    await kernel!.stop();
+    kernel = undefined;
+
+    await boot({ root: existingRoot });
+    const db = kernel!.db as unknown as DbService;
+    const replies = async (): Promise<Array<{ text?: string; metadata?: { speaker?: { dispatchId?: string; status?: string } } }>> => {
+      const page = await kernel!.rpc.dispatch("threads.timeline.get", {
+        instanceId: INSTANCE, threadId: lead, afterSeq: 0, limit: 200,
+      }) as { events: Array<{ kind: string; payload?: { text?: string; metadata?: { speaker?: { dispatchId?: string; status?: string } } } }> };
+      return page.events.filter((event) => event.kind === "message"
+        && event.payload?.metadata?.speaker?.dispatchId === dispatch.id)
+        .map((event) => event.payload!);
+    };
+    await waitFor(async () => (await replies()).length === 1 ? true : undefined, "terminal reply retried after restart");
+    expect((await replies())[0]?.text).toContain("crash recovered reply");
+    expect((await replies())[0]?.metadata?.speaker?.status).toBe("completed");
+    const deliveredAt = (): string | null | undefined => db.transaction((session: DbSession) => session.get<{ reply_delivered_at: string | null }>(
+      "SELECT reply_delivered_at FROM team_dispatches WHERE id = ?", [dispatch.id],
+    )?.reply_delivered_at, "deferred");
+    await waitFor(() => deliveredAt() ? true : undefined, "terminal reply delivered timestamp");
+
+    // Simulate a crash after delivery but before reply_delivered_at was stored,
+    // then a transient delivery failure during read-time self-heal.
+    const port = (kernel as unknown as {
+      threads?: { directedDelivery?: { deliver: (input: DirectedDeliveryInput) => Promise<DirectedDeliveryResult> } };
+    }).threads?.directedDelivery;
+    expect(port).toBeTruthy();
+    const originalDeliver = port!.deliver.bind(port);
+    let failures = 1;
+    port!.deliver = async (input) => {
+      if (failures > 0) {
+        failures -= 1;
+        throw new Error("simulated reply delivery failure");
+      }
+      return originalDeliver(input);
+    };
+    try {
+      db.transaction((session: DbSession) => session.run(
+        "UPDATE team_dispatches SET reply_delivered_at = NULL WHERE id = ?", [dispatch.id],
+      ), "immediate");
+      await kernel!.rpc.dispatch("team.dispatches.list", { instanceId: INSTANCE, leadThreadId: lead, limit: 10 });
+      await Bun.sleep(80);
+      expect((await replies()).length).toBe(1);
+      expect(deliveredAt()).toBeNull();
+      await kernel!.rpc.dispatch("team.dispatches.list", { instanceId: INSTANCE, leadThreadId: lead, limit: 10 });
+      await waitFor(() => deliveredAt() ? true : undefined, "self-heal reply delivered timestamp");
+      expect((await replies()).length).toBe(1);
+      await kernel!.rpc.dispatch("team.members.list", { instanceId: INSTANCE, leadThreadId: lead });
+      await kernel!.rpc.dispatch("team.dispatches.list", { instanceId: INSTANCE, leadThreadId: lead, limit: 10 });
+      await Bun.sleep(80);
+      expect((await replies()).length).toBe(1);
+    } finally {
+      port!.deliver = originalDeliver;
+    }
+  });
+
+  test("detach with stopActiveTurn also cancels an active direct turn on the member thread", async () => {
+    await boot();
+    const lead = await createLead("Lead Direct Detach");
+    const created = await kernel!.rpc.dispatch("team.members.create", {
+      instanceId: INSTANCE, leadThreadId: lead, label: "Direct Worker", agent: "mock",
+    }) as { member: { memberThreadId: string } };
+    const worker = created.member.memberThreadId;
+    const directTurnId = await sendTurn(worker, "HOLD_WORKER direct user turn", "detach-direct-1");
+    await waitFor(() => trace(join(root, "trace.jsonl")).some((entry) => entry.event === "worker-hold"
+      && String(entry.text).includes("direct user turn")) ? true : undefined, "direct worker hold");
+    const detached = await kernel!.rpc.dispatch("team.members.detach", {
+      instanceId: INSTANCE, leadThreadId: lead, memberThreadId: worker, stopActiveTurn: true,
+    }) as { detached: boolean; stoppedTurnId?: string };
+    expect(detached.detached).toBe(true);
+    expect(detached.stoppedTurnId).toBe(directTurnId);
+    const db = kernel!.db as unknown as DbService;
+    await waitFor(() => {
+      const status = db.transaction((session: DbSession) => session.get<{ status: string }>(
+        "SELECT status FROM turns WHERE id = ?", [directTurnId],
+      )?.status, "deferred");
+      return status === "cancelled" ? true : undefined;
+    }, "direct turn cancelled");
+    const thread = await kernel!.rpc.dispatch("threads.get", { instanceId: INSTANCE, threadId: worker }) as {
+      thread: { id: string; archived?: boolean };
+    };
+    expect(thread.thread.id).toBe(worker);
+    expect(thread.thread.archived).not.toBe(true);
+    const members = await kernel!.rpc.dispatch("team.members.list", { instanceId: INSTANCE, leadThreadId: lead }) as { members: unknown[] };
+    expect(members.members).toEqual([]);
+  });
+
+  test("turns.queue.cancel succeeds when a settlement listener throws", async () => {
+    await boot({ scheduler: false });
+    const lead = await createLead("Lead Cancel Catch");
+    const turnId = await sendTurn(lead, "queued cancel listener failure", "cancel-listener-1");
+    const db = kernel!.db as unknown as DbService;
+    const queued = db.transaction((session: DbSession) => session.get<{ id: string }>(
+      "SELECT id FROM work_items WHERE turn_id = ? ORDER BY created_at, id LIMIT 1", [turnId],
+    ), "deferred");
+    expect(queued).toBeTruthy();
+    let listenerCalled = false;
+    const dispose = kernel!.on("thread/work-item.settled", () => {
+      listenerCalled = true;
+      throw new Error("settlement listener failure");
+    });
+    try {
+      const result = await kernel!.rpc.dispatch("turns.queue.cancel", {
+        instanceId: INSTANCE, threadId: lead, queueItemId: queued!.id,
+      }) as { ok: boolean };
+      expect(result.ok).toBe(true);
+      expect(listenerCalled).toBe(true);
+    } finally {
+      dispose();
+    }
+    const statuses = db.transaction((session: DbSession) => ({
+      workItem: session.get<{ status: string }>("SELECT status FROM work_items WHERE id = ?", [queued!.id])?.status,
+      turn: session.get<{ status: string }>("SELECT status FROM turns WHERE id = ?", [turnId])?.status,
+    }), "deferred");
+    expect(statuses.workItem).toBe("cancelled");
+    expect(statuses.turn).toBe("cancelled");
   });
 
   test("restricted sessions never receive the team MCP endpoint", async () => {

@@ -61,6 +61,7 @@ export class SqliteDbService implements DbService {
     this.migrateThreadsQueuePaused();
     this.migrateThreadsUsage();
     this.migrateTurnsDirectedMemberId();
+    this.migrateTeamMembersCascade();
     // Created after migrations: the index references queue_order, which a
     // legacy database only gains in migrateWorkItemsQueueOrder above.
     this.database.exec("CREATE INDEX IF NOT EXISTS idx_work_items_claim ON work_items(thread_id, status, round, queue_order, created_at, id)");
@@ -104,6 +105,59 @@ export class SqliteDbService implements DbService {
     if (columns.length > 0 && !columns.some((column) => column.name === "usage")) {
       database.exec("ALTER TABLE threads ADD COLUMN usage TEXT NOT NULL DEFAULT 'chat'");
     }
+  }
+
+  /**
+   * Legacy team_members tables created before member-thread cascade existed
+   * only had the lead FK. Rebuild them atomically with both FKs and drop
+   * orphaned rows whose lead or member thread no longer exists.
+   */
+  private migrateTeamMembersCascade(): void {
+    const database = this.database;
+    if (!database) return;
+    const foreignKeys = database.prepare("PRAGMA foreign_key_list(team_members)").all() as Array<{
+      table: string;
+      from: string;
+      to: string;
+      on_delete: string;
+    }>;
+    const hasMemberCascade = foreignKeys.some((fk) =>
+      fk.from === "member_thread_id"
+      && fk.table === "threads"
+      && fk.to === "id"
+      && fk.on_delete.toUpperCase() === "CASCADE");
+    if (hasMemberCascade) return;
+    this.transaction((session) => {
+      session.run(
+        `DELETE FROM team_members
+         WHERE lead_thread_id NOT IN (SELECT id FROM threads)
+            OR member_thread_id NOT IN (SELECT id FROM threads)`,
+      );
+      session.exec(`
+        CREATE TABLE team_members_new (
+          id TEXT PRIMARY KEY,
+          instance_id TEXT NOT NULL,
+          lead_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+          member_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+          kind TEXT NOT NULL CHECK(kind IN ('worker', 'partner')),
+          label TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(member_thread_id),
+          UNIQUE(lead_thread_id, member_thread_id)
+        )
+      `);
+      session.run(
+        `INSERT INTO team_members_new(
+           id, instance_id, lead_thread_id, member_thread_id, kind, label, created_at, updated_at
+         )
+         SELECT id, instance_id, lead_thread_id, member_thread_id, kind, label, created_at, updated_at
+         FROM team_members`,
+      );
+      session.exec("DROP TABLE team_members");
+      session.exec("ALTER TABLE team_members_new RENAME TO team_members");
+      session.exec("CREATE INDEX IF NOT EXISTS idx_team_members_lead ON team_members(lead_thread_id, created_at, id)");
+    }, "immediate");
   }
 
   transaction<T>(fn: (db: DbSession) => T, mode: "deferred" | "immediate" = "immediate"): T {

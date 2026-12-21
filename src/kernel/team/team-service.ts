@@ -590,28 +590,46 @@ export class TeamService extends Service implements TeamToolsHost {
   }
 
   private async cancelMemberTeamTurns(leadThreadId: string, memberThreadId: string): Promise<string | undefined> {
-    const pending = this.withDb((db) => db.all<TeamDispatchRow & { turn_id: string }>(
-      `SELECT d.*, t.id AS turn_id FROM team_dispatches d
-       JOIN turns t ON t.id = d.member_turn_id
-       WHERE d.lead_thread_id = ? AND d.member_thread_id = ?
-         AND d.status NOT IN ('completed', 'failed', 'stopped')
-         AND t.status NOT IN ('completed', 'failed', 'cancelled', 'indeterminate')
-       ORDER BY CASE t.status WHEN 'running' THEN 0 WHEN 'waiting-human' THEN 1 WHEN 'routing' THEN 2 ELSE 3 END,
-                d.created_at ASC, d.id ASC`,
-      [leadThreadId, memberThreadId],
-    ));
-    const threads = this.threadsPlugin();
-    const cancelled: TeamDispatchRow[] = [];
-    for (const row of pending) {
-      if (threads.scheduler) {
-        await threads.scheduler.cancel(row.member_turn_id!);
-      } else {
-        threads.core.cancel(row.member_turn_id!, "detached from team");
-      }
-      await this.handleTerminalDispatch(row.id, "stopped", {});
-      cancelled.push(row);
+    const snapshot = this.withDb((db) => ({
+      turns: db.all<{ id: string; status: string }>(
+        `SELECT id, status FROM turns
+         WHERE thread_id = ? AND status NOT IN ('completed', 'failed', 'cancelled', 'indeterminate')
+         ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'waiting-human' THEN 1 WHEN 'routing' THEN 2 ELSE 3 END,
+                  created_at ASC, id ASC`,
+        [memberThreadId],
+      ),
+      dispatches: db.all<TeamDispatchRow>(
+        `SELECT * FROM team_dispatches
+         WHERE lead_thread_id = ? AND member_thread_id = ?
+           AND status NOT IN ('completed', 'failed', 'stopped')`,
+        [leadThreadId, memberThreadId],
+      ),
+    }));
+    if (snapshot.turns.length === 0 && snapshot.dispatches.length === 0) return undefined;
+    const dispatchByTurn = new Map<string, TeamDispatchRow>();
+    for (const row of snapshot.dispatches) {
+      if (row.member_turn_id) dispatchByTurn.set(row.member_turn_id, row);
     }
-    return cancelled[0]?.member_turn_id ?? undefined;
+    const threads = this.threadsPlugin();
+    const handledTurns = new Set<string>();
+    let stoppedTurnId: string | undefined;
+    for (const turn of snapshot.turns) {
+      handledTurns.add(turn.id);
+      if (threads.scheduler) {
+        await threads.scheduler.cancel(turn.id);
+      } else {
+        threads.core.cancel(turn.id, "detached from team");
+      }
+      stoppedTurnId ??= turn.id;
+      const dispatch = dispatchByTurn.get(turn.id);
+      if (dispatch) await this.handleTerminalDispatch(dispatch.id, "stopped", {});
+    }
+    for (const dispatch of snapshot.dispatches) {
+      if (dispatch.member_turn_id && handledTurns.has(dispatch.member_turn_id)) continue;
+      await this.handleTerminalDispatch(dispatch.id, "stopped", {});
+      if (!stoppedTurnId && dispatch.member_turn_id) stoppedTurnId = dispatch.member_turn_id;
+    }
+    return stoppedTurnId;
   }
 
   private async dispatchRpc(input: CoreRpcInput<"team.members.dispatch">): Promise<CoreRpcOutput<"team.members.dispatch">> {
@@ -806,30 +824,46 @@ export class TeamService extends Service implements TeamToolsHost {
     return { row: this.dispatchRow(db, row.id), changed: Number(updated.changes) === 1 };
   }
 
-  /** Authoritative DB reconciliation for dispatches whose member turn is already terminal. */
+  /**
+   * Authoritative DB reconciliation: settle dispatches whose member turn is
+   * already terminal, and re-surface terminal Lead-tool dispatches whose reply
+   * was never marked delivered (e.g. crash or transient delivery failure).
+   */
   private reconcileTerminalDispatchesSync(scope: { leadThreadId?: string; memberThreadId?: string } = {}): TeamDispatchRow[] {
-    const clauses = ["d.member_turn_id IS NOT NULL", "d.status NOT IN ('completed', 'failed', 'stopped')",
-      "t.status IN ('completed', 'failed', 'cancelled', 'indeterminate')"];
+    const scopeClauses: string[] = [];
     const params: string[] = [];
-    if (scope.leadThreadId) { clauses.push("d.lead_thread_id = ?"); params.push(scope.leadThreadId); }
-    if (scope.memberThreadId) { clauses.push("d.member_thread_id = ?"); params.push(scope.memberThreadId); }
-    let changed: TeamDispatchRow[] = [];
-    let terminal: TeamDispatchRow[] = [];
+    if (scope.leadThreadId) { scopeClauses.push("d.lead_thread_id = ?"); params.push(scope.leadThreadId); }
+    if (scope.memberThreadId) { scopeClauses.push("d.member_thread_id = ?"); params.push(scope.memberThreadId); }
+    const scopeSql = scopeClauses.length > 0 ? ` AND ${scopeClauses.join(" AND ")}` : "";
+    const changed: TeamDispatchRow[] = [];
+    const terminal: TeamDispatchRow[] = [];
     this.withDb((db) => {
-      const rows = db.all<TeamDispatchRow & { turn_status: string }>(
+      const rows = db.all<TeamDispatchRow & { turn_status: string | null }>(
         `SELECT d.*, t.status AS turn_status FROM team_dispatches d
-         JOIN turns t ON t.id = d.member_turn_id
-         WHERE ${clauses.join(" AND ")}
+         LEFT JOIN turns t ON t.id = d.member_turn_id
+         WHERE (
+           (d.member_turn_id IS NOT NULL
+             AND t.status IN ('completed', 'failed', 'cancelled', 'indeterminate')
+             AND d.status NOT IN ('completed', 'failed', 'stopped'))
+           OR
+           (d.status IN ('completed', 'failed', 'stopped')
+             AND d.source = 'lead_tool'
+             AND d.reply_delivered_at IS NULL)
+         )${scopeSql}
          ORDER BY d.created_at ASC, d.id ASC`, params,
       );
       for (const row of rows) {
-        const status = dispatchStatusForTurn(row.turn_status);
-        if (!status) continue;
-        const outcome = this.terminalOutcomeFromDb(db, row.member_turn_id!);
-        const transitioned = this.transitionDispatchInDb(db, row.id, status, outcome);
-        if (!transitioned.row) continue;
-        terminal.push(transitioned.row);
-        if (transitioned.changed) changed.push(transitioned.row);
+        let current: TeamDispatchRow = row;
+        if (!isTerminalDispatch(row.status) && row.turn_status) {
+          const status = dispatchStatusForTurn(row.turn_status);
+          if (!status) continue;
+          const outcome = this.terminalOutcomeFromDb(db, row.member_turn_id!);
+          const transitioned = this.transitionDispatchInDb(db, row.id, status, outcome);
+          if (!transitioned.row) continue;
+          current = transitioned.row;
+          if (transitioned.changed) changed.push(current);
+        }
+        if (isTerminalDispatch(current.status)) terminal.push(current);
       }
     }, "immediate");
     for (const row of changed) this.emitTeamEvent(row.lead_thread_id, "team.dispatch.updated", { dispatch: toTeamDispatch(row) });

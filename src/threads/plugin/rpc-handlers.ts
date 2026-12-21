@@ -764,10 +764,14 @@ export class ThreadRpcHandlers {
     if (!outcome) return { ok: true };
     this.emitEvent(thread, outcome.emitted);
     this.deps.scheduler?.kick();
-    if (this.deps.scheduler) {
-      await this.deps.scheduler.notifyWorkItemCancelled(outcome.scope);
-    } else {
-      await this.deps.ctx.parallel("thread/work-item.settled", { ...outcome.scope, status: "cancelled" });
+    try {
+      if (this.deps.scheduler) {
+        await this.deps.scheduler.notifyWorkItemCancelled(outcome.scope);
+      } else {
+        await this.deps.ctx.parallel("thread/work-item.settled", { ...outcome.scope, status: "cancelled" });
+      }
+    } catch (error) {
+      this.deps.ctx.logger.debug(error);
     }
     return { ok: true };
   }
