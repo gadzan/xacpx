@@ -51,7 +51,7 @@ import RoundStrip from "../components/RoundStrip.vue";
 import { modalLayers, navigateBack } from "../lib/mobile-back";
 import { useModalA11y } from "../lib/use-modal-a11y";
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   scope: ThreadScope;
   store?: ThreadEngine;
   autoLoad?: boolean;
@@ -65,7 +65,13 @@ const props = defineProps<{
    *  embedded pane with no workbench ancestor passes its own focus answer so a
    *  split pane and the main pane never claim the same key at once. */
   shortcutActive?: boolean;
-}>();
+  /** Embedded panes (member tabs) already render their own compact header. */
+  hideHeader?: boolean;
+  /** Embedded member panes never expose the Team entry again. */
+  teamEntry?: boolean;
+}>(), {
+  teamEntry: true,
+});
 const emit = defineEmits<{
   "open-scheduled": [];
   "close-mobile-details": [];
@@ -121,7 +127,8 @@ const teamProbingDisabled = computed(() => (
   ))
 ));
 const teamEntryAvailable = computed(() => (
-  !teamProbingDisabled.value
+  props.teamEntry !== false
+  && !teamProbingDisabled.value
   && teamAvailabilityFor(props.scope.instanceId) === "available"
   && !isRemoteTeamThread(pane.value?.thread, props.scope.instanceId)
 ));
@@ -1441,6 +1448,7 @@ function botRemoved(): void {
   <article ref="paneRoot" class="thread-pane" :class="{ 'has-mobile-chrome': mobileChrome }" data-test="thread-pane" :data-thread-key="pane?.key ?? ''">
     <Teleport :to="mobilePrelude ?? undefined" :disabled="!mobileChrome || !mobilePrelude">
     <ThreadHeader
+      v-if="hideHeader !== true"
       :mobile-chrome="mobileChrome"
       :scope="scope"
       :store="store"

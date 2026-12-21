@@ -66,7 +66,7 @@ afterEach(() => {
 });
 
 describe("right sidebar registry", () => {
-  it("registers all seven kinds in menu order with the right singleton rules", () => {
+  it("registers the five tool kinds in menu order and retires legacy kinds", () => {
     const kinds = listTabKinds();
     expect(kinds.map((meta) => meta.kind)).toEqual([
       "file-browser",
@@ -74,29 +74,36 @@ describe("right sidebar registry", () => {
       "terminal",
       "background-tasks",
       "side-chat",
-      "team",
-      "split-thread",
     ]);
-    expect(kinds.map((meta) => meta.order)).toEqual([10, 20, 30, 40, 50, 65, 70]);
+    expect(kinds.map((meta) => meta.order)).toEqual([10, 20, 30, 40, 50]);
     expect(kinds.filter((meta) => meta.singleton).map((meta) => meta.kind)).toEqual([
       "file-browser",
       "review",
       "background-tasks",
-      "team",
     ]);
     for (const meta of kinds) {
       expect(meta.labelEn.length).toBeGreaterThan(0);
       expect(meta.labelZh.length).toBeGreaterThan(0);
       expect(meta.icon).toBeTruthy();
       expect(meta.enabled).toBe(true);
+      expect(meta.category).toBe("tool");
     }
     expect(getTabKind("review")?.labelEn).toBe("Review");
     expect(getTabKind("background-tasks")?.labelEn).toBe("Tasks");
     expect(getTabKind("side-chat")?.labelEn).toBe("Side chat");
     expect(getTabKind("collab" as never)).toBeUndefined();
-    expect(getTabKind("team")?.labelEn).toBe("Team");
-    expect(getTabKind("team")?.labelZh).toBe("团队");
-    expect(getTabKind("split-thread")?.labelEn).toBe("Split thread");
+    expect(getTabKind("team")).toBeUndefined();
+    expect(getTabKind("split-thread")).toBeUndefined();
+    const member = getTabKind("team-member");
+    expect(member).toMatchObject({
+      labelEn: "Member",
+      labelZh: "成员",
+      enabled: false,
+      category: "member",
+      singleton: false,
+      requiresScope: true,
+    });
+    expect(member?.icon).toBeTruthy();
   });
 });
 
@@ -334,7 +341,17 @@ describe("right sidebar store", () => {
   it("keeps each account's tabs in its own key and restores only that account", () => {
     resetRightSidebarStore();
     setRightSidebarAccount("relay:alice");
-    addRightSidebarTab("i1:t1", "team", { state: { draft: { scopeKey: "i1::t1", text: "alice" } } });
+    addRightSidebarTab("i1:t1", "team-member", {
+      title: "Ada",
+      state: {
+        leadThreadId: "t1",
+        memberThreadId: "m1",
+        instanceId: "i1",
+        kind: "worker",
+        label: "Ada",
+        draft: { text: "alice" },
+      },
+    });
 
     setRightSidebarAccount("relay:bob");
     expect(rightSidebarSession("i1:t1").tabs).toEqual([]);
@@ -342,8 +359,15 @@ describe("right sidebar store", () => {
 
     setRightSidebarAccount("relay:alice");
     const restored = rightSidebarSession("i1:t1");
-    expect(restored.tabs.map((tab) => tab.kind)).toEqual(["team"]);
-    expect(restored.tabs[0]!.state).toEqual({ draft: { scopeKey: "i1::t1", text: "alice" } });
+    expect(restored.tabs.map((tab) => tab.kind)).toEqual(["team-member"]);
+    expect(restored.tabs[0]!.state).toMatchObject({
+      leadThreadId: "t1",
+      memberThreadId: "m1",
+      instanceId: "i1",
+      kind: "worker",
+      label: "Ada",
+      draft: { text: "alice" },
+    });
 
     // Each account owns its key; the legacy v1 key is not written.
     expect(JSON.parse(localStorage.getItem(`${STORAGE_KEY}.v2.${encodeURIComponent("relay:alice")}`)!)).toBeTruthy();
@@ -525,9 +549,10 @@ describe("right sidebar shell", () => {
     });
     expect(wrapper.find('[data-test="right-sidebar-empty-file-browser"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="right-sidebar-empty-terminal"]').exists()).toBe(true);
-    for (const kind of ["review", "background-tasks", "side-chat", "team", "split-thread"]) {
+    for (const kind of ["review", "background-tasks", "side-chat", "team-member", "team", "split-thread"]) {
       expect(wrapper.find(`[data-test="right-sidebar-empty-${kind}"]`).exists()).toBe(false);
     }
+    expect(wrapper.find('[data-test="right-sidebar-empty-members"]').exists()).toBe(false);
     const tab = { id: "f1", kind: "file-browser" as const, state: {} };
     await wrapper.setProps({ tabs: [tab], activeTabId: "f1" });
     await wrapper.get('[data-test="right-sidebar-add"]').trigger("click");
@@ -536,6 +561,8 @@ describe("right sidebar shell", () => {
     expect(menu.find('[data-test="right-sidebar-add-review"]').exists()).toBe(false);
     expect(menu.find('[data-test="right-sidebar-add-collab"]').exists()).toBe(false);
     expect(menu.find('[data-test="right-sidebar-add-team"]').exists()).toBe(false);
+    expect(menu.find('[data-test="right-sidebar-add-create-worker"]').exists()).toBe(false);
+    expect(menu.find('[data-test="right-sidebar-add-pick-member"]').exists()).toBe(false);
     wrapper.unmount();
   });
 

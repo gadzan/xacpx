@@ -1,6 +1,6 @@
 import { reactive, ref } from "vue";
 import { getTabKind } from "./registry";
-import type { RightSidebarTabKind, RightSidebarTabState } from "./types";
+import type { RightSidebarTabKind, RightSidebarTabState, TeamMemberTabState } from "./types";
 
 export const RIGHT_SIDEBAR_DEFAULT_WIDTH = 420;
 export const RIGHT_SIDEBAR_MIN_WIDTH = 280;
@@ -66,8 +66,8 @@ function isKind(value: unknown): value is RightSidebarTabKind {
 }
 
 /** Retired tab kinds: reading a persisted session drops them and rewrites
- *  storage, so an old `collab` tab cannot resurface as a dead entry. */
-const RETIRED_KINDS = new Set<string>(["collab"]);
+ *  storage, so an old `collab` or `team` tab cannot resurface as a dead entry. */
+const RETIRED_KINDS = new Set<string>(["collab", "team"]);
 
 function readTab(raw: unknown): RightSidebarTabState | null {
   if (!raw || typeof raw !== "object") return null;
@@ -79,6 +79,51 @@ function readTab(raw: unknown): RightSidebarTabState | null {
     kind: candidate.kind,
     ...(typeof candidate.title === "string" ? { title: candidate.title } : {}),
     state: candidate.state && typeof candidate.state === "object" ? candidate.state as Record<string, unknown> : {},
+  };
+}
+
+/** The session key is `${instanceId}:${threadId}`; a legacy split tab belongs
+ *  to that host conversation, whose thread id becomes the lead thread id. */
+function leadThreadIdFromSessionKey(sessionKey: string): string | null {
+  if (!sessionKey || sessionKey === EMPTY_SCOPE_KEY) return null;
+  const separator = sessionKey.indexOf(":");
+  if (separator < 0) return null;
+  const threadId = sessionKey.slice(separator + 1);
+  return threadId || null;
+}
+
+/**
+ * Split-thread was the old way to pin a conversation beside the Lead. A bound
+ * tab becomes a member tab in place; an unbound tab has nothing to show and
+ * is dropped. The old state never carried a team kind, so an existing bound
+ * conversation enters as a partner; the host can refine it once team data loads.
+ */
+function migrateSplitThread(raw: unknown, sessionKey: string): RightSidebarTabState | null {
+  if (!raw || typeof raw !== "object") return null;
+  const candidate = raw as Partial<RightSidebarTabState>;
+  if (typeof candidate.id !== "string" || !candidate.id) return null;
+  const state = candidate.state && typeof candidate.state === "object"
+    ? candidate.state as Record<string, unknown>
+    : {};
+  const instanceId = typeof state.instanceId === "string" ? state.instanceId.trim() : "";
+  const memberThreadId = typeof state.threadId === "string" ? state.threadId.trim() : "";
+  const leadThreadId = leadThreadIdFromSessionKey(sessionKey);
+  if (!instanceId || !memberThreadId || !leadThreadId) return null;
+  const title = typeof candidate.title === "string" && candidate.title.trim()
+    ? candidate.title.trim()
+    : memberThreadId;
+  const label = title;
+  return {
+    id: candidate.id,
+    kind: "team-member",
+    title,
+    state: {
+      leadThreadId,
+      memberThreadId,
+      instanceId,
+      kind: "partner",
+      label,
+    },
   };
 }
 
@@ -115,11 +160,24 @@ function applySessions(stored: Record<string, unknown>): boolean {
     const rawTabs = Array.isArray(entry.tabs) ? entry.tabs : [];
     let sessionPruned = false;
     const tabs: RightSidebarTabState[] = [];
+    const rawActiveId = typeof entry.activeTabId === "string" ? entry.activeTabId : null;
     for (const raw of rawTabs) {
+      const rawKind = raw && typeof raw === "object" ? (raw as { kind?: unknown }).kind : undefined;
+      if (rawKind === "split-thread") {
+        const migrated = migrateSplitThread(raw, key);
+        if (migrated === null) {
+          sessionPruned = true;
+          continue;
+        }
+        if (persistable(migrated, key)) tabs.push(migrated);
+        else sessionPruned = true;
+        // Rewrite storage once so the migrated tab persists as team-member.
+        sessionPruned = true;
+        continue;
+      }
       const parsed = readTab(raw);
       if (parsed === null) {
-        const kind = raw && typeof raw === "object" ? (raw as { kind?: unknown }).kind : undefined;
-        if (typeof kind === "string" && RETIRED_KINDS.has(kind)) sessionPruned = true;
+        if (typeof rawKind === "string" && RETIRED_KINDS.has(rawKind)) sessionPruned = true;
         continue;
       }
       if (persistable(parsed, key)) {
@@ -128,13 +186,11 @@ function applySessions(stored: Record<string, unknown>): boolean {
         sessionPruned = true;
       }
     }
-    const activeRetired = typeof entry.activeTabId === "string"
-      && !tabs.some((tab) => tab.id === entry.activeTabId)
+    const activeRemoved = rawActiveId !== null
+      && !tabs.some((tab) => tab.id === rawActiveId)
       && rawTabs.some((tab) => tab && typeof tab === "object"
-        && (tab as { id?: unknown }).id === entry.activeTabId
-        && typeof (tab as { kind?: unknown }).kind === "string"
-        && RETIRED_KINDS.has((tab as { kind: string }).kind));
-    if (activeRetired) sessionPruned = true;
+        && (tab as { id?: unknown }).id === rawActiveId);
+    if (activeRemoved) sessionPruned = true;
     if (sessionPruned) pruned = true;
     // A session emptied by the prune must not stay "open": a later global-only
     // tab (e.g. Terminal) would otherwise pop the panel open unprompted.
@@ -314,6 +370,29 @@ export function addOrFocusSingletonTab(scopeKey: string, kind: RightSidebarTabKi
     return existing;
   }
   return addRightSidebarTab(scopeKey, kind);
+}
+
+/** One member conversation keeps one tab: selecting it again only activates it. */
+export function addOrFocusTeamMemberTab(
+  scopeKey: string,
+  member: TeamMemberTabState,
+): RightSidebarTabState {
+  const session = rightSidebarSession(scopeKey);
+  const existing = session.tabs.find((tab) => (
+    tab.kind === "team-member"
+    && tab.state.memberThreadId === member.memberThreadId
+    && tab.state.instanceId === member.instanceId
+  ));
+  if (existing) {
+    session.activeTabId = existing.id;
+    session.open = true;
+    persist();
+    return existing;
+  }
+  return addRightSidebarTab(scopeKey, "team-member", {
+    title: member.label,
+    state: { ...member },
+  });
 }
 
 export function activateRightSidebarTab(scopeKey: string, tabId: string): void {
