@@ -483,7 +483,6 @@ onBeforeUnmount(() => {
         :auto-load="false"
         :shortcut-active="active && memberFocused"
         :hide-header="true"
-        :team-entry="false"
         @open="emit('openScope', $event)"
         @deleted="onMemberGone"
         @removed="onMemberGone"

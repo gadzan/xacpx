@@ -176,6 +176,7 @@ export class TeamService extends Service implements TeamToolsHost {
   private readonly getInstanceId: () => string;
   private readonly config?: AppConfig;
   private readonly replyInFlight = new Map<string, Promise<void>>();
+  private readonly dispatchLocks = new Map<string, Promise<void>>();
   private readonly disposers: Array<() => void> = [];
 
   constructor(ctx: Context, options: TeamServiceOptions = {}) {
@@ -191,6 +192,7 @@ export class TeamService extends Service implements TeamToolsHost {
     ctx.effect(() => () => {
       for (const dispose of this.disposers.splice(0).reverse()) dispose();
       this.replyInFlight.clear();
+      this.dispatchLocks.clear();
     }, "team-service");
     const staleTerminal = this.reconcileTerminalDispatchesSync();
     if (staleTerminal.length > 0) {
@@ -632,41 +634,74 @@ export class TeamService extends Service implements TeamToolsHost {
     return stoppedTurnId;
   }
 
+  /** Serialize dispatch RPCs that share one requestId so the Lead bubble and
+   *  member receipts are created from a single order of events. */
+  private async runDispatchLock<T>(key: string, run: () => Promise<T>): Promise<T> {
+    const previous = this.dispatchLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const tail = previous.then(() => gate);
+    this.dispatchLocks.set(key, tail);
+    await previous;
+    try {
+      return await run();
+    } finally {
+      release();
+      if (this.dispatchLocks.get(key) === tail) this.dispatchLocks.delete(key);
+    }
+  }
+
+  private findLeadDispatchMessage(db: DbSession, leadThreadId: string, requestId: string): EventRow | undefined {
+    const rows = db.all<EventRow>(
+      "SELECT * FROM events WHERE thread_id = ? AND kind = 'message' AND payload_json LIKE '%\"teamDispatchRequestId\"%' ORDER BY seq ASC",
+      [leadThreadId],
+    );
+    return rows.find((row) => {
+      const metadata = recordValue(parseJsonRecord(row.payload_json).metadata);
+      return metadata.source === "team-dispatch" && metadata.teamDispatchRequestId === requestId;
+    });
+  }
+
   private async dispatchRpc(input: CoreRpcInput<"team.members.dispatch">): Promise<CoreRpcOutput<"team.members.dispatch">> {
     const instanceId = this.requireRequestInstance(input.instanceId);
     const requestId = input.requestId.trim();
-    const hadRequest = this.withDb((db) => Boolean(db.get<{ id: string }>(
-      "SELECT id FROM team_dispatches WHERE lead_thread_id = ? AND request_id = ? LIMIT 1",
-      [input.leadThreadId, requestId],
-    )));
-    const result = await this.dispatchMembers({
-      instanceId,
-      leadThreadId: input.leadThreadId,
-      memberThreadIds: [...input.memberThreadIds],
-      text: input.text,
-      requestId: input.requestId,
-      source: "user_mention",
-    });
-    if (!hadRequest && result.length > 0) {
-      try {
-        const event = this.withDb((db) => appendEvent(db, input.leadThreadId, {
-          kind: "message",
-          actor: "human",
-          payload: {
-            text: input.text.trim(),
-            metadata: {
-              source: "team-dispatch",
-              teamDispatchRequestId: requestId,
-              teamDispatchIds: result.map((dispatch) => dispatch.id),
-            },
-          },
-        }), "immediate");
-        emitThreadEvent(this.ctx, instanceId, toRpcEvent(event));
-      } catch (error) {
-        this.ctx.logger.debug(error);
+    const lockKey = `${input.leadThreadId}\u0000${requestId}`;
+    return this.runDispatchLock(lockKey, async () => {
+      const result = await this.dispatchMembers({
+        instanceId,
+        leadThreadId: input.leadThreadId,
+        memberThreadIds: [...input.memberThreadIds],
+        text: input.text,
+        requestId: input.requestId,
+        source: "user_mention",
+      });
+      if (result.length > 0) {
+        try {
+          const event = this.withDb((db) => {
+            this.requireLeadRow(db, instanceId, input.leadThreadId);
+            if (this.findLeadDispatchMessage(db, input.leadThreadId, requestId)) return undefined;
+            return appendEvent(db, input.leadThreadId, {
+              kind: "message",
+              actor: "human",
+              payload: {
+                text: input.text.trim(),
+                metadata: {
+                  source: "team-dispatch",
+                  teamDispatchRequestId: requestId,
+                  teamDispatchIds: result.map((dispatch) => dispatch.id),
+                },
+              },
+            });
+          }, "immediate");
+          if (event) emitThreadEvent(this.ctx, instanceId, toRpcEvent(event));
+        } catch (error) {
+          // The receipts are already durable; a retry with the same requestId
+          // finds them, sees no Lead bubble, and appends it once.
+          this.ctx.logger.debug(error);
+        }
       }
-    }
-    return { dispatches: result };
+      return { dispatches: result };
+    });
   }
 
   private async listDispatchesRpc(input: CoreRpcInput<"team.dispatches.list">): Promise<CoreRpcOutput<"team.dispatches.list">> {

@@ -24,7 +24,7 @@ Key services:
 | `ctx.commands` | Slash commands |
 | `ctx.channelBridge` | Channel I/O bridge |
 | `ctx.mcp` | In-process MCP tools, when the MCP block is mounted |
-| `ctx.team` | Transparent team membership and dispatch receipts; members are real visible session threads |
+| `ctx.team` | Transparent team membership and dispatch receipts; worker members are visible session threads and attached partners are existing session/direct conversations |
 
 Kernel hooks: `thread/turn.before`, `thread/route`, `thread/after-turn`, `channel/register`. `thread/route` uses `ctx.bail`, so register with `{ prepend: true }` to decide before `DefaultRouterPlugin`.
 
@@ -58,7 +58,7 @@ Transports:
 
 - Local Web: `POST /api/rpc`, `WS /ws/rpc`.
 - Relay Hub: `POST /api/rpc`, `POST /api/instances/:id/rpc`, `WS /ws/rpc`.
-- Realtime events: `thread.event`, `interaction.updated`, `runtime.status`, `terminal.output`, `plugin.changed`, `team.dispatch.updated`.
+- Realtime events: `thread.event`, `interaction.updated`, `runtime.status`, `terminal.output`, `plugin.changed`. Team dispatch receipt changes travel as `thread.event` lifecycle events with `payload.action = "team.dispatch.updated"`.
 
 ## Web workbench
 

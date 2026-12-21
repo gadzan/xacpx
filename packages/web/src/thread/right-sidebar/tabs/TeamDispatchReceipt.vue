@@ -16,12 +16,13 @@ import type { TeamDispatch, TeamDispatchStatus, TeamMember } from "../../team-cl
 import BotAvatar from "../../../components/BotAvatar.vue";
 
 const props = withDefaults(defineProps<{
-  dispatch: TeamDispatch;
+  dispatch?: TeamDispatch | null;
   member?: TeamMember | null;
   store?: ThreadEngine | null;
   thread?: Thread | null;
   locale?: string;
 }>(), {
+  dispatch: null,
   member: null,
   store: null,
   thread: null,
@@ -39,12 +40,13 @@ const localeCode = computed(() => (
 const tr = (key: string, params: Record<string, unknown> = {}): string =>
   i18nT(`teamMember.${key}`, params, { locale: localeCode.value });
 
+const dispatch = computed<TeamDispatch | null>(() => props.dispatch ?? null);
 const summaryExpanded = ref(false);
-watch(() => props.dispatch.id, () => { summaryExpanded.value = false; });
+watch(() => dispatch.value?.id, () => { summaryExpanded.value = false; });
 
 const memberScope = computed<ThreadScope | null>(() => (
-  props.dispatch.instanceId && props.dispatch.memberThreadId
-    ? { instanceId: props.dispatch.instanceId, threadId: props.dispatch.memberThreadId }
+  dispatch.value?.instanceId && dispatch.value.memberThreadId
+    ? { instanceId: dispatch.value.instanceId, threadId: dispatch.value.memberThreadId }
     : null
 ));
 const resolvedThread = computed<Thread | null>(() => (
@@ -54,7 +56,8 @@ const resolvedThread = computed<Thread | null>(() => (
 const memberName = computed(() => (
   props.member?.label?.trim()
   || resolvedThread.value?.title?.trim()
-  || props.dispatch.memberThreadId
+  || dispatch.value?.memberThreadId
+  || tr("receipt.unavailable")
 ));
 const avatar = computed(() => {
   const thread = resolvedThread.value;
@@ -81,16 +84,17 @@ const statusIcon = computed(() => {
     failed: CircleX,
     stopped: Square,
   };
-  return icons[props.dispatch.status] ?? Send;
+  const status = dispatch.value?.status;
+  return (status ? icons[status] : undefined) ?? Send;
 });
-const summary = computed(() => props.dispatch.resultSummary?.trim() ?? "");
+const summary = computed(() => dispatch.value?.resultSummary?.trim() ?? "");
 const errorText = computed(() => {
-  const reason = props.dispatch.error?.trim();
+  const reason = dispatch.value?.error?.trim();
   if (reason) return reason;
-  if (props.dispatch.status === "failed" || props.dispatch.status === "stopped") return tr("receipt.noReason");
+  if (dispatch.value?.status === "failed" || dispatch.value?.status === "stopped") return tr("receipt.noReason");
   return "";
 });
-const promptPreview = computed(() => props.dispatch.promptPreview.trim() || props.dispatch.memberThreadId);
+const promptPreview = computed(() => dispatch.value?.promptPreview?.trim() || dispatch.value?.memberThreadId || "");
 
 function toggleSummary(): void {
   summaryExpanded.value = !summaryExpanded.value;
@@ -99,6 +103,7 @@ function toggleSummary(): void {
 
 <template>
   <article
+    v-if="dispatch"
     class="team-dispatch-receipt"
     data-test="team-dispatch-receipt"
     :data-status="dispatch.status"
@@ -172,6 +177,16 @@ function toggleSummary(): void {
       class="team-dispatch-error"
       data-test="team-dispatch-receipt-error"
     >{{ errorText }}</p>
+  </article>
+  <article
+    v-else
+    class="team-dispatch-receipt is-unavailable"
+    data-test="team-dispatch-receipt"
+    data-status="unavailable"
+    role="status"
+    aria-live="polite"
+  >
+    <p class="team-dispatch-preview" data-test="team-dispatch-receipt-unavailable">{{ tr("receipt.unavailable") }}</p>
   </article>
 </template>
 

@@ -58,15 +58,21 @@ Paged results use `{ items, nextCursor? }`; timeline results use `{ events, next
 
 ### 3.2 Turns (13)
 
-| RPC | Input (essentials) | Output / behavior |
+| RPC | Input | Output |
 |---|---|---|
-| `turns.send` | `threadId`, `text`, `attachments?`, `mentions?`, `target?`, `requestId` | Accepts a Turn, creates the user event, returns `{ turn, event }` |
-| `turns.cancel` | `runId` or `requestId` | Cancels the active Turn; running queue work is not cancelled here |
-| `turns.queue.list` | `threadId` | WorkItems that have not started |
-| `turns.queue.cancel` | `queueItemId` | Cancels a queued item; a running item fails with `conflict` |
-| `turns.runs.list` | `threadId`, `cursor?`, `limit?` | Paged Turn/run history |
-| `turns.runs.get` | `runId` | `{ turn, workItems, attempts }` |
-| `turns.trace.get` | `runId`, `cursor?`, `limit?` | Trace events plus `recordingState` and an optional completeness reason |
+| `turns.send` | `instanceId`, `threadId`, `text`, `requestId`, `attachments?`, `mentions?`, `target?` | Accepts a Turn, creates the user event, returns `{ turn, event }` |
+| `turns.cancel` | `instanceId`, `threadId`, `runId?`, `requestId?` | Cancels the active Turn; running queue work is not cancelled here |
+| `turns.compact` | `instanceId`, `threadId` | Compacts the thread context; returns `{ compacted: true, usage? }` |
+| `turns.compact.status` | `instanceId`, `threadId` | Reports whether compaction is available and the reason when unavailable |
+| `turns.queue.list` | `instanceId`, `threadId` | WorkItems that have not started, plus `paused` when set |
+| `turns.queue.pause` | `instanceId`, `threadId`, `paused` | Pauses or resumes the queue; returns `{ paused, items }` |
+| `turns.queue.cancel` | `instanceId`, `threadId`, `queueItemId` | Cancels a queued item; a running item fails with `conflict` |
+| `turns.queue.move` | `instanceId`, `threadId`, `queueItemId`, `targetIndex` | Reorders a queued item; returns the updated `{ items }` |
+| `turns.queue.merge` | `instanceId`, `threadId`, `queueItemIds` (2–20) | Merges queued items into one kept item; returns `{ keptQueueItemId, keptTurnId, text, revision, items }` |
+| `turns.queue.edit` | `instanceId`, `threadId`, `queueItemId`, `text`, `requestId?` | Rewrites a queued item's text; idempotent per `requestId`, returns `{ ok: true, turnId, queueItemId, text, revision, event? }` |
+| `turns.runs.list` | `instanceId`, `threadId`, `cursor?`, `limit?` | Paged Turn/run history |
+| `turns.runs.get` | `instanceId`, `threadId`, `runId` | `{ turn, workItems, attempts }` |
+| `turns.trace.get` | `instanceId`, `threadId`, `runId`, `memberTurnId?`, `attempt?`, `cursor?`, `limit?` | Trace events plus `recordingState` and an optional completeness reason |
 
 `turns.send` is the only way a message becomes work. It routes through `thread/turn.before`, creates WorkItems, and lets `TurnScheduler` claim a lease.
 
@@ -140,7 +146,7 @@ Terminal output and desktop frames arrive on realtime streams, not as RPC respon
 | `team.members.dispatch` | `instanceId`, `leadThreadId`, `memberThreadIds`, `text`, `requestId` | Creates or replays directed dispatch receipts; idempotent per `(instanceId, requestId)`, writes one annotated Lead `message` event per new request |
 | `team.dispatches.list` | `instanceId`, `leadThreadId`, `limit?` | Recent dispatch receipts for the Lead thread |
 
-Team state belongs to the core `team` Cordis service (`src/kernel/team/team-service.ts`); there is no team plugin or hidden internal execution thread. Members are real visible `session` threads. Dispatch receipts update in place and are broadcast as `team.dispatch.updated` on the Lead thread.
+Team state belongs to the core `team` Cordis service (`src/kernel/team/team-service.ts`); there is no team plugin or hidden internal execution thread. Worker members are real visible `session` threads; attached partners are existing local `session` or `direct` conversations. Dispatch receipts update in place and are emitted on the Lead thread as `thread.event` lifecycle events whose `payload.action` is `team.dispatch.updated`.
 
 ### 3.10 Plugins and settings (4)
 
@@ -165,12 +171,11 @@ Auth is token/cookie based. On Relay, the account scope is resolved from the ses
 
 | Event | Meaning |
 |---|---|
-| `thread.event` | A new timeline event for a Thread |
+| `thread.event` | A new timeline event for a Thread; team dispatch receipt changes are lifecycle events with `payload.action = "team.dispatch.updated"` |
 | `interaction.updated` | Permission/elicitation state changed |
 | `runtime.status` | Instance presence, health, or connector state |
 | `terminal.output` | Terminal bytes/replay chunks |
 | `plugin.changed` | A plugin was enabled, disabled, or reconfigured |
-| `team.dispatch.updated` | A team dispatch receipt changed status on a Lead thread |
 
 Clients resume from the last seen seq/event id. `threads.timeline.get` with `afterSeq` backfills any gap after a reconnect.
 

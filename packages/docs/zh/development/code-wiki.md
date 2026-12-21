@@ -24,7 +24,7 @@ Daemon 是一个 Cordis 服务图。`bootXacpxKernel()` 挂载存储、Thread �
 | `ctx.commands` | Slash 命令 |
 | `ctx.channelBridge` | 频道 I/O 桥 |
 | `ctx.mcp` | 进程内 MCP 工具，挂载 MCP block 时存在 |
-| `ctx.team` | 透明团队成员关系与派发回执；成员是真实可见的 session 线程 |
+| `ctx.team` | 透明团队成员关系与派发回执；worker 成员是可见 session 线程，附加的伙伴是现有 session/direct 会话 |
 
 内核钩子：`thread/turn.before`、`thread/route`、`thread/after-turn`、`channel/register`。`thread/route` 走 `ctx.bail`，需用 `{ prepend: true }` 注册才能先于 `DefaultRouterPlugin` 决策。
 
@@ -58,7 +58,7 @@ Daemon → RuntimeEngine（进程内）→ RuntimeSession → ACP agent 子进�
 
 - 本地 Web：`POST /api/rpc`、`WS /ws/rpc`。
 - Relay Hub：`POST /api/rpc`、`POST /api/instances/:id/rpc`、`WS /ws/rpc`。
-- 实时事件：`thread.event`、`interaction.updated`、`runtime.status`、`terminal.output`、`plugin.changed`、`team.dispatch.updated`。
+- 实时事件：`thread.event`、`interaction.updated`、`runtime.status`、`terminal.output`、`plugin.changed`。团队派发回执变化通过 `thread.event` 生命周期事件发送，其 `payload.action` 为 `team.dispatch.updated`。
 
 ## Web 工作台
 

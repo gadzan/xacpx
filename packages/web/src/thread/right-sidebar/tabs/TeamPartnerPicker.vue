@@ -71,10 +71,7 @@ function titleOf(thread: Thread): string {
 }
 
 function typeKey(thread: Thread): string {
-  if (thread.kind === "direct") return "bot";
-  if (thread.kind === "group") return "group";
-  if (thread.kind === "topic") return "topic";
-  return "session";
+  return thread.kind === "direct" ? "bot" : "session";
 }
 
 function statusOf(thread: Thread): TeamMemberState {
@@ -105,8 +102,8 @@ const filtered = computed(() => {
   return list;
 });
 
-const partnerRows = computed(() => filtered.value.filter((thread) => thread.kind === "direct" || thread.kind === "group"));
-const sessionRows = computed(() => filtered.value.filter((thread) => thread.kind === "session" || thread.kind === "topic"));
+const partnerRows = computed(() => filtered.value.filter((thread) => thread.kind === "direct"));
+const sessionRows = computed(() => filtered.value.filter((thread) => thread.kind === "session"));
 
 interface PickerRow {
   thread: Thread;
@@ -143,7 +140,7 @@ async function loadCandidates(): Promise<void> {
   loading.value = true;
   error.value = "";
   try {
-    const kinds: ThreadKind[] = ["session", "topic", "direct", "group"];
+    const kinds: ThreadKind[] = ["session", "direct"];
     const pages = await Promise.all(kinds.map((kind) => (
       props.store.loadThreads({ instanceId, kind }).catch(() => null)
     )));

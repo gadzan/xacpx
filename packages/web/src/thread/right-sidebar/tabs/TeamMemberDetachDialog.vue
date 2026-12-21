@@ -148,7 +148,7 @@ useModalA11y(dialogEl, cancel, {
 .team-detach-layer {
   position: fixed;
   inset: 0;
-  z-index: 80;
+  z-index: 100;
   display: grid;
   place-items: center;
   padding: 1rem;

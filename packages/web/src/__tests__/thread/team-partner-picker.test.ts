@@ -12,6 +12,7 @@ const LEAD_SCOPE: ThreadScope = { instanceId: "i1", threadId: "lead-1" };
 const THREADS = [
   makeThread({ id: "bot-1", kind: "direct", title: "Support Bot", executionDriver: "codex" }),
   makeThread({ id: "grp-1", kind: "group", title: "Ops Group" }),
+  makeThread({ id: "topic-1", kind: "topic", title: "Ops Topic" }),
   makeThread({ id: "sess-1", kind: "session", title: "Fix tests" }),
   makeThread({ id: "lead-1", kind: "session", title: "Lead" }),
   makeThread({ id: "arch-1", kind: "session", title: "Archived", status: "archived" }),
@@ -73,16 +74,17 @@ afterEach(() => {
 });
 
 describe("TeamPartnerPicker", () => {
-  it("groups partners and sessions, excludes the Lead and archived threads, and marks existing members", async () => {
-    const { store } = setup();
+  it("lists only supported Bot and session candidates, excludes the Lead and archived threads, and marks existing members", async () => {
+    const { fake, store } = setup();
     const wrapper = mountPicker(store);
     await flushPromises();
+    expect(fake.calls.filter((call) => call.name === "threads.list").map((call) => (call.input as { kind: string }).kind).sort())
+      .toEqual(["direct", "session"]);
     expect(wrapper.get('[data-test="team-partner-title"]').text()).toBe("Add an existing partner");
     expect(document.activeElement).toBe(wrapper.get('[data-test="team-partner-search"]').element);
     const partners = wrapper.get('[data-test="team-partner-group-partners"]');
     expect(partners.findAll('[role="option"]').map((option) => option.text())).toEqual([
       expect.stringContaining("Support Bot"),
-      expect.stringContaining("Ops Group"),
     ]);
     const sessions = wrapper.get('[data-test="team-partner-group-sessions"]');
     expect(sessions.findAll('[role="option"]').map((option) => option.text())).toEqual([
@@ -90,10 +92,11 @@ describe("TeamPartnerPicker", () => {
     ]);
     expect(wrapper.find('[data-test="team-partner-option-lead-1"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="team-partner-option-arch-1"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-partner-option-grp-1"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-partner-option-topic-1"]').exists()).toBe(false);
     expect(wrapper.get('[data-test="team-partner-option-bot-1"]').text()).toContain("Bot · Idle");
     expect(wrapper.get('[data-test="team-partner-option-bot-1"] [data-test="team-partner-member-badge"]').text()).toBe("In team");
     expect(wrapper.get('[data-test="team-partner-option-bot-1"] [data-test="team-partner-option-status"]').attributes("data-state")).toBe("idle");
-    expect(wrapper.get('[data-test="team-partner-option-grp-1"]').text()).toContain("Group · Idle");
     wrapper.unmount();
   });
 
@@ -102,9 +105,9 @@ describe("TeamPartnerPicker", () => {
     const wrapper = mountPicker(store);
     await flushPromises();
     const search = wrapper.get('[data-test="team-partner-search"]');
-    await search.setValue("ops");
-    expect(wrapper.find('[data-test="team-partner-option-grp-1"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="team-partner-option-bot-1"]').exists()).toBe(false);
+    await search.setValue("support");
+    expect(wrapper.find('[data-test="team-partner-option-bot-1"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="team-partner-option-sess-1"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="team-partner-group-sessions"]').exists()).toBe(false);
     await search.setValue("sess-1");
     expect(wrapper.find('[data-test="team-partner-option-sess-1"]').exists()).toBe(true);
@@ -193,11 +196,11 @@ describe("TeamPartnerPicker", () => {
       props: { store, scope: { instanceId: "i1", threadId: "lead-1" }, locale: "en", members: [] },
     });
     await nextTick();
-    expect(pending.get("i1")).toHaveLength(4);
+    expect(pending.get("i1")).toHaveLength(2);
     await wrapper.setProps({ scope: { instanceId: "i2", threadId: "lead-2" } });
     await nextTick();
     expect(wrapper.find('[data-test="team-partner-option-old-1"]').exists()).toBe(false);
-    expect(pending.get("i2")).toHaveLength(4);
+    expect(pending.get("i2")).toHaveLength(2);
     for (const entry of pending.get("i1") ?? []) {
       entry.resolve({ items: [makeThread({ id: "old-1", kind: entry.kind as never, title: "Old" })] });
     }
@@ -256,12 +259,11 @@ describe("TeamPartnerPicker", () => {
     const search = wrapper.get('[data-test="team-partner-search"]');
     await search.trigger("keydown", { key: "ArrowDown" });
     await nextTick();
-    const grp = wrapper.get('[data-test="team-partner-option-grp-1"]');
-    expect(document.activeElement).toBe(grp.element);
-    expect(grp.attributes("aria-selected")).toBe("true");
-    await grp.trigger("keydown", { key: "End" });
-    await nextTick();
     const sess = wrapper.get('[data-test="team-partner-option-sess-1"]');
+    expect(document.activeElement).toBe(sess.element);
+    expect(sess.attributes("aria-selected")).toBe("true");
+    await sess.trigger("keydown", { key: "End" });
+    await nextTick();
     expect(document.activeElement).toBe(sess.element);
     await sess.trigger("keydown", { key: "Home" });
     await nextTick();
@@ -290,7 +292,7 @@ describe("TeamPartnerPicker", () => {
     (search.element as HTMLInputElement).focus();
     await search.trigger("keydown", { key: "Enter" });
     await flushPromises();
-    expect(fake.calls.find((call) => call.name === "team.members.attach")?.input).toMatchObject({ memberThreadId: "grp-1" });
+    expect(fake.calls.find((call) => call.name === "team.members.attach")?.input).toMatchObject({ memberThreadId: "sess-1" });
     await wrapper.get('[data-test="team-partner-close"]').trigger("click");
     expect(wrapper.emitted("close")).toHaveLength(1);
     wrapper.unmount();

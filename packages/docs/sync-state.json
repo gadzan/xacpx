@@ -8,8 +8,8 @@
     "reconciledAt": "2026-12-11T20:57:36.098Z"
   },
   "docs/code-wiki.md": {
-    "hash": "86a71b002cd9ab4055d3d9f82970355dc73a95543a5d94a787ef8f6191fc13a2",
-    "reconciledAt": "2026-12-21T11:01:11.638Z"
+    "hash": "2c5f9c03b6944b5296c7868bc465ff79f731b2a27574f465832394d39249c985",
+    "reconciledAt": "2026-12-21T13:18:00.482Z"
   },
   "docs/commands-module.md": {
     "hash": "c7e1222dd5a51839920cc360c6debac11c5988ac632c42f5e012ecc5aabc3092",
@@ -52,8 +52,8 @@
     "reconciledAt": "2026-12-05T00:11:59.647Z"
   },
   "docs/plugin-development.md": {
-    "hash": "1504b1bdcbc8c709dc7844c8d9624fd9831607712c92b268379a223bf0100f71",
-    "reconciledAt": "2026-12-21T11:01:11.634Z"
+    "hash": "fe69d5534ef6e28f6dd8e310da343d69f784f151283510af19593ae35f7ffcfe",
+    "reconciledAt": "2026-12-21T13:18:00.478Z"
   },
   "docs/testing.md": {
     "hash": "ebb9bb544c0434542a26dc4f2c4813ae8526badf823e6e47506f25632a901d79",

@@ -1,0 +1,494 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { nextTick } from "vue";
+import { flushPromises, mount } from "@vue/test-utils";
+import WorkbenchShell from "../../thread/WorkbenchShell.vue";
+import ThreadTimeline from "../../thread/ThreadTimeline.vue";
+import ThreadPane from "../../thread/ThreadPane.vue";
+import ThreadComposer from "../../components/ThreadComposer.vue";
+import ToastHost from "../../components/ToastHost.vue";
+import TeamDispatchReceipt from "../../thread/right-sidebar/tabs/TeamDispatchReceipt.vue";
+import WindowTabStrip from "../../components/WindowTabStrip.vue";
+import {
+  addRightSidebarTab,
+  resetRightSidebarStore,
+  rightSidebarSession,
+  setRightSidebarAccount,
+} from "../../thread/right-sidebar";
+import { createThreadEngine } from "../../thread/store";
+import { PluginUIHost } from "../../thread/plugin-ui";
+import { modalLayers } from "../../lib/mobile-back";
+import { clearAllCenterTabs } from "../../lib/center-tabs";
+import type { TeamDispatch, TeamMember } from "../../thread/team-client";
+import type { ThreadEvent } from "@ganglion/xacpx-relay-protocol";
+import { createPinia, setActivePinia } from "pinia";
+import { i18n } from "../../i18n";
+import { deferred, fakeClient, makeEvent, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
+
+const STORAGE_KEY = "xacpx.rightSidebar.v1";
+const NOW = "2026-12-04T00:00:00.000Z";
+const LEAD_SCOPE = { instanceId: "i1", threadId: "lead-1" };
+
+const MEMBER: TeamMember = {
+  id: "tm-1",
+  instanceId: "i1",
+  leadThreadId: "lead-1",
+  memberThreadId: "member-1",
+  kind: "worker",
+  label: "Ada",
+  createdAt: NOW,
+  updatedAt: NOW,
+};
+
+function makeDispatch(overrides: Partial<TeamDispatch> = {}): TeamDispatch {
+  return {
+    id: "dispatch-1",
+    instanceId: "i1",
+    leadThreadId: "lead-1",
+    memberThreadId: "member-1",
+    source: "user_mention",
+    deliveryRequestId: "delivery-1",
+    promptPreview: "inspect the diff",
+    status: "running",
+    createdAt: NOW,
+    updatedAt: NOW,
+    ...overrides,
+  };
+}
+
+function clearSidebarStorage(): void {
+  for (const key of Object.keys(localStorage)) {
+    if (key === STORAGE_KEY || key.startsWith(`${STORAGE_KEY}.`)) localStorage.removeItem(key);
+  }
+}
+
+function baseHandlers(overrides: Record<string, (input: unknown) => unknown> = {}) {
+  return {
+    "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1")] }),
+    "threads.list": () => ({
+      items: [
+        makeThread({ id: "lead-1", title: "Lead One" }),
+        makeThread({ id: "lead-2", title: "Lead Two" }),
+        makeThread({ id: "member-1", title: "Ada" }),
+      ],
+    }),
+    "threads.get": (input: unknown) => {
+      const { threadId } = input as { threadId: string };
+      return { thread: makeThread({ id: threadId, title: threadId === "lead-1" ? "Lead One" : threadId === "lead-2" ? "Lead Two" : "Ada" }) };
+    },
+    "threads.timeline.get": () => ({ events: [], hasMore: false, clearEpoch: 0, revision: 1 }),
+    "interactions.list": () => ({ interactions: [] }),
+    "plugin.collab.list": () => ({ envelopes: [] }),
+    "team.members.list": () => ({ members: [], dispatches: [] }),
+    "team.dispatches.list": () => ({ dispatches: [] }),
+    "team.members.dispatch": () => ({ dispatches: [makeDispatch()] }),
+    "team.members.detach": () => ({ detached: true }),
+    "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
+    "plugins.list": () => ({ plugins: [] }),
+    "runtime.models.get": () => ({ models: [], efforts: { available: ["low"], current: "low", known: true }, commands: {} }),
+    "runtime.capabilities.get": () => ({ models: [], efforts: { available: ["low"], current: "low", known: true }, commands: {} }),
+    "turns.queue.list": () => ({ items: [] }),
+    ...overrides,
+  };
+}
+
+async function mountShell(
+  handlerOverrides: Record<string, (input: unknown) => unknown> = {},
+  options: { panes?: Array<{ instanceId: string; threadId: string }>; width?: number } = {},
+) {
+  window.innerWidth = options.width ?? 1024;
+  const fake = fakeClient(baseHandlers(handlerOverrides));
+  const store = createThreadEngine(fake.client);
+  for (const id of ["lead-1", "lead-2", "member-1"]) {
+    store.ensurePane({ instanceId: "i1", threadId: id }).thread = makeThread({ id, title: id === "lead-1" ? "Lead One" : id === "lead-2" ? "Lead Two" : "Ada" });
+  }
+  const wrapper = mount(WorkbenchShell, {
+    props: {
+      store,
+      initialPanes: options.panes ?? [LEAD_SCOPE],
+      autoLoad: false,
+    },
+    attachTo: document.body,
+  });
+  await flushPromises();
+  await flushPromises();
+  return { fake, store, wrapper };
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+  clearSidebarStorage();
+  resetRightSidebarStore();
+  clearAllCenterTabs();
+  modalLayers.value = [];
+  window.innerWidth = 1024;
+  document.body.innerHTML = "";
+  if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = () => {};
+  i18n.global.locale.value = "en";
+});
+
+afterEach(() => {
+  clearSidebarStorage();
+  resetRightSidebarStore();
+  clearAllCenterTabs();
+  modalLayers.value = [];
+  window.innerWidth = 1024;
+  document.body.innerHTML = "";
+  i18n.global.locale.value = "en";
+  vi.restoreAllMocks();
+});
+
+describe("transparent team rework regressions", () => {
+  it("degrades missing or truncated dispatch ids in the timeline and receipt without throwing", async () => {
+    const events: ThreadEvent[] = [
+      makeEvent("lead-1", 1, {
+        payload: {
+          text: "@Ada inspect the diff",
+          role: "user",
+          metadata: { teamDispatchIds: ["missing-dispatch", "dispatch-1", ""] },
+        } as never,
+      }),
+    ];
+    const wrapper = mount(ThreadTimeline, {
+      props: {
+        events,
+        kind: "session",
+        locale: "en",
+        teamMembers: [MEMBER],
+        teamDispatches: [makeDispatch()],
+      },
+    });
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="team-dispatch-receipt"]')).toHaveLength(2);
+    expect(wrapper.findAll('[data-test="team-dispatch-receipt-unavailable"]')).toHaveLength(1);
+    expect(wrapper.get('[data-test="team-dispatch-receipt-unavailable"]').text()).toBe("Dispatch details are unavailable.");
+    wrapper.unmount();
+
+    const direct = mount(TeamDispatchReceipt, {
+      props: { dispatch: null, locale: "en" },
+    });
+    expect(direct.get('[data-test="team-dispatch-receipt-unavailable"]').text()).toBe("Dispatch details are unavailable.");
+    direct.unmount();
+  });
+
+  it("emits the returned dispatch immediately and keeps the draft blocked when @member dispatch carries attachments", async () => {
+    const dispatch = makeDispatch();
+    const fake = fakeClient(baseHandlers({
+      "team.members.dispatch": () => ({ dispatches: [dispatch] }),
+    }));
+    const store = createThreadEngine(fake.client);
+    const scope = LEAD_SCOPE;
+    store.ensurePane(scope).thread = makeThread({ id: "lead-1", title: "Lead One" });
+    const wrapper = mount(ThreadPane, {
+      props: {
+        scope,
+        store,
+        autoLoad: false,
+        locale: "en",
+        teamLead: true,
+        teamMembers: [MEMBER],
+      },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    const composer = wrapper.findComponent(ThreadComposer);
+    composer.vm.$emit("send", { text: "@Ada inspect the diff" });
+    await flushPromises();
+    expect(wrapper.emitted("team-dispatched")?.[0]).toEqual([[dispatch]]);
+    expect(fake.calls.find((call) => call.name === "team.members.dispatch")?.input).toMatchObject({
+      memberThreadIds: ["member-1"],
+      text: "inspect the diff",
+    });
+    expect(fake.calls.some((call) => call.name === "threads.timeline.get")).toBe(true);
+
+    const attachment = {
+      id: "att-1",
+      filename: "notes.txt",
+      mimeType: "text/plain",
+      sizeBytes: 5,
+      size: 5,
+      kind: "file" as const,
+    };
+    const before = fake.calls.filter((call) => call.name === "team.members.dispatch").length;
+    composer.vm.$emit("send", { text: "@Ada inspect with file", attachments: [attachment] });
+    await flushPromises();
+    expect(fake.calls.filter((call) => call.name === "team.members.dispatch")).toHaveLength(before);
+    expect(wrapper.get('[data-test="thread-pane-error"]').text()).toContain("Remove attachments");
+    wrapper.unmount();
+  });
+
+  it("never persists team-host tabs and drops stale team-host tabs during hydrate", async () => {
+    const key = `${STORAGE_KEY}.v2.local`;
+    localStorage.setItem(key, JSON.stringify({
+      version: 2,
+      width: 420,
+      sessions: {
+        "i1:lead-1": {
+          tabs: [
+            { id: "host-1", kind: "team-host", title: "Host", state: {} },
+            {
+              id: "member-tab",
+              kind: "team-member",
+              title: "Ada",
+              state: {
+                leadThreadId: "lead-1",
+                memberThreadId: "member-1",
+                instanceId: "i1",
+                kind: "worker",
+                label: "Ada",
+              },
+            },
+          ],
+          activeTabId: "host-1",
+          open: true,
+          width: 420,
+          maximized: false,
+        },
+      },
+    }));
+    setRightSidebarAccount("local");
+    const session = rightSidebarSession("i1:lead-1");
+    expect(session.tabs.map((tab) => tab.kind)).toEqual(["team-member"]);
+    expect(session.activeTabId).toBe("member-tab");
+    const rewritten = JSON.parse(localStorage.getItem(key)!) as {
+      sessions: Record<string, { tabs: Array<{ kind: string }> }>;
+    };
+    expect(rewritten.sessions["i1:lead-1"]?.tabs.map((tab) => tab.kind)).toEqual(["team-member"]);
+
+    addRightSidebarTab("i1:lead-1", "team-host", { title: "Host", state: { leadThreadId: "lead-1", instanceId: "i1", label: "Lead One" } });
+    const afterHost = JSON.parse(localStorage.getItem(key)!) as {
+      sessions: Record<string, { tabs: Array<{ kind: string }> }>;
+    };
+    expect(afterHost.sessions["i1:lead-1"]?.tabs.some((tab) => tab.kind === "team-host")).toBe(false);
+  });
+
+  it("exits mainSwap when switching or closing desktop windows and restores the member tab", async () => {
+    const { wrapper } = await mountShell({
+      "team.members.list": () => ({ members: [MEMBER], dispatches: [] }),
+    }, { panes: [LEAD_SCOPE, { instanceId: "i1", threadId: "member-1" }] });
+    await wrapper.get('[data-test="workbench-team-toggle"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="team-member-open-main"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="right-sidebar-team-host"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="right-sidebar-team-member"]').exists()).toBe(false);
+
+    // Inspecting the member already swapped into the main pane locates that pane
+    // instead of opening a second member tab or dropping the host return affordance.
+    wrapper.get('[data-test="right-sidebar-team-host"]').findComponent(ThreadPane).vm.$emit("inspect-team-dispatch", makeDispatch());
+    await flushPromises();
+    expect(rightSidebarSession("i1:lead-1").tabs.some((tab) => tab.kind === "team-host")).toBe(true);
+    expect(rightSidebarSession("i1:lead-1").tabs.some((tab) => tab.kind === "team-member")).toBe(false);
+    expect(document.activeElement).toBe(wrapper.get('[data-test="workbench-pane-0"] [data-test="thread-composer-text"]').element);
+
+    // Simulate selecting the other desktop window tab.
+    const strip = wrapper.findComponent(WindowTabStrip);
+    strip.vm.$emit("select", "i1:member-1");
+    await flushPromises();
+    expect(wrapper.find('[data-test="right-sidebar-team-host"]').exists()).toBe(false);
+    expect(rightSidebarSession("i1:lead-1").tabs.some((tab) => tab.kind === "team-host")).toBe(false);
+    expect(rightSidebarSession("i1:lead-1").tabs.some((tab) => tab.kind === "team-member")).toBe(true);
+
+    strip.vm.$emit("select", "i1:lead-1");
+    await flushPromises();
+    await wrapper.get('[data-test="team-member-open-main"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="right-sidebar-team-host"]').exists()).toBe(true);
+    // Closing the other window also exits mainSwap before removing that window.
+    strip.vm.$emit("close", "i1:member-1");
+    await flushPromises();
+    expect(wrapper.find('[data-test="right-sidebar-team-host"]').exists()).toBe(false);
+    expect(rightSidebarSession("i1:lead-1").tabs.some((tab) => tab.kind === "team-host")).toBe(false);
+    expect(rightSidebarSession("i1:lead-1").tabs.some((tab) => tab.kind === "team-member")).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("resolves cross-session team notifications against the target Lead before opening the member", async () => {
+    const otherMember: TeamMember = {
+      ...MEMBER,
+      id: "tm-2",
+      leadThreadId: "lead-2",
+      memberThreadId: "member-2",
+      label: "Grace",
+    };
+    const pending = deferred<{ members: TeamMember[]; dispatches: TeamDispatch[] }>();
+    const { fake, wrapper } = await mountShell({
+      "team.members.list": (input) => {
+        const leadThreadId = (input as { leadThreadId: string }).leadThreadId;
+        if (leadThreadId === "lead-2") return pending.promise;
+        return { members: [MEMBER], dispatches: [] };
+      },
+    }, { width: 390 });
+    const toast = wrapper.findComponent(ToastHost);
+    toast.vm.$emit("open-team", {
+      scope: { instanceId: "i1", threadId: "lead-2" },
+      memberThreadId: "member-2",
+      target: "member",
+    });
+    await flushPromises();
+    expect(fake.calls.some((call) => call.name === "team.members.list"
+      && (call.input as { leadThreadId: string }).leadThreadId === "lead-2")).toBe(true);
+    // Old Lead data is cleared while the target Lead's members are still loading.
+    expect(document.querySelector('[data-test="mobile-team-layer"]')).toBeNull();
+    pending.resolve({ members: [otherMember], dispatches: [] });
+    await flushPromises();
+    await flushPromises();
+    const layer = document.querySelector<HTMLElement>('[data-test="mobile-team-layer"]');
+    expect(layer).not.toBeNull();
+    expect(layer!.querySelector('[data-test="mobile-team-title"]')?.textContent).toContain("Grace");
+    expect(layer!.textContent).not.toContain("Ada");
+    wrapper.unmount();
+  });
+
+  it("clears the previous Lead's team on context switch and failure, and never shows old members as loading resolves", async () => {
+    const pending = deferred<{ members: TeamMember[]; dispatches: TeamDispatch[] }>();
+    const { wrapper } = await mountShell({
+      "team.members.list": (input) => {
+        const leadThreadId = (input as { leadThreadId: string }).leadThreadId;
+        if (leadThreadId === "lead-2") return pending.promise;
+        return { members: [MEMBER], dispatches: [makeDispatch()] };
+      },
+    });
+    await wrapper.get('[data-test="workbench-team-toggle"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-test="right-sidebar-team-member"]').text()).toContain("Ada");
+    // Switch to another Lead while its list request is still pending.
+    await wrapper.get('[data-test="thread-row-lead-2"] .thread-row-main').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="right-sidebar-team-member"]').exists()).toBe(false);
+    pending.reject(new Error("team list failed"));
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.find('[data-test="right-sidebar-team-member"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-member-name"]').exists()).toBe(false);
+    expect(rightSidebarSession("i1:lead-2").tabs.some((tab) => tab.kind === "team-member")).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("suppresses duplicate member toasts and hides ordinary toasts during the mobile member layer", async () => {
+    const fake = fakeClient(baseHandlers());
+    const store = createThreadEngine(fake.client);
+    const host = new PluginUIHost({
+      store,
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "dark" }),
+    });
+    const wrapper = mount(ToastHost, {
+      props: {
+        store,
+        host,
+        locale: "en",
+        activeScope: null,
+        activeTeamMemberIds: ["member-1"],
+        teamMemberThreadIds: ["member-1", "member-2"],
+      },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    const settled = (threadId: string, seq: number) => ({
+      type: "thread.event" as const,
+      instanceId: "i1",
+      threadId,
+      seq,
+      event: {
+        id: `event-${threadId}-${seq}`,
+        threadId,
+        seq,
+        kind: "lifecycle",
+        payload: { action: "turn.settled", turnTerminal: true, turnStatus: "completed" },
+        turnId: `turn-${threadId}`,
+        createdAt: NOW,
+      },
+    });
+    fake.emit(settled("member-1", 1) as never);
+    fake.emit(settled("member-2", 1) as never);
+    await nextTick();
+    expect(host.toasts.value).toHaveLength(0);
+
+    fake.emit({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "member-1",
+      seq: 2,
+      event: {
+        id: "event-member-1-2",
+        threadId: "member-1",
+        seq: 2,
+        kind: "lifecycle",
+        payload: {
+          action: "team.dispatch.updated",
+          dispatch: makeDispatch({ status: "completed" }),
+        },
+        createdAt: NOW,
+      },
+    } as never);
+    await nextTick();
+    expect(host.toasts.value).toHaveLength(0);
+
+    fake.emit(settled("lead-1", 5) as never);
+    await nextTick();
+    expect(host.toasts.value).toHaveLength(1);
+    await wrapper.setProps({ hideTeamToasts: true });
+    await nextTick();
+    expect(wrapper.find('[data-test="global-toast-host"]').exists()).toBe(false);
+    wrapper.unmount();
+    host.dispose();
+  });
+
+  it("wires the mobile member layer into modalLayers, closes on Escape, and contains Tab focus", async () => {
+    const { wrapper } = await mountShell({
+      "team.members.list": () => ({ members: [MEMBER], dispatches: [] }),
+    }, { width: 390 });
+    await wrapper.get('[data-test="mobile-team-open"]').trigger("click");
+    await flushPromises();
+    const layer = document.querySelector<HTMLElement>('[data-test="mobile-team-layer"]');
+    expect(layer).not.toBeNull();
+    expect(modalLayers.value.some((entry) => entry.id === "mobile-team-layer")).toBe(true);
+    const first = Array.from(layer!.querySelectorAll<HTMLButtonElement>("button")).find((button) => !button.disabled);
+    expect(first).toBeTruthy();
+    first!.focus();
+    const tab = new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true });
+    window.dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(true);
+    expect(layer!.contains(document.activeElement)).toBe(true);
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await flushPromises();
+    expect(document.querySelector('[data-test="mobile-team-layer"]')).toBeNull();
+    expect(modalLayers.value.some((entry) => entry.id === "mobile-team-layer")).toBe(false);
+    wrapper.unmount();
+  });
+  it("keeps dispatch receipts after a member is detached", async () => {
+    let members: TeamMember[] = [MEMBER];
+    const dispatch = makeDispatch({ status: "completed" });
+    const { store, wrapper } = await mountShell({
+      "team.members.list": () => ({ members: [...members], dispatches: [dispatch] }),
+      "team.members.detach": () => {
+        members = [];
+        return { detached: true };
+      },
+    });
+    const pane = store.ensurePane(LEAD_SCOPE);
+    pane.events = [makeEvent("lead-1", 1, {
+      payload: {
+        text: "@Ada inspect the diff",
+        role: "user",
+        metadata: { teamDispatchIds: [dispatch.id] },
+      } as never,
+    })];
+    await nextTick();
+    await wrapper.get('[data-test="workbench-team-toggle"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-test="workbench-pane-0"]').find('[data-test="team-dispatch-receipt"]').exists()).toBe(true);
+    const memberTab = wrapper.get('[data-test="right-sidebar-team-member"]');
+    await memberTab.get('[data-test="team-member-menu"]').trigger("click");
+    await memberTab.get('[data-test="team-member-menu-detach"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(rightSidebarSession("i1:lead-1").tabs.some((tab) => tab.kind === "team-member")).toBe(false);
+    const receipt = wrapper.find('[data-test="workbench-pane-0"] [data-test="team-dispatch-receipt"]');
+    expect(receipt.exists()).toBe(true);
+    expect(receipt.text()).toContain("inspect the diff");
+    wrapper.unmount();
+  });
+
+});

@@ -72,6 +72,34 @@ type MockWorkItem = {
   revision: number;
 };
 
+type MockTeamMember = {
+  id: string;
+  instanceId: string;
+  leadThreadId: string;
+  memberThreadId: string;
+  kind: "worker" | "partner";
+  label: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+type MockTeamDispatch = {
+  id: string;
+  instanceId: string;
+  leadThreadId: string;
+  memberThreadId: string;
+  source: "user_mention" | "lead_tool";
+  leadTurnId?: string;
+  memberTurnId?: string;
+  deliveryRequestId: string;
+  promptPreview: string;
+  status: "delivered" | "running" | "needs_approval" | "completed" | "failed" | "stopped";
+  resultSummary?: string;
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export interface MockTerminalSession {
   id: string;
   sessionId: string;
@@ -162,12 +190,17 @@ export const test = base.extend<{ hub: MockHub }>({
         executionDriver: "claude",
         settings: { description: "Review the diff before it ships" },
       }),
+      makeThread("t3", "Review the diff", { kind: "session" }),
     ];
     const events = new Map<string, Event[]>([
       ["t1", [makeEvent(threads[0]!, "message", { text: "Release is staged.", role: "assistant" })]],
       ["t2", []],
+      ["t3", []],
     ]);
+    let nextNewThreadNumber = 3;
     const interactions: Interaction[] = [];
+    const teamMembers: MockTeamMember[] = [];
+    const teamDispatches: MockTeamDispatch[] = [];
     const calls: MockHub["calls"] = [];
     const workItems = new Map<string, MockWorkItem[]>();
     const lastTurnIds = new Map<string, string>();
@@ -286,7 +319,7 @@ export const test = base.extend<{ hub: MockHub }>({
               ? input.workspaceId
               : kind === "direct" ? undefined : "w1";
           const thread = makeThread(
-            `t-new-${threads.length + 1}`,
+            `t-new-${nextNewThreadNumber++}`,
             String(input.title ?? (kind === "group" ? "New group" : kind === "direct" ? "New bot" : "New session")),
             {
               kind,
@@ -467,6 +500,185 @@ export const test = base.extend<{ hub: MockHub }>({
             createdAt: NOW,
             updatedAt: NOW,
           }] };
+        case "team.members.list": {
+          const instanceId = String(input.instanceId ?? LOCAL);
+          const leadThreadId = String(input.leadThreadId ?? "");
+          return {
+            members: teamMembers.filter((member) => (
+              member.instanceId === instanceId && member.leadThreadId === leadThreadId
+            )),
+            dispatches: teamDispatches.filter((dispatch) => (
+              dispatch.instanceId === instanceId && dispatch.leadThreadId === leadThreadId
+            )),
+          };
+        }
+        case "team.members.create": {
+          const instanceId = String(input.instanceId ?? LOCAL);
+          const leadThreadId = String(input.leadThreadId ?? "");
+          const label = String(input.label ?? "Worker");
+          const thread = makeThread(`t-team-${threads.length + 1}`, label, {
+            kind: "session",
+            executionInstanceId: instanceId,
+            executionDriver: typeof input.agent === "string" ? input.agent : "codex",
+            switchTarget: { agent: typeof input.agent === "string" ? input.agent : "codex" },
+          });
+          threads.unshift(thread);
+          events.set(thread.id, []);
+          const member: MockTeamMember = {
+            id: `tm-${teamMembers.length + 1}`,
+            instanceId,
+            leadThreadId,
+            memberThreadId: thread.id,
+            kind: "worker",
+            label,
+            createdAt: NOW,
+            updatedAt: NOW,
+          };
+          teamMembers.push(member);
+          return { member, thread };
+        }
+        case "team.members.attach": {
+          const instanceId = String(input.instanceId ?? LOCAL);
+          const leadThreadId = String(input.leadThreadId ?? "");
+          const thread = find(input.memberThreadId);
+          if (thread.kind !== "session" && thread.kind !== "direct") {
+            throw new Error("team-member-kind-unsupported");
+          }
+          const existing = teamMembers.find((member) => (
+            member.instanceId === instanceId
+            && member.leadThreadId === leadThreadId
+            && member.memberThreadId === thread.id
+          ));
+          if (existing) return { member: existing, alreadyMember: true };
+          const member: MockTeamMember = {
+            id: `tm-${teamMembers.length + 1}`,
+            instanceId,
+            leadThreadId,
+            memberThreadId: thread.id,
+            kind: "partner",
+            label: typeof input.label === "string" && input.label ? input.label : (thread.title ?? thread.id),
+            createdAt: NOW,
+            updatedAt: NOW,
+          };
+          teamMembers.push(member);
+          return { member, alreadyMember: false };
+        }
+        case "team.members.detach": {
+          const instanceId = String(input.instanceId ?? LOCAL);
+          const leadThreadId = String(input.leadThreadId ?? "");
+          const memberThreadId = String(input.memberThreadId ?? "");
+          const index = teamMembers.findIndex((member) => (
+            member.instanceId === instanceId
+            && member.leadThreadId === leadThreadId
+            && member.memberThreadId === memberThreadId
+          ));
+          if (index < 0) return { detached: false };
+          teamMembers.splice(index, 1);
+          const stopped = (workItems.get(memberThreadId) ?? []).find((item) => item.state === "running");
+          if (stopped) workItems.set(memberThreadId, []);
+          return { detached: true, ...(stopped ? { stoppedTurnId: stopped.turnId } : {}) };
+        }
+        case "team.members.dispatch": {
+          const instanceId = String(input.instanceId ?? LOCAL);
+          const leadThreadId = String(input.leadThreadId ?? "");
+          const requestId = String(input.requestId ?? "request");
+          const text = String(input.text ?? "").trim();
+          const memberIds = Array.isArray(input.memberThreadIds) ? input.memberThreadIds.map(String) : [];
+          const dispatches: MockTeamDispatch[] = [];
+          for (const memberThreadId of memberIds) {
+            if (!teamMembers.some((member) => (
+              member.instanceId === instanceId
+              && member.leadThreadId === leadThreadId
+              && member.memberThreadId === memberThreadId
+            ))) {
+              throw new Error(`thread is not a member of this lead: ${memberThreadId}`);
+            }
+            const existing = teamDispatches.find((dispatch) => (
+              dispatch.leadThreadId === leadThreadId
+              && dispatch.deliveryRequestId === `td-${requestId}-${memberThreadId}`
+            ));
+            if (existing) {
+              dispatches.push(existing);
+              continue;
+            }
+            const member = find(memberThreadId);
+            const turn = {
+              id: `turn-${memberThreadId}-${member.nextSeq + 1}`,
+              threadId: memberThreadId,
+              state: "running",
+              source: "prompt",
+              requestId: `td-${requestId}-${memberThreadId}`,
+              routingGeneration: 0,
+              createdAt: NOW,
+              updatedAt: NOW,
+            };
+            lastTurnIds.set(memberThreadId, turn.id);
+            workItems.set(memberThreadId, [
+              {
+                id: `wi-${turn.id}`,
+                threadId: memberThreadId,
+                turnId: turn.id,
+                kind: "member-turn",
+                state: "running",
+                dependsOn: [],
+                attempt: 0,
+                revision: 1,
+              },
+            ]);
+            const startEvent = {
+              ...makeEvent(member, "lifecycle", { action: "turn.started" }),
+              turnId: turn.id,
+              workItemId: `wi-${turn.id}`,
+            };
+            events.get(memberThreadId)?.push(startEvent);
+            const frame = { type: "thread.event", instanceId, threadId: memberThreadId, seq: startEvent.seq, event: startEvent };
+            for (const socket of sockets) socket.send(JSON.stringify(frame));
+            const dispatch: MockTeamDispatch = {
+              id: `tdp-${requestId}-${memberThreadId}`,
+              instanceId,
+              leadThreadId,
+              memberThreadId,
+              source: "user_mention",
+              memberTurnId: turn.id,
+              deliveryRequestId: `td-${requestId}-${memberThreadId}`,
+              promptPreview: text.slice(0, 200),
+              status: "delivered",
+              createdAt: NOW,
+              updatedAt: NOW,
+            };
+            teamDispatches.unshift(dispatch);
+            dispatches.push(dispatch);
+          }
+          const lead = find(leadThreadId);
+          const existingLeadEvent = (events.get(lead.id) ?? []).some((event) => {
+            const payload = event.payload as { metadata?: { source?: string; teamDispatchRequestId?: string } };
+            return event.kind === "message"
+              && payload.metadata?.source === "team-dispatch"
+              && payload.metadata.teamDispatchRequestId === requestId;
+          });
+          if (!existingLeadEvent && dispatches.length > 0) {
+            events.get(lead.id)?.push(makeEvent(lead, "message", {
+              text,
+              role: "user",
+              metadata: {
+                source: "team-dispatch",
+                teamDispatchRequestId: requestId,
+                teamDispatchIds: dispatches.map((dispatch) => dispatch.id),
+              },
+            }));
+          }
+          return { dispatches };
+        }
+        case "team.dispatches.list": {
+          const instanceId = String(input.instanceId ?? LOCAL);
+          const leadThreadId = String(input.leadThreadId ?? "");
+          const limit = typeof input.limit === "number" ? input.limit : 50;
+          return {
+            dispatches: teamDispatches.filter((dispatch) => (
+              dispatch.instanceId === instanceId && dispatch.leadThreadId === leadThreadId
+            )).slice(0, limit),
+          };
+        }
         case "plugins.list":
           return { plugins };
         case "plugin.files.tree":

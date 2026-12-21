@@ -50,6 +50,7 @@ function storage(): Storage | null {
  *  conversation that owns it. The live terminal itself is still attached or
  *  restarted lazily after a reload; persistence only remembers the tab slot. */
 function persistable(tab: RightSidebarTabState, sessionKey: string): boolean {
+  if (tab.kind === "team-host") return false;
   if (tab.kind !== "terminal") return true;
   const state = tab.state;
   const key = state.scopeKey;

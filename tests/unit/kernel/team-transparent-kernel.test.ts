@@ -271,6 +271,81 @@ describe("transparent team protocol and kernel service", () => {
     expect(listed.dispatches.map((d) => d.id)).toEqual(expect.arrayContaining(first.dispatches.map((d) => d.id)));
   });
 
+  test("dispatch serializes same-requestId callers, keeps one Lead bubble, and recovers a missing or failed attempt", async () => {
+    await boot({ scheduler: false });
+    const lead = await createLead();
+    const worker = await kernel!.rpc.dispatch("team.members.create", {
+      instanceId: INSTANCE, leadThreadId: lead, label: "Worker", agent: "mock",
+    }) as { member: { memberThreadId: string } };
+    const memberThreadId = worker.member.memberThreadId;
+    const db = kernel!.db as unknown as DbService;
+    const leadDispatchMessages = (requestId: string): Array<{ id: number; teamDispatchIds?: string[] }> => db.transaction((session: DbSession) => {
+      return session.all<{ id: number; payload_json: string }>(
+        "SELECT id, payload_json FROM events WHERE thread_id = ? AND kind = 'message' ORDER BY seq ASC",
+        [lead],
+      ).flatMap((row) => {
+        const payload = JSON.parse(row.payload_json) as { metadata?: { source?: string; teamDispatchRequestId?: string; teamDispatchIds?: string[] } };
+        return payload.metadata?.source === "team-dispatch" && payload.metadata.teamDispatchRequestId === requestId
+          ? [{ id: row.id, teamDispatchIds: payload.metadata.teamDispatchIds }]
+          : [];
+      });
+    }, "deferred");
+    const requestBody = {
+      instanceId: INSTANCE,
+      leadThreadId: lead,
+      memberThreadIds: [memberThreadId],
+      text: "inspect concurrently",
+      requestId: "dispatch-race",
+    };
+    const concurrent = await Promise.all([
+      kernel!.rpc.dispatch("team.members.dispatch", requestBody),
+      kernel!.rpc.dispatch("team.members.dispatch", requestBody),
+      kernel!.rpc.dispatch("team.members.dispatch", requestBody),
+    ]) as Array<{ dispatches: Array<{ id: string; memberTurnId?: string }> }>;
+    const dispatchIds = new Set(concurrent.flatMap((result) => result.dispatches.map((dispatch) => dispatch.id)));
+    expect(dispatchIds.size).toBe(1);
+    expect(new Set(concurrent.flatMap((result) => result.dispatches.map((dispatch) => dispatch.memberTurnId))).size).toBe(1);
+    expect(leadDispatchMessages("dispatch-race")).toHaveLength(1);
+    expect(leadDispatchMessages("dispatch-race")[0]?.teamDispatchIds).toEqual([...dispatchIds]);
+
+    const sequentialRetry = await kernel!.rpc.dispatch("team.members.dispatch", requestBody) as { dispatches: Array<{ id: string }> };
+    expect(sequentialRetry.dispatches.map((dispatch) => dispatch.id)).toEqual([...dispatchIds]);
+    expect(leadDispatchMessages("dispatch-race")).toHaveLength(1);
+
+    // Simulate a crash after the receipts persisted but before the Lead bubble was written.
+    db.transaction((session: DbSession) => {
+      session.run("DELETE FROM events WHERE thread_id = ? AND kind = 'message' AND payload_json LIKE ?", [
+        lead, '%"teamDispatchRequestId":"dispatch-race"%',
+      ]);
+    }, "immediate");
+    expect(leadDispatchMessages("dispatch-race")).toHaveLength(0);
+    const recovered = await kernel!.rpc.dispatch("team.members.dispatch", requestBody) as { dispatches: Array<{ id: string }> };
+    expect(recovered.dispatches.map((dispatch) => dispatch.id)).toEqual([...dispatchIds]);
+    expect(leadDispatchMessages("dispatch-race")).toHaveLength(1);
+    await kernel!.rpc.dispatch("team.members.dispatch", requestBody);
+    expect(leadDispatchMessages("dispatch-race")).toHaveLength(1);
+
+    // A request that failed before any receipt existed can be retried after the member joins.
+    const latePartner = await createLead("Late Partner", "session");
+    const failedRequest = {
+      instanceId: INSTANCE,
+      leadThreadId: lead,
+      memberThreadIds: [latePartner],
+      text: "join then retry",
+      requestId: "dispatch-retry-after-failure",
+    };
+    await expect(kernel!.rpc.dispatch("team.members.dispatch", failedRequest))
+      .rejects.toMatchObject({ code: "team-member-not-in-team" });
+    expect(leadDispatchMessages("dispatch-retry-after-failure")).toHaveLength(0);
+    await kernel!.rpc.dispatch("team.members.attach", {
+      instanceId: INSTANCE, leadThreadId: lead, memberThreadId: latePartner,
+    });
+    const retried = await kernel!.rpc.dispatch("team.members.dispatch", failedRequest) as { dispatches: Array<{ id: string; memberThreadId: string }> };
+    expect(retried.dispatches).toHaveLength(1);
+    expect(retried.dispatches[0]?.memberThreadId).toBe(latePartner);
+    expect(leadDispatchMessages("dispatch-retry-after-failure")).toHaveLength(1);
+  });
+
   test("Lead MCP tools run on a local unrestricted session, dispatch to a real member thread, and return the result to the Lead", async () => {
     await boot();
     const lead = await createLead("Transparent Lead");

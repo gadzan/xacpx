@@ -27,7 +27,7 @@ Arguments are strictly data-only and reject unknown fields. Every MCP request re
 
 ### Kernel team service and transparent contract
 
-Team state is owned by the core `team` Cordis service in [`src/kernel/team/team-service.ts`](../src/kernel/team/team-service.ts), mounted in `bootXacpxKernel` after the Threads plugin. There is no separate team plugin, no plan/role DAG execution engine, and no hidden internal execution threads: every worker or partner is a real visible `session` thread with its own timeline, agent, and workspace. The only persisted relationship data is the target Lead thread, member thread ids, optional labels, and dispatch receipts.
+Team state is owned by the core `team` Cordis service in [`src/kernel/team/team-service.ts`](../src/kernel/team/team-service.ts), mounted in `bootXacpxKernel` after the Threads plugin. There is no separate team plugin, no plan/role DAG execution engine, and no hidden internal execution threads: worker members are real visible `session` threads, and attached partners are existing local `session` or `direct` conversations, each with its own timeline, agent, and workspace. The only persisted relationship data is the target Lead thread, member thread ids, optional labels, and dispatch receipts.
 
 Six schema-typed RPCs (part of the 56 core RPCs, category `team`) are the public surface:
 
@@ -35,7 +35,7 @@ Six schema-typed RPCs (part of the 56 core RPCs, category `team`) are the public
 - `team.members.create { instanceId, leadThreadId, label?, agent?, model?, effort? }` creates a new visible worker thread in the Lead's workspace and adds it to the team.
 - `team.members.attach { instanceId, leadThreadId, memberThreadId, label? }` attaches an existing local session/direct conversation; a thread already bound to another Lead is refused.
 - `team.members.detach { instanceId, leadThreadId, memberThreadId, stopActiveTurn? }` removes membership only; the conversation and its history remain, and `stopActiveTurn` stops a running member turn first.
-- `team.members.dispatch { instanceId, leadThreadId, memberThreadIds, text, requestId }` sends one directed message to up to 20 unique member threads and returns the created or replayed `{ dispatches }`. It is idempotent per `(instanceId, requestId)`; each new request writes one annotated `message` event on the Lead thread so the timeline can anchor inline dispatch receipts. Dispatch receipts transition through queued/working/needs approval/done/failed and are broadcast as `team.dispatch.updated` realtime events.
+- `team.members.dispatch { instanceId, leadThreadId, memberThreadIds, text, requestId }` sends one directed message to up to 20 unique member threads and returns the created or replayed `{ dispatches }`. It is idempotent per `(instanceId, requestId)`; each new request writes one annotated `message` event on the Lead thread so the timeline can anchor inline dispatch receipts. Dispatch receipts use the `delivered`, `running`, `needs_approval`, `completed`, `failed`, and `stopped` statuses and are emitted on the Lead thread as `thread.event` lifecycle events whose `payload.action` is `team.dispatch.updated`; the dispatch RPC is serialized per `(leadThreadId, requestId)` and the annotated Lead message is appended atomically only once, so retries recover a missing Lead bubble without duplicating it.
 - `team.dispatches.list { instanceId, leadThreadId, limit? }` returns recent dispatch receipts for the Lead thread.
 
 The UI workbench consumes these RPCs directly: the Lead timeline renders member replies as speaker-attributed messages and dispatch receipts under the originating Lead message, while member conversations open as real `ThreadPane` member tabs (desktop right sidebar) or a full-screen member layer (mobile) with an aggregated status in the team topbar control. Attaching/detaching/sending updates the sidebar and mobile layer in place without reloading the app.
@@ -69,7 +69,7 @@ ctx.mcp.registerTool(
 
 - `tests/unit/kernel/team-transparent-kernel.test.ts` — real loopback HTTP MCP + kernel proof for member list/create/attach/detach/dispatch, receipts, idempotency, authorization, speaker attribution, and the six RPC contracts.
 - `tests/unit/bridge/engine/runtime/runtime-adapter.test.ts` — empty `mcpServers` at the ACP boundary when no team binding is supplied.
-- `tests/unit/kernel/team-members-migration.test.ts` — legacy team database migration keeps existing member rows and does not reintroduce retired plugin tables as active surfaces.
+- `tests/unit/kernel/team-members-migration.test.ts` — opening a legacy `team_members` database removes orphan member rows, adds `ON DELETE CASCADE` foreign keys for both the Lead and member thread references, and cascades member deletes across reopens.
 
 ## Legacy notes
 

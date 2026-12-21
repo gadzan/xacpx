@@ -197,7 +197,7 @@ events + 状态迁移 ──► WS /ws/rpc ──► 工作台时间线
 
 所有响应为 `{ ok: true, data }` 或 `{ ok: false, error, code }`。旧的 158 条 control 信封已移除。插件 RPC 使用 `plugin.<id>.<method>`。
 
-实时事件：`thread.event`、`interaction.updated`、`runtime.status`、`terminal.output`、`plugin.changed`。
+实时事件：`thread.event`、`interaction.updated`、`runtime.status`、`terminal.output`、`plugin.changed`。团队派发回执变化通过 `thread.event` 生命周期事件发送，其 `payload.action` 为 `team.dispatch.updated`。
 
 ### 6.2 传输
 

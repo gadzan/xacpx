@@ -113,8 +113,16 @@ const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const adapter = computed(() => pluginHost?.adapterFor(props.kind) ?? adapterFor(props.kind));
 const t = (key: Parameters<typeof threadText>[0]) => threadText(key, resolveThreadLocale(props.locale));
 const threadAvatar = computed(() => props.thread ? avatarForThread(props.thread, props.events) : undefined);
-const dispatchById = computed(() => new Map(props.teamDispatches.map((dispatch) => [dispatch.id, dispatch])));
-const memberById = computed(() => new Map(props.teamMembers.map((member) => [member.memberThreadId, member])));
+const dispatchById = computed(() => new Map(
+  props.teamDispatches
+    .filter((dispatch): dispatch is TeamDispatch => Boolean(dispatch && typeof dispatch.id === "string" && dispatch.id))
+    .map((dispatch) => [dispatch.id, dispatch]),
+));
+const memberById = computed(() => new Map(
+  props.teamMembers
+    .filter((member) => member && typeof member.memberThreadId === "string")
+    .map((member) => [member.memberThreadId, member]),
+));
 const scrollEl = ref<HTMLElement | null>(null);
 const atBottom = ref(true);
 const unread = ref(0);
@@ -717,7 +725,19 @@ const rows = computed(() => {
   return rowsFor(props.events);
 });
 const linkedDispatchIds = computed(() => new Set(rows.value.flatMap((row) => row.dispatchIds ?? [])));
-const unlinkedDispatches = computed(() => props.teamDispatches.filter((dispatch) => !linkedDispatchIds.value.has(dispatch.id)));
+const unlinkedDispatches = computed(() => props.teamDispatches.filter((dispatch) => (
+  dispatch && typeof dispatch.id === "string" && dispatch.id && !linkedDispatchIds.value.has(dispatch.id)
+)));
+function dispatchEntriesForRow(row: TimelineRow): Array<{ key: string; dispatch: TeamDispatch | null }> {
+  const ids = Array.isArray(row.dispatchIds) ? row.dispatchIds : [];
+  return ids.map((dispatchId, index) => {
+    const id = typeof dispatchId === "string" ? dispatchId : "";
+    return {
+      key: id || `missing:${index}`,
+      dispatch: id ? dispatchById.value.get(id) ?? null : null,
+    };
+  });
+}
 
 function pendingFor(row: TimelineRow): { revision: number; busy: boolean; running: boolean } | null {
   const pending = props.pendingSwitch;
@@ -1905,15 +1925,15 @@ onBeforeUnmount(() => {
               </template>
             </TranscriptRow>
             <div
-              v-if="row.dispatchIds?.length"
+              v-if="dispatchEntriesForRow(row).length"
               class="timeline-dispatch-list"
               data-test="timeline-dispatch-list"
             >
               <TeamDispatchReceipt
-                v-for="dispatchId in row.dispatchIds"
-                :key="dispatchId"
-                :dispatch="dispatchById.get(dispatchId)!"
-                :member="memberById.get(dispatchById.get(dispatchId)?.memberThreadId ?? '') ?? null"
+                v-for="entry in dispatchEntriesForRow(row)"
+                :key="entry.key"
+                :dispatch="entry.dispatch"
+                :member="entry.dispatch ? memberById.get(entry.dispatch.memberThreadId) ?? null : null"
                 :locale="locale"
                 @inspect="emit('inspect-dispatch', $event)"
               />

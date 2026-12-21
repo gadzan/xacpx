@@ -84,6 +84,7 @@ const emit = defineEmits<{
   split: [scope: ThreadScope];
   deleted: [scope: ThreadScope];
   "inspect-team-dispatch": [dispatch: import("./team-client").TeamDispatch];
+  "team-dispatched": [dispatches: import("./team-client").TeamDispatch[]];
 }>();
 
 const store: ThreadEngine = props.store ?? useThreadStore();
@@ -1041,26 +1042,52 @@ async function retryFailedTurn(payload: { turnId: string; draft: ThreadSendDraft
   }
 }
 
+function teamMentionsFor(text: string): ReturnType<typeof parseTeamMentions> | null {
+  if (!props.teamLead) return null;
+  const members = props.teamMembers ?? [];
+  if (!members.length) return null;
+  const mentions = parseTeamMentions(text, members);
+  return mentions.memberThreadIds.length > 0 ? mentions : null;
+}
+
+/** Keep the draft and its attachments when an @member dispatch cannot carry them. */
+function beforeComposerSend(payload: ThreadComposerPayload): boolean {
+  if (payload.attachments?.length && teamMentionsFor(payload.text.trim())) {
+    composerError.value = copy(
+      "Remove attachments before dispatching to a team member.",
+      "带附件时不能 @成员 派活，请先移除附件。",
+    );
+    return false;
+  }
+  return true;
+}
+
 async function send(payload: ThreadComposerPayload): Promise<void> {
   composerError.value = null;
   const text = payload.text.trim();
-  if (props.teamLead && (props.teamMembers ?? []).length > 0) {
-    const mentions = parseTeamMentions(text, props.teamMembers ?? []);
-    if (mentions.memberThreadIds.length > 0) {
-      try {
-        await dispatchTeamMembers(store, {
-          instanceId: props.scope.instanceId,
-          leadThreadId: props.scope.threadId,
-          memberThreadIds: mentions.memberThreadIds,
-          text: mentions.text,
-          requestId: randomUuid(),
-        });
-        await store.loadTimeline(props.scope).catch(() => undefined);
-      } catch (error) {
-        composerError.value = error instanceof Error ? error.message : String(error);
-      }
+  const mentions = teamMentionsFor(text);
+  if (mentions) {
+    if (payload.attachments?.length) {
+      composerError.value = copy(
+        "Remove attachments before dispatching to a team member.",
+        "带附件时不能 @成员 派活，请先移除附件。",
+      );
       return;
     }
+    try {
+      const result = await dispatchTeamMembers(store, {
+        instanceId: props.scope.instanceId,
+        leadThreadId: props.scope.threadId,
+        memberThreadIds: mentions.memberThreadIds,
+        text: mentions.text,
+        requestId: randomUuid(),
+      });
+      if (result.dispatches?.length) emit("team-dispatched", result.dispatches);
+      await store.loadTimeline(props.scope).catch(() => undefined);
+    } catch (error) {
+      composerError.value = error instanceof Error ? error.message : String(error);
+    }
+    return;
   }
   if (!payload.attachments?.length && text === "/compact") {
     // Exact, attachment-less `/compact` is native compaction — the same
@@ -1704,6 +1731,7 @@ function botRemoved(): void {
       :queue-paused="pane?.queuePaused ?? false"
       :events="pane?.events ?? []"
       :controls="composerControlsVisible"
+      :before-send="beforeComposerSend"
       @send="send"
       @stop="stopAll"
       @stop-all="stopAll"

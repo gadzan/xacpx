@@ -42,7 +42,12 @@ const emit = defineEmits<{
 const zh = computed(() => props.locale.startsWith("zh"));
 const dismissLabel = computed(() => (zh.value ? "关闭通知" : "Dismiss notification"));
 const isTeamToast = (toast: PluginToast): boolean => toast.key?.startsWith("team-summary:") === true;
-const visible = computed(() => props.host.toasts.value.filter((toast) => !isTeamToast(toast)).slice(-4));
+const visible = computed(() => {
+  // A full-screen mobile member surface hides ordinary toasts too, so they
+  // never sit on top of the member layer or its menus.
+  if (props.hideTeamToasts) return [];
+  return props.host.toasts.value.filter((toast) => !isTeamToast(toast)).slice(-4);
+});
 const composerInset = ref(0);
 const normalClearance = ref(0);
 const teamHasSpace = ref(true);
@@ -153,8 +158,12 @@ function pushTeamSummary(leadScope: ThreadScope, member: TeamSummaryMember, disp
   });
 }
 
+function isTeamMemberThread(threadId: string): boolean {
+  return props.teamMemberThreadIds.includes(threadId) || props.activeTeamMemberIds.includes(threadId);
+}
 function isActive(scope: ThreadScope): boolean {
-  return props.activeScope ? scopeKey(scope) === scopeKey(props.activeScope) : false;
+  if (props.activeScope && scopeKey(scope) === scopeKey(props.activeScope)) return true;
+  return props.activeTeamMemberIds.includes(scope.threadId);
 }
 function payloadRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -172,6 +181,7 @@ function onThreadEvent(event: Extract<RealtimeEvent, { type: "thread.event" }>):
     if (props.hideTeamToasts) return;
     if (isActive(leadScope)) return;
     if (props.activeTeamLeadKey && props.activeTeamLeadKey === scopeKey(leadScope)) return;
+    if (props.activeTeamMemberIds.includes(dispatch.memberThreadId)) return;
     const seenKey = `team-dispatch:${dispatch.id}:${dispatch.status}`;
     if (summarySeen.has(seenKey)) return;
     summarySeen.add(seenKey);
@@ -189,7 +199,7 @@ function onThreadEvent(event: Extract<RealtimeEvent, { type: "thread.event" }>):
   const turnStatus = typeof payload.turnStatus === "string" ? payload.turnStatus : "";
   if (turnStatus !== "completed" && turnStatus !== "failed") return;
   if (payload.threadInternal === true) return;
-  if (props.teamMemberThreadIds.includes(event.threadId)) return;
+  if (isTeamMemberThread(scope.threadId)) return;
   if (isActive(scope)) return;
   const key = `turn:${event.instanceId}:${event.threadId}:${event.event.turnId ?? event.event.seq}`;
   if (seen.has(key)) return;
@@ -200,6 +210,7 @@ function onInteraction(event: Extract<RealtimeEvent, { type: "interaction.update
   const interaction = event.interaction;
   if (interaction.status !== "open") return;
   const scope = { instanceId: interaction.instanceId, threadId: interaction.threadId };
+  if (isTeamMemberThread(scope.threadId)) return;
   if (isActive(scope)) return;
   const key = `interaction:${interaction.instanceId}:${interaction.id}`;
   if (seen.has(key)) return;

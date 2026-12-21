@@ -197,7 +197,7 @@ There is no bridge subprocess and no per-session worker process. `RuntimeEngine`
 
 Every response is `{ ok: true, data }` or `{ ok: false, error, code }`. The old 158-message control envelope is gone. Plugin RPCs use `plugin.<id>.<method>`.
 
-Realtime events: `thread.event`, `interaction.updated`, `runtime.status`, `terminal.output`, `plugin.changed`, `team.dispatch.updated`.
+Realtime events: `thread.event`, `interaction.updated`, `runtime.status`, `terminal.output`, `plugin.changed`. Team dispatch receipt changes travel as `thread.event` lifecycle events with `payload.action = "team.dispatch.updated"`.
 
 ### 6.2 Transports
 

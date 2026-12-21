@@ -99,6 +99,8 @@ const props = defineProps<{
   usage?: UsageSnapshot | null;
   usageSource?: UsageSource;
   switchTarget?: ThreadSwitchTarget | null;
+  /** Optional pre-send validation; returning false keeps the draft and attachments. */
+  beforeSend?: (payload: ThreadComposerPayload) => boolean;
   /** Test/embed override; the workbench host registry is used by default. */
   completionRegistry?: CompletionRegistry;
 }>();
@@ -945,6 +947,12 @@ function submit(): void {
   }
   const value = composeTextWithPastedSnippets(text.value, pastedSnippets.value);
   const sending = readyAttachments.value;
+  const payload: ThreadComposerPayload = {
+    text: value,
+    ...(mentionsFromText(value) ? { mentions: mentionsFromText(value) } : {}),
+    ...(sending.length ? { attachments: sending } : {}),
+  };
+  if (props.beforeSend && !props.beforeSend(payload)) return;
   text.value = "";
   pastedSnippets.value = [];
   void nextTick(applyHeight);
@@ -961,11 +969,7 @@ function submit(): void {
   history.value = appendComposerHistory(history.value, value);
   writeComposerHistory(namespace.value, props.draftKey, history.value);
   resetHistoryTraversal();
-  emit("send", {
-    text: value,
-    ...(mentionsFromText(value) ? { mentions: mentionsFromText(value) } : {}),
-    ...(sending.length ? { attachments: sending } : {}),
-  });
+  emit("send", payload);
 }
 
 /** Append `@handle ` at the end and keep the caret there. Used by the group

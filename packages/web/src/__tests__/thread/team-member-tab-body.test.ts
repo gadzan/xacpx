@@ -21,7 +21,7 @@ const MEMBER_STATE = {
 
 const ThreadPaneStub = {
   name: "ThreadPaneStub",
-  props: ["scope", "store", "locale", "autoLoad", "shortcutActive", "hideHeader", "teamEntry"],
+  props: ["scope", "store", "locale", "autoLoad", "shortcutActive", "hideHeader"],
   template: '<div data-test="stub-thread-pane" />',
 };
 
@@ -108,7 +108,6 @@ describe("TeamMemberTabBody active loading", () => {
       scope: MEMBER_SCOPE,
       autoLoad: false,
       hideHeader: true,
-      teamEntry: false,
     });
     wrapper.unmount();
   });
