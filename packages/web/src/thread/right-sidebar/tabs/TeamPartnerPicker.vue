@@ -53,6 +53,7 @@ const query = ref("");
 const activeIndex = ref(0);
 const busyThreadId = ref<string | null>(null);
 let loadEpoch = 0;
+let chooseEpoch = 0;
 let disposed = false;
 
 const leadInstanceId = computed(() => props.scope?.instanceId ?? "");
@@ -137,7 +138,7 @@ function focusOption(index: number): void {
 async function loadCandidates(): Promise<void> {
   if (!props.autoLoad) return;
   const instanceId = leadInstanceId.value;
-  if (!instanceId || loading.value) return;
+  if (!instanceId) return;
   const epoch = ++loadEpoch;
   loading.value = true;
   error.value = "";
@@ -174,22 +175,30 @@ async function choose(thread: Thread): Promise<void> {
   }
   const scope = props.scope;
   if (!scope || busyThreadId.value) return;
+  const scopeSnapshot = { instanceId: scope.instanceId, threadId: scope.threadId };
+  const requestEpoch = ++chooseEpoch;
+  const scopeUnchanged = (): boolean => (
+    props.scope?.instanceId === scopeSnapshot.instanceId
+    && props.scope?.threadId === scopeSnapshot.threadId
+  );
   busyThreadId.value = thread.id;
   error.value = "";
   try {
     const result = await attachTeamMember(props.store, {
-      instanceId: scope.instanceId,
-      leadThreadId: scope.threadId,
+      instanceId: scopeSnapshot.instanceId,
+      leadThreadId: scopeSnapshot.threadId,
       memberThreadId: thread.id,
       label: titleOf(thread),
     });
+    if (disposed || requestEpoch !== chooseEpoch || !scopeUnchanged()) return;
     if (result.alreadyMember) emit("activate", { member: result.member, thread });
     else emit("attached", { member: result.member, thread, alreadyMember: false });
   } catch (cause) {
+    if (disposed || requestEpoch !== chooseEpoch || !scopeUnchanged()) return;
     const message = rpcMessage(cause);
     error.value = tr("picker.attachFailed") + (message ? ` ${message}` : "");
   } finally {
-    busyThreadId.value = null;
+    if (requestEpoch === chooseEpoch) busyThreadId.value = null;
   }
 }
 
@@ -226,6 +235,10 @@ function onKeydown(event: KeyboardEvent): void {
 }
 
 watch(() => props.scope?.instanceId, () => {
+  loadEpoch += 1;
+  chooseEpoch += 1;
+  loading.value = false;
+  busyThreadId.value = null;
   candidates.value = [];
   query.value = "";
   error.value = "";
@@ -246,6 +259,7 @@ void nextTick(() => searchRef.value?.focus({ preventScroll: true }));
 onBeforeUnmount(() => {
   disposed = true;
   loadEpoch += 1;
+  chooseEpoch += 1;
 });
 </script>
 

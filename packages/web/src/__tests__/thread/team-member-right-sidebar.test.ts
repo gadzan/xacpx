@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
-import { nextTick } from "vue";
+import { h, nextTick } from "vue";
 import TabBar from "../../thread/right-sidebar/TabBar.vue";
 import AddTabDropdown from "../../thread/right-sidebar/AddTabDropdown.vue";
 import EmptyState from "../../thread/right-sidebar/EmptyState.vue";
@@ -250,6 +250,94 @@ describe("team-member tab bar", () => {
     await flushPromises();
     expect(document.activeElement).toBe(wrapper.get('[data-test="right-sidebar-add"]').element);
     wrapper.unmount();
+  });
+
+  it("closes the tab from the close button with Enter or Space instead of activating it", async () => {
+    const wrapper = mountBar();
+    await nextTick();
+    const close = wrapper.get('[data-test="right-sidebar-tab-close"]');
+    (close.element as HTMLElement).focus();
+    await close.trigger("keydown", { key: "Enter" });
+    expect(wrapper.emitted("close")?.[0]).toEqual(["m1-tab"]);
+    expect(wrapper.emitted("activate")).toBeUndefined();
+    await close.trigger("keydown", { key: " " });
+    expect(wrapper.emitted("close")).toHaveLength(2);
+    expect(wrapper.emitted("activate")).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it("focuses the right neighbor, then left neighbor, then add after external active-tab removal", async () => {
+    const tabs = [
+      tab("a", "file-browser", { title: "Files" }),
+      tab("b", "terminal", { title: "Ship" }),
+      tab("c", "side-chat", { title: "Chat" }),
+    ];
+    const wrapper = mountBar({ tabs, activeTabId: "b" });
+    await nextTick();
+    const tabEls = () => wrapper.findAll('[data-test="right-sidebar-tab"]');
+    (tabEls()[1]!.element as HTMLElement).focus();
+    await wrapper.setProps({ tabs: [tabs[0], tabs[2]], activeTabId: "c" });
+    await flushPromises();
+    await nextTick();
+    expect(document.activeElement).toBe(tabEls()[1]!.element);
+
+    (tabEls()[1]!.element as HTMLElement).focus();
+    await wrapper.setProps({ tabs: [tabs[0]], activeTabId: "a" });
+    await flushPromises();
+    await nextTick();
+    expect(document.activeElement).toBe(tabEls()[0]!.element);
+
+    (tabEls()[0]!.element as HTMLElement).focus();
+    await wrapper.setProps({ tabs: [], activeTabId: null });
+    await flushPromises();
+    await nextTick();
+    expect(document.activeElement).toBe(wrapper.get('[data-test="right-sidebar-add"]').element);
+    wrapper.unmount();
+  });
+
+  it("focuses a neighboring tab when the active pane holding focus is removed externally", async () => {
+    const tabs = [
+      tab("a", "file-browser", { title: "Files" }),
+      tab("b", "team-member", { title: "Ada", state: memberState() }),
+    ];
+    const wrapper = mount(RightSidebarShell, {
+      attachTo: document.body,
+      props: { tabs, activeTabId: "b", width: 420, maximized: false, locale: "en" },
+      slots: { body: () => h("button", { "data-test": "pane-button" }, "Pane") },
+    });
+    await flushPromises();
+    await nextTick();
+    const panes = wrapper.findAll('[data-test="right-sidebar-pane"]');
+    expect(panes).toHaveLength(2);
+    const button = panes[1]!.get('[data-test="pane-button"]');
+    (button.element as HTMLElement).focus();
+    expect(document.activeElement).toBe(button.element);
+    await wrapper.setProps({ tabs: [tabs[0]], activeTabId: "a" });
+    await flushPromises();
+    await nextTick();
+    expect(document.activeElement).toBe(wrapper.get('[data-test="right-sidebar-tab"]').element);
+    wrapper.unmount();
+  });
+
+  it("focuses a neighboring tab when the active tab disappears while focus is in the detach dialog layer", async () => {
+    const tabs = [
+      tab("a", "file-browser", { title: "Files" }),
+      tab("b", "team-member", { title: "Ada", state: memberState() }),
+    ];
+    const layer = document.createElement("div");
+    layer.className = "team-detach-layer";
+    const dialogButton = document.createElement("button");
+    layer.appendChild(dialogButton);
+    document.body.appendChild(layer);
+    dialogButton.focus();
+    const wrapper = mountBar({ tabs, activeTabId: "b" });
+    await nextTick();
+    await wrapper.setProps({ tabs: [tabs[0]], activeTabId: "a" });
+    await flushPromises();
+    await nextTick();
+    expect(document.activeElement).toBe(wrapper.get('[data-test="right-sidebar-tab"]').element);
+    wrapper.unmount();
+    layer.remove();
   });
 
   it("offers move left/right and close actions in the tab menu", async () => {

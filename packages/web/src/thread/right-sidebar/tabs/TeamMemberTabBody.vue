@@ -140,13 +140,13 @@ const driver = computed(() => {
     ?? "";
 });
 
-async function ensureMemberLoaded(force = false): Promise<void> {
+async function ensureMemberLoaded(force = false, epoch?: number): Promise<void> {
   const scope = memberScope.value;
   if (!props.active || !scope) return;
   const key = `${scope.instanceId}:${scope.threadId}`;
   if (!force && loadedScopeKey.value === key && !memberMissing.value) return;
+  const requestEpoch = epoch ?? ++loadEpoch;
   loadedScopeKey.value = key;
-  const epoch = ++loadEpoch;
   memberMissing.value = false;
   await Promise.allSettled([
     props.store.loadThread(scope),
@@ -154,53 +154,52 @@ async function ensureMemberLoaded(force = false): Promise<void> {
     props.store.loadQueue(scope),
     props.store.loadInteractions(scope),
   ]);
-  if (disposed || epoch !== loadEpoch) return;
+  if (disposed || requestEpoch !== loadEpoch) return;
   if (!props.store.pane(scope)?.thread) memberMissing.value = true;
 }
 
-async function loadDispatches(): Promise<void> {
+async function loadDispatches(epoch?: number): Promise<void> {
   if (!props.active || props.dispatches !== undefined) return;
   const lead = leadScope.value;
   const instance = lead?.instanceId ?? instanceId.value;
   if (!instance || !leadThreadId.value) return;
-  const epoch = ++dispatchEpoch;
+  const requestEpoch = epoch ?? ++dispatchEpoch;
   try {
     const result = await listTeamDispatches(props.store, {
       instanceId: instance,
       leadThreadId: leadThreadId.value,
     });
-    if (disposed || epoch !== dispatchEpoch) return;
+    if (disposed || requestEpoch !== dispatchEpoch) return;
     internalDispatches.value = result.dispatches;
   } catch {
     // A failed background refresh must not block the embedded conversation.
   }
 }
 
+// One ordered watcher owns both the active flag and the member scope: a scope
+// switch invalidates old work exactly once, then the fresh load/dispatch
+// requests reuse those epochs instead of being invalidated by a second watcher.
 watch([() => props.active, memberScopeKey], ([active, key], previous) => {
-  if (!active) {
-    memberFocused.value = false;
-    menuOpen.value = false;
-    return;
-  }
   const changed = previous !== undefined && previous[1] !== key;
   if (changed) {
+    loadEpoch += 1;
+    dispatchEpoch += 1;
     loadedScopeKey.value = "";
     memberMissing.value = false;
+    internalDispatches.value = [];
     error.value = "";
     detachDialogOpen.value = false;
     detachDialogError.value = "";
     menuOpen.value = false;
   }
-  if (key) void ensureMemberLoaded(changed);
-  void loadDispatches();
+  if (!active) {
+    memberFocused.value = false;
+    menuOpen.value = false;
+    return;
+  }
+  if (key) void ensureMemberLoaded(changed, changed ? loadEpoch : undefined);
+  void loadDispatches(changed ? dispatchEpoch : undefined);
 }, { immediate: true });
-
-watch(memberScopeKey, () => {
-  loadEpoch += 1;
-  dispatchEpoch += 1;
-  internalDispatches.value = [];
-  memberMissing.value = false;
-});
 
 function onFocusIn(): void {
   memberFocused.value = true;
@@ -311,7 +310,11 @@ function requestDetach(): void {
     detachDialogOpen.value = true;
     return;
   }
-  void performDetach(false);
+  const scopeAtStart = memberScopeKey.value;
+  void performDetach(false).then((ok) => {
+    if (memberScopeKey.value !== scopeAtStart) return;
+    if (ok || !detachDialogOpen.value) restoreDetachFocus();
+  });
 }
 
 function cancelDetachDialog(): void {

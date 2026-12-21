@@ -111,6 +111,109 @@ describe("TeamMemberTabBody active loading", () => {
     wrapper.unmount();
   });
 
+  it("switches member scope in one ordered step and applies the fresh dispatch result", async () => {
+    const { store } = setup({
+      "team.dispatches.list": (input) => {
+        const { leadThreadId } = input as { leadThreadId: string };
+        return {
+          dispatches: leadThreadId === "lead-1"
+            ? [{
+                id: "dispatch-m2",
+                instanceId: "i1",
+                leadThreadId: "lead-1",
+                memberThreadId: "m2",
+                source: "lead_tool",
+                deliveryRequestId: "req-m2",
+                promptPreview: "Check",
+                status: "failed",
+                error: "boom",
+                createdAt: "2026-12-21T00:00:00.000Z",
+                updatedAt: "2026-12-21T01:00:00.000Z",
+              }]
+            : [],
+        };
+      },
+    });
+    const wrapper = mountBody(store, true);
+    await flushPromises();
+    expect(wrapper.get('[data-test="team-member-name"]').text()).toBe("Ada");
+    expect(wrapper.get('[data-test="team-member-status"]').attributes("data-state")).toBe("idle");
+
+    await wrapper.setProps({ state: { ...MEMBER_STATE, memberThreadId: "m2", label: "Lin" } });
+    await flushPromises();
+    expect(wrapper.get('[data-test="team-member-name"]').text()).toBe("Lin");
+    expect(wrapper.get('[data-test="team-member-status"]').attributes("data-state")).toBe("failed");
+    wrapper.unmount();
+  });
+
+  it("shows the unavailable note when the newly switched member thread cannot load", async () => {
+    const { store } = setup({
+      "threads.get": (input) => {
+        const { threadId } = input as { threadId: string };
+        if (threadId === "m2") throw new Error("gone");
+        return { thread: makeThread({ id: threadId, title: "Ada" }) };
+      },
+    });
+    const wrapper = mountBody(store, true);
+    await flushPromises();
+    expect(wrapper.find('[data-test="team-member-unavailable"]').exists()).toBe(false);
+    await wrapper.setProps({ state: { ...MEMBER_STATE, memberThreadId: "m2", label: "Lin" } });
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-test="team-member-unavailable"]').exists()).toBe(true);
+    });
+    expect(wrapper.get('[data-test="team-member-unavailable"]').text()).toBe("This member conversation is no longer available.");
+    wrapper.unmount();
+  });
+
+  it("ignores a late dispatch response from the previous member scope", async () => {
+    let resolveFirst!: (value: unknown) => void;
+    const first = new Promise((resolve) => { resolveFirst = resolve; });
+    let call = 0;
+    const { store } = setup({
+      "team.dispatches.list": () => {
+        call += 1;
+        if (call === 1) return first;
+        return {
+          dispatches: [{
+            id: "dispatch-m2",
+            instanceId: "i1",
+            leadThreadId: "lead-1",
+            memberThreadId: "m2",
+            source: "lead_tool",
+            deliveryRequestId: "req-m2",
+            promptPreview: "Check",
+            status: "failed",
+            error: "boom",
+            createdAt: "2026-12-21T00:00:00.000Z",
+            updatedAt: "2026-12-21T01:00:00.000Z",
+          }],
+        };
+      },
+    });
+    const wrapper = mountBody(store, true);
+    await flushPromises();
+    await wrapper.setProps({ state: { ...MEMBER_STATE, memberThreadId: "m2", label: "Lin" } });
+    await flushPromises();
+    expect(wrapper.get('[data-test="team-member-status"]').attributes("data-state")).toBe("failed");
+    resolveFirst({
+      dispatches: [{
+        id: "dispatch-old",
+        instanceId: "i1",
+        leadThreadId: "lead-1",
+        memberThreadId: "m1",
+        source: "lead_tool",
+        deliveryRequestId: "req-old",
+        promptPreview: "Old",
+        status: "running",
+        createdAt: "2026-12-21T00:00:00.000Z",
+        updatedAt: "2026-12-21T02:00:00.000Z",
+      }],
+    });
+    await flushPromises();
+    expect(wrapper.get('[data-test="team-member-status"]').attributes("data-state")).toBe("failed");
+    wrapper.unmount();
+  });
+
   it("keeps the embedded pane mounted across active switches and isolates shortcut ownership to focus", async () => {
     const { store } = setup();
     const wrapper = mountBody(store, true);
@@ -251,6 +354,59 @@ describe("TeamMemberTabBody header and detach flows", () => {
       memberThreadId: "m1",
     });
     expect(wrapper.emitted("detached")).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("restores focus to the menu trigger when an idle detach RPC fails", async () => {
+    const { store } = setup({
+      "team.members.detach": () => { throw new Error("offline"); },
+    });
+    const wrapper = mountBody(store, true);
+    await flushPromises();
+    const menuButton = wrapper.get('[data-test="team-member-menu"]').element as HTMLButtonElement;
+    await wrapper.get('[data-test="team-member-menu"]').trigger("click");
+    const detachItem = wrapper.get('[data-test="team-member-menu-detach"]');
+    (detachItem.element as HTMLElement).focus();
+    await detachItem.trigger("click");
+    await flushPromises();
+    await nextTick();
+    expect(document.activeElement).toBe(menuButton);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(wrapper.get('[data-test="team-member-error"]').text()).toContain("Could not remove Ada from the team.");
+    expect(wrapper.emitted("close-tab")).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it("keeps focus inside the dialog after a running detach failure, then restores the trigger on cancel", async () => {
+    const { store } = setup({
+      "team.members.detach": () => { throw new Error("offline"); },
+    });
+    const wrapper = mountBody(store, true);
+    await flushPromises();
+    store.data.activeTurns["i1:m1"] = { scope: MEMBER_SCOPE, turnId: "turn-m1", state: "running" };
+    await nextTick();
+    const menuButton = wrapper.get('[data-test="team-member-menu"]').element as HTMLButtonElement;
+    await wrapper.get('[data-test="team-member-menu"]').trigger("click");
+    await wrapper.get('[data-test="team-member-menu-detach"]').trigger("click");
+    await flushPromises();
+    await nextTick();
+    const keep = document.querySelector<HTMLButtonElement>('[data-test="team-member-detach-keep"]');
+    expect(keep).not.toBeNull();
+    keep?.click();
+    await flushPromises();
+    await nextTick();
+    await nextTick();
+    const dialog = document.querySelector<HTMLElement>('[data-test="team-member-detach-dialog"]');
+    const cancel = document.querySelector<HTMLButtonElement>('[data-test="team-member-detach-cancel"]');
+    expect(dialog).not.toBeNull();
+    expect(document.querySelector('[data-test="team-member-detach-error"]')?.textContent).toContain("Could not remove Ada from the team.");
+    expect(document.activeElement).toBe(cancel);
+    expect(document.activeElement).not.toBe(document.body);
+    cancel?.click();
+    await flushPromises();
+    await nextTick();
+    expect(document.querySelector('[data-test="team-member-detach-dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(menuButton);
     wrapper.unmount();
   });
 

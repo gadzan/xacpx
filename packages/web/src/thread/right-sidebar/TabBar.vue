@@ -77,6 +77,7 @@ const addOpen = ref(false);
 const menuTabId = ref<string | null>(null);
 const menuX = ref(0);
 const menuY = ref(0);
+const rootRef = ref<HTMLElement | null>(null);
 const strip = ref<HTMLElement | null>(null);
 const addWrap = ref<HTMLElement | null>(null);
 const addButton = ref<HTMLButtonElement | null>(null);
@@ -193,13 +194,40 @@ watch(() => props.activeTabId, (next) => {
   focusedTabId.value = next;
   void revealActive();
 });
-watch(() => props.tabs.length, () => {
-  closeMenu();
-  if (pendingCloseFocus.value) void nextTick(settlePendingFocus);
-});
-watch(() => props.tabs.map((tab) => tab.id).join("|"), () => {
-  if (pendingCloseFocus.value) void nextTick(settlePendingFocus);
-});
+watch(
+  [() => props.tabs.map((tab) => tab.id).join("|"), () => props.activeTabId],
+  ([nextIdsRaw], previous) => {
+    closeMenu();
+    if (!previous) return;
+    const [prevIdsRaw, prevActive] = previous;
+    const nextIds = nextIdsRaw ? nextIdsRaw.split("|") : [];
+    const prevIds = prevIdsRaw ? prevIdsRaw.split("|") : [];
+    const removed = prevIds.filter((id) => !nextIds.includes(id));
+    if (removed.length && !pendingCloseFocus.value) {
+      const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const focusInTabbar = Boolean(activeEl && rootRef.value?.contains(activeEl));
+      const focusedPane = activeEl?.closest<HTMLElement>(".rsb-pane") ?? null;
+      const paneTabId = focusedPane?.dataset.tabId ?? "";
+      const focusInRemovedPane = Boolean(paneTabId && removed.includes(paneTabId));
+      const focusInDetachLayer = Boolean(activeEl?.closest(".team-detach-layer"));
+      const focusedTab = activeEl?.closest<HTMLElement>('[role="tab"][data-tab-id]');
+      const focusedTabId = focusedTab?.dataset.tabId ?? "";
+      const activeRemoved = Boolean(prevActive && removed.includes(prevActive));
+      const anchorId = activeRemoved
+        ? prevActive!
+        : removed.includes(focusedTabId)
+          ? focusedTabId
+          : removed.includes(paneTabId)
+            ? paneTabId
+            : "";
+      if (anchorId && (focusInTabbar || focusInRemovedPane || focusInDetachLayer)) {
+        const index = prevIds.indexOf(anchorId);
+        if (index >= 0) pendingCloseFocus.value = { index, closingId: anchorId };
+      }
+    }
+    if (pendingCloseFocus.value) void nextTick(settlePendingFocus);
+  },
+);
 onMounted(() => { void revealActive(); });
 
 function activate(tab: RightSidebarTabState): void {
@@ -343,7 +371,17 @@ function runMenu(action: "move-left" | "move-right" | "close" | "close-others" |
   }
 }
 
+function onCloseKeydown(event: KeyboardEvent, tabId: string): void {
+  if (event.key !== "Enter" && event.key !== " " && event.key !== "Spacebar" && event.key !== "Space") return;
+  if (event.repeat) return;
+  event.preventDefault();
+  event.stopPropagation();
+  requestClose(tabId);
+}
+
 function onTabKeydown(event: KeyboardEvent, tab: RightSidebarTabState, index: number): void {
+  const eventTarget = event.target as HTMLElement | null;
+  if (eventTarget?.closest(".rsb-tab-close")) return;
   if (event.key === "Enter" || event.key === " ") {
     event.preventDefault();
     activate(tab);
@@ -363,10 +401,10 @@ function onTabKeydown(event: KeyboardEvent, tab: RightSidebarTabState, index: nu
   else if (event.key === "End") nextIndex = tabs.length - 1;
   else if (event.key === "ArrowRight") nextIndex = (index + 1) % tabs.length;
   else nextIndex = (index - 1 + tabs.length) % tabs.length;
-  const target = tabs[nextIndex];
-  if (!target) return;
-  focusedTabId.value = target.id;
-  void nextTick(() => focusTab(target.id));
+  const targetTab = tabs[nextIndex];
+  if (!targetTab) return;
+  focusedTabId.value = targetTab.id;
+  void nextTick(() => focusTab(targetTab.id));
 }
 
 function onMenuKeydown(event: KeyboardEvent): void {
@@ -449,7 +487,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="rsb-tabbar" data-test="right-sidebar-tab-bar" @contextmenu.prevent>
+  <div ref="rootRef" class="rsb-tabbar" data-test="right-sidebar-tab-bar" @contextmenu.prevent>
     <div ref="strip" class="rsb-tab-strip" role="tablist" :aria-label="labels.tabList">
       <div
         v-for="(tab, index) in tabs"
@@ -509,6 +547,7 @@ onBeforeUnmount(() => {
           :aria-label="closeLabel(tab)"
           :title="closeLabel(tab)"
           @click.stop="requestClose(tab.id)"
+          @keydown="onCloseKeydown($event, tab.id)"
           @auxclick.stop.prevent
         ><span aria-hidden="true">×</span></button>
       </div>

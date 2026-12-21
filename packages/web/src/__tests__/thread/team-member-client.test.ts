@@ -110,6 +110,34 @@ describe("team-client RPC wrappers", () => {
     );
   });
 
+  it("attaches { instanceId } routing to all six team RPCs on a confirmed relay", async () => {
+    const relay = fakeStore(true);
+    await listTeamMembers(relay.store, { instanceId: "i9", leadThreadId: "lead-9" });
+    await createTeamMember(relay.store, { instanceId: "i9", leadThreadId: "lead-9", label: "Ada" });
+    await attachTeamMember(relay.store, { instanceId: "i9", leadThreadId: "lead-9", memberThreadId: "m9" });
+    await detachTeamMember(relay.store, { instanceId: "i9", leadThreadId: "lead-9", memberThreadId: "m9" });
+    await dispatchTeamMembers(relay.store, {
+      instanceId: "i9",
+      leadThreadId: "lead-9",
+      memberThreadIds: ["m9"],
+      text: "Go",
+      requestId: "req-9",
+    });
+    await listTeamDispatches(relay.store, { instanceId: "i9", leadThreadId: "lead-9", limit: 5 });
+    expect(relay.rpc.mock.calls.map(([name]) => name)).toEqual([
+      TEAM_MEMBER_RPCS.list,
+      TEAM_MEMBER_RPCS.create,
+      TEAM_MEMBER_RPCS.attach,
+      TEAM_MEMBER_RPCS.detach,
+      TEAM_MEMBER_RPCS.dispatch,
+      TEAM_MEMBER_RPCS.dispatches,
+    ]);
+    for (const [, input, routing] of relay.rpc.mock.calls) {
+      expect((input as { instanceId: string }).instanceId).toBe("i9");
+      expect(routing).toEqual({ instanceId: "i9" });
+    }
+  });
+
   it("preserves optional detach stopActiveTurn only when requested", async () => {
     const { store, rpc } = fakeStore(false);
     await detachTeamMember(store, { instanceId: "i1", leadThreadId: "lead-1", memberThreadId: "m1" });

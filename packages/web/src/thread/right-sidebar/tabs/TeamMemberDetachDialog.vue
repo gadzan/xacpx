@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, useId } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useModalA11y } from "../../../lib/use-modal-a11y";
 
@@ -29,14 +29,69 @@ const tr = (key: string, params: Record<string, unknown> = {}): string =>
 const titleId = `team-detach-title-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
 const dialogEl = ref<HTMLElement | null>(null);
 const cancelRef = ref<HTMLButtonElement | null>(null);
+const FOCUSABLE =
+  'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
 
 function cancel(): void {
   if (props.busy) return;
   emit("cancel");
 }
 
+function focusInsideDialog(): void {
+  const dialog = dialogEl.value;
+  if (!dialog) return;
+  if (props.busy) {
+    dialog.focus();
+    return;
+  }
+  const cancelButton = cancelRef.value;
+  if (cancelButton && !cancelButton.disabled) {
+    cancelButton.focus();
+    return;
+  }
+  (dialog.querySelector<HTMLElement>(FOCUSABLE) ?? dialog).focus();
+}
+
+function onDocumentKeydown(event: KeyboardEvent): void {
+  if (event.key !== "Tab") return;
+  const dialog = dialogEl.value;
+  if (!dialog) return;
+  if (props.busy) {
+    event.preventDefault();
+    dialog.focus();
+    return;
+  }
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && active !== dialog && dialog.contains(active)) return;
+  event.preventDefault();
+  const focusables = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE));
+  const target = event.shiftKey ? focusables[focusables.length - 1] : focusables[0];
+  (target ?? dialog).focus();
+}
+
+watch(() => props.busy, (busy) => {
+  const dialog = dialogEl.value;
+  if (!dialog) return;
+  const active = document.activeElement;
+  if (busy) {
+    if (active !== dialog) dialog.focus();
+    return;
+  }
+  if (!(active instanceof HTMLElement) || !dialog.contains(active) || active === dialog) {
+    focusInsideDialog();
+  }
+}, { flush: "post" });
+
+onMounted(() => {
+  document.addEventListener("keydown", onDocumentKeydown);
+});
+
+onBeforeUnmount(() => {
+  document.removeEventListener("keydown", onDocumentKeydown);
+});
+
 useModalA11y(dialogEl, cancel, {
-  initialFocus: () => cancelRef.value,
+  initialFocus: () => (props.busy ? dialogEl.value : cancelRef.value),
   onEscape: () => {
     cancel();
     return true;

@@ -176,6 +176,79 @@ describe("TeamPartnerPicker", () => {
     wrapper.unmount();
   });
 
+  it("starts a fresh load and drops old candidates when the scope instance changes mid-load", async () => {
+    const pending = new Map<string, Array<{ kind: string; resolve: (value: unknown) => void }>>();
+    const fake = fakeClient({
+      "threads.list": (input) => new Promise((resolve) => {
+        const { instanceId, kind } = input as { instanceId: string; kind: string };
+        const list = pending.get(instanceId) ?? [];
+        list.push({ kind, resolve });
+        pending.set(instanceId, list);
+      }),
+      "team.members.attach": () => ({ alreadyMember: false, member: EXISTING }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(TeamPartnerPicker, {
+      attachTo: document.body,
+      props: { store, scope: { instanceId: "i1", threadId: "lead-1" }, locale: "en", members: [] },
+    });
+    await nextTick();
+    expect(pending.get("i1")).toHaveLength(4);
+    await wrapper.setProps({ scope: { instanceId: "i2", threadId: "lead-2" } });
+    await nextTick();
+    expect(wrapper.find('[data-test="team-partner-option-old-1"]').exists()).toBe(false);
+    expect(pending.get("i2")).toHaveLength(4);
+    for (const entry of pending.get("i1") ?? []) {
+      entry.resolve({ items: [makeThread({ id: "old-1", kind: entry.kind as never, title: "Old" })] });
+    }
+    await flushPromises();
+    expect(wrapper.find('[data-test="team-partner-option-old-1"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-partner-loading"]').exists()).toBe(true);
+    for (const entry of pending.get("i2") ?? []) {
+      entry.resolve({ items: [makeThread({ id: "new-1", kind: entry.kind as never, title: "New" })] });
+    }
+    await flushPromises();
+    expect(wrapper.find('[data-test="team-partner-option-new-1"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="team-partner-option-old-1"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-partner-loading"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("discards a late attach result after the scope changes without emitting for the new scope", async () => {
+    for (const alreadyMember of [false, true]) {
+      let resolveAttach!: (value: unknown) => void;
+      const fake = fakeClient({
+        "threads.list": (input) => {
+          const { kind } = input as { kind: string };
+          return {
+            items: kind === "session" ? [makeThread({ id: "sess-1", kind: "session", title: "Fix tests" })] : [],
+          };
+        },
+        "team.members.attach": () => new Promise((resolve) => { resolveAttach = resolve; }),
+      });
+      const store = createThreadEngine(fake.client);
+      const wrapper = mount(TeamPartnerPicker, {
+        attachTo: document.body,
+        props: { store, scope: { instanceId: "i1", threadId: "lead-1" }, locale: "en", members: [] },
+      });
+      await flushPromises();
+      await wrapper.get('[data-test="team-partner-option-sess-1"]').trigger("click");
+      await nextTick();
+      expect(resolveAttach).toBeTypeOf("function");
+      await wrapper.setProps({ scope: { instanceId: "i2", threadId: "lead-2" } });
+      await flushPromises();
+      resolveAttach({
+        alreadyMember,
+        member: { ...EXISTING, instanceId: "i1", leadThreadId: "lead-1", memberThreadId: "sess-1", label: "Fix tests" },
+      });
+      await flushPromises();
+      expect(wrapper.emitted("attached")).toBeUndefined();
+      expect(wrapper.emitted("activate")).toBeUndefined();
+      expect(wrapper.find('[data-test="team-partner-error"]').exists()).toBe(false);
+      wrapper.unmount();
+    }
+  });
+
   it("supports arrow/Home/End focus, Enter selection and Escape close", async () => {
     const { fake, store } = setup();
     const wrapper = mountPicker(store);
