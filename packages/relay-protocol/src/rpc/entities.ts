@@ -28,6 +28,47 @@ export const policySchema = s.object({
 });
 export type Policy = Infer<typeof policySchema>;
 
+export const teamMemberKindSchema = s.enum("worker", "partner");
+export type TeamMemberKind = Infer<typeof teamMemberKindSchema>;
+
+export const teamMemberSchema = s.object({
+  id: idSchema,
+  instanceId: idSchema,
+  leadThreadId: idSchema,
+  memberThreadId: idSchema,
+  kind: teamMemberKindSchema,
+  label: s.string().min(1).max(500),
+  createdAt: timestampSchema,
+  updatedAt: timestampSchema,
+});
+export type TeamMember = Infer<typeof teamMemberSchema>;
+
+export const teamDispatchStatusSchema = s.enum(
+  "delivered", "running", "needs_approval", "completed", "failed", "stopped",
+);
+export type TeamDispatchStatus = Infer<typeof teamDispatchStatusSchema>;
+
+export const teamDispatchSourceSchema = s.enum("user_mention", "lead_tool");
+export type TeamDispatchSource = Infer<typeof teamDispatchSourceSchema>;
+
+export const teamDispatchSchema = s.object({
+  id: idSchema,
+  instanceId: idSchema,
+  leadThreadId: idSchema,
+  memberThreadId: idSchema,
+  source: teamDispatchSourceSchema,
+  leadTurnId: idSchema.optional(),
+  memberTurnId: idSchema.optional(),
+  deliveryRequestId: idSchema,
+  promptPreview: s.string().max(500),
+  status: teamDispatchStatusSchema,
+  resultSummary: s.string().max(4_000).optional(),
+  error: s.string().max(4_000).optional(),
+  createdAt: timestampSchema,
+  updatedAt: timestampSchema,
+});
+export type TeamDispatch = Infer<typeof teamDispatchSchema>;
+
 export const threadSchema = s.object({
   id: idSchema,
   kind: threadKindSchema,

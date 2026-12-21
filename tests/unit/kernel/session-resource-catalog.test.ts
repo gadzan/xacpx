@@ -131,15 +131,16 @@ test("internal team execution threads stay out of relay catalog list, resolve an
     workspace: "ws",
     title: "Lead",
   }) as { thread: { id: string } };
-  const goal = await kernel.rpc.dispatch("plugin.team.goal.ensure", {
+  const internalThread = await kernel.rpc.dispatch("threads.create", {
     instanceId: "paired-instance",
-    leadThreadId: lead.thread.id,
-    goalKey: "catalog-internal",
+    kind: "session",
+    agent: "codex",
+    workspace: "ws",
     title: "Shared title",
-    roles: [{ key: "owner", title: "Shared title" }],
-  }) as { goal: { roles: Array<{ executionThreadId?: string }> } };
-  const internalId = goal.goal.roles[0]!.executionThreadId!;
-  expect(internalId).toBeDefined();
+  }) as { thread: { id: string } };
+  const internalId = internalThread.thread.id;
+  const internalDb = kernel.db as unknown as DbService;
+  internalDb.transaction((session) => session.run("UPDATE threads SET usage = 'team-internal' WHERE id = ?", [internalId]), "immediate");
 
   const normal = await kernel.rpc.dispatch("threads.create", {
     instanceId: "paired-instance",

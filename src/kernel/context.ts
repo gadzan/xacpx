@@ -7,7 +7,6 @@ import type { RpcService } from "./rpc-service.js";
 import type { RuntimeService } from "./runtime-service.js";
 import type { PluginTurnScope, ThreadAfterTurnEvent, ThreadRouteDecision, ThreadRouteEvent, ThreadTurnBeforeEvent } from "../threads/types.js";
 import type { PluginStorage } from "./plugin-storage.js";
-import type { TeamPlanCoordinator } from "./team-plan-host.js";
 
 export type {
   PluginTurnScope,
@@ -32,7 +31,6 @@ declare module "cordis" {
     runtimeEngine: RuntimeService;
     plugins: PluginHostService;
     kernelExtensions: import("./extensions.js").KernelExtensionRegistry;
-    teamPlanCoordinator?: TeamPlanCoordinator;
     commands: CommandsPlugin;
     /** Present only inside a plugin-owned scoped context. */
     storage?: PluginStorage;

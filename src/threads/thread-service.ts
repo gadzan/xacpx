@@ -176,6 +176,19 @@ function metadataValue(raw: string | null): Record<string, unknown> {
   }
 }
 
+/** Attribution metadata persisted on the accepted message, copied only for known keys. */
+function attributionMetadata(db: DbSession, turnId: string): Record<string, unknown> {
+  const messageRow = db.get<{ payload_json: string }>(
+    "SELECT payload_json FROM events WHERE turn_id = ? AND kind = 'message' ORDER BY seq DESC LIMIT 1", [turnId],
+  );
+  const messageMetadata = objectValue(metadataValue(messageRow?.payload_json ?? null).metadata);
+  const attribution: Record<string, unknown> = {};
+  for (const key of ["team", "speaker", "fromLead"]) {
+    if (Object.prototype.hasOwnProperty.call(messageMetadata, key)) attribution[key] = messageMetadata[key];
+  }
+  return attribution;
+}
+
 function inside(root: string, path: string): boolean {
   const rel = relative(resolve(root), resolve(path));
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
@@ -759,11 +772,7 @@ export class SqliteThreadService implements ThreadService {
       const statuses = db.all<{ status: WorkItem["status"] }>("SELECT status FROM work_items WHERE turn_id = ?", [turn.id])
         .map((row) => row.status);
       const turnStatus = aggregateTurnStatus(statuses);
-      const messageRow = db.get<{ payload_json: string }>(
-        "SELECT payload_json FROM events WHERE turn_id = ? AND kind = 'message' ORDER BY seq DESC LIMIT 1", [turn.id],
-      );
-      const messageMetadata = objectValue(metadataValue(messageRow?.payload_json ?? null).metadata);
-      const hasTeamMetadata = Object.prototype.hasOwnProperty.call(messageMetadata, "team");
+      const attribution = attributionMetadata(db, turn.id);
       const internalThread = thread.usage === "team-internal";
       this.appendEvent(db, thread.id, {
         turnId: turn.id,
@@ -776,7 +785,7 @@ export class SqliteThreadService implements ThreadService {
           turnStatus,
           turnTerminal: isTurnTerminal(turnStatus),
           ...(internalThread ? { threadInternal: true } : {}),
-          ...(hasTeamMetadata ? { metadata: { team: messageMetadata.team } } : {}),
+          ...(Object.keys(attribution).length > 0 ? { metadata: attribution } : {}),
         },
       });
       if (turnStatus !== turn.status && isTurnTerminal(turnStatus)) {
@@ -1191,6 +1200,7 @@ export class SqliteThreadService implements ThreadService {
         assertTurnTransition(turn.status, status);
         db.run("UPDATE turns SET status = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND status = ?", [status, timestamp, turn.id, turn.status]);
       }
+      const attribution = attributionMetadata(db, turn.id);
       this.appendEvent(db, turn.threadId, {
         turnId: turn.id,
         workItemId: workItem.id,
@@ -1201,6 +1211,7 @@ export class SqliteThreadService implements ThreadService {
           turnStatus: status,
           turnTerminal: isTurnTerminal(status),
           ...(thread.usage === "team-internal" ? { threadInternal: true } : {}),
+          ...(Object.keys(attribution).length > 0 ? { metadata: attribution } : {}),
         },
       });
     });

@@ -24,15 +24,50 @@ export declare const policySchema: import("./schema.js").Schema<{
     isolation: "shared" | "dedicated" | "worktree";
 } & {}>;
 export type Policy = Infer<typeof policySchema>;
+export declare const teamMemberKindSchema: import("./schema.js").Schema<"worker" | "partner">;
+export type TeamMemberKind = Infer<typeof teamMemberKindSchema>;
+export declare const teamMemberSchema: import("./schema.js").Schema<{
+    id: string;
+    kind: "worker" | "partner";
+    instanceId: string;
+    leadThreadId: string;
+    memberThreadId: string;
+    label: string;
+    createdAt: string;
+    updatedAt: string;
+} & {}>;
+export type TeamMember = Infer<typeof teamMemberSchema>;
+export declare const teamDispatchStatusSchema: import("./schema.js").Schema<"failed" | "delivered" | "running" | "needs_approval" | "completed" | "stopped">;
+export type TeamDispatchStatus = Infer<typeof teamDispatchStatusSchema>;
+export declare const teamDispatchSourceSchema: import("./schema.js").Schema<"user_mention" | "lead_tool">;
+export type TeamDispatchSource = Infer<typeof teamDispatchSourceSchema>;
+export declare const teamDispatchSchema: import("./schema.js").Schema<{
+    id: string;
+    status: "failed" | "delivered" | "running" | "needs_approval" | "completed" | "stopped";
+    instanceId: string;
+    leadThreadId: string;
+    memberThreadId: string;
+    createdAt: string;
+    updatedAt: string;
+    source: "user_mention" | "lead_tool";
+    deliveryRequestId: string;
+    promptPreview: string;
+} & {
+    error?: string | undefined;
+    leadTurnId?: string | undefined;
+    memberTurnId?: string | undefined;
+    resultSummary?: string | undefined;
+}>;
+export type TeamDispatch = Infer<typeof teamDispatchSchema>;
 export declare const threadSchema: import("./schema.js").Schema<{
     id: string;
     status: "active" | "archived" | "deleting" | "deleted";
     kind: "session" | "direct" | "group" | "topic";
+    createdAt: string;
+    updatedAt: string;
     clearEpoch: number;
     nextSeq: number;
     revision: number;
-    createdAt: string;
-    updatedAt: string;
 } & {
     title?: string | undefined;
     executionInstanceId?: string | undefined;
@@ -63,9 +98,9 @@ export declare const profileSchema: import("./schema.js").Schema<{
     agent: string;
     kind: "agent" | "bot";
     name: string;
-    revision: number;
     createdAt: string;
     updatedAt: string;
+    revision: number;
     removalPhase: "active" | "removing" | "removed";
 } & {
     driver?: string | undefined;
@@ -89,11 +124,11 @@ export type Member = Infer<typeof memberSchema>;
 export declare const turnSchema: import("./schema.js").Schema<{
     id: string;
     requestId: string;
-    state: "routing" | "accepted" | "running" | "waiting-human" | "paused" | "terminal";
+    state: "routing" | "running" | "accepted" | "waiting-human" | "paused" | "terminal";
     createdAt: string;
     updatedAt: string;
-    threadId: string;
     source: "group" | "prompt" | "orchestration" | "schedule";
+    threadId: string;
     routingGeneration: number;
 } & {
     messageEventId?: string | undefined;
@@ -151,9 +186,9 @@ export declare const workspaceSchema: import("./schema.js").Schema<{
     kind: "dedicated" | "worktree" | "registered";
     cwd: string;
     name: string;
-    revision: number;
     createdAt: string;
     updatedAt: string;
+    revision: number;
 } & {
     instanceId?: string | undefined;
     parentWorkspaceId?: string | undefined;
@@ -164,10 +199,10 @@ export declare const interactionSchema: import("./schema.js").Schema<{
     id: string;
     status: "open" | "answered" | "cancelled" | "expired";
     kind: "question" | "permission" | "approval";
+    instanceId: string;
     createdAt: string;
     threadId: string;
     prompt: string;
-    instanceId: string;
 } & {
     expiresAt?: string | undefined;
     availableOutcomes?: ("allow_once" | "allow_always" | "reject_once" | "reject_always")[] | undefined;

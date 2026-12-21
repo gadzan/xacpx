@@ -19,7 +19,7 @@ import type {
 import { createNativeAcpRuntime, mapEvents, type AcpClientFactory } from "../../../acp/native-acp-runtime";
 import type { AcpClientOptions } from "../../../acp/acp-client";
 import type { AcpProcessLifecycle } from "../../../acp/acp-process";
-import type { TeamPlanHost } from "./team-plan";
+import type { TeamToolsHost } from "./team-tools";
 import type {
   XacpxConfigSnapshot,
   XacpxNonInteractivePermissions,
@@ -141,8 +141,8 @@ export interface CreateXacpxRuntimeAdapterOptions {
    */
   elicitationModes?: readonly XacpxElicitationMode[];
   mcpServers?: NewSessionRequest["mcpServers"];
-  /** Replaceable host Lead plan receiver; absent keeps the structured tool off. */
-  teamPlanHost?: TeamPlanHost;
+  /** Replaceable host Lead team-tools receiver; absent keeps team tools off. */
+  teamToolsHost?: TeamToolsHost;
   /** Test seam: replaces the ACP client factory. */
   clientFactory?: AcpClientFactory;
 }
@@ -195,10 +195,10 @@ export interface XacpxRuntimeAdapter {
     options?: { discardPersistentState?: boolean },
   ): Promise<void>;
   /**
-   * Reconfigure the restricted team plan MCP server on a warm session between
+   * Reconfigure the restricted team tools MCP server on a warm session between
    * turns by resuming the same ACP session id; never called while a turn runs.
    */
-  syncTeamPlan?(handle: XacpxRuntimeSessionHandle): Promise<void>;
+  syncTeamTools?(handle: XacpxRuntimeSessionHandle): Promise<void>;
   /** Agent-advertised session list (ACP `session/list`). */
   listSessions(
     handle: XacpxRuntimeSessionHandle,
@@ -267,7 +267,7 @@ export function createXacpxRuntimeAdapter(
     ...(options.processLifecycle ? { processLifecycle: options.processLifecycle } : {}),
     ...(options.elicitationModes ? { elicitationModes: [...options.elicitationModes] } : {}),
     ...(options.mcpServers ? { mcpServers: options.mcpServers } : {}),
-    ...(options.teamPlanHost ? { teamPlanHost: options.teamPlanHost } : {}),
+    ...(options.teamToolsHost ? { teamToolsHost: options.teamToolsHost } : {}),
     ...(options.clientFactory ? { clientFactory: options.clientFactory } : {}),
     ...(options.onSessionUpdate ? { onSessionUpdate: options.onSessionUpdate } : {}),
     ...(permissionBridge ? { onPermissionRequest: permissionBridge } : {}),
@@ -294,7 +294,7 @@ export function createXacpxRuntimeAdapter(
     getStatus: (handle) => runtime.getStatus(handle),
     cancel: (handle) => runtime.cancel(handle),
     close: (handle, closeOptions) => runtime.close(handle, closeOptions),
-    ...(runtime.syncTeamPlan ? { syncTeamPlan: (handle) => runtime.syncTeamPlan!(handle) } : {}),
+    ...(runtime.syncTeamTools ? { syncTeamTools: (handle) => runtime.syncTeamTools!(handle) } : {}),
     listSessions: (handle, params) => runtime.listSessions(handle, params),
   };
 }

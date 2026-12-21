@@ -1,7 +1,7 @@
 import { Service } from "cordis";
 
 import { RuntimeEngine, type RuntimeEngineOptions } from "../bridge/engine/runtime-engine.js";
-import type { TeamPlanHost } from "../bridge/engine/runtime/team-plan.js";
+import type { TeamToolsHost } from "../bridge/engine/runtime/team-tools.js";
 import type { Context } from "./context.js";
 
 export interface RuntimeEngineLike {
@@ -31,31 +31,27 @@ export class RuntimeService extends Service {
   constructor(ctx: Context, options: RuntimeServiceOptions = {}) {
     super(ctx, "runtimeEngine");
     const { createEngine = (engineOptions) => new RuntimeEngine(engineOptions), ...engineOptions } = options;
-    const defaultHost: TeamPlanHost = {
+    const defaultHost: TeamToolsHost = {
       resolveSessionBinding: (input) => {
-        const coordinator = ctx.get("teamPlanCoordinator", false) as {
-          resolveSessionBinding?: TeamPlanHost["resolveSessionBinding"];
-        } | undefined;
-        return coordinator?.resolveSessionBinding?.(input);
+        const team = ctx.get("team", false) as Partial<TeamToolsHost> | undefined;
+        return team?.resolveSessionBinding?.(input);
       },
       sessionBindingRetained: (input) => {
-        const coordinator = ctx.get("teamPlanCoordinator", false) as {
-          sessionBindingRetained?: TeamPlanHost["sessionBindingRetained"];
-        } | undefined;
-        return coordinator?.sessionBindingRetained?.(input) ?? false;
+        const team = ctx.get("team", false) as Partial<TeamToolsHost> | undefined;
+        return team?.sessionBindingRetained?.(input) ?? false;
       },
     };
-    const teamPlanHost = engineOptions.teamPlanHost ?? defaultHost;
+    const teamToolsHost = engineOptions.teamToolsHost ?? defaultHost;
     this.engine = createEngine({
       ...engineOptions,
-      teamPlanHost,
+      teamToolsHost,
       permissionMode: engineOptions.permissionMode ?? "approve-all",
     });
     const hostAwareEngine = this.engine as {
-      setTeamPlanHost?: (host: TeamPlanHost) => void;
+      setTeamToolsHost?: (host: TeamToolsHost) => void;
       setOnAgentCommands?: (handler: RuntimeEngineOptions["onAgentCommands"]) => void;
     };
-    hostAwareEngine.setTeamPlanHost?.(teamPlanHost);
+    hostAwareEngine.setTeamToolsHost?.(teamToolsHost);
     // A host that builds the engine itself (`createEngine: () => engine`) never
     // sees the options passed to the factory, so the kernel's default command
     // sink has to be attached explicitly or `agent-commands.json` stays empty.
