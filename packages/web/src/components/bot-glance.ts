@@ -134,7 +134,7 @@ export function glanceOutputs(events: readonly ThreadEvent[]): GlanceOutput[] {
 
 export function glanceEnvironment(thread: Thread, events: readonly ThreadEvent[], store: ThreadEngine, scope: ThreadScope): GlanceEnvironment {
   const settings = threadSettings(thread, events);
-  const targetMachine = thread.executionInstanceId ?? scope.instanceId;
+  const targetMachine = thread.switchTarget?.executionInstanceId ?? thread.executionInstanceId ?? scope.instanceId;
   const owner = thread.switchTarget?.agent ?? thread.executionDriver ?? "";
   const modelId = thread.switchTarget?.model ?? "";
   const model = modelId ? store.modelsFor(scope).find((entry) => entry.modelId === modelId)?.name?.trim() || modelId : "";

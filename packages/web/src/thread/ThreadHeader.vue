@@ -78,7 +78,10 @@ const zh = computed(() => resolveThreadLocale(props.locale) === "zh");
 const copy = (en: string, zhText: string) => (zh.value ? zhText : en);
 const archived = computed(() => props.thread?.status === "archived");
 const targetAgent = computed(() => props.thread?.switchTarget?.agent ?? props.thread?.executionDriver ?? "");
-const targetMachine = computed(() => props.thread?.executionInstanceId ?? props.scope.instanceId);
+const targetMachine = computed(() =>
+  props.thread?.switchTarget?.executionInstanceId
+  ?? props.thread?.executionInstanceId
+  ?? props.scope.instanceId);
 const machineName = computed(() => displayInstanceName(props.store, targetMachine.value));
 const showTopics = computed(() => kind.value === "direct" || kind.value === "group" || kind.value === "topic");
 // The avatar already says what this is. Only a Topic needs a word, and it is a soft
