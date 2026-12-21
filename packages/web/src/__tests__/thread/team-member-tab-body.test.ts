@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
-import { nextTick } from "vue";
+import { defineComponent, h, nextTick, ref } from "vue";
 import TeamMemberTabBody from "../../thread/right-sidebar/tabs/TeamMemberTabBody.vue";
+import RightSidebarShell from "../../thread/right-sidebar/RightSidebarShell.vue";
+import type { RightSidebarTabState } from "../../thread/right-sidebar";
 import { createThreadEngine } from "../../thread/store";
 import type { ThreadScope } from "../../thread/store";
 import { fakeClient, makeThread, makeTurn } from "./helpers";
@@ -239,6 +241,82 @@ describe("TeamMemberTabBody active loading", () => {
 });
 
 describe("TeamMemberTabBody header and detach flows", () => {
+  it("moves focus to the neighboring tab or add button after an idle detach closes the active tab", async () => {
+    for (const withNeighbor of [true, false]) {
+      const { fake, store } = setup();
+      const tabs = ref<RightSidebarTabState[]>([
+        { id: "member-tab", kind: "team-member", title: "Ada", state: MEMBER_STATE },
+        ...(withNeighbor ? [{ id: "other-tab", kind: "terminal" as const, title: "Other", state: {} }] : []),
+      ]);
+      const activeTabId = ref<string | null>("member-tab");
+      const Host = defineComponent({
+        setup() {
+          return () => h(RightSidebarShell, {
+            tabs: tabs.value,
+            activeTabId: activeTabId.value,
+            width: 480,
+            maximized: false,
+            locale: "en",
+            teamMembers: [{
+              leadThreadId: "lead-1",
+              memberThreadId: "m1",
+              instanceId: "i1",
+              kind: "worker",
+              label: "Ada",
+              status: "idle",
+            }],
+          }, {
+            body: ({ tab }: { tab: RightSidebarTabState }) => (
+              tab.kind === "team-member"
+                ? h(TeamMemberTabBody, {
+                    store,
+                    scope: LEAD_SCOPE,
+                    tabId: tab.id,
+                    active: tab.id === activeTabId.value,
+                    locale: "en",
+                    state: tab.state,
+                    onCloseTab: () => {
+                      const index = tabs.value.findIndex((entry) => entry.id === tab.id);
+                      tabs.value = tabs.value.filter((entry) => entry.id !== tab.id);
+                      if (activeTabId.value === tab.id) {
+                        activeTabId.value = tabs.value[index]?.id ?? tabs.value[index - 1]?.id ?? null;
+                      }
+                    },
+                    onDetached: () => undefined,
+                  })
+                : h("div", { "data-test": "other-pane" }, "Other")
+            ),
+          });
+        },
+      });
+      const wrapper = mount(Host, { attachTo: document.body });
+      await flushPromises();
+      const menu = wrapper.get('[data-test="team-member-menu"]');
+      (menu.element as HTMLButtonElement).focus();
+      await menu.trigger("click");
+      const detachItem = wrapper.get('[data-test="team-member-menu-detach"]');
+      (detachItem.element as HTMLElement).focus();
+      await detachItem.trigger("click");
+      await vi.waitFor(() => {
+        expect(tabs.value.some((entry) => entry.id === "member-tab")).toBe(false);
+        const active = document.activeElement;
+        expect(active).not.toBe(document.body);
+        if (withNeighbor) {
+          expect(active).toBe(wrapper.get('[data-test="right-sidebar-tab"][data-tab-id="other-tab"]').element);
+        } else {
+          expect(active).toBe(wrapper.get('[data-test="right-sidebar-add"]').element);
+        }
+      });
+      expect(fake.calls.find((call) => call.name === "team.members.detach")?.input).toMatchObject({
+        instanceId: "i1",
+        leadThreadId: "lead-1",
+        memberThreadId: "m1",
+      });
+      wrapper.unmount();
+      document.body.innerHTML = "";
+    }
+  });
+
   it("renders the compact member header and emits open-main with both scopes", async () => {
     const { store } = setup();
     const wrapper = mountBody(store, true);

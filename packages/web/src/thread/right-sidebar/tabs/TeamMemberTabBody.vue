@@ -310,6 +310,11 @@ function requestDetach(): void {
     detachDialogOpen.value = true;
     return;
   }
+  // closeMenu removes the focused menu item in the next render. Put focus back
+  // on the still-connected trigger first so the pane remains the focus origin
+  // when a successful detach closes the tab.
+  const trigger = menuButton.value;
+  if (trigger?.isConnected) trigger.focus();
   const scopeAtStart = memberScopeKey.value;
   void performDetach(false).then((ok) => {
     if (memberScopeKey.value !== scopeAtStart) return;
