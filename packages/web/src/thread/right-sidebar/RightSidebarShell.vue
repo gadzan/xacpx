@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { listTabKinds } from "./registry";
-import type { RightSidebarTabKind, RightSidebarTabState } from "./types";
+import type { RightSidebarTabKind, RightSidebarTabState, TeamMemberTabInfo } from "./types";
 import TabBar from "./TabBar.vue";
 import EmptyState from "./EmptyState.vue";
 
@@ -16,7 +16,18 @@ const props = withDefaults(defineProps<{
   /** Kinds whose plugin gate is closed: they leave the add entries, while an
    *  already-restored tab still renders its own unavailable body. */
   hiddenKinds?: RightSidebarTabKind[];
-}>(), { hasScope: true, hiddenKinds: () => [] });
+  /** Live team members (with state/avatar) for member tabs and reopen actions. */
+  teamMembers?: TeamMemberTabInfo[];
+  /** False when no agent is available to create a Worker. */
+  canCreateMember?: boolean;
+  createMemberReason?: string;
+}>(), {
+  hasScope: true,
+  hiddenKinds: () => [],
+  teamMembers: () => [],
+  canCreateMember: true,
+  createMemberReason: "",
+});
 
 /** Kinds the add entries may offer right now. Global kinds (files, terminals)
  *  always stay; the rest need a host conversation to act on. */
@@ -31,6 +42,10 @@ const emit = defineEmits<{
   "close-all": [];
   reorder: [payload: { from: number; to: number }];
   add: [kind: RightSidebarTabKind];
+  "create-worker": [];
+  "pick-member": [];
+  "reopen-member": [member: TeamMemberTabInfo];
+  "configure-agents": [];
   "toggle-maximize": [];
   collapse: [];
   resize: [width: number];
@@ -107,6 +122,10 @@ function changeTitleFor(tabId: string, title: string): void {
       :active-tab-id="activeTabId"
       :locale="locale"
       :kinds="availableKinds"
+      :members="teamMembers"
+      :can-create-member="canCreateMember"
+      :create-member-reason="createMemberReason"
+      :has-scope="hasScope"
       :maximized="maximized"
       @activate="emit('activate', $event)"
       @close="emit('close', $event)"
@@ -114,11 +133,26 @@ function changeTitleFor(tabId: string, title: string): void {
       @close-all="emit('close-all')"
       @reorder="emit('reorder', $event)"
       @add="emit('add', $event)"
+      @create-worker="emit('create-worker')"
+      @pick-member="emit('pick-member')"
+      @reopen-member="emit('reopen-member', $event)"
+      @configure-agents="emit('configure-agents')"
       @toggle-maximize="emit('toggle-maximize')"
       @collapse="emit('collapse')"
     />
     <div class="rsb-body">
-      <EmptyState v-if="!tabs.length" :kinds="availableKinds" :locale="locale" @pick="emit('add', $event)" />
+      <EmptyState
+        v-if="!tabs.length"
+        :kinds="availableKinds"
+        :locale="locale"
+        :can-create-member="canCreateMember"
+        :create-member-reason="createMemberReason"
+        :has-scope="hasScope"
+        @pick="emit('add', $event)"
+        @create-worker="emit('create-worker')"
+        @pick-member="emit('pick-member')"
+        @configure-agents="emit('configure-agents')"
+      />
       <template v-else>
         <!-- Every tab body stays mounted: switching tabs only swaps v-show, so a
              live terminal, a scroll position or a file tree keeps its state.

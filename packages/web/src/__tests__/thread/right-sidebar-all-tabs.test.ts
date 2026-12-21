@@ -6,7 +6,7 @@ import ThreadPane from "../../thread/ThreadPane.vue";
 import ReviewTabBody from "../../thread/right-sidebar/tabs/ReviewTabBody.vue";
 import BackgroundTasksTabBody from "../../thread/right-sidebar/tabs/BackgroundTasksTabBody.vue";
 import SplitThreadTabBody from "../../thread/right-sidebar/tabs/SplitThreadTabBody.vue";
-import { addRightSidebarTab, listTabKinds, resetRightSidebarStore, rightSidebarSession } from "../../thread/right-sidebar";
+import { addRightSidebarTab, getTabKind, listTabKinds, resetRightSidebarStore, rightSidebarSession } from "../../thread/right-sidebar";
 import { createThreadEngine } from "../../thread/store";
 import { clearAllCenterTabs, centerTabsFor } from "../../lib/center-tabs";
 import { i18n } from "../../i18n";
@@ -27,7 +27,7 @@ function clearSidebarStorage(): void {
     if (key === STORAGE_KEY || key.startsWith(`${STORAGE_KEY}.`)) localStorage.removeItem(key);
   }
 }
-const ALL_KINDS = ["file-browser", "review", "terminal", "background-tasks", "side-chat", "team", "split-thread"];
+const ALL_KINDS = ["file-browser", "review", "terminal", "background-tasks", "side-chat"];
 
 function setup() {
   const fake = fakeClient({
@@ -138,7 +138,7 @@ afterEach(() => {
 });
 
 describe("right sidebar all-tab wiring", () => {
-  it("lists all seven kinds in the + menu, never Collab, and marks a singleton that is already open", async () => {
+  it("lists the five tool kinds in the + menu and offers the member group, never Team, Split thread or Collab", async () => {
     const { wrapper } = await mountShell();
     await openPanel(wrapper);
     await wrapper.get('[data-test="right-sidebar-add"]').trigger("click");
@@ -147,14 +147,21 @@ describe("right sidebar all-tab wiring", () => {
       expect(menu.find(`[data-test="right-sidebar-add-${kind}"]`).exists()).toBe(true);
     }
     expect(menu.find('[data-test="right-sidebar-add-collab"]').exists()).toBe(false);
+    expect(menu.find('[data-test="right-sidebar-add-team"]').exists()).toBe(false);
+    expect(menu.find('[data-test="right-sidebar-add-split-thread"]').exists()).toBe(false);
+    expect(menu.find('[data-test="right-sidebar-add-group-members"]').exists()).toBe(true);
+    expect(menu.find('[data-test="right-sidebar-add-create-worker"]').exists()).toBe(true);
+    expect(menu.find('[data-test="right-sidebar-add-pick-member"]').exists()).toBe(true);
+    expect(menu.find('[data-test="right-sidebar-add-group-tools"]').exists()).toBe(true);
+    expect(menu.text()).toContain("Members");
+    expect(menu.text()).toContain("Tools");
     expect(menu.text()).toContain("Files");
     expect(menu.text()).toContain("Review");
     expect(menu.text()).toContain("Terminal");
     expect(menu.text()).toContain("Tasks");
     expect(menu.text()).toContain("Side chat");
-    expect(menu.text()).toContain("Team");
     expect(menu.text()).not.toContain("Collab");
-    expect(menu.text()).toContain("Split thread");
+    expect(menu.text()).not.toContain("Split thread");
     // Files is open (the toggle opened it), so its row says so; Review does not.
     const filesRow = menu.get('[data-test="right-sidebar-add-file-browser"]');
     expect(filesRow.text()).toContain("Open");
@@ -162,34 +169,34 @@ describe("right sidebar all-tab wiring", () => {
     wrapper.unmount();
   });
 
-  it("carries Chinese labels for every kind", () => {
+  it("carries Chinese labels for every tool kind and the member metadata", () => {
     const zh = new Map(listTabKinds().map((meta) => [meta.kind, meta.labelZh]));
     expect(zh.get("file-browser")).toBe("文件");
     expect(zh.get("review")).toBe("审查");
     expect(zh.get("terminal")).toBe("终端");
     expect(zh.get("background-tasks")).toBe("后台任务");
     expect(zh.get("side-chat")).toBe("侧边追问");
-    expect(zh.get("team")).toBe("团队");
-    expect(zh.get("split-thread")).toBe("分栏会话");
+    expect(zh.has("team" as never)).toBe(false);
+    expect(zh.has("split-thread" as never)).toBe(false);
     expect(zh.has("collab" as never)).toBe(false);
+    expect(getTabKind("team-member")?.labelZh).toBe("成员");
   });
 
-  it("mounts each new tab body from the menu", async () => {
+  it("mounts each remaining tool body from the menu", async () => {
     const { wrapper } = await mountShell();
     await openPanel(wrapper);
     const expected: Array<[string, string]> = [
       ["review", "right-sidebar-review"],
       ["background-tasks", "right-sidebar-background-tasks"],
       ["side-chat", "right-sidebar-side-chat"],
-      ["team", "right-sidebar-team"],
-      ["split-thread", "right-sidebar-split-thread"],
     ];
     for (const [kind, testId] of expected) {
       await addViaMenu(wrapper, kind);
       expect(wrapper.find(`[data-test="${testId}"]`).exists()).toBe(true);
     }
-    expect(wrapper.findAll('[data-test="right-sidebar-tab"]')).toHaveLength(6);
+    expect(wrapper.findAll('[data-test="right-sidebar-tab"]')).toHaveLength(4);
     expect(wrapper.find('[data-test="right-sidebar-collab"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="right-sidebar-team"]').exists()).toBe(false);
     wrapper.unmount();
   });
 
@@ -215,7 +222,11 @@ describe("right sidebar all-tab wiring", () => {
   it("persists patchState and titleChange into the tab record", async () => {
     const { wrapper } = await mountShell();
     await openPanel(wrapper);
-    await addViaMenu(wrapper, "split-thread");
+    // Legacy split-thread stays renderable for the untouched workbench runtime;
+    // the add menu no longer offers it.
+    addRightSidebarTab("i1:t1", "split-thread", { title: "Split" });
+    await flushPromises();
+    await flushPromises();
     const body = wrapper.findComponent(SplitThreadTabBody);
     expect(body.exists()).toBe(true);
     body.vm.$emit("patchState", { instanceId: "i1", threadId: "r1" });
@@ -393,9 +404,11 @@ describe("right sidebar all-tab wiring", () => {
     const menu = wrapper.get('[data-test="right-sidebar-add-menu"]');
     expect(menu.find('[data-test="right-sidebar-add-file-browser"]').exists()).toBe(true);
     expect(menu.find('[data-test="right-sidebar-add-terminal"]').exists()).toBe(true);
-    for (const kind of ["review", "background-tasks", "side-chat", "collab", "team", "split-thread"]) {
+    for (const kind of ["review", "background-tasks", "side-chat", "team-member", "collab", "team", "split-thread"]) {
       expect(menu.find(`[data-test="right-sidebar-add-${kind}"]`).exists()).toBe(false);
     }
+    expect(menu.find('[data-test="right-sidebar-add-create-worker"]').exists()).toBe(false);
+    expect(menu.find('[data-test="right-sidebar-add-pick-member"]').exists()).toBe(false);
     wrapper.unmount();
   });
 

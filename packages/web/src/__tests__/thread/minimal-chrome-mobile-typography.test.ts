@@ -227,7 +227,7 @@ describe("icon-first controls carry hover titles and aria labels", () => {
 
   it("keeps right-sidebar icon controls titled", () => {
     const tabBar = rootSource("thread/right-sidebar/TabBar.vue");
-    for (const token of [':title="labels.add"', ':title="labels.collapse"', ':title="maximized ? labels.restore : labels.maximize"', ':title="labels.close"']) {
+    for (const token of [':title="labels.add"', ':title="labels.collapse"', ':title="maximized ? labels.restore : labels.maximize"', ':title="closeLabel(tab)"']) {
       expect(tabBar).toContain(token);
     }
     expect(rootSource("thread/right-sidebar/tabs/ReviewTabBody.vue")).toContain(':title="localized(\'Clear filter\', \'清除过滤\')"');
