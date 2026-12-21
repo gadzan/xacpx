@@ -1,4 +1,4 @@
-import { FileDiff, Files, ListChecks, MessagesSquare, TerminalSquare, UsersRound } from "lucide-vue-next";
+import { FileDiff, Files, Home, ListChecks, MessagesSquare, TerminalSquare, UsersRound } from "lucide-vue-next";
 import type { RightSidebarTabKind, RightSidebarTabKindMeta } from "./types";
 
 const kinds = new Map<RightSidebarTabKind, RightSidebarTabKindMeta>();
@@ -89,6 +89,19 @@ registerTabKind({
 // Member tabs are created through the member actions (new Worker / picker /
 // reopen), never as a generic tool row; the metadata still gives persisted
 // tabs their icon, fallback label and default state.
+registerTabKind({
+  kind: "team-host",
+  labelZh: "主持",
+  labelEn: "Host",
+  icon: Home,
+  order: 1,
+  singleton: true,
+  enabled: false,
+  category: "member",
+  requiresScope: true,
+  defaultState: () => ({}),
+});
+
 registerTabKind({
   kind: "team-member",
   labelZh: "成员",

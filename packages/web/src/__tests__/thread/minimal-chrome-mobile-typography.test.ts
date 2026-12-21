@@ -231,8 +231,8 @@ describe("icon-first controls carry hover titles and aria labels", () => {
       expect(tabBar).toContain(token);
     }
     expect(rootSource("thread/right-sidebar/tabs/ReviewTabBody.vue")).toContain(':title="localized(\'Clear filter\', \'清除过滤\')"');
-    expect(rootSource("thread/right-sidebar/tabs/TeamFlowCanvas.vue")).toContain(':title="t(\'team.flow.close\')"');
-    expect(rootSource("thread/right-sidebar/tabs/TeamPanelBody.vue")).toContain(':title="t(\'team.refresh\')"');
+    expect(rootSource("thread/right-sidebar/tabs/TeamMemberTabBody.vue")).toContain(':aria-label="tr(\'more\')"');
+    expect(rootSource("thread/right-sidebar/TabBar.vue")).toContain(':title="closeLabel(tab)"');
   });
 });
 

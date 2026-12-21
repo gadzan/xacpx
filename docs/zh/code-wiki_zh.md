@@ -24,7 +24,7 @@
 - **内核**：Cordis 服务图，统一持有 Thread、命令、MCP 工具、插件、设置与运行时引擎。
 - **Thread**：所有对话都是 Thread，统一落在一个 SQLite 数据库。Session、Direct、Group、Topic 都是同一组数据行的投影。
 - **运行时**：一个进程内 `RuntimeEngine` 为每个逻辑会话创建一个 `RuntimeSession` 对象；每个会话持有一个 ACP agent 子进程，通过 `@agentclientprotocol/sdk` 通信。
-- **接口**：44 个 Schema 驱动的核心 RPC，走 HTTP 与 WebSocket，由 Web 工作台和 Relay Hub 消费。
+- **接口**：56 个 Schema 驱动的核心 RPC，走 HTTP 与 WebSocket，由 Web 工作台和 Relay Hub 消费。
 
 关键入口：
 
@@ -191,9 +191,9 @@ events + 状态迁移 ──► WS /ws/rpc ──► 工作台时间线
 
 ### 6.1 契约
 
-[`packages/relay-protocol/src/rpc/definitions.ts`](../packages/relay-protocol/src/rpc/definitions.ts) 用 `s` Schema 组合器与 `defineRpc` 定义 44 个核心 RPC。`CORE_RPC_NAMES` 是权威清单。类别：
+[`packages/relay-protocol/src/rpc/definitions.ts`](../packages/relay-protocol/src/rpc/definitions.ts) 用 `s` Schema 组合器与 `defineRpc` 定义 56 个核心 RPC。`CORE_RPC_NAMES` 是权威清单。类别：
 
-`threads.*` · `turns.*` · `interactions.*` · `runtime.*` · `remote.*` · `workspaces.*` · `participants.*` · `policies.*` · `files.*` · `terminal.*` · `desktop.*` · `plugins.*` · `settings.*`
+`threads.*` · `turns.*` · `interactions.*` · `runtime.*` · `remote.*` · `workspaces.*` · `participants.*` · `policies.*` · `files.*` · `terminal.*` · `desktop.*` · `team.*` · `plugins.*` · `settings.*`
 
 所有响应为 `{ ok: true, data }` 或 `{ ok: false, error, code }`。旧的 158 条 control 信封已移除。插件 RPC 使用 `plugin.<id>.<method>`。
 

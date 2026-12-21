@@ -47,6 +47,8 @@ const emit = defineEmits<{
   "open-main": [payload: { leadScope: ThreadScope; memberScope: ThreadScope }];
   detached: [payload: TeamMemberDetachedPayload];
   "close-tab": [];
+  "detach-begin": [memberThreadId: string];
+  "detach-end": [memberThreadId: string];
 }>();
 
 const { t: i18nT, locale: i18nLocale } = useI18n();
@@ -264,6 +266,7 @@ async function performDetach(stopActiveTurn: boolean): Promise<boolean> {
   const target = member.value;
   detaching.value = true;
   error.value = "";
+  emit("detach-begin", target.memberThreadId);
   try {
     await detachTeamMember(props.store, {
       instanceId: target.instanceId,
@@ -287,6 +290,7 @@ async function performDetach(stopActiveTurn: boolean): Promise<boolean> {
     });
     return true;
   } catch (cause) {
+    emit("detach-end", target.memberThreadId);
     const message = rpcMessage(cause);
     error.value = tr("detachFailed", { name: memberLabel.value }) + (message ? ` ${message}` : "");
     return false;

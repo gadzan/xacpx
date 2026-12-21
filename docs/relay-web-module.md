@@ -31,6 +31,7 @@ Legacy dashboard routes and views were deleted. There is no `/sessions`, `/conve
 - **Composer** — text, attachments, mentions, queue/send state, per-Thread draft.
 - **Terminal** — xterm.js panel with resize, replay, reconnect.
 - **Desktop** — RFB canvas with fit/fullscreen, password/ticket handling, retry.
+- **Transparent team** — `team.members.*` / `team.dispatches.list`; the Lead topbar/mobile bar aggregates member status, the desktop right sidebar hosts real member tabs beside the Lead (with a `team-host` tab parking the Lead during member swap), and mobile opens a full-screen member layer with its own switcher. No team plugin mode or legacy black-box team panel remains.
 - **Plugins panel** — `plugins.list` / `plugins.set`, schema-driven config forms, enable/disable.
 
 Nested per-Thread state is stored in shallow-reactive maps so creating a pane after render is reactive.

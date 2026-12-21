@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, useSlots, watch } from "vue";
-import { Blocks, CalendarClock, FolderTree, Inbox, Keyboard, Languages, Monitor, Moon, MoreHorizontal, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, RefreshCw, Search, ServerCog, Settings, Sun, TerminalSquare, X } from "lucide-vue-next";
+import { ArrowLeft, Blocks, CalendarClock, FolderTree, Inbox, Keyboard, Languages, Monitor, Moon, MoreHorizontal, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, RefreshCw, Search, ServerCog, Settings, Sun, TerminalSquare, UsersRound, X } from "lucide-vue-next";
 import type { ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadScope, ThreadEngine } from "./store";
 import { scopeKey, useThreadStore } from "./store";
@@ -13,19 +13,7 @@ import ThreadSidebar from "./ThreadSidebar.vue";
 import ThreadDialog from "./ThreadDialog.vue";
 import PluginsPanel from "./PluginsPanel.vue";
 import PluginSlot from "./PluginSlot.vue";
-import { TEAM_HOST_KEY } from "./team-host";
 import { isSafeLocation } from "../lib/safe-session";
-import { isRemoteTeamThread, teamModeEnabled } from "./team-model";
-import {
-  cachedTeamManifestSignature,
-  ensureTeamAvailability,
-  refreshTeamAvailability,
-  resetTeamAvailability,
-  setTeamAvailability,
-  setTeamAvailabilityBlocked,
-  teamAvailabilityFor,
-  teamManifestAvailability,
-} from "./team-availability";
 import { PluginUIHost, PLUGIN_UI_HOST_KEY, ensureSharedPluginUIHost, type WorkbenchState } from "./plugin-ui";
 import { applyHostMetadata } from "./host-metadata";
 import ThreadTerminal from "./ThreadTerminal.vue";
@@ -34,8 +22,11 @@ import FilesPanel from "../components/FilesPanel.vue";
 import ReviewTabBody from "./right-sidebar/tabs/ReviewTabBody.vue";
 import BackgroundTasksTabBody from "./right-sidebar/tabs/BackgroundTasksTabBody.vue";
 import SideChatTabBody from "./right-sidebar/tabs/SideChatTabBody.vue";
-import TeamPanelBody from "./right-sidebar/tabs/TeamPanelBody.vue";
-import SplitThreadTabBody from "./right-sidebar/tabs/SplitThreadTabBody.vue";
+import TeamMemberTabBody from "./right-sidebar/tabs/TeamMemberTabBody.vue";
+import TeamMemberStatusIcon from "./right-sidebar/TeamMemberStatusIcon.vue";
+import BotAvatar from "../components/BotAvatar.vue";
+import TeamPartnerPicker from "./right-sidebar/tabs/TeamPartnerPicker.vue";
+import TeamMemberDetachDialog from "./right-sidebar/tabs/TeamMemberDetachDialog.vue";
 import {
   RightSidebarShell,
   EMPTY_SCOPE_KEY,
@@ -60,7 +51,20 @@ import {
   setRightSidebarWidth,
   type RightSidebarTabKind,
   type RightSidebarTabState,
+  addOrFocusTeamMemberTab,
+  type TeamMemberTabInfo,
 } from "./right-sidebar";
+import {
+  attachTeamMember,
+  createTeamMember,
+  deriveTeam,
+  detachTeamMember,
+  listTeamMembers,
+  type TeamDispatch,
+  type TeamMember,
+  type TeamMemberState,
+} from "./team-client";
+import { avatarForThread as teamAvatarForThread } from "../lib/bot-avatar-state";
 import CenterTabStrip from "../components/CenterTabStrip.vue";
 import WindowTabStrip, { type WindowTabItem } from "../components/WindowTabStrip.vue";
 import FileViewer from "../components/FileViewer.vue";
@@ -176,13 +180,11 @@ const canManageInstances = computed(() => Boolean(
   runtime?.config.hostMode === "relay" && runtime.config.capabilities.pairing,
 ));
 /** Host-level safe mode or the URL rescue path; set before any watcher/probe
- *  runs so rescue/safe mode never requests plugin assets or Team RPCs. */
+ *  runs so rescue/safe mode never loads plugin assets. */
 const safeMode = props.safeMode || (typeof window !== "undefined" && isSafeLocation(
   window.location.pathname,
   new URLSearchParams(window.location.search).get("safe"),
 ));
-resetTeamAvailability();
-setTeamAvailabilityBlocked(safeMode);
 
 function applyTheme(next: boolean): void {
   dark.value = next;
@@ -229,7 +231,6 @@ watch(() => auth?.account, (account) => {
 watch(() => auth?.account?.username, () => clearAllCenterTabs());
 watch(() => store.recentNamespace(), () => {
   clearAllCenterTabs();
-  resetTeamAvailability();
 });
 
 onMounted(async () => {
@@ -265,8 +266,6 @@ const sidebarCollapsed = ref(false);
 const mobileSidebarOpen = ref(false);
 const mobileActionsOpen = ref(false);
 const mobileDetailsOpen = ref(false);
-const mobileTeamOpen = ref(false);
-const mobileTeamToken = ref<number | null>(null);
 const shellRoot = ref<HTMLElement | null>(null);
 const detailsDrawer = ref<"sessions" | "files" | ToolKind | null>(null);
 const detailsDrawerOpen = computed(() => {
@@ -406,7 +405,16 @@ interface LiveTerminal {
   scope: ThreadScope;
 }
 const liveTerminals = ref<LiveTerminal[]>([]);
-const rsbKey = computed(() => (activeScope.value ? scopeKey(activeScope.value) : EMPTY_SCOPE_KEY));
+interface MainSwap {
+  leadScope: ThreadScope;
+  memberScope: ThreadScope;
+  member: TeamMember;
+  tabTitle: string;
+  tabState: Record<string, unknown>;
+  tabIndex: number;
+}
+const mainSwap = ref<MainSwap | null>(null);
+const rsbKey = computed(() => (mainSwap.value ? scopeKey(mainSwap.value.leadScope) : (activeScope.value ? scopeKey(activeScope.value) : EMPTY_SCOPE_KEY)));
 const rsbSession = computed(() => rightSidebarSession(rsbKey.value));
 const scopeTabs = computed(() => rsbSession.value.tabs);
 /** The sidebar's persisted tabs and live terminals belong to the signed-in
@@ -788,16 +796,6 @@ async function closeWindowsNow(
     closedTabIds.add(tabId);
     rsbTabOwners.delete(tabId);
   }
-  if (closedTabIds.size > 0) {
-    const next = { ...teamActivation.value };
-    let changed = false;
-    for (const id of closedTabIds) {
-      if (!(id in next)) continue;
-      delete next[id];
-      changed = true;
-    }
-    if (changed) teamActivation.value = next;
-  }
   for (const key of keys) liveTerminalRefs.forEach((_, refKey) => {
     if (refKey.slice(0, refKey.indexOf("\u0000")) === key) liveTerminalRefs.delete(refKey);
   });
@@ -948,7 +946,7 @@ const rsbActiveTabId = computed(() => {
   return scopeTabs.value[0]?.id ?? null;
 });
 const activeRsbTab = computed(() => rsbTabs.value.find((tab) => tab.id === rsbActiveTabId.value) ?? null);
-const rsbOpen = computed(() => !isMobile.value && rsbSession.value.open && rsbTabs.value.length > 0);
+const rsbOpen = computed(() => !isMobile.value && rsbSession.value.open);
 const rsbMaximized = computed(() => rsbOpen.value && rsbSession.value.maximized);
 const rsbWidth = computed(() => clampRightSidebarWidth(rsbSession.value.width, rightSidebarViewport.value));
 function openRightSidebarPanel(): void {
@@ -1087,22 +1085,33 @@ function toggleRightSidebar(): void {
 
 function onRsbActivate(tabId: string): void {
   activateRightSidebarTab(rsbKey.value, tabId);
+  const tab = rightSidebarSession(rsbKey.value).tabs.find((entry) => entry.id === tabId);
+  if (tab?.kind === "team-member" && typeof tab.state.memberThreadId === "string") {
+    teamLastMemberByLead.set(rsbKey.value, tab.state.memberThreadId);
+  }
 }
 
 function onRsbClose(tabId: string): void {
-  clearTeamActivation(tabId);
+  const tab = rightSidebarSession(rsbKey.value).tabs.find((entry) => entry.id === tabId);
+  if (tab?.kind === "team-host" && mainSwap.value) {
+    swapBackToLead();
+    return;
+  }
   dropLiveTerminals((entry) => entry.ownerKey === rsbKey.value && entry.tabId === tabId);
   closeRightSidebarTab(rsbKey.value, tabId);
   if (!rsbTabs.value.length) collapseRightSidebarPanel();
 }
 
 function onRsbCloseOthers(tabId: string): void {
+  const tab = rightSidebarSession(rsbKey.value).tabs.find((entry) => entry.id === tabId);
+  if (mainSwap.value && tab?.kind !== "team-host") return;
   closeOtherRightSidebarTabs(rsbKey.value, tabId);
   releaseConversationTerminals(rsbKey.value, tabId);
   if (!rsbTabs.value.length) collapseRightSidebarPanel();
 }
 
 function onRsbCloseAll(): void {
+  if (mainSwap.value) swapBackToLead();
   closeAllRightSidebarTabs(rsbKey.value);
   releaseConversationTerminals(rsbKey.value);
   collapseRightSidebarPanel();
@@ -1113,6 +1122,7 @@ function onRsbReorder(payload: { from: number; to: number }): void {
 }
 
 function onRsbAdd(kind: RightSidebarTabKind): void {
+  if (kind === "team-member" || kind === "team-host") return;
   if (kind === "terminal") {
     const scope = activeScope.value;
     if (scope) openTerminalFor(scope);
@@ -1145,166 +1155,853 @@ function openFromSidebar(payload: { scope: ThreadScope; split: boolean }): void 
   else openScope(payload.scope);
 }
 
-/** Desktop split entry: bind the conversation into its own split tab instead
- *  of squeezing another pane into the centre. Mobile keeps the pane split. */
+/** The old "open beside" intent is absorbed by member tabs: the chosen real
+ * conversation joins the current team and opens in its own member tab. Mobile
+ * opens the full-screen member layer instead of squeezing two panes. */
 function openSplitThread(scope: ThreadScope): void {
-  if (isMobile.value) {
-    openScope(scope, true);
+  const lead = teamLeadScope.value;
+  if (!lead) {
+    if (isMobile.value) openScope(scope, true);
+    else openScope(scope);
     return;
   }
-  const key = rsbKey.value;
-  const existing = rsbTabs.value.find((tab) => tab.kind === "split-thread"
-    && tab.state.instanceId === scope.instanceId && tab.state.threadId === scope.threadId);
-  if (existing) {
-    activateRightSidebarTab(key, existing.id);
-  } else {
-    addRightSidebarTab(key, "split-thread", {
-      title: store.pane(scope)?.thread?.title
-        ?? store.threadsFor(scope.instanceId).find((thread) => thread.id === scope.threadId)?.title
-        ?? scope.threadId,
-      state: { instanceId: scope.instanceId, threadId: scope.threadId },
-    });
+  const member = teamMembers.value.find((entry) => entry.memberThreadId === scope.threadId && entry.instanceId === scope.instanceId);
+  if (member) {
+    if (isMobile.value) openMobileMemberLayer(member.memberThreadId);
+    else openTeamMemberTab(member, { activate: true });
+    return;
   }
-  openRightSidebarPanel();
+  if (teamDisabledReason.value) {
+    pluginHost.toast(teamDisabledReason.value, { tone: "info", duration: 4_000 });
+    return;
+  }
+  void attachTeamMember(store, {
+    instanceId: scope.instanceId,
+    leadThreadId: lead.threadId,
+    memberThreadId: scope.threadId,
+  }).then((result) => {
+    upsertTeamMember(result.member);
+    if (isMobile.value) openMobileMemberLayer(result.member.memberThreadId);
+    else openTeamMemberTab(result.member, { activate: true });
+  }).catch((error) => {
+    pluginHost.toast(error instanceof Error ? error.message : String(error), { tone: "error", duration: 6_000 });
+  });
 }
 
-/** Conversation-level Team entry: one right-sidebar tab on desktop, one
- *  bottom sheet on mobile. A click hands the panel a one-shot activation token;
- *  the host clears it once consumed, the scope changes, or the surface closes. */
-const teamActivation = ref<Record<string, number>>({});
-let teamActivationSeq = 0;
-const teamFocusRequest = ref<{ scopeKey: string; goalId: string; batchSeq: number; token: number } | null>(null);
-let teamFocusSeq = 0;
+/* -------------------------------------------------------------------------
+ * Transparent team: the active Lead conversation owns one relationship list
+ * of real member threads. Member tabs are real ThreadPanes, dispatches are
+ * real turns, and the Lead stays the same host when the main pane swaps with
+ * a member. No team-plugin mode or hidden internal thread is involved.
+ * ---------------------------------------------------------------------- */
+const teamMembers = ref<TeamMember[]>([]);
+const teamDispatches = ref<TeamDispatch[]>([]);
+const teamLoading = ref(false);
+const teamError = ref("");
+const teamLoadedKey = ref("");
+const teamActionBusy = ref(false);
+const teamPickerOpen = ref(false);
+const teamAgentUnavailable = ref("");
+const teamLastMemberByLead = new Map<string, string>();
+let teamLoadEpoch = 0;
 
-const teamInstances = computed(() => {
-  const ids = new Set<string>();
-  const active = activeScope.value;
-  if (active) ids.add(active.instanceId);
-  for (const pane of panes.value) ids.add(pane.instanceId);
-  return [...ids];
+const teamLeadScope = computed<ThreadScope | null>(() => {
+  if (mainSwap.value) return mainSwap.value.leadScope;
+  return activeScope.value;
 });
-const activeTeamAvailability = computed(() => teamAvailabilityFor(activeScope.value?.instanceId));
-const activeTeamThread = computed(() => activeScope.value ? store.pane(activeScope.value)?.thread ?? null : null);
-const activeTeamRemote = computed(() => isRemoteTeamThread(activeTeamThread.value, activeScope.value?.instanceId));
-const teamAvailable = computed(() => activeTeamAvailability.value === "available" && !activeTeamRemote.value);
+const teamThread = computed(() => (teamLeadScope.value ? store.pane(teamLeadScope.value)?.thread ?? null : null));
+const teamRemoteRestricted = computed(() => Boolean(
+  teamThread.value?.executionInstanceId
+  && teamLeadScope.value
+  && teamThread.value.executionInstanceId !== teamLeadScope.value.instanceId,
+));
+const teamDisabledReason = computed(() => {
+  if (safeMode) return ui("安全模式已禁用团队", "Team is disabled in safe mode");
+  if (teamRemoteRestricted.value) return ui("远端会话暂不支持团队", "Team is not available on remote conversations");
+  return "";
+});
+const teamAvailableForActive = computed(() => Boolean(activeScope.value) && !teamDisabledReason.value);
+const teamDerived = computed(() => deriveTeam(store, teamMembers.value, teamDispatches.value));
+const teamMemberStatus = computed<Record<string, TeamMemberState>>(() => {
+  const map: Record<string, TeamMemberState> = {};
+  for (const entry of teamDerived.value.members) map[entry.member.memberThreadId] = entry.state;
+  return map;
+});
+const teamMemberTabsInfo = computed<TeamMemberTabInfo[]>(() => teamMembers.value.map((member) => {
+  const scope = { instanceId: member.instanceId, threadId: member.memberThreadId };
+  const pane = store.pane(scope);
+  const thread = pane?.thread ?? null;
+  const driver = thread
+    ? (thread.switchTarget?.agent ?? thread.executionDriver ?? store.driverForThread(thread, member.instanceId))
+    : null;
+  return {
+    instanceId: member.instanceId,
+    leadThreadId: member.leadThreadId,
+    memberThreadId: member.memberThreadId,
+    kind: member.kind,
+    label: member.label,
+    status: teamMemberStatus.value[member.memberThreadId] ?? "idle",
+    ...(thread ? { avatar: teamAvatarForThread(thread, pane?.events ?? []) } : {}),
+    ...(driver ? { driver } : {}),
+  };
+}));
+const teamAggregate = computed<TeamMemberState>(() => teamDerived.value.aggregate);
+const teamAttentionCount = computed(() => teamMembers.value.filter((member) => {
+  const state = teamMemberStatus.value[member.memberThreadId];
+  return state === "needs_approval" || state === "failed" || state === "running";
+}).length);
+const teamStatusLabel = computed(() => {
+  const state = teamAggregate.value;
+  if (state === "needs_approval") return ui("待审批", "Needs approval");
+  if (state === "failed") return ui("异常", "Failed");
+  if (state === "running") return ui("运行中", "Running");
+  if (state === "completed") return ui("已完成", "Completed");
+  return ui("空闲", "Idle");
+});
+const teamTopbarTitle = computed(() => {
+  if (teamDisabledReason.value) return teamDisabledReason.value;
+  if (!teamMembers.value.length) return ui("团队：添加成员", "Team: add a member");
+  return `${ui("团队", "Team")} · ${teamMembers.value.length} ${ui("位成员", "members")} · ${teamStatusLabel.value}`;
+});
+const canCreateTeamMember = computed(() => !teamActionBusy.value && !teamAgentUnavailable.value);
+const teamMemberTabsVisible = computed(() => rsbTabs.value.some((tab) => tab.kind === "team-member" || tab.kind === "team-host"));
+const teamMemberTabsInfoById = computed(() => new Map(teamMembers.value.map((member) => [member.memberThreadId, member])));
+const mobileTeamLayerOpen = ref(false);
+const mobileTeamView = ref<"member" | "list" | "picker">("list");
+const mobileTeamActiveId = ref("");
+const mobileTeamVisited = ref<string[]>([]);
+const mobileTeamMenuId = ref("");
+const mobileTeamAddOpen = ref(false);
+const mobileTeamDetach = ref<{ member: TeamMember; stopActiveTurn: boolean; busy: boolean; error: string } | null>(null);
+const mobileTeamListRowMenu = ref("");
+const mobileTeamBackRef = ref<HTMLButtonElement | null>(null);
+let teamLocateToken = 0;
+let pendingDetachTab: { key: string; tabId: string; index: number; title: string; state: Record<string, unknown> } | null = null;
+// Local detach RPCs keep their tab alive until the response returns: the
+// server's realtime team.member.removed can arrive first, and unmounting the
+// tab early would drop the undo toast and original tab position.
+const pendingLocalDetaches = new Set<string>();
 
-const probedTeamInstances = new Set<string>();
-watch(teamInstances, (ids) => {
-  if (safeMode) return;
-  for (const instanceId of ids) {
-    if (probedTeamInstances.has(instanceId)) continue;
-    probedTeamInstances.add(instanceId);
-    void refreshTeamAvailability(store, instanceId, { threadId: activeScope.value?.threadId });
+function teamScopeFor(member: TeamMember): ThreadScope {
+  return { instanceId: member.instanceId, threadId: member.memberThreadId };
+}
+
+function teamMemberForThread(threadId: string): TeamMember | undefined {
+  return teamMembers.value.find((member) => member.memberThreadId === threadId);
+}
+
+function teamTitleFor(thread: ThreadScope | null): string {
+  if (!thread) return "";
+  return store.pane(thread)?.thread?.title
+    ?? store.threadsFor(thread.instanceId).find((entry) => entry.id === thread.threadId)?.title
+    ?? thread.threadId;
+}
+
+async function refreshTeamContext(options: { quiet?: boolean } = {}): Promise<void> {
+  const lead = teamLeadScope.value;
+  if (!lead) {
+    teamMembers.value = [];
+    teamDispatches.value = [];
+    teamLoadedKey.value = "";
+    return;
   }
-}, { immediate: true });
-
-const unsubscribeTeamReconnect = store.onReconnect(() => {
-  if (safeMode) return;
-  // The store's resync and PluginUIHost already refresh plugins.list and update
-  // the manifest cells; consume any cached manifest without a redundant probe.
-  // Refreshed cells flow through teamManifestStates below.
-  for (const instanceId of teamInstances.value) {
-    const signature = cachedTeamManifestSignature(store, instanceId);
-    if (signature !== undefined) setTeamAvailability(instanceId, teamManifestAvailability(signature));
+  if (safeMode || teamRemoteRestricted.value) {
+    teamMembers.value = [];
+    teamDispatches.value = [];
+    teamLoadedKey.value = scopeKey(lead);
+    return;
   }
-});
-onBeforeUnmount(() => {
-  unsubscribeTeamReconnect();
-  setTeamAvailabilityBlocked(false);
-  resetTeamAvailability();
-});
-
-watch(() => activeScope.value?.instanceId, (instanceId) => {
-  if (instanceId && !safeMode) void refreshTeamAvailability(store, instanceId, { threadId: activeScope.value?.threadId });
-});
-
-const teamManifestStates = computed<Record<string, string>>(() => {
-  const states: Record<string, string> = {};
-  for (const instanceId of teamInstances.value) {
-    states[instanceId] = cachedTeamManifestSignature(store, instanceId) ?? "missing";
+  const key = scopeKey(lead);
+  const epoch = ++teamLoadEpoch;
+  if (!options.quiet) teamLoading.value = true;
+  try {
+    const result = await listTeamMembers(store, {
+      instanceId: lead.instanceId,
+      leadThreadId: lead.threadId,
+    });
+    if (epoch !== teamLoadEpoch || key !== rsbKey.value) return;
+    teamMembers.value = result.members;
+    teamDispatches.value = result.dispatches;
+    teamLoadedKey.value = key;
+    teamError.value = "";
+    teamAgentUnavailable.value = "";
+    reconcileTeamTabs();
+  } catch (error) {
+    if (epoch !== teamLoadEpoch) return;
+    teamLoadedKey.value = key;
+    teamError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    if (epoch === teamLoadEpoch) teamLoading.value = false;
   }
-  return states;
-});
+}
 
-watch(teamManifestStates, (next, previous) => {
-  if (safeMode || !previous) return;
-  for (const instanceId of teamInstances.value) {
-    if (next[instanceId] === previous[instanceId]) continue;
-    setTeamAvailability(instanceId, teamManifestAvailability(next[instanceId] ?? "missing"));
+function reconcileTeamTabs(): void {
+  const lead = teamLeadScope.value;
+  if (!lead) return;
+  const key = rsbKey.value;
+  const session = rightSidebarSession(key);
+  const membersById = new Map(teamMembers.value.map((member) => [member.memberThreadId, member]));
+  for (const tab of [...session.tabs]) {
+    if (tab.kind !== "team-member") continue;
+    const memberThreadId = typeof tab.state.memberThreadId === "string" ? tab.state.memberThreadId : "";
+    const member = membersById.get(memberThreadId);
+    if (!member) {
+      closeRightSidebarTab(key, tab.id);
+      continue;
+    }
+    if (tab.title !== member.label || tab.state.label !== member.label || tab.state.kind !== member.kind) {
+      patchRightSidebarTabState(key, tab.id, {
+        label: member.label,
+        kind: member.kind,
+        leadThreadId: member.leadThreadId,
+        instanceId: member.instanceId,
+        memberThreadId: member.memberThreadId,
+      });
+      setRightSidebarTabTitle(key, tab.id, member.label);
+    }
   }
-}, { deep: true });
+  if (!session.tabs.length) setRightSidebarOpen(key, false);
+}
 
-watch(() => store.recentNamespace(), () => {
-  teamActivation.value = {};
-  mobileTeamToken.value = null;
-  teamFocusRequest.value = null;
-  if (safeMode) return;
-  for (const instanceId of teamInstances.value) void ensureTeamAvailability(store, instanceId, activeScope.value?.threadId);
+function upsertTeamMember(member: TeamMember): void {
+  if (!member || typeof member.memberThreadId !== "string") return;
+  const index = teamMembers.value.findIndex((entry) => entry.memberThreadId === member.memberThreadId);
+  if (index < 0) teamMembers.value = [...teamMembers.value, member];
+  else {
+    const next = [...teamMembers.value];
+    next[index] = member;
+    teamMembers.value = next;
+  }
+}
+
+function removeTeamMember(memberThreadId: string): void {
+  teamMembers.value = teamMembers.value.filter((member) => member.memberThreadId !== memberThreadId);
+  teamDispatches.value = teamDispatches.value.filter((dispatch) => dispatch.memberThreadId !== memberThreadId);
+  if (mobileTeamActiveId.value === memberThreadId) mobileTeamActiveId.value = teamMembers.value[0]?.memberThreadId ?? "";
+  reconcileTeamTabs();
+}
+
+function upsertTeamDispatch(dispatch: TeamDispatch): void {
+  if (!dispatch || typeof dispatch.id !== "string") return;
+  const index = teamDispatches.value.findIndex((entry) => entry.id === dispatch.id);
+  if (index < 0) teamDispatches.value = [...teamDispatches.value, dispatch];
+  else {
+    const next = [...teamDispatches.value];
+    // Terminal status is final: a late running/delivered frame never rolls it back.
+    const terminal = new Set(["completed", "failed", "stopped"]);
+    if (terminal.has(next[index]!.status) && !terminal.has(dispatch.status)) return;
+    next[index] = dispatch;
+    teamDispatches.value = next;
+  }
+}
+
+const unsubscribeTeamEvents = store.subscribe((event) => {
+  if (event.type !== "thread.event") return;
+  const lead = teamLeadScope.value;
+  if (!lead) return;
+  const threadEvent = event.event;
+  if (event.instanceId !== lead.instanceId || threadEvent.threadId !== lead.threadId) return;
+  const payload = threadEvent.payload && typeof threadEvent.payload === "object" && !Array.isArray(threadEvent.payload)
+    ? threadEvent.payload as Record<string, unknown>
+    : {};
+  const action = typeof payload.action === "string"
+    ? payload.action
+    : threadEvent.kind === "message" ? "message" : "";
+  if (action === "team.member.added" || action === "team.member.updated") {
+    const member = payload.member as TeamMember | undefined;
+    if (member) {
+      upsertTeamMember(member);
+      reconcileTeamTabs();
+    }
+    return;
+  }
+  if (action === "team.member.removed") {
+    const memberThreadId = typeof payload.memberThreadId === "string"
+      ? payload.memberThreadId
+      : (payload.member as TeamMember | undefined)?.memberThreadId;
+    if (memberThreadId && !pendingLocalDetaches.has(memberThreadId)) removeTeamMember(memberThreadId);
+    return;
+  }
+  if (action === "team.dispatch.updated") {
+    const dispatch = payload.dispatch as TeamDispatch | undefined;
+    if (dispatch) upsertTeamDispatch(dispatch);
+    return;
+  }
+  if (threadEvent.kind === "message") {
+    const metadata = payload.metadata && typeof payload.metadata === "object" && !Array.isArray(payload.metadata)
+      ? payload.metadata as Record<string, unknown>
+      : {};
+    if (Array.isArray(metadata.teamDispatchIds)) void refreshTeamContext({ quiet: true });
+  }
 });
 
 watch(
-  () => (activeScope.value ? scopeKey(activeScope.value) : ""),
-  (next, previous) => {
-    if (previous === undefined || next === previous) return;
-    teamActivation.value = {};
-    mobileTeamToken.value = null;
-    teamFocusRequest.value = null;
+  [() => teamLeadScope.value?.instanceId ?? "", () => teamLeadScope.value?.threadId ?? "", safeMode],
+  () => {
+    mobileTeamMenuId.value = "";
+    mobileTeamAddOpen.value = false;
+    void refreshTeamContext();
   },
-  { flush: "sync" },
+  { immediate: true },
 );
 
-function clearTeamActivation(tabId: string, token?: number): void {
-  if (tabId === "mobile-team") {
-    if (token === undefined || mobileTeamToken.value === token) mobileTeamToken.value = null;
+watch(() => store.recentNamespace(), () => {
+  teamLoadEpoch += 1;
+  teamMembers.value = [];
+  teamDispatches.value = [];
+  teamLoadedKey.value = "";
+  teamError.value = "";
+  teamPickerOpen.value = false;
+  mobileTeamLayerOpen.value = false;
+  mobileTeamView.value = "list";
+  mobileTeamActiveId.value = "";
+  mobileTeamVisited.value = [];
+  mobileTeamMenuId.value = "";
+  mobileTeamDetach.value = null;
+  mainSwap.value = null;
+  teamLastMemberByLead.clear();
+  pendingDetachTab = null;
+  void refreshTeamContext();
+});
+
+watch(() => store.accountEpoch(), () => {
+  mainSwap.value = null;
+});
+
+store.onReconnect(() => {
+  void refreshTeamContext({ quiet: true });
+});
+
+watch(() => rsbKey.value, () => {
+  teamPickerOpen.value = false;
+  pendingDetachTab = null;
+});
+
+function focusTeamMemberTarget(memberThreadId: string, kind: "approval" | "error" | "member"): void {
+  const token = ++teamLocateToken;
+  let attempts = 0;
+  const tryFocus = (): void => {
+    if (token !== teamLocateToken) return;
+    const host = document.querySelector<HTMLElement>(
+      isMobile.value ? ".mobile-team-layer" : ".rsb-pane:not([style*='display: none']) .team-member-tab",
+    );
+    if (!host) {
+      if (attempts++ < 30) setTimeout(tryFocus, 100);
+      return;
+    }
+    const selector = kind === "approval"
+      ? '[data-test="thread-interaction"]'
+      : kind === "error"
+        ? '[data-test="thread-event-failed"]'
+        : '[data-test="thread-composer-text"]';
+    const target = host.querySelector<HTMLElement>(selector)
+      ?? (kind === "member" ? host.querySelector<HTMLElement>('[data-test="thread-composer-text"]') : null);
+    if (!target) {
+      if (attempts++ < 30) setTimeout(tryFocus, 100);
+      return;
+    }
+    target.scrollIntoView({ block: "center", behavior: "smooth" });
+    target.classList.add("team-locate-target");
+    target.focus({ preventScroll: true });
+    setTimeout(() => target.classList.remove("team-locate-target"), 900);
+  };
+  void nextTick(tryFocus);
+}
+
+function openTeamMemberTab(member: TeamMember | TeamMemberTabInfo, options: { focus?: boolean; activate?: boolean } = {}): string {
+  const lead = teamLeadScope.value;
+  if (!lead) return "";
+  const key = rsbKey.value;
+  const tab = addOrFocusTeamMemberTab(key, {
+    leadThreadId: lead.threadId,
+    memberThreadId: member.memberThreadId,
+    instanceId: member.instanceId,
+    kind: member.kind,
+    label: member.label,
+  });
+  if (options.activate !== false) activateRightSidebarTab(key, tab.id);
+  teamLastMemberByLead.set(key, member.memberThreadId);
+  setRightSidebarOpen(key, true);
+  if (options.focus) {
+    void nextTick(() => {
+      const input = document.querySelector<HTMLTextAreaElement>(
+        `.rsb-pane[data-tab-id="${tab.id}"] [data-test="thread-composer-text"]`,
+      );
+      input?.focus({ preventScroll: true });
+    });
+  }
+  return tab.id;
+}
+
+function openTeamMemberById(memberThreadId: string, options: { focus?: boolean; target?: "approval" | "error" | "member" } = {}): void {
+  const member = teamMemberForThread(memberThreadId);
+  if (!member) return;
+  if (isMobile.value) {
+    openMobileMemberLayer(memberThreadId);
+    if (options.target) focusTeamMemberTarget(memberThreadId, options.target);
     return;
   }
-  const current = teamActivation.value[tabId];
-  if (current === undefined || (token !== undefined && current !== token)) return;
-  const next = { ...teamActivation.value };
-  delete next[tabId];
-  teamActivation.value = next;
+  openTeamMemberTab(member, { focus: options.focus ?? false });
+  if (options.target) focusTeamMemberTarget(memberThreadId, options.target);
 }
 
-function onTeamActivationConsumed(payload: { tabId: string; token: number }): void {
-  clearTeamActivation(payload.tabId, payload.token);
-}
-
-function onTeamFocusConsumed(payload: { token: number }): void {
-  if (teamFocusRequest.value?.token === payload.token) teamFocusRequest.value = null;
-}
-
-function closeMobileTeamSheet(): void {
-  clearTeamActivation("mobile-team");
-  mobileTeamToken.value = null;
-  mobileTeamOpen.value = false;
-}
-
-function openTeamHost(scope: ThreadScope): boolean {
-  if (safeMode || !panes.value.some((pane) => sameScope(pane, scope))) return false;
-  const key = scopeKey(scope);
-  if (isMobile.value) {
-    if (!activeScope.value || scopeKey(activeScope.value) !== key) openScope(scope);
-    teamActivationSeq += 1;
-    mobileTeamToken.value = teamActivationSeq;
-    mobileTeamOpen.value = true;
-    return true;
+function toggleTeamTopbar(): void {
+  if (!activeScope.value) return;
+  if (teamDisabledReason.value) {
+    pluginHost.toast(teamDisabledReason.value, { tone: "info", duration: 4_000 });
+    return;
   }
-  if (!activeScope.value || scopeKey(activeScope.value) !== key) openScope(scope);
-  const existing = rightSidebarSession(key).tabs.find((tab) => tab.kind === "team");
-  const tabId = existing
-    ? (activateRightSidebarTab(key, existing.id), existing.id)
-    : addRightSidebarTab(key, "team").id;
-  teamActivationSeq += 1;
-  teamActivation.value = { ...teamActivation.value, [tabId]: teamActivationSeq };
-  openRightSidebarPanel();
-  return true;
+  if (isMobile.value) {
+    if (mobileTeamLayerOpen.value) closeMobileTeamLayer();
+    else openMobileMemberLayerFromTopbar();
+    return;
+  }
+  if (rsbOpen.value && teamMemberTabsVisible.value) {
+    collapseRightSidebarPanel();
+    return;
+  }
+  const key = rsbKey.value;
+  const session = rightSidebarSession(key);
+  const memberTabs = session.tabs.filter((tab) => tab.kind === "team-member" || tab.kind === "team-host");
+  if (memberTabs.length > 0) {
+    const lastId = teamLastMemberByLead.get(key);
+    const target = memberTabs.find((tab) => tab.id === lastId)
+      ?? memberTabs.find((tab) => tab.id === session.activeTabId)
+      ?? memberTabs[0]!;
+    activateRightSidebarTab(key, target.id);
+    openRightSidebarPanel();
+    return;
+  }
+  const lastMemberId = teamLastMemberByLead.get(key);
+  const member = teamMembers.value.find((entry) => entry.memberThreadId === lastMemberId)
+    ?? teamMembers.value[0];
+  if (member) openTeamMemberTab(member, { activate: true });
+  else setRightSidebarOpen(key, true);
 }
-provide(TEAM_HOST_KEY, openTeamHost);
 
-function openActiveTeam(): void {
-  if (!activeScope.value || safeMode) return;
-  openTeamHost(activeScope.value);
+function onTeamCreateWorker(): void {
+  const lead = teamLeadScope.value;
+  if (!lead || teamActionBusy.value) return;
+  teamActionBusy.value = true;
+  teamError.value = "";
+  void createTeamMember(store, {
+    instanceId: lead.instanceId,
+    leadThreadId: lead.threadId,
+  }).then((result) => {
+    upsertTeamMember(result.member);
+    teamAgentUnavailable.value = "";
+    void refreshTeamContext({ quiet: true });
+    if (isMobile.value) {
+      mobileTeamView.value = "member";
+      openMobileMemberLayer(result.member.memberThreadId);
+      void nextTick(() => focusTeamMemberTarget(result.member.memberThreadId, "member"));
+    } else {
+      openTeamMemberTab(result.member, { focus: true, activate: true });
+    }
+  }).catch((error) => {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/agent|team-agent-unavailable/i.test(message)) {
+      teamAgentUnavailable.value = message;
+    } else {
+      pluginHost.toast(message, { tone: "error", duration: 6_000 });
+    }
+  }).finally(() => {
+    teamActionBusy.value = false;
+  });
 }
+
+function openTeamPicker(): void {
+  if (!teamLeadScope.value) return;
+  if (isMobile.value) {
+    mobileTeamView.value = "picker";
+  } else {
+    teamPickerOpen.value = true;
+  }
+}
+
+function onTeamMemberAttached(payload: { member: TeamMember; alreadyMember: boolean }): void {
+  upsertTeamMember(payload.member);
+  teamPickerOpen.value = false;
+  mobileTeamView.value = "member";
+  void refreshTeamContext({ quiet: true });
+  if (isMobile.value) {
+    openMobileMemberLayer(payload.member.memberThreadId);
+  } else {
+    openTeamMemberTab(payload.member, { activate: true });
+  }
+}
+
+function onTeamMemberActivated(payload: { member: TeamMember }): void {
+  teamPickerOpen.value = false;
+  mobileTeamView.value = "member";
+  void refreshTeamContext({ quiet: true });
+  if (isMobile.value) {
+    openMobileMemberLayer(payload.member.memberThreadId);
+  } else {
+    openTeamMemberTab(payload.member, { activate: true });
+  }
+}
+
+function onTeamConfigureAgents(): void {
+  window.location.assign("/settings#agents");
+}
+
+function onTeamMemberCloseTab(tabId: string): void {
+  const key = rsbKey.value;
+  const session = rightSidebarSession(key);
+  const index = session.tabs.findIndex((tab) => tab.id === tabId);
+  const tab = index >= 0 ? session.tabs[index] : undefined;
+  if (tab) {
+    pendingDetachTab = {
+      key,
+      tabId,
+      index,
+      title: tab.title ?? "",
+      state: { ...tab.state },
+    };
+  }
+  onRsbClose(tabId);
+}
+
+function restoreTeamMemberTab(
+  tab: { key: string; title: string; state: Record<string, unknown>; index: number },
+  options: { activate?: boolean } = {},
+): string {
+  const { key, title, state, index } = tab;
+  if (key !== rsbKey.value) return "";
+  const memberThreadId = typeof state.memberThreadId === "string" ? state.memberThreadId : "";
+  const instanceId = typeof state.instanceId === "string" ? state.instanceId : "";
+  const label = typeof state.label === "string" ? state.label : title;
+  const kind = state.kind === "worker" ? "worker" : "partner";
+  const created = addOrFocusTeamMemberTab(key, {
+    leadThreadId: typeof state.leadThreadId === "string" ? state.leadThreadId : (teamLeadScope.value?.threadId ?? ""),
+    memberThreadId,
+    instanceId,
+    kind,
+    label,
+  });
+  const session = rightSidebarSession(key);
+  const currentIndex = session.tabs.findIndex((entry) => entry.id === created.id);
+  const targetIndex = Math.max(0, Math.min(index, session.tabs.length - 1));
+  if (currentIndex >= 0 && currentIndex !== targetIndex) {
+    reorderRightSidebarTabs(key, currentIndex, targetIndex);
+  }
+  if (options.activate !== false) activateRightSidebarTab(key, created.id);
+  setRightSidebarOpen(key, true);
+  return created.id;
+}
+
+function onTeamMemberDetached(payload: {
+  member: TeamMember;
+  leadScope: ThreadScope;
+  memberScope: ThreadScope;
+  undo: () => Promise<void>;
+}): void {
+  const pending = pendingDetachTab && pendingDetachTab.key === scopeKey(payload.leadScope)
+    && pendingDetachTab.state.memberThreadId === payload.member.memberThreadId
+    ? pendingDetachTab
+    : null;
+  pendingDetachTab = null;
+  pendingLocalDetaches.delete(payload.member.memberThreadId);
+  removeTeamMember(payload.member.memberThreadId);
+  void refreshTeamContext({ quiet: true });
+  const tabToRestore = pending ?? {
+    key: scopeKey(payload.leadScope),
+    tabId: "",
+    index: rightSidebarSession(scopeKey(payload.leadScope)).tabs.length,
+    title: payload.member.label,
+    state: {
+      leadThreadId: payload.leadScope.threadId,
+      memberThreadId: payload.member.memberThreadId,
+      instanceId: payload.member.instanceId,
+      kind: payload.member.kind,
+      label: payload.member.label,
+    },
+  };
+  pluginHost.toast(ui(`${payload.member.label} 已移出团队`, `${payload.member.label} removed from team`), {
+    key: `team-detach:${payload.member.memberThreadId}`,
+    tone: "info",
+    duration: 8_000,
+    action: {
+      label: ui("撤销", "Undo"),
+      run: () => {
+        void payload.undo().then(() => {
+          upsertTeamMember(payload.member);
+          restoreTeamMemberTab(tabToRestore, { activate: false });
+          void refreshTeamContext({ quiet: true });
+        }).catch((error) => {
+          pluginHost.toast(error instanceof Error ? error.message : String(error), { tone: "error", duration: 6_000 });
+        });
+      },
+    },
+  });
+}
+
+function onTeamMemberOpenMain(payload: { leadScope: ThreadScope; memberScope: ThreadScope }): void {
+  if (isMobile.value || mainSwap.value) return;
+  if (!activeScope.value || !sameScope(activeScope.value, payload.leadScope)) return;
+  const member = teamMemberForThread(payload.memberScope.threadId);
+  if (!member) return;
+  const key = scopeKey(payload.leadScope);
+  const session = rightSidebarSession(key);
+  const index = session.tabs.findIndex((tab) => tab.kind === "team-member"
+    && tab.state.memberThreadId === member.memberThreadId);
+  const existing = index >= 0 ? session.tabs[index] : undefined;
+  if (existing) closeRightSidebarTab(key, existing.id);
+  const hostTitle = ui("主持", "Host");
+  addRightSidebarTab(key, "team-host", {
+    title: hostTitle,
+    state: {
+      leadThreadId: payload.leadScope.threadId,
+      instanceId: payload.leadScope.instanceId,
+      label: teamTitleFor(payload.leadScope) || ui("主持", "Host"),
+    },
+    activate: true,
+  });
+  setRightSidebarOpen(key, true);
+  mainSwap.value = {
+    leadScope: { ...payload.leadScope },
+    memberScope: { ...payload.memberScope },
+    member,
+    tabTitle: existing?.title ?? member.label,
+    tabState: existing ? { ...existing.state } : {
+      leadThreadId: payload.leadScope.threadId,
+      memberThreadId: member.memberThreadId,
+      instanceId: member.instanceId,
+      kind: member.kind,
+      label: member.label,
+    },
+    tabIndex: index >= 0 ? index : Math.max(0, session.tabs.length - 1),
+  };
+  void nextTick(() => {
+    document.querySelector<HTMLElement>('[data-test="team-host-return"]')?.focus({ preventScroll: true });
+  });
+}
+
+function swapBackToLead(): void {
+  const swap = mainSwap.value;
+  if (!swap) return;
+  const key = scopeKey(swap.leadScope);
+  const hostTab = rightSidebarSession(key).tabs.find((tab) => tab.kind === "team-host");
+  if (hostTab) closeRightSidebarTab(key, hostTab.id);
+  mainSwap.value = null;
+  const tabId = restoreTeamMemberTab({
+    key,
+    title: swap.tabTitle,
+    state: { ...swap.tabState, label: swap.member.label, kind: swap.member.kind },
+    index: swap.tabIndex,
+  }, { activate: true });
+  void nextTick(() => {
+    const tab = document.querySelector<HTMLElement>(`[role="tab"][data-tab-id="${tabId}"]`);
+    (tab ?? document.querySelector<HTMLElement>('[data-test="right-sidebar-tab"][aria-selected="true"]'))?.focus({ preventScroll: true });
+  });
+}
+
+function onTeamDispatchInspect(dispatch: TeamDispatch): void {
+  const member = teamMemberForThread(dispatch.memberThreadId);
+  if (!member) return;
+  const target = dispatch.status === "needs_approval"
+    ? "approval"
+    : dispatch.status === "failed"
+      ? "error"
+      : "member";
+  openTeamMemberById(dispatch.memberThreadId, { target });
+}
+
+function openMobileMemberLayerFromTopbar(): void {
+  if (!teamLeadScope.value) return;
+  const last = mobileTeamActiveId.value || teamLastMemberByLead.get(rsbKey.value) || "";
+  const member = teamMemberForThread(last) ?? teamMembers.value[0];
+  if (member) openMobileMemberLayer(member.memberThreadId);
+  else {
+    mobileTeamView.value = "list";
+    mobileTeamLayerOpen.value = true;
+    void nextTick(() => mobileTeamBackRef.value?.focus());
+  }
+}
+
+function openMobileMemberLayer(memberThreadId: string, view: "member" | "list" = "member"): void {
+  const member = teamMemberForThread(memberThreadId);
+  if (!member) return;
+  mobileTeamLayerOpen.value = true;
+  mobileTeamView.value = view;
+  mobileTeamActiveId.value = member.memberThreadId;
+  teamLastMemberByLead.set(rsbKey.value, member.memberThreadId);
+  if (!mobileTeamVisited.value.includes(member.memberThreadId)) {
+    mobileTeamVisited.value = [...mobileTeamVisited.value, member.memberThreadId];
+  }
+  if (view === "member") {
+    void nextTick(() => {
+      const pane = document.querySelector<HTMLElement>('.mobile-team-pane:not([style*="display: none"])');
+      pane?.querySelector<HTMLElement>('[data-test="thread-composer-text"]')?.focus({ preventScroll: true });
+    });
+  } else {
+    void nextTick(() => mobileTeamBackRef.value?.focus());
+  }
+}
+
+function closeMobileTeamLayer(): void {
+  mobileTeamLayerOpen.value = false;
+  mobileTeamView.value = "list";
+  mobileTeamMenuId.value = "";
+  mobileTeamListRowMenu.value = "";
+  mobileTeamAddOpen.value = false;
+  mobileTeamDetach.value = null;
+  void nextTick(() => {
+    document.querySelector<HTMLElement>('[data-test="mobile-team-open"]')?.focus({ preventScroll: true });
+  });
+}
+
+function mobileTeamBack(): void {
+  if (mobileTeamView.value === "picker") {
+    mobileTeamView.value = teamMembers.value.length ? "member" : "list";
+    return;
+  }
+  if (mobileTeamView.value === "list" || mobileTeamView.value === "member") {
+    closeMobileTeamLayer();
+  }
+}
+
+function onMobileTeamSwitch(memberThreadId: string): void {
+  openMobileMemberLayer(memberThreadId);
+  mobileTeamMenuId.value = "";
+  mobileTeamListRowMenu.value = "";
+}
+
+function requestMobileDetach(member: TeamMember): void {
+  mobileTeamMenuId.value = "";
+  mobileTeamListRowMenu.value = "";
+  const active = store.activeTurn(teamScopeFor(member));
+  if (active) {
+    mobileTeamDetach.value = { member, stopActiveTurn: false, busy: false, error: "" };
+    return;
+  }
+  void performMobileDetach(member, false);
+}
+
+async function performMobileDetach(member: TeamMember, stopActiveTurn: boolean): Promise<void> {
+  const lead = teamLeadScope.value;
+  if (!lead) return;
+  if (mobileTeamDetach.value) {
+    mobileTeamDetach.value.busy = true;
+    mobileTeamDetach.value.error = "";
+  }
+  try {
+    await detachTeamMember(store, {
+      instanceId: lead.instanceId,
+      leadThreadId: lead.threadId,
+      memberThreadId: member.memberThreadId,
+      ...(stopActiveTurn ? { stopActiveTurn: true } : {}),
+    });
+    mobileTeamDetach.value = null;
+    removeTeamMember(member.memberThreadId);
+    void refreshTeamContext({ quiet: true });
+    pluginHost.toast(ui(`${member.label} 已移出团队`, `${member.label} removed from team`), {
+      key: `team-detach:${member.memberThreadId}`,
+      tone: "info",
+      duration: 8_000,
+      action: {
+        label: ui("撤销", "Undo"),
+        run: () => {
+          void attachTeamMember(store, {
+            instanceId: lead.instanceId,
+            leadThreadId: lead.threadId,
+            memberThreadId: member.memberThreadId,
+            label: member.label,
+          }).then(() => {
+            upsertTeamMember(member);
+            void refreshTeamContext({ quiet: true });
+          }).catch((error) => {
+            pluginHost.toast(error instanceof Error ? error.message : String(error), { tone: "error", duration: 6_000 });
+          });
+        },
+      },
+    });
+    if (mobileTeamActiveId.value === member.memberThreadId) {
+      const next = teamMembers.value[0];
+      if (next) openMobileMemberLayer(next.memberThreadId);
+      else mobileTeamView.value = "list";
+    }
+  } catch (error) {
+    if (mobileTeamDetach.value) {
+      mobileTeamDetach.value.busy = false;
+      mobileTeamDetach.value.error = error instanceof Error ? error.message : String(error);
+    }
+  }
+}
+
+function stopMobileMemberTurn(member: TeamMember): void {
+  mobileTeamMenuId.value = "";
+  mobileTeamListRowMenu.value = "";
+  const scope = teamScopeFor(member);
+  const turn = store.activeTurn(scope);
+  if (!turn) return;
+  void store.cancel(scope, { runId: turn.turnId }).catch((error) => {
+    pluginHost.toast(error instanceof Error ? error.message : String(error), { tone: "error", duration: 6_000 });
+  });
+}
+
+function openMobileMemberList(): void {
+  if (!mobileTeamLayerOpen.value) {
+    mobileTeamLayerOpen.value = true;
+    mobileTeamVisited.value = mobileTeamActiveId.value ? [mobileTeamActiveId.value] : [];
+  }
+  mobileTeamView.value = "list";
+  mobileTeamMenuId.value = "";
+  void nextTick(() => mobileTeamBackRef.value?.focus());
+}
+
+watch(isMobile, (mobile) => {
+  if (!mobile && mobileTeamLayerOpen.value) {
+    mobileTeamLayerOpen.value = false;
+    mobileTeamView.value = "list";
+    mobileTeamMenuId.value = "";
+    mobileTeamDetach.value = null;
+  }
+});
+
+const teamContextVisible = computed(() => {
+  if (isMobile.value) return mobileTeamLayerOpen.value;
+  return rsbOpen.value && teamMemberTabsVisible.value;
+});
+
+const teamMemberInfoByThread = computed(() => new Map(teamMemberTabsInfo.value.map((info) => [info.memberThreadId, info])));
+const mobileTeamVisitedMembers = computed(() => mobileTeamVisited.value
+  .map((id) => teamMemberForThread(id))
+  .filter((member): member is TeamMember => Boolean(member)));
+const activeMobileTeamMember = computed(() => teamMemberForThread(mobileTeamActiveId.value) ?? null);
+function memberStateCopy(state: TeamMemberState): string {
+  if (state === "needs_approval") return ui("待审批", "Needs approval");
+  if (state === "failed") return ui("异常", "Failed");
+  if (state === "running") return ui("运行中", "Running");
+  if (state === "completed") return ui("已完成", "Completed");
+  return ui("空闲", "Idle");
+}
+function memberStateOf(member: TeamMember): TeamMemberState {
+  return teamMemberStatus.value[member.memberThreadId] ?? "idle";
+}
+function memberAvatarOf(member: TeamMember) {
+  return teamMemberInfoByThread.value.get(member.memberThreadId)?.avatar;
+}
+function memberDriverOf(member: TeamMember): string {
+  return teamMemberInfoByThread.value.get(member.memberThreadId)?.driver ?? "";
+}
+function memberTypeCopy(member: TeamMember): string {
+  if (member.kind === "worker") return "Worker";
+  return ui("伙伴", "Partner");
+}
+function memberIsActiveTurn(member: TeamMember): boolean {
+  return Boolean(store.activeTurn(teamScopeFor(member)));
+}
+const teamToastHidden = computed(() => isMobile.value && (
+  mobileTeamLayerOpen.value
+  || mobileTeamView.value === "list"
+  || mobileTeamMenuId.value !== ""
+  || mobileTeamListRowMenu.value !== ""
+  || Boolean(mobileTeamDetach.value)
+  || teamPickerOpen.value
+));
+
 
 function onRsbResize(width: number): void {
   // Streaming a drag: update memory only, one storage write per drag.
@@ -1618,6 +2315,15 @@ function sameScope(left: ThreadScope, right: ThreadScope): boolean {
   return scopeKey(left) === scopeKey(right);
 }
 
+function isTeamLeadScope(scope: ThreadScope): boolean {
+  return !mainSwap.value && Boolean(teamLeadScope.value) && sameScope(scope, teamLeadScope.value!);
+}
+
+function mainScopeFor(scope: ThreadScope): ThreadScope {
+  if (mainSwap.value && sameScope(scope, mainSwap.value.leadScope)) return mainSwap.value.memberScope;
+  return scope;
+}
+
 function focus(index: number): void {
   if (index < 0 || index >= panes.value.length) return;
   focused.value = index;
@@ -1625,6 +2331,7 @@ function focus(index: number): void {
 }
 
 function openScope(scope: ThreadScope, split = false, expectedAccountEpoch?: number): void {
+  if (mainSwap.value && !sameScope(scope, mainSwap.value.leadScope)) swapBackToLead();
   if (!isMobile.value) {
     openDesktopWindow(scope, expectedAccountEpoch);
     return;
@@ -1848,16 +2555,22 @@ function openNotificationScope(scope: ThreadScope): void {
   openScope(scope);
 }
 
-function openNotificationTeam(request: { scope: ThreadScope; goalId: string; batchSeq: number }): void {
+function openNotificationTeam(request: { scope: ThreadScope; memberThreadId?: string; target?: "approval" | "error" | "member" }): void {
   openNotificationScope(request.scope);
-  if (!openTeamHost(request.scope)) return;
-  teamFocusSeq += 1;
-  teamFocusRequest.value = {
-    scopeKey: scopeKey(request.scope),
-    goalId: request.goalId,
-    batchSeq: request.batchSeq,
-    token: teamFocusSeq,
-  };
+  if (request.memberThreadId && teamMembers.value.some((member) => member.memberThreadId === request.memberThreadId)) {
+    openTeamMemberById(request.memberThreadId, { target: request.target ?? "member" });
+    return;
+  }
+  const key = scopeKey(request.scope);
+  const memberTab = rightSidebarSession(key).tabs.find((tab) => tab.kind === "team-member");
+  if (memberTab) {
+    activateRightSidebarTab(key, memberTab.id);
+    openRightSidebarPanel();
+  } else if (teamMembers.value[0]) {
+    openTeamMemberTab(teamMembers.value[0], { activate: true });
+  } else {
+    setRightSidebarOpen(key, true);
+  }
 }
 
 function swipeExcluded(target: EventTarget | null, container: EventTarget | null): boolean {
@@ -2362,6 +3075,7 @@ onMounted(() => {
   window.addEventListener("keydown", onRootEscapeKey);
 });
 onBeforeUnmount(() => {
+  unsubscribeTeamEvents?.();
   workbenchUnmounted = true;
   window.removeEventListener("keydown", onRootEscapeKey);
   unsubscribePlugins?.();
@@ -2581,6 +3295,35 @@ onBeforeUnmount(() => {
             <PanelRightOpen v-else :size="16" aria-hidden="true" />
           </button>
 
+          <button
+            v-if="activeScope"
+            type="button"
+            class="workbench-capsule workbench-team-toggle"
+            :class="{ active: isMobile ? mobileTeamLayerOpen : (rsbOpen && teamMemberTabsVisible) }"
+            data-test="workbench-team-toggle"
+            :title="teamTopbarTitle"
+            :aria-label="teamTopbarTitle"
+            :aria-pressed="isMobile ? mobileTeamLayerOpen : (rsbOpen && teamMemberTabsVisible)"
+            :aria-expanded="isMobile ? mobileTeamLayerOpen : rsbOpen"
+            :aria-controls="isMobile ? 'mobile-team-layer' : 'right-sidebar'"
+            :disabled="Boolean(teamDisabledReason)"
+            @click="toggleTeamTopbar"
+          >
+            <UsersRound :size="16" aria-hidden="true" />
+            <span
+              v-if="teamAggregate !== 'idle'"
+              class="workbench-team-dot"
+              :data-state="teamAggregate"
+              aria-hidden="true"
+            ></span>
+            <span
+              v-if="teamAttentionCount > 0"
+              class="workbench-count workbench-team-count"
+              data-test="workbench-team-count"
+              aria-hidden="true"
+            >{{ teamAttentionCount }}</span>
+          </button>
+
           <div ref="moreWrap" class="workbench-more">
             <button
               ref="moreToggle"
@@ -2759,13 +3502,16 @@ onBeforeUnmount(() => {
         :avatar="activeAvatar"
         :members="activeMembers"
         :back-disabled="backInFlight"
-        :team-available="teamAvailable"
-        :team-enabled="activeThread ? teamModeEnabled(activeThread) : false"
+        :team-available="teamAvailableForActive"
+        :team-enabled="teamAttentionCount > 0"
+        :team-status="teamStatusLabel"
+        :team-count="teamAttentionCount"
+        :team-disabled-reason="teamDisabledReason"
         @back="navigateBack"
         @quick-switch="mobileActionsOpen = false; quickSwitchOpen = true"
         @search="openPalette"
         @inbox="mobileActionsOpen = false; inboxOpen = !inboxOpen"
-        @team="openActiveTeam"
+        @team="toggleTeamTopbar"
         @more="hasPanes ? (mobileDetailsOpen = true) : (mobileActionsOpen = true)"
       />
       <MobileConnStrip v-if="isMobile && mobileChrome" :status="connection.status.value" :locale="activeLocale" :retry="retryConnection" />
@@ -2875,7 +3621,7 @@ onBeforeUnmount(() => {
                   ><X :size="14" /></button>
                 </header>
                 <ThreadPane
-                  :scope="scope"
+                  :scope="mainScopeFor(scope)"
                   :store="store"
                   :auto-load="props.autoLoad !== false"
                   :locale="activeLocale"
@@ -2890,6 +3636,10 @@ onBeforeUnmount(() => {
                   @removed="threadRemoved"
                   @split="openSplitThread($event)"
                   @deleted="closeScope"
+                  :team-lead="isTeamLeadScope(scope)"
+                  :team-members="isTeamLeadScope(scope) ? teamMembers : []"
+                  :team-dispatches="isTeamLeadScope(scope) ? teamDispatches : []"
+                  @inspect-team-dispatch="onTeamDispatchInspect"
                 />
               </section>
             </div>
@@ -2952,15 +3702,22 @@ onBeforeUnmount(() => {
           </template>
           </div>
           <RightSidebarShell
-            v-if="!isMobile && (rsbTabs.length > 0 || liveTerminals.length > 0)"
+            v-if="!isMobile && (rsbOpen || rsbTabs.length > 0 || liveTerminals.length > 0)"
             v-show="rsbOpen"
             :tabs="rsbTabs"
             :active-tab-id="rsbActiveTabId"
             :width="rsbWidth"
             :maximized="rsbMaximized"
             :locale="activeLocale"
+            id="right-sidebar"
             :has-scope="Boolean(activeScope)"
-            :hidden-kinds="teamAvailable ? [] : ['team']"
+            :team-members="teamMemberTabsInfo"
+            :can-create-member="canCreateTeamMember"
+            :create-member-reason="teamAgentUnavailable || teamError"
+            @create-worker="onTeamCreateWorker"
+            @pick-member="openTeamPicker"
+            @reopen-member="openTeamMemberTab($event, { activate: true })"
+            @configure-agents="onTeamConfigureAgents"
             @activate="onRsbActivate"
             @close="onRsbClose"
             @close-others="onRsbCloseOthers"
@@ -3033,34 +3790,53 @@ onBeforeUnmount(() => {
                   @open-scope="openScope($event)"
                 />
               </div>
-              <div v-else-if="tab.kind === 'team'" class="rsb-tab-body" data-test="right-sidebar-team">
-                <TeamPanelBody
+              <div v-else-if="tab.kind === 'team-member'" class="rsb-tab-body" data-test="right-sidebar-team-member">
+                <TeamMemberTabBody
                   :store="store"
-                  :scope="activeScope"
+                  :scope="teamLeadScope"
                   :tab-id="tab.id"
                   :active="tab.id === rsbActiveTabId"
                   :locale="activeLocale"
                   :state="tab.state"
-                  :activation-token="teamActivation[tab.id] ?? null"
-                  :focus-request="teamFocusRequest"
-                  @activation-consumed="onTeamActivationConsumed"
-                  @focus-consumed="onTeamFocusConsumed"
-                />
-              </div>
-              <div v-else-if="tab.kind === 'split-thread'" class="rsb-tab-body" data-test="right-sidebar-split-thread">
-                <SplitThreadTabBody
-                  :store="store"
-                  :scope="activeScope"
-                  :tab-id="tab.id"
-                  :active="tab.id === rsbActiveTabId"
-                  :locale="activeLocale"
-                  :state="tab.state"
+                  :member="teamMemberForThread(String(tab.state.memberThreadId ?? ''))"
+                  :dispatches="teamDispatches"
                   @patch-state="patchState"
                   @title-change="changeTitle"
                   @open-scope="openScope($event)"
-                  @split="openSplitThread($event)"
-                  @open-scheduled="tasksOpen = true"
+                  @close-tab="onTeamMemberCloseTab(tab.id)"
+                  @open-main="onTeamMemberOpenMain"
+                  @detach-begin="pendingLocalDetaches.add($event)"
+                  @detach-end="pendingLocalDetaches.delete($event)"
+                  @detached="onTeamMemberDetached"
                 />
+              </div>
+              <div v-else-if="tab.kind === 'team-host'" class="rsb-tab-body team-host-tab" data-test="right-sidebar-team-host">
+                <header class="team-host-head">
+                  <button
+                    type="button"
+                    class="team-host-return"
+                    data-test="team-host-return"
+                    @click="swapBackToLead"
+                  ><ArrowLeft :size="14" aria-hidden="true" /><span>{{ ui('返回主持', 'Back to host') }}</span></button>
+                  <span class="team-host-name" data-test="team-host-name">{{ tab.state.label }}</span>
+                </header>
+                <div class="team-host-pane">
+                  <ThreadPane
+                    v-if="mainSwap"
+                    :key="`host:${scopeKey(mainSwap.leadScope)}`"
+                    :scope="mainSwap.leadScope"
+                    :store="store"
+                    :locale="activeLocale"
+                    :auto-load="true"
+                    :hide-header="true"
+                    :shortcut-active="false"
+                    :team-lead="true"
+                    :team-members="teamMembers"
+                    :team-dispatches="teamDispatches"
+                    @open="openScope($event)"
+                    @inspect-team-dispatch="onTeamDispatchInspect"
+                  />
+                </div>
               </div>
               <div v-else class="workbench-tool-panel" data-test="right-sidebar-placeholder">
                 <p class="workbench-tool-panel-note">{{ ui('这个标签页尚未接入。', 'This tab is not wired up yet.') }}</p>
@@ -3131,7 +3907,10 @@ onBeforeUnmount(() => {
       :active-scope="visibleScope"
       :sidebar-open="rsbOpen"
       :sidebar-width="rsbWidth"
-      :hide-team-toasts="isMobile && mobileTeamOpen"
+      :hide-team-toasts="teamToastHidden"
+      :active-team-lead-key="teamContextVisible ? rsbKey : ''"
+      :active-team-member-ids="mainSwap ? [mainSwap.memberScope.threadId] : (isMobile && mobileTeamView === 'member' ? [mobileTeamActiveId] : [])"
+      :team-member-thread-ids="teamMembers.map((member) => member.memberThreadId)"
       @open-scope="openNotificationScope($event)"
       @open-team="openNotificationTeam($event)"
     />
@@ -3164,22 +3943,22 @@ onBeforeUnmount(() => {
     <ManageInstanceDialog v-if="manageInstanceId" :store="store" :instance-id="manageInstanceId" :locale="activeLocale" :initial-tab="manageInitialTab" :relay-managed="canManageInstances" @close="manageInstanceId = null" @changed="instanceChanged" @removed="instanceRemoved" />
     <QuickSwitchSheet v-if="quickSwitchOpen" :store="store" :locale="activeLocale" :active-scope="activeScope" @close="quickSwitchOpen = false" @select-scope="openScope($event); quickSwitchOpen = false" />
     <MobileSheet
-      v-if="isMobile && mobileTeamOpen && activeScope"
-      :title="activeLocale === 'zh' ? '团队' : 'Team'"
-      test-id="mobile-team-sheet"
+      v-if="teamPickerOpen && teamLeadScope && !isMobile"
+      :title="ui('加入已有伙伴', 'Add an existing partner')"
+      test-id="team-partner-picker-sheet"
       :locale="activeLocale"
-      @close="closeMobileTeamSheet"
+      :mobile-only="false"
+      :desktop="true"
+      @close="teamPickerOpen = false"
     >
-      <TeamPanelBody
+      <TeamPartnerPicker
         :store="store"
-        :scope="activeScope"
-        tab-id="mobile-team"
-        :active="true"
+        :scope="teamLeadScope"
+        :members="teamMembers"
         :locale="activeLocale"
-        :activation-token="mobileTeamToken"
-        :focus-request="teamFocusRequest"
-        @activation-consumed="onTeamActivationConsumed"
-        @focus-consumed="onTeamFocusConsumed"
+        @close="teamPickerOpen = false"
+        @activate="onTeamMemberActivated"
+        @attached="onTeamMemberAttached"
       />
     </MobileSheet>
 
@@ -3217,6 +3996,179 @@ onBeforeUnmount(() => {
         </a>
       </div>
     </MobileSheet>
+
+    <Teleport to="body">
+      <div
+        v-if="isMobile && mobileTeamLayerOpen && teamLeadScope"
+        id="mobile-team-layer"
+        class="mobile-team-layer"
+        :class="{ 'is-list': mobileTeamView === 'list', 'is-picker': mobileTeamView === 'picker' }"
+        data-test="mobile-team-layer"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="ui('团队', 'Team')"
+      >
+        <template v-if="mobileTeamView === 'picker'">
+          <header class="mobile-team-bar">
+            <button ref="mobileTeamBackRef" type="button" class="mobile-team-bar-button" data-test="mobile-team-back" :aria-label="ui('返回', 'Back')" @click="mobileTeamBack"><ArrowLeft :size="20" aria-hidden="true" /></button>
+            <strong class="mobile-team-bar-title">{{ ui('加入已有伙伴', 'Add an existing partner') }}</strong>
+            <span class="mobile-team-bar-spacer" />
+          </header>
+          <div class="mobile-team-picker-page">
+            <TeamPartnerPicker
+              :store="store"
+              :scope="teamLeadScope"
+              :members="teamMembers"
+              :locale="activeLocale"
+              @close="mobileTeamBack"
+              @activate="onTeamMemberActivated"
+              @attached="onTeamMemberAttached"
+            />
+          </div>
+        </template>
+        <template v-else-if="mobileTeamView === 'list'">
+          <header class="mobile-team-bar">
+            <button ref="mobileTeamBackRef" type="button" class="mobile-team-bar-button" data-test="mobile-team-back" :aria-label="ui('返回', 'Back')" @click="mobileTeamBack"><ArrowLeft :size="20" aria-hidden="true" /></button>
+            <strong class="mobile-team-bar-title" data-test="mobile-team-list-title">{{ ui('成员', 'Members') }}</strong>
+            <span class="mobile-team-bar-spacer" />
+          </header>
+          <div class="mobile-team-list" data-test="mobile-team-list">
+            <div v-if="!teamMembers.length" class="mobile-team-empty" data-test="mobile-team-empty">
+              <h2>{{ ui('把伙伴拉进这个会话', 'Bring partners into this conversation') }}</h2>
+              <p>{{ ui('新建 Worker，或加入已有伙伴。每个成员都是真实会话，你能直接对话和打断。', 'Create a Worker or add an existing partner. Every member is a real conversation you can talk to and interrupt.') }}</p>
+              <button type="button" class="mobile-team-primary" data-test="mobile-team-create-worker" :disabled="!canCreateTeamMember" @click="onTeamCreateWorker">{{ ui('新建 Worker', 'New Worker') }}</button>
+              <small>{{ ui('使用当前工作区和默认代理，立即创建', 'Uses the current workspace and default agent; created immediately') }}</small>
+              <p v-if="!canCreateTeamMember" class="mobile-team-no-agents" data-test="mobile-team-no-agents">
+                <span>{{ teamAgentUnavailable || ui('没有可用代理，无法创建 Worker。', 'No agent is available for a new Worker.') }}</span>
+                <button type="button" data-test="mobile-team-configure-agents" @click="onTeamConfigureAgents">{{ ui('去配置', 'Configure agents') }}</button>
+              </p>
+              <button type="button" class="mobile-team-secondary" data-test="mobile-team-pick-member" @click="openTeamPicker">{{ ui('加入已有伙伴…', 'Add an existing partner…') }}</button>
+              <small>{{ ui('选择已有 Bot、群组或会话', 'Choose an existing Bot, group, or conversation') }}</small>
+            </div>
+            <template v-else>
+              <div v-for="member in teamMembers" :key="member.memberThreadId" class="mobile-team-list-item">
+                <button
+                  type="button"
+                  class="mobile-team-list-row"
+                  data-test="mobile-team-list-row"
+                  :data-member-id="member.memberThreadId"
+                  :aria-label="`${member.label} · ${memberTypeCopy(member)} · ${memberStateCopy(memberStateOf(member))}`"
+                  @click="onMobileTeamSwitch(member.memberThreadId)"
+                >
+                  <span class="mobile-team-row-avatar">
+                    <BotAvatar :avatar="memberAvatarOf(member)" :driver="memberDriverOf(member)" :name="member.label" :size="28" static />
+                    <TeamMemberStatusIcon class="mobile-team-row-status-icon" :state="memberStateOf(member)" />
+                  </span>
+                  <span class="mobile-team-row-copy">
+                    <strong :title="member.label">{{ member.label }}</strong>
+                    <small>{{ memberStateCopy(memberStateOf(member)) }} · {{ memberTypeCopy(member) }}</small>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="mobile-team-row-more"
+                  data-test="mobile-team-list-row-more"
+                  :aria-label="ui(`${member.label} 更多操作`, `More actions for ${member.label}`)"
+                  :title="ui('更多操作', 'More actions')"
+                  aria-haspopup="menu"
+                  :aria-expanded="mobileTeamListRowMenu === member.memberThreadId"
+                  @click.stop="mobileTeamListRowMenu = mobileTeamListRowMenu === member.memberThreadId ? '' : member.memberThreadId"
+                ><MoreHorizontal :size="18" aria-hidden="true" /></button>
+                <div v-if="mobileTeamListRowMenu === member.memberThreadId" class="mobile-team-menu" role="menu" data-test="mobile-team-menu">
+                  <button v-if="memberIsActiveTurn(member)" type="button" role="menuitem" data-test="mobile-team-stop" @click="stopMobileMemberTurn(member)">{{ ui('停止当前回合', 'Stop current turn') }}</button>
+                  <button type="button" role="menuitem" data-test="mobile-team-detach" @click="requestMobileDetach(member)">{{ ui('移出团队…', 'Remove from team…') }}</button>
+                </div>
+              </div>
+            </template>
+          </div>
+          <footer class="mobile-team-list-footer">
+            <template v-if="!mobileTeamAddOpen">
+              <button type="button" class="mobile-team-add" data-test="mobile-team-add" @click="mobileTeamAddOpen = true"><Plus :size="18" aria-hidden="true" />{{ ui('添加成员', 'Add member') }}</button>
+            </template>
+            <template v-else>
+              <button type="button" class="mobile-team-add" data-test="mobile-team-create-worker" :disabled="!canCreateTeamMember" @click="mobileTeamAddOpen = false; onTeamCreateWorker()">{{ ui('新建 Worker', 'New Worker') }}</button>
+              <button type="button" class="mobile-team-add" data-test="mobile-team-pick-member" @click="mobileTeamAddOpen = false; openTeamPicker()">{{ ui('加入已有伙伴…', 'Add an existing partner…') }}</button>
+            </template>
+          </footer>
+        </template>
+        <template v-else>
+          <header class="mobile-team-bar">
+            <button ref="mobileTeamBackRef" type="button" class="mobile-team-bar-button" data-test="mobile-team-back" :aria-label="ui('返回', 'Back')" @click="mobileTeamBack"><ArrowLeft :size="20" aria-hidden="true" /></button>
+            <button type="button" class="mobile-team-title" data-test="mobile-team-title" @click="openMobileMemberList()">
+              <span v-if="activeMobileTeamMember" class="mobile-team-title-avatar">
+                <BotAvatar :avatar="memberAvatarOf(activeMobileTeamMember)" :driver="memberDriverOf(activeMobileTeamMember)" :name="activeMobileTeamMember.label" :size="24" static />
+                <TeamMemberStatusIcon class="mobile-team-title-status" :state="memberStateOf(activeMobileTeamMember)" />
+              </span>
+              <span class="mobile-team-title-copy">
+                <strong :title="activeMobileTeamMember?.label">{{ activeMobileTeamMember?.label }}</strong>
+                <small>{{ activeMobileTeamMember ? memberStateCopy(memberStateOf(activeMobileTeamMember)) : '' }}</small>
+              </span>
+            </button>
+            <button type="button" class="mobile-team-bar-button" data-test="mobile-team-more" :aria-label="ui('更多操作', 'More actions')" aria-haspopup="menu" :aria-expanded="Boolean(mobileTeamMenuId)" @click="mobileTeamMenuId = mobileTeamMenuId ? '' : (mobileTeamActiveId || 'menu')"><MoreHorizontal :size="20" aria-hidden="true" /></button>
+            <div v-if="mobileTeamMenuId && activeMobileTeamMember" class="mobile-team-menu is-header" role="menu" data-test="mobile-team-menu">
+              <button v-if="memberIsActiveTurn(activeMobileTeamMember)" type="button" role="menuitem" data-test="mobile-team-stop" @click="stopMobileMemberTurn(activeMobileTeamMember)">{{ ui('停止当前回合', 'Stop current turn') }}</button>
+              <button type="button" role="menuitem" data-test="mobile-team-detach" @click="requestMobileDetach(activeMobileTeamMember)">{{ ui('移出团队…', 'Remove from team…') }}</button>
+              <button type="button" role="menuitem" data-test="mobile-team-list" @click="openMobileMemberList()">{{ ui('查看全部成员', 'All members') }}</button>
+            </div>
+          </header>
+          <div v-if="teamMembers.length >= 2" class="mobile-team-switcher" role="tablist" data-test="mobile-team-switcher" :aria-label="ui('成员切换', 'Switch member')">
+            <button
+              v-for="member in teamMembers"
+              :key="member.memberThreadId"
+              type="button"
+              role="tab"
+              class="mobile-team-switch"
+              :class="{ active: mobileTeamActiveId === member.memberThreadId }"
+              data-test="mobile-team-switch"
+              :data-member-id="member.memberThreadId"
+              :aria-selected="mobileTeamActiveId === member.memberThreadId"
+              :aria-label="`${member.label} · ${memberStateCopy(memberStateOf(member))}`"
+              :title="`${member.label} · ${memberStateCopy(memberStateOf(member))}`"
+              @click="onMobileTeamSwitch(member.memberThreadId)"
+            >
+              <span class="mobile-team-switch-avatar">
+                <BotAvatar :avatar="memberAvatarOf(member)" :driver="memberDriverOf(member)" :name="member.label" :size="32" static />
+                <TeamMemberStatusIcon class="mobile-team-switch-status" :state="memberStateOf(member)" />
+              </span>
+            </button>
+          </div>
+          <div class="mobile-team-body" data-test="mobile-team-body">
+            <div
+              v-for="member in mobileTeamVisitedMembers"
+              :key="member.memberThreadId"
+              v-show="mobileTeamActiveId === member.memberThreadId"
+              class="mobile-team-pane"
+              data-test="mobile-team-pane"
+              :data-member-id="member.memberThreadId"
+            >
+              <ThreadPane
+                :scope="teamScopeFor(member)"
+                :store="store"
+                :locale="activeLocale"
+                :auto-load="true"
+                :mobile-chrome="false"
+                :hide-header="true"
+                :shortcut-active="mobileTeamActiveId === member.memberThreadId && mobileTeamLayerOpen"
+                :team-lead="false"
+                @open="(target) => { mobileTeamLayerOpen = false; openScope(target); }"
+                @deleted="removeTeamMember(member.memberThreadId)"
+                @removed="removeTeamMember(member.memberThreadId)"
+              />
+            </div>
+          </div>
+        </template>
+        <TeamMemberDetachDialog
+          v-if="mobileTeamDetach"
+          :member-name="mobileTeamDetach.member.label"
+          :locale="activeLocale"
+          :busy="mobileTeamDetach.busy"
+          :error="mobileTeamDetach.error"
+          @cancel="mobileTeamDetach = null"
+          @keep="performMobileDetach(mobileTeamDetach.member, false)"
+          @stop="performMobileDetach(mobileTeamDetach.member, true)"
+        />
+      </div>
+    </Teleport>
 
     <MobileSplitSheets
       :open="panePagesOpen"
@@ -4246,4 +5198,371 @@ onBeforeUnmount(() => {
     transform: none;
   }
 }
+
+/* Transparent team chrome */
+.workbench-team-toggle { position: relative; }
+.workbench-team-dot {
+  position: absolute;
+  top: 0.32rem;
+  right: 0.32rem;
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 999px;
+  background: var(--fg-muted);
+  box-shadow: 0 0 0 2px var(--surface);
+  pointer-events: none;
+}
+.workbench-team-dot[data-state="running"] { background: rgb(var(--c-run, 34 197 94)); }
+.workbench-team-dot[data-state="needs_approval"] { background: rgb(var(--c-warn, 217 119 6)); }
+.workbench-team-dot[data-state="failed"] { background: rgb(var(--c-danger-text, 220 38 38)); }
+.workbench-team-count {
+  position: absolute;
+  top: -0.05rem;
+  right: -0.05rem;
+  pointer-events: none;
+}
+.workbench-capsule:disabled { opacity: 0.45; cursor: not-allowed; }
+.team-host-tab { display: flex; min-height: 0; flex-direction: column; }
+.team-host-head {
+  display: flex;
+  min-height: 40px;
+  flex: none;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0 0.5rem;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--surface);
+}
+.team-host-return {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  gap: 0.25rem;
+  border: 0;
+  border-radius: var(--r-btn, 0.5rem);
+  background: transparent;
+  color: var(--fg);
+  padding: 0 0.4rem;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.team-host-return:hover { background: var(--fill-hover); }
+.team-host-return:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.team-host-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-host-pane { display: flex; min-height: 0; flex: 1; }
+.team-host-pane > * { min-height: 0; min-width: 0; flex: 1; }
+:deep(.team-locate-target) {
+  outline: 2px solid var(--accent) !important;
+  outline-offset: 2px !important;
+}
+
+/* Mobile full-screen member layer & list */
+.mobile-team-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  width: 100vw;
+  max-width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--fg);
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.mobile-team-bar {
+  position: relative;
+  display: flex;
+  min-height: 3.25rem;
+  flex: none;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0 0.25rem;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--surface);
+}
+.mobile-team-bar-button {
+  display: inline-grid;
+  width: 2.75rem;
+  height: 2.75rem;
+  flex: none;
+  place-items: center;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg);
+  cursor: pointer;
+}
+.mobile-team-bar-button:active { background: var(--fill-hover); }
+.mobile-team-bar-button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.mobile-team-bar-title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  padding-left: 0.25rem;
+  font-size: 0.875rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mobile-team-bar-spacer { width: 2.75rem; flex: none; }
+.mobile-team-title {
+  display: flex;
+  min-width: 0;
+  min-height: 2.75rem;
+  flex: 1;
+  align-items: center;
+  gap: 0.5rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg);
+  padding: 0 0.5rem;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mobile-team-title:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.mobile-team-title-avatar,
+.mobile-team-row-avatar,
+.mobile-team-switch-avatar {
+  position: relative;
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+}
+.mobile-team-title-copy,
+.mobile-team-row-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.0625rem;
+  line-height: 1.2;
+}
+.mobile-team-title-copy strong,
+.mobile-team-row-copy strong {
+  overflow: hidden;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mobile-team-title-copy small,
+.mobile-team-row-copy small {
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mobile-team-title-status,
+.mobile-team-row-status-icon,
+.mobile-team-switch-status {
+  position: absolute;
+  right: -0.25rem;
+  bottom: -0.25rem;
+  display: inline-grid;
+  width: 1rem;
+  height: 1rem;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--surface);
+}
+.mobile-team-switcher {
+  display: flex;
+  height: 3.25rem;
+  min-height: 3.25rem;
+  flex: none;
+  align-items: center;
+  gap: 0.25rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0 0.5rem;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--surface);
+  scrollbar-width: none;
+}
+.mobile-team-switcher::-webkit-scrollbar { display: none; }
+.mobile-team-switch {
+  display: inline-grid;
+  width: 2.75rem;
+  height: 2.75rem;
+  min-width: 2.75rem;
+  flex: none;
+  place-items: center;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+}
+.mobile-team-switch.active { box-shadow: 0 0 0 2px var(--accent); }
+.mobile-team-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mobile-team-body { display: flex; min-height: 0; min-width: 0; flex: 1; }
+.mobile-team-pane { display: flex; min-width: 0; min-height: 0; flex: 1; }
+.mobile-team-pane > * { min-width: 0; min-height: 0; flex: 1; }
+.mobile-team-list {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 0.5rem 0.75rem 6rem;
+}
+.mobile-team-list-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--hairline);
+}
+.mobile-team-list-row {
+  display: flex;
+  min-height: 3.5rem;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 0.625rem;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  padding: 0.5rem 0.25rem;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mobile-team-list-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.mobile-team-row-more {
+  display: inline-grid;
+  width: 2.75rem;
+  height: 2.75rem;
+  flex: none;
+  place-items: center;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+.mobile-team-row-more:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.mobile-team-menu {
+  position: absolute;
+  top: calc(100% - 0.25rem);
+  right: 0.25rem;
+  z-index: 5;
+  display: grid;
+  min-width: 11rem;
+  padding: 0.25rem;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-menu, 0.625rem);
+  background: var(--raised);
+  box-shadow: var(--shadow-pop, 0 10px 28px -12px rgb(0 0 0 / 0.35));
+}
+.mobile-team-menu.is-header { top: calc(100% + 0.25rem); right: 0.25rem; }
+.mobile-team-menu button {
+  min-height: 2.75rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--fg);
+  padding: 0 0.625rem;
+  font: inherit;
+  font-size: 0.8125rem;
+  text-align: left;
+  cursor: pointer;
+}
+.mobile-team-menu button:hover { background: var(--fill-hover); }
+.mobile-team-menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.mobile-team-list-footer {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  padding: 0.5rem 0.75rem calc(0.5rem + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--hairline);
+  background: var(--surface);
+}
+.mobile-team-add {
+  display: inline-flex;
+  min-height: 2.75rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  border: 1px solid var(--hairline);
+  border-radius: 0.625rem;
+  background: var(--raised);
+  color: var(--fg);
+  padding: 0 0.75rem;
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mobile-team-add:disabled { opacity: 0.45; cursor: not-allowed; }
+.mobile-team-add:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.mobile-team-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.5rem;
+  padding: 1.5rem 0.25rem;
+}
+.mobile-team-empty h2 { margin: 0; font-size: 1.0625rem; font-weight: 650; }
+.mobile-team-empty p { margin: 0; color: var(--fg-muted); font-size: 0.8125rem; line-height: 1.5; }
+.mobile-team-empty small { color: var(--fg-muted); font-size: 0.6875rem; line-height: 1.4; }
+.mobile-team-primary,
+.mobile-team-secondary {
+  min-height: 2.75rem;
+  border-radius: 0.625rem;
+  padding: 0 0.875rem;
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mobile-team-primary { border: 0; background: var(--accent); color: var(--on-accent); }
+.mobile-team-primary:disabled { opacity: 0.45; cursor: not-allowed; }
+.mobile-team-secondary { border: 1px solid var(--hairline); background: var(--raised); color: var(--fg); }
+.mobile-team-primary:focus-visible,
+.mobile-team-secondary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mobile-team-no-agents {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  border: 1px solid var(--hairline);
+  border-radius: 0.5rem;
+  padding: 0.5rem 0.625rem;
+}
+.mobile-team-no-agents button {
+  min-height: 2.75rem;
+  border: 0;
+  background: transparent;
+  color: var(--accent-text, var(--accent));
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+.mobile-team-picker-page {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  padding: 0.5rem 0.75rem 1rem;
+}
+.mobile-team-picker-page > * { width: 100%; }
 </style>

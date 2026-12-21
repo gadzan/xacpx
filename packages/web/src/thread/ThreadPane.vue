@@ -30,6 +30,8 @@ import PluginSlot from "./PluginSlot.vue";
 import { timelinePart } from "../lib/turn-parts";
 import { forkOriginFor } from "../lib/topic-nav";
 import type { ThreadCommandSummary, ThreadComposerPayload } from "./types";
+import { dispatchTeamMembers, deriveMemberState, parseTeamMentions, teamMemberHandle, type TeamDispatch, type TeamMember, type TeamMemberState } from "./team-client";
+import { randomUuid } from "../lib/random-id";
 import { toSendAttachment } from "../lib/attachments";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 import { buildExportFilename, formatThreadMarkdown } from "./export-markdown";
@@ -37,13 +39,10 @@ import { displayInstanceName } from "./instance-name";
 import { avatarForThread, rememberThreadAvatar, threadAvatarMembers } from "../lib/bot-avatar-state";
 import { botDisabled, groupDescription } from "../lib/bot-group-api";
 import type { AvatarMember } from "../components/GroupAvatarStack.vue";
-import type { CompletionPeer } from "../lib/completion-registry";
+import type { CompletionMember, CompletionPeer } from "../lib/completion-registry";
 import { COMPLETION_PEER_KINDS, peerOfThread, peerThreadsFor } from "../lib/completion-peers";
 import BotSettingsDrawer from "../components/BotSettingsDrawer.vue";
-import { TEAM_HOST_KEY } from "./team-host";
-import { ensureTeamAvailability, teamAvailabilityFor } from "./team-availability";
 import { isSafeLocation } from "../lib/safe-session";
-import { isRemoteTeamThread } from "./team-model";
 import BotRemovalDialog from "../components/BotRemovalDialog.vue";
 import BotEmptyState from "../components/BotEmptyState.vue";
 import GroupSettingsDrawer from "../components/GroupSettingsDrawer.vue";
@@ -67,10 +66,14 @@ const props = withDefaults(defineProps<{
   shortcutActive?: boolean;
   /** Embedded panes (member tabs) already render their own compact header. */
   hideHeader?: boolean;
-  /** Embedded member panes never expose the Team entry again. */
-  teamEntry?: boolean;
+  /** Members of the Lead's transparent team; enables @ dispatch in the composer. */
+  teamMembers?: import("./team-client").TeamMember[];
+  /** Lead dispatch receipts rendered in place in the timeline. */
+  teamDispatches?: import("./team-client").TeamDispatch[];
+  /** Whether timeline receipts and @ team completion are active for this pane. */
+  teamLead?: boolean;
 }>(), {
-  teamEntry: true,
+  teamLead: false,
 });
 const emit = defineEmits<{
   "open-scheduled": [];
@@ -80,11 +83,11 @@ const emit = defineEmits<{
   removed: [scope: ThreadScope];
   split: [scope: ThreadScope];
   deleted: [scope: ThreadScope];
+  "inspect-team-dispatch": [dispatch: import("./team-client").TeamDispatch];
 }>();
 
 const store: ThreadEngine = props.store ?? useThreadStore();
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
-const openTeamInHost = inject(TEAM_HOST_KEY, null);
 const composerError = ref<string | null>(null);
 /** Turn whose failed-prompt retry is in flight; non-null blocks a second. */
 const retryingTurnId = ref<string | null>(null);
@@ -118,23 +121,6 @@ const copy = (en: string, zhText: string) => (zh.value ? zhText : en);
 const { t: i18nT } = useI18n();
 
 const pane = computed(() => store.pane(props.scope));
-/** Rescue/safe mode never probes Team availability or exposes Team entries. */
-const teamProbingDisabled = computed(() => (
-  pluginHost?.safeMode === true
-  || (typeof window !== "undefined" && isSafeLocation(
-    window.location.pathname,
-    new URLSearchParams(window.location.search).get("safe"),
-  ))
-));
-const teamEntryAvailable = computed(() => (
-  props.teamEntry !== false
-  && !teamProbingDisabled.value
-  && teamAvailabilityFor(props.scope.instanceId) === "available"
-  && !isRemoteTeamThread(pane.value?.thread, props.scope.instanceId)
-));
-watch(() => props.scope.instanceId, (instanceId) => {
-  if (instanceId && !teamProbingDisabled.value) void ensureTeamAvailability(store, instanceId, props.scope.threadId);
-}, { immediate: true });
 const switchError = computed(() => pane.value?.switchError ?? pane.value?.error ?? null);
 const commands = computed<ThreadCommandSummary[]>(() => store.commandsFor(props.scope.instanceId));
 const kind = computed(() => pane.value?.thread?.kind ?? "session");
@@ -236,6 +222,36 @@ const avatarMembers = computed<AvatarMember[]>(() => {
   const current = pane.value;
   return current?.thread ? threadAvatarMembers(current.thread, current.members, current.events) : [];
 });
+const teamCompletionMembers = computed<CompletionMember[]>(() => {
+  if (!props.teamLead) return [];
+  const members = props.teamMembers ?? [];
+  const zh = resolveThreadLocale(props.locale) === "zh";
+  const labels: Record<TeamMemberState, string> = {
+    needs_approval: zh ? "待审批" : "Needs approval",
+    failed: zh ? "异常" : "Failed",
+    running: zh ? "运行中" : "Running",
+    completed: zh ? "已完成" : "Completed",
+    idle: zh ? "空闲" : "Idle",
+  };
+  return members.map((member) => {
+    const scope = { instanceId: member.instanceId, threadId: member.memberThreadId };
+    const state = deriveMemberState(store, scope, props.teamDispatches ?? [], member.memberThreadId);
+    const thread = store.pane(scope)?.thread;
+    return {
+      id: member.memberThreadId,
+      teamMemberId: member.id,
+      name: member.label,
+      handle: teamMemberHandle(member, members),
+      profileId: member.kind === "worker" ? "Worker" : (zh ? "伙伴" : "Partner"),
+      avatar: thread ? avatarForThread(thread, store.pane(scope)?.events ?? []) : undefined,
+      driver: thread ? (thread.switchTarget?.agent ?? thread.executionDriver ?? store.driverForThread(thread, member.instanceId)) : null,
+      role: member.kind === "worker" ? "Worker" : (zh ? "伙伴" : "Partner"),
+      status: labels[state],
+      enabled: true,
+    };
+  });
+});
+
 const composerMembers = computed(() => (pane.value?.members ?? []).map((member) => {
   const avatar = avatarMembers.value.find((entry) => entry.id === member.id);
   return {
@@ -1028,6 +1044,24 @@ async function retryFailedTurn(payload: { turnId: string; draft: ThreadSendDraft
 async function send(payload: ThreadComposerPayload): Promise<void> {
   composerError.value = null;
   const text = payload.text.trim();
+  if (props.teamLead && (props.teamMembers ?? []).length > 0) {
+    const mentions = parseTeamMentions(text, props.teamMembers ?? []);
+    if (mentions.memberThreadIds.length > 0) {
+      try {
+        await dispatchTeamMembers(store, {
+          instanceId: props.scope.instanceId,
+          leadThreadId: props.scope.threadId,
+          memberThreadIds: mentions.memberThreadIds,
+          text: mentions.text,
+          requestId: randomUuid(),
+        });
+        await store.loadTimeline(props.scope).catch(() => undefined);
+      } catch (error) {
+        composerError.value = error instanceof Error ? error.message : String(error);
+      }
+      return;
+    }
+  }
   if (!payload.attachments?.length && text === "/compact") {
     // Exact, attachment-less `/compact` is native compaction — the same
     // request and state as the popover action. It must never fall through
@@ -1324,11 +1358,6 @@ function togglePersona(): void {
   showPersona.value = !showPersona.value;
 }
 
-function openTeam(): void {
-  if (!pane.value?.thread) return;
-  openTeamInHost?.(props.scope);
-}
-
 /** Group surfaces live in the shared drawer; they open once the parent is
  *  known to be a Group (see resolveParentKind). */
 function openGroupView(view: "members" | "policy" | "roundtable"): void {
@@ -1466,7 +1495,6 @@ function botRemoved(): void {
       :usage-source="usageSource"
       :group-topic="isGroupTopic"
       :group-unknown="kind === 'topic' && !parentResolved"
-      :team-available="teamEntryAvailable"
       @usage="toggleUsage"
       @switch="switchTo"
       @cancel-switch="cancelSwitch"
@@ -1481,7 +1509,6 @@ function botRemoved(): void {
       @worktree="openWorktree"
       @roundtable="openGroupView('roundtable')"
       @trace="openTrace()"
-      @team="openTeam"
       @export-markdown="exportMarkdown"
       @copy-markdown="copyMarkdown"
       :locale="locale"
@@ -1615,6 +1642,8 @@ function botRemoved(): void {
         :loading="pane?.timelineLoading ?? false"
         :loading-older="pane?.loadingOlder ?? false"
         :has-more="pane?.hasMore ?? false"
+        :team-members="teamLead ? (teamMembers ?? []) : []"
+        :team-dispatches="teamLead ? (teamDispatches ?? []) : []"
         :instance-name="(id) => store.instanceNameFor(id)"
         :can-open-scheduled="true"
         :shortcut-active="shortcutActive"
@@ -1632,6 +1661,7 @@ function botRemoved(): void {
         @fork="openFork($event)"
         @trace="openTrace($event)"
         @quote="composer?.insertQuote($event)"
+        @inspect-dispatch="emit('inspect-team-dispatch', $event)"
       />
     </div>
 
@@ -1669,6 +1699,7 @@ function botRemoved(): void {
       :store="store"
       :members="composerMembers"
       :peers="composerPeers"
+      :team-members="teamCompletionMembers"
       :queue="pane?.queue ?? []"
       :queue-paused="pane?.queuePaused ?? false"
       :events="pane?.events ?? []"

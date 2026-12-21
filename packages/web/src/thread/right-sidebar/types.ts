@@ -11,6 +11,8 @@ export type RightSidebarTabKind =
   | "background-tasks"
   | "side-chat"
   | "team-member"
+  /** The Lead conversation parked in the sidebar while a member takes the main pane. */
+  | "team-host"
   /** Legacy runtime kinds kept only until the host workbench moves to
    *  `team-member`; they are never registered, listed or restored. */
   | "team"

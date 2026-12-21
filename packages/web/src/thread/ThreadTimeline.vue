@@ -11,6 +11,8 @@ import TranscriptJumpLatest from "../components/TranscriptJumpLatest.vue";
 import SelectionQuoteButton from "../components/SelectionQuoteButton.vue";
 import FindInThreadBar from "../components/FindInThreadBar.vue";
 import PluginTimelineCard from "../components/PluginTimelineCard.vue";
+import TeamDispatchReceipt from "./right-sidebar/tabs/TeamDispatchReceipt.vue";
+import type { TeamDispatch, TeamMember } from "./team-client";
 import type { AvatarMember } from "../components/GroupAvatarStack.vue";
 import { avatarForThread } from "../lib/bot-avatar-state";
 import { timelinePart, turnPartsFromEvents, type TurnPartView } from "../lib/turn-parts";
@@ -74,6 +76,9 @@ const props = withDefaults(defineProps<{
   /** The current thread's real pending switch, anchored to its switch.set
    *  event seq. Rendered on that existing boundary, or as a matching fallback
    *  divider when no timeline boundary is available. */
+  /** Lead team members/dispatches: receipts render in the Lead timeline. */
+  teamMembers?: TeamMember[];
+  teamDispatches?: TeamDispatch[];
   pendingSwitch?: {
     target: ThreadSwitchTarget;
     revision: number;
@@ -90,6 +95,8 @@ const props = withDefaults(defineProps<{
   retryingTurnId: null,
   activeTurnId: null,
   pendingSwitch: null,
+  teamMembers: () => [],
+  teamDispatches: () => [],
 });
 
 const emit = defineEmits<{
@@ -100,11 +107,14 @@ const emit = defineEmits<{
   retry: [payload: { turnId: string; draft: ThreadSendDraft }];
   "open-scheduled": [];
   "cancel-switch": [revision: number];
+  "inspect-dispatch": [dispatch: TeamDispatch];
 }>();
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const adapter = computed(() => pluginHost?.adapterFor(props.kind) ?? adapterFor(props.kind));
 const t = (key: Parameters<typeof threadText>[0]) => threadText(key, resolveThreadLocale(props.locale));
 const threadAvatar = computed(() => props.thread ? avatarForThread(props.thread, props.events) : undefined);
+const dispatchById = computed(() => new Map(props.teamDispatches.map((dispatch) => [dispatch.id, dispatch])));
+const memberById = computed(() => new Map(props.teamMembers.map((member) => [member.memberThreadId, member])));
 const scrollEl = ref<HTMLElement | null>(null);
 const atBottom = ref(true);
 const unread = ref(0);
@@ -187,6 +197,10 @@ interface TimelineRow {
   /** Own rows dispatched by the scheduler (metadata.source), computed once
    *  at row-build time like `collapsible`; drives the origin badge. */
   schedulerSourced?: boolean;
+  /** Dispatch receipts anchored under this user message. */
+  dispatchIds?: string[];
+  /** A member-session message routed from the Lead. */
+  fromLead?: boolean;
 }
 
 function memberForEvent(event: ThreadEvent): AvatarMember | undefined {
@@ -204,7 +218,32 @@ function payload(event: ThreadEvent): Record<string, unknown> {
 function messageText(event: ThreadEvent): string { return typeof payload(event).text === "string" ? payload(event).text as string : ""; }
 function messageSpeaker(event: ThreadEvent): string | undefined {
   const value = payload(event).speaker ?? payload(event).author;
-  return typeof value === "string" && value ? value : undefined;
+  if (typeof value === "string" && value) return value;
+  const metadata = payload(event).metadata;
+  const meta = typeof metadata === "object" && metadata !== null && !Array.isArray(metadata)
+    ? metadata as Record<string, unknown>
+    : {};
+  const speaker = meta.speaker;
+  if (typeof speaker === "string" && speaker) return speaker;
+  if (speaker && typeof speaker === "object" && !Array.isArray(speaker)) {
+    const label = (speaker as Record<string, unknown>).label;
+    if (typeof label === "string" && label) return label;
+  }
+  return undefined;
+}
+function messageFromLead(event: ThreadEvent): boolean {
+  if (event.kind !== "message") return false;
+  const metadata = payload(event).metadata;
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return false;
+  const fromLead = (metadata as Record<string, unknown>).fromLead;
+  return Boolean(fromLead && typeof fromLead === "object" && !Array.isArray(fromLead));
+}
+function messageDispatchIds(event: ThreadEvent): string[] {
+  if (event.kind !== "message") return [];
+  const metadata = payload(event).metadata;
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return [];
+  const ids = (metadata as Record<string, unknown>).teamDispatchIds;
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string" && id.length > 0) : [];
 }
 /** Scheduler-sourced user messages collapse at the tighter threshold and
  *  carry the origin badge. The kernel stamps
@@ -279,6 +318,10 @@ function messageOwn(event: ThreadEvent): boolean {
   // `turns.send` persists the human message without a role, member or speaker:
   // `{ kind: "message", payload: { text, metadata } }`.
   if (event.kind !== "message") return false;
+  const metadata = value.metadata && typeof value.metadata === "object" && !Array.isArray(value.metadata)
+    ? value.metadata as Record<string, unknown>
+    : {};
+  if (metadata.speaker !== undefined) return false;
   if (event.memberId !== undefined || value.memberId !== undefined || value.speaker !== undefined || value.author !== undefined) return false;
   return !["assistant", "agent", "bot", "system"].includes(typeof value.role === "string" ? value.role : "");
 }
@@ -572,6 +615,8 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
           collapsible,
           ...(measure ? { collapseMeasure: measure } : {}),
           schedulerSourced: messageSchedulerSourced(effectiveEvent),
+          ...(messageDispatchIds(effectiveEvent).length ? { dispatchIds: messageDispatchIds(effectiveEvent) } : {}),
+          ...(messageFromLead(effectiveEvent) ? { fromLead: true } : {}),
           ...(revisedText !== undefined ? { edited: true } : {}),
         });
         hasConversation = true;
@@ -671,6 +716,8 @@ const rows = computed(() => {
   void measuredRevision.value;
   return rowsFor(props.events);
 });
+const linkedDispatchIds = computed(() => new Set(rows.value.flatMap((row) => row.dispatchIds ?? [])));
+const unlinkedDispatches = computed(() => props.teamDispatches.filter((dispatch) => !linkedDispatchIds.value.has(dispatch.id)));
 
 function pendingFor(row: TimelineRow): { revision: number; busy: boolean; running: boolean } | null {
   const pending = props.pendingSwitch;
@@ -1648,6 +1695,11 @@ onBeforeUnmount(() => {
                 class="timeline-user-bubble relative min-w-0 max-w-full rounded-2xl rounded-br-[4px] border border-accent/20 bg-accent-soft px-3.5 py-2 text-sm leading-[1.6] text-fg shadow-press"
                 data-test="timeline-user-bubble"
               >
+                <span
+                  v-if="row.fromLead === true"
+                  class="timeline-from-lead"
+                  data-test="team-from-lead-marker"
+                >{{ String(locale ?? '').toLowerCase().startsWith('zh') ? '来自 Lead' : 'From Lead' }}</span>
                 <template v-if="row.own && row.schedulerSourced === true">
                   <button
                     v-if="canOpenScheduled"
@@ -1852,6 +1904,20 @@ onBeforeUnmount(() => {
                 </div>
               </template>
             </TranscriptRow>
+            <div
+              v-if="row.dispatchIds?.length"
+              class="timeline-dispatch-list"
+              data-test="timeline-dispatch-list"
+            >
+              <TeamDispatchReceipt
+                v-for="dispatchId in row.dispatchIds"
+                :key="dispatchId"
+                :dispatch="dispatchById.get(dispatchId)!"
+                :member="memberById.get(dispatchById.get(dispatchId)?.memberThreadId ?? '') ?? null"
+                :locale="locale"
+                @inspect="emit('inspect-dispatch', $event)"
+              />
+            </div>
             <AgentSwitchDivider
               v-else-if="row.display === 'switch' && switchTarget(row.event)"
               :to="switchTarget(row.event)!"
@@ -1899,6 +1965,20 @@ onBeforeUnmount(() => {
           </PluginSlot>
         </li>
       </ol>
+      <div
+        v-if="unlinkedDispatches.length"
+        class="timeline-dispatch-list is-detached"
+        data-test="timeline-dispatch-list"
+      >
+        <TeamDispatchReceipt
+          v-for="dispatch in unlinkedDispatches"
+          :key="dispatch.id"
+          :dispatch="dispatch"
+          :member="memberById.get(dispatch.memberThreadId) ?? null"
+          :locale="locale"
+          @inspect="emit('inspect-dispatch', $event)"
+        />
+      </div>
       <div v-if="pendingFallback" class="thread-timeline-pending" data-test="timeline-pending-switch">
         <AgentSwitchDivider
           :to="pendingFallback.target"
@@ -2429,4 +2509,32 @@ button.timeline-scheduler-origin:focus-visible { outline: none; box-shadow: 0 0 
   .timeline-work-divider { transition: none; }
   .timeline-work-chevron { transition: none; }
 }
+
+.timeline-from-lead {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  margin-bottom: 0.25rem;
+  border: 1px solid var(--hairline);
+  border-radius: 0.375rem;
+  background: var(--raised);
+  color: var(--fg-muted);
+  padding: 0.0625rem 0.375rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.timeline-dispatch-list {
+  display: flex;
+  width: 100%;
+  max-width: 100%;
+  flex-direction: column;
+  gap: 0.375rem;
+  margin-top: 0.375rem;
+}
+.timeline-dispatch-list.is-detached {
+  margin: 0.5rem 0 0;
+  padding: 0 1rem;
+}
+
 </style>

@@ -37,7 +37,7 @@ Every call uses one request and one response:
 
 Paged results use `{ items, nextCursor? }`; timeline results use `{ events, nextSeq?, hasMore, clearEpoch, revision }`.
 
-## 3. The 44 core RPCs
+## 3. The 56 core RPCs
 
 ### 3.1 Threads (10)
 
@@ -56,7 +56,7 @@ Paged results use `{ items, nextCursor? }`; timeline results use `{ events, next
 
 `switchTarget` rules: a model or effort change keeps the current execution machine; an explicit switch back to the owner sends `executionInstanceId = ownerInstanceId`; New Session / New Bot on this machine may omit it.
 
-### 3.2 Turns (7)
+### 3.2 Turns (13)
 
 | RPC | Input (essentials) | Output / behavior |
 |---|---|---|
@@ -129,7 +129,20 @@ Enums: `routing` is `lead | automatic | manual`; `collaboration` is `none | roun
 
 Terminal output and desktop frames arrive on realtime streams, not as RPC responses.
 
-### 3.9 Plugins and settings (4)
+### 3.9 Team (6)
+
+| RPC | Input | Output |
+|---|---|---|
+| `team.members.list` | `instanceId`, `leadThreadId` | `{ members, dispatches }` for one local Lead thread |
+| `team.members.create` | `instanceId`, `leadThreadId`, `label?`, `agent?`, `model?`, `effort?` | Creates a visible worker session thread in the Lead workspace and adds it |
+| `team.members.attach` | `instanceId`, `leadThreadId`, `memberThreadId`, `label?` | Attaches an existing local session/direct conversation; refuses a thread bound to another Lead |
+| `team.members.detach` | `instanceId`, `leadThreadId`, `memberThreadId`, `stopActiveTurn?` | Removes membership only; conversation and history stay |
+| `team.members.dispatch` | `instanceId`, `leadThreadId`, `memberThreadIds`, `text`, `requestId` | Creates or replays directed dispatch receipts; idempotent per `(instanceId, requestId)`, writes one annotated Lead `message` event per new request |
+| `team.dispatches.list` | `instanceId`, `leadThreadId`, `limit?` | Recent dispatch receipts for the Lead thread |
+
+Team state belongs to the core `team` Cordis service (`src/kernel/team/team-service.ts`); there is no team plugin or hidden internal execution thread. Members are real visible `session` threads. Dispatch receipts update in place and are broadcast as `team.dispatch.updated` on the Lead thread.
+
+### 3.10 Plugins and settings (4)
 
 | RPC | Input | Output |
 |---|---|---|
@@ -157,6 +170,7 @@ Auth is token/cookie based. On Relay, the account scope is resolved from the ses
 | `runtime.status` | Instance presence, health, or connector state |
 | `terminal.output` | Terminal bytes/replay chunks |
 | `plugin.changed` | A plugin was enabled, disabled, or reconfigured |
+| `team.dispatch.updated` | A team dispatch receipt changed status on a Lead thread |
 
 Clients resume from the last seen seq/event id. `threads.timeline.get` with `afterSeq` backfills any gap after a reconnect.
 

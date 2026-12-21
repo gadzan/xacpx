@@ -634,6 +634,11 @@ export class TeamService extends Service implements TeamToolsHost {
 
   private async dispatchRpc(input: CoreRpcInput<"team.members.dispatch">): Promise<CoreRpcOutput<"team.members.dispatch">> {
     const instanceId = this.requireRequestInstance(input.instanceId);
+    const requestId = input.requestId.trim();
+    const hadRequest = this.withDb((db) => Boolean(db.get<{ id: string }>(
+      "SELECT id FROM team_dispatches WHERE lead_thread_id = ? AND request_id = ? LIMIT 1",
+      [input.leadThreadId, requestId],
+    )));
     const result = await this.dispatchMembers({
       instanceId,
       leadThreadId: input.leadThreadId,
@@ -642,6 +647,25 @@ export class TeamService extends Service implements TeamToolsHost {
       requestId: input.requestId,
       source: "user_mention",
     });
+    if (!hadRequest && result.length > 0) {
+      try {
+        const event = this.withDb((db) => appendEvent(db, input.leadThreadId, {
+          kind: "message",
+          actor: "human",
+          payload: {
+            text: input.text.trim(),
+            metadata: {
+              source: "team-dispatch",
+              teamDispatchRequestId: requestId,
+              teamDispatchIds: result.map((dispatch) => dispatch.id),
+            },
+          },
+        }), "immediate");
+        emitThreadEvent(this.ctx, instanceId, toRpcEvent(event));
+      } catch (error) {
+        this.ctx.logger.debug(error);
+      }
+    }
     return { dispatches: result };
   }
 

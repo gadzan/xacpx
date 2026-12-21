@@ -14,6 +14,12 @@ export interface CompletionMember {
   driver?: string | null;
   role?: string;
   enabled?: boolean;
+  /** Team member live state label when this member is a transparent-team participant. */
+  status?: string;
+  /** Stable insertion handle reserved for this team member. */
+  handle?: string;
+  /** Present only for transparent-team members. */
+  teamMemberId?: string;
 }
 
 /** Another conversation on the same instance that this composer can address
@@ -44,6 +50,8 @@ export interface CompletionContext {
   members?: readonly CompletionMember[];
   /** Addressable conversations on this instance, offered after group members. */
   peers?: readonly CompletionPeer[];
+  /** Visible members of the Lead's transparent team; offered first on @. */
+  teamMembers?: readonly CompletionMember[];
   [key: string]: unknown;
 }
 
@@ -321,6 +329,51 @@ export class CompletionRegistry {
             trailingSpace: true,
           };
         });
+      },
+    });
+    // Transparent-team members are the first @ targets on a Lead conversation:
+    // choosing one routes the message through team.members.dispatch instead of
+    // adding a normal group mention to the Lead's own prompt.
+    this.register(BUILTIN_OWNER, {
+      id: "team-members",
+      trigger: "@",
+      priority: 15,
+      provide: (query, context) => {
+        const needle = trimTrigger(query.query, "@").trim().toLowerCase();
+        const zh = typeof context.locale === "string" && context.locale.toLowerCase().startsWith("zh");
+        const seenNames = new Map<string, number>();
+        const members = context.teamMembers ?? [];
+        for (const member of members) {
+          const name = (member.name ?? member.profileId ?? member.id).trim();
+          seenNames.set(name, (seenNames.get(name) ?? 0) + 1);
+        }
+        return members
+          .filter((member) => {
+            if (member.enabled === false) return false;
+            if (!needle) return true;
+            const fields = [member.name, member.handle, member.profileId, member.id, member.status]
+              .filter((value): value is string => typeof value === "string" && value.length > 0)
+              .map((value) => value.toLowerCase());
+            return fields.some((value) => value.startsWith(needle) || value.includes(needle));
+          })
+          .slice(0, 24)
+          .map((member) => {
+            const name = (member.name ?? member.profileId ?? member.id).trim();
+            const duplicate = (seenNames.get(name) ?? 0) > 1;
+            const handle = member.handle || name.replace(/[^a-zA-Z0-9_.-]+/g, "-");
+            return {
+              id: `team-member:${member.teamMemberId ?? member.id}`,
+              label: `@${name}`,
+              insert: `@${handle}`,
+              kind: "member" as const,
+              badge: member.status,
+              description: duplicate ? handle : undefined,
+              detail: duplicate ? handle : member.profileId,
+              member,
+              data: { teamMemberId: member.teamMemberId, handle },
+              trailingSpace: true,
+            };
+          });
       },
     });
     // Peers sit below the group members (priority -10): inside a Group or Topic

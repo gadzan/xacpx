@@ -2,16 +2,10 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { AlertCircle, CheckCircle2, Info, X } from "lucide-vue-next";
 import type { RealtimeEvent } from "@ganglion/xacpx-relay-protocol";
+import type { TeamDispatch, TeamDispatchStatus } from "../thread/team-client";
 import type { ThreadScope, ThreadEngine } from "../thread/store";
 import { scopeKey } from "../thread/store";
 import type { PluginToast, PluginUIHost } from "../thread/plugin-ui";
-import {
-  readTeamTurnMarker,
-  teamBatchSeenKey,
-  teamBatchToastKey,
-  teamBatchToastMessage,
-  type TeamReportMarker,
-} from "../thread/team-notifications";
 
 type ToastQueue = Pick<PluginUIHost, "toasts" | "toast" | "dismissToast" | "runToastAction">;
 type Tone = NonNullable<PluginToast["tone"]>;
@@ -24,15 +18,30 @@ const props = withDefaults(defineProps<{
   sidebarOpen?: boolean;
   sidebarWidth?: number;
   hideTeamToasts?: boolean;
-}>(), { locale: "en", activeScope: null, sidebarOpen: false, sidebarWidth: 0, hideTeamToasts: false });
+  /** Lead scope key when its team surface is currently visible. */
+  activeTeamLeadKey?: string;
+  /** Member threads of the visible team, so their turns never double-notify. */
+  activeTeamMemberIds?: string[];
+  /** All member threads of the active Lead team. */
+  teamMemberThreadIds?: string[];
+}>(), {
+  locale: "en",
+  activeScope: null,
+  sidebarOpen: false,
+  sidebarWidth: 0,
+  hideTeamToasts: false,
+  activeTeamLeadKey: "",
+  activeTeamMemberIds: () => [],
+  teamMemberThreadIds: () => [],
+});
 const emit = defineEmits<{
   "open-scope": [scope: ThreadScope];
-  "open-team": [payload: { scope: ThreadScope; goalId: string; batchSeq: number }];
+  "open-team": [payload: { scope: ThreadScope; memberThreadId?: string; target?: "approval" | "error" | "member" }];
 }>();
 
 const zh = computed(() => props.locale.startsWith("zh"));
 const dismissLabel = computed(() => (zh.value ? "关闭通知" : "Dismiss notification"));
-const isTeamToast = (toast: PluginToast): boolean => toast.key?.startsWith("team-batch:") === true;
+const isTeamToast = (toast: PluginToast): boolean => toast.key?.startsWith("team-summary:") === true;
 const visible = computed(() => props.host.toasts.value.filter((toast) => !isTeamToast(toast)).slice(-4));
 const composerInset = ref(0);
 const normalClearance = ref(0);
@@ -81,18 +90,69 @@ function push(text: string, tone: Tone, scope: ThreadScope): void {
     },
   });
 }
-function pushTeamReport(scope: ThreadScope, marker: TeamReportMarker): void {
-  props.host.toast(teamBatchToastMessage(marker, zh.value), {
-    key: teamBatchToastKey(scope.instanceId, marker),
-    tone: marker.outcome === "failed" ? "error" : "success",
+interface TeamSummaryMember {
+  status: TeamDispatchStatus;
+  dispatchId: string;
+  memberThreadId: string;
+  updatedAt: string;
+}
+const teamSummaries = new Map<string, Map<string, TeamSummaryMember>>();
+const summarySeen = new Set<string>();
+const TERMINAL_DISPATCH = new Set<TeamDispatchStatus>(["completed", "failed", "stopped"]);
+
+function dispatchRecord(value: unknown): TeamDispatch | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const candidate = value as Partial<TeamDispatch>;
+  if (typeof candidate.id !== "string" || typeof candidate.leadThreadId !== "string"
+    || typeof candidate.memberThreadId !== "string" || typeof candidate.status !== "string") return null;
+  if (!["delivered", "running", "needs_approval", "completed", "failed", "stopped"].includes(candidate.status)) return null;
+  return candidate as TeamDispatch;
+}
+
+function summaryMemberLabel(dispatch: TeamDispatch): string {
+  const scope = { instanceId: dispatch.instanceId, threadId: dispatch.memberThreadId };
+  const fromThread = threadTitle(scope);
+  return fromThread && fromThread !== dispatch.instanceId ? fromThread : (zh.value ? "成员" : "Member");
+}
+
+function pushTeamSummary(leadScope: ThreadScope, member: TeamSummaryMember, dispatch: TeamDispatch): void {
+  const key = `team-summary:${scopeKey(leadScope)}`;
+  const map = teamSummaries.get(key) ?? new Map<string, TeamSummaryMember>();
+  const existing = map.get(member.memberThreadId);
+  if (existing && TERMINAL_DISPATCH.has(existing.status) && !TERMINAL_DISPATCH.has(member.status)) return;
+  if (existing && existing.dispatchId === member.dispatchId && existing.status === member.status) return;
+  map.set(member.memberThreadId, member);
+  teamSummaries.set(key, map);
+  const entries = [...map.values()];
+  const need = entries.filter((entry) => entry.status === "needs_approval" || entry.status === "failed");
+  const completed = entries.filter((entry) => entry.status === "completed");
+  if (need.length === 0 && completed.length === 0) return;
+  const singleNeed = need.length === 1 ? (() => {
+    const only = need[0]!;
+    const label = only.memberThreadId === member.memberThreadId
+      ? summaryMemberLabel(dispatch)
+      : (zh.value ? "成员" : "Member");
+    if (only.status === "failed") return zh.value ? `${label} 异常` : `${label} failed`;
+    return zh.value ? `${label} 待审批` : `${label} needs approval`;
+  })() : "";
+  const parts: string[] = [];
+  if (need.length > 0) parts.push(singleNeed || (zh.value ? `${need.length} 位成员需处理` : `${need.length} members need attention`));
+  if (completed.length > 0) parts.push(zh.value ? `${completed.length} 位完成` : `${completed.length} completed`);
+  const text = `${parts.join(" · ")} · ${zh.value ? "查看" : "View"}`;
+  const focus = need[0] ?? completed[0] ?? member;
+  const target = focus.status === "needs_approval" ? "approval" : focus.status === "failed" ? "error" : "member";
+  props.host.toast(text, {
+    key,
+    tone: entries.some((entry) => entry.status === "failed") ? "error" : "info",
     duration: 8_000,
-    scope,
+    scope: leadScope,
     action: {
       label: zh.value ? "查看" : "View",
-      run: () => emit("open-team", { scope, goalId: marker.goalId, batchSeq: marker.batchSeq }),
+      run: () => emit("open-team", { scope: leadScope, memberThreadId: focus.memberThreadId, target }),
     },
   });
 }
+
 function isActive(scope: ThreadScope): boolean {
   return props.activeScope ? scopeKey(scope) === scopeKey(props.activeScope) : false;
 }
@@ -104,26 +164,32 @@ function onThreadEvent(event: Extract<RealtimeEvent, { type: "thread.event" }>):
   const payload = payloadRecord(event.event.payload);
   const kind = String((event.event as { kind?: unknown }).kind ?? "");
   const action = typeof payload.action === "string" ? payload.action : kind;
+  if (action === "team.dispatch.updated") {
+    const dispatch = dispatchRecord(payload.dispatch);
+    if (!dispatch) return;
+    if (dispatch.status !== "needs_approval" && !TERMINAL_DISPATCH.has(dispatch.status)) return;
+    const leadScope = { instanceId: dispatch.instanceId, threadId: dispatch.leadThreadId };
+    if (props.hideTeamToasts) return;
+    if (isActive(leadScope)) return;
+    if (props.activeTeamLeadKey && props.activeTeamLeadKey === scopeKey(leadScope)) return;
+    const seenKey = `team-dispatch:${dispatch.id}:${dispatch.status}`;
+    if (summarySeen.has(seenKey)) return;
+    summarySeen.add(seenKey);
+    if (summarySeen.size > 300) summarySeen.delete(summarySeen.values().next().value!);
+    pushTeamSummary(leadScope, {
+      status: dispatch.status,
+      dispatchId: dispatch.id,
+      memberThreadId: dispatch.memberThreadId,
+      updatedAt: dispatch.updatedAt ?? "",
+    }, dispatch);
+    return;
+  }
   if (action !== "turn.settled" && action !== "turn.failed") return;
   if (payload.turnTerminal !== true) return;
   const turnStatus = typeof payload.turnStatus === "string" ? payload.turnStatus : "";
   if (turnStatus !== "completed" && turnStatus !== "failed") return;
-  const team = readTeamTurnMarker(payload);
-  if (team.present) {
-    const marker = team.marker;
-    if (!marker || marker.kind === "task") return;
-    if (event.threadId !== marker.leadThreadId) return;
-    const targetKey = teamBatchToastKey(event.instanceId, marker);
-    if (marker.batchSeq < (latestBatch.get(targetKey) ?? 0)) return;
-    const summaryKey = teamBatchSeenKey(event.instanceId, marker);
-    if (seen.has(summaryKey)) return;
-    remember(summaryKey);
-    rememberBatch(targetKey, marker.batchSeq);
-    if (isActive(scope)) return;
-    pushTeamReport(scope, marker);
-    return;
-  }
   if (payload.threadInternal === true) return;
+  if (props.teamMemberThreadIds.includes(event.threadId)) return;
   if (isActive(scope)) return;
   const key = `turn:${event.instanceId}:${event.threadId}:${event.event.turnId ?? event.event.seq}`;
   if (seen.has(key)) return;
@@ -318,11 +384,11 @@ onBeforeUnmount(() => {
       <Transition name="global-toast" :css="!teamImmediateHide">
         <div
           v-if="teamToast"
-          :key="'team-batch-slot'"
-          class="global-toast is-team-batch"
+          :key="'team-summary-slot'"
+          class="global-toast is-team-summary"
           :class="`is-${teamToast.tone ?? 'info'}`"
           data-test="global-toast"
-          data-team-batch="true"
+          data-team-summary="true"
         >
           <span class="global-toast-icon" data-test="global-toast-icon" aria-hidden="true">
             <CheckCircle2 v-if="teamToast.tone === 'success'" :size="15" />
@@ -373,7 +439,7 @@ onBeforeUnmount(() => {
   max-width: calc(100vw - 1.5rem);
   z-index: 96;
 }
-.global-toast.is-team-batch .global-toast-message {
+.global-toast.is-team-summary .global-toast-message {
   font-weight: 550;
 }
 .global-toast {

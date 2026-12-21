@@ -31,18 +31,29 @@ const props = withDefaults(defineProps<{
   members?: AvatarMember[];
   /** Per-conversation activity; connection status above describes the instance. */
   activity?: "idle" | "running" | "pending";
-  /** Confirmed team plugin availability; hides the entry when false. */
+  /** Team entry is available for this conversation. */
   teamAvailable?: boolean;
+  /** Any member running or waiting for approval. */
   teamEnabled?: boolean;
-}>(), { locale: "en", pageIndex: 0, pageCount: 1, inboxCount: 0, backDisabled: false, home: false, status: "online", activity: "idle", teamAvailable: false, teamEnabled: false });
+  /** Aggregate member state text. */
+  teamStatus?: string;
+  /** Count shown in the aggregate state badge. */
+  teamCount?: number;
+  /** Why the team entry is disabled, when it is. */
+  teamDisabledReason?: string;
+}>(), { locale: "en", pageIndex: 0, pageCount: 1, inboxCount: 0, backDisabled: false, home: false, status: "online", activity: "idle", teamAvailable: false, teamEnabled: false, teamStatus: "", teamCount: 0, teamDisabledReason: "" });
 const emit = defineEmits<{ back: []; "quick-switch": []; search: []; inbox: []; more: []; team: [] }>();
 const zh = computed(() => props.locale.startsWith("zh"));
 const pageLabel = computed(() => props.pageCount > 1 ? `${props.pageIndex + 1} / ${props.pageCount}` : "");
 const disabledMembers = computed(() => (props.members ?? []).filter((member) => member.enabled === false || member.retired === true).length);
 const labels = computed(() => zh.value
-  ? { back: "返回", switch: "快速切换会话", search: "快速跳转", inbox: "待你处理", more: "更多操作", team: "团队", ready: "团队 · 就绪", off: "团队 · 已退出", running: "正在运行", pending: "等待确认" }
-  : { back: "Back", switch: "Quick switch conversation", search: "Quick jump", inbox: "Needs you", more: "More actions", team: "Team", ready: "Team · Ready", off: "Team · Off", running: "Running", pending: "Needs confirmation" });
-const teamStateLabel = computed(() => (props.teamEnabled ? labels.value.ready : labels.value.off));
+  ? { back: "返回", switch: "快速切换会话", search: "快速跳转", inbox: "待你处理", more: "更多操作", team: "团队", ready: "团队", off: "团队", running: "正在运行", pending: "等待确认" }
+  : { back: "Back", switch: "Quick switch conversation", search: "Quick jump", inbox: "Needs you", more: "More actions", team: "Team", ready: "Team", off: "Team", running: "Running", pending: "Needs confirmation" });
+const teamStateLabel = computed(() => {
+  if (props.teamDisabledReason) return props.teamDisabledReason;
+  const state = props.teamStatus || (props.teamEnabled ? labels.value.running : "");
+  return [labels.value.team, state].filter(Boolean).join(" · ");
+});
 const activityLabel = computed(() => props.activity === "running" ? labels.value.running : labels.value.pending);
 </script>
 
@@ -157,11 +168,17 @@ const activityLabel = computed(() => props.activity === "running" ? labels.value
           :class="{ 'is-active': teamEnabled }"
           data-test="mobile-team-open"
           :data-team-mode="teamEnabled ? 'ready' : 'off'"
+          :data-team-state="teamStatus || undefined"
           :aria-label="teamStateLabel"
           :title="teamStateLabel"
           :aria-pressed="teamEnabled"
+          :disabled="Boolean(teamDisabledReason)"
           @click="emit('team')"
-        ><UsersRound :size="19" aria-hidden="true" /></button>
+        >
+          <UsersRound :size="19" aria-hidden="true" />
+          <span v-if="teamCount > 0" class="mobile-session-team-count" data-test="mobile-team-count" aria-hidden="true">{{ teamCount }}</span>
+          <span v-else-if="teamEnabled" class="mobile-session-team-dot" data-test="mobile-team-dot" aria-hidden="true" />
+        </button>
         <button
           type="button"
           class="glass-control mobile-session-circle"
@@ -350,6 +367,34 @@ const activityLabel = computed(() => props.activity === "running" ? labels.value
   justify-content: flex-end;
   gap: 0.25rem;
   pointer-events: none;
+}
+.mobile-session-team { position: relative; }
+.mobile-session-team-dot {
+  position: absolute;
+  top: 0.55rem;
+  right: 0.55rem;
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 999px;
+  background: rgb(var(--c-warn, 217 119 6));
+  box-shadow: 0 0 0 2px var(--bg);
+}
+.mobile-session-team.is-active .mobile-session-team-dot { background: rgb(var(--c-run, 34 197 94)); }
+.mobile-session-team-count {
+  position: absolute;
+  top: 0.1rem;
+  right: 0.1rem;
+  display: grid;
+  min-width: 1.05rem;
+  height: 1.05rem;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--fg);
+  color: var(--bg);
+  padding: 0 0.2rem;
+  font-size: 0.5625rem;
+  font-weight: 700;
+  line-height: 1;
 }
 .mobile-session-team.is-active {
   background: color-mix(in srgb, var(--accent) 12%, transparent);

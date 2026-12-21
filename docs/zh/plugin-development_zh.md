@@ -321,46 +321,34 @@ await client.rpc("plugins.set", { pluginId: "plugin-memory", enabled: false });
 
 新 ID 也是 Agent 现场重写 Bot 的路径：让它在 Direct Thread 中生成 block，用 `plugin_install_local` 以新 id 安装、启用、测试，并保留官方插件作为回滚。Agent 不能通过市场安装或卸载官方 ID，因此一次造插件流程不会毁掉内置行为。
 
-#### 团队模式插件与目标执行项目
+#### 透明团队内核服务
 
-`plugin-team-mode` 是官方默认启用的 Plugin Host 条目（RPC 前缀 `plugin.team.*`；可用 `plugins.set({ pluginId: "plugin-team-mode", enabled: false })` 停用）。它负责团队目标、角色/计划与宿主专用执行服务；新的可信计划批次写入后会异步触发该服务（宿主可显式关闭）。它自身不注册 MCP 工具（受限团队计划工具属于计划协调器）。满足条件的公共项目 Lead 会话默认就绪（`teamMode !== false`，零开关）；只有显式 `settings.teamMode: false` 才收回工具并关闭写入。可选 `thread.settings.teamRoster`（最多 8 项 `{ id, title, responsibility, templateId?, memberId? }`，复用 team-plan 的 ID/长度/纯数据校验）只作为简洁成员表注入 Lead 的每轮临时上下文，绝不写入对话正文、会话记录、目标或日志。落库角色时优先采用名单中显式且合法的 `memberId` 绑定（`ensureGoal` 重新校验已启用非 observer 成员，项目/cwd/权限门禁照旧严格）；非法绑定被丢弃。
+团队协作是内核服务，不是插件。注册在 `src/kernel/team/team-service.ts` 的 Cordis 服务负责本地 Lead 线程的团队成员关系与任务派发；不再有 `plugin-team-mode` 条目、团队目标/计划/流程存储或隐藏的内部执行会话：每个团队成员都是真实可见的 `session` 线程，拥有自己的时间线、agent 与工作区。
 
-- `plugin.team.goal.ensure { instanceId, leadThreadId, goalKey, title?, workspaceId?, roles? }` 返回 `{ goal, created }`。目标 ID 由 `(instanceId, leadThreadId, goalKey)` 派生；同键重复提交返回已保存的目标、角色、执行项目与会话（`created: false`），重启后亦然；同名但不同键是另一个目标。对已有目标显式传入不同的 `workspaceId` 会以 `goal-project-conflict` 拒绝。
-- `plugin.team.goal.get { instanceId, goalId }` 返回 `{ goal }`；`plugin.team.goal.list { instanceId, leadThreadId?, limit? }` 返回 `{ goals }`。
-- `plugin.team.templates.list { instanceId }` 返回内置角色模板 `templates`（`developer`、`reviewer`、`tester`、`researcher`、`designer`、`release`，含双语 `name`/`title`/`description`/`responsibility` 与 `readOnly`）与预设队形 `presets`（`standard-dev`：developer+reviewer+tester；`fast-pair`：developer+reviewer，各带 `roleIds` 与详细 `roles`）。`reviewer` 的 `readOnly: true` 是给 Lead 的角色职责指引与模板元数据，不是独立的权限沙箱或降权：实际执行权限仍由宿主线程与运行时策略控制。`roles` 与 `formations` 为对应别名；仅限本地实例且不产生写入。
-- `plugin.team.goal.progress { instanceId, goalId }` 返回 `{ progress: { goalId, batches: [...] } }`。批次按不透明的 `batchSeq` 排序，只含 `status`（`planned` / `running` / `completed` / `failed`）、`submittedAt`、每任务 `status` 与有界 `resultSummary`/`error`，以及批次 `reportStatus`（`pending` / `reported` / `unreturned` 及 outcome/reason）。它不写状态，省略 `leadThreadId`、`goalKey`、`title` 与批次 `source`，确保真实 Lead/内部线程与 turn id 绝不出现，并脱敏摘要中疑似凭据文本，重启后保持一致。批次按宿主侧可信计划来源相互独立：不同批次的就绪任务可在 scheduler/队列并发运行（同一成员/线程仍串行），失败、依赖摘要与报告绝不跨批混淆。
-- `plugin.team.task.cancel { instanceId, goalId, batchSeq, taskId }` 取消运行/派发中任务的活动 scheduler/runtime attempt（保留带引擎后缀的会话标识），以 `cancelled-by-user` 标记失败，阻断尚未完成的下游依赖并收口批次报告；对已终态任务幂等返回当前状态（`cancelled: false`）。
-- `plugin.team.task.retry { instanceId, goalId, batchSeq, taskId, note?, requestId }` 返回 `{ goalId, batchSeq, taskId, tasks, started: true }`，将任意已结算任务（`failed`，或由用户主动打回重做的 `succeeded` 任务）及该批次中依赖它的传递下游组成新的可信批次。仍在运行/派发中（`task-running`）、`blocked` 或尚未执行（`task-not-retryable`）的任务不接受。写入前严格复核本地实例、本地 Lead 线程唯一合格 Lead、有效 `approve-all` 与公共项目权限。按 `(instanceId, requestId)` 使用持久化 `team_task_retries` 回执幂等（参数不同以 `retry-request-conflict` 拒绝），绝不破坏原批次历史；可选 `note` 有界防注入（最多 500 字，控制字符折叠为空格，拒绝凭据），仅作为带引号边界的非授权重试上下文注入目标任务。新批次来源为 `retry:<goalId>:<batchSeq>:<taskId>:<runId>`，报告回投当前唯一合格 Lead。
-- `team.submit_plan`（宿主绑定的 MCP 工具，不是公共 RPC）只接收数据：角色、分配、依赖与回显的当轮标记。工具说明要求仅对真正需要多角色/多步骤拆解的任务调用；简单问答与单步请求应直接回答，避免日常对话开销。它绝不选择调用者身份、权限或路由。宿主按会话的团队执行策略自动派发已记录的计划批次并将报告返回 Lead；工具回执只确认计划已记录。
-- `goal.executionWorkspaceId` 按目标以 `NOT NULL` 持久保存。公共 Lead 项目继承自 Lead Thread；私有 Bot Lead 可显式传入公共 `workspaceId`。服务端按实际工作区和原 session 权限边界核准，绝不从路径、linkedWorkspaces、列表首项、模型输入或文本推断。私有 Lead 未选择项目时，自动补齐角色仍以 `dedicated-workspace-restricted` 拒绝；简单目标无需选择。
-- 角色是显式结构化记录。手工绑定只接受同一 Lead Thread 下显式、已启用、非 observer 的成员；绝不由标题、`@` 文本或父 Thread 猜测身份。未手工绑定的角色各自在 `goal.executionWorkspaceId` 创建一个内部执行会话（`usage: "team-internal"`）；这些会话不会出现在默认 `threads.list` 与 relay 终端目录投影中。手工成员不会因此获得执行项目权限。
+公开契约是 6 个 Schema 类型化核心 RPC（类别 `team`，属于 56 个核心 RPC）：
 
-计划批次只有三条可信宿主来源：实时 Lead 工具 `team.submit_plan`（`source: "turn:<turnId>"`，按该批 `turnId`/`attemptId` 归因回投）、已存流程的一键运行 `plugin.team.flow.run`（`source: "flow:<flowId>:<runId>"`，经宿主门禁校验并回投至目标线程当前唯一合格 Lead，不伪造 `turnId`/`attemptId`）与用户重试 `plugin.team.task.retry`（`source: "retry:<goalId>:<batchSeq>:<taskId>:<runId>"`，经宿主门禁校验并回投当前唯一合格 Lead）。任何模型或工具参数都不能自选来源。
+- `team.members.list { instanceId, leadThreadId }` 返回某个本地 Lead 线程的 `{ members, dispatches }`。
+- `team.members.create { instanceId, leadThreadId, label?, agent?, model?, effort? }` 在 Lead 工作区创建可见 worker 线程并加入团队。
+- `team.members.attach { instanceId, leadThreadId, memberThreadId, label? }` 附加已有的本地 session/direct 会话；已绑定到其他 Lead 的会话会被拒绝。
+- `team.members.detach { instanceId, leadThreadId, memberThreadId, stopActiveTurn? }` 只移除成员关系；会话与历史保留，`stopActiveTurn` 会先停止运行中的成员 turn。
+- `team.members.dispatch { instanceId, leadThreadId, memberThreadIds, text, requestId }` 向最多 20 个不重复成员线程发送一条定向任务消息，返回创建或重放的 `{ dispatches }`。按 `(instanceId, requestId)` 幂等；新请求会在 Lead 线程写入一条带标注的 `message` 事件（`metadata.source: "team-dispatch"`、`metadata.teamDispatchIds`）供时间线锚定回执，成员回复按 `metadata.speaker` 归属显示。
+- `team.dispatches.list { instanceId, leadThreadId, limit? }` 返回 Lead 线程最近的派发回执。
 
-派发前逐任务重新校验项目访问、本地执行、目标资格与 unrestricted 权限。协调器提交新的可信计划批次后，宿主在事务提交后异步触发执行服务，不阻塞计划工具返回；默认 kernel 启动/`buildApp` 为实时 Lead 计划写入启用该闭环，仅测存储的单测显式传入 `teamExecution: { autoExecute: false }`（显式 `plugin.team.flow.run` 与 `plugin.team.task.retry` 不受该开关影响，仍始终派发）。任务运行与报告按 `(goalId, plan.source)` 隔离并使用带批次区分的幂等键；依赖摘要与失败阻断限定在同批次内，任务提示与报告使用该批次 `team_plan_batch_roles` 快照中的标题/职责，成员与执行绑定仍取目标角色；取消任务先以 `cancelled-by-user` 结算失败，再取消运行 attempt，使下游阻断与批次报告恰好收口一次；每批报告按自身来源重新校验发起者：`turn:*` 批次校验该批 `turnId`/`attemptId`，`flow:*` 与 `retry:*` 批次回投至目标线程当前唯一合格 Lead。
-
-#### 已保存团队流程（Saved team flows）
-
-已保存团队流程是可复用的团队工作流模板，直接复用现有团队目标、计划批次与宿主执行服务，不引入第二套调度器。按实例保存在 `team_flows`（`flow_id`、`instance_id`、`name`、`description`、`execution_workspace_id`、`roles_json`、`tasks_json`、`version`、`created_at`、`updated_at`、`last_run_at`、`last_goal_id`、`last_batch_seq`），运行回执持久化在 `team_flow_runs`。校验复用严格的 `team-plan` 边界：最多 8 个角色、64 个任务、每任务 32 个依赖，角色引用必须有效，禁止自依赖与环。保存的角色/任务只含数据，绝不包含凭据、成员绑定、线程或 turn 标识。计划批次只有三条可信宿主来源：实时 Lead 的 `team.submit_plan`（`turn:<turnId>`）、`plugin.team.flow.run`（`flow:<flowId>:<runId>`）与 `plugin.team.task.retry`（`retry:<goalId>:<batchSeq>:<taskId>:<runId>`）；三者复用同一条可信写入、目标与批次执行路径。
-
-- `plugin.team.flow.save { instanceId, flowId?, name, description?, workspaceId?, fromGoalId?, batchSeq?, roles?, tasks? }` 返回 `{ flow }`。传 `fromGoalId` 时从某个已记录目标的计划批次快照提取角色、含 `dependsOn` 的任务以及目标的 `executionWorkspaceId`（默认最新批次，也可指定 `batchSeq`），只保存规范数据字段。传 `roles` + `tasks` 时直接保存结构化 DAG。混合来源、`fromGoalId` 搭配 `workspaceId`、或没有 `fromGoalId` 却传 `batchSeq` 会以 `flow-source-conflict` 拒绝。非空 `workspaceId`（以及更新已有流程时省略而保留的工作区）必须是已注册公开项目且普通 session 可用，私有或非法项目在任何写入前失败。对已有流程做结构化更新时，显式传入 `workspaceId: null` 可清空已失效、非法或变私有的 `executionWorkspaceId`，无需删除并重建流程。未传 `flowId` 时生成新流程且 `version: 1`；传入同实例已有 `flowId` 时更新并递增 `version`，保留 `createdAt` 与最近运行字段。即使后续修改或删除流程，历史目标/报告仍保留。
-- `plugin.team.flow.list { instanceId }` 返回实例内摘要（`flowId`、`name`、`description`、`roleCount`、`taskCount`、`version`、`updatedAt`、`lastRunAt`、`lastRunStatus`），不含目标、线程、成员或 turn 标识。`plugin.team.flow.get { instanceId, flowId }` 返回 `{ flow }`（完整角色/任务与元数据）；`plugin.team.flow.delete { instanceId, flowId }` 只删除本实例流程并返回 `{ ok: true, deleted: true }`，不影响已执行的目标、批次、任务运行与报告。
-- `plugin.team.flow.run { instanceId, flowId, leadThreadId, workspaceId?, requestId }` 返回 `{ flowId, goalId, batchSeq, started: true }`。任何写入前执行与实时 Lead 规划一致的安全门禁：本地实例与目标、已存在本地 `leadThreadId` 且恰好一个已启用且合格 Lead、Lead 有效权限为 unrestricted（`approve-all`），并按显式 `workspaceId` → 保存的 `executionWorkspaceId` → `resolveTeamPlanWorkspace` 的优先级解析执行项目。私有、失效或未授权项目 fail-closed，零写入零派发。`flow.run` 是用户显式触发的一次性运行：点击运行本身即为显式 opt-in，不要求会话提前开启团队模式，且提交后始终派发其记录的批次，不受宿主 `teamExecution: { autoExecute: false }` 影响（该开关只关闭实时 Lead 计划写入后的自动派发）。上述本地实例、本地线程、唯一合格 Lead、`approve-all` 与非私有项目门禁仍严格强制。运行按 `(instanceId, requestId)` 幂等：相同参数重放返回同一 `{ goalId, batchSeq }` 且不重复派发；同 `requestId` 但流程、Lead 线程或显式工作区不同会以 `flow-run-conflict` 拒绝。新运行以内部来源 `flow:<flowId>:<runId>` 记录可信计划批次，复用 `ensureGoal`/`appendPlan`（含自动角色内部线程），提交后异步调用 `TeamExecutionService.advance(goalId)`，不阻塞 RPC。该批次与其他计划批次一样隔离并携带依赖摘要；报告安全回投给该 Lead 线程当前唯一合格 Lead，无需伪造 `turnId`/`attemptId`。进度通过 `plugin.team.goal.progress` 查询，只以不透明 `batchSeq` 标识，不泄漏内部线程、turn、成员或流程标识。
+每条派发回执会经历排队 / 处理中 / 待审批 / 完成 / 失败，并以 `team.dispatch.updated` 实时事件广播到 Lead 线程；成员与消息变化沿用既有线程事件流。权限为 unrestricted `approve-all` 且声明支持 HTTP MCP 的本地 Lead 会话会获得宿主自有的 loopback `team` MCP 服务，提供五个工具：`list_members`、`create_worker`、`attach_partner`、`send_to_member`、`read_member`。调用者身份、Lead 线程、turn 与 attempt 均来自宿主绑定，绝不接受工具参数指定；每次调用都会重新校验当前运行中的 Lead attempt（见 [`runtime-mcp.md`](runtime-mcp.md)）。没有按线程的团队开关、角色名册注入或独立的工作区权限模型：成员线程沿用普通线程/工作区创建与运行时权限边界。旧的 `plugin-data/plugin-team-mode/team.sqlite` 数据保留在磁盘上不被改动，新服务也不读取。
 
 #### 运行回执插件
 
-`plugin-run-receipts` 是官方默认启用的 Plugin Host 条目（RPC 前缀 `plugin.run-receipts.*`；可用 `plugins.set` 停用）。首片只记录已验证团队目标下的固定项目测试结果，不是通用工作流引擎，不注册 MCP 工具或调度器。生产环境尚未接入测试 provider，因此运行会以 `provider-unavailable` 拒绝，不会执行用户项目也不会报绿。
+`plugin-run-receipts` 是官方默认启用的 Plugin Host 条目（RPC 前缀 `plugin.run-receipts.*`；可用 `plugins.set` 停用）。它不是通用工作流引擎，也不注册 MCP 工具或调度器；它曾依赖的团队目标契约已退役。生产环境未接入宿主 `verifyTask` 校验器或测试 provider，因此 `run` 会以 `task-verification-unavailable`（未接 provider 时 `provider-unavailable`）fail-closed 拒绝，不会执行用户项目也不会报绿。
 
 - `plugin.run-receipts.run { instanceId, goalId, stepKey? }` 返回 `{ receipt, report? }`；`get { instanceId, runId }` 返回 `{ receipt, reports }`；`list { instanceId, goalId, stepKey?, limit? }` 返回 `{ receipts }`；`report.get { instanceId, runId, name? }` 返回 `{ reports }`。
-- 只接受固定的项目测试步骤：默认 `verify`，或宿主通过 `runReceipts.stepKey` 固定的唯一名称。客户端传入 `deploy` 等其他步骤会以 `unsupported-step` 拒绝；不声称验证了具体派单步骤。
-- 测试仅通过宿主注入的 `runReceipts.provider` 执行，插件自身不启动 shell，也不接受客户端或 Agent 传入的命令、路径、退出码、提交或报告。运行时从团队契约读取目标持久化的 `executionWorkspaceId`，并每次都重新按原 session 权限核对该工作区，绝不回退到 Lead 私有工作区。目标缺失、执行项目缺失/失效/私有、Lead 已归档或团队插件不可用时，都在调用 provider 前拒绝。宿主注入的 `verifyTask` 同样按真实 workspace 行与该权限边界核准。
-- Provider 返回 `{ exitCode, output, before: { head, dirty }, after: { head, dirty } }`，前后快照由宿主在固定测试命令执行前后立即采样。仅当两端都是完整 SHA、两端均干净、两端提交相同且退出码为 0 时才 `passed`；干净且提交相同的非零退出为 `failed`；版本未知或非法、运行中切换提交、期间任一时刻脏树、结果形状非法或 provider 异常均 `uncovered`。测试中修改受跟踪文件或切到另一个提交后仍 exit 0 也绝不会变绿。
-- 每次运行拥有独立回执与按运行 ID 不可覆盖的报告快照；后续运行修改同名报告不会覆盖旧版，旧版仍可按原运行 ID 读回。报告内容有上限并带 `truncated` 标记。
-- `list`、`get`、`report.get` 是按实例、目标与运行 ID 的只读历史：Lead 归档、团队插件离线或目标当前不可执行时仍可读取，跨实例请求仍被拒绝。`run` 单独校验当前目标、执行项目和执行授权。
+- 只接受固定的项目测试步骤：默认 `verify`，或宿主通过 `runReceipts.stepKey` 固定的唯一名称；其他步骤以 `unsupported-step` 拒绝。
+- 运行需要宿主注入的 `runReceipts.verifyTask({ instanceId, goalId })` 返回完整 `{ goalId, leadThreadId, workspaceId }` 范围，以及宿主 `runReceipts.provider`。插件自身不启动 shell，也不接受客户端或 Agent 传入的命令、路径、退出码、提交或报告；调用 provider 前会用 `assertThreadCreatable` 重新核对工作区权限边界。
+- Provider 返回 `{ exitCode, output, before: { head, dirty }, after: { head, dirty } }`，前后快照由宿主在固定测试命令执行前后立即采样。仅当两端都是完整 SHA、两端均干净、两端提交相同且退出码为 0 时才 `passed`；干净且提交相同的非零退出为 `failed`；结果形状非法、运行中切换提交、任一时刻脏树或异常均 `uncovered`。
+- 每次运行拥有独立回执与按运行 ID 不可覆盖的报告快照；报告内容有上限并带 `truncated` 标记。即使未接校验器或 provider，`list`、`get`、`report.get` 仍按实例/目标/运行 ID 只读可用，跨实例请求被拒绝。
 
-#### 它组合的核心，而不是替换核心
+### 它组合的核心，而不是替换核心
 
-一个 SQLite 数据库仍然拥有全部 Thread。九张核心表是 `workspaces`、`threads`、`profiles`、`members`、`turns`、`work_items`、`attempts`、`events`、`receipts`；公开接口仍是 44 个 Schema 类型化 Core RPC。
+一个 SQLite 数据库仍然拥有全部 Thread。九张核心表是 `workspaces`、`threads`、`profiles`、`members`、`turns`、`work_items`、`attempts`、`events`、`receipts`；公开接口仍是 56 个 Schema 类型化 Core RPC。
 
 崩溃恢复由数据库约束，而不是插件：
 

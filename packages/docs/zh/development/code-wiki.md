@@ -6,7 +6,7 @@
 
 ```text
 Web 工作台 ───┐
-频道插件 ─────┼─► 44 个 RPC ─► Cordis 内核 ─► Threads (SQLite) ─► RuntimeEngine ─► ACP agent
+频道插件 ─────┼─► 56 个 RPC ─► Cordis 内核 ─► Threads (SQLite) ─► RuntimeEngine ─► ACP agent
 Relay Hub ────┘
 ```
 
@@ -24,6 +24,7 @@ Daemon 是一个 Cordis 服务图。`bootXacpxKernel()` 挂载存储、Thread �
 | `ctx.commands` | Slash 命令 |
 | `ctx.channelBridge` | 频道 I/O 桥 |
 | `ctx.mcp` | 进程内 MCP 工具，挂载 MCP block 时存在 |
+| `ctx.team` | 透明团队成员关系与派发回执；成员是真实可见的 session 线程 |
 
 内核钩子：`thread/turn.before`、`thread/route`、`thread/after-turn`、`channel/register`。`thread/route` 走 `ctx.bail`，需用 `{ prepend: true }` 注册才能先于 `DefaultRouterPlugin` 决策。
 
@@ -47,9 +48,9 @@ Daemon → RuntimeEngine（进程内）→ RuntimeSession → ACP agent 子进�
 
 ## RPC 接口
 
-契约在 `packages/relay-protocol/src/rpc/` 中以 Schema 定义。共有 44 个类型化核心 RPC：
+契约在 `packages/relay-protocol/src/rpc/` 中以 Schema 定义。共有 56 个类型化核心 RPC：
 
-`threads.*` · `turns.*` · `interactions.*` · `runtime.*` · `remote.*` · `workspaces.*` · `participants.*` · `policies.*` · `files.*` · `terminal.*` · `desktop.*` · `plugins.*` · `settings.*`
+`threads.*` · `turns.*` · `interactions.*` · `runtime.*` · `remote.*` · `workspaces.*` · `participants.*` · `policies.*` · `files.*` · `terminal.*` · `desktop.*` · `team.*` · `plugins.*` · `settings.*`
 
 插件增加 `plugin.<id>.<method>`。响应为 `{ ok: true, data }` 或 `{ ok: false, error, code }`。
 
@@ -57,7 +58,7 @@ Daemon → RuntimeEngine（进程内）→ RuntimeSession → ACP agent 子进�
 
 - 本地 Web：`POST /api/rpc`、`WS /ws/rpc`。
 - Relay Hub：`POST /api/rpc`、`POST /api/instances/:id/rpc`、`WS /ws/rpc`。
-- 实时事件：`thread.event`、`interaction.updated`、`runtime.status`、`terminal.output`、`plugin.changed`。
+- 实时事件：`thread.event`、`interaction.updated`、`runtime.status`、`terminal.output`、`plugin.changed`、`team.dispatch.updated`。
 
 ## Web 工作台
 

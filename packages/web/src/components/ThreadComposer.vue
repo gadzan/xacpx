@@ -91,6 +91,8 @@ const props = defineProps<{
   /** Addressable conversations for `@`. The pane passes them explicitly; a
    *  standalone mount derives them from the store when a scope is given. */
   peers?: readonly CompletionPeer[];
+  /** Members of the Lead's transparent team; offered first when typing @. */
+  teamMembers?: readonly CompletionMember[];
   queue?: readonly WorkItem[];
   queuePaused?: boolean;
   events?: readonly ThreadEvent[];
@@ -318,6 +320,7 @@ const completionContext = computed<CompletionContext>(() => {
     commands: allCommands.value,
     members: completionMembers.value,
     peers: completionPeers.value,
+    teamMembers: [...(props.teamMembers ?? [])],
   };
 });
 
@@ -513,7 +516,7 @@ function onCompositionEnd(): void {
 watch(() => completionRegistry.revision.value, () => {
   if (completion.value || activeCompletionQuery.value) scheduleCompletion();
 });
-watch([allCommands, completionMembers, completionPeers, slashCatalogLoading], () => {
+watch([allCommands, completionMembers, completionPeers, () => props.teamMembers, slashCatalogLoading], () => {
   if (completion.value || activeCompletionQuery.value) scheduleCompletion();
 });
 

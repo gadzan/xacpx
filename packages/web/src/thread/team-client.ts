@@ -333,3 +333,44 @@ export function deriveTeam(
     aggregate: aggregateMemberStates(derived.map((entry) => entry.state)),
   };
 }
+
+/** Stable single-token handle inserted after @ for a team member. Labels with
+ * spaces would break the composer's mention token, so they become hyphens;
+ * duplicate labels get a short suffix from the real thread id. */
+export function teamMemberHandle(member: Pick<TeamMember, "label" | "memberThreadId">, all: readonly Pick<TeamMember, "label" | "memberThreadId">[] = []): string {
+  const base = member.label.trim().replace(/[^\p{L}\p{N}_.-]+/gu, "-").replace(/^-+|-+$/g, "") || "member";
+  const clashes = all.filter((other) => other.memberThreadId !== member.memberThreadId
+    && (other.label.trim().replace(/[^\p{L}\p{N}_.-]+/gu, "-").replace(/^-+|-+$/g, "") || "member") === base);
+  return clashes.length > 0 ? `${base}-${member.memberThreadId.slice(-4)}` : base;
+}
+
+export interface ParsedTeamMentions {
+  memberThreadIds: string[];
+  text: string;
+}
+
+/** Pull every @handle naming a visible team member out of a Lead prompt. The
+ * remaining task text is sent to each named member; a prompt that is only
+ * mentions still sends its original wording so the action is never a no-op. */
+export function parseTeamMentions(text: string, members: readonly TeamMember[]): ParsedTeamMentions {
+  const ids = new Set<string>();
+  const handles = members.map((member) => ({
+    member,
+    handle: teamMemberHandle(member, members).toLowerCase(),
+    raw: member.label.trim().toLowerCase(),
+  }));
+  const token = /@([^\s@]+)/gu;
+  let matched = false;
+  const stripped = text.replace(token, (whole, rawHandle: string) => {
+    const normalized = rawHandle.toLowerCase();
+    const hit = handles.find((entry) => entry.handle === normalized || entry.raw === normalized);
+    if (!hit) return whole;
+    ids.add(hit.member.memberThreadId);
+    matched = true;
+    return "";
+  }).replace(/[ \t]{2,}/g, " ").trim();
+  return {
+    memberThreadIds: [...ids],
+    text: matched ? (stripped || text.trim()) : text.trim(),
+  };
+}

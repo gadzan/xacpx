@@ -125,14 +125,21 @@ async function handlePrompt(id, params) {
   const text = promptText(params);
   session.prompts.push(text);
   trace({ event: "prompt", sessionId, text, mcpServers: redactServers(session.mcpServers) });
+  // Branch only on the live request, never on handoff/memory history that may
+  // mention earlier control markers (for example a dispatched worker prompt).
+  let command = text;
+  const memoryEnd = text.lastIndexOf("[End conversation memory]");
+  const historyEnd = text.lastIndexOf(">>>END HISTORY");
+  if (memoryEnd >= 0) command = text.slice(memoryEnd + "[End conversation memory]".length).trim();
+  else if (historyEnd >= 0) command = text.slice(historyEnd + ">>>END HISTORY".length).trim();
   try {
-    if (/FAIL_TURN/.test(text)) {
+    if (/FAIL_TURN/.test(command)) {
       trace({ event: "prompt-fail", sessionId, text });
       pending.delete(id);
       writeFrame({ jsonrpc: "2.0", id, error: { code: -32000, message: "mock worker failure" } });
       return;
     }
-    if (/REQUEST_PERMISSION/.test(text)) {
+    if (/REQUEST_PERMISSION/.test(command)) {
       trace({ event: "worker-permission-requested", sessionId });
       const permission = await requestPermission(sessionId);
       trace({ event: "worker-permission-result", sessionId, permission });
@@ -140,11 +147,11 @@ async function handlePrompt(id, params) {
       respond(id, { sessionId, stopReason: "end_turn" });
       return;
     }
-    if (/HOLD_WORKER/.test(text)) {
+    if (/HOLD_WORKER/.test(command)) {
       trace({ event: "worker-hold", sessionId, text });
       return;
     }
-    const flow = /RUN_TEAM_FLOW(?::([^\n]+))?/.exec(text);
+    const flow = /RUN_TEAM_FLOW(?::([^\n]+))?/.exec(command);
     if (flow) {
       const label = (flow[1] || "Worker One").trim();
       const listed = await callTeamTool(sessionId, "list_members", {}, "first");
@@ -162,7 +169,7 @@ async function handlePrompt(id, params) {
       respond(id, { sessionId, stopReason: "end_turn" });
       return;
     }
-    const holdFlow = /RUN_TEAM_HOLD_FLOW(?::([^\n]+))?/.exec(text);
+    const holdFlow = /RUN_TEAM_HOLD_FLOW(?::([^\n]+))?/.exec(command);
     if (holdFlow) {
       const label = (holdFlow[1] || "Hold Worker").trim();
       const created = await callTeamTool(sessionId, "create_worker", { label }, "create-hold");
@@ -174,7 +181,7 @@ async function handlePrompt(id, params) {
       respond(id, { sessionId, stopReason: "end_turn" });
       return;
     }
-    const queueFlow = /RUN_TEAM_QUEUE_FLOW(?::([^\n]+))?/.exec(text);
+    const queueFlow = /RUN_TEAM_QUEUE_FLOW(?::([^\n]+))?/.exec(command);
     if (queueFlow) {
       const label = (queueFlow[1] || "Queue Worker").trim();
       const created = await callTeamTool(sessionId, "create_worker", { label }, "create-queue");
@@ -193,14 +200,14 @@ async function handlePrompt(id, params) {
       respond(id, { sessionId, stopReason: "end_turn" });
       return;
     }
-    const readFlow = /READ_TEAM_MEMBER:([^\s]+)/.exec(text);
+    const readFlow = /READ_TEAM_MEMBER:([^\s]+)/.exec(command);
     if (readFlow) {
       const read = await callTeamTool(sessionId, "read_member", { memberThreadId: readFlow[1] }, "read-heal");
       emitText(sessionId, `lead-read:${JSON.stringify(read?.json?.dispatches?.map((entry) => [entry.id, entry.status]) ?? read ?? null)}`);
       respond(id, { sessionId, stopReason: "end_turn" });
       return;
     }
-    const failFlow = /RUN_TEAM_FAIL_FLOW(?::([^\n]+))?/.exec(text);
+    const failFlow = /RUN_TEAM_FAIL_FLOW(?::([^\n]+))?/.exec(command);
     if (failFlow) {
       const label = (failFlow[1] || "Fail Worker").trim();
       const created = await callTeamTool(sessionId, "create_worker", { label }, "create");
@@ -212,7 +219,7 @@ async function handlePrompt(id, params) {
       respond(id, { sessionId, stopReason: "end_turn" });
       return;
     }
-    const attach = /ATTACH_TEAM_PARTNER:([^\s]+)/.exec(text);
+    const attach = /ATTACH_TEAM_PARTNER:([^\s]+)/.exec(command);
     if (attach) {
       const attached = await callTeamTool(sessionId, "attach_partner", {
         memberThreadId: attach[1], label: "Partner One",
