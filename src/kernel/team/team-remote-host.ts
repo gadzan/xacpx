@@ -42,6 +42,7 @@ const MAX_PROMPT = 8_000;
 const MAX_ID = 200;
 const MAX_OUTBOX_BACKOFF_MS = 60_000;
 const MAX_PAGE = 200;
+export const MAX_REMOTE_OUTBOX_ROWS = 1000;
 
 const TERMINAL: ReadonlySet<TeamDispatchStatus> = new Set(["completed", "failed", "stopped"]);
 
@@ -127,6 +128,7 @@ export interface RemoteDispatchStatusEvent {
   dispatchId: string;
   leadThreadId: string;
   memberThreadId: string;
+  memberTurnId?: string;
   status: TeamDispatchStatus;
   revision: number;
   resultSummary?: string;
@@ -340,20 +342,45 @@ export class TeamRemoteHost implements TeamRemoteHostContract {
       ?? TEAM_REMOTE_LINK_TTL_DAYS;
     this.nowMs = options.now ?? (() => Date.now());
     this.removeLifecycleHook = this.threads.registerLifecycleHook({
-      beforeDelete: (threadId) => this.beforeThreadDelete(threadId),
+      beforeDelete: (threadId, mode) => this.beforeThreadDelete(threadId, mode),
       beforeArchive: (threadId, archived) => this.beforeThreadArchive(threadId, archived),
     });
     this.disposers.push(this.ctx.on("thread.event", (frame) => this.onRealtimeEvent(frame)));
     this.disposers.push(this.ctx.on("interaction.updated", (interaction) => this.onInteractionUpdated(interaction)));
     this.disposers.push(this.ctx.on("thread/after-turn", (event) => this.onAfterTurn(event)));
     this.disposers.push(this.ctx.on("thread/work-item.settled", (event) => this.onWorkItemSettled(event)));
-    if (this.enabled()) {
-      this.timer = setInterval(() => {
-        this.sweepExpiredLinks();
-        this.flushOutbox();
-      }, 5_000);
-      this.timer.unref?.();
+    this.ensureTimer();
+  }
+
+  private startTimerIfNeeded(): void {
+    if (!this.enabled() || this.timer) return;
+    this.timer = setInterval(() => {
+      this.sweepExpiredLinks();
+      this.flushOutbox();
+      this.ensureTimer();
+    }, 5_000);
+    this.timer.unref?.();
+  }
+
+  private ensureTimer(): void {
+    if (!this.enabled()) {
+      this.stopTimer();
+      return;
     }
+    const active = this.db.transaction((db) => {
+      if (db.get<{ present: number }>("SELECT 1 AS present FROM team_remote_links LIMIT 1")) return true;
+      return Boolean(db.get<{ present: number }>(
+        "SELECT 1 AS present FROM team_remote_outbox WHERE acked_at IS NULL LIMIT 1",
+      ));
+    }, "deferred");
+    if (active) this.startTimerIfNeeded();
+    else this.stopTimer();
+  }
+
+  private stopTimer(): void {
+    if (!this.timer) return;
+    clearInterval(this.timer);
+    this.timer = undefined;
   }
 
   setSender(sender: TeamRemoteSender): void {
@@ -499,6 +526,20 @@ export class TeamRemoteHost implements TeamRemoteHostContract {
         JSON.stringify(input.payload), timestamp, timestamp,
       ],
     );
+    this.pruneOutboxRows(db);
+    this.startTimerIfNeeded();
+  }
+
+  private pruneOutboxRows(db: DbSession): void {
+    db.run("DELETE FROM team_remote_outbox WHERE acked_at IS NOT NULL");
+    const count = db.get<{ count: number }>("SELECT COUNT(*) AS count FROM team_remote_outbox")?.count ?? 0;
+    if (count <= MAX_REMOTE_OUTBOX_ROWS) return;
+    db.run(
+      `DELETE FROM team_remote_outbox WHERE id IN (
+         SELECT id FROM team_remote_outbox ORDER BY created_at ASC, id ASC LIMIT ?
+       )`,
+      [count - MAX_REMOTE_OUTBOX_ROWS],
+    );
   }
 
   private enqueueDispatchStatus(db: DbSession, row: RemoteDispatchRow): void {
@@ -512,6 +553,7 @@ export class TeamRemoteHost implements TeamRemoteHostContract {
         dispatchId: row.dispatch_id,
         leadThreadId: row.lead_thread_id,
         memberThreadId: row.member_thread_id,
+        ...(row.member_turn_id ? { memberTurnId: row.member_turn_id } : {}),
         status: row.status,
         revision: row.revision,
         ...(row.result_summary !== null ? { resultSummary: row.result_summary } : {}),
@@ -588,11 +630,14 @@ export class TeamRemoteHost implements TeamRemoteHostContract {
   /** Deliver any due outbox rows now (also called on sender bind and timers). */
   flushOutbox(): void {
     if (!this.enabled()) return;
-    const sources = this.db.transaction((db) => db.all<{ source_instance_id: string }>(
-      `SELECT DISTINCT source_instance_id FROM team_remote_outbox
-       WHERE acked_at IS NULL AND next_attempt_at <= ? LIMIT 20`,
-      [this.nowIso()],
-    ), "deferred");
+    const sources = this.db.transaction((db) => {
+      this.pruneOutboxRows(db);
+      return db.all<{ source_instance_id: string }>(
+        `SELECT DISTINCT source_instance_id FROM team_remote_outbox
+         WHERE acked_at IS NULL AND next_attempt_at <= ? LIMIT 20`,
+        [this.nowIso()],
+      );
+    }, "immediate");
     for (const row of sources) this.flushOutboxForSource(row.source_instance_id);
   }
 
@@ -667,6 +712,34 @@ export class TeamRemoteHost implements TeamRemoteHostContract {
     };
   }
 
+  private configuredAgent(agent: string): { driver: string; model?: string } | undefined {
+    const trimmed = agent.trim();
+    if (!trimmed) return undefined;
+    if (this.config) {
+      const configured = this.config.agents?.[trimmed];
+      if (configured) return { driver: configured.driver, ...(configured.model ? { model: configured.model } : {}) };
+      const byDriver = Object.values(this.config.agents ?? {}).find((entry) => entry.driver === trimmed);
+      if (byDriver) return { driver: byDriver.driver, ...(byDriver.model ? { model: byDriver.model } : {}) };
+      return undefined;
+    }
+    const template = getAgentTemplate(trimmed);
+    return template ? { driver: template.driver } : undefined;
+  }
+
+  private defaultWorkerAgent(): { agent: string; driver: string; model?: string } {
+    if (this.config) {
+      for (const candidate of Object.keys(this.config.agents ?? {})) {
+        const configured = this.configuredAgent(candidate);
+        if (configured) return { agent: candidate, ...configured };
+      }
+      throw new RpcError("team-no-agent-available", "no available agent is configured on the target instance");
+    }
+    const candidate = "codex";
+    const template = getAgentTemplate(candidate);
+    if (!template) throw new RpcError("team-no-agent-available", "no available agent is configured on the target instance");
+    return { agent: candidate, driver: template.driver };
+  }
+
   private resolveWorkerSelection(input: {
     agent?: string;
     model?: string;
@@ -674,33 +747,15 @@ export class TeamRemoteHost implements TeamRemoteHostContract {
     role?: RemoteTeamRoleSnapshot | null;
   }): { agent: string; driver: string; model?: string; effort?: string } {
     const requestedAgent = input.agent?.trim() || input.role?.defaultAgent?.trim();
-    const agents = this.config?.agents ?? {};
-    let agentName = requestedAgent ?? "";
-    let configured: { driver: string; model?: string } | undefined;
-    if (agentName) {
-      if (agents[agentName]) {
-        configured = agents[agentName];
-      } else {
-        const byDriver = Object.entries(agents).find(([, entry]) => entry.driver === agentName);
-        if (byDriver) {
-          agentName = byDriver[0];
-          configured = byDriver[1];
-        } else {
-          const template = getAgentTemplate(agentName);
-          if (!template) throw new RpcError("team-agent-unavailable", `agent is not available on the target instance: ${agentName}`);
-          configured = { driver: template.driver };
-        }
+    let selected: { agent: string; driver: string; model?: string };
+    if (requestedAgent) {
+      const configured = this.configuredAgent(requestedAgent);
+      if (!configured) {
+        throw new RpcError("team-agent-unavailable", `agent is not available on the target instance: ${requestedAgent}`);
       }
+      selected = { agent: requestedAgent, ...configured };
     } else {
-      const first = Object.entries(agents)[0];
-      if (first) {
-        agentName = first[0];
-        configured = first[1];
-      } else {
-        const template = getAgentTemplate("mock");
-        agentName = "mock";
-        configured = { driver: template?.driver ?? "mock" };
-      }
+      selected = this.defaultWorkerAgent();
     }
     const requestedModel = input.model ?? input.role?.defaultModel;
     const requestedEffort = input.effort ?? input.role?.defaultEffort;
@@ -708,13 +763,10 @@ export class TeamRemoteHost implements TeamRemoteHostContract {
     const effort = requestedEffort?.trim();
     if (requestedModel !== undefined && !model) throw new RpcError("team-invalid-options", "model must not be blank");
     if (requestedEffort !== undefined && !effort) throw new RpcError("team-invalid-options", "effort must not be blank");
-    if (!configured) {
-      configured = { driver: agentName || "mock" };
-    }
-    const resolvedModel = model ?? configured.model;
+    const resolvedModel = model ?? selected.model;
     return {
-      agent: agentName,
-      driver: configured.driver,
+      agent: selected.agent,
+      driver: selected.driver,
       ...(resolvedModel ? { model: resolvedModel } : {}),
       ...(effort ? { effort } : {}),
     };
@@ -847,6 +899,7 @@ export class TeamRemoteHost implements TeamRemoteHostContract {
       }, "immediate");
       throw error;
     }
+    this.ensureTimer();
     emitThreadEvent(this.ctx, local, toRpcEvent(bundle.event));
     return {
       memberThreadId: bundle.thread.id,
@@ -966,6 +1019,7 @@ export class TeamRemoteHost implements TeamRemoteHostContract {
       return { memberThreadId, label, alreadyLinked: false, linkId };
     }, "immediate");
     void local;
+    this.ensureTimer();
     return result;
   }
 
@@ -1002,6 +1056,7 @@ export class TeamRemoteHost implements TeamRemoteHostContract {
     this.db.transaction((db) => {
       db.run("DELETE FROM team_remote_links WHERE id = ?", [link.id]);
     }, "immediate");
+    this.ensureTimer();
     return { detached: true, ...(stoppedTurnId ? { stoppedTurnId } : {}) };
   }
 
@@ -1015,7 +1070,7 @@ export class TeamRemoteHost implements TeamRemoteHostContract {
     if (sourceKind !== "user_mention" && sourceKind !== "lead_tool") invalid("source must be user_mention or lead_tool");
     const text = typeof payload.text === "string" ? payload.text : invalid("text must be a string");
     if (!text.trim() || text.length > 100_000) invalid("dispatch text must be 1..100000 characters");
-    const existingInput = this.db.transaction((db) => {
+    const existingInput = this.db.transaction((db): { row?: RemoteDispatchRow; target?: { memberId: string } } => {
       const link = this.requireLink(db, source, leadThreadId, memberThreadId);
       const row = this.dispatchRow(db, dispatchId)
         ?? db.get<RemoteDispatchRow>("SELECT * FROM team_remote_dispatches WHERE source_instance_id = ? AND delivery_request_id = ?", [source, deliveryRequestId])
@@ -1031,7 +1086,13 @@ export class TeamRemoteHost implements TeamRemoteHostContract {
           throw new RpcError("team-idempotency-conflict", "dispatch id was already used with different parameters");
         }
         this.touchLink(db, link);
-        return row;
+        if (row.member_turn_id || isTerminal(row.status)) return { row };
+        const thread = db.get<ThreadRow>("SELECT * FROM threads WHERE id = ?", [memberThreadId]);
+        if (!thread) throw new RpcError("team-member-not-found", "member thread was not found");
+        this.assertMemberThreadUsable(db, thread);
+        const target = this.resolveWorkingMember(db, memberThreadId);
+        if (!target) throw new RpcError("team-member-unavailable", "member thread has no usable working profile");
+        return { row, target };
       }
       const thread = db.get<ThreadRow>("SELECT * FROM threads WHERE id = ?", [memberThreadId]);
       if (!thread) throw new RpcError("team-member-not-found", "member thread was not found");
@@ -1041,39 +1102,41 @@ export class TeamRemoteHost implements TeamRemoteHostContract {
       this.touchLink(db, link);
       return { target };
     }, "deferred");
-    if (!("target" in existingInput)) {
+    if (existingInput.row && !existingInput.target) {
       return {
-        dispatchId: existingInput.dispatch_id,
-        ...(existingInput.member_turn_id ? { memberTurnId: existingInput.member_turn_id } : {}),
-        status: existingInput.status,
-        revision: existingInput.revision,
+        dispatchId: existingInput.row.dispatch_id,
+        ...(existingInput.row.member_turn_id ? { memberTurnId: existingInput.row.member_turn_id } : {}),
+        status: existingInput.row.status,
+        revision: existingInput.row.revision,
       };
     }
-    // (existing row returned early above; this branch only runs for a new dispatch)
-    const target = (existingInput as unknown as { target: { memberId: string } }).target;
+    const existingRow = existingInput.row;
+    const target = existingInput.target!;
     const timestamp = this.nowIso();
-    try {
-      this.db.transaction((db) => {
-        db.run(
-          `INSERT INTO team_remote_dispatches(
-             dispatch_id, source_instance_id, lead_thread_id, member_thread_id,
-             delivery_request_id, request_id, source, member_turn_id, status,
-             result_summary, error, revision, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'delivered', NULL, NULL, 0, ?, ?)`,
-          [dispatchId, source, leadThreadId, memberThreadId, deliveryRequestId, requestId, sourceKind, timestamp, timestamp],
-        );
-      }, "immediate");
-    } catch (error) {
-      const replay = this.db.transaction((db) => this.dispatchRow(db, dispatchId), "deferred");
-      if (replay && replay.delivery_request_id === deliveryRequestId) {
-        return {
-          dispatchId: replay.dispatch_id,
-          ...(replay.member_turn_id ? { memberTurnId: replay.member_turn_id } : {}),
-          status: replay.status,
-          revision: replay.revision,
-        };
+    if (!existingRow) {
+      try {
+        this.db.transaction((db) => {
+          db.run(
+            `INSERT INTO team_remote_dispatches(
+               dispatch_id, source_instance_id, lead_thread_id, member_thread_id,
+               delivery_request_id, request_id, source, member_turn_id, status,
+               result_summary, error, revision, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'delivered', NULL, NULL, 0, ?, ?)`,
+            [dispatchId, source, leadThreadId, memberThreadId, deliveryRequestId, requestId, sourceKind, timestamp, timestamp],
+          );
+        }, "immediate");
+      } catch (error) {
+        const replay = this.db.transaction((db) => this.dispatchRow(db, dispatchId), "deferred");
+        if (replay && replay.delivery_request_id === deliveryRequestId) {
+          return {
+            dispatchId: replay.dispatch_id,
+            ...(replay.member_turn_id ? { memberTurnId: replay.member_turn_id } : {}),
+            status: replay.status,
+            revision: replay.revision,
+          };
+        }
+        throw error;
       }
-      throw error;
     }
     try {
       const delivered = await this.threads.directedDelivery.deliver({
@@ -1092,16 +1155,22 @@ export class TeamRemoteHost implements TeamRemoteHostContract {
           },
         },
       });
-      this.db.transaction((db) => {
+      const updated = this.db.transaction((db) => {
         db.run(
           "UPDATE team_remote_dispatches SET member_turn_id = COALESCE(member_turn_id, ?), updated_at = ? WHERE dispatch_id = ?",
           [delivered.turnId, this.nowIso(), dispatchId],
         );
+        return this.dispatchRow(db, dispatchId);
       }, "immediate");
-      return { dispatchId, memberTurnId: delivered.turnId, status: "delivered", revision: 0 };
+      return {
+        dispatchId,
+        memberTurnId: delivered.turnId,
+        status: updated?.status ?? existingRow?.status ?? "delivered",
+        revision: updated?.revision ?? existingRow?.revision ?? 0,
+      };
     } catch (error) {
       const row = this.db.transaction((db) => this.dispatchRow(db, dispatchId), "deferred");
-      if (row && !row.member_turn_id && row.revision === 0) {
+      if (!existingRow && row && !row.member_turn_id && row.revision === 0) {
         this.db.transaction((db) => db.run(
           "DELETE FROM team_remote_dispatches WHERE dispatch_id = ? AND member_turn_id IS NULL AND revision = 0",
           [dispatchId],
@@ -1178,17 +1247,24 @@ export class TeamRemoteHost implements TeamRemoteHostContract {
         );
       if (links.length === 0) throw new RpcError("team-member-not-in-team", "remote member link was not found");
       for (const link of links) this.touchLink(db, link);
-      const allowedMembers = new Set(links.map((link) => link.member_thread_id));
-      let rows = db.all<RemoteDispatchRow>(
-        `SELECT * FROM team_remote_dispatches
-         WHERE source_instance_id = ? AND lead_thread_id = ?
-         ORDER BY created_at ASC, dispatch_id ASC LIMIT 200`,
-        [source, leadThreadId],
-      ).filter((row) => allowedMembers.has(row.member_thread_id));
+      if (dispatchIds && dispatchIds.length === 0) return { dispatches: [] };
+      const conditions = [
+        "source_instance_id = ?",
+        "lead_thread_id = ?",
+        `member_thread_id IN (${links.map(() => "?").join(", ")})`,
+      ];
+      const params: Array<string | number | null> = [source, leadThreadId, ...links.map((link) => link.member_thread_id)];
       if (dispatchIds) {
-        const allowed = new Set(dispatchIds);
-        rows = rows.filter((row) => allowed.has(row.dispatch_id));
+        const requested = [...new Set(dispatchIds)];
+        conditions.push(`dispatch_id IN (${requested.map(() => "?").join(", ")})`);
+        params.push(...requested);
       }
+      const rows = db.all<RemoteDispatchRow>(
+        `SELECT * FROM team_remote_dispatches
+         WHERE ${conditions.join(" AND ")}
+         ORDER BY created_at ASC, dispatch_id ASC LIMIT 200`,
+        params,
+      );
       return {
         dispatches: rows.map((row) => ({
           dispatchId: row.dispatch_id,
@@ -1215,16 +1291,19 @@ export class TeamRemoteHost implements TeamRemoteHostContract {
     }
     const leadThreadId = optionalString(payload.leadThreadId, "leadThreadId", MAX_ID) || undefined;
     const memberThreadId = optionalString(payload.memberThreadId, "memberThreadId", MAX_ID) || undefined;
-    return this.db.transaction((db) => {
+    const result = this.db.transaction((db) => {
       const row = db.get<OutboxRow>("SELECT * FROM team_remote_outbox WHERE id = ?", [outboxId]);
-      if (!row || row.source_instance_id !== source) return { acked: false };
+      if (!row) return { acked: true };
+      if (row.source_instance_id !== source) return { acked: false };
       if (leadThreadId && leadThreadId !== row.lead_thread_id) throw new RpcError("team-member-not-in-team", "ack lead does not match outbox");
       if (memberThreadId && memberThreadId !== row.member_thread_id) throw new RpcError("team-member-not-in-team", "ack member does not match outbox");
       const link = this.linkRow(db, source, row.lead_thread_id, row.member_thread_id);
       if (link) this.touchLink(db, link);
-      db.run("UPDATE team_remote_outbox SET acked_at = COALESCE(acked_at, ?) WHERE id = ?", [this.nowIso(), outboxId]);
+      db.run("DELETE FROM team_remote_outbox WHERE id = ?", [outboxId]);
       return { acked: true };
     }, "immediate");
+    this.ensureTimer();
+    return result;
   }
 
   /** Remove links whose source has not contacted this member for the retention window. */
@@ -1271,10 +1350,11 @@ export class TeamRemoteHost implements TeamRemoteHostContract {
       }
     }, "immediate");
     this.flushOutbox();
+    this.ensureTimer();
   }
 
-  private beforeThreadDelete(threadId: string): void {
-    if (!this.enabled()) return;
+  private beforeThreadDelete(threadId: string, mode: "detach" | "delete"): void {
+    if (!this.enabled() || mode !== "delete") return;
     this.db.transaction((db) => {
       const links = db.all<RemoteLinkRow>("SELECT * FROM team_remote_links WHERE member_thread_id = ?", [threadId]);
       for (const link of links) {
