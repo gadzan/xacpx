@@ -3,7 +3,10 @@ import type { ThreadEngine, ThreadPaneState, ThreadScope, ThreadActiveTurn } fro
 /** The frozen A-stream contract for team members and their dispatches. */
 export interface TeamMember {
   id: string;
+  /** The Lead/team instance that owns the team relationship. */
   instanceId: string;
+  /** Target machine that runs this member's thread; defaults to instanceId. */
+  memberInstanceId?: string;
   leadThreadId: string;
   memberThreadId: string;
   kind: TeamMemberKind;
@@ -134,6 +137,8 @@ export type TeamDispatchStatus =
 export interface TeamDispatch {
   id: string;
   instanceId: string;
+  /** Target machine that runs the member thread; defaults to instanceId. */
+  memberInstanceId?: string;
   leadThreadId: string;
   memberThreadId: string;
   source: "user_mention" | "lead_tool";
@@ -209,6 +214,10 @@ export interface TeamMembersListResult {
 export interface TeamMembersCreateInput {
   instanceId: string;
   leadThreadId: string;
+  /** Remote target only: omit for local creation. */
+  memberInstanceId?: string;
+  /** Remote target only: omit for local creation (keeps the Lead workspace). */
+  workspaceId?: string;
   label?: string;
   agent?: string;
   model?: string;
@@ -229,6 +238,8 @@ export interface TeamMembersAttachInput {
   instanceId: string;
   leadThreadId: string;
   memberThreadId: string;
+  /** Remote target only: omit when attaching a local thread. */
+  memberInstanceId?: string;
   label?: string;
   roleTemplateId?: string;
   roleName?: string;
@@ -308,6 +319,8 @@ export function createTeamMember(store: ThreadEngine, input: TeamMembersCreateIn
     {
       instanceId: input.instanceId,
       leadThreadId: input.leadThreadId,
+      ...(input.memberInstanceId !== undefined ? { memberInstanceId: input.memberInstanceId } : {}),
+      ...(input.workspaceId !== undefined ? { workspaceId: input.workspaceId } : {}),
       ...(input.label !== undefined ? { label: input.label } : {}),
       ...(input.agent !== undefined ? { agent: input.agent } : {}),
       ...(input.model !== undefined ? { model: input.model } : {}),
@@ -329,6 +342,7 @@ export function attachTeamMember(store: ThreadEngine, input: TeamMembersAttachIn
       instanceId: input.instanceId,
       leadThreadId: input.leadThreadId,
       memberThreadId: input.memberThreadId,
+      ...(input.memberInstanceId !== undefined ? { memberInstanceId: input.memberInstanceId } : {}),
       ...(input.label !== undefined ? { label: input.label } : {}),
       ...(input.roleTemplateId !== undefined ? { roleTemplateId: input.roleTemplateId } : {}),
       ...(input.roleName !== undefined ? { roleName: input.roleName } : {}),
@@ -451,8 +465,46 @@ export const listTeamRoleTemplates = listTeamTemplates;
 export const mutateTeamRoleTemplate = mutateTeamTemplate;
 export const removeTeamRoleTemplate = removeTeamTemplate;
 
-export function memberScope(member: Pick<TeamMember, "instanceId" | "memberThreadId"> | { instanceId: string; memberThreadId: string }): ThreadScope {
-  return { instanceId: member.instanceId, threadId: member.memberThreadId };
+/** The machine that actually runs a member's thread. Team operations still
+ * stay on `member.instanceId` (the Lead's instance). */
+export function teamMemberInstanceId(
+  member: Pick<TeamMember, "instanceId"> & { memberInstanceId?: string },
+): string {
+  return member.memberInstanceId?.trim() || member.instanceId;
+}
+
+export function memberScope(
+  member: Pick<TeamMember, "instanceId" | "memberThreadId"> & { memberInstanceId?: string },
+): ThreadScope {
+  return { instanceId: teamMemberInstanceId(member), threadId: member.memberThreadId };
+}
+
+/** Composite identity that never collides across machines with equal thread ids. */
+export function memberScopeKey(
+  member: Pick<TeamMember, "instanceId" | "memberThreadId"> & { memberInstanceId?: string },
+): string {
+  const scope = memberScope(member);
+  return `${scope.instanceId}:${scope.threadId}`;
+}
+
+export function memberScopeKeyOf(instanceId: string, threadId: string): string {
+  return `${instanceId}:${threadId}`;
+}
+
+export function dispatchMemberScope(
+  dispatch: Pick<TeamDispatch, "instanceId" | "memberThreadId"> & { memberInstanceId?: string },
+): ThreadScope {
+  return {
+    instanceId: dispatch.memberInstanceId?.trim() || dispatch.instanceId,
+    threadId: dispatch.memberThreadId,
+  };
+}
+
+export function dispatchMemberScopeKey(
+  dispatch: Pick<TeamDispatch, "instanceId" | "memberThreadId"> & { memberInstanceId?: string },
+): string {
+  const scope = dispatchMemberScope(dispatch);
+  return `${scope.instanceId}:${scope.threadId}`;
 }
 
 export interface MemberStateSources {
@@ -460,6 +512,7 @@ export interface MemberStateSources {
   activeTurn?: Pick<ThreadActiveTurn, "state"> | null;
   dispatches?: readonly TeamDispatch[];
   memberThreadId?: string;
+  memberInstanceId?: string;
 }
 
 /** Pure state projection used by the tab badge, member header and team summary. */
@@ -476,7 +529,12 @@ export function memberStateFromSources(sources: MemberStateSources): TeamMemberS
   }
   const dispatches = sources.dispatches ?? [];
   const relevant = sources.memberThreadId
-    ? dispatches.filter((dispatch) => dispatch.memberThreadId === sources.memberThreadId)
+    ? dispatches.filter((dispatch) => (
+        dispatch.memberThreadId === sources.memberThreadId
+        && (sources.memberInstanceId === undefined
+          || dispatch.memberInstanceId === undefined
+          || dispatch.memberInstanceId === sources.memberInstanceId)
+      ))
     : dispatches;
   const latest = [...relevant].sort((left, right) => {
     const updated = String(right.updatedAt ?? "").localeCompare(String(left.updatedAt ?? ""));
@@ -500,12 +558,14 @@ export function deriveMemberState(
   scope: ThreadScope,
   dispatches: readonly TeamDispatch[] = [],
   memberThreadId: string = scope.threadId,
+  memberInstanceId?: string,
 ): TeamMemberState {
   return memberStateFromSources({
     pane: store.pane(scope),
     activeTurn: store.activeTurn(scope),
     dispatches,
     memberThreadId,
+    ...(memberInstanceId !== undefined ? { memberInstanceId } : {}),
   });
 }
 
@@ -531,7 +591,7 @@ export function deriveTeam(
     return {
       member,
       scope,
-      state: deriveMemberState(store, scope, dispatches, member.memberThreadId),
+      state: deriveMemberState(store, scope, dispatches, member.memberThreadId, scope.instanceId),
     };
   });
   return {

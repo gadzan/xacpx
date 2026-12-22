@@ -25,6 +25,12 @@ export const TEAM_ROLE_ERROR_CODES = [
   "team-role-limit",
   "team-preset-invalid",
   "team-preset-limit",
+  "team-preset-not-found",
+  "team-remote-unavailable",
+  "team-remote-disabled",
+  "team-remote-unsupported",
+  "team-remote-no-workspace",
+  "team-remote-workspace-required",
 ] as const;
 
 type Copy = { zh: string; en: string };
@@ -252,6 +258,12 @@ export function teamRoleErrorText(error: unknown, locale: string | undefined, fa
     "team-role-limit": zh ? "自定义角色模板已达上限（12 个）。" : "The custom role template limit (12) has been reached.",
     "team-preset-invalid": zh ? "团队预设无效，请检查名称和成员角色。" : "The team preset is invalid. Check its name and member roles.",
     "team-preset-limit": zh ? "自定义团队预设已达上限（12 个）。" : "The custom team preset limit (12) has been reached.",
+    "team-preset-not-found": zh ? "团队预设已不存在。" : "This team preset no longer exists.",
+    "team-remote-unavailable": zh ? "目标机器离线或暂时不可用，请稍后重试。" : "The target machine is offline or unavailable. Try again later.",
+    "team-remote-disabled": zh ? "目标机器未启用跨设备团队。" : "Cross-device teams are disabled on the target machine.",
+    "team-remote-unsupported": zh ? "目标机器版本不支持跨设备团队，请先更新。" : "The target machine's version does not support cross-device teams. Update it first.",
+    "team-remote-no-workspace": zh ? "目标机器没有可用工作区，无法创建成员。" : "The target machine has no available workspace, so the member cannot be created.",
+    "team-remote-workspace-required": zh ? "请先为目标机器选择工作区。" : "Choose a workspace for the target machine first.",
   };
   if (code && messages[code]) return messages[code]!;
   const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";

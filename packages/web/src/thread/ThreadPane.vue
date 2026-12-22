@@ -30,7 +30,7 @@ import PluginSlot from "./PluginSlot.vue";
 import { timelinePart } from "../lib/turn-parts";
 import { forkOriginFor } from "../lib/topic-nav";
 import type { ThreadCommandSummary, ThreadComposerPayload } from "./types";
-import { dispatchTeamMembers, deriveMemberState, parseTeamMentions, teamMemberHandle, type TeamDispatch, type TeamMember, type TeamMemberState } from "./team-client";
+import { dispatchTeamMembers, deriveMemberState, parseTeamMentions, teamMemberHandle, teamMemberInstanceId, type TeamDispatch, type TeamMember, type TeamMemberState } from "./team-client";
 import { randomUuid } from "../lib/random-id";
 import { toSendAttachment } from "../lib/attachments";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
@@ -235,8 +235,9 @@ const teamCompletionMembers = computed<CompletionMember[]>(() => {
     idle: zh ? "空闲" : "Idle",
   };
   return members.map((member) => {
-    const scope = { instanceId: member.instanceId, threadId: member.memberThreadId };
-    const state = deriveMemberState(store, scope, props.teamDispatches ?? [], member.memberThreadId);
+    const memberInstanceId = teamMemberInstanceId(member);
+    const scope = { instanceId: memberInstanceId, threadId: member.memberThreadId };
+    const state = deriveMemberState(store, scope, props.teamDispatches ?? [], member.memberThreadId, memberInstanceId);
     const thread = store.pane(scope)?.thread;
     return {
       id: member.memberThreadId,
@@ -245,7 +246,7 @@ const teamCompletionMembers = computed<CompletionMember[]>(() => {
       handle: teamMemberHandle(member, members),
       profileId: member.kind === "worker" ? "Worker" : (zh ? "伙伴" : "Partner"),
       avatar: thread ? avatarForThread(thread, store.pane(scope)?.events ?? []) : undefined,
-      driver: thread ? (thread.switchTarget?.agent ?? thread.executionDriver ?? store.driverForThread(thread, member.instanceId)) : null,
+      driver: thread ? (thread.switchTarget?.agent ?? thread.executionDriver ?? store.driverForThread(thread, memberInstanceId)) : null,
       role: member.kind === "worker" ? "Worker" : (zh ? "伙伴" : "Partner"),
       status: labels[state],
       enabled: true,

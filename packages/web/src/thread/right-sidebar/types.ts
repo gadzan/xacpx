@@ -36,9 +36,14 @@ export interface TeamMemberTabState {
 
 /** Extra live presentation data a host can hand to the tab bar. */
 export interface TeamMemberTabInfo extends TeamMemberTabState {
+  /** Lead/team instance that owns the membership row. */
+  teamInstanceId?: string;
   status?: TeamMemberState;
   avatar?: BotAvatarConfig;
   driver?: string | null;
+  /** Neutral machine info, only present while multi-machine mode is active. */
+  machineName?: string;
+  machineOnline?: boolean;
 }
 
 export interface TeamMemberDetachedPayload {
