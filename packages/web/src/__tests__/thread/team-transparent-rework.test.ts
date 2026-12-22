@@ -20,6 +20,7 @@ import { PluginUIHost } from "../../thread/plugin-ui";
 import { modalLayers } from "../../lib/mobile-back";
 import { clearAllCenterTabs } from "../../lib/center-tabs";
 import type { TeamDispatch, TeamMember } from "../../thread/team-client";
+import { clearAllTeamWorkerDrafts } from "../../thread/team-role-storage";
 import type { ThreadEvent } from "@ganglion/xacpx-relay-protocol";
 import { createPinia, setActivePinia } from "pinia";
 import { i18n } from "../../i18n";
@@ -128,6 +129,10 @@ async function waitForFocus(predicate: (active: Element | null) => boolean, time
 beforeEach(() => {
   setActivePinia(createPinia());
   clearSidebarStorage();
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith("xacpx.team.") || key.includes("xacpx.thread.draft:")) localStorage.removeItem(key);
+  }
+  clearAllTeamWorkerDrafts();
   resetRightSidebarStore();
   clearAllCenterTabs();
   modalLayers.value = [];
@@ -534,6 +539,9 @@ describe("transparent team rework regressions", () => {
         await flushPromises();
         await wrapper.get('[data-test="right-sidebar-empty-create-worker"]').trigger("click");
       }
+      await flushPromises();
+      await flushPromises();
+      document.querySelector<HTMLElement>('[data-test="new-worker-create"]')!.click();
       const focused = await waitForFocus((active) => active?.getAttribute("data-test") === "thread-composer-text");
       expect(focused?.getAttribute("data-test")).toBe("thread-composer-text");
       if (width === 390) {
@@ -544,6 +552,175 @@ describe("transparent team rework regressions", () => {
       wrapper.unmount();
       document.body.innerHTML = "";
     }
+  });
+
+  it("opens the New Worker panel from the empty state and + menu, and closes it without losing focus", async () => {
+    const { wrapper, fake } = await mountShell({
+      "remote.agents.list": () => ({ agents: [{ name: "codex", driver: "codex", configured: true }] }),
+      "team.templates.list": () => ({ templates: [], presets: [] }),
+      "team.members.create": () => ({
+        member: { ...MEMBER, id: "tm-new", memberThreadId: "member-new", label: "Developer" },
+        thread: makeThread({ id: "member-new", title: "Developer" }),
+      }),
+    });
+    await wrapper.get('[data-test="workbench-team-toggle"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="right-sidebar-empty-create-worker"]').trigger("click");
+    await flushPromises();
+    expect(document.querySelector('[data-test="new-worker-panel"]')).not.toBeNull();
+    expect(fake.calls.some((call) => call.name === "team.templates.list")).toBe(true);
+    expect(document.activeElement?.getAttribute("data-test")).toBe("new-worker-task");
+    const close = document.querySelector<HTMLButtonElement>('[data-test="new-worker-close"]')!;
+    close.click();
+    await flushPromises();
+    expect(document.querySelector('[data-test="new-worker-panel"]')).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement?.getAttribute("data-test")).toBe("right-sidebar-empty-create-worker");
+
+    const add = wrapper.get('[data-test="right-sidebar-add"]');
+    await add.trigger("click");
+    await wrapper.get('[data-test="right-sidebar-add-presets"]').trigger("click");
+    await flushPromises();
+    expect(document.querySelector('[data-test="team-preset-panel"]')).not.toBeNull();
+    expect(document.querySelector('[data-test="team-preset-card-delivery-team"]')).not.toBeNull();
+    wrapper.unmount();
+    document.body.innerHTML = "";
+  });
+
+  it("shows the save-team entry only with a role-bearing Worker and saves the team preset", async () => {
+    const roleMember: TeamMember = {
+      ...MEMBER,
+      roleTemplateId: "developer",
+      roleName: "Developer",
+      readOnly: false,
+    };
+    const { wrapper, fake } = await mountShell({
+      "team.members.list": () => ({ members: [roleMember], dispatches: [] }),
+      "team.templates.list": () => ({ templates: [], presets: [] }),
+      "team.templates.mutate": (input: unknown) => ({ preset: { id: "p-new", name: (input as { name: string }).name, description: "", slots: [] } }),
+    });
+    await wrapper.get('[data-test="workbench-team-toggle"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="right-sidebar-add"]').trigger("click");
+    expect(document.querySelector('[data-test="right-sidebar-add-save-preset"]')).not.toBeNull();
+    await wrapper.get('[data-test="right-sidebar-add-save-preset"]').trigger("click");
+    await flushPromises();
+    expect(document.querySelector('[data-test="team-save-panel"]')).not.toBeNull();
+    expect(document.querySelector('[data-test="team-save-name"]')).toBeTruthy();
+    const nameInput = document.querySelector<HTMLInputElement>('[data-test="team-save-name"]')!;
+    expect(nameInput.value).toBe("Developer");
+    document.querySelector<HTMLButtonElement>('[data-test="team-save-submit"]')!.click();
+    await flushPromises();
+    expect(fake.calls.find((call) => call.name === "team.templates.mutate")?.input).toMatchObject({
+      kind: "preset",
+      name: "Developer",
+    });
+    wrapper.unmount();
+    document.body.innerHTML = "";
+  });
+
+  it("shows role metadata and opens the read-only role dialog from the member menu, returning focus to the trigger", async () => {
+    const roleMember: TeamMember = {
+      ...MEMBER,
+      roleTemplateId: "reviewer",
+      roleName: "Reviewer",
+      readOnly: true,
+    };
+    const { wrapper } = await mountShell({
+      "team.members.list": () => ({ members: [roleMember], dispatches: [] }),
+      "team.templates.list": () => ({ templates: [], presets: [] }),
+    });
+    await wrapper.get('[data-test="workbench-team-toggle"]').trigger("click");
+    await flushPromises();
+    const memberTab = wrapper.get('[data-test="right-sidebar-team-member"]');
+    expect(memberTab.get('[data-test="team-member-type"]').text()).toBe("Reviewer");
+    expect(memberTab.get('[data-test="team-member-readonly"]').text()).toBe("Read-only");
+    const trigger = memberTab.get('[data-test="team-member-menu"]');
+    const triggerEl = trigger.element as HTMLButtonElement;
+    await trigger.trigger("click");
+    await memberTab.get('[data-test="team-member-menu-role"]').trigger("click");
+    await flushPromises();
+    const dialog = document.querySelector<HTMLElement>('[data-test="team-member-role-info-dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog!.querySelector('[data-test="team-member-role-info-role"]')?.textContent).toBe("Reviewer");
+    expect(document.querySelector('[data-test="team-member-role-info-close"]')).toBe(document.activeElement);
+    document.querySelector<HTMLButtonElement>('[data-test="team-member-role-info-close"]')!.click();
+    await flushPromises();
+    expect(document.querySelector('[data-test="team-member-role-info-dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(triggerEl);
+    wrapper.unmount();
+    document.body.innerHTML = "";
+  });
+
+  it("restores a failed initial task into the new member composer and surfaces the error", async () => {
+    let createdMember: TeamMember | null = null;
+    const { wrapper } = await mountShell({
+      "remote.agents.list": () => ({ agents: [{ name: "codex", driver: "codex", configured: true }] }),
+      "team.templates.list": () => ({ templates: [], presets: [] }),
+      "team.members.list": () => ({ members: createdMember ? [createdMember] : [], dispatches: [] }),
+      "team.members.create": () => {
+        createdMember = { ...MEMBER, id: "tm-new", memberThreadId: "member-new", label: "Developer" };
+        return {
+          member: createdMember,
+          thread: makeThread({ id: "member-new", title: "Developer" }),
+        };
+      },
+      "turns.send": () => { throw new Error("send offline"); },
+    });
+    await wrapper.get('[data-test="workbench-team-toggle"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="right-sidebar-empty-create-worker"]').trigger("click");
+    await flushPromises();
+    const task = document.querySelector<HTMLTextAreaElement>('[data-test="new-worker-task"]')!;
+    task.value = "Ship the fix";
+    task.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    document.querySelector<HTMLButtonElement>('[data-test="new-worker-create"]')!.click();
+    await flushPromises();
+    await flushPromises();
+    const focused = await waitForFocus((active) => active?.getAttribute("data-test") === "thread-composer-text");
+    expect(focused).not.toBeNull();
+    const composer = document.querySelector<HTMLTextAreaElement>('[data-test="right-sidebar-team-member"] [data-test="thread-composer-text"]');
+    expect(composer?.value).toBe("Ship the fix");
+    expect(document.body.textContent).toContain("Worker created, but the first task failed to send");
+    wrapper.unmount();
+    document.body.innerHTML = "";
+  });
+
+  it("shows role metadata and the role dialog in the mobile member list, and returns focus to row actions", async () => {
+    const roleMember: TeamMember = {
+      ...MEMBER,
+      roleTemplateId: "reviewer",
+      roleName: "Reviewer",
+      readOnly: true,
+    };
+    const { wrapper } = await mountShell({
+      "team.members.list": () => ({ members: [roleMember], dispatches: [] }),
+      "team.templates.list": () => ({ templates: [], presets: [] }),
+    }, { width: 390 });
+    await wrapper.get('[data-test="mobile-team-open"]').trigger("click");
+    await flushPromises();
+    document.querySelector<HTMLButtonElement>('[data-test="mobile-team-title"]')!.click();
+    await flushPromises();
+    const row = document.querySelector<HTMLElement>('[data-test="mobile-team-list-row"]')!;
+    expect(row.textContent).toContain("Idle · Reviewer · Read-only");
+    document.querySelector<HTMLButtonElement>('[data-test="mobile-team-add"]')!.click();
+    await nextTick();
+    expect(document.querySelector('[data-test="mobile-team-presets"]')).not.toBeNull();
+    expect(document.querySelector('[data-test="mobile-team-save-preset"]')).not.toBeNull();
+    const moreEl = document.querySelector<HTMLButtonElement>('[data-test="mobile-team-list-row-more"]')!;
+    moreEl.click();
+    await nextTick();
+    document.querySelector<HTMLButtonElement>('[data-test="mobile-team-list-role-info"]')!.click();
+    await flushPromises();
+    expect(document.querySelector('[data-test="team-member-role-info-dialog"]')).not.toBeNull();
+    expect(document.querySelector('[data-test="team-member-role-info-role"]')?.textContent).toBe("Reviewer");
+    expect(document.querySelector('[data-test="team-member-role-info-boundary"]')?.textContent).toContain("not OS-level read-only");
+    document.querySelector<HTMLButtonElement>('[data-test="team-member-role-info-close"]')!.click();
+    await flushPromises();
+    expect(document.activeElement).toBe(moreEl);
+    wrapper.unmount();
+    document.body.innerHTML = "";
   });
 
   it("suppresses host-marked team member turns and interactions without relying on local Lead membership", async () => {
