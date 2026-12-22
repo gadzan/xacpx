@@ -77,7 +77,7 @@ describe("Work activity panels", () => {
 
     await wrapper.setProps({ steps: [step(1, "success"), step(2, "success")] });
     expect(wrapper.findAll('[data-test="tool-row"]')).toHaveLength(0);
-    expect(wrapper.find('[data-test="tool-finished"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="tool-finished"]').exists()).toBe(false);
 
     await wrapper.get('[data-test="tool-call-toggle"]').trigger("click");
     expect(wrapper.findAll('[data-test="tool-row"]')).toHaveLength(2);
@@ -198,13 +198,13 @@ describe("Work activity panels", () => {
   it("keeps the coarse-pointer touch height and reduced-motion respect in the panel CSS", () => {
     for (const source of [toolSource, reasoningSource, planSource]) {
       expect(source).toContain("@media (pointer: coarse)");
-      expect(source).toContain("min-height: 2.5rem");
+      expect(source).toContain("min-height: 2.75rem");
       expect(source).toContain("@media (prefers-reduced-motion: reduce)");
       expect(source).toContain("transition: none");
     }
     expect(toolSource).toContain("LIVE_PREVIEW_LIMIT = 5");
-    expect(toolSource).toContain("border-l-2 border-hairline");
-    expect(reasoningSource).toContain("border-l-2 border-hairline");
-    expect(planSource).toContain("border-l-2 border-hairline");
+    expect(toolSource).not.toContain("border-l-2 border-hairline");
+    expect(reasoningSource).not.toContain("border-l-2 border-hairline");
+    expect(planSource).not.toContain("border-l-2 border-hairline");
   });
 });

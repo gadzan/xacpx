@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Brain, Check, ChevronRight } from "lucide-vue-next";
+import { Brain, ChevronRight } from "lucide-vue-next";
 
 const props = withDefaults(defineProps<{
   reasoning: string;
@@ -10,8 +10,7 @@ const props = withDefaults(defineProps<{
   expanded?: boolean;
 }>(), { defaultOpen: false, streaming: false, expanded: undefined });
 const emit = defineEmits<{ toggle: [] }>();
-const { t, locale } = useI18n();
-const zh = computed(() => String(locale.value).toLowerCase().startsWith("zh"));
+const { t } = useI18n();
 const localOpen = ref(props.defaultOpen);
 const open = computed(() => props.expanded ?? localOpen.value);
 
@@ -52,7 +51,7 @@ function toggle(): void {
 </script>
 
 <template>
-  <div class="text-xs" :data-state="streaming ? 'streaming' : 'done'">
+  <div class="reasoning-panel text-xs" :data-state="streaming ? 'streaming' : 'done'">
     <button
       type="button"
       data-test="reasoning-toggle"
@@ -64,16 +63,12 @@ function toggle(): void {
       <span class="shrink-0 font-medium transition-colors" :class="streaming ? 'shimmer-text text-accent-text' : ''">{{ streaming ? t("reasoning.reasoningStreaming") : t("reasoning.reasoning") }}</span>
       <span v-if="streaming" data-test="reasoning-shimmer" class="inline-block h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-accent motion-reduce:animate-none" aria-hidden="true" />
       <span class="ml-auto inline-flex min-w-0 shrink-0 items-center gap-1.5">
-        <span v-if="durationLabel" class="font-mono text-[11px] tabular-nums opacity-70">{{ durationLabel }}</span>
-        <span v-if="!streaming" data-test="reasoning-done" class="reasoning-done inline-flex items-center gap-0.5 rounded-full bg-run/10 px-1.5 py-0.5 text-[10px] font-medium text-run" :aria-label="zh ? '思考已完成' : 'Reasoning complete'">
-          <Check :size="10" aria-hidden="true" />
-          <span>{{ zh ? "已完成" : "Done" }}</span>
-        </span>
+        <span v-if="durationLabel" class="font-mono text-[11px] tabular-nums">{{ durationLabel }}</span>
         <ChevronRight :size="12" class="work-chevron shrink-0 opacity-60" :class="{ 'is-open': open }" />
       </span>
     </button>
     <Transition name="work-fold">
-      <p v-if="open" data-test="reasoning-body" class="work-body work-body-text my-1 border-l-2 border-hairline py-0.5 pl-3 text-[12.5px] leading-[1.6] text-fg-muted">
+      <p v-if="open" data-test="reasoning-body" class="work-body work-body-text my-0.5 pl-5 pr-1 text-[12.5px] leading-[1.6] text-fg-muted">
         {{ reasoning }}
       </p>
     </Transition>
@@ -81,6 +76,16 @@ function toggle(): void {
 </template>
 
 <style scoped>
+.reasoning-panel {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  contain: inline-size;
+}
+.reasoning-panel .work-header {
+  min-width: 0;
+  max-width: 100%;
+}
 .work-chevron {
   transition: transform var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
@@ -93,9 +98,6 @@ function toggle(): void {
   white-space: pre-wrap;
   word-break: break-word;
 }
-.reasoning-done {
-  white-space: nowrap;
-}
 .work-fold-enter-active,
 .work-fold-leave-active {
   transition: opacity var(--dur-base, 180ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1)), transform var(--dur-base, 180ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1));
@@ -107,7 +109,7 @@ function toggle(): void {
 }
 @media (pointer: coarse) {
   .work-header {
-    min-height: 2.5rem;
+    min-height: 2.75rem;
   }
 }
 @media (prefers-reduced-motion: reduce) {

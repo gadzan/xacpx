@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import {
-  AlertCircle,
   Bot,
-  CheckCircle2,
+  Check,
   ChevronsDownUp,
   ChevronsUpDown,
   Hourglass,
-  LoaderCircle,
+  LoaderPinwheel,
   Network,
   RotateCcw,
+  TriangleAlert,
   X,
 } from "lucide-vue-next";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
@@ -122,10 +122,10 @@ const overallLabel = computed(() => ({
   idle: copy.statusIdle,
 })[overall.value]());
 const overallIcon = computed(() => ({
-  running: LoaderCircle,
+  running: LoaderPinwheel,
   queued: Hourglass,
-  failed: AlertCircle,
-  done: CheckCircle2,
+  failed: TriangleAlert,
+  done: Check,
   idle: Network,
 })[overall.value]);
 
@@ -322,7 +322,7 @@ onBeforeUnmount(() => {
           <component :is="overallIcon" :size="11" :class="{ spinning: overall === 'running' }" />
           {{ overallLabel }}
         </span>
-        <button type="button" class="subagent-close" data-test="subagent-trace-close" :aria-label="t('cancel')" @click="close"><X :size="16" /></button>
+        <button type="button" class="subagent-close" data-test="subagent-trace-close" :aria-label="t('cancel')" :title="t('cancel')" @click="close"><X :size="16" /></button>
       </header>
 
       <div v-if="!loading && !error && !unavailable && ordered.length" class="subagent-summary" data-test="subagent-trace-summary">
@@ -363,7 +363,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="subagent-dialog-body">
-        <p v-if="loading" class="subagent-note" data-test="subagent-loading"><LoaderCircle :size="13" class="spinning" /> {{ t("loading") }}</p>
+        <p v-if="loading" class="subagent-note" data-test="subagent-loading"><LoaderPinwheel :size="13" class="spinning" /> {{ t("loading") }}</p>
         <div v-else-if="unavailable" class="subagent-note-block">
           <p class="subagent-note" data-test="subagent-unavailable">{{ t("traceUnavailable") }}</p>
         </div>
@@ -423,50 +423,52 @@ onBeforeUnmount(() => {
   width: min(34rem, 100%);
   max-height: min(86vh, 52rem);
   min-width: 0;
+  max-width: 100%;
+  contain: inline-size;
   border: 1px solid var(--border);
   border-radius: 0.875rem;
   background: var(--surface);
-  box-shadow: 0 1.5rem 4rem color-mix(in srgb, var(--bg) 55%, transparent);
+  box-shadow: 0 1rem 2.5rem color-mix(in srgb, var(--bg) 45%, transparent);
   overflow: hidden;
 }
 .subagent-dialog:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
-.subagent-dialog-head { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.75rem 1rem; border-bottom: 1px solid var(--border); }
+.subagent-dialog-head { display: flex; flex: none; min-width: 0; max-width: 100%; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.75rem 1rem; border-bottom: 1px solid var(--border); }
 .subagent-dialog-head h2 { margin: 0; min-width: 0; overflow-wrap: anywhere; font-size: 0.9375rem; }
 .subagent-turn { color: var(--fg-muted); font-family: var(--font-mono); font-size: 0.6875rem; }
-.subagent-overall { display: inline-flex; flex: none; align-items: center; gap: 0.1875rem; border-radius: 999px; padding: 0.0625rem 0.4375rem; font-size: 0.6875rem; line-height: 1.4; }
-.subagent-overall.is-running { color: var(--warning); background: color-mix(in srgb, var(--warning) 12%, transparent); }
-.subagent-overall.is-queued { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
-.subagent-overall.is-failed { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
-.subagent-overall.is-done { color: var(--success); background: color-mix(in srgb, var(--success) 11%, transparent); }
-.subagent-overall.is-idle { color: var(--fg-muted); background: var(--fill-strong); }
+.subagent-overall { display: inline-flex; flex: none; align-items: center; gap: 0.1875rem; font-size: 0.6875rem; line-height: 1.4; }
+.subagent-overall.is-running { color: var(--warning); }
+.subagent-overall.is-queued { color: var(--accent); }
+.subagent-overall.is-failed { color: var(--danger); }
+.subagent-overall.is-done { color: var(--fg-muted); }
+.subagent-overall.is-idle { color: var(--fg-muted); }
 .subagent-overall .spinning { animation: subagent-overall-spin 1s linear infinite; }
 @keyframes subagent-overall-spin { to { transform: rotate(360deg); } }
 .subagent-close { display: grid; flex: none; place-items: center; width: 1.75rem; height: 1.75rem; margin-left: auto; border: 0; border-radius: 0.5rem; background: transparent; color: var(--fg-muted); cursor: pointer; }
 .subagent-close:hover { background: var(--fill-hover); color: var(--fg); }
 .subagent-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.subagent-summary { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 0.375rem; padding: 0.5rem 1rem 0; color: var(--fg-muted); font-size: 0.6875rem; }
+.subagent-summary { display: flex; flex: none; min-width: 0; max-width: 100%; flex-wrap: wrap; align-items: center; gap: 0.375rem; padding: 0.5rem 1rem 0; color: var(--fg-muted); font-size: 0.6875rem; }
 .subagent-duration { font-variant-numeric: tabular-nums; }
-.subagent-toolbar { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 0.25rem; padding: 0.5rem 1rem 0; }
+.subagent-toolbar { display: flex; flex: none; min-width: 0; max-width: 100%; flex-wrap: wrap; align-items: center; gap: 0.25rem; padding: 0.5rem 1rem 0; }
 .subagent-filter { display: inline-flex; align-items: center; gap: 0.25rem; min-height: 1.75rem; padding: 0 0.5rem; border: 1px solid var(--border); border-radius: 999px; background: transparent; color: var(--fg-muted); font-size: 0.6875rem; cursor: pointer; transition: color var(--dur-base) var(--ease), border-color var(--dur-base) var(--ease), background-color var(--dur-base) var(--ease); }
 .subagent-filter:hover { color: var(--fg); border-color: var(--hairline-strong); }
 .subagent-filter.is-active { color: var(--fg); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .subagent-filter:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.subagent-filter-count { font-variant-numeric: tabular-nums; opacity: 0.7; }
+.subagent-filter-count { font-variant-numeric: tabular-nums; }
 .subagent-toolbar-gap { flex: 1 1 auto; }
 .subagent-tool { display: grid; flex: none; place-items: center; width: 1.75rem; height: 1.75rem; border: 1px solid var(--border); border-radius: 0.4375rem; background: transparent; color: var(--fg-muted); cursor: pointer; }
 .subagent-tool:hover:enabled { color: var(--fg); border-color: var(--hairline-strong); }
 .subagent-tool:disabled { opacity: 0.45; cursor: default; }
 .subagent-tool:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.subagent-dialog-body { display: grid; gap: 0.875rem; min-width: 0; min-height: 0; overflow: auto; padding: 0.625rem 0.75rem 0.75rem; }
+.subagent-dialog-body { display: grid; gap: 0.875rem; min-width: 0; max-width: 100%; min-height: 0; overflow: auto; padding: 0.625rem 0.75rem 0.75rem; }
 .subagent-note-block { display: grid; gap: 0.5rem; justify-items: start; }
 .subagent-retry { display: inline-flex; align-items: center; gap: 0.25rem; min-height: 2rem; padding: 0 0.625rem; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--surface); color: var(--fg); font-size: 0.75rem; cursor: pointer; }
 .subagent-retry:hover { border-color: var(--hairline-strong); }
-.subagent-section { display: grid; gap: 0.375rem; min-width: 0; }
+.subagent-section { display: grid; gap: 0.375rem; min-width: 0; max-width: 100%; }
 .subagent-section h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; margin: 0; color: var(--fg-muted); font-size: 0.6875rem; letter-spacing: 0.04em; text-transform: uppercase; }
-.subagent-list { display: grid; gap: 0.375rem; min-width: 0; }
+.subagent-list { display: grid; gap: 0.375rem; min-width: 0; max-width: 100%; }
 .subagent-note { display: flex; align-items: center; gap: 0.375rem; margin: 0; color: var(--fg-muted); font-size: 0.75rem; overflow-wrap: anywhere; }
 .subagent-note.is-danger { color: var(--danger); }
 @media (max-width: 639px) {

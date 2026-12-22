@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Brain, Check, CircleAlert, CirclePause, Clock3, LoaderCircle } from "lucide-vue-next";
+import { Brain, Check, Hourglass, LoaderPinwheel, Pause, TriangleAlert } from "lucide-vue-next";
 import { useI18n } from "vue-i18n";
 
 type LiveTurnStatus = "running" | "thinking" | "executing" | "waiting" | "interrupted" | "failed" | "completed";
@@ -51,10 +51,10 @@ const active = computed(() => phase.value === "running"
   || phase.value === "waiting");
 const statusIcon = computed(() => {
   if (phase.value === "thinking") return Brain;
-  if (phase.value === "executing") return LoaderCircle;
-  if (phase.value === "waiting") return Clock3;
-  if (phase.value === "interrupted") return CirclePause;
-  if (phase.value === "failed") return CircleAlert;
+  if (phase.value === "executing") return LoaderPinwheel;
+  if (phase.value === "waiting") return Hourglass;
+  if (phase.value === "interrupted") return Pause;
+  if (phase.value === "failed") return TriangleAlert;
   if (phase.value === "completed") return Check;
   return null;
 });
@@ -172,9 +172,9 @@ onBeforeUnmount(() => {
 }
 
 .live-turn-row[data-status="completed"] {
-  color: var(--success);
-  background: color-mix(in srgb, var(--success) 10%, transparent);
-  border-color: color-mix(in srgb, var(--success) 14%, transparent);
+  color: var(--fg-muted);
+  background: transparent;
+  border-color: transparent;
 }
 
 .live-turn-speaker {
@@ -214,6 +214,8 @@ onBeforeUnmount(() => {
 }
 
 .live-turn-text {
+  min-width: 0;
+  max-width: 100%;
   font-family: inherit;
 }
 
