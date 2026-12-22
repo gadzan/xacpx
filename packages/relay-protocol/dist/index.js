@@ -505,6 +505,98 @@ function parseRemoteSessionEventPayload(payload) {
   }
   return payload;
 }
+// packages/relay-protocol/src/team-tunnel.ts
+var TEAM_TUNNEL = {
+  TEAM_OPEN: "instance.team.open",
+  TEAM_CALL: "instance.team.call",
+  TEAM_EVENT: "instance.team.event",
+  TEAM_LINK_CLOSED: "instance.team.link.closed"
+};
+var TEAM_REMOTE_CAPABILITY = "team.remote.v1";
+var TEAM_REMOTE_METHODS = [
+  "catalog",
+  "member.create",
+  "member.attach",
+  "member.detach",
+  "dispatch",
+  "member.read",
+  "reconcile",
+  "ack"
+];
+var TEAM_REMOTE_METHOD_SET = new Set(TEAM_REMOTE_METHODS);
+var TEAM_TUNNEL_MAX_PAYLOAD_BYTES = 512 * 1024;
+var TEAM_LINK_IDLE_TTL_MS = 24 * 60 * 60000;
+var TEAM_LINK_MAX_LINKS = 1e4;
+var utf82 = new TextEncoder;
+function isAllowedTeamRemoteMethod(value) {
+  return typeof value === "string" && TEAM_REMOTE_METHOD_SET.has(value);
+}
+function teamTunnelPayloadBytes(value) {
+  if (value === undefined)
+    return 0;
+  try {
+    const serialized = JSON.stringify(value);
+    if (serialized === undefined)
+      return Number.POSITIVE_INFINITY;
+    return utf82.encode(serialized).byteLength;
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
+function isTeamTunnelPayloadWithinLimit(value) {
+  return teamTunnelPayloadBytes(value) <= TEAM_TUNNEL_MAX_PAYLOAD_BYTES;
+}
+var OPEN_KEYS2 = {
+  linkId: true,
+  leadThreadId: true,
+  targetInstanceId: true,
+  sourceInstanceId: true,
+  sourceCoreVersion: true
+};
+var CALL_KEYS = { linkId: true, method: true, payload: true, sourceInstanceId: true };
+var EVENT_KEYS2 = { linkId: true, event: true, payload: true, sourceInstanceId: true };
+var LINK_CLOSED_KEYS = { linkId: true, reason: true };
+function optionalBounded2(value, max) {
+  return value === undefined || isBoundedStr(value, max);
+}
+function validateTeamOpenPayload(value) {
+  const o = isObj(value) ? value : null;
+  if (!o || !hasOnlyKeys(o, OPEN_KEYS2))
+    return null;
+  if (!isBoundedStr(o.linkId, MAX_REMOTE_ID_LENGTH) || !isBoundedStr(o.leadThreadId, MAX_REMOTE_SESSION_ID_LENGTH) || !optionalBounded2(o.targetInstanceId, MAX_REMOTE_ID_LENGTH) || !optionalBounded2(o.sourceInstanceId, MAX_REMOTE_ID_LENGTH) || !optionalBounded2(o.sourceCoreVersion, 128))
+    return null;
+  if (!isTeamTunnelPayloadWithinLimit(o))
+    return null;
+  return o;
+}
+function validateTeamCallPayload(value) {
+  const o = isObj(value) ? value : null;
+  if (!o || !hasOnlyKeys(o, CALL_KEYS))
+    return null;
+  if (!isBoundedStr(o.linkId, MAX_REMOTE_ID_LENGTH) || !isBoundedStr(o.method, 128) || !optionalBounded2(o.sourceInstanceId, MAX_REMOTE_ID_LENGTH))
+    return null;
+  if (!isTeamTunnelPayloadWithinLimit(o.payload))
+    return null;
+  return o;
+}
+function validateTeamEventPayload(value) {
+  const o = isObj(value) ? value : null;
+  if (!o || !hasOnlyKeys(o, EVENT_KEYS2))
+    return null;
+  if (!isBoundedStr(o.linkId, MAX_REMOTE_ID_LENGTH) || !isBoundedStr(o.event, 128) || !optionalBounded2(o.sourceInstanceId, MAX_REMOTE_ID_LENGTH))
+    return null;
+  if (!isTeamTunnelPayloadWithinLimit(o.payload))
+    return null;
+  return o;
+}
+function validateTeamLinkClosedPayload(value) {
+  const o = isObj(value) ? value : null;
+  if (!o || !hasOnlyKeys(o, LINK_CLOSED_KEYS))
+    return null;
+  if (!isBoundedStr(o.linkId, MAX_REMOTE_ID_LENGTH) || !isBoundedStr(o.reason, 128))
+    return null;
+  return o;
+}
 // packages/relay-protocol/src/workspace-name.ts
 function stableHash8(input) {
   let hash = 2166136261;
@@ -1580,6 +1672,12 @@ export {
   RpcError,
   RpcRegistry,
   SchemaError,
+  TEAM_LINK_IDLE_TTL_MS,
+  TEAM_LINK_MAX_LINKS,
+  TEAM_REMOTE_CAPABILITY,
+  TEAM_REMOTE_METHODS,
+  TEAM_TUNNEL,
+  TEAM_TUNNEL_MAX_PAYLOAD_BYTES,
   TERMINAL_ERROR_CODES,
   TERMINAL_EVENT_PAYLOAD_VALIDATORS,
   TERMINAL_REBASE_CHUNK_BYTES,
@@ -1596,6 +1694,7 @@ export {
   hasWorkspaceNameChars,
   idSchema,
   interactionSchema,
+  isAllowedTeamRemoteMethod,
   isBoundedStr,
   isDesktopSecurityKind,
   isErrorPayload,
@@ -1604,6 +1703,7 @@ export {
   isObj,
   isRemoteSessionRequestType,
   isStr,
+  isTeamTunnelPayloadWithinLimit,
   limitSchema,
   maxBase64EncodedLength,
   memberSchema,
@@ -1639,6 +1739,7 @@ export {
   teamPresetSchema,
   teamPresetSlotSchema,
   teamRoleTemplateSchema,
+  teamTunnelPayloadBytes,
   threadEventKindSchema,
   threadEventSchema,
   threadKindSchema,
@@ -1646,6 +1747,10 @@ export {
   threadUsageSchema,
   timestampSchema,
   turnSchema,
+  validateTeamCallPayload,
+  validateTeamEventPayload,
+  validateTeamLinkClosedPayload,
+  validateTeamOpenPayload,
   workItemSchema,
   workspaceNameFallback,
   workspaceSchema

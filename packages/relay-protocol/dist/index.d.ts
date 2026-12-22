@@ -4,6 +4,7 @@ export * from "./messages.js";
 export * from "./validate-primitives.js";
 export * from "./payload-validators.js";
 export * from "./remote-validators.js";
+export * from "./team-tunnel.js";
 export * from "./desktop-credential.js";
 export * from "./workspace-name.js";
 export * from "./channel-compat.js";
