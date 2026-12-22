@@ -301,6 +301,10 @@ export class CompletionRegistry {
       trigger: "@",
       priority: 0,
       provide: (query, context) => {
+        // A Lead with visible team members addresses only that team from @.
+        // Generic group members and other conversations stay in the menu for
+        // conversations that are not running a transparent team.
+        if ((context.teamMembers?.length ?? 0) > 0) return [];
         const memberQuery = trimTrigger(query.query, "@").toLowerCase();
         const members = (context.members ?? []).filter((member) => {
           if (member.enabled === false) return false;
@@ -384,6 +388,7 @@ export class CompletionRegistry {
       trigger: "@",
       priority: -10,
       provide: (query, context) => {
+        if ((context.teamMembers?.length ?? 0) > 0) return [];
         const peers = context.peers ?? [];
         if (!peers.length) return [];
         const zh = typeof context.locale === "string" && context.locale.toLowerCase().startsWith("zh");

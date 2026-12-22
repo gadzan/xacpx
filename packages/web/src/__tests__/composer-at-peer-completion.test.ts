@@ -177,6 +177,22 @@ describe("composer @ completion for every thread kind", () => {
     expect(labels).toContain("@Docs bot");
   });
 
+  it("shows only current team members in a Lead composer @ menu, hiding generic members and peers", async () => {
+    const wrapper = mountComposer({
+      adapter: adapterFor("group"),
+      members: [{ id: "lead-self", profileId: "mock", name: "mock", role: "lead" }],
+      peers: [peer({ id: "bot-ivy", title: "Ivy" })],
+      teamMembers: [
+        { id: "member-1", teamMemberId: "tm-1", name: "Worker 1", handle: "Worker-1", profileId: "Worker", status: "Idle" },
+      ],
+    });
+    await type(wrapper, "@");
+    const labels = menuRows(wrapper).map((row) => row.find(".completion-label").text());
+    expect(labels).toEqual(["@Worker 1"]);
+    await type(wrapper, "@iv");
+    expect(menuRows(wrapper)).toHaveLength(0);
+  });
+
   it("inserts a Chinese peer name with Enter and sends it as a mention", async () => {
     const wrapper = mountComposer({
       adapter: adapterFor("direct"),

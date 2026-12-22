@@ -719,4 +719,204 @@ describe("transparent team rework regressions", () => {
     expect(document.querySelectorAll('[data-test="mobile-team-layer"] [data-test="thread-composer-text"]')).toHaveLength(1);
     wrapper.unmount();
   });
+
+  it("shows one partner picker title in the desktop sheet and mobile picker, and Escape returns", async () => {
+    for (const width of [1440, 390]) {
+      const { wrapper } = await mountShell({
+        "team.members.list": () => ({ members: [], dispatches: [] }),
+      }, { width });
+      if (width === 390) {
+        await wrapper.get('[data-test="mobile-team-open"]').trigger("click");
+        await flushPromises();
+        document.querySelector<HTMLButtonElement>('[data-test="mobile-team-empty"] [data-test="mobile-team-pick-member"]')!.click();
+      } else {
+        await wrapper.get('[data-test="workbench-team-toggle"]').trigger("click");
+        await flushPromises();
+        await wrapper.get('[data-test="right-sidebar-empty-pick-member"]').trigger("click");
+      }
+      await flushPromises();
+      await flushPromises();
+      expect(document.querySelectorAll('[data-test="team-partner-picker"]')).toHaveLength(1);
+      expect(document.querySelectorAll('[data-test="team-partner-title"]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-test="team-partner-close"]')).toHaveLength(0);
+      if (width === 390) {
+        const barTitle = document.querySelector<HTMLElement>('[data-test="mobile-team-layer"] .mobile-team-bar-title');
+        expect(barTitle?.textContent).toBe("Add an existing partner");
+        expect(document.querySelector('[data-test="mobile-team-back"]')).not.toBeNull();
+      } else {
+        const sheetTitle = document.querySelector<HTMLElement>('[data-test="team-partner-picker-sheet"] .mobile-sheet-header h2');
+        expect(sheetTitle?.textContent).toBe("Add an existing partner");
+        expect(document.querySelectorAll('[data-test="team-partner-picker-sheet"] [data-test="sheet-close"]')).toHaveLength(1);
+      }
+      const search = document.querySelector<HTMLInputElement>('[data-test="team-partner-search"]')!;
+      search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await flushPromises();
+      await flushPromises();
+      if (width === 390) {
+        expect(document.querySelector('[data-test="team-partner-picker"]')).toBeNull();
+        expect(document.querySelector('[data-test="mobile-team-list"]')).not.toBeNull();
+        expect(document.activeElement?.getAttribute("data-test")).toBe("mobile-team-back");
+      } else {
+        expect(document.querySelector('[data-test="team-partner-picker"]')).toBeNull();
+        expect(document.querySelector('[data-test="team-partner-picker-sheet"]')).toBeNull();
+      }
+      wrapper.unmount();
+      document.body.innerHTML = "";
+    }
+  });
+
+  it("hides the duplicate mobile add footer in the empty state and focuses back when opening an existing member", async () => {
+    const empty = await mountShell({ "team.members.list": () => ({ members: [], dispatches: [] }) }, { width: 390 });
+    await empty.wrapper.get('[data-test="mobile-team-open"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(document.querySelector('[data-test="mobile-team-empty"]')).not.toBeNull();
+    expect(document.querySelector('[data-test="mobile-team-add"]')).toBeNull();
+    expect(document.querySelector('.mobile-team-list-footer')).toBeNull();
+    expect(document.activeElement?.getAttribute("data-test")).toBe("mobile-team-back");
+    empty.wrapper.unmount();
+    document.body.innerHTML = "";
+
+    const populated = await mountShell({ "team.members.list": () => ({ members: [MEMBER], dispatches: [] }) }, { width: 390 });
+    await populated.wrapper.get('[data-test="mobile-team-open"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(document.activeElement?.getAttribute("data-test")).toBe("mobile-team-back");
+    const titleButton = document.querySelector<HTMLButtonElement>('[data-test="mobile-team-title"]');
+    expect(titleButton).not.toBeNull();
+    titleButton!.click();
+    await flushPromises();
+    expect(document.querySelector('.mobile-team-list-footer')).not.toBeNull();
+    expect(document.querySelector('[data-test="mobile-team-add"]')).not.toBeNull();
+    populated.wrapper.unmount();
+    document.body.innerHTML = "";
+  });
+
+  it("returns to Lead with a working undo after detaching the last mobile member", async () => {
+    let members: TeamMember[] = [MEMBER];
+    const { store, wrapper } = await mountShell({
+      "team.members.list": () => ({ members: [...members], dispatches: [] }),
+      "threads.timeline.get": (input) => {
+        const { threadId } = input as { threadId: string };
+        const events = threadId === "member-1"
+          ? [makeEvent(threadId, 1, { kind: "lifecycle", turnId: "turn-member-1", payload: { action: "turn.started" } } as never)]
+          : [];
+        return { events, hasMore: false, clearEpoch: 0, revision: 1, nextSeq: events.length };
+      },
+      "team.members.detach": () => { members = []; return { detached: true }; },
+      "team.members.attach": () => { members = [MEMBER]; return { member: MEMBER, alreadyMember: false }; },
+    }, { width: 390 });
+    await wrapper.get('[data-test="mobile-team-open"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    store.data.activeTurns["i1:member-1"] = {
+      scope: { instanceId: "i1", threadId: "member-1" },
+      turnId: "turn-1",
+      state: "running",
+    } as never;
+    await nextTick();
+    document.querySelector<HTMLElement>('[data-test="mobile-team-more"]')!.click();
+    await nextTick();
+    document.querySelector<HTMLElement>('[data-test="mobile-team-menu"] [data-test="mobile-team-detach"]')!.click();
+    await flushPromises();
+    expect(document.querySelector('[data-test="team-member-detach-dialog"]')).not.toBeNull();
+    document.querySelector<HTMLButtonElement>('[data-test="team-member-detach-keep"]')!.click();
+    await flushPromises();
+    await flushPromises();
+    expect(document.querySelector('[data-test="mobile-team-layer"]')).toBeNull();
+    const toast = document.querySelector<HTMLElement>('[data-test="global-toast-host"] [data-test="global-toast"]');
+    expect(toast?.textContent).toContain("Ada");
+    expect(toast?.textContent).toContain("Undo");
+    const undo = document.querySelector<HTMLButtonElement>('[data-test="global-toast-host"] [data-test="global-toast-action"]');
+    expect(undo).not.toBeNull();
+    expect(document.activeElement?.getAttribute("data-test")).toBe("mobile-team-open");
+    undo!.click();
+    await flushPromises();
+    await flushPromises();
+    expect(document.querySelector('[data-test="mobile-team-layer"]')).not.toBeNull();
+    expect(document.querySelector('[data-test="mobile-team-title"]')?.textContent).toContain("Ada");
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement?.getAttribute("data-test")).toBe("mobile-team-back");
+    wrapper.unmount();
+    document.body.innerHTML = "";
+  });
+
+  it("lands focus on a real right-sidebar control after closing or detaching the last member, and returns to the restored tab on undo", async () => {
+    const closed = await mountShell({ "team.members.list": () => ({ members: [MEMBER], dispatches: [] }) });
+    await closed.wrapper.get('[data-test="workbench-team-toggle"]').trigger("click");
+    await flushPromises();
+    await closed.wrapper.get('[data-test="right-sidebar-tab-close"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement?.getAttribute("data-test")).toBe("right-sidebar-add");
+    expect(document.querySelector('[data-test="right-sidebar-empty"]')).not.toBeNull();
+    expect(rightSidebarSession("i1:lead-1").open).toBe(true);
+    closed.wrapper.unmount();
+    document.body.innerHTML = "";
+
+    let members: TeamMember[] = [MEMBER];
+    const detached = await mountShell({
+      "team.members.list": () => ({ members: [...members], dispatches: [] }),
+      "team.members.detach": () => { members = []; return { detached: true }; },
+      "team.members.attach": () => { members = [MEMBER]; return { member: MEMBER, alreadyMember: false }; },
+    });
+    await detached.wrapper.get('[data-test="workbench-team-toggle"]').trigger("click");
+    await flushPromises();
+    const mp = detached.wrapper.get('[data-test="right-sidebar-team-member"]');
+    await mp.get('[data-test="team-member-menu"]').trigger("click");
+    await mp.get('[data-test="team-member-menu-detach"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement?.getAttribute("data-test")).toBe("right-sidebar-add");
+    expect(document.querySelector('[data-test="right-sidebar-empty"]')).not.toBeNull();
+    const action = document.querySelector<HTMLButtonElement>('[data-test="global-toast-host"] [data-test="global-toast-action"]');
+    expect(action).not.toBeNull();
+    action!.click();
+    await flushPromises();
+    await flushPromises();
+    const restored = await waitForFocus((active) => active?.getAttribute("data-test") === "right-sidebar-tab"
+      && active?.getAttribute("aria-selected") === "true");
+    expect(restored?.textContent).toContain("Ada");
+    expect(document.activeElement).not.toBe(document.body);
+    detached.wrapper.unmount();
+    document.body.innerHTML = "";
+  });
+
+  it("moves focus to a real control after confirming a desktop running-member detach with no other members", async () => {
+    let members: TeamMember[] = [MEMBER];
+    const { store, wrapper } = await mountShell({
+      "team.members.list": () => ({ members: [...members], dispatches: [] }),
+      "threads.timeline.get": (input) => {
+        const { threadId } = input as { threadId: string };
+        const events = threadId === "member-1"
+          ? [makeEvent(threadId, 1, { kind: "lifecycle", turnId: "turn-member-1", payload: { action: "turn.started" } } as never)]
+          : [];
+        return { events, hasMore: false, clearEpoch: 0, revision: 1, nextSeq: events.length };
+      },
+      "team.members.detach": () => { members = []; return { detached: true }; },
+    });
+    await wrapper.get('[data-test="workbench-team-toggle"]').trigger("click");
+    await flushPromises();
+    store.data.activeTurns["i1:member-1"] = {
+      scope: { instanceId: "i1", threadId: "member-1" },
+      turnId: "turn-1",
+      state: "running",
+    } as never;
+    await nextTick();
+    const mp = wrapper.get('[data-test="right-sidebar-team-member"]');
+    await mp.get('[data-test="team-member-menu"]').trigger("click");
+    await mp.get('[data-test="team-member-menu-detach"]').trigger("click");
+    await flushPromises();
+    expect(document.querySelector('[data-test="team-member-detach-dialog"]')).not.toBeNull();
+    document.querySelector<HTMLButtonElement>('[data-test="team-member-detach-keep"]')!.click();
+    await flushPromises();
+    await flushPromises();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement?.getAttribute("data-test")).toBe("right-sidebar-add");
+    expect(document.querySelector('[data-test="right-sidebar-empty"]')).not.toBeNull();
+    wrapper.unmount();
+    document.body.innerHTML = "";
+  });
 });

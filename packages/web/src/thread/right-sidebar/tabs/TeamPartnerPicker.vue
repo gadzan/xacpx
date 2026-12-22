@@ -24,11 +24,14 @@ const props = withDefaults(defineProps<{
   members?: TeamMember[];
   excludeThreadId?: string;
   autoLoad?: boolean;
+  /** False when the host sheet or mobile bar already owns the title and close/back control. */
+  showHeader?: boolean;
 }>(), {
   locale: "en",
   members: () => [],
   excludeThreadId: "",
   autoLoad: true,
+  showHeader: true,
 });
 
 const emit = defineEmits<{
@@ -262,7 +265,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="team-partner-picker" data-test="team-partner-picker" @keydown="onKeydown">
-    <header class="team-partner-head">
+    <header v-if="showHeader" class="team-partner-head">
       <h2 class="team-partner-title" data-test="team-partner-title">{{ tr("picker.title") }}</h2>
       <button
         type="button"

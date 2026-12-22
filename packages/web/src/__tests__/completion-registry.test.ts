@@ -53,6 +53,7 @@ describe("completion registry", () => {
   });
 
   it("disambiguates duplicate member names while inserting the stable handle", async () => {
+
     const registry = new CompletionRegistry();
     const items = await registry.complete("@", "re", {
       members: [
@@ -64,6 +65,42 @@ describe("completion registry", () => {
     expect(items).toHaveLength(2);
     expect(items[0]).toMatchObject({ label: "@Reviewer", insert: "@reviewer-a", detail: "reviewer-a" });
     expect(items[1]).toMatchObject({ label: "@Reviewer", insert: "@reviewer-b", detail: "reviewer-b" });
+  });
+
+  it("limits @ completion to the visible team while a Lead team has members", async () => {
+    const registry = new CompletionRegistry();
+    const context = {
+      instanceId: "i1",
+      threadId: "lead-1",
+      locale: "en",
+      members: [{ id: "lead-self", profileId: "mock", name: "mock" }],
+      peers: [
+        { id: "bot-ivy", kind: "direct" as const, title: "Ivy", profileId: "ivy" },
+        { id: "session-kite", kind: "session" as const, title: "Kite" },
+      ],
+      teamMembers: [
+        { id: "member-1", teamMemberId: "tm-1", name: "Worker 1", handle: "Worker-1", profileId: "Worker", status: "Idle" },
+        { id: "member-2", teamMemberId: "tm-2", name: "已有伙伴", handle: "Partner", profileId: "Partner", status: "Running" },
+      ],
+    };
+    expect((await registry.complete("@", "", context)).map((item) => item.id))
+      .toEqual(["team-member:tm-1", "team-member:tm-2"]);
+    expect(await registry.complete("@", "@ivy", context)).toEqual([]);
+    expect(await registry.complete("@", "@mock", context)).toEqual([]);
+    expect((await registry.complete("@", "@worker", context)).map((item) => item.id))
+      .toEqual(["team-member:tm-1"]);
+  });
+
+  it("keeps normal @ member and peer completion when the Lead team is empty", async () => {
+    const registry = new CompletionRegistry();
+    const items = await registry.complete("@", "", {
+      instanceId: "i1",
+      threadId: "lead-1",
+      members: [{ id: "lead-self", profileId: "mock", name: "mock" }],
+      peers: [{ id: "bot-ivy", kind: "direct", title: "Ivy" }],
+      teamMembers: [],
+    });
+    expect(items.map((item) => item.id)).toEqual(["member:lead-self", "peer:bot-ivy"]);
   });
 
   it("orders third-party providers by priority and unregisters them cleanly", async () => {

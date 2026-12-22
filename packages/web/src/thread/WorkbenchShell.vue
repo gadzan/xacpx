@@ -957,6 +957,33 @@ function openRightSidebarPanel(): void {
 function collapseRightSidebarPanel(): void {
   setRightSidebarOpen(rsbKey.value, false);
 }
+
+/** A collapsed panel no longer contains a focusable control; keep focus on its topbar trigger. */
+function focusRightSidebarToggleAfterCollapse(): void {
+  void nextTick(() => {
+    const active = document.activeElement;
+    if (active && active !== document.body && !active.closest("#right-sidebar")) return;
+    document.querySelector<HTMLElement>('[data-test="workbench-right-sidebar-toggle"]')?.focus({ preventScroll: true });
+  });
+}
+
+/** After a member tab closes or detaches on desktop, land on the active tab or the add control. */
+function focusRightSidebarAfterMemberRemoval(): void {
+  if (isMobile.value) return;
+  void nextTick(() => {
+    if (!rsbOpen.value) return;
+    const activeTabId = rsbActiveTabId.value;
+    const tab = activeTabId
+      ? Array.from(document.querySelectorAll<HTMLElement>('[data-test="right-sidebar-tab"]'))
+        .find((element) => element.dataset.tabId === activeTabId)
+      : null;
+    if (tab) {
+      tab.focus({ preventScroll: true });
+      return;
+    }
+    document.querySelector<HTMLElement>('[data-test="right-sidebar-add"]')?.focus({ preventScroll: true });
+  });
+}
 const filesTabOpen = computed(() => rsbOpen.value && scopeTabs.value.some((tab) => tab.kind === "file-browser"));
 
 /** A terminal tab is owned only when its state names a consistent conversation. */
@@ -1112,7 +1139,13 @@ function onRsbClose(tabId: string): void {
   }
   dropLiveTerminals((entry) => entry.ownerKey === rsbKey.value && entry.tabId === tabId);
   closeRightSidebarTab(rsbKey.value, tabId);
-  if (!rsbTabs.value.length) collapseRightSidebarPanel();
+  if (!rsbTabs.value.length) {
+    // Closing the last member tab keeps the team rail available (empty state
+    // with its add controls); other tab kinds still collapse the panel.
+    if (tab?.kind === "team-member") return;
+    collapseRightSidebarPanel();
+    focusRightSidebarToggleAfterCollapse();
+  }
 }
 
 function onRsbCloseOthers(tabId: string): void {
@@ -1128,6 +1161,7 @@ function onRsbCloseAll(): void {
   closeAllRightSidebarTabs(rsbKey.value);
   releaseConversationTerminals(rsbKey.value);
   collapseRightSidebarPanel();
+  focusRightSidebarToggleAfterCollapse();
 }
 
 function onRsbReorder(payload: { from: number; to: number }): void {
@@ -1416,7 +1450,6 @@ function reconcileTeamTabs(): void {
       setRightSidebarTabTitle(key, tab.id, member.label);
     }
   }
-  if (!session.tabs.length) setRightSidebarOpen(key, false);
 }
 
 function upsertTeamMember(member: TeamMember): void {
@@ -1859,6 +1892,7 @@ function onTeamMemberDetached(payload: {
   pendingLocalDetaches.delete(payload.member.memberThreadId);
   removeTeamMember(payload.member.memberThreadId);
   void refreshTeamContext({ quiet: true });
+  focusRightSidebarAfterMemberRemoval();
   const tabToRestore = pending ?? {
     key: scopeKey(payload.leadScope),
     tabId: "",
@@ -1881,8 +1915,13 @@ function onTeamMemberDetached(payload: {
       run: () => {
         void payload.undo().then(() => {
           upsertTeamMember(payload.member);
-          restoreTeamMemberTab(tabToRestore, { activate: false });
+          const restoredTabId = restoreTeamMemberTab(tabToRestore, { activate: true });
           void refreshTeamContext({ quiet: true });
+          void nextTick(() => {
+            const tab = Array.from(document.querySelectorAll<HTMLElement>('[data-test="right-sidebar-tab"]'))
+              .find((element) => element.dataset.tabId === restoredTabId);
+            tab?.focus({ preventScroll: true });
+          });
         }).catch((error) => {
           pluginHost.toast(error instanceof Error ? error.message : String(error), { tone: "error", duration: 6_000 });
         });
@@ -1984,11 +2023,7 @@ function openMobileMemberLayer(memberThreadId: string, view: "member" | "list" =
   if (!mobileTeamVisited.value.includes(member.memberThreadId)) {
     mobileTeamVisited.value = [...mobileTeamVisited.value, member.memberThreadId];
   }
-  if (view === "member") {
-    focusTeamMemberComposer(memberThreadId);
-  } else {
-    void nextTick(() => mobileTeamBackRef.value?.focus());
-  }
+  void nextTick(() => mobileTeamBackRef.value?.focus());
 }
 
 function closeMobileTeamLayer(): void {
@@ -2009,6 +2044,7 @@ function closeMobileTeamLayer(): void {
 function mobileTeamBack(): void {
   if (mobileTeamView.value === "picker") {
     mobileTeamView.value = teamMembers.value.length ? "member" : "list";
+    void nextTick(() => mobileTeamBackRef.value?.focus());
     return;
   }
   if (mobileTeamView.value === "list" || mobileTeamView.value === "member") {
@@ -2077,6 +2113,8 @@ async function performMobileDetach(member: TeamMember, stopActiveTurn: boolean):
     });
     mobileTeamDetach.value = null;
     mobileDetachReturnFocus = null;
+    const wasActive = mobileTeamActiveId.value === member.memberThreadId;
+    const wasMemberView = mobileTeamView.value === "member";
     removeTeamMember(member.memberThreadId);
     void refreshTeamContext({ quiet: true });
     pluginHost.toast(ui(`${member.label} 已移出团队`, `${member.label} removed from team`), {
@@ -2094,16 +2132,18 @@ async function performMobileDetach(member: TeamMember, stopActiveTurn: boolean):
           }).then(() => {
             upsertTeamMember(member);
             void refreshTeamContext({ quiet: true });
+            if (isMobile.value) openMobileMemberLayer(member.memberThreadId);
           }).catch((error) => {
             pluginHost.toast(error instanceof Error ? error.message : String(error), { tone: "error", duration: 6_000 });
           });
         },
       },
     });
-    if (mobileTeamActiveId.value === member.memberThreadId) {
+    if (!teamMembers.value.length) {
+      closeMobileTeamLayer();
+    } else if (wasActive && wasMemberView) {
       const next = teamMembers.value[0];
       if (next) openMobileMemberLayer(next.memberThreadId);
-      else mobileTeamView.value = "list";
     }
   } catch (error) {
     if (mobileTeamDetach.value) {
@@ -4199,6 +4239,7 @@ onBeforeUnmount(() => {
         :scope="teamLeadScope"
         :members="teamMembers"
         :locale="activeLocale"
+        :show-header="false"
         @close="teamPickerOpen = false"
         @activate="onTeamMemberActivated"
         @attached="onTeamMemberAttached"
@@ -4265,6 +4306,7 @@ onBeforeUnmount(() => {
               :scope="teamLeadScope"
               :members="teamMembers"
               :locale="activeLocale"
+              :show-header="false"
               @close="mobileTeamBack"
               @activate="onTeamMemberActivated"
               @attached="onTeamMemberAttached"
@@ -4327,7 +4369,7 @@ onBeforeUnmount(() => {
               </div>
             </template>
           </div>
-          <footer class="mobile-team-list-footer">
+          <footer v-if="teamMembers.length" class="mobile-team-list-footer">
             <template v-if="!mobileTeamAddOpen">
               <button type="button" class="mobile-team-add" data-test="mobile-team-add" @click="mobileTeamAddOpen = true"><Plus :size="18" aria-hidden="true" />{{ ui('添加成员', 'Add member') }}</button>
             </template>

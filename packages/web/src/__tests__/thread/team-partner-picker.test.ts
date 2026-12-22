@@ -100,6 +100,22 @@ describe("TeamPartnerPicker", () => {
     wrapper.unmount();
   });
 
+  it("hides its own header and close control when embedded under an outer title, while Escape still closes", async () => {
+    const { store } = setup();
+    const wrapper = mount(TeamPartnerPicker, {
+      attachTo: document.body,
+      props: { store, scope: LEAD_SCOPE, locale: "en", members: [], showHeader: false },
+    });
+    await flushPromises();
+    expect(wrapper.find('[data-test="team-partner-title"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="team-partner-close"]').exists()).toBe(false);
+    const search = wrapper.get('[data-test="team-partner-search"]');
+    expect(document.activeElement).toBe(search.element);
+    await search.trigger("keydown", { key: "Escape" });
+    expect(wrapper.emitted("close")).toHaveLength(1);
+    wrapper.unmount();
+  });
+
   it("filters by name or id and shows the empty note", async () => {
     const { store } = setup();
     const wrapper = mountPicker(store);
