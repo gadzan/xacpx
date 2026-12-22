@@ -1703,7 +1703,9 @@ export function createThreadEngine(client: ThreadClient) {
   }
 
   /** Load a promoted side-chat fork from its first round instead of the
-   *  default opening window, and refresh it if the pane is already warm. */
+   *  default three-round opening window (up to the live timeline window cap),
+   *  and refresh only that pane if it is already warm. Longer histories keep
+   *  their load-earlier control. */
   function revealAllHistory(scope: ThreadScope): void {
     const p = ensurePane(scope);
     p.timelineRounds = Number.POSITIVE_INFINITY;

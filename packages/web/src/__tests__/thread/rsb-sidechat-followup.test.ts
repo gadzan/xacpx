@@ -99,12 +99,18 @@ function sideHandlers(options: { send?: (input: unknown, call: number) => unknow
         event: { id: "ev-1", threadId: (input as { threadId: string }).threadId, seq: 1, kind: "message", payload: { text: "hi" }, createdAt: "" },
       };
     },
-    "threads.timeline.get": (input) => ({
-      events: [],
-      thread: sessions.find((thread) => thread.id === (input as { threadId: string }).threadId) ?? mainThread(),
-      hasMore: false,
-      nextSeq: 0,
-    }),
+    "threads.timeline.get": (input) => {
+      const threadId = (input as { threadId: string }).threadId;
+      const events = threadId === "t1"
+        ? []
+        : [{ id: `handoff-${threadId}`, threadId, seq: 1, kind: "handoff", payload: { mode: "full", sourceThreadId: "t1", throughSeq: 0 }, createdAt: "" }];
+      return {
+        events,
+        thread: sessions.find((thread) => thread.id === threadId) ?? mainThread(),
+        hasMore: false,
+        nextSeq: events.length,
+      };
+    },
     "threads.archive": (input) => ({ thread: makeThread({ id: (input as { threadId: string }).threadId, status: "archived" }) }),
     "turns.cancel": (input) => ({ turn: makeTurn((input as { threadId: string }).threadId, { id: "turn-side", state: "terminal" }) }),
   };
@@ -130,6 +136,7 @@ describe("side chat follow-up fixes", () => {
       handoffMode: "full",
       title: "Side chat · Main thread",
       detachParent: true,
+      targetKind: "session",
     });
 
     // Partner grid is driven by Bot kinds; the original Bot stays there, and

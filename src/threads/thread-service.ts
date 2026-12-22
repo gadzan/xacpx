@@ -816,6 +816,16 @@ export class SqliteThreadService implements ThreadService {
       if (isTurnTerminal(turn.status) && turn.status !== "indeterminate") return;
       assertTurnTransition(turn.status, "cancelled");
       db.run("UPDATE turns SET status = 'cancelled', revision = revision + 1, updated_at = ? WHERE id = ?", [timestamp, turnId]);
+      const thread = this.requireThread(db, turn.threadId);
+      const handoff = objectValue(thread.policy.handoff);
+      if (handoff.deliveredTurnId === turnId) {
+        const remaining = { ...handoff };
+        delete remaining.deliveredTurnId;
+        db.run("UPDATE threads SET policy_json = ? WHERE id = ?", [
+          JSON.stringify({ ...thread.policy, handoff: { ...remaining, consumed: false } }),
+          thread.id,
+        ]);
+      }
       db.run(`UPDATE work_items SET status = 'cancelled', updated_at = ?
         WHERE turn_id = ? AND status NOT IN ('completed', 'failed', 'cancelled')`, [timestamp, turnId]);
       db.run(`UPDATE attempts SET status = 'cancelled', owner_id = NULL, lease_expires_at = NULL, updated_at = ?
@@ -837,14 +847,15 @@ export class SqliteThreadService implements ThreadService {
     return this.db.transaction((db) => {
       const source = this.requireThread(db, input.sourceThreadId);
       this.assertThreadUsable(db, source);
+      const targetKind: ThreadKind = input.targetKind ?? source.kind;
       const inheritedParentThreadId = input.parentThreadId ?? source.parentThreadId ?? null;
       // Topics require a parent by schema invariant; every other kind can drop
       // an inherited edge so a sidebar fork survives its parent's lifecycle.
-      const parentThreadId = input.detachParent && source.kind !== "topic" ? null : inheritedParentThreadId;
-      if (source.kind === "topic" && !parentThreadId) throw new Error("topic fork requires parentThreadId");
+      const parentThreadId = input.detachParent && targetKind !== "topic" ? null : inheritedParentThreadId;
+      if (targetKind === "topic" && !parentThreadId) throw new Error("topic fork requires parentThreadId");
       if (parentThreadId) this.assertThreadUsable(db, this.requireThread(db, parentThreadId));
       this.assertWorkspaceAccess(db, this.requireWorkspace(db, source.workspaceId), {
-        kind: source.kind,
+        kind: targetKind,
         ...(parentThreadId ? { parentThreadId } : {}),
       });
       const throughSeq = input.throughSeq ?? source.nextSeq;
@@ -853,7 +864,15 @@ export class SqliteThreadService implements ThreadService {
       const threadId = id("th");
       const copiedMembers: MemberRow[] = [];
       const copiedProfiles = new Map<string, Profile>();
-      const members = db.all<MemberRow>("SELECT * FROM members WHERE thread_id = ? ORDER BY id", [source.id]);
+      const allMembers = db.all<MemberRow>("SELECT * FROM members WHERE thread_id = ? ORDER BY id", [source.id]);
+      // A sidebar fork targeting a session is a standalone conversation: keep
+      // only the source lead (when the source was another kind, e.g. group),
+      // never the group's full member/roundtable roster.
+      const sourceLeadRow = allMembers.find((member) => member.enabled && member.role === "lead")
+        ?? allMembers.find((member) => member.enabled);
+      const members = targetKind === "session" && source.kind !== "session"
+        ? (sourceLeadRow ? [sourceLeadRow] : [])
+        : allMembers;
       for (const member of members) {
         if (!member.enabled) continue;
         const profile = this.requireProfile(db, member.profile_id);
@@ -869,10 +888,12 @@ export class SqliteThreadService implements ThreadService {
       const executionDriver = executionChanged || agentChanged ? undefined : source.executionDriver;
       const handoffMode = input.handoffMode ?? "none";
       const sourceSwitchTarget = objectValue(source.switchTarget);
-      const switchTarget: Record<string, unknown> = input.targetAgent !== undefined
-        ? { ...sourceSwitchTarget, agent: input.targetAgent }
+      const crossAgent = input.targetAgent !== undefined && input.targetAgent !== sourceSwitchTarget.agent;
+      const switchTarget: Record<string, unknown> = crossAgent
+        ? { agent: input.targetAgent }
         : { ...sourceSwitchTarget };
-      if (input.executionInstanceId !== undefined && Object.hasOwn(switchTarget, "executionInstanceId")) {
+      if (!crossAgent && input.targetAgent !== undefined) switchTarget.agent = input.targetAgent;
+      if (!crossAgent && input.executionInstanceId !== undefined && Object.hasOwn(switchTarget, "executionInstanceId")) {
         switchTarget.executionInstanceId = input.executionInstanceId;
       }
       const policy = {
@@ -886,7 +907,7 @@ export class SqliteThreadService implements ThreadService {
         id, kind, usage, parent_thread_id, title, workspace_id, policy_json, switch_target_json, execution_instance_id, execution_driver, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
         threadId,
-        source.kind,
+        targetKind,
         source.usage ?? "chat",
         parentThreadId,
         input.title ?? `${source.title} (fork)`,

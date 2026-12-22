@@ -281,6 +281,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
     atMessageId?: string | undefined;
     atRunId?: string | undefined;
     targetAgent?: string | undefined;
+    targetKind?: "session" | undefined;
     handoffMode?: "none" | "summary" | "full" | undefined;
     detachParent?: boolean | undefined;
 }>, Schema<{

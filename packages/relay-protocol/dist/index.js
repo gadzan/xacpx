@@ -1010,9 +1010,10 @@ var threadsInput = {
     atMessageId: idSchema.optional(),
     atRunId: idSchema.optional(),
     targetAgent: idSchema.optional(),
+    targetKind: s.literal("session").optional(),
     executionInstanceId: idSchema.optional(),
     handoffMode: s.enum("none", "summary", "full").optional(),
-    title: s.string().min(1).max(500).optional(),
+    title: s.string().min(1).max(500).pattern(/\S/).optional(),
     detachParent: s.boolean().optional()
   }), (value) => value.atMessageId === undefined || value.atRunId === undefined, "fork boundary is ambiguous"),
   "switch.set": s.object({

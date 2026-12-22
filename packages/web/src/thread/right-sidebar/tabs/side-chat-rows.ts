@@ -119,20 +119,23 @@ export interface SideChatForkDraft {
   handoffMode: "full";
   title: string;
   detachParent: true;
+  targetKind: "session";
 }
 
 /**
  * Fork draft for a side conversation: copy the main conversation's history
  * through its latest event and inject the labelled Q&A context into the first
- * side turn only. `detachParent` drops any inherited parent edge so archiving
- * or deleting a non-topic main thread cannot disable or cascade-delete the
- * follow-up (topics stay attached because they require a parent).
+ * side turn only. `targetKind: "session"` keeps the fork a standalone session
+ * so it never appears in the Bot grid, partner picker or group routing, and
+ * `detachParent` drops any inherited parent edge so archiving or deleting the
+ * main thread cannot disable or cascade-delete the follow-up.
  */
 export function sideChatForkRequest(input: { title: string }): SideChatForkDraft {
   return {
     handoffMode: "full",
     title: input.title.trim().slice(0, 500) || "Side chat",
     detachParent: true,
+    targetKind: "session",
   };
 }
 

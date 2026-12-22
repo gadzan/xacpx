@@ -51,7 +51,7 @@ async function bootIsolated(): Promise<void> {
         async dispose() {},
         async prompt(input: EnginePromptInput) {
           prompts.push(input.text);
-          const ordered = ["side-first", "side-two", "side-three", "parent-question-A", "parent-question-B", "legacy-before"];
+          const ordered = ["side-first", "side-two", "side-three", "parent-question-A", "parent-question-B", "group-question", "legacy-before"];
           const trimmed = input.text.trimEnd();
           const marker = ordered.find((entry) => trimmed.endsWith(entry))
             ?? ordered.find((entry) => trimmed.includes(entry));
@@ -137,6 +137,62 @@ async function archive(threadId: string, archived: boolean): Promise<ThreadDto> 
 }
 
 describe("side chat thread lifecycle on a real kernel", () => {
+  test("a side fork from a group main thread becomes a standalone session without copying the group roster", async () => {
+    const group = await createThread({ kind: "group", title: "Group parent" });
+    const added = await rpc("participants.mutate", {
+      threadId: group.id,
+      action: "add",
+      botId: "helper-bot",
+      role: "member",
+    }) as { member: { id: string; profileId: string } };
+    expect(added.member).toBeTruthy();
+    const membersBefore = (await rpc("participants.list", { threadId: group.id })).members as Array<{
+      id: string; role: string; profileId: string;
+    }>;
+    expect(membersBefore.length).toBeGreaterThanOrEqual(2);
+    await sendAndSettle(group.id, "group-question", "group-question");
+
+    const request = sideChatForkRequest({ title: "Side chat · Group parent" });
+    const result = await rpc("threads.fork", {
+      instanceId: INSTANCE,
+      threadId: group.id,
+      ...request,
+    }) as { thread: ThreadDto };
+    const side = result.thread;
+    expect(side).toMatchObject({
+      kind: "session",
+      title: "Side chat · Group parent",
+      workspaceId: group.workspaceId,
+    });
+    expect(side.parentThreadId).toBeUndefined();
+
+    const sideMembers = (await rpc("participants.list", { threadId: side.id })).members as Array<{
+      id: string; role: string; profileId: string;
+    }>;
+    expect(sideMembers).toHaveLength(1);
+    expect(sideMembers[0]!.role).toBe("lead");
+    expect(sideMembers.some((member) => member.id === added.member.id || member.profileId === "helper-bot")).toBe(false);
+
+    const groupList = (await rpc("threads.list", { kind: "group" })).items as ThreadDto[];
+    const directList = (await rpc("threads.list", { kind: "direct" })).items as ThreadDto[];
+    const sessionList = (await rpc("threads.list", { kind: "session" })).items as ThreadDto[];
+    expect(groupList.map((thread) => thread.id)).toContain(group.id);
+    expect(groupList.map((thread) => thread.id)).not.toContain(side.id);
+    expect(directList.map((thread) => thread.id)).not.toContain(side.id);
+    expect(sessionList.map((thread) => thread.id)).toContain(side.id);
+
+    await sendAndSettle(side.id, "side-first", "group-side-first");
+    expect(prompts.at(-1)).toContain(
+      `Fork handoff (full) from ${group.id}:\nUser: group-question\n\nAssistant: reply:group-question\n\nside-first`,
+    );
+    expect(await messageTexts(side.id)).toEqual(["group-question", "side-first"]);
+    expect(await messageTexts(group.id)).toEqual(["group-question"]);
+    const membersAfter = (await rpc("participants.list", { threadId: group.id })).members as Array<{
+      id: string; role: string; profileId: string;
+    }>;
+    expect(membersAfter).toEqual(membersBefore);
+  });
+
   test("reproduces the old parentThreadId candidate: parent archive blocks the child and parent delete cascades it away", async () => {
     const parent = await createThread({ kind: "direct", title: "Legacy parent", botId: "legacy-parent" });
     const child = await createThread({
@@ -195,7 +251,12 @@ describe("side chat thread lifecycle on a real kernel", () => {
     expect(nested.parentThreadId).toBe(nestedParent.id);
 
     const request = sideChatForkRequest({ title: "Side chat · Lifecycle parent" });
-    expect(request).toEqual({ handoffMode: "full", title: "Side chat · Lifecycle parent", detachParent: true });
+    expect(request).toEqual({
+      handoffMode: "full",
+      title: "Side chat · Lifecycle parent",
+      detachParent: true,
+      targetKind: "session",
+    });
     const sideResult = await rpc("threads.fork", {
       instanceId: INSTANCE,
       threadId: parent.id,
@@ -203,7 +264,7 @@ describe("side chat thread lifecycle on a real kernel", () => {
     }) as { thread: ThreadDto };
     const side = sideResult.thread;
     expect(side).toMatchObject({
-      kind: "direct",
+      kind: "session",
       title: "Side chat · Lifecycle parent",
       workspaceId: parent.workspaceId,
     });
@@ -216,10 +277,10 @@ describe("side chat thread lifecycle on a real kernel", () => {
     }>;
     expect(parentMembersAfter).toEqual(parentMembersBefore);
     const sessionList = (await rpc("threads.list", { kind: "session" })).items as ThreadDto[];
-    expect(sessionList.map((thread) => thread.id)).toContain(nested.id);
-    expect(sessionList.map((thread) => thread.id)).not.toContain(side.id);
+    expect(sessionList.map((thread) => thread.id)).toEqual(expect.arrayContaining([nested.id, side.id]));
     const directList = (await rpc("threads.list", { kind: "direct" })).items as ThreadDto[];
-    expect(directList.map((thread) => thread.id)).toEqual(expect.arrayContaining([parent.id, side.id]));
+    expect(directList.map((thread) => thread.id)).toContain(parent.id);
+    expect(directList.map((thread) => thread.id)).not.toContain(side.id);
 
     const firstTurn = await sendAndSettle(side.id, "side-first", "side-first");
     expect(prompts.at(-1)).toContain(

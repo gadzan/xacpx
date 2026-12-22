@@ -315,6 +315,7 @@ export class ThreadRpcHandlers {
         ? { executionInstanceId: this.normalizeInstance(input.executionInstanceId) }
         : {}),
       ...(input.targetAgent !== undefined ? { targetAgent: input.targetAgent } : {}),
+      ...(input.targetKind !== undefined ? { targetKind: input.targetKind } : {}),
       ...(input.handoffMode !== undefined ? { handoffMode: input.handoffMode } : {}),
       ...(input.detachParent !== undefined ? { detachParent: input.detachParent } : {}),
     });

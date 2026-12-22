@@ -111,6 +111,43 @@ describe("timeline round paging", () => {
     expect(store.pane(scope)!.events.map((event) => event.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
   });
 
+  it("scopes revealAllHistory to the promoted fork without widening main or other panes", async () => {
+    const eventsFor = (threadId: string) => Array.from({ length: 8 }, (_, index) => {
+      const seq = index + 1;
+      return seq % 2 === 1
+        ? makeEvent(threadId, seq, { kind: "message", payload: { text: `${threadId}-q${seq}` } })
+        : makeEvent(threadId, seq, { kind: "lifecycle", payload: { action: "turn.settled", result: { text: `${threadId}-r${seq}` } } });
+    });
+    const fake = fakeClient({
+      "threads.get": (input) => ({ thread: makeThread({ id: (input as { threadId: string }).threadId }) }),
+      "threads.timeline.get": (input) => {
+        const threadId = (input as { threadId: string }).threadId;
+        return { events: eventsFor(threadId), hasMore: false, nextSeq: 8, clearEpoch: 0, revision: 1 };
+      },
+    });
+    const store = createThreadEngine(fake.client);
+    const main = { instanceId: "i1", threadId: "main" };
+    const fork = { instanceId: "i1", threadId: "fork" };
+    const other = { instanceId: "i1", threadId: "other" };
+    for (const target of [main, fork, other]) await store.loadTimeline(target);
+    for (const target of [main, fork, other]) {
+      expect(store.pane(target)!.events.map((event) => event.seq)).toEqual([3, 4, 5, 6, 7, 8]);
+      expect(store.pane(target)!.timelineRounds).toBeNull();
+    }
+
+    store.revealAllHistory(fork);
+    await store.loadTimeline(fork);
+    expect(store.pane(fork)!.events.map((event) => event.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(store.pane(main)!.events.map((event) => event.seq)).toEqual([3, 4, 5, 6, 7, 8]);
+    expect(store.pane(other)!.events.map((event) => event.seq)).toEqual([3, 4, 5, 6, 7, 8]);
+    expect(store.pane(main)!.timelineRounds).toBeNull();
+    expect(store.pane(other)!.timelineRounds).toBeNull();
+
+    await store.loadTimeline(main);
+    expect(store.pane(main)!.events.map((event) => event.seq)).toEqual([3, 4, 5, 6, 7, 8]);
+    expect(store.pane(other)!.events.map((event) => event.seq)).toEqual([3, 4, 5, 6, 7, 8]);
+  });
+
   it("stops at the page cap when a thread has no human round to count", async () => {
     let calls = 0;
     const fake = fakeClient({
