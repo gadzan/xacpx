@@ -2018,6 +2018,7 @@ export default {
       restoreFailed: "Could not restore the role template.",
       readOnlyRoleHint: "Read-only is enforced by this role template. This is an xacpx permission gate, not OS-level read-only.",
       readonlyPill: "Read-only (role constraint)",
+      restoreDefaultPermission: "Restore default",
       copyTemplate: "Copy as custom template",
       hideTemplate: "Hide built-in template",
       editTemplate: "Edit",

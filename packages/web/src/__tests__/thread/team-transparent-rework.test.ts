@@ -587,6 +587,65 @@ describe("transparent team rework regressions", () => {
     document.body.innerHTML = "";
   });
 
+  it("does not let a stale member list overwrite members upserted during preset apply", async () => {
+    let current: TeamMember[] = [];
+    let delayLists = false;
+    const pendingLists: Array<{ resolve: () => void }> = [];
+    const { wrapper } = await mountShell({
+      "team.members.list": () => {
+        const snapshot = [...current];
+        if (!delayLists) return { members: snapshot, dispatches: [] };
+        const gate = deferred<void>();
+        pendingLists.push({ resolve: () => gate.resolve() });
+        return gate.promise.then(() => ({ members: snapshot, dispatches: [] }));
+      },
+      "team.members.create": (input: unknown) => {
+        const body = input as Record<string, unknown>;
+        const index = current.length + 1;
+        const member: TeamMember = {
+          ...MEMBER,
+          id: `tm-${index}`,
+          memberThreadId: `member-${index}`,
+          label: String(body.label ?? `Worker ${index}`),
+          ...(typeof body.roleTemplateId === "string" ? { roleTemplateId: body.roleTemplateId } : {}),
+          ...(typeof body.roleName === "string" ? { roleName: body.roleName } : {}),
+          ...(typeof body.readOnly === "boolean" ? { readOnly: body.readOnly } : {}),
+        };
+        current = [...current, member];
+        return { member, thread: makeThread({ id: member.memberThreadId, title: member.label }) };
+      },
+      "team.templates.list": () => ({ roles: [], presets: [] }),
+    });
+    await wrapper.get('[data-test="workbench-team-toggle"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="right-sidebar-add"]').trigger("click");
+    await wrapper.get('[data-test="right-sidebar-add-presets"]').trigger("click");
+    await flushPromises();
+    expect(document.querySelector('[data-test="team-preset-panel"]')).not.toBeNull();
+
+    delayLists = true;
+    document.querySelector<HTMLButtonElement>('[data-test="team-preset-create"]')!.click();
+    await flushPromises();
+    await flushPromises();
+    expect(current).toHaveLength(3);
+    expect(pendingLists.length).toBeGreaterThanOrEqual(3);
+
+    // Resolve newest first, then the stale older snapshots last: they must not clobber the newer list.
+    delayLists = false;
+    for (let index = pendingLists.length - 1; index >= 0; index -= 1) {
+      pendingLists[index]!.resolve();
+      await flushPromises();
+    }
+    expect(wrapper.get('[data-test="workbench-team-toggle"]').attributes("aria-label")).toContain("3 members");
+    const done = document.querySelector<HTMLButtonElement>('[data-test="team-preset-done"]');
+    expect(done).not.toBeNull();
+    done!.click();
+    await flushPromises();
+    expect(wrapper.get('[data-test="workbench-team-toggle"]').attributes("aria-label")).toContain("3 members");
+    wrapper.unmount();
+    document.body.innerHTML = "";
+  });
+
   it("shows the save-team entry only with a role-bearing Worker and saves the team preset", async () => {
     const roleMember: TeamMember = {
       ...MEMBER,
@@ -1011,8 +1070,8 @@ describe("transparent team rework regressions", () => {
       roleTemplateId: "reviewer",
       roleName: "Reviewer",
       readOnly: true,
-      rolePrompt: expect.stringContaining("Reviewer"),
     });
+    expect(attachInputs[0]).not.toHaveProperty("rolePrompt");
     expect(document.querySelector('[data-test="team-member-type"]')?.textContent).toBe("Senior Reviewer");
     expect(document.querySelector('[data-test="team-member-readonly"]')).not.toBeNull();
     wrapper.unmount();

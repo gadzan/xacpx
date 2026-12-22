@@ -196,6 +196,35 @@ describe("team role prompt injection", () => {
     expect(annotations.teamRole).toBeUndefined();
   });
 
+  test("reattaching a built-in role by template id keeps the kernel prompt identical", async () => {
+    const { kernel, prompts } = await boot();
+    const { lead, worker } = await createWorker(kernel, { roleTemplateId: "reviewer" });
+    await sendAndWait(kernel, worker, "first review", "role-reattach-1");
+    const detached = await kernel.rpc.dispatch("team.members.detach", {
+      instanceId: INSTANCE, leadThreadId: lead, memberThreadId: worker,
+    }) as { detached: boolean };
+    expect(detached.detached).toBe(true);
+    const attached = await kernel.rpc.dispatch("team.members.attach", {
+      instanceId: INSTANCE,
+      leadThreadId: lead,
+      memberThreadId: worker,
+      label: "Worker",
+      roleTemplateId: "reviewer",
+      roleName: "Reviewer",
+      readOnly: true,
+    }) as { member: { roleName?: string; readOnly?: boolean } };
+    expect(attached.member).toMatchObject({ roleName: "Reviewer", readOnly: true });
+    await sendAndWait(kernel, worker, "second review", "role-reattach-2");
+    expect(prompts).toHaveLength(2);
+    const bodyOf = (text: string): string => text.split("\n[END TEAM ROLE]\n\n")[0]!;
+    expect(bodyOf(prompts[1]!.text)).toBe(bodyOf(prompts[0]!.text));
+    expect(prompts[1]!.text.startsWith("[TEAM ROLE — Reviewer (read-only)]\n")).toBe(true);
+    expect(prompts[1]!.text).toContain("Act strictly read-only");
+    expect(prompts[1]!.text).not.toContain("You are the Reviewer on this team");
+    expect(prompts[1]!.permissionMode).toBe("approve-reads");
+    expect(prompts[1]!.permissionPolicy).toEqual({ autoApprove: ["read", "search"], defaultAction: "deny" });
+  });
+
   test("forces the read-only tuple for every other permission mode and leaves free workers alone", async () => {
     const { kernel, prompts, mode } = await boot();
     const { worker } = await createWorker(kernel, { roleTemplateId: "researcher" });

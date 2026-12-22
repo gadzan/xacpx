@@ -145,7 +145,7 @@ const workspaceLine = computed(() => (
   zh.value ? `Lead 当前工作区：${leadWorkspaceName.value}` : `Lead's current workspace: ${leadWorkspaceName.value}`
 ));
 const canSubmit = computed(() => (
-  !saving.value && !loading.value && !atPresetLimit.value
+  !saving.value && !loading.value && !atPresetLimit.value && !duplicateName.value
   && cappedRows.value.length > 0 && slots.value.length > 0
 ));
 
@@ -471,6 +471,7 @@ onBeforeUnmount(() => {
   font: inherit;
   font-size: 0.8125rem;
 }
+.st-field input::placeholder { color: var(--fg-muted); }
 .st-field input:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 .st-field input:disabled { opacity: 0.55; }
 .st-section { display: grid; min-width: 0; gap: 0.4375rem; }

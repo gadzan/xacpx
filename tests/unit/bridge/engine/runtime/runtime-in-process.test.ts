@@ -45,6 +45,44 @@ function fakeClient(calls: { prompt: number; close: number }): NativeAcpClient {
   } as NativeAcpClient;
 }
 
+test("RuntimeEngine clears a warm session's permission policy when switching back to default", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "xacpx-in-process-perm-"));
+  const calls = { prompt: 0, close: 0 };
+  try {
+    const engine = new RuntimeEngine({
+      stateDir: join(dir, "sessions"),
+      queueDir: join(dir, "queue"),
+      permissionMode: "approve-all",
+      clientFactory: (_options: AcpClientOptions) => fakeClient(calls),
+    });
+    engine.start();
+    const input = {
+      agent: "mock",
+      cwd: dir,
+      name: "demo",
+      logicalSessionId: "lid-perm",
+      agentArgv: ["mock-agent", "--acp"],
+    };
+    const readOnly = {
+      permissionMode: "approve-reads" as const,
+      permissionPolicy: { autoApprove: ["read", "search"], defaultAction: "deny" as const },
+    };
+    await expect(engine.prompt({ ...input, ...readOnly, text: "read-only turn" })).resolves.toMatchObject({ text: "hi" });
+    await expect(engine.prompt({ ...input, text: "default turn" })).resolves.toMatchObject({ text: "hi" });
+    await expect(engine.prompt({ ...input, ...readOnly, text: "read-only again" })).resolves.toMatchObject({ text: "hi" });
+    await expect(engine.prompt({
+      ...input,
+      permissionMode: "approve-all",
+      permissionPolicy: null,
+      text: "explicit null clear",
+    })).resolves.toMatchObject({ text: "hi" });
+    expect(calls.prompt).toBe(4);
+    await engine.dispose();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("RuntimeEngine runs a session in-process with no bridge or worker child", async () => {
   const dir = await mkdtemp(join(tmpdir(), "xacpx-in-process-"));
   const calls = { prompt: 0, close: 0 };

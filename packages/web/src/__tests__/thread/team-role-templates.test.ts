@@ -12,7 +12,8 @@ import EmptyState from "../../thread/right-sidebar/EmptyState.vue";
 import { listTabKinds } from "../../thread/right-sidebar/registry";
 import { createThreadEngine } from "../../thread/store";
 import type { ThreadScope } from "../../thread/store";
-import { clearAllTeamWorkerDrafts, writeTeamWorkerPrefs } from "../../thread/team-role-storage";
+import { clearAllTeamWorkerDrafts, readTeamRolePrefs, writeTeamWorkerPrefs } from "../../thread/team-role-storage";
+import { attachRoleSnapshotForMember } from "../../thread/team-role-templates";
 import {
   attachTeamMember,
   createTeamMember,
@@ -543,6 +544,119 @@ describe("New Worker panel role templates", () => {
     second.wrapper.unmount();
   });
 
+  it("remembers agent/model/effort/permission per role, restores on switch, and clears the override on reset", async () => {
+    const updateHandlers = {
+      "threads.update": () => ({ thread: makeThread({ id: "member-new", settings: { permissionMode: "acceptEdits" } as never }) }),
+    };
+    const chooseAcceptEdits = async (): Promise<void> => {
+      await click('[data-test="composer-permission-trigger"]');
+      el('[data-test="composer-permission-menu"] [data-test="permission-option"][data-permission-mode="acceptEdits"]').click();
+      await nextTick();
+    };
+    const chooseHighEffort = async (): Promise<void> => {
+      await click('[data-test="new-worker-effort"]');
+      el('[data-test="new-worker-effort-option"][data-value="high"]').dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      await nextTick();
+    };
+    const first = await mountWorker(updateHandlers);
+    await click('[data-test="new-worker-template-chip-tester"]');
+    await setInput('[data-test="new-worker-model"]', "gpt-5");
+    await chooseHighEffort();
+    await chooseAcceptEdits();
+    expect(maybe('[data-test="new-worker-permission-reset"]')).not.toBeNull();
+    await click('[data-test="new-worker-create"]');
+    expect(readTeamRolePrefs("tester")).toMatchObject({
+      agent: "codex", model: "gpt-5", effort: "high", permissionMode: "acceptEdits",
+    });
+    first.wrapper.unmount();
+    document.body.innerHTML = "";
+
+    // Reopen without a draft: the last role's memory, including non-default permission, is restored.
+    const second = await mountWorker(updateHandlers);
+    expect(el('[data-test="new-worker-template-chip-tester"]').getAttribute("aria-checked")).toBe("true");
+    expect(el<HTMLInputElement>('[data-test="new-worker-model"]').value).toBe("gpt-5");
+    expect(el('[data-test="new-worker-effort"]').textContent).toContain("high");
+    expect(el('[data-test="composer-permission-trigger"]').getAttribute("data-permission-mode")).toBe("acceptEdits");
+    expect(maybe('[data-test="new-worker-permission-reset"]')).not.toBeNull();
+
+    // Switching roles restores that role's own memory instead of carrying the previous role's values.
+    await click('[data-test="new-worker-template-chip-developer"]');
+    expect(el<HTMLInputElement>('[data-test="new-worker-model"]').value).toBe("");
+    expect(el('[data-test="new-worker-effort"]').textContent).not.toContain("high");
+    expect(el('[data-test="composer-permission-trigger"]').getAttribute("data-permission-mode")).toBe("default");
+    expect(maybe('[data-test="new-worker-permission-reset"]')).toBeNull();
+    await setInput('[data-test="new-worker-model"]', "gpt-4o");
+    await chooseAcceptEdits();
+    await click('[data-test="new-worker-create"]');
+    expect(readTeamRolePrefs("developer")).toMatchObject({ model: "gpt-4o", permissionMode: "acceptEdits" });
+    second.wrapper.unmount();
+    document.body.innerHTML = "";
+
+    const third = await mountWorker(updateHandlers);
+    expect(el('[data-test="new-worker-template-chip-developer"]').getAttribute("aria-checked")).toBe("true");
+    expect(el<HTMLInputElement>('[data-test="new-worker-model"]').value).toBe("gpt-4o");
+    await click('[data-test="new-worker-template-chip-tester"]');
+    expect(el<HTMLInputElement>('[data-test="new-worker-model"]').value).toBe("gpt-5");
+    expect(el('[data-test="new-worker-effort"]').textContent).toContain("high");
+    expect(el('[data-test="composer-permission-trigger"]').getAttribute("data-permission-mode")).toBe("acceptEdits");
+    await click('[data-test="new-worker-permission-reset"]');
+    expect(el('[data-test="composer-permission-trigger"]').getAttribute("data-permission-mode")).toBe("default");
+    expect(maybe('[data-test="new-worker-permission-reset"]')).toBeNull();
+    expect(readTeamRolePrefs("tester").permissionMode).toBeUndefined();
+    expect(readTeamRolePrefs("tester")).toMatchObject({ model: "gpt-5", effort: "high" });
+    third.wrapper.unmount();
+  });
+
+  it("never stores permission memory for read-only roles or failed permission updates", async () => {
+    const failed = await mountWorker({
+      "threads.update": () => { throw new Error("permission offline"); },
+    });
+    await click('[data-test="new-worker-template-chip-tester"]');
+    await click('[data-test="composer-permission-trigger"]');
+    el('[data-test="composer-permission-menu"] [data-test="permission-option"][data-permission-mode="acceptEdits"]').click();
+    await nextTick();
+    await click('[data-test="new-worker-create"]');
+    expect(maybe('[data-test="new-worker-permission-error"]')?.textContent).toContain("permission offline");
+    expect(readTeamRolePrefs("tester").permissionMode).toBeUndefined();
+    failed.wrapper.unmount();
+    document.body.innerHTML = "";
+    localStorage.clear();
+    clearAllTeamWorkerDrafts();
+
+    const readonly = await mountWorker({});
+    await click('[data-test="new-worker-template-chip-reviewer"]');
+    await click('[data-test="new-worker-create"]');
+    expect(readTeamRolePrefs("reviewer").permissionMode).toBeUndefined();
+    readonly.wrapper.unmount();
+  });
+
+  it("falls back to legacy scalar prefs for the last role during migration", async () => {
+    writeTeamWorkerPrefs({ lastRoleId: "tester", agent: "codex", model: "legacy-model", effort: "low" });
+    const { wrapper } = await mountWorker();
+    expect(el('[data-test="new-worker-template-chip-tester"]').getAttribute("aria-checked")).toBe("true");
+    expect(el<HTMLInputElement>('[data-test="new-worker-model"]').value).toBe("legacy-model");
+    expect(el('[data-test="new-worker-effort"]').textContent).toContain("low");
+    expect(readTeamRolePrefs("tester")).toMatchObject({ agent: "codex", model: "legacy-model", effort: "low" });
+    expect(readTeamRolePrefs("developer")).toEqual({});
+    wrapper.unmount();
+  });
+
+  it("does not focus the template name input when opening the inline editor on mobile", async () => {
+    const previousWidth = window.innerWidth;
+    window.innerWidth = 390;
+    try {
+      const { wrapper } = await mountWorker();
+      await click('[data-test="new-worker-template-add"]');
+      expect(maybe('[data-test="new-worker-template-editor"]')).not.toBeNull();
+      const active = document.activeElement as HTMLElement | null;
+      expect(active?.tagName === "INPUT" || active?.tagName === "TEXTAREA").toBe(false);
+      expect(active?.getAttribute("data-test")).toBe("new-worker-panel");
+      wrapper.unmount();
+    } finally {
+      window.innerWidth = previousWidth;
+    }
+  });
+
   it("closes the inline editor on Escape before closing the panel and keeps focus inside", async () => {
     const { wrapper } = await mountWorker();
     await click('[data-test="new-worker-template-add"]');
@@ -752,13 +866,19 @@ describe("Save team as template panel", () => {
     limited.unmount();
     document.body.innerHTML = "";
 
+    const { store: openStore } = makeStore({
+      "team.templates.list": () => ({ roles: [], presets: [{ ...CUSTOM_PRESET, id: "p-0", name: "Preset 0" }] }),
+    });
     const open = mount(SaveTeamTemplatePanel, {
       attachTo: document.body,
-      props: { store, scope: LEAD_SCOPE, members: [MEMBER], locale: "en" },
+      props: { store: openStore, scope: LEAD_SCOPE, members: [MEMBER], locale: "en" },
     });
     await flushPromises();
     await setInput('[data-test="team-save-name"]', "Preset 0");
     expect(el('[data-test="team-save-name-error"]').textContent).toContain("already exists");
+    expect(el('[data-test="team-save-submit"]').hasAttribute("disabled")).toBe(true);
+    await setInput('[data-test="team-save-name"]', "Unique preset");
+    expect(el('[data-test="team-save-submit"]').hasAttribute("disabled")).toBe(false);
     open.unmount();
   });
 
@@ -1014,6 +1134,45 @@ describe("right-sidebar preset and save entries", () => {
 });
 
 
+describe("detached role snapshot restore", () => {
+  it("re-attaches built-in roles by id without a drifting prompt override", async () => {
+    const serverPrompt = "Act strictly read-only: do not edit files or run commands that change state.";
+    const { store } = makeStore({
+      "team.templates.list": () => ({
+        roles: [{ ...CUSTOM_ROLE, id: "reviewer", name: "Reviewer", prompt: serverPrompt, readOnly: true, builtin: true }],
+        presets: [],
+      }),
+    });
+    const snapshot = await attachRoleSnapshotForMember(store, {
+      instanceId: "i1", roleTemplateId: "reviewer", roleName: "审查者", readOnly: true,
+    }, "zh-CN");
+    expect(snapshot).toEqual({ roleTemplateId: "reviewer", roleName: "审查者", readOnly: true });
+    expect(snapshot).not.toHaveProperty("rolePrompt");
+  });
+
+  it("uses the authoritative server prompt for custom roles and rejects deleted ones", async () => {
+    const { store } = makeStore({
+      "team.templates.list": () => ({
+        roles: [{ ...CUSTOM_ROLE, prompt: "Server release prompt." }],
+        presets: [],
+      }),
+    });
+    const snapshot = await attachRoleSnapshotForMember(store, {
+      instanceId: "i1", roleTemplateId: "custom-role-1", roleName: "Release manager", readOnly: false,
+    }, "en");
+    expect(snapshot).toEqual({
+      roleTemplateId: "custom-role-1", roleName: "Release manager", rolePrompt: "Server release prompt.", readOnly: false,
+    });
+
+    const { store: empty } = makeStore({
+      "team.templates.list": () => ({ roles: [], presets: [] }),
+    });
+    await expect(attachRoleSnapshotForMember(empty, {
+      instanceId: "i1", roleTemplateId: "deleted-custom", roleName: "Deleted", readOnly: false,
+    }, "en")).rejects.toMatchObject({ code: "team-role-template-not-found" });
+  });
+});
+
 describe("team role template UI contracts", () => {
   const read = (rel: string) => readFileSync(resolve(__dirname, "../../", rel), "utf8");
 
@@ -1025,6 +1184,8 @@ describe("team role template UI contracts", () => {
     expect(newWorker).not.toMatch(/shadow-glass|box-shadow:\s*0/);
     expect(newWorker).toContain("min-height: 44px");
     expect(newWorker).toContain("min-height: 48px");
+    const savePanel = read("thread/right-sidebar/tabs/SaveTeamTemplatePanel.vue");
+    expect(savePanel).toContain(".st-field input::placeholder { color: var(--fg-muted); }");
     expect(newWorker).toContain("env(safe-area-inset-bottom");
     expect(newWorker).toContain("min-height: 44px;");
     expect(newWorker).toContain(':disabled="submitting || editorSaving"');

@@ -43,8 +43,10 @@ import {
   teamRoleErrorText,
 } from "../../team-role-templates";
 import {
+  clearRolePermissionPreference,
   clearTeamWorkerDraft,
   readHiddenTemplateIds,
+  readTeamRolePrefs,
   readTeamWorkerDraft,
   readTeamWorkerPrefs,
   rememberSuccessfulWorker,
@@ -52,6 +54,7 @@ import {
   writeHiddenTemplateIds,
   writeTeamWorkerDraft,
   writeTeamWorkerPrefs,
+  type TeamRolePrefs,
   type TeamWorkerDraft,
 } from "../../team-role-storage";
 
@@ -261,6 +264,52 @@ function persistDraft(): void {
   writeTeamWorkerDraft(scopeKeyValue.value, snapshotDraft());
 }
 
+let roleMemoryEpoch = 0;
+
+function defaultAgentName(): string {
+  return agentOptions.value.find((entry) => entry.configured === true)?.name ?? agentOptions.value[0]?.name ?? "";
+}
+
+function agentForRolePrefs(prefs: TeamRolePrefs): string {
+  const remembered = prefs.agent?.trim() ?? "";
+  const names = new Set(agentOptions.value.map((entry) => entry.name));
+  if (remembered && (names.size === 0 || names.has(remembered))) return remembered;
+  if (names.size > 0) return defaultAgentName();
+  return remembered || agent.value.trim();
+}
+
+function restoreRoleMemory(roleId: string): void {
+  const prefs = readTeamRolePrefs(roleId);
+  const epoch = ++roleMemoryEpoch;
+  const nextAgent = agentForRolePrefs(prefs);
+  const applyFields = (): void => {
+    if (disposed || epoch !== roleMemoryEpoch) return;
+    model.value = prefs.model ?? "";
+    effort.value = prefs.effort ?? "";
+    permissionMode.value = prefs.permissionMode ?? "default";
+    permissionError.value = "";
+  };
+  if (nextAgent !== agent.value) {
+    agentInitSuppress = true;
+    agent.value = nextAgent;
+    void loadModelsFor(nextAgent);
+    void nextTick(() => {
+      if (epoch === roleMemoryEpoch) agentInitSuppress = false;
+      applyFields();
+    });
+  } else {
+    applyFields();
+  }
+}
+
+function resetPermissionToDefault(): void {
+  if (submitting.value || selectedReadOnly.value) return;
+  permissionMode.value = "default";
+  permissionError.value = "";
+  clearRolePermissionPreference(selectedRoleId.value);
+  persistDraft();
+}
+
 function applySelectedRole(nextId: string, options: { replaceTask?: boolean } = {}): void {
   if (nextId === selectedRoleId.value) return;
   const previousId = selectedRoleId.value;
@@ -272,6 +321,7 @@ function applySelectedRole(nextId: string, options: { replaceTask?: boolean } = 
       task.value = defaultTaskForRole(nextId, localeCode.value);
     }
   }
+  restoreRoleMemory(nextId);
   persistDraft();
 }
 
@@ -379,6 +429,16 @@ function focusChipOrAdd(preferredId?: string): void {
   });
 }
 
+function focusEditorOnOpen(): void {
+  void nextTick(() => {
+    if (isMobile.value) {
+      dialogEl.value?.focus({ preventScroll: true });
+      return;
+    }
+    editorNameRef.value?.focus({ preventScroll: true });
+  });
+}
+
 function openCreateEditor(): void {
   if (atTemplateLimit.value || submitting.value) return;
   editingId.value = null;
@@ -389,7 +449,7 @@ function openCreateEditor(): void {
   editorError.value = "";
   editorReturnSelector = '[data-test="new-worker-template-add"]';
   editorOpen.value = true;
-  void nextTick(() => editorNameRef.value?.focus({ preventScroll: true }));
+  focusEditorOnOpen();
 }
 
 function openEditEditor(template: TeamRoleTemplate): void {
@@ -402,7 +462,7 @@ function openEditEditor(template: TeamRoleTemplate): void {
   editorError.value = "";
   editorReturnSelector = '[data-test="new-worker-template-edit"]';
   editorOpen.value = true;
-  void nextTick(() => editorNameRef.value?.focus({ preventScroll: true }));
+  focusEditorOnOpen();
 }
 
 function openCopyEditor(template: TeamRoleTemplate): void {
@@ -417,7 +477,7 @@ function openCopyEditor(template: TeamRoleTemplate): void {
   editorError.value = "";
   editorReturnSelector = '[data-test="new-worker-template-copy"]';
   editorOpen.value = true;
-  void nextTick(() => editorNameRef.value?.focus({ preventScroll: true }));
+  focusEditorOnOpen();
 }
 
 function closeEditor(): void {
@@ -702,7 +762,7 @@ async function loadModelsFor(agentName: string): Promise<void> {
 async function loadAgents(): Promise<void> {
   if (!props.scope) return;
   const scope = props.scope;
-  const prefs = readTeamWorkerPrefs();
+  const rolePrefs = readTeamRolePrefs(selectedRoleId.value);
   const epoch = ++agentEpoch;
   loadingAgents.value = true;
   try {
@@ -712,20 +772,25 @@ async function loadAgents(): Promise<void> {
     if (disposed || epoch !== agentEpoch) return;
     agentOptions.value = (agents ?? []) as AgentOption[];
     const names = new Set(agentOptions.value.map((entry) => entry.name));
+    const previousAgent = agent.value;
     agentInitSuppress = true;
     if (!agent.value.trim() || (names.size > 0 && !names.has(agent.value))) {
-      const remembered = prefs.agent?.trim() ?? "";
+      const remembered = rolePrefs.agent?.trim() ?? "";
       const firstConfigured = agentOptions.value.find((entry) => entry.configured === true)?.name;
       agent.value = remembered && names.has(remembered)
         ? remembered
         : firstConfigured ?? agentOptions.value[0]?.name ?? "";
     }
     agentInitSuppress = false;
+    if (!initializedDraft && previousAgent.trim() && previousAgent !== agent.value) {
+      model.value = "";
+      effort.value = "";
+    }
     await loadModelsFor(agent.value);
     if (disposed) return;
     if (!initializedDraft) {
-      if (!model.value && prefs.model && (!prefs.agent || prefs.agent === agent.value)) model.value = prefs.model;
-      if (!effort.value && prefs.effort && (!prefs.agent || prefs.agent === agent.value)) effort.value = prefs.effort;
+      if (!model.value && rolePrefs.model && (!rolePrefs.agent || rolePrefs.agent === agent.value)) model.value = rolePrefs.model;
+      if (!effort.value && rolePrefs.effort && (!rolePrefs.agent || rolePrefs.agent === agent.value)) effort.value = rolePrefs.effort;
     }
   } catch {
     if (!disposed && epoch === agentEpoch) {
@@ -785,9 +850,9 @@ function reorderOnClose(): void {
   writeTeamWorkerPrefs({ order });
 }
 
-async function applyPermissionMode(target: ThreadScope, resultThread: Thread | undefined): Promise<void> {
-  if (selectedReadOnly.value || permissionMode.value === "default" || !target.threadId) return;
-  if (typeof props.store.updateThread !== "function") return;
+async function applyPermissionMode(target: ThreadScope, resultThread: Thread | undefined): Promise<boolean> {
+  if (selectedReadOnly.value || permissionMode.value === "default" || !target.threadId) return true;
+  if (typeof props.store.updateThread !== "function") return true;
   try {
     let existing = resultThread ?? props.store.pane(target)?.thread ?? null;
     if (!existing && typeof props.store.loadThread === "function") {
@@ -804,11 +869,13 @@ async function applyPermissionMode(target: ThreadScope, resultThread: Thread | u
       settings: { ...currentSettings, permissionMode: permissionMode.value } as ThreadUpdateDraft["settings"],
       ...(typeof existing?.revision === "number" ? { expectedRevision: existing.revision } : {}),
     });
+    return true;
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause);
     permissionError.value = zh.value
       ? `Worker 已创建，但权限模式未能保存：${message}`
       : `The Worker was created, but its permission mode could not be saved: ${message}`;
+    return false;
   }
 }
 
@@ -879,7 +946,7 @@ async function submit(): Promise<void> {
       instanceId: member.instanceId || props.scope.instanceId,
       threadId: member.memberThreadId || result.thread?.id || "",
     };
-    if (target.threadId) await applyPermissionMode(target, result.thread);
+    const permissionApplied = target.threadId ? await applyPermissionMode(target, result.thread) : true;
     if (disposed) return;
     const initialTask = task.value.trim();
     let initialTaskSent = false;
@@ -899,12 +966,17 @@ async function submit(): Promise<void> {
     }
     completedSuccessfully = true;
     reorderOnClose();
+    const rememberedPermission = !selectedReadOnly.value && permissionApplied
+      && permissionMode.value !== "default"
+      ? permissionMode.value
+      : undefined;
     rememberSuccessfulWorker({
       roleId: selectedRoleId.value,
       order: chipOrder.value,
       agent: agent.value.trim(),
       model: model.value.trim(),
       effort: effort.value.trim(),
+      ...(rememberedPermission ? { permissionMode: rememberedPermission } : {}),
     });
     clearTeamWorkerDraft(scopeKeyValue.value);
     undoToast.value = null;
@@ -966,12 +1038,13 @@ onMounted(async () => {
         ? (hidden.has(remembered) ? firstVisible : remembered)
         : remembered;
     selectedRoleId.value = initial;
+    const rolePrefs = readTeamRolePrefs(initial);
     task.value = defaultTaskForRole(initial, localeCode.value);
     labelInput.value = "";
-    agent.value = prefs.agent ?? "";
-    model.value = prefs.model ?? "";
-    effort.value = prefs.effort ?? "";
-    permissionMode.value = "default";
+    agent.value = rolePrefs.agent ?? "";
+    model.value = rolePrefs.model ?? "";
+    effort.value = rolePrefs.effort ?? "";
+    permissionMode.value = rolePrefs.permissionMode ?? "default";
     advancedOpen.value = false;
   }
   // If a restored custom/remembered role is missing once templates land, fall back.
@@ -1284,12 +1357,21 @@ onBeforeUnmount(() => {
                 </button>
                 <span id="new-worker-readonly-hint" class="nw-sr-only">{{ tr("readOnlyRoleHint") }}</span>
               </div>
-              <PermissionSelector
-                v-else
-                v-model="permissionMode"
-                :disabled="submitting"
-                :locale="localeCode"
-              />
+              <template v-else>
+                <PermissionSelector
+                  v-model="permissionMode"
+                  :disabled="submitting"
+                  :locale="localeCode"
+                />
+                <button
+                  v-if="permissionMode !== 'default'"
+                  type="button"
+                  class="nw-permission-reset"
+                  data-test="new-worker-permission-reset"
+                  :disabled="submitting"
+                  @click="resetPermissionToDefault"
+                >{{ tr("restoreDefaultPermission") }}</button>
+              </template>
             </div>
             <div class="nw-control nw-control-agent">
               <span class="nw-control-label">{{ tr("agent") }}</span>
@@ -1652,7 +1734,23 @@ onBeforeUnmount(() => {
 }
 .nw-control { display: grid; min-width: 0; gap: 0.25rem; }
 .nw-control-label { color: var(--fg-muted); font-size: 0.625rem; line-height: 1.2; }
-.nw-permission { display: flex; min-width: 0; align-items: center; align-self: end; }
+.nw-permission { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; align-self: end; gap: 0.25rem 0.5rem; }
+.nw-permission-reset {
+  min-height: 2rem;
+  border: 0;
+  border-radius: var(--r-btn);
+  background: transparent;
+  padding: 0 0.25rem;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.nw-permission-reset:hover:not(:disabled) { color: var(--fg); }
+.nw-permission-reset:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.nw-permission-reset:disabled { opacity: 0.5; cursor: default; }
 .nw-lock-chip { display: flex; align-items: center; min-width: 0; }
 .nw-lock-trigger {
   display: inline-flex;
@@ -1747,6 +1845,7 @@ onBeforeUnmount(() => {
   .nw-field input,
   .nw-field textarea,
   .nw-lock-trigger,
+  .nw-permission-reset,
   .nw-advanced-toggle,
   .nw-check {
     min-height: 44px;
@@ -1794,6 +1893,7 @@ onBeforeUnmount(() => {
   .nw-field input,
   .nw-field textarea,
   .nw-lock-trigger,
+  .nw-permission-reset,
   .nw-advanced-toggle,
   .nw-check {
     min-height: 44px;

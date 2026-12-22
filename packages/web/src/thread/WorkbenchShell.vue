@@ -1256,7 +1256,8 @@ const teamPickerOpen = ref(false);
 const teamAgentUnavailable = ref("");
 const teamLastMemberByLead = new Map<string, string>();
 let teamLoadEpoch = 0;
-let teamLoadInFlight: { key: string; promise: Promise<void> } | null = null;
+let teamMutationEpoch = 0;
+let teamLoadInFlight: { key: string; promise: Promise<void>; mutationEpoch: number } | null = null;
 
 const teamLeadScope = computed<ThreadScope | null>(() => {
   if (mainSwap.value) return mainSwap.value.leadScope;
@@ -1379,6 +1380,7 @@ function teamTitleFor(thread: ThreadScope | null): string {
 function resetTeamData(): void {
   teamMemberScopeCache.clear();
   teamLoadEpoch += 1;
+  teamMutationEpoch += 1;
   teamLoadInFlight = null;
   teamMembers.value = [];
   teamDispatches.value = [];
@@ -1399,8 +1401,11 @@ function refreshTeamContext(options: { quiet?: boolean } = {}): Promise<void> {
     teamLoadedKey.value = key;
     return Promise.resolve();
   }
-  if (teamLoadInFlight?.key === key) return teamLoadInFlight.promise;
+  if (teamLoadInFlight?.key === key && teamLoadInFlight.mutationEpoch === teamMutationEpoch) {
+    return teamLoadInFlight.promise;
+  }
   const epoch = ++teamLoadEpoch;
+  const mutationEpoch = teamMutationEpoch;
   const switching = teamLoadedKey.value !== key;
   if (switching) {
     teamMembers.value = [];
@@ -1408,7 +1413,7 @@ function refreshTeamContext(options: { quiet?: boolean } = {}): Promise<void> {
     teamError.value = "";
   }
   if (switching || !options.quiet) teamLoading.value = true;
-  const tracked = { key, promise: Promise.resolve() };
+  const tracked = { key, promise: Promise.resolve(), mutationEpoch };
   const promise = (async () => {
     try {
       const result = await listTeamMembers(store, {
@@ -1416,6 +1421,11 @@ function refreshTeamContext(options: { quiet?: boolean } = {}): Promise<void> {
         leadThreadId: lead.threadId,
       });
       if (epoch !== teamLoadEpoch || key !== (teamLeadScope.value ? scopeKey(teamLeadScope.value) : "")) return;
+      // A local upsert/remove landed while this snapshot was in flight: its
+      // list may predate that member, so re-fetch instead of overwriting.
+      if (mutationEpoch !== teamMutationEpoch) {
+        return refreshTeamContext({ quiet: options.quiet });
+      }
       teamMembers.value = result.members;
       teamDispatches.value = result.dispatches;
       teamLoadedKey.value = key;
@@ -1424,6 +1434,9 @@ function refreshTeamContext(options: { quiet?: boolean } = {}): Promise<void> {
       reconcileTeamTabs();
     } catch (error) {
       if (epoch !== teamLoadEpoch || key !== (teamLeadScope.value ? scopeKey(teamLeadScope.value) : "")) return;
+      if (mutationEpoch !== teamMutationEpoch) {
+        return refreshTeamContext({ quiet: options.quiet });
+      }
       teamMembers.value = [];
       teamDispatches.value = [];
       teamLoadedKey.value = key;
@@ -1467,6 +1480,7 @@ function reconcileTeamTabs(): void {
 
 function upsertTeamMember(member: TeamMember): void {
   if (!member || typeof member.memberThreadId !== "string") return;
+  teamMutationEpoch += 1;
   const index = teamMembers.value.findIndex((entry) => entry.memberThreadId === member.memberThreadId);
   if (index < 0) teamMembers.value = [...teamMembers.value, member];
   else {
@@ -1477,6 +1491,7 @@ function upsertTeamMember(member: TeamMember): void {
 }
 
 function removeTeamMember(memberThreadId: string): void {
+  teamMutationEpoch += 1;
   teamMembers.value = teamMembers.value.filter((member) => member.memberThreadId !== memberThreadId);
   if (mobileTeamActiveId.value === memberThreadId) {
     const nextId = teamMembers.value[0]?.memberThreadId ?? "";
@@ -1906,6 +1921,7 @@ function onNewWorkerCreated(payload: {
 
 function onPresetPanelClosed(): void {
   presetPanelOpen.value = false;
+  void refreshTeamContext({ quiet: true });
   focusAfterPanelClose();
 }
 
@@ -1917,6 +1933,7 @@ function onPresetMemberCreated(payload: { member: TeamMember }): void {
 
 function onPresetOpenMember(member: TeamMember): void {
   presetPanelOpen.value = false;
+  void refreshTeamContext({ quiet: true });
   panelReturnFocus = null;
   if (!teamMemberForThread(member.memberThreadId)) upsertTeamMember(member);
   pendingTeamFocusId = member.memberThreadId;

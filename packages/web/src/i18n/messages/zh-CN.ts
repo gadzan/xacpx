@@ -2011,6 +2011,7 @@ export default {
       restoreFailed: "无法恢复角色模板。",
       readOnlyRoleHint: "只读由此角色模板约束，用于限制成员的工作方式；这是 xacpx 权限门禁，不是 OS 级只读。",
       readonlyPill: "只读（角色约束）",
+      restoreDefaultPermission: "恢复跟随默认",
       copyTemplate: "复制为自定义模板",
       hideTemplate: "隐藏内置模板",
       editTemplate: "编辑",

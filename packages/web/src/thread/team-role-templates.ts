@@ -286,9 +286,10 @@ export function defaultTaskForRole(roleId: string | null | undefined, locale: st
 }
 
 /** Rebuild the role snapshot an attach call needs to restore a detached member.
- * Built-ins come from the local immutable definitions; custom roles resolve
- * their prompt from the current template table. A deleted custom template is
- * an explicit error so undo never silently downgrades to an unconstrained role. */
+ * Built-ins resolve through the authoritative server table and omit the prompt
+ * override so the kernel resolves its own built-in template; custom roles keep
+ * the current server prompt. A deleted custom template is an explicit error so
+ * undo never silently downgrades to an unconstrained role. */
 export async function attachRoleSnapshotForMember(
   store: ThreadEngine,
   member: Pick<TeamMember, "instanceId" | "roleTemplateId" | "roleName" | "readOnly">,
@@ -298,13 +299,11 @@ export async function attachRoleSnapshotForMember(
   const roleName = member.roleName?.trim() ?? "";
   if (!roleTemplateId && !roleName) return {};
   let serverTemplates: TeamRoleTemplate[] = [];
-  if (roleTemplateId && !isBuiltinRoleTemplateId(roleTemplateId)) {
-    try {
-      const result = await listTeamTemplates(store, { instanceId: member.instanceId });
-      serverTemplates = result.roles;
-    } catch {
-      // Built-ins still resolve locally; a missing custom template falls through to the explicit error below.
-    }
+  try {
+    const result = await listTeamTemplates(store, { instanceId: member.instanceId });
+    serverTemplates = result.roles;
+  } catch {
+    // Built-ins can still be restored by id; a missing custom template falls through to the explicit error below.
   }
   const merged = mergeRoleTemplates(locale, serverTemplates);
   const template = (roleTemplateId
@@ -313,6 +312,15 @@ export async function attachRoleSnapshotForMember(
     ?? (roleName
       ? merged.all.find((entry) => entry.name.trim().toLowerCase() === roleName.toLowerCase())
       : undefined);
+  const resolvedName = roleName || template?.name || "";
+  const builtin = (roleTemplateId && isBuiltinRoleTemplateId(roleTemplateId)) || template?.builtin === true;
+  if (builtin && roleTemplateId) {
+    return {
+      roleTemplateId,
+      ...(resolvedName ? { roleName: resolvedName } : {}),
+      readOnly: member.readOnly === true,
+    };
+  }
   const prompt = template?.prompt?.trim() ?? "";
   if (!prompt) {
     const error = new Error(isZhLocale(locale)
@@ -321,7 +329,6 @@ export async function attachRoleSnapshotForMember(
     (error as Error & { code?: string }).code = "team-role-template-not-found";
     throw error;
   }
-  const resolvedName = roleName || template?.name || "";
   return {
     ...(roleTemplateId ? { roleTemplateId } : {}),
     ...(resolvedName ? { roleName: resolvedName } : {}),

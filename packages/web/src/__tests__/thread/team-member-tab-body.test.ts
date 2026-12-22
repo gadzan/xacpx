@@ -429,7 +429,8 @@ describe("TeamMemberTabBody header and detach flows", () => {
     };
     const restored = await payload.undo();
     expect(restored).toBe(serverMember);
-    expect(fake.calls.find((call) => call.name === "team.members.attach")?.input).toMatchObject({
+    const attachInput = fake.calls.find((call) => call.name === "team.members.attach")?.input as Record<string, unknown>;
+    expect(attachInput).toMatchObject({
       instanceId: "i1",
       leadThreadId: "lead-1",
       memberThreadId: "m1",
@@ -437,8 +438,8 @@ describe("TeamMemberTabBody header and detach flows", () => {
       roleTemplateId: "reviewer",
       roleName: "Reviewer",
       readOnly: true,
-      rolePrompt: expect.stringContaining("Reviewer"),
     });
+    expect(attachInput).not.toHaveProperty("rolePrompt");
     expect(fake.calls.some((call) => /delete|archive/.test(call.name))).toBe(false);
     wrapper.unmount();
   });
