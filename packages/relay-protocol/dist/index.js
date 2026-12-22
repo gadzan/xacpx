@@ -575,6 +575,8 @@ function validateTeamCallPayload(value) {
     return null;
   if (!isBoundedStr(o.linkId, MAX_REMOTE_ID_LENGTH) || !isBoundedStr(o.method, 128) || !optionalBounded2(o.sourceInstanceId, MAX_REMOTE_ID_LENGTH))
     return null;
+  if (!isTeamTunnelPayloadWithinLimit(o.payload))
+    return null;
   return o;
 }
 function validateTeamEventPayload(value) {
@@ -582,6 +584,8 @@ function validateTeamEventPayload(value) {
   if (!o || !hasOnlyKeys(o, EVENT_KEYS2))
     return null;
   if (!isBoundedStr(o.linkId, MAX_REMOTE_ID_LENGTH) || !isBoundedStr(o.event, 128) || !optionalBounded2(o.sourceInstanceId, MAX_REMOTE_ID_LENGTH))
+    return null;
+  if (!isTeamTunnelPayloadWithinLimit(o.payload))
     return null;
   return o;
 }

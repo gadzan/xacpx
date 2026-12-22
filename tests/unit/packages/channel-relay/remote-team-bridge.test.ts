@@ -267,6 +267,51 @@ test("RemoteTeamBridge events, link.closed, disconnect, and dispose reach listen
   expect(host.disconnected).toBe(2);
 });
 
+test("RemoteTeamBridge clears local links when the hub expires a link", async () => {
+  const host = makeHost();
+  const bridge = new RemoteTeamBridge({ host });
+  const closed: unknown[] = [];
+  bridge.onLinkClosed((event) => closed.push(event));
+  await response(bridge, reqEnvelope(TEAM_TUNNEL.TEAM_OPEN, {
+    linkId: "link-expired", leadThreadId: "lead-1", sourceInstanceId: "peer-1",
+  }));
+  expect(bridge.activeLinks()).toBe(1);
+  expect(bridge.handleEvent(eventEnvelope(TEAM_TUNNEL.TEAM_LINK_CLOSED, {
+    linkId: "link-expired", reason: "expired",
+  }))).toBe(true);
+  expect(bridge.activeLinks()).toBe(0);
+  expect(closed).toEqual([{ linkId: "link-expired", reason: "expired" }]);
+  expect(host.closed).toEqual([{ linkId: "link-expired", reason: "expired" }]);
+});
+
+test("RemoteTeamBridge disabled mode fails closed for outbound and inbound team frames", async () => {
+  const host = makeHost();
+  const sender = new FakeSender();
+  const bridge = new RemoteTeamBridge({ host, enabled: false });
+  bridge.bindSender(sender);
+  await expect(bridge.openLink({
+    linkId: "link-1", leadThreadId: "lead-1", targetInstanceId: "peer-1",
+  })).rejects.toMatchObject({ code: "team-remote-disabled" });
+  await expect(bridge.call({ linkId: "link-1", method: "catalog" }))
+    .rejects.toMatchObject({ code: "team-remote-disabled" });
+  expect(() => bridge.sendEvent({ linkId: "link-1", event: "member.updated", payload: {} }))
+    .toThrow(/disabled/);
+  expect(await response(bridge, reqEnvelope(TEAM_TUNNEL.TEAM_OPEN, {
+    linkId: "link-1", leadThreadId: "lead-1", sourceInstanceId: "peer-1",
+  }))).toEqual({
+    error: { code: "team-remote-disabled", message: "Remote team link is disabled on this instance" },
+  });
+  expect(await response(bridge, reqEnvelope(TEAM_TUNNEL.TEAM_CALL, {
+    linkId: "link-1", method: "catalog", payload: {}, sourceInstanceId: "peer-1",
+  }))).toEqual({
+    error: { code: "team-remote-disabled", message: "Remote team link is disabled on this instance" },
+  });
+  expect(sender.requests).toEqual([]);
+  expect(sender.events).toEqual([]);
+  expect(host.opened).toEqual([]);
+  expect(host.called).toEqual([]);
+});
+
 async function waitUntil(predicate: () => boolean, label: string): Promise<void> {
   const deadline = Date.now() + 2_000;
   while (!predicate()) {
@@ -360,10 +405,26 @@ test("RelayChannel advertises team.remote.v1 only when enabled or host is inject
       }, resolve);
     });
     expect(await responsePromise).toEqual({
-      error: { code: "team-remote-disabled", message: "Remote team host is not enabled on this instance" },
+      error: { code: "team-remote-disabled", message: "Remote team link is disabled on this instance" },
     });
   } finally {
     await explicitlyOff.cleanup();
+  }
+
+  const disabledReady: unknown[] = [];
+  const disabledWithReady = await makeChannelHarness({
+    teamRemoteHost: host,
+    teamRemoteEnabled: false,
+    teamRemoteTransportReady: (input) => {
+      disabledReady.push(input.transport);
+    },
+  });
+  try {
+    expect(disabledWithReady.options.capabilities).toEqual([]);
+    await Bun.sleep(10);
+    expect(disabledReady).toEqual([]);
+  } finally {
+    await disabledWithReady.cleanup();
   }
 });
 
@@ -424,4 +485,3 @@ test("RelayChannel routes team frames to RemoteTeamBridge and announces the tran
     await harness.cleanup();
   }
 });
-
