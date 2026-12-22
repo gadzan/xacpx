@@ -200,6 +200,7 @@ export function validateTeamCallPayload(value: unknown): TeamCallPayload | null 
   if (!isBoundedStr(o.linkId, MAX_REMOTE_ID_LENGTH)
     || !isBoundedStr(o.method, 128)
     || !optionalBounded(o.sourceInstanceId, MAX_REMOTE_ID_LENGTH)) return null;
+  if (!isTeamTunnelPayloadWithinLimit(o.payload)) return null;
   return o as unknown as TeamCallPayload;
 }
 
@@ -209,6 +210,7 @@ export function validateTeamEventPayload(value: unknown): TeamEventPayload | nul
   if (!isBoundedStr(o.linkId, MAX_REMOTE_ID_LENGTH)
     || !isBoundedStr(o.event, 128)
     || !optionalBounded(o.sourceInstanceId, MAX_REMOTE_ID_LENGTH)) return null;
+  if (!isTeamTunnelPayloadWithinLimit(o.payload)) return null;
   return o as unknown as TeamEventPayload;
 }
 

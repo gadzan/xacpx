@@ -24,6 +24,7 @@ import {
 
 export interface RemoteTeamBridgeOptions {
   host?: TeamRemoteHost;
+  enabled?: boolean;
   getSender?: () => TeamRemoteSender | null;
   requestTimeoutMs?: number;
 }
@@ -64,6 +65,7 @@ type ErrorPayloadLike = ReturnType<typeof errorPayload>;
  */
 export class RemoteTeamBridge implements TeamRemoteTransport {
   private readonly options: RemoteTeamBridgeOptions;
+  private readonly enabled: boolean;
   private readonly links = new Map<string, LocalTeamLink>();
   private readonly eventListeners = new Set<TeamRemoteEventListener>();
   private readonly linkClosedListeners = new Set<TeamRemoteLinkClosedListener>();
@@ -72,6 +74,7 @@ export class RemoteTeamBridge implements TeamRemoteTransport {
 
   constructor(options: RemoteTeamBridgeOptions = {}) {
     this.options = options;
+    this.enabled = options.enabled ?? true;
   }
 
   bindSender(sender: TeamRemoteSender): void {
@@ -82,6 +85,10 @@ export class RemoteTeamBridge implements TeamRemoteTransport {
   /** Returns true when the frame belongs to the team narrow link. */
   handleRequest(envelope: RelayEnvelope, respond: (payload: unknown) => void): boolean {
     if (envelope.type === TEAM_TUNNEL.TEAM_OPEN) {
+      if (!this.enabled) {
+        respond(errorPayload("team-remote-disabled", "Remote team link is disabled on this instance"));
+        return true;
+      }
       const parsed = validateTeamOpenPayload(envelope.payload);
       if (!parsed || !parsed.sourceInstanceId) {
         respond(errorPayload("invalid-payload", `${TEAM_TUNNEL.TEAM_OPEN}: malformed payload`));
@@ -119,17 +126,33 @@ export class RemoteTeamBridge implements TeamRemoteTransport {
     }
 
     if (envelope.type === TEAM_TUNNEL.TEAM_CALL) {
+      if (!this.enabled) {
+        respond(errorPayload("team-remote-disabled", "Remote team link is disabled on this instance"));
+        return true;
+      }
       const parsed = validateTeamCallPayload(envelope.payload);
-      if (!parsed || !parsed.sourceInstanceId) {
+      if (!parsed) {
+        const candidate = envelope.payload && typeof envelope.payload === "object"
+          ? envelope.payload as Record<string, unknown>
+          : null;
+        if (candidate && typeof candidate.method === "string" && "payload" in candidate
+          && !isTeamTunnelPayloadWithinLimit(candidate.payload)) {
+          if (!isAllowedTeamRemoteMethod(candidate.method)) {
+            respond(errorPayload("team-remote-method-denied", `team remote method is not allowed: ${candidate.method}`));
+            return true;
+          }
+          respond(errorPayload("team-remote-payload-too-large", "team remote call payload exceeds the size limit"));
+          return true;
+        }
+        respond(errorPayload("invalid-payload", `${TEAM_TUNNEL.TEAM_CALL}: malformed payload`));
+        return true;
+      }
+      if (!parsed.sourceInstanceId) {
         respond(errorPayload("invalid-payload", `${TEAM_TUNNEL.TEAM_CALL}: malformed payload`));
         return true;
       }
       if (!isAllowedTeamRemoteMethod(parsed.method)) {
         respond(errorPayload("team-remote-method-denied", `team remote method is not allowed: ${parsed.method}`));
-        return true;
-      }
-      if (!isTeamTunnelPayloadWithinLimit(parsed.payload)) {
-        respond(errorPayload("team-remote-payload-too-large", "team remote call payload exceeds the size limit"));
         return true;
       }
       const host = this.options.host;
@@ -158,9 +181,9 @@ export class RemoteTeamBridge implements TeamRemoteTransport {
 
   handleEvent(envelope: RelayEnvelope): boolean {
     if (envelope.type === TEAM_TUNNEL.TEAM_EVENT) {
+      if (!this.enabled) return true;
       const parsed = validateTeamEventPayload(envelope.payload);
       if (!parsed || !parsed.sourceInstanceId) return true;
-      if (!isTeamTunnelPayloadWithinLimit(parsed.payload)) return true;
       const request: TeamRemoteEventRequest = {
         linkId: parsed.linkId,
         event: parsed.event,
@@ -186,6 +209,7 @@ export class RemoteTeamBridge implements TeamRemoteTransport {
     }
 
     if (envelope.type === TEAM_TUNNEL.TEAM_LINK_CLOSED) {
+      if (!this.enabled) return true;
       const parsed = validateTeamLinkClosedPayload(envelope.payload);
       if (!parsed) return true;
       this.links.delete(parsed.linkId);
@@ -197,6 +221,7 @@ export class RemoteTeamBridge implements TeamRemoteTransport {
   }
 
   async openLink(input: TeamOpenLinkInput): Promise<unknown> {
+    if (!this.enabled) throw codedError("team-remote-disabled", "Remote team link is disabled on this instance");
     const payload = {
       linkId: input.linkId,
       leadThreadId: input.leadThreadId,
@@ -220,6 +245,7 @@ export class RemoteTeamBridge implements TeamRemoteTransport {
   }
 
   async call<T = unknown>(input: TeamCallInput): Promise<T> {
+    if (!this.enabled) throw codedError("team-remote-disabled", "Remote team link is disabled on this instance");
     if (!isAllowedTeamRemoteMethod(input.method)) {
       throw codedError("team-remote-method-denied", `team remote method is not allowed: ${String(input.method)}`);
     }
@@ -243,6 +269,7 @@ export class RemoteTeamBridge implements TeamRemoteTransport {
   }
 
   sendEvent(input: TeamEventInput): void {
+    if (!this.enabled) throw codedError("team-remote-disabled", "Remote team link is disabled on this instance");
     if (!isTeamTunnelPayloadWithinLimit(input.payload)) {
       throw codedError("team-remote-payload-too-large", "team remote event payload exceeds the size limit");
     }

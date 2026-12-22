@@ -209,9 +209,11 @@ export class RelayChannel implements MessageChannelRuntime {
     };
     const teamHost = inputTeam.teamRemoteHost ?? this.deps.teamRemoteHost;
     const teamEnabled = (inputTeam.teamRemoteEnabled ?? this.deps.teamRemoteEnabled) ?? (teamHost !== undefined);
-    this.teamRemoteTransportReady = inputTeam.teamRemoteTransportReady ?? this.deps.teamRemoteTransportReady;
+    const teamReady = inputTeam.teamRemoteTransportReady ?? this.deps.teamRemoteTransportReady;
+    this.teamRemoteTransportReady = teamEnabled ? teamReady : undefined;
     this.teamRemoteBridge = (this.deps.createTeamBridge ?? ((options) => new RemoteTeamBridge(options)))({
       host: teamEnabled ? teamHost : undefined,
+      enabled: teamEnabled,
     });
     const capabilities = teamEnabled ? [TEAM_REMOTE_CAPABILITY] : [];
 
