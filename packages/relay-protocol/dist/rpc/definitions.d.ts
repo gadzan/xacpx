@@ -206,11 +206,13 @@ export declare const CORE_RPCS: {
         instanceId: string;
         threadId: string;
     } & {
+        title?: string | undefined;
         executionInstanceId?: string | undefined;
         atMessageId?: string | undefined;
         atRunId?: string | undefined;
         targetAgent?: string | undefined;
         handoffMode?: "none" | "summary" | "full" | undefined;
+        detachParent?: boolean | undefined;
     }>, Schema<{
         thread: {
             id: string;

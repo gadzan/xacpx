@@ -1,25 +1,25 @@
 <script setup lang="ts">
 /**
- * Right-sidebar side chat: a lightweight follow-up conversation that hangs
- * off the main thread's instance and workspace without touching the main
- * timeline.
+ * Right-sidebar side chat: a lightweight follow-up conversation that continues
+ * from the main thread without adding its follow-ups to the main timeline.
  *
- * The side conversation is an independent `session` thread created on the
- * first send, inheriting the main thread's workspace, agent, model and effort
- * (`turns.send.target`) without binding its lifecycle to the main thread (no
- * `parentThreadId`): archiving or deleting the main conversation neither
- * disables nor cascade-deletes it. It is a normal session, not a Bot, so it
- * stays out of the partner grid and remains reachable in the session list.
- * Its real thread id is persisted in this tab's state through `patchState`:
- * collapsing and reopening the panel keeps the same tab and conversation,
- * while clicking + to add another side-chat tab starts with empty state and
- * never binds old same-name history to the new conversation.
+ * On the first send it forks the main thread with `handoffMode: "full"` and a
+ * custom title. The kernel copies the main history through the fork boundary
+ * and folds the labelled user/assistant Q&A into the first side turn only; the
+ * sidebar filters at the `handoff` boundary so it shows only the new follow-up
+ * messages and their replies. A non-topic fork drops any inherited parent edge
+ * (`detachParent`), so archiving or deleting the main conversation neither
+ * disables nor cascade-deletes the follow-up. Its real thread id is persisted
+ * in this tab's state through `patchState`: collapsing and reopening the panel
+ * keeps the same tab and conversation, while clicking + to add another
+ * side-chat tab starts with empty state and never binds old same-name history
+ * to the new conversation.
  */
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { ArrowRight, Eraser, Loader2, Send, Square } from "lucide-vue-next";
 import type { ThreadEngine, ThreadScope } from "../../store";
 import { rpcCode, rpcMessage, workspaceTargetFor } from "../../../lib/workspace-files";
-import { sideChatCreateRequest, sideChatRows, sideChatSubmitIntent, type SideChatRow } from "./side-chat-rows";
+import { sideChatForkRequest, sideChatRows, sideChatSubmitIntent, type SideChatRow } from "./side-chat-rows";
 
 const props = defineProps<{
   store: ThreadEngine;
@@ -150,17 +150,12 @@ async function send(): Promise<void> {
   try {
     let threadId = sideThreadId.value;
     if (!threadId) {
-      const created = await props.store.createThread(sideChatCreateRequest({
-        instanceId: originInstance,
-        ...(mainThread.value?.workspaceId ? { workspaceId: mainThread.value.workspaceId } : {}),
-        ...(sendTarget.value?.agent ? { agent: sendTarget.value.agent } : {}),
-        title: sideTitle.value,
-      }));
+      const forked = await props.store.forkThread(scope, sideChatForkRequest({ title: sideTitle.value }));
       if (!sameSession()) return;
-      threadId = created.id;
-      sideThreadId.value = created.id;
+      threadId = forked.id;
+      sideThreadId.value = forked.id;
       sideInstanceId.value = originInstance;
-      persistSide(created.id, originInstance);
+      persistSide(forked.id, originInstance);
     }
     const target = sendTarget.value;
     await props.store.send(
@@ -221,6 +216,7 @@ async function reset(): Promise<void> {
 function promote(): void {
   const scope = sideScope.value;
   if (!scope) return;
+  props.store.revealAllHistory(scope);
   emit("openScope", scope);
 }
 
@@ -302,7 +298,7 @@ onBeforeUnmount(() => {
     </header>
 
     <p v-if="workspaceLabel" class="rsb-side-context" data-test="sidechat-context">
-      {{ localized(`Follows ${workspaceLabel}`, `沿用工作区 ${workspaceLabel}`) }}
+      {{ localized(`Continues from main history · ${workspaceLabel}`, `基于主会话历史 · 沿用 ${workspaceLabel}`) }}
     </p>
 
     <div
@@ -320,8 +316,8 @@ onBeforeUnmount(() => {
       </p>
       <p v-else-if="!rows.length" class="rsb-side-note" data-test="sidechat-empty">
         {{ localized(
-          "Ask a follow-up here without adding to the main conversation. It reuses this workspace.",
-          "在这里追问，不会写进主会话。它会沿用当前工作区。",
+          "Ask a follow-up here. Only new messages show here; the model continues with the main conversation's full history.",
+          "在这里追问，只显示新的消息；模型会带着主会话的完整历史继续。",
         ) }}
       </p>
       <div

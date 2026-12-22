@@ -837,7 +837,10 @@ export class SqliteThreadService implements ThreadService {
     return this.db.transaction((db) => {
       const source = this.requireThread(db, input.sourceThreadId);
       this.assertThreadUsable(db, source);
-      const parentThreadId = input.parentThreadId ?? source.parentThreadId ?? null;
+      const inheritedParentThreadId = input.parentThreadId ?? source.parentThreadId ?? null;
+      // Topics require a parent by schema invariant; every other kind can drop
+      // an inherited edge so a sidebar fork survives its parent's lifecycle.
+      const parentThreadId = input.detachParent && source.kind !== "topic" ? null : inheritedParentThreadId;
       if (source.kind === "topic" && !parentThreadId) throw new Error("topic fork requires parentThreadId");
       if (parentThreadId) this.assertThreadUsable(db, this.requireThread(db, parentThreadId));
       this.assertWorkspaceAccess(db, this.requireWorkspace(db, source.workspaceId), {
@@ -865,7 +868,15 @@ export class SqliteThreadService implements ThreadService {
       const agentChanged = input.targetAgent !== undefined && input.targetAgent !== sourceAgent;
       const executionDriver = executionChanged || agentChanged ? undefined : source.executionDriver;
       const handoffMode = input.handoffMode ?? "none";
+      const sourceSwitchTarget = objectValue(source.switchTarget);
+      const switchTarget: Record<string, unknown> = input.targetAgent !== undefined
+        ? { ...sourceSwitchTarget, agent: input.targetAgent }
+        : { ...sourceSwitchTarget };
+      if (input.executionInstanceId !== undefined && Object.hasOwn(switchTarget, "executionInstanceId")) {
+        switchTarget.executionInstanceId = input.executionInstanceId;
+      }
       const policy = {
+        ...(typeof source.policy.instanceId === "string" ? { instanceId: source.policy.instanceId } : {}),
         forkedFrom: { threadId: source.id, throughSeq },
         ...(input.handoffMode !== undefined
           ? { handoff: { mode: handoffMode, sourceThreadId: source.id, throughSeq, consumed: false } }
@@ -881,7 +892,7 @@ export class SqliteThreadService implements ThreadService {
         input.title ?? `${source.title} (fork)`,
         source.workspaceId,
         JSON.stringify(policy),
-        input.targetAgent ? JSON.stringify({ agent: input.targetAgent }) : null,
+        Object.keys(switchTarget).length > 0 ? JSON.stringify(switchTarget) : null,
         executionInstanceId ?? null,
         executionDriver ?? null,
         timestamp,

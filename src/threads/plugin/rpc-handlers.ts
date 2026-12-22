@@ -306,15 +306,17 @@ export class ThreadRpcHandlers {
   private forkThread(input: CoreRpcInput<"threads.fork">): CoreRpcOutput<"threads.fork"> {
     const source = this.requireThread(input.threadId, input.instanceId);
     const boundary = this.forkBoundary(source.id, input.atMessageId, input.atRunId);
+    const title = (input.title?.trim() || `${source.title} (fork)`).slice(0, 500);
     const forked = this.deps.threads.fork({
       sourceThreadId: source.id,
       ...(boundary !== undefined ? { throughSeq: boundary } : {}),
-      title: `${source.title} (fork)`.slice(0, 500),
+      title,
       ...(input.executionInstanceId !== undefined
         ? { executionInstanceId: this.normalizeInstance(input.executionInstanceId) }
         : {}),
       ...(input.targetAgent !== undefined ? { targetAgent: input.targetAgent } : {}),
       ...(input.handoffMode !== undefined ? { handoffMode: input.handoffMode } : {}),
+      ...(input.detachParent !== undefined ? { detachParent: input.detachParent } : {}),
     });
     const thread = this.deps.threads.getThread(forked.threadId);
     this.emitLatest(thread);

@@ -91,6 +91,26 @@ describe("timeline round paging", () => {
     expect(pane.hasMore).toBe(true);
   });
 
+  it("reveals every round when a promoted side-chat fork requests full history", async () => {
+    const allEvents = Array.from({ length: 8 }, (_, index) => {
+      const seq = index + 1;
+      return seq % 2 === 1
+        ? makeEvent("t1", seq, { kind: "message", payload: { text: `question ${seq}` } })
+        : makeEvent("t1", seq, { kind: "lifecycle", payload: { action: "turn.settled", result: { text: `reply ${seq}` } } });
+    });
+    const fake = fakeClient({
+      "threads.get": () => ({ thread: makeThread({ id: "t1" }) }),
+      "threads.timeline.get": () => ({ events: allEvents, hasMore: false, nextSeq: 8, clearEpoch: 0, revision: 1 }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadTimeline(scope);
+    expect(store.pane(scope)!.events.map((event) => event.seq)).toEqual([3, 4, 5, 6, 7, 8]);
+
+    store.revealAllHistory(scope);
+    await store.loadTimeline(scope);
+    expect(store.pane(scope)!.events.map((event) => event.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  });
+
   it("stops at the page cap when a thread has no human round to count", async () => {
     let calls = 0;
     const fake = fakeClient({

@@ -271,6 +271,8 @@ export interface ForkInput {
   executionInstanceId?: string;
   targetAgent?: string;
   handoffMode?: "none" | "summary" | "full";
+  /** Drop an inherited parent edge so the fork is independent (topics stay attached). */
+  detachParent?: boolean;
 }
 
 export interface ForkResult {

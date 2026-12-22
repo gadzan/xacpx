@@ -152,7 +152,10 @@ export class ThreadsPlugin extends Service {
       annotations: { ...event.annotations, text },
     };
   }
-  /** One-shot fork handoff folded into the provider input, never into the stored message. */
+  /** One-shot fork handoff folded into the provider input, never into the stored message.
+   *  It carries the source conversation's ordered user prompts and settled
+   *  assistant replies through the fork boundary, role-labelled so the first
+   *  turn has the full Q&A context. */
   private deliveredText(input: BeforeTurnInput, original: string): string {
     const handoff = recordValue(input.thread.policy.handoff);
     const mode = handoff.mode;
@@ -164,15 +167,22 @@ export class ThreadsPlugin extends Service {
         [input.turn.id],
       );
       const boundary = typeof handoff.throughSeq === "number" ? handoff.throughSeq : current?.seq ?? Number.MAX_SAFE_INTEGER;
-      const rows = db.all<{ payload_json: string }>(
-        "SELECT payload_json FROM events WHERE thread_id = ? AND kind = 'message' AND seq <= ? ORDER BY seq",
+      const rows = db.all<{ kind: string; payload_json: string }>(
+        "SELECT kind, payload_json FROM events WHERE thread_id = ? AND seq <= ? AND kind IN ('message', 'turn.settled', 'lifecycle') ORDER BY seq",
         [input.thread.id, boundary],
       );
-      const messages = rows.flatMap((row) => {
-        const message = recordValue(JSON.parse(row.payload_json));
-        return typeof message.text === "string" && message.text.length > 0 ? [message.text] : [];
+      const entries = rows.flatMap((row) => {
+        const payload = recordValue(JSON.parse(row.payload_json));
+        if (row.kind === "message") {
+          const text = typeof payload.text === "string" ? payload.text : "";
+          return text.trim().length > 0 ? [`User: ${text}`] : [];
+        }
+        if (row.kind !== "turn.settled" && payload.action !== "turn.settled") return [];
+        const result = recordValue(payload.result);
+        const text = typeof result.text === "string" ? result.text : "";
+        return text.trim().length > 0 ? [`Assistant: ${text}`] : [];
       });
-      return (mode === "full" ? messages : messages.slice(-3)).join("\n\n").slice(-32_000);
+      return (mode === "full" ? entries : entries.slice(-3)).join("\n\n").slice(-32_000);
     }, "deferred");
     return context
       ? `Fork handoff (${mode}) from ${String(handoff.sourceThreadId ?? "source")}:\n${context}\n\n${original}`

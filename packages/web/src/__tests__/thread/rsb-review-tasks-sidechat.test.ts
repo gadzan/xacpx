@@ -6,7 +6,8 @@ import ReviewTabBody from "../../thread/right-sidebar/tabs/ReviewTabBody.vue";
 import BackgroundTasksTabBody from "../../thread/right-sidebar/tabs/BackgroundTasksTabBody.vue";
 import SideChatTabBody from "../../thread/right-sidebar/tabs/SideChatTabBody.vue";
 import { createThreadEngine, type ThreadEngine, type ThreadScope } from "../../thread/store";
-import { fakeClient, makeThread, makeTurn, makeWorkspace, type FakeThreadClient } from "./helpers";
+import { sideChatForkRequest, sideChatRows } from "../../thread/right-sidebar/tabs/side-chat-rows";
+import { fakeClient, makeEvent, makeThread, makeTurn, makeWorkspace, type FakeThreadClient } from "./helpers";
 
 const scope: ThreadScope = { instanceId: "i1", threadId: "t1" };
 const wrappers: VueWrapper[] = [];
@@ -495,7 +496,7 @@ describe("background tasks tab", () => {
 function sideChatHandlers(overrides: Record<string, (input: unknown, routing?: unknown) => unknown> = {}) {
   return {
     ...baseHandlers,
-    "threads.create": () => ({ thread: makeThread({ id: "side-1", title: "Side chat · Main thread", kind: "direct", workspaceId: "w1" }) }),
+    "threads.fork": () => ({ thread: makeThread({ id: "side-1", title: "Side chat · Main thread", kind: "session", workspaceId: "w1" }) }),
     "turns.send": () => ({ turn: makeTurn("side-1", { id: "turn-side" }), event: { id: "ev-1", threadId: "side-1", seq: 1, kind: "message", payload: { text: "hi" }, createdAt: "" } }),
     "threads.timeline.get": () => ({ events: [], thread: makeThread({ id: "side-1" }), hasMore: false, nextSeq: 0 }),
     "threads.archive": () => ({ thread: makeThread({ id: "side-1", status: "archived" }) }),
@@ -505,7 +506,7 @@ function sideChatHandlers(overrides: Record<string, (input: unknown, routing?: u
 }
 
 describe("side chat tab", () => {
-  it("creates a side conversation on the first send, inheriting workspace and agent", async () => {
+  it("forks the main history on the first send and keeps follow-ups out of the main thread", async () => {
     const { wrapper, store, calls } = mountWith(SideChatTabBody, {
       handlers: sideChatHandlers(),
     });
@@ -520,17 +521,20 @@ describe("side chat tab", () => {
     await store.loadWorkspaces(scope);
     await settle();
 
-    expect(wrapper.find('[data-test="sidechat-empty"]').exists()).toBe(true);
+    const empty = wrapper.get('[data-test="sidechat-empty"]');
+    expect(empty.text()).toContain("full history");
+    expect(wrapper.get('[data-test="sidechat-context"]').text()).toContain("main history");
     await wrapper.get('[data-test="sidechat-input"]').setValue("why did that fail?");
     await wrapper.get('[data-test="sidechat-send"]').trigger("click");
     await settle();
 
-    expect(calls("threads.create")[0]?.input).toEqual({
+    expect(calls("threads.create")).toHaveLength(0);
+    expect(calls("threads.fork")[0]?.input).toEqual({
       instanceId: "i1",
-      kind: "session",
-      workspace: "w1",
-      agent: "codex",
+      threadId: "t1",
+      handoffMode: "full",
       title: "Side chat · Main thread",
+      detachParent: true,
     });
     expect(calls("turns.send")[0]?.input).toMatchObject({
       instanceId: "i1",
@@ -542,7 +546,34 @@ describe("side chat tab", () => {
     expect((wrapper.get('[data-test="sidechat-input"]').element as HTMLTextAreaElement).value).toBe("");
   });
 
-  it("reuses a persisted side conversation instead of creating another one", async () => {
+  it("sends the second follow-up without forking again", async () => {
+    let sends = 0;
+    const { wrapper, calls, store } = mountWith(SideChatTabBody, {
+      handlers: sideChatHandlers({
+        "turns.send": (input) => {
+          sends += 1;
+          return {
+            turn: makeTurn("side-1", { id: `turn-side-${sends}`, state: "terminal" }),
+            event: { id: `ev-${sends}`, threadId: "side-1", seq: sends, kind: "message", payload: { text: (input as { text: string }).text }, createdAt: "" },
+          };
+        },
+      }),
+    });
+    store.ensurePane(scope).thread = makeThread({ id: "t1", title: "Main thread", workspaceId: "w1" });
+    await settle();
+    const input = wrapper.get('[data-test="sidechat-input"]');
+    await input.setValue("first follow-up");
+    await wrapper.get('[data-test="sidechat-send"]').trigger("click");
+    await settle();
+    await input.setValue("second follow-up");
+    await wrapper.get('[data-test="sidechat-send"]').trigger("click");
+    await settle();
+    expect(calls("threads.fork")).toHaveLength(1);
+    expect(calls("turns.send")).toHaveLength(2);
+    expect(calls("turns.send")[1]?.input).toMatchObject({ threadId: "side-1", text: "second follow-up" });
+  });
+
+  it("reuses a persisted side conversation instead of forking again", async () => {
     const { wrapper, calls, store } = mountWith(SideChatTabBody, {
       state: { sideThreadId: "side-9", sideInstanceId: "i1" },
       handlers: sideChatHandlers(),
@@ -552,7 +583,7 @@ describe("side chat tab", () => {
     await wrapper.get('[data-test="sidechat-input"]').setValue("again");
     await wrapper.get('[data-test="sidechat-send"]').trigger("click");
     await settle();
-    expect(calls("threads.create")).toHaveLength(0);
+    expect(calls("threads.fork")).toHaveLength(0);
     expect(calls("turns.send")[0]?.input).toMatchObject({ threadId: "side-9", text: "again" });
   });
 
@@ -565,24 +596,31 @@ describe("side chat tab", () => {
 
     await input.trigger("keydown", { key: "Enter", shiftKey: true });
     await settle();
-    expect(calls("threads.create")).toHaveLength(0);
+    expect(calls("threads.fork")).toHaveLength(0);
 
     const composing = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
     Object.defineProperty(composing, "isComposing", { value: true });
     input.element.dispatchEvent(composing);
     await settle();
-    expect(calls("threads.create")).toHaveLength(0);
+    expect(calls("threads.fork")).toHaveLength(0);
 
     await input.trigger("keydown", { key: "Enter" });
     await settle();
+    expect(calls("threads.fork")).toHaveLength(1);
     expect(calls("turns.send")).toHaveLength(1);
   });
 
-  it("keeps the draft and the half-created thread when the send fails", async () => {
-    const { wrapper, store } = mountWith(SideChatTabBody, {
+  it("keeps the draft and the half-created fork when the send fails, then retries the same fork", async () => {
+    let sends = 0;
+    const { wrapper, store, calls } = mountWith(SideChatTabBody, {
       handlers: sideChatHandlers({
         "turns.send": () => {
-          throw Object.assign(new Error("runtime offline"), { code: "runtime-unavailable" });
+          sends += 1;
+          if (sends === 1) throw Object.assign(new Error("runtime offline"), { code: "runtime-unavailable" });
+          return {
+            turn: makeTurn("side-1", { id: "turn-side-2" }),
+            event: { id: "ev-2", threadId: "side-1", seq: 2, kind: "message", payload: { text: "keep me" }, createdAt: "" },
+          };
         },
       }),
     });
@@ -593,9 +631,18 @@ describe("side chat tab", () => {
     await settle();
     expect(wrapper.get('[data-test="sidechat-error"]').text()).toContain("runtime offline");
     expect((wrapper.get('[data-test="sidechat-input"]').element as HTMLTextAreaElement).value).toBe("keep me");
+    expect(calls("threads.fork")).toHaveLength(1);
     expect(wrapper.emitted("patchState")).toEqual([
       [{ sideThreadId: "side-1", sideInstanceId: "i1" }],
     ]);
+
+    await wrapper.get('[data-test="sidechat-send"]').trigger("click");
+    await settle();
+    expect(calls("threads.fork")).toHaveLength(1);
+    expect(calls("turns.send")).toHaveLength(2);
+    expect(calls("turns.send")[1]?.input).toMatchObject({ threadId: "side-1", text: "keep me" });
+    expect(wrapper.find('[data-test="sidechat-error"]').exists()).toBe(false);
+    expect((wrapper.get('[data-test="sidechat-input"]').element as HTMLTextAreaElement).value).toBe("");
   });
 
   it("renders the kernel's real message, stream and settled shapes", async () => {
@@ -645,6 +692,58 @@ describe("side chat tab", () => {
     expect(assistantRows[0]!.text()).not.toContain("The answer.");
   });
 
+  it("shows only rows after the last handoff boundary, hiding copied main history", async () => {
+    const events = [
+      makeEvent("side-1", 1, { kind: "message", payload: { text: "old main user" } }),
+      makeEvent("side-1", 2, {
+        kind: "lifecycle",
+        turnId: "turn-main",
+        payload: { action: "turn.settled", status: "completed", result: { text: "old main assistant" } },
+      }),
+      makeEvent("side-1", 3, { kind: "handoff", payload: { mode: "full", sourceThreadId: "t1", throughSeq: 2 } }),
+      makeEvent("side-1", 4, { kind: "message", turnId: "turn-side", payload: { text: "new follow-up" } }),
+      makeEvent("side-1", 5, { kind: "trace", turnId: "turn-side", payload: { stream: { type: "prompt.segment", text: "new reply" } } }),
+      makeEvent("side-1", 6, {
+        kind: "lifecycle",
+        turnId: "turn-side",
+        payload: { action: "turn.settled", status: "completed", result: { text: "new reply" } },
+      }),
+    ];
+    const { wrapper, store } = mountWith(SideChatTabBody, {
+      state: { sideThreadId: "side-1", sideInstanceId: "i1" },
+      handlers: sideChatHandlers(),
+    });
+    const pane = store.ensurePane({ instanceId: "i1", threadId: "side-1" });
+    pane.timelineLoaded = true;
+    pane.events = events;
+    await settle();
+    expect(wrapper.findAll('[data-test="sidechat-row-user"]').map((row) => row.text())).toEqual(["new follow-up"]);
+    expect(wrapper.findAll('[data-test="sidechat-row-assistant"]').map((row) => row.text())).toEqual(["new reply"]);
+    expect(wrapper.text()).not.toContain("old main user");
+    expect(wrapper.text()).not.toContain("old main assistant");
+  });
+
+  it("renders a legacy side thread with no handoff event as before", async () => {
+    const legacy = [
+      makeEvent("side-1", 1, { kind: "message", payload: { text: "legacy question" } }),
+      makeEvent("side-1", 2, {
+        kind: "lifecycle",
+        turnId: "turn-legacy",
+        payload: { action: "turn.settled", status: "completed", result: { text: "legacy answer" } },
+      }),
+    ];
+    const { wrapper, store } = mountWith(SideChatTabBody, {
+      state: { sideThreadId: "side-1", sideInstanceId: "i1" },
+      handlers: sideChatHandlers(),
+    });
+    const pane = store.ensurePane({ instanceId: "i1", threadId: "side-1" });
+    pane.timelineLoaded = true;
+    pane.events = legacy;
+    await settle();
+    expect(wrapper.findAll('[data-test="sidechat-row-user"]').map((row) => row.text())).toEqual(["legacy question"]);
+    expect(wrapper.findAll('[data-test="sidechat-row-assistant"]').map((row) => row.text())).toEqual(["legacy answer"]);
+  });
+
   it("stops a running reply through turns.cancel", async () => {
     const sideScope: ThreadScope = { instanceId: "i1", threadId: "side-1" };
     const { wrapper, calls } = mountWith(SideChatTabBody, {
@@ -675,6 +774,39 @@ describe("side chat tab", () => {
     expect(wrapper.find('[data-test="sidechat-empty"]').exists()).toBe(true);
   });
 
+  it("re-forks from the latest main history on the next send after reset", async () => {
+    let forks = 0;
+    const { wrapper, store, calls } = mountWith(SideChatTabBody, {
+      state: { sideThreadId: "side-1", sideInstanceId: "i1" },
+      handlers: sideChatHandlers({
+        "threads.fork": () => {
+          forks += 1;
+          return { thread: makeThread({ id: `side-${forks + 1}`, title: `Side chat · ${forks === 1 ? "Renamed main" : "Main"}`, workspaceId: "w1" }) };
+        },
+      }),
+    });
+    store.ensurePane(scope).thread = makeThread({ id: "t1", title: "Main thread", workspaceId: "w1" });
+    store.ensurePane({ instanceId: "i1", threadId: "side-1" }).timelineLoaded = true;
+    await settle();
+    store.ensurePane(scope)!.thread = makeThread({ id: "t1", title: "Renamed main", workspaceId: "w1" });
+    await settle();
+    await wrapper.get('[data-test="sidechat-reset"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="sidechat-input"]').setValue("fresh follow-up");
+    await wrapper.get('[data-test="sidechat-send"]').trigger("click");
+    await settle();
+    expect(calls("threads.fork")).toHaveLength(1);
+    expect(calls("threads.fork")[0]?.input).toEqual({
+      instanceId: "i1",
+      threadId: "t1",
+      handoffMode: "full",
+      title: "Side chat · Renamed main",
+      detachParent: true,
+    });
+    expect(calls("turns.send")[0]?.input).toMatchObject({ threadId: "side-2", text: "fresh follow-up" });
+    expect(wrapper.emitted("patchState")?.at(-1)?.[0]).toEqual({ sideThreadId: "side-2", sideInstanceId: "i1" });
+  });
+
   it("promotes the side conversation and never touches the main scope", async () => {
     const { wrapper, store } = mountWith(SideChatTabBody, {
       state: { sideThreadId: "side-1", sideInstanceId: "i1" },
@@ -683,6 +815,7 @@ describe("side chat tab", () => {
     store.ensurePane({ instanceId: "i1", threadId: "side-1" }).timelineLoaded = true;
     await settle();
     await wrapper.get('[data-test="sidechat-promote"]').trigger("click");
+    expect(store.pane({ instanceId: "i1", threadId: "side-1" })?.timelineRounds).toBe(Number.POSITIVE_INFINITY);
     expect(wrapper.emitted("openScope")).toEqual([[{ instanceId: "i1", threadId: "side-1" }]]);
   });
 
@@ -706,7 +839,8 @@ describe("side chat tab", () => {
     await wrapper.get('[data-test="sidechat-send"]').trigger("click");
     await settle();
 
-    expect(calls("threads.create")).toHaveLength(1);
+    expect(calls("threads.fork")).toHaveLength(1);
+    expect(calls("threads.fork")[0]?.input).toMatchObject({ threadId: "t2", title: "Side chat · this conversation", handoffMode: "full" });
     expect(calls("turns.send")[0]?.input).toMatchObject({ threadId: "side-1", text: "question B" });
     const patches = JSON.stringify(wrapper.emitted("patchState") ?? []);
     expect(patches).not.toContain("side-A");
@@ -716,10 +850,10 @@ describe("side chat tab", () => {
   it("never writes a side thread created under the previous scope into the new tab", async () => {
     const aScope: ThreadScope = { instanceId: "i1", threadId: "t1" };
     const bScope: ThreadScope = { instanceId: "i1", threadId: "t2" };
-    let releaseCreate: ((value: unknown) => void) | undefined;
-    const pendingCreate = new Promise((resolve) => { releaseCreate = resolve; });
+    let releaseFork: ((value: unknown) => void) | undefined;
+    const pendingFork = new Promise((resolve) => { releaseFork = resolve; });
     const { wrapper, store, calls } = mountWith(SideChatTabBody, {
-      handlers: sideChatHandlers({ "threads.create": () => pendingCreate }),
+      handlers: sideChatHandlers({ "threads.fork": () => pendingFork }),
     });
     store.ensurePane(aScope).thread = makeThread({ id: "t1", title: "Session A", workspaceId: "w1" });
     await settle();
@@ -728,11 +862,11 @@ describe("side chat tab", () => {
     await input.setValue("question sent from A");
     await input.trigger("keydown", { key: "Enter" });
     await settle();
-    expect(calls("threads.create")).toHaveLength(1);
+    expect(calls("threads.fork")).toHaveLength(1);
 
     await wrapper.setProps({ scope: bScope, state: {} });
     await settle();
-    releaseCreate?.({ thread: makeThread({ id: "side-from-A", kind: "direct", title: "Side chat · Session A" }) });
+    releaseFork?.({ thread: makeThread({ id: "side-from-A", kind: "direct", title: "Side chat · Session A" }) });
     await settle();
 
     expect(calls("turns.send")).toHaveLength(0);
@@ -751,6 +885,48 @@ describe("side chat tab", () => {
     await settle();
     expect(wrapper.find('[data-test="sidechat-no-scope"]').exists()).toBe(true);
     expect(wrapper.get('[data-test="sidechat-input"]').attributes("disabled")).toBeDefined();
+  });
+});
+
+describe("side chat fork helpers", () => {
+  it("filters rows at the last handoff boundary and preserves legacy timelines without one", () => {
+    const settled = (seq: number, turnId: string, text: string) => makeEvent("side-1", seq, {
+      kind: "lifecycle",
+      turnId,
+      payload: { action: "turn.settled", status: "completed", result: { text } },
+    });
+    const forked = [
+      makeEvent("side-1", 1, { kind: "message", payload: { text: "main question" } }),
+      settled(2, "turn-main", "main answer"),
+      makeEvent("side-1", 3, { kind: "handoff", payload: { mode: "full", sourceThreadId: "t1", throughSeq: 2 } }),
+      makeEvent("side-1", 4, { kind: "message", turnId: "turn-a", payload: { text: "first follow-up" } }),
+      settled(5, "turn-a", "first answer"),
+      makeEvent("side-1", 6, { kind: "handoff", payload: { mode: "full", sourceThreadId: "t2", throughSeq: 5 } }),
+      makeEvent("side-1", 7, { kind: "message", turnId: "turn-b", payload: { text: "second follow-up" } }),
+      settled(8, "turn-b", "second answer"),
+    ];
+    expect(sideChatRows(forked).map((row) => [row.role, row.text])).toEqual([
+      ["user", "second follow-up"],
+      ["assistant", "second answer"],
+    ]);
+
+    const legacy = [
+      makeEvent("side-1", 1, { kind: "message", payload: { text: "legacy question" } }),
+      settled(2, "turn-legacy", "legacy answer"),
+    ];
+    expect(sideChatRows(legacy).map((row) => [row.role, row.text])).toEqual([
+      ["user", "legacy question"],
+      ["assistant", "legacy answer"],
+    ]);
+  });
+
+  it("builds a full-handoff fork draft with an independent parent edge and a bounded title", () => {
+    expect(sideChatForkRequest({ title: "  追问 · Main  " })).toEqual({
+      handoffMode: "full",
+      title: "追问 · Main",
+      detachParent: true,
+    });
+    expect(sideChatForkRequest({ title: "x".repeat(700) }).title).toHaveLength(500);
   });
 });
 

@@ -144,7 +144,7 @@ test("threads.fork applies execution target, lead agent, and first-turn handoff 
     await waitForTerminal(kernel, forked.thread.id, retry.turn.id);
     expect(runtime.prompts.at(-1)?.agent).toBe("beta");
     expect(runtime.prompts.at(-1)?.driver).toBeUndefined();
-    expect(runtime.prompts.at(-1)?.text).toBe(`Fork handoff (summary) from ${source.id}:\nprior context\n\ncontinue`);
+    expect(runtime.prompts.at(-1)?.text).toBe(`Fork handoff (summary) from ${source.id}:\nUser: prior context\n\nAssistant: ok\n\ncontinue`);
 
     const second = await kernel.rpc.dispatch("turns.send", {
       instanceId: "i1",
@@ -195,7 +195,7 @@ test("threads.fork applies execution target, lead agent, and first-turn handoff 
       requestId: "fork-full",
     }) as { turn: { id: string } };
     await waitForTerminal(kernel, full.thread.id, fullTurn.turn.id);
-    expect(runtime.prompts.at(-1)?.text).toBe(`Fork handoff (full) from ${source.id}:\nprior context\n\nremote target\n\ncarry`);
+    expect(runtime.prompts.at(-1)?.text).toBe(`Fork handoff (full) from ${source.id}:\nUser: prior context\n\nAssistant: ok\n\nUser: remote target\n\nAssistant: ok\n\ncarry`);
 
     const group = threads.createThread({
       kind: "group",
@@ -236,7 +236,7 @@ test("threads.fork applies execution target, lead agent, and first-turn handoff 
     const groupPrompts = runtime.prompts.slice(beforeGroupFork);
     expect(groupPrompts).toHaveLength(2);
     for (const prompt of groupPrompts) {
-      expect(prompt.text).toBe(`Fork handoff (summary) from ${group.id}:\ngroup context\n\ngroup continue`);
+      expect(prompt.text).toBe(`Fork handoff (summary) from ${group.id}:\nUser: group context\n\nAssistant: ok\n\nAssistant: ok\n\ngroup continue`);
     }
   } finally {
     await kernel.stop();
