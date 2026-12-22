@@ -70,10 +70,6 @@ function togglePlan(): void {
   if (isMobile.value) mobileExpanded.value = !mobileExpanded.value;
   else expanded.value = !expanded.value;
 }
-function lockFold(el: Element): void {
-  el.setAttribute("inert", "");
-  el.setAttribute("aria-hidden", "true");
-}
 async function scrollToActive(): Promise<void> {
   if (isMobile.value ? !mobileExpanded.value : !expanded.value) return;
   await nextTick();
@@ -103,8 +99,14 @@ watch(() => props.active, (active) => { if (active !== undefined) expanded.value
       </span>
       <ChevronRight :size="12" class="work-chevron shrink-0" :class="{ 'is-open': listExpanded }" />
     </button>
-    <Transition name="work-fold" @before-leave="lockFold">
-      <div v-show="listVisible" id="plan-list" class="work-fold plan-list-fold">
+    <Transition name="work-fold">
+      <div
+        v-show="listVisible"
+        id="plan-list"
+        class="work-fold plan-list-fold"
+        :inert="listVisible ? undefined : true"
+        :aria-hidden="listVisible ? undefined : 'true'"
+      >
         <div class="work-fold-inner">
           <template v-if="isMobile">
             <div
@@ -256,10 +258,12 @@ watch(() => props.active, (active) => { if (active !== undefined) expanded.value
 }
 .plan-mobile-fold {
   grid-template-rows: 0fr;
-  transition: grid-template-rows var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+  opacity: 0;
+  transition: grid-template-rows var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), opacity var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .plan-mobile-fold.is-open {
   grid-template-rows: 1fr;
+  opacity: 1;
 }
 .plan-status-icon {
   transition: transform var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));

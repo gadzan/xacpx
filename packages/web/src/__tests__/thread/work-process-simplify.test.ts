@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { mount } from "@vue/test-utils";
+import { nextTick } from "vue";
 import PlanPanel from "../../components/PlanPanel.vue";
 import ReasoningPanel from "../../components/ReasoningPanel.vue";
 import ToolCallPanel from "../../components/ToolCallPanel.vue";
@@ -243,8 +244,14 @@ describe("work process simplification contracts", () => {
       expect(source, `${name} lacks the zero-height grid row`).toContain("grid-template-rows: 0fr");
       expect(source, `${name} lacks the clipped fold inner`).toMatch(/\.work-fold-inner \{[^}]*min-height: 0;[^}]*overflow: hidden;/s);
       expect(source, `${name} lacks the 180ms spring grid transition`).toContain("grid-template-rows var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1))");
-      expect(source, `${name} lacks the leave lock`).toContain("@before-leave=\"lockFold\"");
-      expect(source, `${name} does not inert the leaving fold`).toContain('el.setAttribute("inert", "")');
+      if (name === "PlanPanel") {
+        expect(source).not.toContain('@before-leave="lockFold"');
+        expect(source).toContain(':inert="listVisible ? undefined : true"');
+        expect(source).toContain(':aria-hidden="listVisible ? undefined : \'true\'"');
+      } else {
+        expect(source, `${name} lacks the leave lock`).toContain("@before-leave=\"lockFold\"");
+        expect(source, `${name} does not inert the leaving fold`).toContain('el.setAttribute("inert", "")');
+      }
       const reduce = source.slice(source.lastIndexOf("@media (prefers-reduced-motion: reduce)"));
       expect(reduce, `${name} keeps fold motion under reduced motion`).toMatch(/\.work-fold-enter-active,[\s\S]*?\.work-fold-leave-active[^{]*\{[^}]*transition: none;/);
     }
@@ -334,5 +341,56 @@ describe("work process simplification contracts", () => {
     } finally {
       Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalWidth });
     }
+  });
+
+  it("clears inert and aria-hidden when the desktop plan is expanded again or resized to mobile", async () => {
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1024 });
+    try {
+      const plan = mount(PlanPanel, {
+        props: {
+          entries: [
+            { content: "Read the diff", status: "completed" as const },
+            { content: "Apply the patch", status: "in_progress" as const },
+          ],
+        },
+      });
+      const list = plan.get("#plan-list");
+      expect(list.attributes("inert")).toBeUndefined();
+      expect(list.attributes("aria-hidden")).toBeUndefined();
+
+      await plan.get('[data-test="plan-toggle"]').trigger("click");
+      expect(list.attributes("inert")).toBeDefined();
+      expect(list.attributes("aria-hidden")).toBe("true");
+      expect(list.element.hasAttribute("inert")).toBe(true);
+
+      await plan.get('[data-test="plan-toggle"]').trigger("click");
+      expect(list.attributes("inert")).toBeUndefined();
+      expect(list.attributes("aria-hidden")).toBeUndefined();
+      expect(list.element.hasAttribute("inert")).toBe(false);
+      expect(list.element.getAttribute("aria-hidden")).toBeNull();
+      expect(plan.get('[data-test="plan-toggle"]').attributes("aria-expanded")).toBe("true");
+      expect(plan.findAll("#plan-list li")).toHaveLength(2);
+
+      await plan.get('[data-test="plan-toggle"]').trigger("click");
+      expect(list.attributes("inert")).toBeDefined();
+      expect(list.attributes("aria-hidden")).toBe("true");
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 390 });
+      window.dispatchEvent(new Event("resize"));
+      await nextTick();
+      expect(list.attributes("inert")).toBeUndefined();
+      expect(list.attributes("aria-hidden")).toBeUndefined();
+      expect(list.element.hasAttribute("inert")).toBe(false);
+      expect(plan.findAll(".plan-mobile-fold").every((fold) => fold.attributes("inert") !== undefined)).toBe(true);
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalWidth });
+    }
+  });
+
+  it("fades the mobile plan fold with the same spring timing and cuts it under reduced motion", () => {
+    expect(planSource).toMatch(/\.plan-mobile-fold \{[^}]*opacity: 0;[^}]*transition: grid-template-rows var\(--dur-base, 180ms\) var\(--ease-spring, cubic-bezier\(0\.22, 1, 0\.36, 1\)\), opacity var\(--dur-base, 180ms\) var\(--ease-spring, cubic-bezier\(0\.22, 1, 0\.36, 1\)\);/s);
+    expect(planSource).toMatch(/\.plan-mobile-fold\.is-open \{[^}]*grid-template-rows: 1fr;[^}]*opacity: 1;/s);
+    const reduce = planSource.slice(planSource.lastIndexOf("@media (prefers-reduced-motion: reduce)"));
+    expect(reduce).toMatch(/\.plan-mobile-fold,[\s\S]*?\{[^}]*transition: none;/);
   });
 });
