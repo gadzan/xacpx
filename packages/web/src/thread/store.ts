@@ -118,6 +118,9 @@ export interface ThreadPaneState {
   loadingThread: boolean;
   timelineLoading: boolean;
   timelineLoaded: boolean;
+  /** Overrides the default opening round window (for example, a promoted
+   *  side-chat fork shows its conversation from the first round). */
+  timelineRounds: number | null;
   loadingOlder: boolean;
   events: ThreadEvent[];
   // True while `events` is only the cache-painted tail from the previous
@@ -318,6 +321,7 @@ function createPane(scope: ThreadScope): ThreadPaneState {
     loadingThread: false,
     timelineLoading: false,
     timelineLoaded: false,
+    timelineRounds: null,
     loadingOlder: false,
     events: [],
     tailSeeded: false,
@@ -1698,6 +1702,16 @@ export function createThreadEngine(client: ThreadClient) {
     return { events, hasMore: hasMore || trimmed, ...(nextSeq !== undefined ? { nextSeq } : {}), clearEpoch, revision };
   }
 
+  /** Load a promoted side-chat fork from its first round instead of the
+   *  default three-round opening window (up to the live timeline window cap),
+   *  and refresh only that pane if it is already warm. Longer histories keep
+   *  their load-earlier control. */
+  function revealAllHistory(scope: ThreadScope): void {
+    const p = ensurePane(scope);
+    p.timelineRounds = Number.POSITIVE_INFINITY;
+    if (p.timelineLoaded) void loadTimeline(scope).catch(() => undefined);
+  }
+
   async function loadTimeline(scope: ThreadScope, options: { rounds?: number } = {}): Promise<ThreadTimelinePage> {
     const p = ensurePane(scope);
     const epoch = ++p.epochs.timeline;
@@ -1717,7 +1731,7 @@ export function createThreadEngine(client: ThreadClient) {
         })
       : Promise.resolve(null);
     try {
-      const page = await loadRoundPages(scope, options.rounds ?? TIMELINE_DEFAULT_ROUNDS);
+      const page = await loadRoundPages(scope, options.rounds ?? p.timelineRounds ?? TIMELINE_DEFAULT_ROUNDS);
       const cache = await seeded;
       if (account === accountEpoch && p.epochs.timeline === epoch) {
         // A live event can land while this page is in flight; keep it instead
@@ -2787,6 +2801,7 @@ export function createThreadEngine(client: ThreadClient) {
     forkThread,
     clearThread,
     loadTimeline,
+    revealAllHistory,
     loadOlder,
     switchSet,
     switchCancel,

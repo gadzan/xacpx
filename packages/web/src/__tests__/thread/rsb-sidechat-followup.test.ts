@@ -67,7 +67,7 @@ function sideHandlers(options: { send?: (input: unknown, call: number) => unknow
   const bots: Thread[] = [
     makeThread({ id: "bot-1", title: "Original Bot", kind: "direct", profileId: "codex", workspaceId: "w1" }),
   ];
-  let creates = 0;
+  let forks = 0;
   let sends = 0;
   const handlers: Record<string, (input: unknown) => unknown> = {
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1", { name: "repo" })] }),
@@ -78,14 +78,14 @@ function sideHandlers(options: { send?: (input: unknown, call: number) => unknow
       if (query.kind === "direct") return { items: [...bots] };
       return { items: [] };
     },
-    "threads.create": (input) => {
-      creates += 1;
-      const request = input as { kind: "session"; title?: string; workspace?: string };
+    "threads.fork": (input) => {
+      forks += 1;
+      const request = input as { title?: string };
       const created = makeThread({
-        id: `side-${creates}`,
-        kind: request.kind,
+        id: `side-${forks}`,
+        kind: "session",
         title: request.title ?? "Side chat · Main thread",
-        ...(request.workspace ? { workspaceId: request.workspace } : {}),
+        workspaceId: "w1",
       });
       sessions.push(created);
       return { thread: created };
@@ -99,12 +99,18 @@ function sideHandlers(options: { send?: (input: unknown, call: number) => unknow
         event: { id: "ev-1", threadId: (input as { threadId: string }).threadId, seq: 1, kind: "message", payload: { text: "hi" }, createdAt: "" },
       };
     },
-    "threads.timeline.get": (input) => ({
-      events: [],
-      thread: sessions.find((thread) => thread.id === (input as { threadId: string }).threadId) ?? mainThread(),
-      hasMore: false,
-      nextSeq: 0,
-    }),
+    "threads.timeline.get": (input) => {
+      const threadId = (input as { threadId: string }).threadId;
+      const events = threadId === "t1"
+        ? []
+        : [{ id: `handoff-${threadId}`, threadId, seq: 1, kind: "handoff", payload: { mode: "full", sourceThreadId: "t1", throughSeq: 0 }, createdAt: "" }];
+      return {
+        events,
+        thread: sessions.find((thread) => thread.id === threadId) ?? mainThread(),
+        hasMore: false,
+        nextSeq: events.length,
+      };
+    },
     "threads.archive": (input) => ({ thread: makeThread({ id: (input as { threadId: string }).threadId, status: "archived" }) }),
     "turns.cancel": (input) => ({ turn: makeTurn((input as { threadId: string }).threadId, { id: "turn-side", state: "terminal" }) }),
   };
@@ -112,7 +118,7 @@ function sideHandlers(options: { send?: (input: unknown, call: number) => unknow
 }
 
 describe("side chat follow-up fixes", () => {
-  it("creates an independent session (no parentThreadId) that stays out of the partner grid", async () => {
+  it("forks the main session into an independent follow-up that stays out of the partner grid", async () => {
     const { handlers } = sideHandlers();
     const { wrapper, store, fake } = mountSideChat({ handlers });
     store.ensurePane(scope).thread = mainThread();
@@ -124,16 +130,17 @@ describe("side chat follow-up fixes", () => {
     await wrapper.get('[data-test="sidechat-send"]').trigger("click");
     await settle();
 
-    expect(fake.calls.find((call) => call.name === "threads.create")?.input).toEqual({
+    expect(fake.calls.find((call) => call.name === "threads.fork")?.input).toEqual({
       instanceId: "i1",
-      kind: "session",
-      workspace: "w1",
-      agent: "codex",
+      threadId: "t1",
+      handoffMode: "full",
       title: "Side chat · Main thread",
+      detachParent: true,
+      targetKind: "session",
     });
 
-    // Partner grid is driven by the Bot kinds; the original Bot stays there,
-    // and the side conversation never becomes a Bot.
+    // Partner grid is driven by Bot kinds; the original Bot stays there, and
+    // forking a session keeps the follow-up out of the Bot/direct grid.
     expect(store.threadsForKinds("i1", ["direct", "group", "topic"]).map((thread) => thread.id)).toEqual(["bot-1"]);
     // Keep normal accessible session identity: the side conversation and a
     // normal nested session are both offered as @ peers (no blanket filter).
@@ -169,7 +176,7 @@ describe("side chat follow-up fixes", () => {
     await wrapper.get('[data-test="sidechat-send"]').trigger("click");
     await settle();
 
-    expect(fake.calls.filter((call) => call.name === "threads.create")).toHaveLength(1);
+    expect(fake.calls.filter((call) => call.name === "threads.fork")).toHaveLength(1);
     expect(wrapper.get('[data-test="sidechat-error"]').text()).toContain("runtime offline");
     expect((input.element as HTMLTextAreaElement).value).toBe("keep me");
     expect(wrapper.emitted("patchState")).toEqual([[{ sideThreadId: "side-1", sideInstanceId: "i1" }]]);
@@ -177,7 +184,7 @@ describe("side chat follow-up fixes", () => {
     await wrapper.get('[data-test="sidechat-send"]').trigger("click");
     await settle();
 
-    expect(fake.calls.filter((call) => call.name === "threads.create")).toHaveLength(1);
+    expect(fake.calls.filter((call) => call.name === "threads.fork")).toHaveLength(1);
     const sends = fake.calls.filter((call) => call.name === "turns.send");
     expect(sends).toHaveLength(2);
     expect(sends[1]?.input).toMatchObject({ instanceId: "i1", threadId: "side-1", text: "keep me" });
@@ -199,7 +206,7 @@ describe("side chat follow-up fixes", () => {
     await reopened.wrapper.get('[data-test="sidechat-input"]').setValue("continue");
     await reopened.wrapper.get('[data-test="sidechat-send"]').trigger("click");
     await settle();
-    expect(reopened.fake.calls.filter((call) => call.name === "threads.create")).toHaveLength(0);
+    expect(reopened.fake.calls.filter((call) => call.name === "threads.fork")).toHaveLength(0);
     expect(reopened.fake.calls.filter((call) => call.name === "turns.send")[0]?.input).toMatchObject({
       threadId: "old-side", text: "continue",
     });
@@ -215,7 +222,7 @@ describe("side chat follow-up fixes", () => {
     await fresh.wrapper.get('[data-test="sidechat-input"]').setValue("new topic");
     await fresh.wrapper.get('[data-test="sidechat-send"]').trigger("click");
     await settle();
-    expect(fresh.fake.calls.filter((call) => call.name === "threads.create")).toHaveLength(1);
+    expect(fresh.fake.calls.filter((call) => call.name === "threads.fork")).toHaveLength(1);
     expect(fresh.fake.calls.filter((call) => call.name === "turns.send")[0]?.input).toMatchObject({
       instanceId: "i1", threadId: "side-1", text: "new topic",
     });
@@ -243,7 +250,7 @@ describe("side chat follow-up fixes", () => {
     await wrapper.get('[data-test="sidechat-send"]').trigger("click");
     await settle();
 
-    expect(fake.calls.filter((call) => call.name === "threads.create")).toHaveLength(1);
+    expect(fake.calls.filter((call) => call.name === "threads.fork")).toHaveLength(1);
     const sends = fake.calls.filter((call) => call.name === "turns.send");
     expect(sends).toHaveLength(1);
     expect(sends[0]?.input).toMatchObject({ instanceId: "i1", threadId: "side-1", text: "hello" });

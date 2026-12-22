@@ -270,7 +270,11 @@ export interface ForkInput {
   parentThreadId?: string;
   executionInstanceId?: string;
   targetAgent?: string;
+  /** Force the fork to be a standalone session (never a Bot/group kind). */
+  targetKind?: "session";
   handoffMode?: "none" | "summary" | "full";
+  /** Drop an inherited parent edge so the fork is independent (topics stay attached). */
+  detachParent?: boolean;
 }
 
 export interface ForkResult {

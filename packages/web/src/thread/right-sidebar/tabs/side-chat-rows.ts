@@ -3,6 +3,8 @@
  * right-sidebar side chat.
  *
  * Only the kernel's real event shapes are read:
+ *  - `kind: "handoff"` — the fork boundary; rows before the last boundary
+ *    belong to the main conversation and stay out of the side panel,
  *  - `kind: "message"` — the writer is the human prompt (`payload.text`),
  *  - `kind: "trace"` with `payload.stream.type === "prompt.segment"` —
  *    streaming assistant text shards,
@@ -10,9 +12,10 @@
  *    authoritative assistant text in `payload.result.text`.
  *
  * A settled text replaces the streamed shards for the same turn, so a
- * reconnecting reader never sees the whole answer twice.
+ * reconnecting reader never sees the whole answer twice. Legacy side threads
+ * without a `handoff` event keep rendering every row.
  */
-import type { CoreRpcInput, ThreadEvent } from "@ganglion/xacpx-relay-protocol";
+import type { ThreadEvent } from "@ganglion/xacpx-relay-protocol";
 
 export interface SideChatRow {
   id: string;
@@ -36,8 +39,15 @@ const FAILED_STATUSES = new Set(["failed", "cancelled", "canceled", "indetermina
 export function sideChatRows(events: readonly ThreadEvent[]): SideChatRow[] {
   const rows: SideChatRow[] = [];
   const assistantByTurn = new Map<string, SideChatRow>();
+  let start = 0;
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    if (events[index]!.kind === "handoff") {
+      start = index + 1;
+      break;
+    }
+  }
 
-  for (const event of events) {
+  for (const event of events.slice(start)) {
     const payload = record(event.payload);
     if (event.kind === "message") {
       const text = textOf(payload.text);
@@ -105,24 +115,27 @@ export function sideChatRows(events: readonly ThreadEvent[]): SideChatRow[] {
   return rows.filter((row) => row.text.trim().length > 0);
 }
 
-/**
- * Request shape for a side conversation: an ordinary independent session
- * (never a `parentThreadId` child, so parent archive/delete cannot disable or
- * cascade-delete it). It keeps the main thread's instance, workspace and
- * agent while owning its own lifecycle, history and sidebar/session identity.
- */
-export function sideChatCreateRequest(input: {
-  instanceId: string;
-  workspaceId?: string;
-  agent?: string;
+export interface SideChatForkDraft {
+  handoffMode: "full";
   title: string;
-}): CoreRpcInput<"threads.create"> {
+  detachParent: true;
+  targetKind: "session";
+}
+
+/**
+ * Fork draft for a side conversation: copy the main conversation's history
+ * through its latest event and inject the labelled Q&A context into the first
+ * side turn only. `targetKind: "session"` keeps the fork a standalone session
+ * so it never appears in the Bot grid, partner picker or group routing, and
+ * `detachParent` drops any inherited parent edge so archiving or deleting the
+ * main thread cannot disable or cascade-delete the follow-up.
+ */
+export function sideChatForkRequest(input: { title: string }): SideChatForkDraft {
   return {
-    instanceId: input.instanceId,
-    kind: "session",
-    ...(input.workspaceId ? { workspace: input.workspaceId } : {}),
-    ...(input.agent ? { agent: input.agent } : {}),
-    title: input.title,
+    handoffMode: "full",
+    title: input.title.trim().slice(0, 500) || "Side chat",
+    detachParent: true,
+    targetKind: "session",
   };
 }
 

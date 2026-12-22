@@ -51,6 +51,45 @@ export interface ThreadsPluginConfig {
 }
 
 const TERMINAL_TURN_STATUSES: readonly TurnStatus[] = ["completed", "failed", "cancelled", "indeterminate"];
+const MAX_HANDOFF_CHARS = 32_000;
+const HANDOFF_TRUNCATED_NOTE = "[Earlier conversation omitted to fit the context limit]";
+
+function trimUtf16Tail(text: string, maxLength: number): string {
+  if (text.length <= maxLength) return text;
+  let end = Math.max(0, maxLength);
+  if (end > 0 && end < text.length) {
+    const last = text.charCodeAt(end - 1);
+    if (last >= 0xD800 && last <= 0xDBFF) end -= 1;
+  }
+  return text.slice(0, end);
+}
+
+/** Keep whole role-labelled entries from newest backwards within the handoff
+ *  budget, never splitting a prefix or a UTF-16 surrogate pair. */
+function handoffContext(entries: readonly string[], mode: "summary" | "full"): string {
+  const selected = mode === "full" ? entries : entries.slice(-3);
+  const joined = selected.join("\n\n");
+  if (joined.length <= MAX_HANDOFF_CHARS) return joined;
+  const prefix = `${HANDOFF_TRUNCATED_NOTE}\n\n`;
+  let budget = MAX_HANDOFF_CHARS - prefix.length;
+  const kept: string[] = [];
+  for (let index = selected.length - 1; index >= 0; index -= 1) {
+    const entry = selected[index]!;
+    const cost = entry.length + (kept.length > 0 ? 2 : 0);
+    if (cost <= budget) {
+      kept.unshift(entry);
+      budget -= cost;
+      continue;
+    }
+    if (kept.length === 0) {
+      const suffix = "\n…[truncated]";
+      const available = Math.max(0, budget - suffix.length);
+      kept.push(`${trimUtf16Tail(entry, available)}${suffix}`);
+    }
+    break;
+  }
+  return `${prefix}${kept.join("\n\n")}`;
+}
 
 /** `ctx.threads` owns the durable kernel RPCs, hook contracts, ports and scheduler timer. */
 export class ThreadsPlugin extends Service {
@@ -152,7 +191,10 @@ export class ThreadsPlugin extends Service {
       annotations: { ...event.annotations, text },
     };
   }
-  /** One-shot fork handoff folded into the provider input, never into the stored message. */
+  /** One-shot fork handoff folded into the provider input, never into the stored message.
+   *  It carries the source conversation's ordered user prompts and settled
+   *  assistant replies through the fork boundary, role-labelled so the first
+   *  turn has the full Q&A context. */
   private deliveredText(input: BeforeTurnInput, original: string): string {
     const handoff = recordValue(input.thread.policy.handoff);
     const mode = handoff.mode;
@@ -164,15 +206,22 @@ export class ThreadsPlugin extends Service {
         [input.turn.id],
       );
       const boundary = typeof handoff.throughSeq === "number" ? handoff.throughSeq : current?.seq ?? Number.MAX_SAFE_INTEGER;
-      const rows = db.all<{ payload_json: string }>(
-        "SELECT payload_json FROM events WHERE thread_id = ? AND kind = 'message' AND seq <= ? ORDER BY seq",
+      const rows = db.all<{ kind: string; payload_json: string }>(
+        "SELECT kind, payload_json FROM events WHERE thread_id = ? AND seq <= ? AND kind IN ('message', 'turn.settled', 'lifecycle') ORDER BY seq",
         [input.thread.id, boundary],
       );
-      const messages = rows.flatMap((row) => {
-        const message = recordValue(JSON.parse(row.payload_json));
-        return typeof message.text === "string" && message.text.length > 0 ? [message.text] : [];
+      const entries = rows.flatMap((row) => {
+        const payload = recordValue(JSON.parse(row.payload_json));
+        if (row.kind === "message") {
+          const text = typeof payload.text === "string" ? payload.text : "";
+          return text.trim().length > 0 ? [`User: ${text}`] : [];
+        }
+        if (row.kind !== "turn.settled" && payload.action !== "turn.settled") return [];
+        const result = recordValue(payload.result);
+        const text = typeof result.text === "string" ? result.text : "";
+        return text.trim().length > 0 ? [`Assistant: ${text}`] : [];
       });
-      return (mode === "full" ? messages : messages.slice(-3)).join("\n\n").slice(-32_000);
+      return handoffContext(entries, mode);
     }, "deferred");
     return context
       ? `Fork handoff (${mode}) from ${String(handoff.sourceThreadId ?? "source")}:\n${context}\n\n${original}`
@@ -213,11 +262,22 @@ export class ThreadsPlugin extends Service {
   private async afterTurn(input: AfterTurnInput): Promise<void> {
     if (!TERMINAL_TURN_STATUSES.includes(input.turn.status)) return;
     const handoff = recordValue(input.thread.policy.handoff);
-    if (handoff.deliveredTurnId === input.turn.id && handoff.consumed !== true) {
-      this.db.transaction((db) => db.run(
-        "UPDATE threads SET policy_json = ? WHERE id = ?",
-        [JSON.stringify({ ...input.thread.policy, handoff: { ...handoff, consumed: true } }), input.thread.id],
-      ), "immediate");
+    if (handoff.deliveredTurnId === input.turn.id) {
+      if (input.turn.status === "completed") {
+        if (handoff.consumed !== true) {
+          this.db.transaction((db) => db.run(
+            "UPDATE threads SET policy_json = ? WHERE id = ?",
+            [JSON.stringify({ ...input.thread.policy, handoff: { ...handoff, consumed: true } }), input.thread.id],
+          ), "immediate");
+        }
+      } else {
+        const remaining = { ...handoff };
+        delete remaining.deliveredTurnId;
+        this.db.transaction((db) => db.run(
+          "UPDATE threads SET policy_json = ? WHERE id = ?",
+          [JSON.stringify({ ...input.thread.policy, handoff: { ...remaining, consumed: false } }), input.thread.id],
+        ), "immediate");
+      }
     }
     const result = recordValue(input.attempt.result);
     const text = typeof result.result === "object" && result.result !== null ? recordValue(result.result).text : undefined;

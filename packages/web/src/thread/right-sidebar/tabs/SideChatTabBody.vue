@@ -1,25 +1,28 @@
 <script setup lang="ts">
 /**
- * Right-sidebar side chat: a lightweight follow-up conversation that hangs
- * off the main thread's instance and workspace without touching the main
- * timeline.
+ * Right-sidebar side chat: a lightweight follow-up conversation that continues
+ * from the main thread without adding its follow-ups to the main timeline.
  *
- * The side conversation is an independent `session` thread created on the
- * first send, inheriting the main thread's workspace, agent, model and effort
- * (`turns.send.target`) without binding its lifecycle to the main thread (no
- * `parentThreadId`): archiving or deleting the main conversation neither
- * disables nor cascade-deletes it. It is a normal session, not a Bot, so it
- * stays out of the partner grid and remains reachable in the session list.
- * Its real thread id is persisted in this tab's state through `patchState`:
- * collapsing and reopening the panel keeps the same tab and conversation,
- * while clicking + to add another side-chat tab starts with empty state and
- * never binds old same-name history to the new conversation.
+ * On the first send it forks the main thread with `handoffMode: "full"`,
+ * `targetKind: "session"` and a custom title. The kernel copies the main
+ * history through the fork boundary and folds the labelled user/assistant Q&A
+ * into the first side turn only; the sidebar filters at the `handoff` boundary
+ * so it shows only the new follow-up messages and their replies. A session
+ * fork drops any inherited parent edge (`detachParent`) and never copies a
+ * group roster, so it stays out of Bot/group routing and survives the main
+ * conversation's archive/delete. Its real thread id is persisted in this tab's
+ * state through `patchState`: collapsing and reopening the panel keeps the
+ * same tab and conversation, while clicking + to add another side-chat tab
+ * starts with empty state and never binds old same-name history to the new
+ * conversation. A pre-upgrade persisted slot that has no handoff and no
+ * visible messages is discarded so its next send forks against current main
+ * history instead of reusing an empty legacy thread.
  */
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { ArrowRight, Eraser, Loader2, Send, Square } from "lucide-vue-next";
 import type { ThreadEngine, ThreadScope } from "../../store";
 import { rpcCode, rpcMessage, workspaceTargetFor } from "../../../lib/workspace-files";
-import { sideChatCreateRequest, sideChatRows, sideChatSubmitIntent, type SideChatRow } from "./side-chat-rows";
+import { sideChatForkRequest, sideChatRows, sideChatSubmitIntent, type SideChatRow } from "./side-chat-rows";
 
 const props = defineProps<{
   store: ThreadEngine;
@@ -119,18 +122,37 @@ async function scrollToEnd(): Promise<void> {
   if (list) list.scrollTop = list.scrollHeight;
 }
 
+/** A pre-upgrade empty side slot has neither a handoff boundary nor any
+ *  visible row. Treat it as unset so the next send forks current main history. */
+function healLegacyEmptySlot(): void {
+  const scope = sideScope.value;
+  const pane = scope ? props.store.pane(scope) : null;
+  if (!scope || !pane?.timelineLoaded) return;
+  if (pane.events.some((event) => event.kind === "handoff")) return;
+  if (sideChatRows(pane.events).length > 0) return;
+  sideThreadId.value = null;
+  sideInstanceId.value = null;
+  persistSide(null, null);
+}
+
 async function ensureTimeline(): Promise<void> {
   const scope = sideScope.value;
   if (!scope || !props.active) return;
   const epoch = ++loadEpoch;
   const session = sessionEpoch;
-  if (sidePane.value?.timelineLoaded) return;
+  if (sidePane.value?.timelineLoaded) {
+    healLegacyEmptySlot();
+    return;
+  }
   try {
     await props.store.loadTimeline(scope);
   } catch {
     if (disposed || epoch !== loadEpoch || session !== sessionEpoch) return;
     // The pane keeps the failure in `timelineError`; the banner below reads it.
+    return;
   }
+  if (disposed || epoch !== loadEpoch || session !== sessionEpoch) return;
+  healLegacyEmptySlot();
 }
 
 async function send(): Promise<void> {
@@ -150,17 +172,12 @@ async function send(): Promise<void> {
   try {
     let threadId = sideThreadId.value;
     if (!threadId) {
-      const created = await props.store.createThread(sideChatCreateRequest({
-        instanceId: originInstance,
-        ...(mainThread.value?.workspaceId ? { workspaceId: mainThread.value.workspaceId } : {}),
-        ...(sendTarget.value?.agent ? { agent: sendTarget.value.agent } : {}),
-        title: sideTitle.value,
-      }));
+      const forked = await props.store.forkThread(scope, sideChatForkRequest({ title: sideTitle.value }));
       if (!sameSession()) return;
-      threadId = created.id;
-      sideThreadId.value = created.id;
+      threadId = forked.id;
+      sideThreadId.value = forked.id;
       sideInstanceId.value = originInstance;
-      persistSide(created.id, originInstance);
+      persistSide(forked.id, originInstance);
     }
     const target = sendTarget.value;
     await props.store.send(
@@ -179,7 +196,7 @@ async function send(): Promise<void> {
       ? localized("This conversation is no longer available.", "这个会话已不可用。")
       : rpcMessage(cause) || localized("Could not send. Your draft is kept.", "发送失败，草稿已保留。");
   } finally {
-    if (!disposed) sending.value = false;
+    if (!disposed && sessionEpoch === originEpoch) sending.value = false;
   }
 }
 
@@ -196,13 +213,17 @@ async function stop(): Promise<void> {
     if (disposed || session !== sessionEpoch) return;
     error.value = rpcMessage(cause) || localized("Could not stop this reply", "无法停止这次回复");
   } finally {
-    if (!disposed) stopping.value = false;
+    if (!disposed && session === sessionEpoch) stopping.value = false;
   }
 }
 
 async function reset(): Promise<void> {
   const scope = sideScope.value;
   const threadId = sideThreadId.value;
+  sessionEpoch += 1;
+  loadEpoch += 1;
+  sending.value = false;
+  stopping.value = false;
   sideThreadId.value = null;
   sideInstanceId.value = null;
   draft.value = "";
@@ -221,6 +242,7 @@ async function reset(): Promise<void> {
 function promote(): void {
   const scope = sideScope.value;
   if (!scope) return;
+  props.store.revealAllHistory(scope);
   emit("openScope", scope);
 }
 
@@ -302,7 +324,7 @@ onBeforeUnmount(() => {
     </header>
 
     <p v-if="workspaceLabel" class="rsb-side-context" data-test="sidechat-context">
-      {{ localized(`Follows ${workspaceLabel}`, `沿用工作区 ${workspaceLabel}`) }}
+      {{ localized(`Continues from main history · ${workspaceLabel}`, `基于主会话历史 · 沿用 ${workspaceLabel}`) }}
     </p>
 
     <div
@@ -320,8 +342,8 @@ onBeforeUnmount(() => {
       </p>
       <p v-else-if="!rows.length" class="rsb-side-note" data-test="sidechat-empty">
         {{ localized(
-          "Ask a follow-up here without adding to the main conversation. It reuses this workspace.",
-          "在这里追问，不会写进主会话。它会沿用当前工作区。",
+          "Ask a follow-up here. Only new messages show here; the model continues with the main conversation's full history.",
+          "在这里追问，只显示新的消息；模型会带着主会话的完整历史继续。",
         ) }}
       </p>
       <div
