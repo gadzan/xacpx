@@ -225,8 +225,13 @@ export function resolveRoleSnapshot(
   };
 }
 
-export function resolveRoleSnapshotForThread(db: DbSession, threadId: string): TeamRoleSnapshot | null {
-  const row = db.get<{
+function roleRowForThread(db: DbSession, threadId: string): {
+  role_template_id: string | null;
+  role_name: string | null;
+  role_prompt: string | null;
+  role_read_only: number;
+} | undefined {
+  return db.get<{
     role_template_id: string | null;
     role_name: string | null;
     role_prompt: string | null;
@@ -235,7 +240,20 @@ export function resolveRoleSnapshotForThread(db: DbSession, threadId: string): T
     `SELECT role_template_id, role_name, role_prompt, role_read_only
      FROM team_members WHERE member_thread_id = ? LIMIT 1`,
     [threadId],
+  ) ?? db.get<{
+    role_template_id: string | null;
+    role_name: string | null;
+    role_prompt: string | null;
+    role_read_only: number;
+  }>(
+    `SELECT role_template_id, role_name, role_prompt, role_read_only
+     FROM team_remote_links WHERE member_thread_id = ? LIMIT 1`,
+    [threadId],
   );
+}
+
+export function resolveRoleSnapshotForThread(db: DbSession, threadId: string): TeamRoleSnapshot | null {
+  const row = roleRowForThread(db, threadId);
   if (!row) return null;
   const name = row.role_name?.trim() ?? "";
   const prompt = row.role_prompt?.trim() ?? "";
@@ -267,6 +285,9 @@ export function applyTeamRolePermission(
 ): Pick<EngineSessionInput, "permissionMode" | "permissionPolicy"> | undefined {
   const row = db.get<{ role_read_only: number }>(
     "SELECT role_read_only FROM team_members WHERE member_thread_id = ? LIMIT 1",
+    [threadId],
+  ) ?? db.get<{ role_read_only: number }>(
+    "SELECT role_read_only FROM team_remote_links WHERE member_thread_id = ? LIMIT 1",
     [threadId],
   );
   if (!row || row.role_read_only !== 1) return permissionOverride;

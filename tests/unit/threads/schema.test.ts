@@ -13,9 +13,14 @@ describe("thread schema", () => {
       "members",
       "profiles",
       "receipts",
+      "sqlite_sequence",
       "team_dispatches",
       "team_members",
       "team_presets",
+      "team_remote_cleanup",
+      "team_remote_dispatches",
+      "team_remote_links",
+      "team_remote_outbox",
       "team_role_templates",
       "threads",
       "turns",
@@ -40,7 +45,7 @@ describe("thread schema", () => {
       "side_effect_class", "result_json", "created_at", "updated_at",
     ]));
     expect(columns("team_members")).toEqual([
-      "id", "instance_id", "lead_thread_id", "member_thread_id", "kind", "label",
+      "id", "instance_id", "member_instance_id", "lead_thread_id", "member_thread_id", "kind", "label",
       "role_template_id", "role_name", "role_prompt", "role_read_only", "request_id",
       "created_at", "updated_at",
     ]);
@@ -52,9 +57,10 @@ describe("thread schema", () => {
       "id", "name", "description", "slots_json", "created_at", "updated_at",
     ]);
     expect(columns("team_dispatches")).toEqual([
-      "id", "instance_id", "lead_thread_id", "member_thread_id", "source", "lead_turn_id",
+      "id", "instance_id", "member_instance_id", "lead_thread_id", "member_thread_id", "source", "lead_turn_id",
       "member_turn_id", "request_id", "request_fingerprint", "delivery_request_id",
-      "prompt_preview", "status", "result_summary", "error", "reply_delivered_at", "created_at", "updated_at",
+      "prompt_preview", "status", "result_summary", "error", "reply_delivered_at", "remote_revision",
+      "created_at", "updated_at",
     ]);
   });
 });

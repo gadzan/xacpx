@@ -62,8 +62,9 @@ Frame types:
 | `instance.remote-session.open/prompt/cancel/close/set-model/set-effort` | Lease-bound remote ACP session control |
 | `instance.remote-model-catalog.read` / `instance.remote-agents.list` | Capability discovery |
 | `instance.remote-session.native-history` / `instance.remote-session.event` | Remote session history and streaming |
+| `instance.team.open` / `instance.team.call` / `instance.team.event` / `instance.team.link.closed` | Same-account narrow team link (`team.remote.v1`): open a lead/member link, allow-listed team method calls, target-to-source outbox events, and link closure notice |
 
-The remote-execution frame names are wire-compatible with the previous connector. New surfaces travel inside `rpc.unified`/`rpc.event`; do not add a parallel control catalog.
+The remote-execution frame names are wire-compatible with the previous connector. New surfaces travel inside `rpc.unified`/`rpc.event`; do not add a parallel control catalog. The team narrow link is capability-gated (`team.remote.v1`), forwarded only between two instances of the same account, stamps `sourceInstanceId` on the Hub, never broadcasts to browser `/ws/rpc` sockets, rejects methods outside the `TEAM_REMOTE_METHODS` allow-list, and caps payloads at 512 KiB. Target hosts keep durable link/dispatch/outbox state; the Hub keeps only in-memory link routing.
 
 ## 6. RPC routes
 

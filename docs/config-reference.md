@@ -761,6 +761,24 @@ Controlled B-side hosting for same-account Relay remote sessions. Disabled by de
 
 Threads may set an optional `executionInstanceId`. Omitting it keeps execution on the local instance. A switch to a different instance always performs a full handoff and never reuses a parked native session.
 
+## `teamRemote`
+
+Explicit opt-in for the same-account remote team narrow link (Relay capability `team.remote.v1`). Disabled by default; local team membership and local dispatch are unchanged. When enabled, a Lead can create a worker on another paired instance or attach one of that instance's existing conversations by passing `memberInstanceId` (and optionally `workspaceId` for remote creation). The target instance validates ownership, runs the member's stored role snapshot (including read-only permission), and reports dispatch status through a durable outbox. Remote targets fail closed when the link is unavailable and never degrade into local execution.
+
+| Field | Type | Required | Description |
+|------|------|------|------|
+| `enabled` | `boolean` | No | Accept same-account remote team requests and announce the `team.remote.v1` capability over Relay. Defaults to `false`. |
+| `linkTtlDays` | `number` | No | Positive retention window in days for an idle remote team link before the target emits `member.unavailable` and cleans it up. Defaults to `7`. |
+
+```json
+{
+  "teamRemote": {
+    "enabled": true,
+    "linkTtlDays": 7
+  }
+}
+```
+
 ## `conversations` (legacy, ignored)
 
 The automatic-collaboration router and `followupRedispatch` policy no longer exist. `conversations` is still parsed so old config files load, but no kernel block reads it. Group routing and collaboration are Thread policy (`policies.update`); member selection is `DefaultRouterPlugin` plus a `thread/route` hook.

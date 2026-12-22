@@ -49,6 +49,8 @@ const TOOL_DEFINITIONS = [
         roleName: { type: "string", maxLength: 100, description: "Optional role name override or inline role name." },
         rolePrompt: { type: "string", maxLength: 8000, description: "Optional role prompt override or inline prompt." },
         readOnly: { type: "boolean", description: "Optional read-only override or inline role flag." },
+        memberInstanceId: { type: "string", maxLength: 200, description: "Optional target instance id for a member on another paired machine; omit for local." },
+        workspaceId: { type: "string", maxLength: 200, description: "Optional target workspace id on the remote instance; only valid with memberInstanceId." },
       },
       additionalProperties: false,
     },
@@ -59,7 +61,8 @@ const TOOL_DEFINITIONS = [
     inputSchema: {
       type: "object",
       properties: {
-        memberThreadId: { type: "string", description: "Existing local thread id to attach." },
+        memberThreadId: { type: "string", description: "Existing thread id to attach (local unless memberInstanceId is supplied)." },
+        memberInstanceId: { type: "string", maxLength: 200, description: "Optional target instance id where memberThreadId lives; omit for local." },
         label: { type: "string", description: "Optional display label." },
         roleTemplateId: { type: "string", maxLength: 200, description: "Optional built-in or custom role template id." },
         roleName: { type: "string", maxLength: 100, description: "Optional role name override or inline role name." },
@@ -214,16 +217,22 @@ function validateToolArgs(name: TeamToolName, raw: unknown): Record<string, unkn
   if (name === "list_members") {
     allow([]);
   } else if (name === "create_worker") {
-    allow(["label", "agent", "model", "effort", "roleTemplateId", "roleName", "rolePrompt", "readOnly"]);
+    allow([
+      "label", "agent", "model", "effort", "roleTemplateId", "roleName", "rolePrompt",
+      "readOnly", "memberInstanceId", "workspaceId",
+    ]);
     optionalString("label");
     optionalString("agent");
     optionalString("model");
     optionalString("effort");
+    optionalString("memberInstanceId");
+    optionalString("workspaceId");
     optionalRoleFields();
   } else if (name === "attach_partner") {
-    allow(["memberThreadId", "label", "roleTemplateId", "roleName", "rolePrompt", "readOnly"]);
+    allow(["memberThreadId", "label", "roleTemplateId", "roleName", "rolePrompt", "readOnly", "memberInstanceId"]);
     requiredString("memberThreadId");
     optionalString("label");
+    optionalString("memberInstanceId");
     optionalRoleFields();
   } else if (name === "send_to_member") {
     allow(["memberThreadId", "text"]);

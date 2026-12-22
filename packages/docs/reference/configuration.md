@@ -60,6 +60,24 @@ There is no `WEACPX_WEIXIN_SDK` override — the `weixin-agent-sdk` entry is res
 
 Threads may set `executionInstanceId`; omitted means local. Switching instances always performs a full handoff and never resumes a parked native session across machines.
 
+## Remote team links
+
+`teamRemote` explicitly enables the same-account remote team narrow link (Relay capability `team.remote.v1`). It is disabled by default and leaves local teams unchanged. With it enabled, a Lead can create a worker on a paired instance or attach an existing conversation there by passing `memberInstanceId` (plus an optional `workspaceId` for creation). The target validates ownership, applies the stored role snapshot and read-only permission, and reports dispatch status through a durable outbox. Unavailable targets fail closed and never fall back to local execution.
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `enabled` | `boolean` | No | Accept same-account remote team requests and announce `team.remote.v1` over Relay. Defaults to `false`. |
+| `linkTtlDays` | `number` | No | Positive idle-link retention window in days before the target emits `member.unavailable` and cleans up the link. Defaults to `7`. |
+
+```json
+{
+  "teamRemote": {
+    "enabled": true,
+    "linkTtlDays": 7
+  }
+}
+```
+
 ## Language
 
 | Field | Type | Required | Description |
