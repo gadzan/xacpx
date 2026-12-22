@@ -236,4 +236,103 @@ describe("work process simplification contracts", () => {
     expect(detail.find('[data-test="tool-step-copy-command"]').attributes("aria-label")).toBe("Copy command");
     expect(detail.find('[data-test="tool-step-copy-command"]').attributes("title")).toBe("Copy command");
   });
+
+  it("height-tweens every work fold with CSS Grid and cuts it off under reduced motion", async () => {
+    for (const [name, source] of [["PlanPanel", planSource], ["ReasoningPanel", reasoningSource], ["ToolCallPanel", toolCallSource]] as Array<[string, string]>) {
+      expect(source, `${name} lacks the grid fold wrapper`).toMatch(/\.work-fold \{[^}]*display: grid;[^}]*grid-template-rows: 1fr;/s);
+      expect(source, `${name} lacks the zero-height grid row`).toContain("grid-template-rows: 0fr");
+      expect(source, `${name} lacks the clipped fold inner`).toMatch(/\.work-fold-inner \{[^}]*min-height: 0;[^}]*overflow: hidden;/s);
+      expect(source, `${name} lacks the 180ms spring grid transition`).toContain("grid-template-rows var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1))");
+      expect(source, `${name} lacks the leave lock`).toContain("@before-leave=\"lockFold\"");
+      expect(source, `${name} does not inert the leaving fold`).toContain('el.setAttribute("inert", "")');
+      const reduce = source.slice(source.lastIndexOf("@media (prefers-reduced-motion: reduce)"));
+      expect(reduce, `${name} keeps fold motion under reduced motion`).toMatch(/\.work-fold-enter-active,[\s\S]*?\.work-fold-leave-active[^{]*\{[^}]*transition: none;/);
+    }
+
+    const reasoning = mount(ReasoningPanel, { props: { reasoning: "Checking the affected files" } });
+    expect(reasoning.find("[data-test='reasoning-body']").exists()).toBe(false);
+    await reasoning.get('[data-test="reasoning-toggle"]').trigger("click");
+    const reasoningFold = reasoning.get(".work-fold");
+    expect(reasoningFold.get('[data-test="reasoning-body"]').text()).toContain("Checking the affected files");
+    expect(reasoningFold.get(".work-fold-inner").element).toBeInstanceOf(HTMLElement);
+
+    const tool = mount(ToolCallPanel, {
+      props: { steps: [{ toolCallId: "t1", title: "Run tests", kind: "execute", status: "success", rawInput: { command: "bun test" } }] },
+    });
+    await tool.get('[data-test="tool-call-toggle"]').trigger("click");
+    expect(tool.get(".work-fold.work-list-fold .work-fold-inner").element).toBeInstanceOf(HTMLElement);
+    await tool.get('[data-test="tool-row"]').trigger("click");
+    expect(tool.get(".work-fold.tool-row-detail .work-fold-inner").element).toBeInstanceOf(HTMLElement);
+
+    const plan = mount(PlanPanel, { props: { entries: [{ content: "Read the diff", status: "completed" }] } });
+    expect(plan.get("#plan-list").classes()).toContain("work-fold");
+    expect(plan.get("#plan-list .work-fold-inner").element).toBeInstanceOf(HTMLElement);
+  });
+
+  it("compacts mobile headers, rows, toolbar and non-interactive status icons without 44px padding", () => {
+    const toolMobile = toolCallSource.slice(toolCallSource.indexOf("@media (max-width: 640px)"));
+    expect(toolMobile.length).toBeGreaterThan(0);
+    expect(toolMobile).toMatch(/\.work-header,\s*\.work-row \{[^}]*min-height: 2rem;/s);
+    expect(toolMobile).toMatch(/\.tool-panel-toolbar-button \{[^}]*min-height: 1\.875rem;/s);
+    expect(toolMobile).toContain("flex-wrap: nowrap");
+    expect(toolMobile).toMatch(/\.tool-status svg \{[^}]*width: 14px;[^}]*height: 14px;/s);
+    expect(toolCallSource).not.toMatch(/@media \(pointer: coarse\) \{[\s\S]*?\.tool-status \{[^}]*min-(?:height|width): 2\.75rem;/);
+    expect(toolCallSource).not.toContain(".tool-status {\n    min-width: 2.75rem;");
+    expect(toolCallSource).toContain('data-test="tool-status-badge"');
+    expect(toolCallSource).toContain(':size="14"');
+
+    const reasoningMobile = reasoningSource.slice(reasoningSource.indexOf("@media (max-width: 640px)"));
+    expect(reasoningMobile.length).toBeGreaterThan(0);
+    expect(reasoningMobile).toMatch(/\.work-header \{[^}]*min-height: 2rem;/s);
+
+    const planMobile = planSource.slice(planSource.indexOf("@media (max-width: 640px)"));
+    expect(planMobile.length).toBeGreaterThan(0);
+    expect(planMobile).toMatch(/\.plan-panel \.work-header \{[^}]*min-height: 2rem;[^}]*margin-bottom: 0;/s);
+  });
+
+  it("collapses the mobile plan to its active step and smoothly reveals the full list on demand", async () => {
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 390 });
+    try {
+      const entries = [
+        { content: "Read the diff", status: "completed" as const },
+        { content: "Apply the patch", status: "in_progress" as const },
+        { content: "Report back", status: "pending" as const },
+      ];
+      const plan = mount(PlanPanel, { props: { entries } });
+      const toggle = plan.get('[data-test="plan-toggle"]');
+      expect(toggle.attributes("aria-expanded")).toBe("false");
+      expect(plan.find('[data-test="plan-peek"]').text()).toContain("Apply the patch");
+      const folds = plan.findAll(".plan-mobile-fold");
+      expect(folds).toHaveLength(2);
+      expect(folds.every((fold) => !fold.classes().includes("is-open"))).toBe(true);
+      expect(folds.every((fold) => fold.attributes("inert") !== undefined)).toBe(true);
+      expect(plan.find(".work-chevron").classes()).not.toContain("is-open");
+
+      await toggle.trigger("click");
+      expect(toggle.attributes("aria-expanded")).toBe("true");
+      expect(plan.findAll(".plan-mobile-fold").every((fold) => fold.classes().includes("is-open"))).toBe(true);
+      expect(plan.findAll(".plan-mobile-fold").every((fold) => fold.attributes("inert") === undefined)).toBe(true);
+      expect(plan.find(".work-chevron").classes()).toContain("is-open");
+      expect(plan.findAll('[data-test="plan-status-completed"]')).toHaveLength(1);
+      expect(plan.findAll('[data-test="plan-status-pending"]')).toHaveLength(1);
+
+      await toggle.trigger("click");
+      expect(toggle.attributes("aria-expanded")).toBe("false");
+      expect(plan.findAll(".plan-mobile-fold").every((fold) => !fold.classes().includes("is-open"))).toBe(true);
+
+      const settled = mount(PlanPanel, {
+        props: { entries: [{ content: "Read the diff", status: "completed" as const }, { content: "Report back", status: "pending" as const }] },
+      });
+      expect(settled.find('[data-test="plan-peek"]').exists()).toBe(false);
+      expect(settled.get('[data-test="plan-toggle"]').attributes("aria-expanded")).toBe("false");
+      expect(settled.findAll(".plan-mobile-fold").every((fold) => fold.attributes("inert") !== undefined)).toBe(true);
+      await settled.get('[data-test="plan-toggle"]').trigger("click");
+      expect(settled.findAll(".plan-mobile-fold").every((fold) => fold.classes().includes("is-open"))).toBe(true);
+      expect(settled.findAll('[data-test="plan-status-completed"]')).toHaveLength(1);
+      expect(settled.findAll('[data-test="plan-status-pending"]')).toHaveLength(1);
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalWidth });
+    }
+  });
 });

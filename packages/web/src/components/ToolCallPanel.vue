@@ -91,6 +91,10 @@ function toggleRow(id: string): void {
   else expanded.value.add(id);
   expanded.value = new Set(expanded.value);
 }
+function lockFold(el: Element): void {
+  el.setAttribute("inert", "");
+  el.setAttribute("aria-hidden", "true");
+}
 </script>
 
 <template>
@@ -138,38 +142,46 @@ function toggleRow(id: string): void {
         @click="toggleFailedOnly"
       >{{ zh ? `仅看失败 (${failed})` : `Failed only (${failed})` }}</button>
     </div>
-    <Transition name="work-fold">
-      <ul v-if="bodyVisible" class="work-body my-1 min-w-0 space-y-0.5">
-        <li v-for="step in displayedSteps" :key="step.toolCallId" class="min-w-0">
-          <button
-            type="button"
-            data-test="tool-row"
-            :aria-expanded="expanded.has(step.toolCallId)"
-            class="work-row group/row flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs text-fg-muted transition-colors hover:bg-fg/5 hover:text-fg"
-            @click="toggleRow(step.toolCallId)"
-          >
-            <component :is="icons[step.kind] ?? Wrench" :size="12" class="shrink-0" />
-            <span class="tool-row-title font-mono text-xs" :title="step.title">{{ step.title }}</span>
-            <span v-if="duration(step)" class="shrink-0 font-mono text-xs tabular-nums text-fg-muted">{{ duration(step) }}</span>
-            <span
-              data-test="tool-status-badge"
-              :data-state="step.status"
-              class="tool-status shrink-0"
-              :aria-label="statusLabel(step.status)"
-              :title="statusLabel(step.status)"
-            >
-              <Check v-if="step.status === 'success'" data-test="step-status-success" :size="11" class="text-fg-muted" />
-              <LoaderPinwheel v-else-if="step.status === 'running'" data-test="step-status-running" :size="11" class="animate-spin text-accent motion-reduce:animate-none" />
-              <template v-else><AlertTriangle data-test="step-status-error" :size="11" class="text-danger" /><span class="tool-status-label">{{ statusLabel(step.status) }}</span></template>
-              <span v-if="step.status === 'running'" class="tool-status-label">{{ statusLabel(step.status) }}</span>
-            </span>
-            <ChevronRight :size="10" class="row-chevron shrink-0 opacity-50" :class="{ 'is-open': expanded.has(step.toolCallId) }" />
-          </button>
-          <div v-if="expanded.has(step.toolCallId)" class="tool-row-detail min-w-0 py-1 pl-7 pr-2">
-            <ToolStepDetail :step="step" />
-          </div>
-        </li>
-      </ul>
+    <Transition name="work-fold" @before-leave="lockFold">
+      <div v-if="bodyVisible" class="work-fold work-list-fold">
+        <div class="work-fold-inner">
+          <ul class="work-body my-1 min-w-0 space-y-0.5">
+            <li v-for="step in displayedSteps" :key="step.toolCallId" class="min-w-0">
+              <button
+                type="button"
+                data-test="tool-row"
+                :aria-expanded="expanded.has(step.toolCallId)"
+                class="work-row group/row flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs text-fg-muted transition-colors hover:bg-fg/5 hover:text-fg"
+                @click="toggleRow(step.toolCallId)"
+              >
+                <component :is="icons[step.kind] ?? Wrench" :size="12" class="shrink-0" />
+                <span class="tool-row-title font-mono text-xs" :title="step.title">{{ step.title }}</span>
+                <span v-if="duration(step)" class="shrink-0 font-mono text-xs tabular-nums text-fg-muted">{{ duration(step) }}</span>
+                <span
+                  data-test="tool-status-badge"
+                  :data-state="step.status"
+                  class="tool-status shrink-0"
+                  :aria-label="statusLabel(step.status)"
+                  :title="statusLabel(step.status)"
+                >
+                  <Check v-if="step.status === 'success'" data-test="step-status-success" :size="14" class="text-fg-muted" />
+                  <LoaderPinwheel v-else-if="step.status === 'running'" data-test="step-status-running" :size="14" class="animate-spin text-accent motion-reduce:animate-none" />
+                  <template v-else><AlertTriangle data-test="step-status-error" :size="14" class="text-danger" /><span class="tool-status-label">{{ statusLabel(step.status) }}</span></template>
+                  <span v-if="step.status === 'running'" class="tool-status-label">{{ statusLabel(step.status) }}</span>
+                </span>
+                <ChevronRight :size="10" class="row-chevron shrink-0 opacity-50" :class="{ 'is-open': expanded.has(step.toolCallId) }" />
+              </button>
+              <Transition name="work-fold" @before-leave="lockFold">
+                <div v-if="expanded.has(step.toolCallId)" class="work-fold tool-row-detail min-w-0 pl-7 pr-2">
+                  <div class="work-fold-inner py-1">
+                    <ToolStepDetail :step="step" />
+                  </div>
+                </div>
+              </Transition>
+            </li>
+          </ul>
+        </div>
+      </div>
     </Transition>
   </div>
 </template>
@@ -214,9 +226,23 @@ function toggleRow(id: string): void {
   align-items: center;
   justify-content: flex-end;
   gap: .25rem;
+  min-width: 0;
+  min-height: 0;
   color: var(--fg-muted);
   font-size: 10px;
   line-height: 1.2;
+}
+.work-fold {
+  display: grid;
+  grid-template-rows: 1fr;
+  min-width: 0;
+  max-width: 100%;
+}
+.work-fold-inner {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 0;
+  overflow: hidden;
 }
 .tool-status[data-state="running"] {
   color: rgb(var(--c-accent-text));
@@ -264,12 +290,14 @@ function toggleRow(id: string): void {
 }
 .work-fold-enter-active,
 .work-fold-leave-active {
-  transition: opacity var(--dur-base, 180ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1)), transform var(--dur-base, 180ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1));
+  overflow: hidden;
+  transition: grid-template-rows var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), opacity var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+  transform-origin: top left;
 }
 .work-fold-enter-from,
 .work-fold-leave-to {
+  grid-template-rows: 0fr;
   opacity: 0;
-  transform: translateY(-0.125rem);
 }
 @media (max-width: 480px), (pointer: coarse) {
   .tool-panel-toolbar-button {
@@ -287,15 +315,40 @@ function toggleRow(id: string): void {
 }
 @media (pointer: coarse) {
   .work-header,
-  .work-row,
-  .tool-status {
+  .work-row {
     min-height: 2.75rem;
   }
-  .tool-status {
-    min-width: 2.75rem;
+}
+@media (max-width: 640px) {
+  .work-header,
+  .work-row {
+    min-height: 2rem;
+    padding-top: .25rem;
+    padding-bottom: .25rem;
+  }
+  .tool-status svg {
+    width: 14px;
+    height: 14px;
+  }
+  .tool-panel-toolbar {
+    flex-wrap: nowrap;
+    gap: .25rem;
+    margin: .125rem 0 .125rem .5rem;
+  }
+  .tool-panel-toolbar-button {
+    min-height: 1.875rem;
+    height: 1.875rem;
+    padding: .125rem .5rem;
+    white-space: nowrap;
+  }
+  .work-list-fold .work-body {
+    margin-top: .125rem;
+    margin-bottom: .125rem;
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .work-header,
+  .work-row,
   .work-chevron,
   .row-chevron,
   .work-fold-enter-active,

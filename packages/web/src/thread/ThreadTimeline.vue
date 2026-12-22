@@ -1793,8 +1793,12 @@ onBeforeUnmount(() => {
                       :id="`${processRegionId}-${row.event.id}`"
                       class="timeline-work-process"
                       data-test="timeline-work-process"
+                      :inert="processExpanded(row) ? undefined : true"
+                      :aria-hidden="processExpanded(row) ? undefined : 'true'"
                     >
-                      <TurnParts :parts="splitRowParts(row.parts ?? []).work" />
+                      <div class="timeline-work-fold-inner">
+                        <TurnParts :parts="splitRowParts(row.parts ?? []).work" />
+                      </div>
                     </div>
                   </Transition>
                   <div class="timeline-agent-body" data-test="timeline-agent-body">
@@ -1835,14 +1839,18 @@ onBeforeUnmount(() => {
                       :id="`${processRegionId}-${row.event.id}`"
                       class="timeline-work-process"
                       data-test="timeline-work-process"
+                      :inert="processExpanded(row) ? undefined : true"
+                      :aria-hidden="processExpanded(row) ? undefined : 'true'"
                     >
-                      <PluginSlot
-                        name="trace"
-                        message
-                        :context="contextFor(row.events?.[0] ?? row.event)"
-                      >
-                        <TurnParts :parts="rowWorkParts(row)" />
-                      </PluginSlot>
+                      <div class="timeline-work-fold-inner">
+                        <PluginSlot
+                          name="trace"
+                          message
+                          :context="contextFor(row.events?.[0] ?? row.event)"
+                        >
+                          <TurnParts :parts="rowWorkParts(row)" />
+                        </PluginSlot>
+                      </div>
                     </div>
                   </Transition>
                 </template>
@@ -2310,20 +2318,28 @@ onBeforeUnmount(() => {
 }
 .timeline-work-chevron.is-expanded { transform: rotate(180deg); }
 .timeline-work-process {
+  display: grid;
+  grid-template-rows: 1fr;
   width: 100%;
   min-width: 0;
   max-width: 100%;
 }
+.timeline-work-fold-inner {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
 .timeline-work-fold-enter-active,
 .timeline-work-fold-leave-active {
   overflow: hidden;
-  transition: opacity 160ms cubic-bezier(0.2, 0.8, 0.2, 1), transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: grid-template-rows var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), opacity var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
   transform-origin: top left;
 }
 .timeline-work-fold-enter-from,
 .timeline-work-fold-leave-to {
+  grid-template-rows: 0fr;
   opacity: 0;
-  transform: translateY(-0.125rem);
 }
 .timeline-agent-body { min-width: 0; }
 .timeline-work-live {
@@ -2412,6 +2428,15 @@ onBeforeUnmount(() => {
   }
   .conversation-row.items-end .timeline-meta-actions {
     margin-left: 0;
+  }
+}
+@media (max-width: 640px) {
+  .timeline-work-divider {
+    min-height: 2rem;
+    padding: 0.25rem 0.5rem;
+  }
+  .timeline-work-process :deep(.turn-parts) {
+    gap: 0.1875rem;
   }
 }
 .thread-event-payload {

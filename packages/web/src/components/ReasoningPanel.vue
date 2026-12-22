@@ -48,6 +48,10 @@ function toggle(): void {
   if (props.expanded !== undefined) emit("toggle");
   else localOpen.value = !localOpen.value;
 }
+function lockFold(el: Element): void {
+  el.setAttribute("inert", "");
+  el.setAttribute("aria-hidden", "true");
+}
 </script>
 
 <template>
@@ -67,10 +71,14 @@ function toggle(): void {
         <ChevronRight :size="12" class="work-chevron shrink-0 opacity-60" :class="{ 'is-open': open }" />
       </span>
     </button>
-    <Transition name="work-fold">
-      <p v-if="open" data-test="reasoning-body" class="work-body work-body-text my-0.5 pl-7 pr-2 text-[12.5px] leading-[1.6] text-fg-muted">
-        {{ reasoning }}
-      </p>
+    <Transition name="work-fold" @before-leave="lockFold">
+      <div v-if="open" class="work-fold">
+        <div class="work-fold-inner">
+          <p data-test="reasoning-body" class="work-body work-body-text my-0.5 pl-7 pr-2 text-[12.5px] leading-[1.6] text-fg-muted">
+            {{ reasoning }}
+          </p>
+        </div>
+      </div>
     </Transition>
   </div>
 </template>
@@ -98,21 +106,43 @@ function toggle(): void {
   white-space: pre-wrap;
   word-break: break-word;
 }
+.work-fold {
+  display: grid;
+  grid-template-rows: 1fr;
+  min-width: 0;
+  max-width: 100%;
+}
+.work-fold-inner {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
 .work-fold-enter-active,
 .work-fold-leave-active {
-  transition: opacity var(--dur-base, 180ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1)), transform var(--dur-base, 180ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1));
+  overflow: hidden;
+  transition: grid-template-rows var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), opacity var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+  transform-origin: top left;
 }
 .work-fold-enter-from,
 .work-fold-leave-to {
+  grid-template-rows: 0fr;
   opacity: 0;
-  transform: translateY(-0.125rem);
 }
 @media (pointer: coarse) {
   .work-header {
     min-height: 2.75rem;
   }
 }
+@media (max-width: 640px) {
+  .work-header {
+    min-height: 2rem;
+    padding-top: 0.25rem;
+    padding-bottom: 0.25rem;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
+  .work-header,
   .work-chevron,
   .work-fold-enter-active,
   .work-fold-leave-active {
