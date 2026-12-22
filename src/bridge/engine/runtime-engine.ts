@@ -1736,7 +1736,8 @@ export class RuntimeEngine implements RuntimeEngineContract {
           ? input.rawCommand
           : undefined;
     const effectivePermissionMode = input.permissionMode ?? this.options.permissionMode;
-    const effectivePermissionPolicy = input.permissionMode !== undefined ? input.permissionPolicy : this.options.permissionPolicy;
+    const rawPermissionPolicy = input.permissionMode !== undefined ? input.permissionPolicy : this.options.permissionPolicy;
+    const effectivePermissionPolicy = rawPermissionPolicy === null ? undefined : rawPermissionPolicy;
     // agentProcessEnv arrives as the op's single construction snapshot (see
     // withSession): never re-resolve here, or params could split from the
     // recorded identity under a mid-flight settings mutation.
@@ -1828,7 +1829,8 @@ export class RuntimeEngine implements RuntimeEngineContract {
       // session (which would fail closed on every call until TTL).
       this.lastConstructionIdentity.set(key, identity);
       const effectiveMode = input.permissionMode ?? this.options.permissionMode;
-      const effectivePolicy = input.permissionMode !== undefined ? input.permissionPolicy : this.options.permissionPolicy;
+      const rawEffectivePolicy = input.permissionMode !== undefined ? input.permissionPolicy : this.options.permissionPolicy;
+      const effectivePolicy = rawEffectivePolicy === null ? undefined : rawEffectivePolicy;
       const permissionSignature = JSON.stringify([effectiveMode, effectivePolicy ?? null]);
       const recordedPermission = this.sessionPermissionState.get(client);
       if (!recordedPermission) {

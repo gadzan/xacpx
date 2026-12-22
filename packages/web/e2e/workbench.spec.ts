@@ -515,6 +515,9 @@ test("creates a worker, dispatches a Lead mention, and confirms stopping a runni
     await page.getByTestId(isMobile() ? "mobile-team-open" : "workbench-team-toggle").click();
     await expect(page.getByTestId("mobile-team-layer")).toBeVisible();
     await page.getByTestId("mobile-team-create-worker").click();
+    await expect(page.getByTestId("new-worker-panel")).toBeVisible();
+    await page.getByTestId("new-worker-template-chip-free").click();
+    await page.getByTestId("new-worker-create").click();
     await expect.poll(() => hasCall(hub, "team.members.create")).toBe(true);
     await expect(page.getByTestId("mobile-team-title")).toContainText("Worker");
     await page.getByTestId("mobile-team-back").click();
@@ -523,6 +526,9 @@ test("creates a worker, dispatches a Lead mention, and confirms stopping a runni
     await page.getByTestId(isMobile() ? "mobile-team-open" : "workbench-team-toggle").click();
     await expect(page.getByTestId("right-sidebar-empty-create-worker")).toBeVisible();
     await page.getByTestId("right-sidebar-empty-create-worker").click();
+    await expect(page.getByTestId("new-worker-panel")).toBeVisible();
+    await page.getByTestId("new-worker-template-chip-free").click();
+    await page.getByTestId("new-worker-create").click();
     await expect.poll(() => hasCall(hub, "team.members.create")).toBe(true);
     await expect(page.getByTestId("right-sidebar-team-member")).toContainText("Worker");
   }

@@ -38,7 +38,7 @@ Kernel blocks and the Web workbench use:
 | `plugin.scheduler.delete` | Delete by id |
 | `plugin.scheduler.toggle` | Enable/disable and recompute `next_run_at` |
 
-These are plugin RPCs, not members of the 44 core RPCs.
+These are plugin RPCs, not members of the 59 core RPCs.
 
 ## Behavior
 

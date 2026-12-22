@@ -26,6 +26,7 @@ const props = withDefaults(defineProps<{
   canCreateMember?: boolean;
   createMemberReason?: string;
   hasScope?: boolean;
+  canSavePreset?: boolean;
 }>(), {
   locale: "en",
   kinds: undefined,
@@ -33,6 +34,7 @@ const props = withDefaults(defineProps<{
   canCreateMember: true,
   createMemberReason: "",
   hasScope: true,
+  canSavePreset: false,
 });
 
 const emit = defineEmits<{
@@ -43,6 +45,8 @@ const emit = defineEmits<{
   reorder: [payload: { from: number; to: number }];
   add: [kind: RightSidebarTabKind];
   "create-worker": [];
+  "open-presets": [];
+  "save-team-template": [];
   "pick-member": [];
   "reopen-member": [member: TeamMemberTabInfo];
   "configure-agents": [];
@@ -261,6 +265,16 @@ function closeAddMenu(): void {
 function onCreateWorker(): void {
   addOpen.value = false;
   emit("create-worker");
+}
+
+function onOpenPresets(): void {
+  addOpen.value = false;
+  emit("open-presets");
+}
+
+function onSaveTeamTemplate(): void {
+  addOpen.value = false;
+  emit("save-team-template");
 }
 
 function onPickMember(): void {
@@ -575,8 +589,11 @@ onBeforeUnmount(() => {
         :can-create-member="canCreateMember"
         :create-member-reason="createMemberReason"
         :show-member-actions="hasScope"
+        :can-save-preset="canSavePreset"
         @pick="pick"
         @create-worker="onCreateWorker"
+        @open-presets="onOpenPresets"
+        @save-team-template="onSaveTeamTemplate"
         @pick-member="onPickMember"
         @reopen-member="onReopenMember"
         @configure-agents="onConfigureAgents"

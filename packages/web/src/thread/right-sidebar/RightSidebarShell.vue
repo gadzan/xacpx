@@ -21,12 +21,14 @@ const props = withDefaults(defineProps<{
   /** False when no agent is available to create a Worker. */
   canCreateMember?: boolean;
   createMemberReason?: string;
+  canSavePreset?: boolean;
 }>(), {
   hasScope: true,
   hiddenKinds: () => [],
   teamMembers: () => [],
   canCreateMember: true,
   createMemberReason: "",
+  canSavePreset: false,
 });
 
 /** Kinds the add entries may offer right now. Global kinds (files, terminals)
@@ -43,6 +45,8 @@ const emit = defineEmits<{
   reorder: [payload: { from: number; to: number }];
   add: [kind: RightSidebarTabKind];
   "create-worker": [];
+  "open-presets": [];
+  "save-team-template": [];
   "pick-member": [];
   "reopen-member": [member: TeamMemberTabInfo];
   "configure-agents": [];
@@ -126,6 +130,7 @@ function changeTitleFor(tabId: string, title: string): void {
       :can-create-member="canCreateMember"
       :create-member-reason="createMemberReason"
       :has-scope="hasScope"
+      :can-save-preset="canSavePreset"
       :maximized="maximized"
       @activate="emit('activate', $event)"
       @close="emit('close', $event)"
@@ -134,6 +139,8 @@ function changeTitleFor(tabId: string, title: string): void {
       @reorder="emit('reorder', $event)"
       @add="emit('add', $event)"
       @create-worker="emit('create-worker')"
+      @open-presets="emit('open-presets')"
+      @save-team-template="emit('save-team-template')"
       @pick-member="emit('pick-member')"
       @reopen-member="emit('reopen-member', $event)"
       @configure-agents="emit('configure-agents')"
@@ -148,8 +155,11 @@ function changeTitleFor(tabId: string, title: string): void {
         :can-create-member="canCreateMember"
         :create-member-reason="createMemberReason"
         :has-scope="hasScope"
+        :can-save-preset="canSavePreset"
         @pick="emit('add', $event)"
         @create-worker="emit('create-worker')"
+        @open-presets="emit('open-presets')"
+        @save-team-template="emit('save-team-template')"
         @pick-member="emit('pick-member')"
         @configure-agents="emit('configure-agents')"
       />

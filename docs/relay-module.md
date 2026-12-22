@@ -11,7 +11,7 @@ Relay Hub connects a Web client to daemons that may live on other machines. It i
 | `packages/channel-web` | Local Web surface; can also connect through a relay |
 | `packages/relay-protocol` | Shared RPC schemas, realtime events, tickets, and wire types |
 
-There is no `control-bridge` layer. The hub forwards the same 44 core RPCs the local Web surface uses.
+There is no `control-bridge` layer. The hub forwards the same 59 core RPCs the local Web surface uses.
 
 ## 2. Storage
 
@@ -57,7 +57,7 @@ Frame types:
 |---|---|
 | `instance.auth` | Connector identity and token |
 | `instance.register` | Name, version, capabilities |
-| `rpc.unified` / `rpc.event` | The generic 44-RPC request and realtime event path |
+| `rpc.unified` / `rpc.event` | The generic 59-RPC request and realtime event path |
 | `instance.remote-exec.call` | Remote execution request |
 | `instance.remote-session.open/prompt/cancel/close/set-model/set-effort` | Lease-bound remote ACP session control |
 | `instance.remote-model-catalog.read` / `instance.remote-agents.list` | Capability discovery |
@@ -71,7 +71,7 @@ The remote-execution frame names are wire-compatible with the previous connector
 |---|---|
 | `POST /api/rpc` | Account-scoped local instance RPC |
 | `POST /api/instances/:id/rpc` | Forward to that instance through its connector |
-| `GET /api/rpc/schema` | Return the 44 core RPC and realtime schemas; `?instanceId=<id>` adds an online instance's dynamic plugin RPCs |
+| `GET /api/rpc/schema` | Return the 59 core RPC and realtime schemas; `?instanceId=<id>` adds an online instance's dynamic plugin RPCs |
 | `WS /ws/rpc` | Account-scoped fan-out of `thread.event`, `interaction.updated`, `runtime.status`, `terminal.output`, `plugin.changed` |
 
 A forwarded request has a deadline and a budget. If the instance is offline or the connector does not answer before the deadline, the hub returns a structured error instead of hanging the client.

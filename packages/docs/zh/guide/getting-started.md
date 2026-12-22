@@ -65,7 +65,7 @@ XACPX_NO_DEFAULT_WEB=1 xacpx start
 
 ### Bot 与 Thread 能力乐高化
 
-`plugin-router`、`plugin-persona-bot`、`plugin-memory`、`plugin-group`、`plugin-topic` 五个官方插件默认启用。它们是普通 Plugin Host 条目，不是硬编码分支。可用 `plugins.set` 启停、用更高优先级插件替换路由，或让 Agent 现场重写行为。内核继续使用原有九张核心 Thread 表与 44 个 Schema 类型化 RPC；lease、attempt generation 与 receipt 共同约束崩溃恢复。前端 `ui.registerThreadKind()` 可覆盖某类 Thread 的表现或隐藏创建入口，插件禁用后自动降级为仍可聊天的通用 Thread。[插件开发 →](/zh/plugins/development)
+`plugin-router`、`plugin-persona-bot`、`plugin-memory`、`plugin-group`、`plugin-topic` 五个官方插件默认启用。它们是普通 Plugin Host 条目，不是硬编码分支。可用 `plugins.set` 启停、用更高优先级插件替换路由，或让 Agent 现场重写行为。内核继续使用原有九张核心 Thread 表与 59 个 Schema 类型化 RPC；lease、attempt generation 与 receipt 共同约束崩溃恢复。前端 `ui.registerThreadKind()` 可覆盖某类 Thread 的表现或隐藏创建入口，插件禁用后自动降级为仍可聊天的通用 Thread。[插件开发 →](/zh/plugins/development)
 
 ### 每个插件都有独立持久化空间
 

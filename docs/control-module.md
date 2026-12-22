@@ -37,7 +37,7 @@ Every call uses one request and one response:
 
 Paged results use `{ items, nextCursor? }`; timeline results use `{ events, nextSeq?, hasMore, clearEpoch, revision }`.
 
-## 3. The 56 core RPCs
+## 3. The 59 core RPCs
 
 ### 3.1 Threads (10)
 
@@ -135,18 +135,21 @@ Enums: `routing` is `lead | automatic | manual`; `collaboration` is `none | roun
 
 Terminal output and desktop frames arrive on realtime streams, not as RPC responses.
 
-### 3.9 Team (6)
+### 3.9 Team (9)
 
 | RPC | Input | Output |
 |---|---|---|
 | `team.members.list` | `instanceId`, `leadThreadId` | `{ members, dispatches }` for one local Lead thread |
-| `team.members.create` | `instanceId`, `leadThreadId`, `label?`, `agent?`, `model?`, `effort?` | Creates a visible worker session thread in the Lead workspace and adds it |
-| `team.members.attach` | `instanceId`, `leadThreadId`, `memberThreadId`, `label?` | Attaches an existing local session/direct conversation; refuses a thread bound to another Lead |
+| `team.members.create` | `instanceId`, `leadThreadId`, `label?`, `agent?`, `model?`, `effort?`, `roleTemplateId?`, `roleName?`, `rolePrompt?`, `readOnly?`, `requestId?` | Creates a visible worker session thread in the Lead workspace, stores an immutable role snapshot, and adds it; the same `(leadThreadId, requestId)` replays `{ member, thread }` without creating another thread |
+| `team.members.attach` | `instanceId`, `leadThreadId`, `memberThreadId`, `label?`, `roleTemplateId?`, `roleName?`, `rolePrompt?`, `readOnly?` | Attaches an existing local session/direct conversation with an optional role snapshot; refuses a thread bound to another Lead |
 | `team.members.detach` | `instanceId`, `leadThreadId`, `memberThreadId`, `stopActiveTurn?` | Removes membership only; conversation and history stay |
 | `team.members.dispatch` | `instanceId`, `leadThreadId`, `memberThreadIds`, `text`, `requestId` | Creates or replays directed dispatch receipts; idempotent per `(instanceId, requestId)`, writes one annotated Lead `message` event per new request |
 | `team.dispatches.list` | `instanceId`, `leadThreadId`, `limit?` | Recent dispatch receipts for the Lead thread |
+| `team.templates.list` | `instanceId` | `{ roles, presets }`: five built-in roles plus up to 200 custom roles, and up to 200 saved presets |
+| `team.templates.mutate` | `instanceId` plus role (`id?`, `name`, `description?`, `prompt`, `readOnly`, `defaultAgent?`, `defaultModel?`, `defaultEffort?`) or preset (`id?`, `name`, `description?`, `slots` 1–20) | Creates or updates one custom role template or preset; preset slots are resolved and snapshotted on the server |
+| `team.templates.remove` | `instanceId`, `kind: role \| preset`, `id` | `{ removed }`; built-in roles are immutable, and deletion leaves existing member snapshots and saved presets intact |
 
-Team state belongs to the core `team` Cordis service (`src/kernel/team/team-service.ts`); there is no team plugin or hidden internal execution thread. Worker members are real visible `session` threads; attached partners are existing local `session` or `direct` conversations. Dispatch receipts update in place and are emitted on the Lead thread as `thread.event` lifecycle events whose `payload.action` is `team.dispatch.updated`.
+Team state belongs to the core `team` Cordis service (`src/kernel/team/team-service.ts`); there is no team plugin or hidden internal execution thread. Worker members are real visible `session` threads; attached partners are existing local `session` or `direct` conversations. Dispatch receipts update in place and are emitted on the Lead thread as `thread.event` lifecycle events whose `payload.action` is `team.dispatch.updated`. The five built-in roles (`developer`, `reviewer`, `tester`, `designer`, `researcher`; reviewer and researcher are read-only) and custom role templates are code/SQLite data in `team_role_templates` and `team_presets`; member rows keep a snapshot (`role_template_id`, `role_name`, `role_prompt`, `role_read_only`). `thread/turn.before` injects the member role prompt as a bounded `[TEAM ROLE — name]` block without modifying the visible message event; `/clear` and restart naturally re-inject, and detach stops it. Read-only roles replace the effective permission override with `approve-reads` plus `{ autoApprove: ["read", "search"], defaultAction: "deny" }` for local and remote authorization paths, while never widening `deny-all`.
 
 ### 3.10 Plugins and settings (4)
 

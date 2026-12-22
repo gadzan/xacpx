@@ -34,7 +34,7 @@ Jobs live in the scheduler-owned `scheduled_jobs` table beside the nine core Thr
 | `plugin.scheduler.delete` | Delete by id |
 | `plugin.scheduler.toggle` | Enable/disable and recompute `next_run_at` |
 
-These are plugin RPCs, not members of the 44 core RPCs.
+These are plugin RPCs, not members of the 59 core RPCs.
 
 ## Behavior
 

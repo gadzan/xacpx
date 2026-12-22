@@ -24,7 +24,7 @@ This wiki is for reading and maintaining the codebase: system boundaries, startu
 - **Kernel**: a Cordis service graph that owns Threads, commands, MCP tools, plugins, settings, and the runtime engine.
 - **Threads**: every conversation is a Thread backed by one SQLite database. Session aliases, Direct Threads, Groups, and Topics are projections of the same rows.
 - **Runtime**: one in-process `RuntimeEngine` creates a `RuntimeSession` object per logical session; each session owns one ACP agent child process and talks to it through `@agentclientprotocol/sdk`.
-- **Surfaces**: 56 schema-typed core RPCs over HTTP and WebSocket, consumed by the Web workbench and by the Relay Hub.
+- **Surfaces**: 59 schema-typed core RPCs over HTTP and WebSocket, consumed by the Web workbench and by the Relay Hub.
 
 Key entry points:
 
@@ -191,13 +191,13 @@ There is no bridge subprocess and no per-session worker process. `RuntimeEngine`
 
 ### 6.1 The contract
 
-[`packages/relay-protocol/src/rpc/definitions.ts`](../packages/relay-protocol/src/rpc/definitions.ts) defines 56 core RPCs with `s` schema combinators and `defineRpc`. `CORE_RPC_NAMES` is the authoritative list. Categories:
+[`packages/relay-protocol/src/rpc/definitions.ts`](../packages/relay-protocol/src/rpc/definitions.ts) defines 59 core RPCs with `s` schema combinators and `defineRpc`. `CORE_RPC_NAMES` is the authoritative list. Categories:
 
 `threads.*` · `turns.*` · `interactions.*` · `runtime.*` · `remote.*` · `workspaces.*` · `participants.*` · `policies.*` · `files.*` · `terminal.*` · `desktop.*` · `team.*` · `plugins.*` · `settings.*`
 
 Every response is `{ ok: true, data }` or `{ ok: false, error, code }`. The old 158-message control envelope is gone. Plugin RPCs use `plugin.<id>.<method>`.
 
-Realtime events: `thread.event`, `interaction.updated`, `runtime.status`, `terminal.output`, `plugin.changed`. Team dispatch receipt changes travel as `thread.event` lifecycle events with `payload.action = "team.dispatch.updated"`.
+Realtime events: `thread.event`, `interaction.updated`, `runtime.status`, `terminal.output`, `plugin.changed`. Team dispatch receipt changes travel as `thread.event` lifecycle events with `payload.action = "team.dispatch.updated"`. The team service also owns role templates/presets (`team.templates.*`), member role snapshots, bounded `thread/turn.before` role-prompt injection, and read-only role permission gating.
 
 ### 6.2 Transports
 

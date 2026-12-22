@@ -6,7 +6,7 @@
 
 ```text
 Web 工作台 ───┐
-频道插件 ─────┼─► 56 个 RPC ─► Cordis 内核 ─► Threads (SQLite) ─► RuntimeEngine ─► ACP agent
+频道插件 ─────┼─► 59 个 RPC ─► Cordis 内核 ─► Threads (SQLite) ─► RuntimeEngine ─► ACP agent
 Relay Hub ────┘
 ```
 
@@ -48,7 +48,7 @@ Daemon → RuntimeEngine（进程内）→ RuntimeSession → ACP agent 子进�
 
 ## RPC 接口
 
-契约在 `packages/relay-protocol/src/rpc/` 中以 Schema 定义。共有 56 个类型化核心 RPC：
+契约在 `packages/relay-protocol/src/rpc/` 中以 Schema 定义。共有 59 个类型化核心 RPC：
 
 `threads.*` · `turns.*` · `interactions.*` · `runtime.*` · `remote.*` · `workspaces.*` · `participants.*` · `policies.*` · `files.*` · `terminal.*` · `desktop.*` · `team.*` · `plugins.*` · `settings.*`
 
@@ -58,7 +58,7 @@ Daemon → RuntimeEngine（进程内）→ RuntimeSession → ACP agent 子进�
 
 - 本地 Web：`POST /api/rpc`、`WS /ws/rpc`。
 - Relay Hub：`POST /api/rpc`、`POST /api/instances/:id/rpc`、`WS /ws/rpc`。
-- 实时事件：`thread.event`、`interaction.updated`、`runtime.status`、`terminal.output`、`plugin.changed`。团队派发回执变化通过 `thread.event` 生命周期事件发送，其 `payload.action` 为 `team.dispatch.updated`。
+- 实时事件：`thread.event`、`interaction.updated`、`runtime.status`、`terminal.output`、`plugin.changed`。团队派发回执变化通过 `thread.event` 生命周期事件发送，其 `payload.action` 为 `team.dispatch.updated`。团队服务还负责角色模板与预设（`team.templates.*`）、成员角色快照、受预算约束的 `thread/turn.before` 角色提示注入与只读角色权限门禁。
 
 ## Web 工作台
 

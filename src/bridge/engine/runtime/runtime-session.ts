@@ -348,7 +348,7 @@ export class RuntimeSession {
     this.state.permissionSnapshot = configFromRaw(initialGeneration, {
       permissionMode: params.permissionMode,
       ...(params.nonInteractivePermissions ? { nonInteractivePermissions: params.nonInteractivePermissions } : {}),
-      ...(params.permissionPolicy !== undefined ? { permissionPolicy: params.permissionPolicy } : {}),
+      ...(params.permissionPolicy !== undefined && params.permissionPolicy !== null ? { permissionPolicy: params.permissionPolicy } : {}),
     });
     this.state.permissionGeneration = initialGeneration;
     let mcpServers: import("./runtime-adapter").XacpxMcpServers | undefined;
@@ -373,7 +373,7 @@ export class RuntimeSession {
       permissionMode: params.permissionMode,
       ...(params.nonInteractivePermissions ? { nonInteractivePermissions: params.nonInteractivePermissions } : {}),
       processLifecycle: agentLifecycle,
-      ...(params.permissionPolicy !== undefined ? { permissionPolicy: params.permissionPolicy } : {}),
+      ...(params.permissionPolicy !== undefined && params.permissionPolicy !== null ? { permissionPolicy: params.permissionPolicy } : {}),
       ...(params.agentOverrides ? { agentOverrides: params.agentOverrides } : {}),
       ...(params.agentProcessEnv ? { agentProcessEnv: params.agentProcessEnv } : {}),
       ...(params.agentProcessEnvAllow !== undefined ? { agentProcessEnvAllow: params.agentProcessEnvAllow } : {}),
@@ -636,10 +636,11 @@ export class RuntimeSession {
       );
     }
     let parsedPolicy: import("./runtime-permission-policy").XacpxPermissionPolicy | undefined;
-    if (update.permissionPolicy !== undefined) {
-      parsedPolicy = parseXacpxPermissionPolicy(update.permissionPolicy);
+    const rawPolicy = update.permissionPolicy;
+    if (rawPolicy !== undefined && rawPolicy !== null) {
+      parsedPolicy = parseXacpxPermissionPolicy(rawPolicy);
     }
-    const isClear = update.clearPermissionPolicy === true || update.permissionPolicy === null;
+    const isClear = update.clearPermissionPolicy === true || rawPolicy === null;
     const next: RuntimePermissionConfig = {
       generation,
       permissionMode: update.permissionMode ?? this.state.permissionSnapshot?.permissionMode ?? "approve-all",

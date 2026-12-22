@@ -8,8 +8,8 @@
     "reconciledAt": "2026-12-11T20:57:36.098Z"
   },
   "docs/code-wiki.md": {
-    "hash": "2c5f9c03b6944b5296c7868bc465ff79f731b2a27574f465832394d39249c985",
-    "reconciledAt": "2026-12-21T13:18:00.482Z"
+    "hash": "4be2b90a360d86609cf6659c23120ae2b323d53d2d5dc7395b081ad54257ad5f",
+    "reconciledAt": "2026-12-22T09:34:51.868Z"
   },
   "docs/commands-module.md": {
     "hash": "c7e1222dd5a51839920cc360c6debac11c5988ac632c42f5e012ecc5aabc3092",
@@ -28,8 +28,8 @@
     "reconciledAt": "2026-12-05T02:15:11.729Z"
   },
   "docs/custom-web-shell.md": {
-    "hash": "c6f213dc8684b717bd57694e069f84d06b83879d25c43cf8eb1ecfda077529aa",
-    "reconciledAt": "2026-12-06T08:07:54.590Z"
+    "hash": "619a2c8574686308edaefd370bb2e576ac6b12992e161e4538ef68f336defaf5",
+    "reconciledAt": "2026-12-22T09:34:51.868Z"
   },
   "docs/daemon-module.md": {
     "hash": "675470438ef06063c0d88e4cd85925e0b3f38435de0efe174537b4315398a305",
@@ -44,16 +44,16 @@
     "reconciledAt": "2026-12-04T23:25:38.770Z"
   },
   "docs/later-command.md": {
-    "hash": "2ad7124c9bf1094d3fe0cf769dc54548ec45bdded3baf3fa0b0aa7f0398fbb1d",
-    "reconciledAt": "2026-12-04T23:25:38.776Z"
+    "hash": "0be6f97c11a5edbfb8a5d68167e5715ee94e8ed78ad119743f3d39706c36e63e",
+    "reconciledAt": "2026-12-22T09:34:51.868Z"
   },
   "docs/native-sessions.md": {
     "hash": "da1480dee51358f05a3a0d35f63118e9477f3f2e1a190b3691cf0d1c0a48a5a0",
     "reconciledAt": "2026-12-05T00:11:59.647Z"
   },
   "docs/plugin-development.md": {
-    "hash": "fe69d5534ef6e28f6dd8e310da343d69f784f151283510af19593ae35f7ffcfe",
-    "reconciledAt": "2026-12-21T13:18:00.478Z"
+    "hash": "4df1ca8bcccb4c8831854af0b1951ba95efbc64b955ee8b3e2026a8c1aad9524",
+    "reconciledAt": "2026-12-22T09:34:51.868Z"
   },
   "docs/testing.md": {
     "hash": "ebb9bb544c0434542a26dc4f2c4813ae8526badf823e6e47506f25632a901d79",

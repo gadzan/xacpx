@@ -253,7 +253,7 @@ test("instance shells, preview bundles, schema introspection, and offline rollba
     expect(await previewImage.text()).toBe("PREVIEW_A");
 
     const core = await (await app.request("/api/rpc/schema", { headers: { cookie: cookieA } })).json() as { rpcs: unknown[] };
-    expect(core.rpcs).toHaveLength(56);
+    expect(core.rpcs).toHaveLength(59);
     online.add(instanceA);
     const full = await (await app.request(`/api/rpc/schema?instanceId=${instanceA}`, { headers: { cookie: cookieA } })).json() as { rpcs: Array<{ name: string }> };
     expect(full.rpcs[0]?.name).toBe("plugin.acme.echo");
@@ -261,7 +261,7 @@ test("instance shells, preview bundles, schema introspection, and offline rollba
     expect(denied.status).toBe(404);
     online.delete(instanceA);
     const fallback = await (await app.request(`/api/rpc/schema?instanceId=${instanceA}`, { headers: { cookie: cookieA } })).json() as { rpcs: unknown[]; instanceOffline: boolean };
-    expect(fallback.rpcs).toHaveLength(56);
+    expect(fallback.rpcs).toHaveLength(59);
     expect(fallback.instanceOffline).toBe(true);
 
     online.add(instanceA);

@@ -767,6 +767,41 @@ var teamMemberSchema = s.object({
   memberThreadId: idSchema,
   kind: teamMemberKindSchema,
   label: s.string().min(1).max(500),
+  roleTemplateId: idSchema.optional(),
+  roleName: s.string().min(1).max(100).optional(),
+  readOnly: s.boolean().optional(),
+  createdAt: timestampSchema,
+  updatedAt: timestampSchema
+});
+var teamRoleTemplateSchema = s.object({
+  id: idSchema,
+  name: s.string().min(1).max(100),
+  description: s.string().max(500),
+  prompt: s.string().min(1).max(8000),
+  readOnly: s.boolean(),
+  builtin: s.boolean(),
+  defaultAgent: idSchema.optional(),
+  defaultModel: s.string().min(1).max(200).optional(),
+  defaultEffort: s.string().min(1).max(100).optional(),
+  createdAt: timestampSchema.optional(),
+  updatedAt: timestampSchema.optional()
+});
+var teamPresetSlotSchema = s.object({
+  label: s.string().max(500).optional(),
+  roleTemplateId: idSchema.optional(),
+  roleName: s.string().min(1).max(100),
+  rolePrompt: s.string().min(1).max(8000),
+  readOnly: s.boolean(),
+  agent: idSchema.optional(),
+  model: s.string().min(1).max(200).optional(),
+  effort: s.string().min(1).max(100).optional(),
+  memberInstanceId: idSchema.optional()
+});
+var teamPresetSchema = s.object({
+  id: idSchema,
+  name: s.string().min(1).max(100),
+  description: s.string().max(500),
+  slots: s.array(teamPresetSlotSchema).min(1).max(20),
   createdAt: timestampSchema,
   updatedAt: timestampSchema
 });
@@ -1097,6 +1132,36 @@ var turnsInput = {
     limit: limitSchema.optional()
   })
 };
+var teamPresetSlotInputSchema = s.object({
+  label: s.string().max(500).optional(),
+  roleTemplateId: idSchema.optional(),
+  roleName: s.string().min(1).max(100).optional(),
+  rolePrompt: s.string().min(1).max(8000).optional(),
+  readOnly: s.boolean().optional(),
+  agent: idSchema.optional(),
+  model: s.string().min(1).max(200).optional(),
+  effort: s.string().min(1).max(100).optional(),
+  memberInstanceId: idSchema.optional()
+});
+var teamTemplatesMutateInput = s.union(s.object({
+  instanceId: idSchema,
+  kind: s.literal("role"),
+  id: idSchema.optional(),
+  name: s.string().min(1).max(100),
+  description: s.string().max(500).optional(),
+  prompt: s.string().min(1).max(8000),
+  readOnly: s.boolean(),
+  defaultAgent: idSchema.optional(),
+  defaultModel: s.string().min(1).max(200).optional(),
+  defaultEffort: s.string().min(1).max(100).optional()
+}), s.object({
+  instanceId: idSchema,
+  kind: s.literal("preset"),
+  id: idSchema.optional(),
+  name: s.string().min(1).max(100),
+  description: s.string().max(500).optional(),
+  slots: s.array(teamPresetSlotInputSchema).min(1).max(20)
+}));
 var teamInputs = {
   membersList: s.object({ instanceId: idSchema, leadThreadId: idSchema }),
   membersCreate: s.object({
@@ -1105,13 +1170,22 @@ var teamInputs = {
     label: s.string().max(500).optional(),
     agent: idSchema.optional(),
     model: s.string().min(1).max(200).optional(),
-    effort: s.string().min(1).max(100).optional()
+    effort: s.string().min(1).max(100).optional(),
+    roleTemplateId: idSchema.optional(),
+    roleName: s.string().min(1).max(100).optional(),
+    rolePrompt: s.string().min(1).max(8000).optional(),
+    readOnly: s.boolean().optional(),
+    requestId: idSchema.optional()
   }),
   membersAttach: s.object({
     instanceId: idSchema,
     leadThreadId: idSchema,
     memberThreadId: idSchema,
-    label: s.string().max(500).optional()
+    label: s.string().max(500).optional(),
+    roleTemplateId: idSchema.optional(),
+    roleName: s.string().min(1).max(100).optional(),
+    rolePrompt: s.string().min(1).max(8000).optional(),
+    readOnly: s.boolean().optional()
   }),
   membersDetach: s.object({
     instanceId: idSchema,
@@ -1130,6 +1204,13 @@ var teamInputs = {
     instanceId: idSchema,
     leadThreadId: idSchema,
     limit: limitSchema.optional()
+  }),
+  templatesList: s.object({ instanceId: idSchema }),
+  templatesMutate: teamTemplatesMutateInput,
+  templatesRemove: s.object({
+    instanceId: idSchema,
+    kind: s.enum("role", "preset"),
+    id: idSchema
   })
 };
 var runtimeInput = {
@@ -1334,6 +1415,17 @@ var CORE_RPCS = {
   })),
   "team.dispatches.list": defineRpc("team.dispatches.list", "team", teamInputs.dispatchesList, s.object({
     dispatches: s.array(teamDispatchSchema).max(200)
+  })),
+  "team.templates.list": defineRpc("team.templates.list", "team", teamInputs.templatesList, s.object({
+    roles: s.array(teamRoleTemplateSchema).max(205),
+    presets: s.array(teamPresetSchema).max(200)
+  })),
+  "team.templates.mutate": defineRpc("team.templates.mutate", "team", teamInputs.templatesMutate, s.object({
+    role: teamRoleTemplateSchema.optional(),
+    preset: teamPresetSchema.optional()
+  })),
+  "team.templates.remove": defineRpc("team.templates.remove", "team", teamInputs.templatesRemove, s.object({
+    removed: s.boolean()
   })),
   "plugins.list": defineRpc("plugins.list", "plugins", s.object({}), s.object({ plugins: s.array(pluginManifestSchema).max(500) })),
   "plugins.set": defineRpc("plugins.set", "plugins", s.object({
@@ -1544,6 +1636,9 @@ export {
   teamDispatchStatusSchema,
   teamMemberKindSchema,
   teamMemberSchema,
+  teamPresetSchema,
+  teamPresetSlotSchema,
+  teamRoleTemplateSchema,
   threadEventKindSchema,
   threadEventSchema,
   threadKindSchema,
