@@ -143,8 +143,13 @@ const remoteWorkspaceId = ref("");
 const remoteWorkspacesLoading = ref(false);
 const remoteWorkspacesError = ref("");
 const remoteAgentsError = ref("");
+const restoredWorkspaceMissing = ref(false);
 let workspaceEpoch = 0;
 let targetSwitchApplying = false;
+let pendingDraftWorkspaceId = "";
+let hydratingDraftTarget = "";
+let skipTargetResetFor = "";
+let initialDraftHydrationInProgress = false;
 
 const editorOpen = ref(false);
 const editingId = ref<string | null>(null);
@@ -246,6 +251,7 @@ const remoteWorkspaceNeedsChoice = computed(() => (
   isRemoteTarget.value
   && !remoteWorkspacesLoading.value
   && !remoteWorkspacesError.value
+  && !restoredWorkspaceMissing.value
   && remoteWorkspaces.value.length > 1
   && !selectedRemoteWorkspace.value
 ));
@@ -262,6 +268,7 @@ const remoteTargetBlocked = computed(() => {
   if (loadingAgents.value || loadingModels.value || remoteWorkspacesLoading.value) return true;
   if (remoteAgentsError.value || remoteWorkspacesError.value) return true;
   if (remoteWorkspaceEmpty.value) return true;
+  if (restoredWorkspaceMissing.value) return true;
   return !selectedRemoteWorkspace.value;
 });
 const canSubmitWorker = computed(() => !remoteTargetBlocked.value);
@@ -350,6 +357,8 @@ function snapshotDraft(): TeamWorkerDraft {
     effort: effort.value,
     permissionMode: permissionMode.value,
     advancedOpen: advancedOpen.value,
+    targetInstanceId: targetInstanceId.value || leadInstanceId.value,
+    remoteWorkspaceId: isRemoteTarget.value ? (pendingDraftWorkspaceId || remoteWorkspaceId.value) : "",
   };
 }
 
@@ -801,6 +810,7 @@ async function loadWorkspaces(): Promise<void> {
   if (remote) {
     remoteWorkspacesLoading.value = true;
     remoteWorkspacesError.value = "";
+    restoredWorkspaceMissing.value = false;
     remoteWorkspaces.value = [];
     remoteWorkspaceId.value = "";
   } else {
@@ -810,6 +820,15 @@ async function loadWorkspaces(): Promise<void> {
     remoteWorkspaceId.value = "";
   }
   try {
+    if (remote) {
+      const choice = machineChoices.value.find((entry) => entry.instanceId === target);
+      if (!multiMachineEnabled.value || !choice || choice.disabled) {
+        remoteWorkspaces.value = [];
+        remoteWorkspaceId.value = "";
+        remoteWorkspacesError.value = "";
+        return;
+      }
+    }
     if (typeof props.store.loadInstanceWorkspaces === "function") {
       const workspaces = await props.store.loadInstanceWorkspaces(
         scope.instanceId,
@@ -823,10 +842,22 @@ async function loadWorkspaces(): Promise<void> {
       if (remote) {
         const list = (workspaces ?? []).filter((workspace) => workspace && typeof workspace.id === "string" && workspace.kind !== "dedicated");
         remoteWorkspaces.value = list;
-        remoteWorkspaceId.value = resolveRemoteWorkspaceSelection(list, {
-          id: leadWorkspaceId.value,
-          name: leadWorkspaceId.value ? leadWorkspaceName.value : "",
-        });
+        if (pendingDraftWorkspaceId) {
+          if (list.some((workspace) => workspace.id === pendingDraftWorkspaceId)) {
+            const restoredId = pendingDraftWorkspaceId;
+            pendingDraftWorkspaceId = "";
+            restoredWorkspaceMissing.value = false;
+            remoteWorkspaceId.value = restoredId;
+          } else {
+            remoteWorkspaceId.value = "";
+            restoredWorkspaceMissing.value = true;
+          }
+        } else {
+          remoteWorkspaceId.value = resolveRemoteWorkspaceSelection(list, {
+            id: leadWorkspaceId.value,
+            name: leadWorkspaceId.value ? leadWorkspaceName.value : "",
+          });
+        }
       } else {
         const map: Record<string, string> = {};
         for (const workspace of workspaces ?? []) {
@@ -840,6 +871,7 @@ async function loadWorkspaces(): Promise<void> {
     if (remote) {
       remoteWorkspaces.value = [];
       remoteWorkspaceId.value = "";
+      restoredWorkspaceMissing.value = false;
       remoteWorkspacesError.value = teamRoleErrorText(cause, localeCode.value, tr("remote.workspaceLoadFailed"));
     }
     // Local workspace display is informational; the lead thread still owns the real workspace.
@@ -926,6 +958,17 @@ async function loadAgents(): Promise<void> {
     effortOptions.value = [];
   }
   try {
+    if (remote) {
+      const choice = machineChoices.value.find((entry) => entry.instanceId === target);
+      if (!multiMachineEnabled.value || !choice || choice.disabled) {
+        agentOptions.value = [];
+        modelOptions.value = [];
+        effortOptions.value = [];
+        remoteAgentsError.value = "";
+        agentInitSuppress = false;
+        return;
+      }
+    }
     const agents = typeof props.store.loadRemoteAgents === "function"
       ? await props.store.loadRemoteAgents(target)
       : [];
@@ -946,7 +989,8 @@ async function loadAgents(): Promise<void> {
       void nextTick(() => { agentInitSuppress = false; });
     }
     const useMemory = !initializedDraft || targetSwitchApplying;
-    if (useMemory && previousAgent.trim() && previousAgent !== agent.value) {
+    const draftAgentChanged = Boolean(initializedDraft) && previousAgent !== agent.value;
+    if ((useMemory || (remote && draftAgentChanged)) && previousAgent !== agent.value) {
       model.value = "";
       effort.value = "";
     }
@@ -1011,6 +1055,10 @@ function clearTargetLists(): void {
 
 function resetTargetState(next: string): void {
   if (!props.scope) return;
+  if (next !== hydratingDraftTarget) {
+    pendingDraftWorkspaceId = "";
+    restoredWorkspaceMissing.value = false;
+  }
   roleMemoryEpoch += 1;
   modelEpoch += 1;
   agentEpoch += 1;
@@ -1042,18 +1090,36 @@ function resetTargetState(next: string): void {
   })();
 }
 
+async function loadHydratedDraftTarget(): Promise<void> {
+  if (!props.scope) return;
+  const target = targetInstanceId.value || leadInstanceId.value;
+  if (target !== leadInstanceId.value) {
+    if (!multiMachineEnabled.value) return;
+    const choice = machineChoices.value.find((entry) => entry.instanceId === target);
+    if (!choice || choice.disabled) return;
+  }
+  await Promise.allSettled([loadWorkspaces(), loadAgents()]);
+}
+
 watch(multiMachineEnabled, (enabled, previous) => {
   if (!props.scope) return;
   if (!enabled) {
     if (isRemoteTarget.value) {
+      const hydratingSelectedTarget = Boolean(hydratingDraftTarget && hydratingDraftTarget === targetInstanceId.value);
+      const preservedDraftWorkspace = hydratingSelectedTarget ? remoteWorkspaceId.value : "";
       roleMemoryEpoch += 1;
       modelEpoch += 1;
       agentEpoch += 1;
       workspaceEpoch += 1;
       targetSwitchApplying = false;
-      agentInitSuppress = true;
       clearTargetLists();
       loadingWorkspaces.value = false;
+      restoredWorkspaceMissing.value = false;
+      if (hydratingSelectedTarget) {
+        if (preservedDraftWorkspace) pendingDraftWorkspaceId = preservedDraftWorkspace;
+        return;
+      }
+      agentInitSuppress = true;
       agent.value = "";
       model.value = "";
       effort.value = "";
@@ -1062,6 +1128,11 @@ watch(multiMachineEnabled, (enabled, previous) => {
     return;
   }
   if (previous === false && isRemoteTarget.value) {
+    if (initialDraftHydrationInProgress) return;
+    if (hydratingDraftTarget && hydratingDraftTarget === targetInstanceId.value) {
+      void loadHydratedDraftTarget();
+      return;
+    }
     resetTargetState(targetInstanceId.value || leadInstanceId.value);
   }
 });
@@ -1073,11 +1144,26 @@ watch(() => props.scope?.instanceId, (next, previous) => {
 
 watch(targetInstanceId, (next, previous) => {
   if (!props.scope || next === previous) return;
+  if (skipTargetResetFor && skipTargetResetFor === next) {
+    skipTargetResetFor = "";
+    return;
+  }
+  if (next !== hydratingDraftTarget) {
+    hydratingDraftTarget = "";
+    pendingDraftWorkspaceId = "";
+    restoredWorkspaceMissing.value = false;
+  }
   resetTargetState(next);
 });
 
 watch(remoteWorkspaceId, (value, previous) => {
   if (value === previous) return;
+  if (value && pendingDraftWorkspaceId && value !== pendingDraftWorkspaceId) {
+    pendingDraftWorkspaceId = "";
+    restoredWorkspaceMissing.value = false;
+  } else if (value && restoredWorkspaceMissing.value) {
+    restoredWorkspaceMissing.value = false;
+  }
   if (isRemoteTarget.value) {
     modelOptions.value = [];
     effortOptions.value = [];
@@ -1177,6 +1263,11 @@ async function submit(): Promise<void> {
     }
     if (remoteWorkspaceEmpty.value) {
       error.value = tr("remote.noWorkspace");
+      return;
+    }
+    if (restoredWorkspaceMissing.value) {
+      error.value = tr("remote.workspaceMissing");
+      advancedOpen.value = true;
       return;
     }
     if (!selectedRemoteWorkspace.value) {
@@ -1339,6 +1430,17 @@ onMounted(async () => {
     effort.value = initializedDraft.effort ?? "";
     permissionMode.value = initializedDraft.permissionMode ?? "default";
     advancedOpen.value = initializedDraft.advancedOpen === true;
+    const draftTarget = (initializedDraft.targetInstanceId ?? "").trim();
+    if (draftTarget && draftTarget !== leadInstanceId.value) {
+      hydratingDraftTarget = draftTarget;
+      pendingDraftWorkspaceId = (initializedDraft.remoteWorkspaceId ?? "").trim();
+      restoredWorkspaceMissing.value = false;
+      advancedOpen.value = true;
+      if (targetInstanceId.value !== draftTarget) {
+        skipTargetResetFor = draftTarget;
+        targetInstanceId.value = draftTarget;
+      }
+    }
   } else {
     const remembered = prefs.lastRoleId ?? "developer";
     const hidden = new Set(hiddenIds.value);
@@ -1366,7 +1468,7 @@ onMounted(async () => {
   });
   document.addEventListener("keydown", onDocumentKeydown);
   window.addEventListener("keydown", onDocumentKeydown);
-  void (async () => {
+  const hostReady = (async () => {
     try {
       await props.store.ensureHostMode?.();
     } catch {
@@ -1381,6 +1483,8 @@ onMounted(async () => {
       }
     }
   })();
+  const hydratingRemoteDraft = Boolean(hydratingDraftTarget);
+  if (!hydratingRemoteDraft) void hostReady;
   if (isMobile.value) {
     // The modal layer still traps focus but must never open the keyboard on arrival.
     void nextTick(() => {
@@ -1389,7 +1493,15 @@ onMounted(async () => {
       }
     });
   }
-  await Promise.all([refreshTemplates(), loadWorkspaces(), loadAgents()]);
+  if (hydratingRemoteDraft) {
+    initialDraftHydrationInProgress = true;
+    await hostReady;
+    initialDraftHydrationInProgress = false;
+    if (disposed) return;
+    await Promise.all([refreshTemplates(), loadHydratedDraftTarget()]);
+  } else {
+    await Promise.all([refreshTemplates(), loadWorkspaces(), loadAgents()]);
+  }
   if (!disposed) {
     // A remembered/deleted role may only be known after the template list arrives.
     if (!orderedChips.value.some((chip) => chip.id === selectedRoleId.value)) {
@@ -1420,6 +1532,7 @@ useModalA11y(dialogEl, requestClose, {
 });
 
 onBeforeUnmount(() => {
+  persistDraft();
   disposed = true;
   templateEpoch += 1;
   modelEpoch += 1;
@@ -1700,7 +1813,7 @@ onBeforeUnmount(() => {
                   />
                 </label>
                 <p v-if="labelError" class="nw-error" role="alert" data-test="new-worker-name-error">{{ labelError }}</p>
-                <template v-if="isRemoteTarget && multiMachineEnabled">
+                <template v-if="isRemoteTarget && multiMachineEnabled && !selectedMachineBlockedReason">
                   <div class="nw-field nw-remote-workspace" data-test="new-worker-workspace-field">
                     <span>{{ tr("remote.workspaceLabel") }} · {{ selectedMachineLabel }}</span>
                     <p
@@ -1737,7 +1850,13 @@ onBeforeUnmount(() => {
                         :locale="localeCode"
                       />
                       <p
-                        v-if="remoteWorkspaceNeedsChoice"
+                        v-if="restoredWorkspaceMissing"
+                        class="nw-error"
+                        role="alert"
+                        data-test="new-worker-workspace-missing"
+                      >{{ tr("remote.workspaceMissing") }}</p>
+                      <p
+                        v-else-if="remoteWorkspaceNeedsChoice"
                         class="nw-note is-error"
                         role="status"
                         data-test="new-worker-workspace-choose"

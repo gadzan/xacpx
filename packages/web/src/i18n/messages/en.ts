@@ -1971,6 +1971,7 @@ export default {
     stopping: "Stopping…",
     detach: "Remove from team…",
     detaching: "Removing…",
+    retry: "Retry",
     detachConfirmTitle: "Remove running member?",
     detachConfirmBody: "{name} is still running. Keep its conversation or stop it before removing.",
     cancel: "Cancel",
@@ -2043,11 +2044,15 @@ export default {
         noWorkspace: "The target machine has no available workspace.",
         workspaceLoadFailed: "Could not load workspaces from the target machine.",
         agentsLoadFailed: "Could not load Agents from the target machine.",
+        workspaceMissing: "The selected workspace no longer exists on the target machine. Choose another workspace.",
       },
     },
     remote: {
       offline: "Offline",
       memberOffline: "This member's machine is offline. Start it to talk to this member.",
+      disabledOrUpdate: "Cross-device team disabled or update required",
+      workspaceUnavailable: "The target workspace is unavailable or no longer exists.",
+      instanceMismatch: "The team request does not match this instance. Refresh and try again.",
     },
     presetPanel: {
       eyebrow: "Team",

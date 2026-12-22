@@ -1964,6 +1964,7 @@ export default {
     stopping: "正在停止…",
     detach: "移出团队…",
     detaching: "正在移出…",
+    retry: "重试",
     detachConfirmTitle: "移出运行中的成员？",
     detachConfirmBody: "{name} 仍在运行。移出前可以保留会话，或先停止当前回合。",
     cancel: "取消",
@@ -2036,11 +2037,15 @@ export default {
         noWorkspace: "目标机器没有可用工作区。",
         workspaceLoadFailed: "无法加载目标机器的工作区。",
         agentsLoadFailed: "无法加载目标机器的 Agent。",
+        workspaceMissing: "原工作区已不存在，请重新选择目标机器上的工作区。",
       },
     },
     remote: {
       offline: "离线",
       memberOffline: "该成员所在机器已离线，启动后才能继续对话。",
+      disabledOrUpdate: "未启用跨设备团队或版本不支持",
+      workspaceUnavailable: "目标工作区不可用或已不存在。",
+      instanceMismatch: "团队请求与当前实例不匹配，请刷新后重试。",
     },
     presetPanel: {
       eyebrow: "团队",

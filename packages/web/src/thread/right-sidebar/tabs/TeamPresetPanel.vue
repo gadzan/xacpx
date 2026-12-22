@@ -195,19 +195,26 @@ function targetAvailabilityError(targetId: string): Error | null {
   return null;
 }
 
-async function loadRemoteTargetWorkspaces(targetId: string): Promise<void> {
+async function loadRemoteTargetWorkspaces(
+  targetId: string,
+  options: { preserveSelection?: boolean } = {},
+): Promise<void> {
   if (!props.scope) return;
   const state = remoteTargetState(targetId);
+  const preserveSelection = options.preserveSelection === true;
+  const previousWorkspaceId = state.selectedWorkspaceId;
   const epoch = (remoteTargetEpochs.get(targetId) ?? 0) + 1;
   remoteTargetEpochs.set(targetId, epoch);
   state.loading = true;
+  state.loaded = false;
   state.error = "";
   state.errorCode = undefined;
   state.workspaces = [];
-  state.selectedWorkspaceId = "";
+  if (!preserveSelection) state.selectedWorkspaceId = "";
   const availability = targetAvailabilityError(targetId);
   if (availability) {
     state.loading = false;
+    state.loaded = false;
     state.error = availability.message;
     state.errorCode = (availability as Error & { code?: string }).code;
     return;
@@ -222,16 +229,23 @@ async function loadRemoteTargetWorkspaces(targetId: string): Promise<void> {
     state.workspaces = list;
     state.loaded = true;
     if (!list.length) {
+      state.loaded = true;
+      state.selectedWorkspaceId = "";
       state.errorCode = "team-remote-no-workspace";
       state.error = codedError("team-remote-no-workspace").message;
       return;
     }
-    state.selectedWorkspaceId = resolveRemoteWorkspaceSelection(list, {
-      id: leadWorkspaceId.value,
-      name: leadWorkspaceId.value ? leadWorkspaceName.value : "",
-    });
+    if (preserveSelection && previousWorkspaceId && list.some((workspace) => workspace.id === previousWorkspaceId)) {
+      state.selectedWorkspaceId = previousWorkspaceId;
+    } else {
+      state.selectedWorkspaceId = resolveRemoteWorkspaceSelection(list, {
+        id: leadWorkspaceId.value,
+        name: leadWorkspaceId.value ? leadWorkspaceName.value : "",
+      });
+    }
   } catch (cause) {
     if (disposed || remoteTargetEpochs.get(targetId) !== epoch) return;
+    state.loaded = false;
     const code = cause && typeof cause === "object" && typeof (cause as { code?: unknown }).code === "string"
       ? (cause as { code: string }).code
       : "";
@@ -246,7 +260,7 @@ async function loadRemoteTargetWorkspaces(targetId: string): Promise<void> {
 
 function retryRemoteTarget(targetId: string): void {
   if (running.value) return;
-  void loadRemoteTargetWorkspaces(targetId);
+  void loadRemoteTargetWorkspaces(targetId, { preserveSelection: true });
 }
 
 function selectRemoteWorkspace(targetId: string, workspaceId: string): void {
@@ -524,12 +538,12 @@ async function undoDelete(): Promise<void> {
   }
 }
 
-function refreshRemoteTargets(force = false): void {
-  if (!props.scope) return;
+function refreshRemoteTargets(force = false, options: { preserveSelection?: boolean } = {}): void {
+  if (!props.scope || running.value) return;
   for (const targetId of remoteTargetIds.value) {
     const existing = remoteTargets.value[targetId];
     if (force || !existing || (!existing.loading && !existing.loaded && !existing.error)) {
-      void loadRemoteTargetWorkspaces(targetId);
+      void loadRemoteTargetWorkspaces(targetId, options);
     }
   }
 }
@@ -540,13 +554,17 @@ watch(
     () => selectedPreset.value.slots.map((slot) => `${slot.memberInstanceId ?? ""}:${slot.roleName}`).join("|"),
     () => multiMachineEnabled.value,
     () => leadInstanceId.value,
-    () => leadWorkspaceId.value,
-    () => leadWorkspaceName.value,
   ],
   () => {
-    refreshRemoteTargets(true);
+    refreshRemoteTargets(true, { preserveSelection: false });
   },
   { immediate: true },
+);
+watch(
+  [() => leadWorkspaceId.value, () => leadWorkspaceName.value],
+  () => {
+    refreshRemoteTargets(true, { preserveSelection: true });
+  },
 );
 
 function requestClose(): void {

@@ -9,6 +9,10 @@ export interface TeamWorkerDraft {
   effort: string;
   permissionMode: ThreadPermissionMode;
   advancedOpen: boolean;
+  /** Target machine selected when the draft was written (remote workers). */
+  targetInstanceId?: string;
+  /** Remote workspace chosen on the target machine. */
+  remoteWorkspaceId?: string;
 }
 
 export interface TeamRolePrefs {

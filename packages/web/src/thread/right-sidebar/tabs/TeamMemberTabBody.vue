@@ -24,9 +24,10 @@ import {
   isTeamMultiMachine,
   machineDisplayName,
   teamMachineChoice,
+  teamRemoteInstances,
 } from "../../team-remote";
 import type { TeamMemberDetachedPayload } from "../types";
-import { attachRoleSnapshotForMember } from "../../team-role-templates";
+import { attachRoleSnapshotForMember, teamRoleErrorText } from "../../team-role-templates";
 import TeamMemberStatusIcon from "../TeamMemberStatusIcon.vue";
 import TeamMemberDetachDialog from "./TeamMemberDetachDialog.vue";
 import TeamMemberRoleDialog from "./TeamMemberRoleDialog.vue";
@@ -83,6 +84,8 @@ const detaching = ref(false);
 const stopping = ref(false);
 const error = ref("");
 const memberMissing = ref(false);
+const memberLoading = ref(false);
+const memberLoadFailed = ref(false);
 const memberFocused = ref(false);
 const internalDispatches = ref<TeamDispatch[]>([]);
 const loadedScopeKey = ref("");
@@ -137,6 +140,11 @@ const memberMachineOffline = computed(() => (
   multiMachineEnabled.value && memberIsRemote.value
   && (!memberMachineChoice.value || memberMachineChoice.value.online !== true)
 ));
+const targetInstanceOnline = computed(() => {
+  if (!memberIsRemote.value) return true;
+  const instance = teamRemoteInstances(props.store).find((entry) => entry.instanceId === instanceId.value);
+  return instance?.online === true;
+});
 const pane = computed(() => (memberScope.value ? props.store.pane(memberScope.value) : undefined));
 const targetThread = computed<Thread | null>(() => pane.value?.thread ?? null);
 const archived = computed(() => targetThread.value?.status === "archived");
@@ -216,24 +224,45 @@ async function ensureMemberLoaded(force = false, epoch?: number): Promise<void> 
   if (!props.active || !scope) return;
   const key = `${scope.instanceId}:${scope.threadId}`;
   if (!force && loadedScopeKey.value === key && !memberMissing.value) return;
+  if (force) {
+    error.value = "";
+    memberMissing.value = false;
+  }
   const requestEpoch = epoch ?? ++loadEpoch;
   loadedScopeKey.value = key;
   memberMissing.value = false;
-  const results = await Promise.allSettled([
-    props.store.loadThread(scope),
-    props.store.loadTimeline(scope),
-    props.store.loadQueue(scope),
-    props.store.loadInteractions(scope),
-  ]);
-  if (disposed || requestEpoch !== loadEpoch) return;
-  if (!props.store.pane(scope)?.thread) {
-    memberMissing.value = true;
+  memberLoading.value = true;
+  try {
+    const results = await Promise.allSettled([
+      props.store.loadThread(scope),
+      props.store.loadTimeline(scope),
+      props.store.loadQueue(scope),
+      props.store.loadInteractions(scope),
+    ]);
+    if (disposed || requestEpoch !== loadEpoch) return;
     const threadResult = results[0];
-    if (memberIsRemote.value && threadResult.status === "rejected") {
+    if (!props.store.pane(scope)?.thread) {
+      memberMissing.value = true;
+      if (memberIsRemote.value && threadResult.status === "rejected") {
+        memberLoadFailed.value = true;
+        const message = rpcMessage(threadResult.reason);
+        if (message) error.value = message;
+      }
+    } else if (memberIsRemote.value && threadResult.status === "rejected") {
+      memberLoadFailed.value = true;
       const message = rpcMessage(threadResult.reason);
       if (message) error.value = message;
+    } else {
+      memberLoadFailed.value = false;
     }
+  } finally {
+    if (!disposed && requestEpoch === loadEpoch) memberLoading.value = false;
   }
+}
+
+function retryMemberLoad(): void {
+  if (!props.active || memberLoading.value) return;
+  void ensureMemberLoaded(true);
 }
 
 async function loadDispatches(epoch?: number): Promise<void> {
@@ -264,6 +293,8 @@ watch([() => props.active, memberScopeKey], ([active, key], previous) => {
     dispatchEpoch += 1;
     loadedScopeKey.value = "";
     memberMissing.value = false;
+    memberLoading.value = false;
+    memberLoadFailed.value = false;
     internalDispatches.value = [];
     error.value = "";
     detachDialogOpen.value = false;
@@ -279,6 +310,17 @@ watch([() => props.active, memberScopeKey], ([active, key], previous) => {
   if (key) void ensureMemberLoaded(changed, changed ? loadEpoch : undefined);
   void loadDispatches(changed ? dispatchEpoch : undefined);
 }, { immediate: true });
+
+watch([() => instanceId.value, targetInstanceOnline], ([currentInstance, online], previous) => {
+  if (!previous || previous[0] !== currentInstance) return;
+  if (online !== true || previous[1] !== false) return;
+  if (!props.active || !memberIsRemote.value) return;
+  if (!error.value && !memberLoadFailed.value && !memberMissing.value && !memberMachineOffline.value) return;
+  error.value = "";
+  memberLoadFailed.value = false;
+  memberMissing.value = false;
+  void ensureMemberLoaded(true);
+});
 
 function onFocusIn(): void {
   memberFocused.value = true;
@@ -386,7 +428,7 @@ async function performDetach(stopActiveTurn: boolean): Promise<boolean> {
     return true;
   } catch (cause) {
     emit("detach-end", memberScopeKey.value);
-    const message = rpcMessage(cause);
+    const message = teamRoleErrorText(cause, localeCode.value, rpcMessage(cause));
     error.value = tr("detachFailed", { name: memberLabel.value }) + (message ? ` ${message}` : "");
     return false;
   } finally {
@@ -562,10 +604,27 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <p v-if="error" class="team-member-error" role="alert" data-test="team-member-error">{{ error }}</p>
+    <p v-if="error" class="team-member-error" role="alert" data-test="team-member-error">
+      <span>{{ error }}</span>
+      <button
+        type="button"
+        class="team-member-retry"
+        data-test="team-member-retry"
+        :disabled="memberLoading"
+        @click="retryMemberLoad"
+      >{{ tr("retry") }}</button>
+    </p>
     <p v-if="memberMachineOffline" class="team-member-note team-member-offline" role="status" data-test="team-member-offline">
       <WifiOff :size="13" aria-hidden="true" />
       <span>{{ tr("remote.memberOffline") }}</span>
+      <button
+        v-if="!error"
+        type="button"
+        class="team-member-retry"
+        data-test="team-member-retry"
+        :disabled="memberLoading"
+        @click="retryMemberLoad"
+      >{{ tr("retry") }}</button>
     </p>
     <p
       v-if="archived || (memberMissing && !error)"
@@ -760,8 +819,36 @@ onBeforeUnmount(() => {
   font-size: 0.75rem;
   line-height: 1.45;
 }
+.team-member-error,
+.team-member-offline {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem 0.5rem;
+}
 .team-member-error { background: var(--surface); color: rgb(var(--c-danger-text)); }
 .team-member-note { background: var(--surface); color: var(--fg-muted); }
+.team-member-retry {
+  display: inline-flex;
+  min-height: 1.75rem;
+  min-width: 1.75rem;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  padding: 0 0.25rem;
+  border: 0;
+  background: transparent;
+  color: rgb(var(--c-accent-text));
+  font: inherit;
+  font-size: 0.6875rem;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.team-member-retry:hover:not(:disabled) { color: var(--fg); }
+.team-member-retry:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.team-member-retry:disabled { opacity: 0.5; cursor: default; }
 .team-member-pane {
   display: flex;
   min-width: 0;
@@ -773,10 +860,14 @@ onBeforeUnmount(() => {
   min-height: 0;
   flex: 1;
 }
+@media (max-width: 639px) {
+  .team-member-retry { min-height: 44px; min-width: 44px; padding: 0 0.5rem; }
+}
 @media (pointer: coarse) {
   .team-member-icon-button { width: 44px; height: 44px; }
   .team-member-head { min-height: 44px; }
   .team-member-menu-item { min-height: 44px; }
+  .team-member-retry { min-height: 44px; min-width: 44px; padding: 0 0.5rem; }
 }
 @media (prefers-reduced-motion: reduce) {
   .team-member-icon-button { transition: none; }
