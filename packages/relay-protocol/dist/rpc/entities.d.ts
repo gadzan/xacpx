@@ -19,7 +19,7 @@ export declare const switchTargetSchema: import("./schema.js").Schema<{
 export type SwitchTarget = Infer<typeof switchTargetSchema>;
 export declare const policySchema: import("./schema.js").Schema<{
     routing: "automatic" | "lead" | "manual";
-    collaboration: "roundtable" | "none" | "dispatch";
+    collaboration: "roundtable" | "dispatch" | "none";
     memory: "on" | "off";
     isolation: "shared" | "dedicated" | "worktree";
 } & {}>;
@@ -29,8 +29,8 @@ export type TeamMemberKind = Infer<typeof teamMemberKindSchema>;
 export declare const teamMemberSchema: import("./schema.js").Schema<{
     id: string;
     kind: "worker" | "partner";
-    instanceId: string;
     leadThreadId: string;
+    instanceId: string;
     memberThreadId: string;
     label: string;
     createdAt: string;
@@ -44,8 +44,8 @@ export type TeamDispatchSource = Infer<typeof teamDispatchSourceSchema>;
 export declare const teamDispatchSchema: import("./schema.js").Schema<{
     id: string;
     status: "failed" | "delivered" | "running" | "needs_approval" | "completed" | "stopped";
-    instanceId: string;
     leadThreadId: string;
+    instanceId: string;
     memberThreadId: string;
     createdAt: string;
     updatedAt: string;
@@ -77,7 +77,7 @@ export declare const threadSchema: import("./schema.js").Schema<{
     workspaceId?: string | undefined;
     policy?: ({
         routing: "automatic" | "lead" | "manual";
-        collaboration: "roundtable" | "none" | "dispatch";
+        collaboration: "roundtable" | "dispatch" | "none";
         memory: "on" | "off";
         isolation: "shared" | "dedicated" | "worktree";
     } & {}) | undefined;
@@ -171,9 +171,9 @@ export declare const threadEventSchema: import("./schema.js").Schema<{
     id: string;
     kind: "message" | "handoff" | "trace" | "route" | "switch" | "interaction" | "lifecycle";
     seq: number;
+    payload: import("./schema.js").JsonValue;
     createdAt: string;
     threadId: string;
-    payload: import("./schema.js").JsonValue;
 } & {
     turnId?: string | undefined;
     memberId?: string | undefined;

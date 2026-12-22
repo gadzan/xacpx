@@ -13,6 +13,8 @@ import type {
 } from "xacpx/plugin-api";
 import { coreHomeDir } from "xacpx/plugin-api";
 
+import { TEAM_REMOTE_CAPABILITY, type TeamRemoteHost, type TeamRemoteTransport } from "@ganglion/xacpx-relay-protocol";
+
 import { parseRelayChannelConfig, type RelayChannelConfig } from "./config.js";
 import type { TerminalViewerEvent } from "./terminal/terminal-runtime.js";
 import {
@@ -52,6 +54,7 @@ import {
 } from "./terminal/resolve-rmux-binaries.js";
 import { redactPathForDoctor } from "./terminal/terminal-diagnostics.js";
 import { RemoteAgentBridge, type RemoteAgentHost } from "./remote-agent-bridge.js";
+import { RemoteTeamBridge, type RemoteTeamBridgeOptions } from "./remote-team-bridge.js";
 
 type OrchestrationTaskRecord = Parameters<MessageChannelRuntime["notifyTaskCompletion"]>[0];
 type RpcGateway = RpcGatewayPort;
@@ -78,6 +81,11 @@ export function defaultTerminalRegistryDir(): string {
   return join(coreHomeDir(process.env.HOME ?? homedir()), "relay");
 }
 
+export type TeamRemoteTransportReady = (input: {
+  transport: TeamRemoteTransport;
+  instanceId?: string;
+}) => void | Promise<void>;
+
 export interface RelayChannelDeps {
   credentialStore?: CredentialStoreLike;
   createClient?: (options: RelayClientOptions) => RelayClientLike;
@@ -85,6 +93,10 @@ export interface RelayChannelDeps {
   createTerminalDriver?: () => RmuxTerminalDriver;
   remoteAgentHost?: RemoteAgentHost;
   remoteAgentBridge?: RemoteAgentBridge;
+  teamRemoteHost?: TeamRemoteHost;
+  teamRemoteEnabled?: boolean;
+  teamRemoteTransportReady?: TeamRemoteTransportReady;
+  createTeamBridge?: (options: RemoteTeamBridgeOptions) => RemoteTeamBridge;
   rpcGateway?: RpcGateway;
 }
 
@@ -114,6 +126,8 @@ export class RelayChannel implements MessageChannelRuntime {
   private readonly pendingRetirements = new Set<Promise<void>>();
   private desktop: DesktopTunnelRuntime | null = null;
   private remoteAgentBridge: RemoteAgentBridge | null = null;
+  private teamRemoteBridge: RemoteTeamBridge | null = null;
+  private teamRemoteTransportReady: TeamRemoteTransportReady | undefined;
   private viewerPublish:
     | ((event: TerminalViewerEvent, onFlush?: (error?: Error) => void) => void)
     | null = null;
@@ -188,6 +202,19 @@ export class RelayChannel implements MessageChannelRuntime {
       host: input.remoteAgentHost ?? this.deps.remoteAgentHost,
     });
 
+    const inputTeam = input as unknown as {
+      teamRemoteHost?: TeamRemoteHost;
+      teamRemoteEnabled?: boolean;
+      teamRemoteTransportReady?: TeamRemoteTransportReady;
+    };
+    const teamHost = inputTeam.teamRemoteHost ?? this.deps.teamRemoteHost;
+    const teamEnabled = (inputTeam.teamRemoteEnabled ?? this.deps.teamRemoteEnabled) ?? (teamHost !== undefined);
+    this.teamRemoteTransportReady = inputTeam.teamRemoteTransportReady ?? this.deps.teamRemoteTransportReady;
+    this.teamRemoteBridge = (this.deps.createTeamBridge ?? ((options) => new RemoteTeamBridge(options)))({
+      host: teamEnabled ? teamHost : undefined,
+    });
+    const capabilities = teamEnabled ? [TEAM_REMOTE_CAPABILITY] : [];
+
     const client = (
       this.deps.createClient ?? ((options) => new RelayClient(options))
     )({
@@ -196,12 +223,13 @@ export class RelayChannel implements MessageChannelRuntime {
       pairingToken: this.config.pairingToken,
       instanceName: this.config.name,
       coreVersion: input.coreVersion,
-      capabilities: [],
+      capabilities,
       onRequest: (envelope, respond) => this.handleRequest(envelope, respond),
       onReady: () => this.beginIdentityAlignment(input),
       onEvent: (envelope) => this.handleEvent(envelope),
       onDisconnected: () => {
         void this.remoteAgentBridge?.handleDisconnected().catch(() => {});
+        void this.teamRemoteBridge?.handleDisconnected().catch(() => {});
         this.terminal?.detachAllAttachments();
         this.desktop?.closeAll("control-disconnected");
       },
@@ -222,6 +250,21 @@ export class RelayChannel implements MessageChannelRuntime {
         client.sendRequest!<T>(type, payload, options),
       sendEvent: (type, payload, onFlush) => client.sendEvent(type, payload, onFlush),
     });
+    this.teamRemoteBridge.bindSender({
+      sendRequest: <T = unknown>(type: string, payload: unknown, options?: { timeoutMs?: number }) =>
+        client.sendRequest!<T>(type, payload, options),
+      sendEvent: (type, payload, onFlush) => client.sendEvent(type, payload, onFlush),
+      isReady: () => client.isReady?.() ?? true,
+    });
+    if (this.teamRemoteTransportReady && this.teamRemoteBridge) {
+      void Promise.resolve(this.teamRemoteTransportReady({ transport: this.teamRemoteBridge })).catch((error: unknown) => {
+        void input.logger?.warn(
+          "relay.team_transport_announce_failed",
+          "pre-start team transport announcement failed",
+          { error: error instanceof Error ? error.message : String(error) },
+        );
+      });
+    }
     // Announce the transport before the socket opens so the host
     // can register it. Identity alignment itself runs only on the
     // authenticated onReady path below (every connect, first
@@ -269,6 +312,9 @@ export class RelayChannel implements MessageChannelRuntime {
   async stop(_reason: ChannelStopReason = "shutdown"): Promise<void> {
     await this.remoteAgentBridge?.dispose().catch(() => {});
     this.remoteAgentBridge = null;
+    await this.teamRemoteBridge?.dispose().catch(() => {});
+    this.teamRemoteBridge = null;
+    this.teamRemoteTransportReady = undefined;
     this.rpcUnsubscribe?.();
     this.rpcUnsubscribe = null;
     this.activeRpcGateway = null;
@@ -338,6 +384,15 @@ export class RelayChannel implements MessageChannelRuntime {
         await run({ transport: this.remoteAgentBridge!, instanceId });
       }
     })();
+    if (this.teamRemoteTransportReady && this.teamRemoteBridge) {
+      void Promise.resolve(this.teamRemoteTransportReady({ transport: this.teamRemoteBridge, instanceId })).catch((error: unknown) => {
+        void this.startLogger?.warn(
+          "relay.team_transport_announce_failed",
+          "authenticated team transport announcement failed",
+          { error: error instanceof Error ? error.message : String(error) },
+        );
+      });
+    }
     // A failed alignment must not surface as an unhandled rejection;
     // handleRequest observes the same promise and refuses meanwhile.
     this.identityReady.catch(() => {
@@ -447,6 +502,7 @@ export class RelayChannel implements MessageChannelRuntime {
         }));
       return;
     }
+    if (this.teamRemoteBridge?.handleRequest(envelope, respond)) return;
     if (this.remoteAgentBridge?.handleRequest(envelope, respond)) return;
     if (this.desktop && envelope.type === TUNNEL.desktopPrepare) {
       void this.desktop.handlePrepare(envelope, respond);
@@ -460,6 +516,7 @@ export class RelayChannel implements MessageChannelRuntime {
   }
 
   private handleEvent(envelope: RelayEnvelope): void {
+    if (this.teamRemoteBridge?.handleEvent(envelope)) return;
     if (this.remoteAgentBridge?.handleEvent(envelope)) return;
     if (this.desktop?.handleCancel(envelope)) return;
     if (this.terminal && this.terminalReady && isTerminalEventType(envelope.type)) {

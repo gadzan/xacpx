@@ -1,3 +1,7 @@
+import { TEAM_TUNNEL } from "@ganglion/xacpx-relay-protocol";
+
+export { TEAM_TUNNEL };
+
 /**
  * The connector end of the hub tunnel envelope.
  *
@@ -25,6 +29,7 @@ export const TUNNEL = {
   remoteSessionEvent: "instance.remote-session.event",
   desktopPrepare: "instance.desktop.prepare",
   desktopCancel: "instance.desktop.cancel",
+  ...TEAM_TUNNEL,
 } as const;
 
 export type RelayEnvelopeKind = "req" | "res" | "event";

@@ -157,6 +157,45 @@ test("auths with stored credential, dispatches incoming req to onRequest, sends 
   wss.close();
 });
 
+test("upward team open/call requests and team events are sent over the tunnel", async () => {
+  const seen: RelayEnvelope[] = [];
+  const { wss, url } = await makeFakeRelay((envelope, reply) => {
+    seen.push(envelope);
+    if (envelope.type === MSG.instanceAuth) {
+      reply(res(envelope, { ok: true }));
+      return;
+    }
+    if (envelope.kind === "req" && (envelope.type === TUNNEL.TEAM_OPEN || envelope.type === TUNNEL.TEAM_CALL)) {
+      reply(res(envelope, { ok: true, echoed: envelope.type }));
+    }
+  });
+  const store = new MemoryCredentialStore({ instanceId: "i-1", credential: "cred-1", relayUrl: url });
+  const controller = new AbortController();
+  let client!: RelayClient;
+  try {
+    await new Promise<void>((resolve) => {
+      client = new RelayClient({
+        url, credentialStore: store, onRequest: () => {}, onReady: resolve, reconnectDelaysMs: [0],
+      });
+      client.start(controller.signal);
+    });
+    expect(await client.sendRequest(TUNNEL.TEAM_OPEN, {
+      linkId: "link-1", leadThreadId: "lead-1", targetInstanceId: "peer-1",
+    })).toEqual({ ok: true, echoed: TUNNEL.TEAM_OPEN });
+    expect(await client.sendRequest(TUNNEL.TEAM_CALL, {
+      linkId: "link-1", method: "catalog", payload: {},
+    })).toEqual({ ok: true, echoed: TUNNEL.TEAM_CALL });
+    client.sendEvent(TUNNEL.TEAM_EVENT, {
+      linkId: "link-1", event: "member.updated", payload: { id: "tm_1" },
+    });
+    await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+    expect(seen.some((entry) => entry.kind === "event" && entry.type === TUNNEL.TEAM_EVENT)).toBe(true);
+  } finally {
+    controller.abort();
+    await new Promise<void>((resolve) => wss.close(() => resolve()));
+  }
+});
+
 function makeFakeLogger() {
   const errors: Array<{ code: string; message: string; meta: unknown }> = [];
   return {
