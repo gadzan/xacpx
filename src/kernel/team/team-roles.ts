@@ -162,6 +162,7 @@ function normalizeOptionalText(value: unknown, max: number, field: string): stri
  */
 export function resolveRoleSnapshot(db: DbSession, input: TeamRoleResolutionInput): TeamRoleSnapshot | null {
   const hasInline = input.roleName !== undefined || input.rolePrompt !== undefined || input.readOnly !== undefined;
+  const hasCompleteInline = (input.roleName?.trim().length ?? 0) > 0 && (input.rolePrompt?.trim().length ?? 0) > 0;
   if (input.roleTemplateId !== undefined) {
     const templateId = input.roleTemplateId.trim();
     if (!templateId) throw new RpcError("team-role-invalid", "roleTemplateId must not be blank");
@@ -170,23 +171,43 @@ export function resolveRoleSnapshot(db: DbSession, input: TeamRoleResolutionInpu
       "SELECT * FROM team_role_templates WHERE id = ?",
       [templateId],
     );
-    if (!builtin && !row) {
+    if (builtin && builtin.readOnly && input.readOnly === false) {
+      throw new RpcError("team-role-builtin-immutable", `built-in read-only role cannot be downgraded: ${templateId}`);
+    }
+    if (builtin || row) {
+      const baseName = builtin ? builtin.name : row!.name;
+      const basePrompt = builtin ? builtin.prompt : row!.prompt;
+      const baseReadOnly = builtin ? builtin.readOnly : row!.read_only === 1;
+      const name = input.roleName !== undefined ? validName(input.roleName) : baseName;
+      const prompt = input.rolePrompt !== undefined ? validPrompt(input.rolePrompt) : basePrompt;
+      const readOnly = input.readOnly !== undefined ? input.readOnly : baseReadOnly;
+      if (hasCompleteInline) {
+        // A saved preset carries a complete inline role snapshot. Never read
+        // live template defaults for it: editing the source template must not
+        // drift a preset that was already saved.
+        return { templateId, name, prompt, readOnly };
+      }
+      const defaultAgent = builtin ? builtin.defaultAgent : row!.default_agent ?? undefined;
+      const defaultModel = builtin ? builtin.defaultModel : row!.default_model ?? undefined;
+      const defaultEffort = builtin ? builtin.defaultEffort : row!.default_effort ?? undefined;
+      return {
+        templateId,
+        name,
+        prompt,
+        readOnly,
+        ...(defaultAgent ? { defaultAgent } : {}),
+        ...(defaultModel ? { defaultModel } : {}),
+        ...(defaultEffort ? { defaultEffort } : {}),
+      };
+    }
+    if (!hasCompleteInline) {
       throw new RpcError("team-role-template-not-found", `role template not found: ${templateId}`);
     }
-    const baseName = builtin ? builtin.name : row!.name;
-    const basePrompt = builtin ? builtin.prompt : row!.prompt;
-    const baseReadOnly = builtin ? builtin.readOnly : row!.read_only === 1;
-    const defaultAgent = builtin ? undefined : row!.default_agent ?? undefined;
-    const defaultModel = builtin ? undefined : row!.default_model ?? undefined;
-    const defaultEffort = builtin ? undefined : row!.default_effort ?? undefined;
     return {
       templateId,
-      name: input.roleName !== undefined ? validName(input.roleName) : baseName,
-      prompt: input.rolePrompt !== undefined ? validPrompt(input.rolePrompt) : basePrompt,
-      readOnly: input.readOnly !== undefined ? input.readOnly : baseReadOnly,
-      ...(defaultAgent ? { defaultAgent } : {}),
-      ...(defaultModel ? { defaultModel } : {}),
-      ...(defaultEffort ? { defaultEffort } : {}),
+      name: validName(input.roleName),
+      prompt: validPrompt(input.rolePrompt),
+      readOnly: input.readOnly === true,
     };
   }
   if (!hasInline) return null;
@@ -246,7 +267,7 @@ export function applyTeamRolePermission(
   );
   if (!row || row.role_read_only !== 1) return permissionOverride;
   if (permissionOverride?.permissionMode === "deny-all") return permissionOverride;
-  if (permissionOverride === undefined && runtimePermissionMode(runtimeConfig) === "deny-all") {
+  if (runtimePermissionMode(runtimeConfig) === "deny-all") {
     return { permissionMode: "deny-all" };
   }
   return {

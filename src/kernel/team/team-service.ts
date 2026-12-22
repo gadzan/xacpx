@@ -633,24 +633,55 @@ export class TeamService extends Service implements TeamToolsHost {
       throw error;
     }
     const profileId = bundle.members[0]?.profileId;
-    const member = this.withDb((db) => {
-      const timestamp = now();
-      const memberId = newId("tm");
-      const role = lead.role;
-      db.run(
-        `INSERT INTO team_members(
-           id, instance_id, lead_thread_id, member_thread_id, kind, label,
-           role_template_id, role_name, role_prompt, role_read_only, request_id, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, 'worker', ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          memberId, instanceId, leadThreadId, bundle.thread.id, lead.label,
-          role?.templateId ?? null, role?.name ?? null, role?.prompt ?? null, role ? (role.readOnly ? 1 : 0) : 0,
-          lead.requestId, timestamp, timestamp,
-        ],
-      );
-      const row = db.get<TeamMemberRow>("SELECT * FROM team_members WHERE id = ?", [memberId])!;
-      return toTeamMember(row);
-    }, "immediate");
+    let member: TeamMember;
+    try {
+      member = this.withDb((db) => {
+        const timestamp = now();
+        const memberId = newId("tm");
+        const role = lead.role;
+        db.run(
+          `INSERT INTO team_members(
+             id, instance_id, lead_thread_id, member_thread_id, kind, label,
+             role_template_id, role_name, role_prompt, role_read_only, request_id, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, 'worker', ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            memberId, instanceId, leadThreadId, bundle.thread.id, lead.label,
+            role?.templateId ?? null, role?.name ?? null, role?.prompt ?? null, role ? (role.readOnly ? 1 : 0) : 0,
+            lead.requestId, timestamp, timestamp,
+          ],
+        );
+        const row = db.get<TeamMemberRow>("SELECT * FROM team_members WHERE id = ?", [memberId])!;
+        return toTeamMember(row);
+      }, "immediate");
+    } catch (insertError) {
+      // The bundle committed before team_members was inserted. Remove the
+      // just-created thread (cascading its member/event) and profile so a
+      // failed create never leaves an orphan conversation behind. If a racing
+      // request with the same requestId won the unique index, replay its row.
+      const replay = this.withDb((db) => {
+        db.run("DELETE FROM threads WHERE id = ?", [bundle.thread.id]);
+        if (profileId) {
+          db.run(
+            "DELETE FROM profiles WHERE id = ? AND NOT EXISTS (SELECT 1 FROM members WHERE profile_id = ?)",
+            [profileId, profileId],
+          );
+        }
+        if (!requestId) return undefined;
+        const existing = db.get<TeamMemberRow>(
+          "SELECT * FROM team_members WHERE lead_thread_id = ? AND request_id = ?",
+          [leadThreadId, requestId],
+        );
+        if (!existing) return undefined;
+        const threadRow = this.threadRow(db, existing.member_thread_id);
+        if (!threadRow) return undefined;
+        return {
+          member: toTeamMember(existing),
+          thread: this.rpcThreadWithDb(db, toThread(threadRow)),
+        };
+      }, "immediate");
+      if (replay) return replay;
+      throw insertError;
+    }
     const instance = this.normalizeInstance(
       typeof bundle.thread.policy.instanceId === "string" ? bundle.thread.policy.instanceId : this.currentInstanceId(),
     ) ?? this.currentInstanceId();
@@ -1044,12 +1075,15 @@ export class TeamService extends Service implements TeamToolsHost {
       if (slot.label !== undefined && (!label || label.length > 500)) {
         throw new RpcError("team-preset-invalid", "slot label must be 1..500 characters after trimming");
       }
-      const agent = optional(slot.agent, 200, "agent");
-      const model = optional(slot.model, 200, "model");
-      const effort = optional(slot.effort, 100, "effort");
+      const requestedAgent = optional(slot.agent, 200, "agent");
+      const requestedModel = optional(slot.model, 200, "model");
+      const requestedEffort = optional(slot.effort, 100, "effort");
       const memberInstanceId = optional(slot.memberInstanceId, 200, "memberInstanceId");
       const role = resolveRoleSnapshot(db, this.roleInput(slot));
       if (!role) throw new RpcError("team-preset-invalid", "each preset slot must resolve a role");
+      const agent = requestedAgent ?? role.defaultAgent;
+      const model = requestedModel ?? role.defaultModel;
+      const effort = requestedEffort ?? role.defaultEffort;
       return {
         ...(label ? { label } : {}),
         ...(role.templateId ? { roleTemplateId: role.templateId } : {}),

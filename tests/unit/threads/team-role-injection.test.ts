@@ -235,14 +235,29 @@ describe("team role prompt injection", () => {
       explicit: applyTeamRolePermission(db, worker, explicitDeny, { permissionMode: "approve-all" }),
       runtimeDeny: applyTeamRolePermission(db, worker, undefined, { permissionMode: "deny-all" }),
       runtimeDenyString: applyTeamRolePermission(db, worker, undefined, "deny-all"),
+      runtimeDenyBypass: applyTeamRolePermission(db, worker, { permissionMode: "bypassPermissions" }, { permissionMode: "deny-all" }),
+      runtimeDenyDefault: applyTeamRolePermission(db, worker, { permissionMode: "default" }, { permissionMode: "deny-all" }),
+      runtimeDenyBypassString: applyTeamRolePermission(db, worker, { permissionMode: "bypassPermissions" }, "deny-all"),
     }), "deferred");
     expect(direct.explicit).toBe(explicitDeny);
     expect(direct.runtimeDeny).toEqual({ permissionMode: "deny-all" });
     expect(direct.runtimeDenyString).toEqual({ permissionMode: "deny-all" });
+    expect(direct.runtimeDenyBypass).toEqual({ permissionMode: "deny-all" });
+    expect(direct.runtimeDenyDefault).toEqual({ permissionMode: "deny-all" });
+    expect(direct.runtimeDenyBypassString).toEqual({ permissionMode: "deny-all" });
 
     mode.permissionMode = "deny-all";
     await sendAndWait(kernel, worker, "deny all runtime", "role-deny-runtime");
     expect(prompts.at(-1)?.permissionMode).toBe("deny-all");
     expect(prompts.at(-1)?.permissionPolicy).toBeUndefined();
+
+    for (const [index, permissionMode] of (["bypassPermissions", "default"] as const).entries()) {
+      await kernel.rpc.dispatch("threads.update", {
+        instanceId: INSTANCE, threadId: worker, settings: { permissionMode },
+      });
+      await sendAndWait(kernel, worker, `deny runtime override ${permissionMode}`, `role-deny-override-${index}`);
+      expect(prompts.at(-1)?.permissionMode).toBe("deny-all");
+      expect(prompts.at(-1)?.permissionPolicy).toBeUndefined();
+    }
   });
 });
