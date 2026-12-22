@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { AlertTriangle, CheckCircle2, LoaderCircle, Puzzle } from "lucide-vue-next";
+import { AlertTriangle, Check, LoaderPinwheel, Puzzle } from "lucide-vue-next";
 import type { PluginUIHost, TimelineCardContext, TimelineCardMatch } from "../thread/plugin-ui";
 
 const props = defineProps<{
@@ -105,8 +105,8 @@ onBeforeUnmount(() => {
       <span class="plugin-timeline-meta">
         <span class="plugin-timeline-source" data-test="plugin-timeline-source">{{ card.pluginId }}</span>
         <span v-if="cardStatus" class="plugin-timeline-status" :class="`is-${cardStatus.tone}`" data-test="plugin-timeline-status">
-          <LoaderCircle v-if="cardStatus.tone === 'running'" :size="11" class="spinning" />
-          <CheckCircle2 v-else-if="cardStatus.tone === 'success'" :size="11" />
+          <LoaderPinwheel v-if="cardStatus.tone === 'running'" :size="11" class="spinning" />
+          <Check v-else-if="cardStatus.tone === 'success'" :size="11" />
           <AlertTriangle v-else-if="cardStatus.tone === 'error' || cardStatus.tone === 'pending'" :size="11" />
           <span v-else class="plugin-timeline-status-dot" aria-hidden="true" />
           {{ cardStatus.label }}
@@ -118,22 +118,22 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.plugin-timeline-card { display: block; min-width: 0; max-width: 100%; overflow: hidden; border: 1px solid var(--border); border-radius: 0.75rem; background: color-mix(in srgb, var(--surface) 64%, var(--bg)); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--fg) 4%, transparent); }
-.plugin-timeline-mount { min-width: 0; padding: 0.75rem; }
+.plugin-timeline-card { display: block; min-width: 0; max-width: 100%; overflow: hidden; border: 1px solid var(--border); border-radius: 0.75rem; background: color-mix(in srgb, var(--surface) 64%, var(--bg)); }
+.plugin-timeline-mount { min-width: 0; padding: 0.625rem 0.75rem; }
 .plugin-timeline-mount:empty { display: none; }
-.plugin-timeline-header { display: flex; min-width: 0; align-items: center; gap: 0.5rem; padding: 0.625rem 0.75rem; border-bottom: 1px solid var(--border); }
-.plugin-timeline-glyph { display: grid; width: 1.875rem; height: 1.875rem; flex: none; place-items: center; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--surface); color: var(--fg-muted); }
+.plugin-timeline-header { display: flex; min-width: 0; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--border); }
+.plugin-timeline-glyph { display: inline-flex; flex: none; align-items: center; justify-content: center; color: var(--fg-muted); }
 .plugin-timeline-identity { display: flex; min-width: 0; flex: 1; flex-direction: column; line-height: 1.25; }
 .plugin-timeline-identity strong { overflow: hidden; color: var(--fg); font-size: 0.8125rem; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
 .plugin-timeline-identity small { overflow: hidden; color: var(--fg-muted); font-size: 0.6875rem; text-overflow: ellipsis; white-space: nowrap; }
 .plugin-timeline-meta { display: inline-flex; min-width: 0; flex: none; align-items: center; gap: 0.3125rem; }
 .plugin-timeline-source { max-width: 7rem; overflow: hidden; color: var(--fg-muted); font-size: 0.625rem; text-overflow: ellipsis; white-space: nowrap; }
-.plugin-timeline-status { display: inline-flex; flex: none; align-items: center; gap: 0.1875rem; border-radius: 999px; padding: 0.125rem 0.375rem; font-size: 0.625rem; font-weight: 600; white-space: nowrap; }
-.plugin-timeline-status.is-running { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); }
-.plugin-timeline-status.is-pending { background: color-mix(in srgb, var(--warning) 12%, transparent); color: var(--warning); }
-.plugin-timeline-status.is-success { background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--success); }
-.plugin-timeline-status.is-error { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
-.plugin-timeline-status.is-neutral { background: color-mix(in srgb, var(--fg-muted) 10%, transparent); color: var(--fg-muted); }
+.plugin-timeline-status { display: inline-flex; flex: none; align-items: center; gap: 0.1875rem; font-size: 0.625rem; font-weight: 600; white-space: nowrap; }
+.plugin-timeline-status.is-running { color: var(--accent); }
+.plugin-timeline-status.is-pending { color: var(--warning); }
+.plugin-timeline-status.is-success { color: var(--fg-muted); }
+.plugin-timeline-status.is-error { color: var(--danger); }
+.plugin-timeline-status.is-neutral { color: var(--fg-muted); }
 .plugin-timeline-status-dot { width: 0.375rem; height: 0.375rem; border-radius: 999px; background: currentColor; }
 .plugin-timeline-card :deep(*) { min-width: 0; }
 .plugin-timeline-card :deep(p), .plugin-timeline-card :deep(li), .plugin-timeline-card :deep(h1), .plugin-timeline-card :deep(h2), .plugin-timeline-card :deep(h3), .plugin-timeline-card :deep(code), .plugin-timeline-card :deep(a) { overflow-wrap: anywhere; word-break: break-word; }
@@ -154,8 +154,8 @@ onBeforeUnmount(() => {
 }
 @media (max-width: 480px) {
   .plugin-timeline-header { flex-wrap: wrap; }
-  .plugin-timeline-identity { flex-basis: calc(100% - 2.5rem); }
-  .plugin-timeline-meta { flex: 1 1 calc(100% - 2.375rem); width: auto; margin-left: 2.375rem; }
+  .plugin-timeline-identity { flex-basis: calc(100% - 1.5rem); }
+  .plugin-timeline-meta { flex: 1 1 calc(100% - 1.5rem); width: auto; margin-left: 1.5rem; }
 }
 @media (prefers-reduced-motion: reduce) {
   .spinning { animation: none; }

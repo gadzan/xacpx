@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { CircleCheck, CircleDotDashed, CircleX, Sparkles, TriangleAlert } from "lucide-vue-next";
+import { Check, Minus, Sparkles, TriangleAlert, X } from "lucide-vue-next";
 import type { Thread, ThreadEvent } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope } from "../thread/store";
 import { groupRoundState, groupRoundtableConfig, type RoundMemberState, type RoundState } from "../lib/bot-group-api";
@@ -180,9 +180,9 @@ const stateLabel = computed(() => {
           : t("group.round.idle");
 });
 const statusIcon = computed(() => state.value?.state === "running" ? Sparkles
-  : state.value?.state === "completed" ? CircleCheck
-    : state.value?.state === "cancelled" ? CircleX
-      : state.value?.state === "failed" ? TriangleAlert : CircleDotDashed);
+  : state.value?.state === "completed" ? Check
+    : state.value?.state === "cancelled" ? X
+      : state.value?.state === "failed" ? TriangleAlert : Minus);
 function startedAt(): number | null {
   const turnId = state.value?.turnId ?? active.value?.turnId;
   const currentActive = active.value;
@@ -326,23 +326,25 @@ const overrideContext = computed(() => ({
 </template>
 
 <style scoped>
-.round-strip { display: flex; min-width: 0; align-items: center; flex-wrap: wrap; gap: 0.5rem 0.75rem; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--accent) 5%, var(--surface)); padding: 0.4375rem 1rem; font-size: 0.75rem; }
+.round-strip { display: flex; min-width: 0; align-items: center; flex-wrap: wrap; gap: 0.375rem 0.75rem; border-bottom: 1px solid var(--border); background: var(--surface); padding: 0.375rem 1rem; font-size: 0.75rem; }
 .round-strip-main { display: flex; min-width: 0; align-items: center; flex-wrap: wrap; gap: 0.375rem; }
-.round-strip-icon { color: var(--accent); }
+.round-strip-icon { color: var(--fg-muted); }
+.round-strip[data-state="running"] .round-strip-icon { color: var(--accent); }
+.round-strip[data-state="failed"] .round-strip-icon { color: var(--danger); }
 .round-strip-icon.is-running { animation: round-breathe 1.8s ease-in-out infinite; }
-.round-strip-progress { border-radius: 999px; background: color-mix(in srgb, var(--accent) 11%, transparent); color: var(--accent); padding: 0.0625rem 0.375rem; font-variant-numeric: tabular-nums; }
+.round-strip-progress { color: var(--fg-muted); font-variant-numeric: tabular-nums; }
 .round-strip-state { color: var(--fg-muted); text-transform: capitalize; }
 .round-strip-elapsed { color: var(--fg-subtle); font-variant-numeric: tabular-nums; }
-.round-strip-members { display: flex; min-width: 0; max-width: 100%; flex-wrap: wrap; gap: 0.25rem; margin: 0; padding: 0; list-style: none; }
-.round-strip-member { display: inline-flex; min-width: 0; max-width: min(100%, 11rem); align-items: center; gap: 0.25rem; border-radius: 999px; background: color-mix(in srgb, var(--fg) 7%, transparent); padding: 0.125rem 0.4375rem; color: var(--fg-muted); font-size: 0.6875rem; }
+.round-strip-members { display: flex; min-width: 0; max-width: 100%; flex-wrap: wrap; gap: 0.25rem 0.75rem; margin: 0; padding: 0; list-style: none; }
+.round-strip-member { display: inline-flex; min-width: 0; max-width: min(100%, 11rem); align-items: center; gap: 0.25rem; padding: 0; color: var(--fg-muted); font-size: 0.6875rem; }
 .round-strip-member-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .round-strip-member small { flex: none; font-size: inherit; opacity: 0.8; }
 .round-strip-member-icon { flex: none; animation: round-breathe 1.8s ease-in-out infinite; }
-.round-strip-member[data-state="running"] { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); }
-.round-strip-member[data-state="completed"] { background: color-mix(in srgb, var(--success, #2f855a) 12%, transparent); color: var(--success, #276749); }
+.round-strip-member[data-state="running"] { color: var(--accent); }
+.round-strip-member[data-state="completed"] { color: var(--fg-muted); }
 .round-strip-member[data-state="cancelled"] { opacity: 0.65; }
 .round-strip-member[data-state="failed"],
-.round-strip-member[data-state="indeterminate"] { background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--danger); }
+.round-strip-member[data-state="indeterminate"] { color: var(--danger); }
 @keyframes round-breathe { 50% { opacity: 0.45; } }
 @media (max-width: 600px) { .round-strip { padding-inline: 0.75rem; } }
 @media (prefers-reduced-motion: reduce) { .round-strip-icon.is-running, .round-strip-member-icon { animation: none; } }

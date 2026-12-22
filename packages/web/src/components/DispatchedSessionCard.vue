@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { AlertCircle, CheckCircle2, Clock3, ExternalLink, LoaderCircle, MessagesSquare, XCircle } from "lucide-vue-next";
+import { Check, ExternalLink, Hourglass, LoaderPinwheel, MessagesSquare, TriangleAlert, X } from "lucide-vue-next";
 import type { DispatchedTraceSession } from "../lib/topic-worktree-trace-api";
 import type { ThreadScope } from "../thread/store";
 import { formatTime } from "../lib/trace-format";
@@ -27,11 +27,11 @@ const statusLabel = computed(() => {
 });
 const statusIcon = computed(() => {
   const status = props.session.status.toLowerCase();
-  if (status === "running" || status === "pending" || status === "queued") return LoaderCircle;
-  if (status === "completed" || status === "done" || status === "success") return CheckCircle2;
-  if (status === "failed" || status === "error") return AlertCircle;
-  if (status === "cancelled" || status === "canceled") return XCircle;
-  return Clock3;
+  if (status === "running" || status === "pending" || status === "queued") return LoaderPinwheel;
+  if (status === "completed" || status === "done" || status === "success") return Check;
+  if (status === "failed" || status === "error") return TriangleAlert;
+  if (status === "cancelled" || status === "canceled") return X;
+  return Hourglass;
 });
 const statusTone = computed(() => {
   const status = props.session.status.toLowerCase();
@@ -86,15 +86,15 @@ function openSession(): void {
 .dispatched-card { display: flex; align-items: center; gap: 0.5rem; min-width: 0; border: 1px solid var(--hairline); border-radius: var(--r-card); background: var(--surface); padding: 0.5rem 0.625rem; cursor: pointer; transition: border-color var(--dur-base) var(--ease), background-color var(--dur-base) var(--ease); }
 .dispatched-card:hover { border-color: var(--hairline-strong); background: color-mix(in srgb, var(--surface) 94%, var(--fill-hover)); }
 .dispatched-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.dispatched-icon { display: grid; flex: none; place-items: center; width: 1.75rem; height: 1.75rem; border-radius: 0.5rem; background: var(--accent-soft); color: var(--accent); }
+.dispatched-icon { display: inline-flex; flex: none; align-items: center; justify-content: center; color: var(--fg-muted); }
 .dispatched-main { display: grid; gap: 0.125rem; min-width: 0; flex: 1; }
 .dispatched-main strong { color: var(--fg); overflow-wrap: anywhere; font-size: 0.8125rem; }
 .dispatched-meta { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 0.375rem; color: var(--fg-muted); font-size: 0.6875rem; }
-.dispatched-status { display: inline-flex; flex: none; align-items: center; gap: 0.25rem; max-width: 100%; border-radius: 999px; padding: 0.125rem 0.4375rem; font-size: 0.6875rem; line-height: 1.25; }
-.dispatched-status.is-running { color: var(--warning); background: color-mix(in srgb, var(--warning) 12%, transparent); }
-.dispatched-status.is-completed { color: var(--success); background: color-mix(in srgb, var(--success) 11%, transparent); }
-.dispatched-status.is-failed { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
-.dispatched-status.is-cancelled, .dispatched-status.is-neutral { color: var(--fg-muted); background: var(--fill-strong); }
+.dispatched-status { display: inline-flex; flex: none; align-items: center; gap: 0.25rem; max-width: 100%; font-size: 0.6875rem; line-height: 1.25; }
+.dispatched-status.is-running { color: var(--warning); }
+.dispatched-status.is-completed { color: var(--fg-muted); }
+.dispatched-status.is-failed { color: var(--danger); }
+.dispatched-status.is-cancelled, .dispatched-status.is-neutral { color: var(--fg-muted); }
 .dispatched-status .spinning { animation: dispatched-spin 1s linear infinite; }
 @keyframes dispatched-spin { to { transform: rotate(360deg); } }
 .dispatched-time { flex: none; }

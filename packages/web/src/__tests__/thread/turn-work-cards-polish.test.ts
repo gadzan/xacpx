@@ -61,7 +61,7 @@ describe("PlanPanel polish", () => {
     ]);
   });
 
-  it("localizes the progress capsule and keeps long plan text inside the column", () => {
+  it("localizes the progress label and keeps long plan text inside the column", () => {
     i18n.global.locale.value = "zh-CN";
     const longText = "这是一个很长的步骤说明，需要自然换行，不能在三百九十像素宽的手机上把面板撑出横向滚动条。".repeat(4);
     const wrapper = mount(PlanPanel, {
@@ -89,7 +89,7 @@ describe("ReasoningPanel polish", () => {
     expect(wrapper.find(".work-chevron").classes()).toContain("is-open");
   });
 
-  it("distinguishes a live thought from a finished one", async () => {
+  it("distinguishes a live thought from a finished one without a duplicate done pill", async () => {
     const wrapper = mount(ReasoningPanel, {
       props: { reasoning: "Partial", streaming: true },
     });
@@ -100,7 +100,8 @@ describe("ReasoningPanel polish", () => {
     await wrapper.setProps({ streaming: false });
     await nextTick();
     expect(wrapper.get('[data-state]').attributes("data-state")).toBe("done");
-    expect(wrapper.get('[data-test="reasoning-done"]').text()).toContain("Done");
+    expect(wrapper.find('[data-test="reasoning-done"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("Done");
     expect(wrapper.find('[data-test="reasoning-shimmer"]').exists()).toBe(false);
   });
 });
@@ -117,10 +118,14 @@ describe("ToolCallPanel status badges", () => {
     expect(badges).toHaveLength(3);
     expect(badges.map((badge) => badge.attributes("data-state"))).toEqual(["running", "success", "error"]);
     expect(badges[0]?.text()).toContain("Running");
-    expect(badges[1]?.text()).toContain("Finished");
+    expect(badges[1]?.attributes("aria-label")).toBe("Finished");
+    expect(badges[1]?.text()).toBe("");
     expect(badges[2]?.text()).toContain("Failed");
+    expect(badges[1]?.find('[data-test="step-status-success"]').classes()).toContain("text-fg-muted");
+    expect(badges[1]?.find('[data-test="step-status-success"]').classes()).not.toContain("text-run");
     expect(wrapper.findAll('[data-test="step-status-success"]')).toHaveLength(1);
     expect(wrapper.findAll('[data-test="step-status-error"]')).toHaveLength(1);
+    expect(wrapper.find('[data-test="tool-finished"]').exists()).toBe(false);
     expect(wrapper.findAll('[data-test="tool-row"]')[1]?.find(".font-mono").attributes("title")).toBe(longTitle);
   });
 
@@ -131,6 +136,7 @@ describe("ToolCallPanel status badges", () => {
     expect(wrapper.find('[data-test="tool-row"]').exists()).toBe(false);
     expect(wrapper.get('[data-test="tool-count"]').text()).toBe("2");
     expect(wrapper.get('[data-test="tool-failed-count"]').text()).toContain("1");
+    expect(wrapper.find('[data-test="tool-finished"]').exists()).toBe(false);
     await wrapper.get('[data-test="tool-call-toggle"]').trigger("click");
     expect(wrapper.findAll('[data-test="tool-row"]')).toHaveLength(2);
   });
@@ -214,16 +220,20 @@ describe("work card source contracts", () => {
     expect(planSource).toContain("overflow-wrap: anywhere");
     expect(planSource).toContain("@media (pointer: coarse)");
     expect(planSource).toContain("prefers-reduced-motion: reduce");
+    expect(planSource).not.toContain("border-l-2 border-hairline");
     expect(reasoningSource).toContain("aria-expanded=\"open\"");
-    expect(reasoningSource).toContain("reasoning-done");
+    expect(reasoningSource).not.toContain("reasoning-done");
+    expect(reasoningSource).not.toContain("border-l-2 border-hairline");
     expect(reasoningSource).toContain("prefers-reduced-motion: reduce");
     expect(toolSource).toContain("tool-status-badge");
     expect(toolSource).toContain("min-height: 2.75rem");
-    expect(toolSource).toContain("border-l-2 border-hairline");
+    expect(toolSource).not.toContain("border-l-2 border-hairline");
+    expect(toolSource).not.toContain("tool-finished");
     expect(toolSource).toContain("LIVE_PREVIEW_LIMIT = 5");
     expect(detailSource).toContain("onBeforeUnmount(resetCopyTimer)");
     expect(detailSource).toContain("execCommand");
     expect(detailSource).toContain("overflow-wrap: anywhere");
     expect(detailSource).toContain("min-height: 2.75rem");
+    expect(detailSource).not.toContain("color: rgb(var(--c-run))");
   });
 });

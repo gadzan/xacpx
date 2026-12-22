@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { CheckCircle2, ChevronRight, Circle, ListChecks, Loader2 } from "lucide-vue-next";
+import { Check, ChevronRight, ListChecks, LoaderPinwheel, Minus } from "lucide-vue-next";
 import type { PlanEntryView } from "../lib/turn-parts";
 
 const props = withDefaults(defineProps<{
@@ -23,8 +23,8 @@ const activeIndex = computed(() => {
   }
   return props.entries.length - 1;
 });
-const iconOf = (status: PlanEntryView["status"]) => status === "completed" ? CheckCircle2 : status === "in_progress" ? Loader2 : Circle;
-const classOf = (status: PlanEntryView["status"]) => status === "completed" ? "text-run" : status === "in_progress" ? "text-accent" : "text-fg-muted";
+const iconOf = (status: PlanEntryView["status"]) => status === "completed" ? Check : status === "in_progress" ? LoaderPinwheel : Minus;
+const classOf = (status: PlanEntryView["status"]) => status === "in_progress" ? "text-accent" : status === "completed" ? "text-fg-muted" : "text-fg-muted opacity-60";
 function statusLabel(status: PlanEntryView["status"]): string {
   if (status === "completed") return zh.value ? "已完成" : "Completed";
   if (status === "in_progress") return zh.value ? "进行中" : "In progress";
@@ -43,7 +43,7 @@ watch(() => props.active, (active) => { if (active !== undefined) expanded.value
 </script>
 
 <template>
-  <div v-if="entries.length" data-test="plan-panel" :data-plan-variant="variant" :class="['rounded-sm text-[12.5px]', variant === 'stack' ? 'max-h-[min(40vh,20rem)] overflow-hidden rounded-2xl border border-hairline bg-bg/75 px-2 pt-2 backdrop-blur-md dark:bg-white/[0.04]' : 'p-2']">
+  <div v-if="entries.length" data-test="plan-panel" :data-plan-variant="variant" :class="['rounded-sm text-[12.5px]', variant === 'stack' ? 'max-h-[min(40vh,20rem)] overflow-hidden rounded-xl border border-hairline bg-bg/65 px-2 pt-2' : 'p-2']">
     <button
       type="button"
       data-test="plan-toggle"
@@ -55,7 +55,7 @@ watch(() => props.active, (active) => { if (active !== undefined) expanded.value
     >
       <ListChecks :size="13" class="shrink-0" />
       <span class="shrink-0">{{ t("plan.title") }}</span>
-      <span data-test="plan-progress" class="plan-progress ml-auto shrink-0 rounded-full border border-hairline bg-fg/[0.05] px-2 py-0.5 font-mono text-[10px] font-medium tabular-nums text-fg-muted">
+      <span data-test="plan-progress" class="plan-progress ml-auto shrink-0 font-mono text-[10px] font-medium tabular-nums text-fg-muted">
         {{ progressLabel }}
       </span>
       <ChevronRight :size="12" class="work-chevron shrink-0" :class="{ 'is-open': expanded }" />
@@ -64,7 +64,7 @@ watch(() => props.active, (active) => { if (active !== undefined) expanded.value
       v-show="expanded"
       id="plan-list"
       ref="listEl"
-      :class="['thin-scroll space-y-0.5 overflow-y-auto overflow-x-hidden border-l-2 border-hairline pl-3', variant === 'stack' ? 'max-h-[calc(min(40vh,20rem)-2.5rem)]' : 'max-h-48']"
+      :class="['thin-scroll space-y-0.5 overflow-y-auto overflow-x-hidden', variant === 'stack' ? 'max-h-[calc(min(40vh,20rem)-2.5rem)]' : 'max-h-48']"
     >
       <li
         v-for="(entry, index) in entries"
@@ -81,7 +81,7 @@ watch(() => props.active, (active) => { if (active !== undefined) expanded.value
         >
           <component :is="iconOf(entry.status)" :size="13" :class="[classOf(entry.status), 'shrink-0', entry.status === 'in_progress' ? 'animate-spin motion-reduce:animate-none' : '']" />
         </span>
-        <span :class="['plan-text min-w-0 flex-1 leading-snug', entry.status === 'completed' ? 'text-fg-muted' : 'text-fg']">{{ entry.content }}</span>
+        <span :class="['plan-text min-w-0 flex-1 leading-snug', entry.status === 'in_progress' ? 'text-fg' : 'text-fg-muted']">{{ entry.content }}</span>
       </li>
     </ul>
   </div>

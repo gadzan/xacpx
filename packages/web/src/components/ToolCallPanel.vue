@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { AlertTriangle, Check, ChevronRight, Circle, FileText, Globe, Loader2, Move, Pencil, Search, Terminal, Trash2, Wrench } from "lucide-vue-next";
+import { AlertTriangle, Check, ChevronRight, FileText, Globe, Lightbulb, LoaderPinwheel, Move, Pencil, Search, Terminal, Trash2, Wrench } from "lucide-vue-next";
 import type { ToolStepView } from "../lib/turn-parts";
 import ToolStepDetail from "./ToolStepDetail.vue";
 
@@ -22,13 +22,12 @@ const icons: Record<string, typeof Wrench> = {
   delete: Trash2,
   move: Move,
   fetch: Globe,
-  think: Circle,
+  think: Lightbulb,
   other: Wrench,
 };
 const failed = computed(() => props.steps.filter((step) => step.status === "error").length);
 const runningCount = computed(() => props.steps.filter((step) => step.status === "running").length);
 const running = computed(() => runningCount.value > 0);
-const finished = computed(() => props.steps.length - failed.value - runningCount.value);
 const hasDuration = computed(() => props.steps.some((step) => typeof step.durationMs === "number"));
 const totalDurationMs = computed(() => props.steps.reduce(
   (total, step) => typeof step.durationMs === "number" ? total + step.durationMs : total,
@@ -105,14 +104,13 @@ function toggleRow(id: string): void {
       :aria-expanded="canToggle ? bodyVisible : undefined"
       @click="togglePanel"
     >
-      <Loader2 v-if="running" :size="13" class="shrink-0 animate-spin text-accent motion-reduce:animate-none" />
+      <LoaderPinwheel v-if="running" :size="13" class="shrink-0 animate-spin text-accent motion-reduce:animate-none" />
       <AlertTriangle v-else-if="failed" :size="13" class="shrink-0 text-danger" />
       <Wrench v-else :size="13" class="shrink-0" />
       <span class="shrink-0 font-medium">{{ t("tools.toolSteps") }}</span>
       <span data-test="tool-count" class="shrink-0 font-mono tabular-nums">{{ steps.length }}</span>
       <span v-if="failed" data-test="tool-failed-count" class="shrink-0 truncate text-danger-text">{{ failed }} {{ t("tools.failed").toLowerCase() }}</span>
-      <span v-if="running" data-test="tool-running" class="inline-flex shrink-0 items-center gap-1 text-accent"><Loader2 :size="11" class="animate-spin motion-reduce:animate-none" />{{ t("tools.running") }}</span>
-      <span v-else-if="finished && !failed" data-test="tool-finished" class="inline-flex shrink-0 items-center gap-1 text-run"><Check :size="11" />{{ t("tools.finished") }}</span>
+      <span v-if="running" data-test="tool-running" class="inline-flex shrink-0 items-center gap-1 text-accent"><LoaderPinwheel :size="11" class="animate-spin motion-reduce:animate-none" />{{ t("tools.running") }}</span>
       <span class="work-header-end ml-auto shrink-0 items-center gap-1.5">
         <span v-if="hasDuration && !running" class="font-mono text-[11px] tabular-nums opacity-70">{{ formatDuration(totalDurationMs) }}</span>
         <ChevronRight
@@ -141,7 +139,7 @@ function toggleRow(id: string): void {
       >{{ zh ? `仅看失败 (${failed})` : `Failed only (${failed})` }}</button>
     </div>
     <Transition name="work-fold">
-      <ul v-if="bodyVisible" class="work-body my-1 ml-2 min-w-0 space-y-0.5 border-l-2 border-hairline py-0.5 pl-3">
+      <ul v-if="bodyVisible" class="work-body my-1 min-w-0 space-y-0.5">
         <li v-for="step in displayedSteps" :key="step.toolCallId" class="min-w-0">
           <button
             type="button"
@@ -153,15 +151,21 @@ function toggleRow(id: string): void {
             <component :is="icons[step.kind] ?? Wrench" :size="12" class="shrink-0" />
             <span class="min-w-0 flex-1 truncate font-mono text-xs" :title="step.title">{{ step.title }}</span>
             <span v-if="duration(step)" class="shrink-0 font-mono text-xs tabular-nums text-fg-muted">{{ duration(step) }}</span>
-            <span data-test="tool-status-badge" :data-state="step.status" class="tool-status shrink-0">
-              <Check v-if="step.status === 'success'" data-test="step-status-success" :size="11" class="text-run" />
-              <Loader2 v-else-if="step.status === 'running'" data-test="step-status-running" :size="11" class="animate-spin text-accent motion-reduce:animate-none" />
-              <AlertTriangle v-else data-test="step-status-error" :size="11" class="text-danger" />
-              <span class="tool-status-label">{{ statusLabel(step.status) }}</span>
+            <span
+              data-test="tool-status-badge"
+              :data-state="step.status"
+              class="tool-status shrink-0"
+              :aria-label="statusLabel(step.status)"
+              :title="statusLabel(step.status)"
+            >
+              <Check v-if="step.status === 'success'" data-test="step-status-success" :size="11" class="text-fg-muted" />
+              <LoaderPinwheel v-else-if="step.status === 'running'" data-test="step-status-running" :size="11" class="animate-spin text-accent motion-reduce:animate-none" />
+              <template v-else><AlertTriangle data-test="step-status-error" :size="11" class="text-danger" /><span class="tool-status-label">{{ statusLabel(step.status) }}</span></template>
+              <span v-if="step.status === 'running'" class="tool-status-label">{{ statusLabel(step.status) }}</span>
             </span>
             <ChevronRight :size="10" class="row-chevron shrink-0 opacity-50" :class="{ 'is-open': expanded.has(step.toolCallId) }" />
           </button>
-          <div v-if="expanded.has(step.toolCallId)" class="min-w-0 py-1 pl-3">
+          <div v-if="expanded.has(step.toolCallId)" class="min-w-0 py-1 pl-5">
             <ToolStepDetail :step="step" />
           </div>
         </li>
@@ -192,22 +196,18 @@ function toggleRow(id: string): void {
   align-items: center;
   justify-content: flex-end;
   gap: .25rem;
-  border-radius: var(--r-item);
-  padding: .0625rem .25rem;
+  color: var(--fg-muted);
   font-size: 10px;
   line-height: 1.2;
 }
 .tool-status[data-state="running"] {
   color: rgb(var(--c-accent-text));
-  background: rgb(var(--c-accent) / .08);
 }
 .tool-status[data-state="success"] {
-  color: rgb(var(--c-run));
-  background: rgb(var(--c-run) / .08);
+  color: var(--fg-muted);
 }
 .tool-status[data-state="error"] {
   color: rgb(var(--c-danger-text));
-  background: rgb(var(--c-danger) / .08);
 }
 .tool-status-label {
   white-space: nowrap;
@@ -224,7 +224,7 @@ function toggleRow(id: string): void {
   min-height: 1.75rem;
   padding: .125rem .5rem;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--r-item);
   background: var(--surface);
   color: var(--fg-muted);
   font-size: 11px;
@@ -265,10 +265,6 @@ function toggleRow(id: string): void {
 @media (max-width: 639px) {
   .tool-status-label {
     display: none;
-  }
-  .work-body {
-    margin-left: .25rem;
-    padding-left: .5rem;
   }
 }
 @media (pointer: coarse) {

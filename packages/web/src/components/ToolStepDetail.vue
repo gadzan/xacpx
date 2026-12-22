@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { AlertTriangle, Check, ChevronDown, ChevronUp, Clock3, Copy } from "lucide-vue-next";
+import { AlertTriangle, Check, ChevronDown, ChevronUp, Copy } from "lucide-vue-next";
 import type { ToolStepView } from "../lib/turn-parts";
 import { extractToolCommandText, extractToolOutputText } from "../lib/tool-step-copy";
 import ToolDetail from "./ToolDetail.vue";
@@ -171,7 +171,7 @@ function stepCopyCaption(kind: "command" | "output"): string {
         {{ status.label }}
       </span>
       <span v-if="duration" class="tool-step-duration" data-test="tool-step-duration">
-        <Clock3 :size="11" />{{ duration }}
+        {{ duration }}
       </span>
       <span v-if="!hydrating && (commandText || outputCopyText)" class="tool-step-copy-actions">
         <button
@@ -244,10 +244,10 @@ function stepCopyCaption(kind: "command" | "output"): string {
 .tool-step-heading { display: flex; min-width: 0; flex: 1; flex-wrap: wrap; align-items: baseline; gap: 0.3125rem; }
 .tool-step-heading strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.75rem; font-weight: 600; }
 .tool-step-heading small { min-width: 0; overflow: hidden; color: var(--fg-muted); text-overflow: ellipsis; white-space: nowrap; font-size: 0.625rem; }
-.tool-step-status { flex: none; border-radius: 999px; padding: 0.125rem 0.375rem; font-size: 0.625rem; font-weight: 600; }
-.tool-step-status.is-running { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); }
-.tool-step-status.is-success { background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--success); }
-.tool-step-status.is-error { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
+.tool-step-status { flex: none; font-size: 0.625rem; font-weight: 600; }
+.tool-step-status.is-running { color: var(--accent); }
+.tool-step-status.is-success { color: var(--fg-muted); }
+.tool-step-status.is-error { color: var(--danger); }
 .tool-step-duration { display: inline-flex; flex: none; align-items: center; gap: 0.1875rem; color: var(--fg-muted); font-size: 0.625rem; font-variant-numeric: tabular-nums; }
 .tool-step-hydrating { display: grid; gap: 0.375rem; border: 1px solid var(--hairline); border-radius: var(--r-item); background: rgb(var(--c-bg) / 0.55); padding: 0.625rem; }
 .tool-step-skeleton { display: block; height: 0.625rem; border-radius: var(--r-item); background: rgb(var(--c-fg) / 0.07); }
