@@ -102,7 +102,7 @@ onMounted(async () => {
   if (props.templates === undefined && props.member.roleTemplateId && props.scope) {
     try {
       const result = await listTeamTemplates(props.store, { instanceId: props.scope.instanceId });
-      if (!disposed) serverTemplates.value = result.templates;
+      if (!disposed) serverTemplates.value = result.roles;
     } catch {
       // Builtin fallback still renders positioning; a deleted custom template stays absent.
     }

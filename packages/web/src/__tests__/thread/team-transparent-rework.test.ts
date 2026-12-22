@@ -557,7 +557,7 @@ describe("transparent team rework regressions", () => {
   it("opens the New Worker panel from the empty state and + menu, and closes it without losing focus", async () => {
     const { wrapper, fake } = await mountShell({
       "remote.agents.list": () => ({ agents: [{ name: "codex", driver: "codex", configured: true }] }),
-      "team.templates.list": () => ({ templates: [], presets: [] }),
+      "team.templates.list": () => ({ roles: [], presets: [] }),
       "team.members.create": () => ({
         member: { ...MEMBER, id: "tm-new", memberThreadId: "member-new", label: "Developer" },
         thread: makeThread({ id: "member-new", title: "Developer" }),
@@ -596,7 +596,7 @@ describe("transparent team rework regressions", () => {
     };
     const { wrapper, fake } = await mountShell({
       "team.members.list": () => ({ members: [roleMember], dispatches: [] }),
-      "team.templates.list": () => ({ templates: [], presets: [] }),
+      "team.templates.list": () => ({ roles: [], presets: [] }),
       "team.templates.mutate": (input: unknown) => ({ preset: { id: "p-new", name: (input as { name: string }).name, description: "", slots: [] } }),
     });
     await wrapper.get('[data-test="workbench-team-toggle"]').trigger("click");
@@ -628,7 +628,7 @@ describe("transparent team rework regressions", () => {
     };
     const { wrapper } = await mountShell({
       "team.members.list": () => ({ members: [roleMember], dispatches: [] }),
-      "team.templates.list": () => ({ templates: [], presets: [] }),
+      "team.templates.list": () => ({ roles: [], presets: [] }),
     });
     await wrapper.get('[data-test="workbench-team-toggle"]').trigger("click");
     await flushPromises();
@@ -656,7 +656,7 @@ describe("transparent team rework regressions", () => {
     let createdMember: TeamMember | null = null;
     const { wrapper } = await mountShell({
       "remote.agents.list": () => ({ agents: [{ name: "codex", driver: "codex", configured: true }] }),
-      "team.templates.list": () => ({ templates: [], presets: [] }),
+      "team.templates.list": () => ({ roles: [], presets: [] }),
       "team.members.list": () => ({ members: createdMember ? [createdMember] : [], dispatches: [] }),
       "team.members.create": () => {
         createdMember = { ...MEMBER, id: "tm-new", memberThreadId: "member-new", label: "Developer" };
@@ -696,7 +696,7 @@ describe("transparent team rework regressions", () => {
     };
     const { wrapper } = await mountShell({
       "team.members.list": () => ({ members: [roleMember], dispatches: [] }),
-      "team.templates.list": () => ({ templates: [], presets: [] }),
+      "team.templates.list": () => ({ roles: [], presets: [] }),
     }, { width: 390 });
     await wrapper.get('[data-test="mobile-team-open"]').trigger("click");
     await flushPromises();
@@ -966,6 +966,56 @@ describe("transparent team rework regressions", () => {
     expect(document.querySelector('.mobile-team-list-footer')).not.toBeNull();
     expect(document.querySelector('[data-test="mobile-team-add"]')).not.toBeNull();
     populated.wrapper.unmount();
+    document.body.innerHTML = "";
+  });
+
+  it("restores the role snapshot on undo and adopts the server-returned member", async () => {
+    const roleMember: TeamMember = {
+      ...MEMBER,
+      roleTemplateId: "reviewer",
+      roleName: "Reviewer",
+      readOnly: true,
+    };
+    const restoredMember: TeamMember = {
+      ...roleMember,
+      roleName: "Senior Reviewer",
+      readOnly: true,
+    };
+    let members: TeamMember[] = [roleMember];
+    const attachInputs: Array<Record<string, unknown>> = [];
+    const { wrapper } = await mountShell({
+      "team.members.list": () => ({ members: [...members], dispatches: [] }),
+      "team.members.detach": () => { members = []; return { detached: true }; },
+      "team.members.attach": (input) => {
+        attachInputs.push(input as Record<string, unknown>);
+        members = [restoredMember];
+        return { member: restoredMember, alreadyMember: false };
+      },
+    });
+    await wrapper.get('[data-test="workbench-team-toggle"]').trigger("click");
+    await flushPromises();
+    const mp = wrapper.get('[data-test="right-sidebar-team-member"]');
+    await mp.get('[data-test="team-member-menu"]').trigger("click");
+    await mp.get('[data-test="team-member-menu-detach"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    const action = document.querySelector<HTMLButtonElement>('[data-test="global-toast-host"] [data-test="global-toast-action"]');
+    expect(action).not.toBeNull();
+    action!.click();
+    await flushPromises();
+    await flushPromises();
+    await waitForFocus((active) => active?.getAttribute("data-test") === "right-sidebar-tab"
+      && active?.getAttribute("aria-selected") === "true");
+    expect(attachInputs[0]).toMatchObject({
+      memberThreadId: "member-1",
+      roleTemplateId: "reviewer",
+      roleName: "Reviewer",
+      readOnly: true,
+      rolePrompt: expect.stringContaining("Reviewer"),
+    });
+    expect(document.querySelector('[data-test="team-member-type"]')?.textContent).toBe("Senior Reviewer");
+    expect(document.querySelector('[data-test="team-member-readonly"]')).not.toBeNull();
+    wrapper.unmount();
     document.body.innerHTML = "";
   });
 

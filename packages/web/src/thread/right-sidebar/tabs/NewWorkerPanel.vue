@@ -13,7 +13,7 @@ import {
   X,
 } from "lucide-vue-next";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
-import type { ThreadEngine, ThreadScope } from "../../store";
+import type { ThreadEngine, ThreadScope, ThreadUpdateDraft } from "../../store";
 import type { ThreadRemoteAgent } from "../../store";
 import { useIsMobile } from "../../../lib/use-dropdown";
 import { useModalA11y } from "../../../lib/use-modal-a11y";
@@ -31,6 +31,7 @@ import {
   removeTeamTemplate,
   type TeamMember,
   type TeamRoleTemplate,
+  type TeamTemplateMutateResult,
 } from "../../team-client";
 import {
   TEAM_ROLE_TEMPLATE_LIMIT,
@@ -75,6 +76,7 @@ const emit = defineEmits<{
     initialTaskFailed: boolean;
     initialTaskError?: string;
     restoredTask?: string;
+    permissionUpdateError?: string;
   }];
   "configure-agents": [];
 }>();
@@ -116,6 +118,8 @@ const advancedOpen = ref(false);
 const labelInput = ref("");
 const labelError = ref("");
 const error = ref("");
+const templateActionError = ref("");
+const permissionError = ref("");
 const submitting = ref(false);
 const initialized = ref(false);
 const loadingWorkspaces = ref(false);
@@ -317,7 +321,7 @@ async function refreshTemplates(): Promise<void> {
   try {
     const result = await listTeamTemplates(props.store, { instanceId: props.scope.instanceId });
     if (disposed || epoch !== templateEpoch) return;
-    serverTemplates.value = result.templates;
+    serverTemplates.value = result.roles;
     templatesError.value = "";
     if (!allTemplateIds().includes(selectedRoleId.value)) {
       const fallback = visibleBuiltins.value[0]?.id ?? "free";
@@ -349,13 +353,30 @@ function isBuiltinId(id: string): boolean {
   return ["developer", "reviewer", "tester", "designer", "researcher"].includes(id);
 }
 
-function upsertReturnedTemplate(result: any, fallback: TeamRoleTemplate): TeamRoleTemplate {
-  const saved = (result?.template ?? result?.roleTemplate) as TeamRoleTemplate | undefined;
-  if (saved && saved.id) return { ...saved, builtin: false };
-  const fromList = Array.isArray(result?.templates)
-    ? (result.templates as TeamRoleTemplate[]).find((entry) => entry.id === fallback.id || entry.name === fallback.name)
-    : undefined;
-  return fromList ? { ...fromList, builtin: false } : fallback;
+function upsertReturnedTemplate(result: TeamTemplateMutateResult | null | undefined): TeamRoleTemplate | null {
+  const saved = result?.role ?? result?.template ?? result?.roleTemplate;
+  if (!saved || typeof saved.id !== "string" || !saved.id.trim()) return null;
+  return { ...saved, builtin: false };
+}
+
+function missingTemplateResponse(): Error {
+  return new Error(zh.value
+    ? "保存角色模板失败：服务端未返回角色模板。"
+    : "Could not save the role template: the server returned no role template.");
+}
+
+function focusChipOrAdd(preferredId?: string): void {
+  void nextTick(() => {
+    const targetId = preferredId && chipRefs.has(preferredId) ? preferredId : selectedRoleId.value;
+    const chip = chipRefs.get(targetId)
+      ?? orderedChips.value.map((entry) => chipRefs.get(entry.id)).find((entry): entry is HTMLButtonElement => Boolean(entry))
+      ?? null;
+    if (chip?.isConnected) {
+      chip.focus({ preventScroll: true });
+      return;
+    }
+    dialogEl.value?.querySelector<HTMLElement>('[data-test="new-worker-template-add"]')?.focus({ preventScroll: true });
+  });
 }
 
 function openCreateEditor(): void {
@@ -455,31 +476,25 @@ async function saveTemplate(): Promise<void> {
   };
   editorSaving.value = true;
   editorError.value = "";
+  templateActionError.value = "";
   try {
     const result = await mutateTeamTemplate(props.store, payload);
     if (disposed) return;
-    const fallback: TeamRoleTemplate = {
-      id: editingId.value ?? `custom-${Date.now()}`,
-      name,
-      description,
-      prompt,
-      readOnly: editorReadOnly.value,
-      builtin: false,
-    };
-    const saved = upsertReturnedTemplate(result, fallback);
+    const saved = upsertReturnedTemplate(result);
+    if (!saved) throw missingTemplateResponse();
     if (editingId.value) {
       serverTemplates.value = serverTemplates.value.map((entry) => (
-        entry.id === editingId.value ? { ...entry, ...saved, id: editingId.value, builtin: false } : entry
+        entry.id === editingId.value ? { ...entry, ...saved } : entry
       ));
     } else {
-      appendTemplate({ ...saved, name: saved.name || name });
+      appendTemplate(saved);
     }
-    const savedId = editingId.value ?? saved.id;
-    selectedRoleId.value = savedId;
+    selectedRoleId.value = saved.id;
     labelError.value = "";
     editorOpen.value = false;
     editorError.value = "";
     persistDraft();
+    focusChipOrAdd(saved.id);
   } catch (cause) {
     if (disposed) return;
     editorError.value = teamRoleErrorText(cause, localeCode.value, tr("saveFailed"));
@@ -499,6 +514,7 @@ function showUndoToast(next: { kind: "hide" | "delete"; message: string; templat
 
 async function hideBuiltin(template: TeamRoleTemplate): Promise<void> {
   if (!template.builtin || template.id === "free" || submitting.value) return;
+  templateActionError.value = "";
   const wasSelected = selectedRoleId.value === template.id;
   const next = new Set(hiddenIds.value);
   next.add(template.id);
@@ -514,9 +530,11 @@ async function hideBuiltin(template: TeamRoleTemplate): Promise<void> {
     hiddenId: template.id,
     wasSelected,
   });
+  focusChipOrAdd(selectedRoleId.value);
 }
 
 function restoreBuiltins(): void {
+  templateActionError.value = "";
   hiddenIds.value = new Set();
   writeHiddenTemplateIds([]);
   undoToast.value = null;
@@ -524,19 +542,26 @@ function restoreBuiltins(): void {
     clearTimeout(undoTimer);
     undoTimer = null;
   }
-  if (!allTemplateIds().includes(selectedRoleId.value)) applySelectedRole("developer");
+  if (!orderedChips.value.some((chip) => chip.id === selectedRoleId.value)) applySelectedRole(visibleBuiltins.value[0]?.id ?? "free");
+  focusChipOrAdd(selectedRoleId.value);
 }
 
 async function deleteCustom(template: TeamRoleTemplate): Promise<void> {
   if (!props.scope || template.builtin || submitting.value) return;
+  templateActionError.value = "";
   const snapshot = { ...template };
   try {
-    await removeTeamTemplate(props.store, {
+    const result = await removeTeamTemplate(props.store, {
       instanceId: props.scope.instanceId,
       kind: "role",
       id: template.id,
     });
     if (disposed) return;
+    if (result?.removed === false) {
+      const missing = new Error(zh.value ? "角色模板已不存在。" : "This role template no longer exists.");
+      (missing as Error & { code?: string }).code = "team-role-template-not-found";
+      throw missing;
+    }
     serverTemplates.value = serverTemplates.value.filter((entry) => entry.id !== template.id);
     if (selectedRoleId.value === template.id) {
       const fallback = visibleBuiltins.value[0]?.id ?? "free";
@@ -547,9 +572,11 @@ async function deleteCustom(template: TeamRoleTemplate): Promise<void> {
       message: zh.value ? `已删除「${snapshot.name}」` : `Deleted “${snapshot.name}”`,
       template: snapshot,
     });
+    focusChipOrAdd(selectedRoleId.value);
   } catch (cause) {
     if (disposed) return;
-    error.value = teamRoleErrorText(cause, localeCode.value, tr("deleteFailed"));
+    templateActionError.value = teamRoleErrorText(cause, localeCode.value, tr("deleteFailed"));
+    focusChipOrAdd(selectedRoleId.value);
   }
 }
 
@@ -561,6 +588,7 @@ async function undoAction(): Promise<void> {
     clearTimeout(undoTimer);
     undoTimer = null;
   }
+  templateActionError.value = "";
   if (toast.kind === "hide") {
     const next = new Set(hiddenIds.value);
     if (toast.hiddenId) next.delete(toast.hiddenId);
@@ -571,6 +599,7 @@ async function undoAction(): Promise<void> {
       selectedRoleId.value = toast.hiddenId;
       persistDraft();
     }
+    focusChipOrAdd(selectedRoleId.value);
     return;
   }
   const snapshot = toast.template;
@@ -585,13 +614,16 @@ async function undoAction(): Promise<void> {
       readOnly: snapshot.readOnly,
     });
     if (disposed) return;
-    const saved = upsertReturnedTemplate(result, { ...snapshot, id: snapshot.id || `custom-${Date.now()}` });
-    appendTemplate({ ...saved, name: saved.name || snapshot.name, description: saved.description ?? snapshot.description, prompt: saved.prompt || snapshot.prompt, readOnly: saved.readOnly ?? snapshot.readOnly });
+    const saved = upsertReturnedTemplate(result);
+    if (!saved) throw missingTemplateResponse();
+    appendTemplate(saved);
     selectedRoleId.value = saved.id;
     persistDraft();
+    focusChipOrAdd(saved.id);
   } catch (cause) {
     if (disposed) return;
-    error.value = teamRoleErrorText(cause, localeCode.value, tr("restoreFailed"));
+    templateActionError.value = teamRoleErrorText(cause, localeCode.value, tr("restoreFailed"));
+    focusChipOrAdd(selectedRoleId.value);
   }
 }
 
@@ -753,6 +785,33 @@ function reorderOnClose(): void {
   writeTeamWorkerPrefs({ order });
 }
 
+async function applyPermissionMode(target: ThreadScope, resultThread: Thread | undefined): Promise<void> {
+  if (selectedReadOnly.value || permissionMode.value === "default" || !target.threadId) return;
+  if (typeof props.store.updateThread !== "function") return;
+  try {
+    let existing = resultThread ?? props.store.pane(target)?.thread ?? null;
+    if (!existing && typeof props.store.loadThread === "function") {
+      try {
+        existing = await props.store.loadThread(target);
+      } catch {
+        existing = null;
+      }
+    }
+    const currentSettings = existing?.settings && typeof existing.settings === "object" && !Array.isArray(existing.settings)
+      ? existing.settings
+      : {};
+    await props.store.updateThread(target, {
+      settings: { ...currentSettings, permissionMode: permissionMode.value } as ThreadUpdateDraft["settings"],
+      ...(typeof existing?.revision === "number" ? { expectedRevision: existing.revision } : {}),
+    });
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    permissionError.value = zh.value
+      ? `Worker 已创建，但权限模式未能保存：${message}`
+      : `The Worker was created, but its permission mode could not be saved: ${message}`;
+  }
+}
+
 async function submit(): Promise<void> {
   if (!props.scope || submitting.value || editorSaving.value) return;
   if (editorOpen.value) {
@@ -761,6 +820,7 @@ async function submit(): Promise<void> {
   }
   error.value = "";
   labelError.value = "";
+  permissionError.value = "";
   if (!isFree.value) {
     const exists = allTemplates.value.some((template) => template.id === selectedRoleId.value);
     if (!exists) {
@@ -792,13 +852,16 @@ async function submit(): Promise<void> {
         rolePrompt: template.prompt,
         readOnly: template.readOnly,
       };
+  const trimmedAgent = agent.value.trim();
+  const trimmedModel = model.value.trim();
+  const trimmedEffort = effort.value.trim();
   const basePayload = {
     instanceId: props.scope.instanceId,
     leadThreadId: props.scope.threadId,
     label,
-    agent: agent.value.trim(),
-    model: model.value.trim(),
-    effort: effort.value.trim(),
+    ...(trimmedAgent ? { agent: trimmedAgent } : {}),
+    ...(trimmedModel ? { model: trimmedModel } : {}),
+    ...(trimmedEffort ? { effort: trimmedEffort } : {}),
     ...roleFields,
   };
   const payloadKey = JSON.stringify(basePayload);
@@ -812,15 +875,17 @@ async function submit(): Promise<void> {
     const result = await createTeamMember(props.store, { ...basePayload, requestId });
     if (disposed) return;
     const member = result.member;
+    const target = {
+      instanceId: member.instanceId || props.scope.instanceId,
+      threadId: member.memberThreadId || result.thread?.id || "",
+    };
+    if (target.threadId) await applyPermissionMode(target, result.thread);
+    if (disposed) return;
     const initialTask = task.value.trim();
     let initialTaskSent = false;
     let initialTaskFailed = false;
     let initialTaskError = "";
     if (initialTask) {
-      const target = {
-        instanceId: member.instanceId || props.scope.instanceId,
-        threadId: member.memberThreadId || result.thread?.id || "",
-      };
       try {
         if (!target.threadId) throw new Error("Missing member thread");
         await props.store.send(target, { text: initialTask });
@@ -855,6 +920,7 @@ async function submit(): Promise<void> {
       initialTaskFailed,
       ...(initialTaskError ? { initialTaskError } : {}),
       ...(initialTaskFailed ? { restoredTask: initialTask } : {}),
+      ...(permissionError.value ? { permissionUpdateError: permissionError.value } : {}),
     });
   } catch (cause) {
     if (disposed) return;
@@ -926,8 +992,7 @@ onMounted(async () => {
     // A remembered/deleted role may only be known after the template list arrives.
     if (!orderedChips.value.some((chip) => chip.id === selectedRoleId.value)) {
       const fallback = visibleBuiltins.value[0]?.id ?? "free";
-      selectedRoleId.value = fallback;
-      if (!initializedDraft) task.value = defaultTaskForRole(fallback, localeCode.value);
+      applySelectedRole(fallback, { replaceTask: !initializedDraft });
     }
     if (initializedDraft) initializedDraft = null;
     persistDraft();
@@ -992,7 +1057,7 @@ onBeforeUnmount(() => {
             data-test="new-worker-close"
             :aria-label="tr('close')"
             :title="tr('close')"
-            :disabled="submitting"
+            :disabled="submitting || editorSaving"
             @click="requestClose"
           ><X :size="18" aria-hidden="true" /></button>
         </header>
@@ -1261,6 +1326,14 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+            <p v-if="templateActionError" class="nw-error" role="alert" data-test="new-worker-template-action-error">
+              {{ templateActionError }}
+            </p>
+
+            <p v-if="permissionError" class="nw-error" role="alert" data-test="new-worker-permission-error">
+              {{ permissionError }}
+            </p>
+
             <p v-if="error" class="nw-error nw-alert" role="alert" data-test="new-worker-error">
               <span>{{ error }}</span>
               <button
@@ -1397,6 +1470,8 @@ onBeforeUnmount(() => {
   display: inline-flex;
   min-height: 2.125rem;
   min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   align-items: center;
   justify-content: center;
   gap: 0.3125rem;
@@ -1411,6 +1486,7 @@ onBeforeUnmount(() => {
   cursor: pointer;
   transition: background-color var(--dur-micro) var(--ease), border-color var(--dur-micro) var(--ease), color var(--dur-micro) var(--ease);
 }
+.nw-chip > span { min-width: 0; max-width: 100%; overflow-wrap: anywhere; text-align: left; }
 .nw-chip:hover:not(:disabled) { background: var(--fill-hover); color: var(--fg); }
 .nw-chip.is-selected {
   border-color: var(--accent);

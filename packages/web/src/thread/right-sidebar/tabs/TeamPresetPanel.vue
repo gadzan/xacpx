@@ -122,7 +122,7 @@ async function loadPresets(): Promise<void> {
   try {
     const result = await listTeamTemplates(props.store, { instanceId: props.scope.instanceId });
     if (disposed || epoch !== loadEpoch) return;
-    serverTemplates.value = result.templates;
+    serverTemplates.value = result.roles;
     serverPresets.value = result.presets;
   } catch (cause) {
     if (disposed || epoch !== loadEpoch) return;
@@ -251,12 +251,17 @@ async function deletePreset(preset: TeamPreset): Promise<void> {
     slots: preset.slots.map((slot) => ({ ...slot })),
   };
   try {
-    await removeTeamTemplate(props.store, {
+    const result = await removeTeamTemplate(props.store, {
       instanceId: props.scope.instanceId,
       kind: "preset",
       id: preset.id,
     });
     if (disposed) return;
+    if (result?.removed === false) {
+      const missing = new Error(zh.value ? "团队预设已不存在。" : "This team preset no longer exists.");
+      (missing as Error & { code?: string }).code = "team-preset-not-found";
+      throw missing;
+    }
     serverPresets.value = serverPresets.value.filter((entry) => entry.id !== preset.id);
     if (selectedPresetId.value === preset.id) selectPreset("delivery-team");
     showUndoToast({
@@ -301,7 +306,8 @@ async function undoDelete(): Promise<void> {
       ? { ...snapshot, ...saved, builtin: false, readOnly: false }
       : { ...snapshot, builtin: false, readOnly: false };
     serverPresets.value = [...serverPresets.value.filter((entry) => entry.id !== restored.id), restored];
-    selectedPresetId.value = restored.id;
+    if (selectedPresetId.value === restored.id) selectedPresetId.value = "";
+    selectPreset(restored.id);
   } catch (cause) {
     if (disposed) return;
     actionError.value = errorText(cause);
@@ -622,7 +628,7 @@ onBeforeUnmount(() => {
 }
 .tp-preset-select:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .tp-preset-name-row { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 0.375rem; }
-.tp-preset-name-row strong { font-size: 0.8125rem; font-weight: 650; }
+.tp-preset-name-row strong { min-width: 0; max-width: 100%; overflow-wrap: anywhere; font-size: 0.8125rem; font-weight: 650; }
 .tp-badge {
   display: inline-flex;
   align-items: center;

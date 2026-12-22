@@ -12,7 +12,7 @@ import EmptyState from "../../thread/right-sidebar/EmptyState.vue";
 import { listTabKinds } from "../../thread/right-sidebar/registry";
 import { createThreadEngine } from "../../thread/store";
 import type { ThreadScope } from "../../thread/store";
-import { clearAllTeamWorkerDrafts } from "../../thread/team-role-storage";
+import { clearAllTeamWorkerDrafts, writeTeamWorkerPrefs } from "../../thread/team-role-storage";
 import {
   attachTeamMember,
   createTeamMember,
@@ -24,7 +24,7 @@ import {
   type TeamPreset,
   type TeamRoleTemplate,
 } from "../../thread/team-client";
-import { fakeClient, makeThread, makeWorkspace } from "./helpers";
+import { deferred, fakeClient, makeThread, makeWorkspace } from "./helpers";
 import { i18n } from "../../i18n";
 
 const LEAD_SCOPE: ThreadScope = { instanceId: "i1", threadId: "lead-1" };
@@ -97,11 +97,21 @@ function baseHandlers(overrides: Record<string, (input: unknown) => unknown> = {
       efforts: { available: ["low", "high"], current: "low", known: true },
       commands: {},
     }),
-    "team.templates.list": () => ({ templates: [CUSTOM_ROLE], presets: [CUSTOM_PRESET] }),
+    "team.templates.list": () => ({ roles: [CUSTOM_ROLE], presets: [CUSTOM_PRESET] }),
     "team.templates.mutate": (input: unknown) => {
       const body = input as Record<string, unknown>;
-      if (body.kind === "preset") return { preset: { ...CUSTOM_PRESET, id: "preset-new", ...body } };
-      return { template: { ...CUSTOM_ROLE, id: body.id ?? "custom-role-new", ...body, builtin: false } };
+      if (body.kind === "preset") return { preset: { ...CUSTOM_PRESET, id: body.id ?? "preset-new", ...body } };
+      return {
+        role: {
+          ...CUSTOM_ROLE,
+          id: body.id ?? "role-server-new",
+          name: String(body.name ?? CUSTOM_ROLE.name),
+          description: String(body.description ?? CUSTOM_ROLE.description),
+          prompt: String(body.prompt ?? CUSTOM_ROLE.prompt),
+          readOnly: body.readOnly === true,
+          builtin: false,
+        },
+      };
     },
     "team.templates.remove": () => ({ removed: true }),
     "team.members.create": (input: unknown) => {
@@ -203,7 +213,7 @@ describe("New Worker panel role templates", () => {
         name: `Role ${index + 2}`,
       })),
     ];
-    const { wrapper } = await mountWorker({ "team.templates.list": () => ({ templates, presets: [] }) });
+    const { wrapper } = await mountWorker({ "team.templates.list": () => ({ roles: templates, presets: [] }) });
     expect(el('[data-test="new-worker-template-add"]').hasAttribute("disabled")).toBe(true);
     expect(maybe('[data-test="new-worker-template-limit"]')?.textContent).toContain("12");
     expect(el('[data-test="new-worker-template-copy"]').hasAttribute("disabled")).toBe(true);
@@ -253,7 +263,7 @@ describe("New Worker panel role templates", () => {
     second.wrapper.unmount();
   });
 
-  it("copies a built-in into a custom template editor", async () => {
+  it("copies a built-in into a custom template editor and uses the server-returned role id", async () => {
     const { fake, wrapper } = await mountWorker();
     await click('[data-test="new-worker-template-copy"]');
     expect(el<HTMLInputElement>('[data-test="new-worker-template-name"]').value).toContain("Developer copy");
@@ -262,6 +272,164 @@ describe("New Worker panel role templates", () => {
     const input = fake.calls.find((call) => call.name === "team.templates.mutate")?.input as Record<string, unknown>;
     expect(input).toMatchObject({ kind: "role", name: "Developer copy" });
     expect(input).not.toHaveProperty("id");
+    expect(maybe('[data-test="new-worker-template-chip-role-server-new"]')).not.toBeNull();
+    expect(el('[data-test="new-worker-template-chip-role-server-new"]').getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(el('[data-test="new-worker-template-chip-role-server-new"]'));
+    wrapper.unmount();
+  });
+
+  it("surfaces template failures inline without faking ids or reusing the create retry action", async () => {
+    const missing = await mountWorker({ "team.templates.mutate": () => ({}) });
+    await click('[data-test="new-worker-template-copy"]');
+    await click('[data-test="new-worker-template-save"]');
+    expect(el('[data-test="new-worker-template-error"]').textContent).toContain("server returned no role template");
+    expect(maybe('[data-test="new-worker-template-chip-role-server-new"]')).toBeNull();
+    expect(maybe('[data-test="new-worker-retry"]')).toBeNull();
+    missing.wrapper.unmount();
+    document.body.innerHTML = "";
+    localStorage.clear();
+    clearAllTeamWorkerDrafts();
+
+    const missingDelete = await mountWorker({ "team.templates.remove": () => ({ removed: false }) });
+    await click('[data-test="new-worker-template-chip-custom-role-1"]');
+    await click('[data-test="new-worker-template-delete"]');
+    expect(el('[data-test="new-worker-template-action-error"]').textContent).toContain("no longer exists");
+    expect(maybe('[data-test="new-worker-retry"]')).toBeNull();
+    expect(maybe('[data-test="new-worker-error"]')).toBeNull();
+    expect(maybe('[data-test="new-worker-template-chip-custom-role-1"]')).not.toBeNull();
+    expect(maybe('[data-test="new-worker-undo-toast"]')).toBeNull();
+    expect(document.activeElement).toBe(el('[data-test="new-worker-template-chip-custom-role-1"]'));
+    missingDelete.wrapper.unmount();
+    document.body.innerHTML = "";
+    localStorage.clear();
+    clearAllTeamWorkerDrafts();
+
+    const failedDelete = await mountWorker({ "team.templates.remove": () => { throw new Error("delete offline"); } });
+    await click('[data-test="new-worker-template-chip-custom-role-1"]');
+    await click('[data-test="new-worker-template-delete"]');
+    expect(el('[data-test="new-worker-template-action-error"]').textContent).toContain("delete offline");
+    expect(maybe('[data-test="new-worker-retry"]')).toBeNull();
+    expect(maybe('[data-test="new-worker-template-chip-custom-role-1"]')).not.toBeNull();
+    expect(document.activeElement).toBe(el('[data-test="new-worker-template-chip-custom-role-1"]'));
+    failedDelete.wrapper.unmount();
+  });
+
+  it("keeps focus on a role chip after template save, delete, hide, restore and undo", async () => {
+    const { wrapper } = await mountWorker();
+    await click('[data-test="new-worker-template-add"]');
+    await setInput('[data-test="new-worker-template-name"]', "Release lead");
+    await setInput('[data-test="new-worker-template-prompt"]', "Lead the release.");
+    await click('[data-test="new-worker-template-save"]');
+    expect(document.activeElement).toBe(el('[data-test="new-worker-template-chip-role-server-new"]'));
+
+    await click('[data-test="new-worker-template-chip-custom-role-1"]');
+    await click('[data-test="new-worker-template-edit"]');
+    await setInput('[data-test="new-worker-template-name"]', "Release lead edited");
+    await click('[data-test="new-worker-template-save"]');
+    expect(document.activeElement).toBe(el('[data-test="new-worker-template-chip-custom-role-1"]'));
+
+    await click('[data-test="new-worker-template-delete"]');
+    expect(document.activeElement).toBe(el('[data-test="new-worker-template-chip-developer"]'));
+    await click('[data-test="new-worker-undo"]');
+    expect(document.activeElement).toBe(el('[data-test="new-worker-template-chip-role-server-new"]'));
+
+    await click('[data-test="new-worker-template-chip-developer"]');
+    await click('[data-test="new-worker-template-hide"]');
+    expect(document.activeElement).toBe(el('[data-test="new-worker-template-chip-reviewer"]'));
+    await click('[data-test="new-worker-undo"]');
+    expect(document.activeElement).toBe(el('[data-test="new-worker-template-chip-developer"]'));
+
+    await click('[data-test="new-worker-template-hide"]');
+    await click('[data-test="new-worker-restore-builtins"]');
+    expect(maybe('[data-test="new-worker-template-chip-developer"]')).not.toBeNull();
+    expect(document.activeElement).toBe(el('[data-test="new-worker-template-chip-reviewer"]'));
+    wrapper.unmount();
+  });
+
+  it("omits empty agent/model/effort fields from the create payload", async () => {
+    const { fake, wrapper } = await mountWorker({ "remote.agents.list": () => ({ agents: [] }) });
+    await click('[data-test="new-worker-create"]');
+    const input = fake.calls.find((call) => call.name === "team.members.create")?.input as Record<string, unknown>;
+    expect(input).toMatchObject({
+      instanceId: "i1",
+      leadThreadId: "lead-1",
+      roleTemplateId: "developer",
+      roleName: "Developer",
+      readOnly: false,
+    });
+    expect(input).not.toHaveProperty("agent");
+    expect(input).not.toHaveProperty("model");
+    expect(input).not.toHaveProperty("effort");
+    expect(input).toHaveProperty("requestId");
+    wrapper.unmount();
+  });
+
+  it("applies a non-default permission mode after creation and keeps the member when that update fails", async () => {
+    const updates: Array<Record<string, unknown>> = [];
+    const applied = await mountWorker({
+      "threads.update": (input: unknown) => {
+        updates.push(input as Record<string, unknown>);
+        return { thread: makeThread({ id: "member-new", settings: { permissionMode: "acceptEdits" } as never }) };
+      },
+    });
+    await click('[data-test="composer-permission-trigger"]');
+    el('[data-test="composer-permission-menu"] [data-test="permission-option"][data-permission-mode="acceptEdits"]').click();
+    await nextTick();
+    await click('[data-test="new-worker-create"]');
+    expect(updates).toHaveLength(1);
+    expect(updates[0]).toMatchObject({
+      instanceId: "i1",
+      threadId: "member-new",
+      settings: { permissionMode: "acceptEdits" },
+    });
+    expect(maybe('[data-test="new-worker-permission-error"]')).toBeNull();
+    expect(applied.wrapper.emitted("created")).toHaveLength(1);
+    applied.wrapper.unmount();
+    document.body.innerHTML = "";
+    localStorage.clear();
+    clearAllTeamWorkerDrafts();
+
+    const failed = await mountWorker({
+      "threads.update": () => { throw new Error("permission offline"); },
+    });
+    await click('[data-test="composer-permission-trigger"]');
+    el('[data-test="composer-permission-menu"] [data-test="permission-option"][data-permission-mode="acceptEdits"]').click();
+    await nextTick();
+    await click('[data-test="new-worker-create"]');
+    expect(failed.fake.calls.some((call) => call.name === "team.members.create")).toBe(true);
+    expect(failed.fake.calls.some((call) => call.name === "team.members.detach")).toBe(false);
+    expect(el('[data-test="new-worker-permission-error"]').textContent).toContain("permission offline");
+    expect(failed.wrapper.emitted("created")).toHaveLength(1);
+    failed.wrapper.unmount();
+    document.body.innerHTML = "";
+    localStorage.clear();
+    clearAllTeamWorkerDrafts();
+
+    const readonly = await mountWorker({
+      "threads.update": (input: unknown) => { updates.push(input as Record<string, unknown>); return { thread: makeThread({ id: "member-new" }) }; },
+    });
+    const before = updates.length;
+    await click('[data-test="new-worker-template-chip-reviewer"]');
+    await click('[data-test="new-worker-create"]');
+    expect(updates.length).toBe(before);
+    readonly.wrapper.unmount();
+  });
+
+  it("preserves a user-entered task when async template loading falls back to another role", async () => {
+    writeTeamWorkerPrefs({ lastRoleId: "missing-custom" });
+    const pending = deferred<{ roles: TeamRoleTemplate[]; presets: TeamPreset[] }>();
+    const { store } = makeStore({ "team.templates.list": () => pending.promise });
+    const wrapper = mount(NewWorkerPanel, {
+      attachTo: document.body,
+      props: { store, scope: LEAD_SCOPE, members: [], locale: "en" },
+    });
+    await nextTick();
+    await setInput('[data-test="new-worker-task"]', "My typed task");
+    pending.resolve({ roles: [], presets: [] });
+    await flushPromises();
+    await flushPromises();
+    expect(el<HTMLTextAreaElement>('[data-test="new-worker-task"]').value).toBe("My typed task");
+    expect(el('[data-test="new-worker-template-chip-developer"]').getAttribute("aria-checked")).toBe("true");
     wrapper.unmount();
   });
 
@@ -288,9 +456,9 @@ describe("New Worker panel role templates", () => {
       leadThreadId: "lead-1",
       label: "Solo",
       agent: "codex",
-      model: "",
-      effort: "",
     });
+    expect(create?.input).not.toHaveProperty("model");
+    expect(create?.input).not.toHaveProperty("effort");
     expect(create?.input).not.toHaveProperty("roleTemplateId");
     expect(create?.input).not.toHaveProperty("roleName");
     expect(create?.input).not.toHaveProperty("rolePrompt");
@@ -510,6 +678,31 @@ describe("Team presets panel", () => {
     });
     wrapper.unmount();
   });
+
+  it("resets creation results when undo restores a deleted preset", async () => {
+    const { store } = makeStore();
+    const wrapper = mount(TeamPresetPanel, { attachTo: document.body, props: { store, scope: LEAD_SCOPE, locale: "en" } });
+    await flushPromises();
+    await click('[data-test="team-preset-create"]');
+    expect(maybe('[data-test="team-preset-results"]')).not.toBeNull();
+    await click('[data-test="team-preset-delete-custom-preset-1"]');
+    await click('[data-test="team-preset-undo"]');
+    expect(el('[data-test="team-preset-card-preset-new"]').getAttribute("aria-pressed")).toBe("true");
+    expect(maybe('[data-test="team-preset-results"]')).toBeNull();
+    expect(maybe('[data-test="team-preset-create"]')).not.toBeNull();
+    wrapper.unmount();
+  });
+
+  it("keeps a preset when remove reports removed false", async () => {
+    const { store } = makeStore({ "team.templates.remove": () => ({ removed: false }) });
+    const wrapper = mount(TeamPresetPanel, { attachTo: document.body, props: { store, scope: LEAD_SCOPE, locale: "en" } });
+    await flushPromises();
+    await click('[data-test="team-preset-delete-custom-preset-1"]');
+    expect(maybe('[data-test="team-preset-card-custom-preset-1"]')).not.toBeNull();
+    expect(el('[data-test="team-preset-error"]').textContent).toContain("no longer exists");
+    expect(maybe('[data-test="team-preset-undo-toast"]')).toBeNull();
+    wrapper.unmount();
+  });
 });
 
 describe("Save team as template panel", () => {
@@ -548,7 +741,7 @@ describe("Save team as template panel", () => {
 
   it("disables saving at 12 custom presets and shows duplicate names", async () => {
     const presets = Array.from({ length: 12 }, (_, index) => ({ ...CUSTOM_PRESET, id: `p-${index}`, name: `Preset ${index}` }));
-    const { store } = makeStore({ "team.templates.list": () => ({ templates: [], presets }) });
+    const { store } = makeStore({ "team.templates.list": () => ({ roles: [], presets }) });
     const limited = mount(SaveTeamTemplatePanel, {
       attachTo: document.body,
       props: { store, scope: LEAD_SCOPE, members: [MEMBER], locale: "en" },
@@ -567,6 +760,36 @@ describe("Save team as template panel", () => {
     await setInput('[data-test="team-save-name"]', "Preset 0");
     expect(el('[data-test="team-save-name-error"]').textContent).toContain("already exists");
     open.unmount();
+  });
+
+  it("loads unopened role member threads before saving preset slots", async () => {
+    const { fake, store } = makeStore({
+      "threads.get": (input: unknown) => ({
+        thread: makeThread({
+          id: (input as { threadId: string }).threadId,
+          workspaceId: "w1",
+          switchTarget: { agent: "codex", model: "gpt-5", effort: "high" },
+        }),
+      }),
+    });
+    const wrapper = mount(SaveTeamTemplatePanel, {
+      attachTo: document.body,
+      props: { store, scope: LEAD_SCOPE, members: [MEMBER], locale: "en" },
+    });
+    await flushPromises();
+    await flushPromises();
+    expect(fake.calls.some((call) => call.name === "threads.get" && (call.input as { threadId: string }).threadId === "m1")).toBe(true);
+    await click('[data-test="team-save-submit"]');
+    const mutate = fake.calls.find((call) => call.name === "team.templates.mutate");
+    const slots = (mutate?.input as { slots: Array<Record<string, unknown>> }).slots;
+    expect(slots[0]).toMatchObject({
+      roleTemplateId: "developer",
+      roleName: "Developer",
+      agent: "codex",
+      model: "gpt-5",
+      effort: "high",
+    });
+    wrapper.unmount();
   });
 });
 
@@ -602,6 +825,30 @@ describe("Member role dialog and metadata", () => {
     returnFocus.remove();
   });
 
+  it("shows custom role positioning loaded from the roles response", async () => {
+    const custom = {
+      ...CUSTOM_ROLE,
+      id: "custom-role-1",
+      name: "Release manager",
+      description: "Coordinates releases across teams.",
+    };
+    const { store } = makeStore({ "team.templates.list": () => ({ roles: [custom], presets: [] }) });
+    store.ensurePane({ instanceId: "i1", threadId: "m1" }).thread = makeThread({ id: "m1", workspaceId: "w1" });
+    const wrapper = mount(TeamMemberRoleDialog, {
+      attachTo: document.body,
+      props: {
+        store,
+        scope: { instanceId: "i1", threadId: "m1" },
+        member: { ...MEMBER, roleTemplateId: "custom-role-1", roleName: "Release manager", readOnly: false },
+        locale: "en",
+      },
+    });
+    await flushPromises();
+    expect(el('[data-test="team-member-role-info-positioning"]').textContent).toBe("Coordinates releases across teams.");
+    expect(el('[data-test="team-member-role-info-readonly"]').textContent).toContain("Writable");
+    wrapper.unmount();
+  });
+
   it("uses the Chinese boundary wording when locale is zh-CN", async () => {
     const { store } = makeStore();
     store.ensurePane({ instanceId: "i1", threadId: "m1" }).thread = makeThread({ id: "m1", workspaceId: "w1" });
@@ -625,7 +872,7 @@ describe("Member role dialog and metadata", () => {
 describe("team role template RPC wrappers", () => {
   it("sends Phase 1 role fields, requestId and template RPC payloads with relay routing", async () => {
     const calls: Array<{ name: string; input: unknown; routing?: unknown }> = [];
-    let listResponse: unknown = { roleTemplates: [CUSTOM_ROLE], teamPresets: [CUSTOM_PRESET] };
+    let listResponse: unknown = { roles: [CUSTOM_ROLE], presets: [CUSTOM_PRESET] };
     const store = {
       isConfirmedRelay: () => true,
       rpc: vi.fn(async (name: string, input: unknown, routing?: unknown) => {
@@ -635,7 +882,7 @@ describe("team role template RPC wrappers", () => {
       }),
     } as never;
     const list = await listTeamTemplates(store, { instanceId: "i1" });
-    expect(list).toEqual({ templates: [CUSTOM_ROLE], presets: [CUSTOM_PRESET] });
+    expect(list).toEqual({ roles: [CUSTOM_ROLE], presets: [CUSTOM_PRESET] });
     expect(calls[0]).toEqual({
       name: TEAM_TEMPLATE_RPCS.list,
       input: { instanceId: "i1" },
@@ -727,8 +974,8 @@ describe("team role template RPC wrappers", () => {
     await removeTeamTemplate(store, { instanceId: "i1", kind: "preset", id: "p1" });
     expect(calls[5]!.input).toEqual({ instanceId: "i1", kind: "preset", id: "p1" });
     expect(calls.slice(1).every((call) => JSON.stringify(call.routing) === JSON.stringify({ instanceId: "i1" }))).toBe(true);
-    listResponse = { templates: [], presets: [] };
-    expect(await listTeamTemplates(store, { instanceId: "i1" })).toEqual({ templates: [], presets: [] });
+    listResponse = { roles: [], presets: [] };
+    expect(await listTeamTemplates(store, { instanceId: "i1" })).toEqual({ roles: [], presets: [] });
   });
 });
 
@@ -780,6 +1027,12 @@ describe("team role template UI contracts", () => {
     expect(newWorker).toContain("min-height: 48px");
     expect(newWorker).toContain("env(safe-area-inset-bottom");
     expect(newWorker).toContain("min-height: 44px;");
+    expect(newWorker).toContain(':disabled="submitting || editorSaving"');
+    expect(newWorker).toMatch(/\.nw-chip \{[^}]*max-width: 100%;[^}]*overflow-wrap: anywhere;/s);
+    const presetPanel = read("thread/right-sidebar/tabs/TeamPresetPanel.vue");
+    expect(presetPanel).toMatch(/\.tp-preset-name-row strong \{[^}]*max-width: 100%;[^}]*overflow-wrap: anywhere;/s);
+    const en = read("i18n/messages/en.ts");
+    expect(en).toContain("The template is saved on this instance; when used, members still follow the current Lead's workspace.");
     for (const file of [
       "thread/right-sidebar/tabs/NewWorkerPanel.vue",
       "thread/right-sidebar/tabs/TeamPresetPanel.vue",

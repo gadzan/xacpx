@@ -1,4 +1,11 @@
-import type { TeamPreset, TeamPresetSlot, TeamRoleTemplate } from "./team-client";
+import type { ThreadEngine } from "./store";
+import {
+  listTeamTemplates,
+  type TeamMember,
+  type TeamPreset,
+  type TeamPresetSlot,
+  type TeamRoleTemplate,
+} from "./team-client";
 
 export const BUILTIN_ROLE_TEMPLATE_IDS = ["developer", "reviewer", "tester", "designer", "researcher"] as const;
 export type BuiltinRoleTemplateId = typeof BUILTIN_ROLE_TEMPLATE_IDS[number];
@@ -276,4 +283,49 @@ export function defaultTaskForRole(roleId: string | null | undefined, locale: st
     return zh ? "请为当前改动设计并运行测试，并回报结果。" : "Design and run tests for the current changes, and report the results.";
   }
   return "";
+}
+
+/** Rebuild the role snapshot an attach call needs to restore a detached member.
+ * Built-ins come from the local immutable definitions; custom roles resolve
+ * their prompt from the current template table. A deleted custom template is
+ * an explicit error so undo never silently downgrades to an unconstrained role. */
+export async function attachRoleSnapshotForMember(
+  store: ThreadEngine,
+  member: Pick<TeamMember, "instanceId" | "roleTemplateId" | "roleName" | "readOnly">,
+  locale: string | undefined,
+): Promise<{ roleTemplateId?: string; roleName?: string; rolePrompt?: string; readOnly?: boolean }> {
+  const roleTemplateId = member.roleTemplateId?.trim() ?? "";
+  const roleName = member.roleName?.trim() ?? "";
+  if (!roleTemplateId && !roleName) return {};
+  let serverTemplates: TeamRoleTemplate[] = [];
+  if (roleTemplateId && !isBuiltinRoleTemplateId(roleTemplateId)) {
+    try {
+      const result = await listTeamTemplates(store, { instanceId: member.instanceId });
+      serverTemplates = result.roles;
+    } catch {
+      // Built-ins still resolve locally; a missing custom template falls through to the explicit error below.
+    }
+  }
+  const merged = mergeRoleTemplates(locale, serverTemplates);
+  const template = (roleTemplateId
+    ? merged.all.find((entry) => entry.id === roleTemplateId)
+    : undefined)
+    ?? (roleName
+      ? merged.all.find((entry) => entry.name.trim().toLowerCase() === roleName.toLowerCase())
+      : undefined);
+  const prompt = template?.prompt?.trim() ?? "";
+  if (!prompt) {
+    const error = new Error(isZhLocale(locale)
+      ? "原角色模板已删除，无法还原该成员的角色约束。"
+      : "The original role template was deleted, so this member's role constraint cannot be restored.");
+    (error as Error & { code?: string }).code = "team-role-template-not-found";
+    throw error;
+  }
+  const resolvedName = roleName || template?.name || "";
+  return {
+    ...(roleTemplateId ? { roleTemplateId } : {}),
+    ...(resolvedName ? { roleName: resolvedName } : {}),
+    rolePrompt: prompt,
+    readOnly: member.readOnly === true,
+  };
 }

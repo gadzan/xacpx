@@ -45,7 +45,8 @@ export interface TeamMemberDetachedPayload {
   member: TeamMember;
   leadScope: ThreadScope;
   memberScope: ThreadScope;
-  undo: () => Promise<void>;
+  /** Reattaches the member and resolves with the server's authoritative row. */
+  undo: () => Promise<TeamMember>;
 }
 
 /**

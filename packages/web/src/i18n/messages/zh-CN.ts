@@ -2069,7 +2069,7 @@ export default {
       saving: "保存中…",
       saveFailed: "无法保存团队模板。",
       loadFailed: "无法加载团队模板。",
-      workspaceHint: "使用该模板时仍会沿用当前工作区。",
+      workspaceHint: "模板保存在当前实例，使用时仍会沿用当前 Lead 的工作区。",
       cancel: "取消",
     },
     roleInfo: {

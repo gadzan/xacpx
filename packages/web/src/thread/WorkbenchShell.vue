@@ -67,6 +67,7 @@ import {
   type TeamMember,
   type TeamMemberState,
 } from "./team-client";
+import { attachRoleSnapshotForMember } from "./team-role-templates";
 import { avatarForThread as teamAvatarForThread } from "../lib/bot-avatar-state";
 import CenterTabStrip from "../components/CenterTabStrip.vue";
 import WindowTabStrip, { type WindowTabItem } from "../components/WindowTabStrip.vue";
@@ -1849,6 +1850,7 @@ function onNewWorkerCreated(payload: {
   initialTaskFailed: boolean;
   initialTaskError?: string;
   restoredTask?: string;
+  permissionUpdateError?: string;
 }): void {
   newWorkerPanelOpen.value = false;
   panelReturnFocus = null;
@@ -1874,6 +1876,9 @@ function onNewWorkerCreated(payload: {
     openMobileMemberLayer(member.memberThreadId);
   } else {
     tabId = openTeamMemberTab(member, { focus: false, activate: true });
+  }
+  if (payload.permissionUpdateError) {
+    pluginHost.toast(payload.permissionUpdateError, { tone: "error", duration: 6_000 });
   }
   if (payload.initialTaskFailed) {
     focusTeamMemberComposer(member.memberThreadId, { pending: true });
@@ -2046,7 +2051,7 @@ function onTeamMemberDetached(payload: {
   member: TeamMember;
   leadScope: ThreadScope;
   memberScope: ThreadScope;
-  undo: () => Promise<void>;
+  undo: () => Promise<TeamMember>;
 }): void {
   const pending = pendingDetachTab && pendingDetachTab.key === scopeKey(payload.leadScope)
     && pendingDetachTab.state.memberThreadId === payload.member.memberThreadId
@@ -2077,9 +2082,20 @@ function onTeamMemberDetached(payload: {
     action: {
       label: ui("撤销", "Undo"),
       run: () => {
-        void payload.undo().then(() => {
-          upsertTeamMember(payload.member);
-          const restoredTabId = restoreTeamMemberTab(tabToRestore, { activate: true });
+        void payload.undo().then((member) => {
+          upsertTeamMember(member);
+          const restoredTabId = restoreTeamMemberTab({
+            ...tabToRestore,
+            title: member.label,
+            state: {
+              ...tabToRestore.state,
+              leadThreadId: payload.leadScope.threadId,
+              memberThreadId: member.memberThreadId,
+              instanceId: member.instanceId,
+              kind: member.kind,
+              label: member.label,
+            },
+          }, { activate: true });
           void refreshTeamContext({ quiet: true });
           void nextTick(() => {
             const tab = Array.from(document.querySelectorAll<HTMLElement>('[data-test="right-sidebar-tab"]'))
@@ -2288,18 +2304,21 @@ async function performMobileDetach(member: TeamMember, stopActiveTurn: boolean):
       action: {
         label: ui("撤销", "Undo"),
         run: () => {
-          void attachTeamMember(store, {
-            instanceId: lead.instanceId,
-            leadThreadId: lead.threadId,
-            memberThreadId: member.memberThreadId,
-            label: member.label,
-          }).then(() => {
-            upsertTeamMember(member);
-            void refreshTeamContext({ quiet: true });
-            if (isMobile.value) openMobileMemberLayer(member.memberThreadId);
-          }).catch((error) => {
-            pluginHost.toast(error instanceof Error ? error.message : String(error), { tone: "error", duration: 6_000 });
-          });
+          void attachRoleSnapshotForMember(store, member, activeLocale.value)
+            .then((roleSnapshot) => attachTeamMember(store, {
+              instanceId: lead.instanceId,
+              leadThreadId: lead.threadId,
+              memberThreadId: member.memberThreadId,
+              label: member.label,
+              ...roleSnapshot,
+            }))
+            .then((result) => {
+              upsertTeamMember(result.member);
+              void refreshTeamContext({ quiet: true });
+              if (isMobile.value) openMobileMemberLayer(result.member.memberThreadId);
+            }).catch((error) => {
+              pluginHost.toast(error instanceof Error ? error.message : String(error), { tone: "error", duration: 6_000 });
+            });
         },
       },
     });

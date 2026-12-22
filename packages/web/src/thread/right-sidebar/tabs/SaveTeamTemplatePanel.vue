@@ -158,15 +158,39 @@ watch([name, nameTouched], () => {
   error.value = "";
 });
 
+async function loadMissingMemberThreads(): Promise<void> {
+  if (typeof props.store.loadThread !== "function") return;
+  const seen = new Set<string>();
+  const scopes: ThreadScope[] = [];
+  for (const member of props.members) {
+    if (member.kind !== "worker" || !member.roleName?.trim()) continue;
+    const scope = { instanceId: member.instanceId, threadId: member.memberThreadId };
+    const key = `${scope.instanceId}:${scope.threadId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (!props.store.pane(scope)?.thread) scopes.push(scope);
+  }
+  await Promise.all(scopes.map(async (scope) => {
+    try {
+      await props.store.loadThread(scope);
+    } catch {
+      // Keep whatever runtime fields are already available when a member thread cannot be read.
+    }
+  }));
+}
+
 async function load(): Promise<void> {
   if (!props.scope) return;
   const epoch = ++loadEpoch;
   loading.value = true;
   loadError.value = "";
   try {
-    const result = await listTeamTemplates(props.store, { instanceId: props.scope.instanceId });
+    const [result] = await Promise.all([
+      listTeamTemplates(props.store, { instanceId: props.scope.instanceId }),
+      loadMissingMemberThreads(),
+    ]);
     if (disposed || epoch !== loadEpoch) return;
-    serverTemplates.value = result.templates;
+    serverTemplates.value = result.roles;
     serverPresets.value = result.presets;
   } catch (cause) {
     if (disposed || epoch !== loadEpoch) return;
@@ -202,6 +226,7 @@ async function submit(): Promise<void> {
     error.value = tr("limit");
     return;
   }
+  await loadMissingMemberThreads();
   if (!slots.value.length) {
     error.value = tr("noSlots");
     return;

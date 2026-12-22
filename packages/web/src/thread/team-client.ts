@@ -64,13 +64,15 @@ export interface TeamTemplatesListInput {
 }
 
 export interface TeamTemplatesListResult {
-  templates: TeamRoleTemplate[];
+  roles: TeamRoleTemplate[];
   presets: TeamPreset[];
 }
 
+/** Backward-compatible aliases for older daemons/tests. */
 export interface TeamTemplatesSenseResult {
-  templates?: TeamRoleTemplate[];
+  roles?: TeamRoleTemplate[];
   presets?: TeamPreset[];
+  templates?: TeamRoleTemplate[];
   roleTemplates?: TeamRoleTemplate[];
   teamPresets?: TeamPreset[];
 }
@@ -99,9 +101,11 @@ export type TeamPresetMutateInput = {
 export type TeamTemplateMutateInput = TeamRoleTemplateMutateInput | TeamPresetMutateInput;
 
 export interface TeamTemplateMutateResult {
+  role?: TeamRoleTemplate;
+  preset?: TeamPreset;
+  /** Backward-compatible aliases for older daemons/tests. */
   template?: TeamRoleTemplate;
   roleTemplate?: TeamRoleTemplate;
-  preset?: TeamPreset;
   teamPreset?: TeamPreset;
   templates?: TeamRoleTemplate[];
   presets?: TeamPreset[];
@@ -114,7 +118,7 @@ export interface TeamTemplateRemoveInput {
 }
 
 export interface TeamTemplateRemoveResult {
-  removed?: boolean;
+  removed: boolean;
 }
 
 export type TeamMemberKind = "worker" | "partner";
@@ -386,12 +390,14 @@ export function listTeamTemplates(store: ThreadEngine, input: TeamTemplatesListI
 export function normalizeTeamTemplatesResult(
   result: TeamTemplatesListResult | TeamTemplatesSenseResult | null | undefined,
 ): TeamTemplatesListResult {
-  if (!result) return { templates: [], presets: [] };
+  if (!result) return { roles: [], presets: [] };
   const raw = result as TeamTemplatesSenseResult;
   return {
-    templates: Array.isArray(raw.templates)
-      ? raw.templates
-      : Array.isArray(raw.roleTemplates) ? raw.roleTemplates : [],
+    roles: Array.isArray(raw.roles)
+      ? raw.roles
+      : Array.isArray(raw.templates)
+        ? raw.templates
+        : Array.isArray(raw.roleTemplates) ? raw.roleTemplates : [],
     presets: Array.isArray(raw.presets)
       ? raw.presets
       : Array.isArray(raw.teamPresets) ? raw.teamPresets : [],

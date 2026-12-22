@@ -19,6 +19,7 @@ import {
   type TeamMemberState,
 } from "../../team-client";
 import type { TeamMemberDetachedPayload } from "../types";
+import { attachRoleSnapshotForMember } from "../../team-role-templates";
 import TeamMemberStatusIcon from "../TeamMemberStatusIcon.vue";
 import TeamMemberDetachDialog from "./TeamMemberDetachDialog.vue";
 import TeamMemberRoleDialog from "./TeamMemberRoleDialog.vue";
@@ -313,12 +314,15 @@ async function performDetach(stopActiveTurn: boolean): Promise<boolean> {
       leadScope: leadTarget,
       memberScope: memberTarget,
       undo: async () => {
-        await attachTeamMember(props.store, {
+        const roleSnapshot = await attachRoleSnapshotForMember(props.store, target, localeCode.value);
+        const result = await attachTeamMember(props.store, {
           instanceId: target.instanceId,
           leadThreadId: leadTarget.threadId,
           memberThreadId: target.memberThreadId,
           label: target.label,
+          ...roleSnapshot,
         });
+        return result.member;
       },
     });
     return true;

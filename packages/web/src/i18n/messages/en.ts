@@ -2076,7 +2076,7 @@ export default {
       saving: "Saving…",
       saveFailed: "Could not save the team template.",
       loadFailed: "Could not load team templates.",
-      workspaceHint: "The saved template stays in this workspace when it is used.",
+      workspaceHint: "The template is saved on this instance; when used, members still follow the current Lead's workspace.",
       cancel: "Cancel",
     },
     roleInfo: {
