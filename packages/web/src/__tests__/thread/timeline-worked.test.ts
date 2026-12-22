@@ -286,6 +286,7 @@ describe("worked-time surface", () => {
     expect(divider.attributes("aria-controls")).toBeUndefined();
     expect(replyRow.get('[data-test="timeline-worked-label"]').text()).toBe("已工作 1 分 23 秒");
     expect(replyRow.get('[data-test="timeline-work-process"]').isVisible()).toBe(false);
+    expect(replyRow.get('[data-test="timeline-work-process"]').attributes("inert")).toBeDefined();
     expect(replyRow.get(".timeline-agent-message").isVisible()).toBe(true);
     expect(replyRow.get(".timeline-agent-message").text()).toBe("Final answer.");
 
@@ -294,6 +295,7 @@ describe("worked-time surface", () => {
     expect(divider.attributes("aria-controls")).toMatch(/^thread-timeline-process-.+-event-t1-4$/);
     expect(replyRow.find(`#${divider.attributes("aria-controls")}`).exists()).toBe(true);
     expect(replyRow.get('[data-test="timeline-work-process"]').isVisible()).toBe(true);
+    expect(replyRow.get('[data-test="timeline-work-process"]').attributes("inert")).toBeUndefined();
     expect(replyRow.find('[data-part="reasoning"]').exists()).toBe(true);
     expect(replyRow.find('[data-part="tools"]').exists()).toBe(true);
     expect(replyRow.get(".timeline-agent-message").isVisible()).toBe(true);
@@ -301,6 +303,7 @@ describe("worked-time surface", () => {
     await divider.trigger("click");
     expect(divider.attributes("aria-expanded")).toBe("false");
     expect(replyRow.get('[data-test="timeline-work-process"]').isVisible()).toBe(false);
+    expect(replyRow.get('[data-test="timeline-work-process"]').attributes("inert")).toBeDefined();
     expect(divider.attributes("aria-controls")).toBeUndefined();
     expect(replyRow.get(".timeline-agent-message").isVisible()).toBe(true);
   });
@@ -440,15 +443,35 @@ describe("worked-time surface", () => {
     expect(clearIntervalSpy).toHaveBeenCalled();
   });
 
-  it("keeps the worked chrome hairline-thin, tabular, motion-guarded, and safe at narrow widths", () => {
+  it("keeps the worked chrome left-aligned, quiet, tabular, motion-guarded, and safe at narrow widths", () => {
     const source = readFileSync(`${process.cwd()}/src/thread/ThreadTimeline.vue`, "utf8");
-    expect(source).toContain("height: 1px;");
-    expect(source).toContain("background: var(--hairline);");
+    expect(source).not.toContain(".timeline-work-divider::before");
+    expect(source).not.toContain(".timeline-work-divider::after");
+    expect(source).toMatch(/\.timeline-work-divider \{[\s\S]*?display: inline-flex;[\s\S]*?width: fit-content;[\s\S]*?max-width: 100%;[\s\S]*?text-align: left;/);
+    expect(source).toContain("padding: 0.25rem 0.5rem;");
+    expect(source).toContain("border-radius: 0.375rem;");
+    expect(source).toContain("background: color-mix(in srgb, var(--fg) 5%, transparent);");
+    expect(source).toContain("color: var(--fg);");
+    expect(source).not.toMatch(/\.timeline-work-divider[^}]*box-shadow/);
     expect(source).toContain("font-variant-numeric: tabular-nums;");
     expect(source).toContain(".timeline-work-chevron.is-expanded { transform: rotate(180deg); }");
-    expect(source).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\.timeline-work-chevron \{ transition: none; \}/);
+    expect(source).toContain("timeline-work-fold-enter-active");
+    expect(source).toContain('name="timeline-work-fold"');
+    expect(source).toMatch(/\.timeline-work-process \{[^}]*width: 100%;[^}]*min-width: 0;[^}]*max-width: 100%;/s);
+    expect(source).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\.timeline-work-chevron \{ transition: none; \}[\s\S]*?\.timeline-work-fold-enter-active/);
     expect(source).toContain("flex-wrap: wrap;");
     expect(source).toContain("min-height: 2.75rem;");
+    expect(source).not.toContain("-mx-");
+  });
+
+  it("tweens the outer work fold by grid row height and compacts it on mobile", () => {
+    const source = readFileSync(`${process.cwd()}/src/thread/ThreadTimeline.vue`, "utf8");
+    expect(source).toMatch(/\.timeline-work-process \{[^}]*display: grid;[^}]*grid-template-rows: 1fr;/s);
+    expect(source).toContain("grid-template-rows: 0fr");
+    expect(source).toMatch(/\.timeline-work-fold-inner \{[^}]*min-height: 0;[^}]*overflow: hidden;/s);
+    expect(source).toContain("grid-template-rows var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1))");
+    expect(source).toContain(":inert=\"processExpanded(row) ? undefined : true\"");
+    expect(source).toMatch(/@media \(max-width: 640px\) \{\s*\.timeline-work-divider \{[^}]*min-height: 2rem;[^}]*padding: 0\.25rem 0\.5rem;\s*\}[^}]*\.timeline-work-process :deep\(\.turn-parts\) \{[^}]*gap: 0\.1875rem;/s);
   });
 });
 

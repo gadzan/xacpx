@@ -1775,7 +1775,7 @@ onBeforeUnmount(() => {
                 <template v-if="partsRowHasDivider(row)">
                   <button
                     type="button"
-                    class="timeline-work-divider"
+                    class="timeline-work-divider hover:bg-fg/5"
                     :class="{ 'is-live': workedForRow(row)?.running === true }"
                     data-test="timeline-work-divider"
                     :data-state="workedForRow(row)?.running ? 'running' : 'completed'"
@@ -1787,14 +1787,20 @@ onBeforeUnmount(() => {
                     <span class="timeline-work-divider-label" data-test="timeline-worked-label">{{ workedLabelForRow(row) }}</span>
                     <ChevronDown :size="13" class="timeline-work-chevron" :class="{ 'is-expanded': processExpanded(row) }" aria-hidden="true" />
                   </button>
-                  <div
-                    v-show="processExpanded(row)"
-                    :id="`${processRegionId}-${row.event.id}`"
-                    class="timeline-work-process"
-                    data-test="timeline-work-process"
-                  >
-                    <TurnParts :parts="splitRowParts(row.parts ?? []).work" />
-                  </div>
+                  <Transition name="timeline-work-fold">
+                    <div
+                      v-show="processExpanded(row)"
+                      :id="`${processRegionId}-${row.event.id}`"
+                      class="timeline-work-process"
+                      data-test="timeline-work-process"
+                      :inert="processExpanded(row) ? undefined : true"
+                      :aria-hidden="processExpanded(row) ? undefined : 'true'"
+                    >
+                      <div class="timeline-work-fold-inner">
+                        <TurnParts :parts="splitRowParts(row.parts ?? []).work" />
+                      </div>
+                    </div>
+                  </Transition>
                   <div class="timeline-agent-body" data-test="timeline-agent-body">
                     <TurnParts :parts="rowReplyParts(row)" />
                   </div>
@@ -1815,7 +1821,7 @@ onBeforeUnmount(() => {
                 <template v-if="rowWorkParts(row).length">
                   <button
                     type="button"
-                    class="timeline-work-divider"
+                    class="timeline-work-divider hover:bg-fg/5"
                     :class="{ 'is-live': workedForRow(row)?.running === true }"
                     data-test="timeline-work-divider"
                     :data-state="workedForRow(row)?.running ? 'running' : 'completed'"
@@ -1827,21 +1833,26 @@ onBeforeUnmount(() => {
                     <span class="timeline-work-divider-label" data-test="timeline-worked-label">{{ workedLabelForRow(row) }}</span>
                     <ChevronDown :size="13" class="timeline-work-chevron" :class="{ 'is-expanded': processExpanded(row) }" aria-hidden="true" />
                   </button>
-                  <PluginSlot
-                    v-show="processExpanded(row)"
-                    name="trace"
-                    message
-                    :context="contextFor(row.events?.[0] ?? row.event)"
-                  >
+                  <Transition name="timeline-work-fold">
                     <div
                       v-show="processExpanded(row)"
                       :id="`${processRegionId}-${row.event.id}`"
                       class="timeline-work-process"
                       data-test="timeline-work-process"
+                      :inert="processExpanded(row) ? undefined : true"
+                      :aria-hidden="processExpanded(row) ? undefined : 'true'"
                     >
-                      <TurnParts :parts="rowWorkParts(row)" />
+                      <div class="timeline-work-fold-inner">
+                        <PluginSlot
+                          name="trace"
+                          message
+                          :context="contextFor(row.events?.[0] ?? row.event)"
+                        >
+                          <TurnParts :parts="rowWorkParts(row)" />
+                        </PluginSlot>
+                      </div>
                     </div>
-                  </PluginSlot>
+                  </Transition>
                 </template>
                 <div v-if="rowReplyParts(row).length" class="timeline-agent-body" data-test="timeline-agent-body">
                   <TurnParts :parts="rowReplyParts(row)" />
@@ -2261,14 +2272,15 @@ onBeforeUnmount(() => {
   .thread-event-retry { transition: none; }
 }
 .timeline-work-divider {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
-  width: 100%;
+  gap: 0.375rem;
+  width: fit-content;
+  max-width: 100%;
   min-width: 0;
-  min-height: 1.5rem;
+  min-height: 1.75rem;
   margin: 0;
-  padding: 0.125rem 0;
+  padding: 0.25rem 0.5rem;
   border: 0;
   border-radius: 0.375rem;
   background: transparent;
@@ -2277,29 +2289,24 @@ onBeforeUnmount(() => {
   font-size: 0.75rem;
   line-height: 1.4;
   font-variant-numeric: tabular-nums;
-  text-align: center;
+  text-align: left;
   cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
-  transition: color 120ms ease;
+  transition: color 120ms ease, background-color 120ms ease;
 }
-.timeline-work-divider::before,
-.timeline-work-divider::after {
-  content: "";
-  flex: 1 1 0;
-  min-width: 0;
-  height: 1px;
-  background: var(--hairline);
+.timeline-work-divider:hover {
+  color: var(--fg);
+  background: color-mix(in srgb, var(--fg) 5%, transparent);
 }
-.timeline-work-divider:hover { color: var(--fg); }
 .timeline-work-divider:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent);
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 .timeline-work-divider-label {
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 82%;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2310,7 +2317,30 @@ onBeforeUnmount(() => {
   transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .timeline-work-chevron.is-expanded { transform: rotate(180deg); }
-.timeline-work-process { min-width: 0; }
+.timeline-work-process {
+  display: grid;
+  grid-template-rows: 1fr;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+.timeline-work-fold-inner {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+.timeline-work-fold-enter-active,
+.timeline-work-fold-leave-active {
+  overflow: hidden;
+  transition: grid-template-rows var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), opacity var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+  transform-origin: top left;
+}
+.timeline-work-fold-enter-from,
+.timeline-work-fold-leave-to {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
 .timeline-agent-body { min-width: 0; }
 .timeline-work-live {
   display: flex;
@@ -2398,6 +2428,15 @@ onBeforeUnmount(() => {
   }
   .conversation-row.items-end .timeline-meta-actions {
     margin-left: 0;
+  }
+}
+@media (max-width: 640px) {
+  .timeline-work-divider {
+    min-height: 2rem;
+    padding: 0.25rem 0.5rem;
+  }
+  .timeline-work-process :deep(.turn-parts) {
+    gap: 0.1875rem;
   }
 }
 .thread-event-payload {
@@ -2528,6 +2567,8 @@ button.timeline-scheduler-origin:focus-visible { outline: none; box-shadow: 0 0 
   .timeline-user-toggle { transition: none; }
   .timeline-work-divider { transition: none; }
   .timeline-work-chevron { transition: none; }
+  .timeline-work-fold-enter-active,
+  .timeline-work-fold-leave-active { transition: none; }
 }
 
 .timeline-from-lead {
