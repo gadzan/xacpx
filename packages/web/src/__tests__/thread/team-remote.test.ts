@@ -41,7 +41,9 @@ import {
   clearAllTeamWorkerDrafts,
   clearRolePermissionPreference,
   readTeamRolePrefs,
+  readTeamWorkerDraft,
   rememberSuccessfulWorker,
+  teamWorkerScopeKey,
 } from "../../thread/team-role-storage";
 import { teamRoleErrorText } from "../../thread/team-role-templates";
 import { resetRightSidebarStore, rightSidebarSession } from "../../thread/right-sidebar";
@@ -93,6 +95,13 @@ async function settle(): Promise<void> {
   await flushPromises();
   await new Promise((resolve) => setTimeout(resolve, 20));
   await flushPromises();
+}
+
+async function setInput(selector: string, value: string): Promise<void> {
+  const input = el<HTMLInputElement | HTMLTextAreaElement>(selector);
+  input.value = value;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await nextTick();
 }
 
 function baseHandlers(overrides: Record<string, (input: unknown, routing?: unknown) => unknown> = {}) {
@@ -279,18 +288,14 @@ describe("team remote helpers and storage", () => {
     expect(isTeamMultiMachine(unsupportedOnly.store, "i1")).toBe(true);
   });
 
-  it("describes local, supported, unsupported, disabled, and offline machines with localized reasons", async () => {
-    const disabledInstance = {
-      ...makeRuntimeStatus("i5", { name: "Locked", capabilities: ["team.remote.v1"] }),
-      teamRemoteDisabled: true,
-    };
+  it("describes local, supported, capability-disabled, and offline machines with honest neutral reasons", async () => {
     const { store } = makeStore({
       instances: [
         makeRuntimeStatus("i1", { name: "Lead Mac", capabilities: ["team.remote.v1"] }),
         makeRuntimeStatus("i2", { name: "Build Box", capabilities: ["team.remote.v1"] }),
         makeRuntimeStatus("i3", { name: "Old Mac", capabilities: [] }),
         makeRuntimeStatus("i4", { name: "Sleepy", online: false, capabilities: ["team.remote.v1"] }),
-        disabledInstance,
+        makeRuntimeStatus("i5", { name: "Locked", capabilities: [] }),
       ],
     });
     await store.ensureHostMode();
@@ -301,12 +306,13 @@ describe("team remote helpers and storage", () => {
     expect(choices[1]).toMatchObject({ disabled: false, reason: "" });
     expect(choices[2]).toMatchObject({ disabled: true, reason: "unsupported" });
     expect(choices[3]).toMatchObject({ disabled: true, reason: "offline" });
-    expect(choices[4]).toMatchObject({ disabled: true, reason: "disabled" });
+    expect(choices[4]).toMatchObject({ disabled: true, reason: "unsupported" });
     expect(machineDisplayName(choices[0], "i1", "en")).toBe("Lead Mac (This machine)");
     expect(machineDisplayName(choices[0], "i1", "zh-CN")).toBe("Lead Mac（本机）");
     expect(machineDisplayName(undefined, "i9", "en")).toBe("i9");
     expect(teamRemoteReasonText("offline", "en")).toBe("Offline");
-    expect(teamRemoteReasonText("unsupported", "zh-CN")).toContain("版本不支持");
+    expect(teamRemoteReasonText("unsupported", "zh-CN")).toContain("未启用跨设备团队或版本不支持");
+    expect(teamRemoteReasonText("unsupported", "en")).toContain("Cross-device team disabled or update required");
     expect(teamRemoteReasonText("disabled", "zh-CN")).toContain("未启用");
     expect(teamMachineChoice(store, "i1", "i2", "en")?.name).toBe("Build Box");
   });
@@ -428,11 +434,19 @@ describe("team remote helpers and storage", () => {
       "team-remote-unsupported",
       "team-remote-no-workspace",
       "team-remote-workspace-required",
+      "team-workspace-unavailable",
+      "team-instance-mismatch",
     ]) {
       const error = Object.assign(new Error(code), { code });
       expect(teamRoleErrorText(error, "en")).not.toContain(code);
       expect(teamRoleErrorText(error, "zh-CN")).not.toContain(code);
     }
+    expect(teamRoleErrorText(Object.assign(new Error("x"), { code: "team-workspace-unavailable" }), "en"))
+      .toContain("workspace is unavailable");
+    expect(teamRoleErrorText(Object.assign(new Error("x"), { code: "team-instance-mismatch" }), "en"))
+      .toContain("does not match this instance");
+    expect(teamRoleErrorText(Object.assign(new Error("x"), { code: "team-remote-unsupported" }), "en"))
+      .toBe("Cross-device team disabled or update required on the target machine.");
     rememberSuccessfulWorker({
       roleId: "developer",
       order: ["developer"],
@@ -498,10 +512,7 @@ describe("New Worker cross-device flow", () => {
   });
 
   it("shows the machine selector with disabled reasons and loads remote agents and a forced workspace", async () => {
-    const disabled = {
-      ...makeRuntimeStatus("i5", { name: "Locked", capabilities: ["team.remote.v1"] }),
-      teamRemoteDisabled: true,
-    };
+    const disabled = makeRuntimeStatus("i5", { name: "Locked", capabilities: [] });
     const agents = deferred<{ agents: Array<Record<string, unknown>> }>();
     const workspaces = deferred<{ workspaces: ReturnType<typeof makeWorkspace>[] }>();
     const { fake, wrapper } = await mountWorker({
@@ -524,11 +535,11 @@ describe("New Worker cross-device flow", () => {
     await click('[data-test="new-worker-machine"]');
     expect(el('[data-test="new-worker-machine-option-i2"]').hasAttribute("disabled")).toBe(false);
     expect(el('[data-test="new-worker-machine-option-i3"]').hasAttribute("disabled")).toBe(true);
-    expect(el('[data-test="new-worker-machine-option-i3"]').textContent).toContain("Update required");
+    expect(el('[data-test="new-worker-machine-option-i3"]').textContent).toContain("Cross-device team disabled or update required");
     expect(el('[data-test="new-worker-machine-option-i4"]').hasAttribute("disabled")).toBe(true);
     expect(el('[data-test="new-worker-machine-option-i4"]').textContent).toContain("Offline");
     expect(el('[data-test="new-worker-machine-option-i5"]').hasAttribute("disabled")).toBe(true);
-    expect(el('[data-test="new-worker-machine-option-i5"]').textContent).toContain("disabled");
+    expect(el('[data-test="new-worker-machine-option-i5"]').textContent).toContain("Cross-device team disabled or update required");
     await mousedown('[data-test="new-worker-machine-option-i2"]');
     expect(el('[data-test="new-worker-machine"]').textContent).toContain("Build Box");
     expect(el('[data-test="new-worker-remote-loading"]')).toBeTruthy();
@@ -799,6 +810,217 @@ describe("New Worker cross-device flow", () => {
     expect(el('[data-test="new-worker-workspace-select"]').getAttribute("data-selected")).toBe("remote-w2");
     expect(el('[data-test="new-worker-create"]').hasAttribute("disabled")).toBe(false);
     wrapper.unmount();
+  });
+
+  function remoteDraftHandlers() {
+    return {
+      "remote.agents.list": (input: unknown) => {
+        const target = (input as { executionInstanceId: string }).executionInstanceId;
+        if (target === "i2") return { agents: [{ name: "claude", driver: "claude", configured: true, installed: true }] };
+        return { agents: [{ name: "codex", driver: "codex", configured: true, installed: true }] };
+      },
+      "workspaces.list": (input: unknown) => {
+        const body = input as { executionInstanceId?: string };
+        if (body.executionInstanceId === "i2") {
+          return { workspaces: [makeWorkspace("wa", { name: "Alpha" }), makeWorkspace("wb", { name: "Beta" })] };
+        }
+        return { workspaces: [makeWorkspace("w1", { name: "Repo One" })] };
+      },
+      "runtime.models.get": (input: unknown) => {
+        const body = input as { executionInstanceId?: string };
+        if (body.executionInstanceId === "i2") {
+          return { models: [{ modelId: "remote-model", name: "Remote Model" }] };
+        }
+        return { models: [{ modelId: "local-model", name: "Local Model" }] };
+      },
+      "runtime.capabilities.get": (input: unknown) => {
+        const body = input as { executionInstanceId?: string };
+        return {
+          models: [{ modelId: "remote-model", name: "Remote Model" }],
+          efforts: { available: ["low", "high"], current: "low", known: true },
+          commands: {},
+        };
+      },
+    };
+  }
+
+  it("restores a remote draft's target, workspace, model, effort, and task and creates remotely", async () => {
+    const first = await mountWorker({ instances: MULTI_INSTANCES, overrides: remoteDraftHandlers() });
+    await click('[data-test="new-worker-machine"]');
+    await mousedown('[data-test="new-worker-machine-option-i2"]');
+    await flushPromises();
+    await click('[data-test="new-worker-workspace-select"]');
+    const beta = Array.from(document.querySelectorAll<HTMLElement>('[data-test="new-worker-workspace-option"]'))
+      .find((entry) => entry.textContent?.includes("Beta"));
+    expect(beta).toBeTruthy();
+    beta!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+    await nextTick();
+    await flushPromises();
+    await flushPromises();
+    expect(el('[data-test="new-worker-workspace-select"]').getAttribute("data-selected")).toBe("wb");
+    await setInput('[data-test="new-worker-model"]', "remote-model");
+    await click('[data-test="new-worker-effort"]');
+    el('[data-test="new-worker-effort-option"][data-value="high"]')
+      .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    await nextTick();
+    await setInput('[data-test="new-worker-task"]', "Remote draft task");
+    expect(readTeamWorkerDraft(teamWorkerScopeKey("i1", "lead-1"))).toMatchObject({
+      targetInstanceId: "i2",
+      remoteWorkspaceId: "wb",
+      agent: "claude",
+      model: "remote-model",
+      effort: "high",
+      task: "Remote draft task",
+    });
+    await click('[data-test="new-worker-close"]');
+    expect(first.wrapper.emitted("close")).toBeTruthy();
+    first.wrapper.unmount();
+    document.body.innerHTML = "";
+
+    const second = await mountWorker({ instances: MULTI_INSTANCES, overrides: remoteDraftHandlers() });
+    await settle();
+    await settle();
+    expect(el('[data-test="new-worker-machine"]').textContent).toContain("Build Box");
+    expect(el('[data-test="new-worker-workspace-select"]').getAttribute("data-selected")).toBe("wb");
+    expect(el<HTMLInputElement>('[data-test="new-worker-agent"]').value).toBe("claude");
+    expect(el<HTMLInputElement>('[data-test="new-worker-model"]').value).toBe("remote-model");
+    expect(el('[data-test="new-worker-effort"]').textContent).toContain("high");
+    expect(el<HTMLTextAreaElement>('[data-test="new-worker-task"]').value).toBe("Remote draft task");
+    expect(el('[data-test="new-worker-create"]').hasAttribute("disabled")).toBe(false);
+    await click('[data-test="new-worker-create"]');
+    await flushPromises();
+    const creates = second.fake.calls.filter((call) => call.name === "team.members.create");
+    expect(creates).toHaveLength(1);
+    expect(creates[0]!.input).toMatchObject({
+      instanceId: "i1",
+      leadThreadId: "lead-1",
+      memberInstanceId: "i2",
+      workspaceId: "wb",
+      agent: "claude",
+      model: "remote-model",
+      effort: "high",
+    });
+    expect(second.fake.calls.find((call) => call.name === "turns.send")?.input).toMatchObject({
+      instanceId: "i2",
+      text: "Remote draft task",
+    });
+    second.wrapper.unmount();
+  });
+
+  it("keeps an offline remote draft target selected and fail-closed on reopen", async () => {
+    const onlineWorkspaces = () => ({ workspaces: [makeWorkspace("remote-w2", { name: "Remote Repo" })] });
+    const first = await mountWorker({
+      instances: MULTI_INSTANCES,
+      overrides: {
+        ...remoteDraftHandlers(),
+        "workspaces.list": (input) => {
+          const body = input as { executionInstanceId?: string };
+          if (body.executionInstanceId === "i2") return onlineWorkspaces();
+          return { workspaces: [makeWorkspace("w1", { name: "Repo One" })] };
+        },
+      },
+    });
+    await click('[data-test="new-worker-machine"]');
+    await mousedown('[data-test="new-worker-machine-option-i2"]');
+    await flushPromises();
+    await flushPromises();
+    await setInput('[data-test="new-worker-task"]', "Offline draft task");
+    expect(el('[data-test="new-worker-workspace-select"]').getAttribute("data-selected")).toBe("remote-w2");
+    await click('[data-test="new-worker-close"]');
+    first.wrapper.unmount();
+    document.body.innerHTML = "";
+
+    const offlineInstances = [
+      makeRuntimeStatus("i1", { name: "Lead Mac", capabilities: ["team.remote.v1"] }),
+      makeRuntimeStatus("i2", { name: "Build Box", online: false, capabilities: ["team.remote.v1"] }),
+      makeRuntimeStatus("i3", { name: "Other Online", capabilities: ["team.remote.v1"] }),
+    ];
+    const second = await mountWorker({
+      instances: offlineInstances,
+      overrides: {
+        ...remoteDraftHandlers(),
+        "workspaces.list": (input) => {
+          const body = input as { executionInstanceId?: string };
+          if (body.executionInstanceId === "i2") return onlineWorkspaces();
+          return { workspaces: [makeWorkspace("w1", { name: "Repo One" })] };
+        },
+      },
+    });
+    await settle();
+    await settle();
+    expect(el('[data-test="new-worker-machine"]').textContent).toContain("Build Box");
+    expect(el('[data-test="new-worker-machine-error"]').textContent).toContain("offline");
+    expect(maybe('[data-test="new-worker-workspace-field"]')).toBeNull();
+    expect(maybe('[data-test="new-worker-workspace"]')).toBeNull();
+    expect(el('[data-test="new-worker-create"]').hasAttribute("disabled")).toBe(true);
+    expect(el<HTMLInputElement>('[data-test="new-worker-agent"]').value).not.toBe("codex");
+    expect(second.fake.calls.some((call) => call.name === "remote.agents.list"
+      && (call.input as { executionInstanceId: string }).executionInstanceId === "i2")).toBe(false);
+    expect(second.fake.calls.some((call) => call.name === "workspaces.list"
+      && (call.input as { executionInstanceId?: string }).executionInstanceId === "i2")).toBe(false);
+    expect(second.fake.calls.some((call) => call.name === "team.members.create")).toBe(false);
+    await click('[data-test="new-worker-close"]');
+    expect(readTeamWorkerDraft(teamWorkerScopeKey("i1", "lead-1"))).toMatchObject({
+      targetInstanceId: "i2",
+      remoteWorkspaceId: "remote-w2",
+    });
+    second.wrapper.unmount();
+  });
+
+  it("fails closed when a restored remote workspace no longer exists and lets the user choose another", async () => {
+    const first = await mountWorker({
+      instances: MULTI_INSTANCES,
+      overrides: {
+        ...remoteDraftHandlers(),
+        "workspaces.list": (input) => {
+          const body = input as { executionInstanceId?: string };
+          if (body.executionInstanceId === "i2") {
+            return { workspaces: [makeWorkspace("remote-w2", { name: "Remote Repo" })] };
+          }
+          return { workspaces: [makeWorkspace("w1", { name: "Repo One" })] };
+        },
+      },
+    });
+    await click('[data-test="new-worker-machine"]');
+    await mousedown('[data-test="new-worker-machine-option-i2"]');
+    await flushPromises();
+    await flushPromises();
+    expect(el('[data-test="new-worker-workspace-select"]').getAttribute("data-selected")).toBe("remote-w2");
+    await setInput('[data-test="new-worker-task"]', "Missing workspace draft");
+    await click('[data-test="new-worker-close"]');
+    first.wrapper.unmount();
+    document.body.innerHTML = "";
+
+    const second = await mountWorker({
+      instances: MULTI_INSTANCES,
+      overrides: {
+        ...remoteDraftHandlers(),
+        "workspaces.list": (input) => {
+          const body = input as { executionInstanceId?: string };
+          if (body.executionInstanceId === "i2") {
+            return { workspaces: [makeWorkspace("remote-new", { name: "New Repo" })] };
+          }
+          return { workspaces: [makeWorkspace("w1", { name: "Repo One" })] };
+        },
+      },
+    });
+    await settle();
+    await settle();
+    expect(el('[data-test="new-worker-machine"]').textContent).toContain("Build Box");
+    expect(el('[data-test="new-worker-workspace-select"]').getAttribute("data-selected")).toBe("");
+    expect(el('[data-test="new-worker-workspace-missing"]').textContent).toContain("no longer exists");
+    expect(el('[data-test="new-worker-create"]').hasAttribute("disabled")).toBe(true);
+    await click('[data-test="new-worker-workspace-select"]');
+    const replacement = Array.from(document.querySelectorAll<HTMLElement>('[data-test="new-worker-workspace-option"]'))
+      .find((entry) => entry.textContent?.includes("New Repo"));
+    expect(replacement).toBeTruthy();
+    replacement!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+    await nextTick();
+    await flushPromises();
+    expect(maybe('[data-test="new-worker-workspace-missing"]')).toBeNull();
+    expect(el('[data-test="new-worker-workspace-select"]').getAttribute("data-selected")).toBe("remote-new");
+    expect(el('[data-test="new-worker-create"]').hasAttribute("disabled")).toBe(false);
+    second.wrapper.unmount();
   });
 
   it("restores role preferences per role and per target machine", async () => {
@@ -1325,6 +1547,137 @@ describe("cross-device team presets", () => {
     wrapper.unmount();
   });
 
+  it("preserves a manually selected remote workspace when the Lead workspace name resolves late", async () => {
+    const preset: TeamPreset = {
+      ...remotePreset,
+      slots: [remotePreset.slots[1]!],
+    };
+    const { store, wrapper } = await mountPresets({
+      instances: MULTI_INSTANCES,
+      overrides: {
+        "workspaces.list": (input) => {
+          const body = input as { executionInstanceId?: string };
+          if (body.executionInstanceId === "i2") {
+            return { workspaces: [makeWorkspace("wa", { name: "Alpha" }), makeWorkspace("wb", { name: "Beta" })] };
+          }
+          return { workspaces: [makeWorkspace("w1", { name: "Repo One" })] };
+        },
+      },
+    }, preset);
+    expect(el('[data-test="team-preset-remote-workspace-i2"]').getAttribute("data-selected")).toBe("");
+    await click('[data-test="team-preset-remote-workspace-i2"]');
+    const beta = Array.from(document.querySelectorAll<HTMLElement>('[data-test="team-preset-remote-workspace-option-i2"]'))
+      .find((entry) => entry.textContent?.includes("Beta"));
+    expect(beta).toBeTruthy();
+    beta!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+    await nextTick();
+    await flushPromises();
+    expect(el('[data-test="team-preset-remote-workspace-i2"]').getAttribute("data-selected")).toBe("wb");
+
+    // The Lead workspace name resolves later to "Alpha"; the manual Beta pick must survive.
+    store.data.workspaces.i1 = [makeWorkspace("w1", { name: "Alpha" })];
+    await nextTick();
+    await flushPromises();
+    await settle();
+    expect(el('[data-test="team-preset-remote-workspace-i2"]').getAttribute("data-selected")).toBe("wb");
+    wrapper.unmount();
+  });
+
+  it("reports a workspace reload failure instead of a false no-workspace error", async () => {
+    let calls = 0;
+    const { fake, store, wrapper } = await mountPresets({
+      instances: MULTI_INSTANCES,
+      overrides: {
+        "workspaces.list": (input) => {
+          const body = input as { executionInstanceId?: string };
+          if (body.executionInstanceId === "i2") {
+            calls += 1;
+            if (calls === 1) return { workspaces: [makeWorkspace("wa", { name: "Alpha" })] };
+            return Promise.reject(new Error("workspace refresh failed"));
+          }
+          return { workspaces: [makeWorkspace("w1", { name: "Repo One" })] };
+        },
+      },
+    }, {
+      ...remotePreset,
+      slots: [remotePreset.slots[1]!],
+    });
+    expect(calls).toBe(1);
+    expect(el('[data-test="team-preset-remote-workspace-name-i2"]').textContent).toContain("Alpha");
+    store.data.workspaces.i1 = [makeWorkspace("w1", { name: "Beta" })];
+    await nextTick();
+    await flushPromises();
+    await settle();
+    expect(calls).toBe(2);
+    expect(el('[data-test="team-preset-remote-error-i2"]').textContent).toContain("workspace refresh failed");
+    await click('[data-test="team-preset-create"]');
+    await flushPromises();
+    expect(fake.calls.some((call) => call.name === "team.members.create")).toBe(false);
+    const failed = el('[data-test="team-preset-result-error-0"]').textContent ?? "";
+    expect(failed).toContain("workspace refresh failed");
+    expect(failed).not.toContain("no available workspace");
+    wrapper.unmount();
+  });
+
+  it("skips remote workspace refresh while a preset creation batch is running", async () => {
+    const gate = deferred<{ member: TeamMember; thread: ReturnType<typeof makeThread> }>();
+    let workspaceCalls = 0;
+    const createInputs: Array<Record<string, unknown>> = [];
+    const { store, wrapper } = await mountPresets({
+      instances: MULTI_INSTANCES,
+      overrides: {
+        "workspaces.list": (input) => {
+          const body = input as { executionInstanceId?: string };
+          if (body.executionInstanceId === "i2") {
+            workspaceCalls += 1;
+            return { workspaces: [makeWorkspace("wa", { name: "Alpha" }), makeWorkspace("wb", { name: "Beta" })] };
+          }
+          return { workspaces: [makeWorkspace("w1", { name: "Repo One" })] };
+        },
+        "team.members.create": (input) => {
+          createInputs.push(input as Record<string, unknown>);
+          return gate.promise;
+        },
+      },
+    }, {
+      ...remotePreset,
+      slots: [remotePreset.slots[1]!],
+    });
+    await click('[data-test="team-preset-remote-workspace-i2"]');
+    const beta = Array.from(document.querySelectorAll<HTMLElement>('[data-test="team-preset-remote-workspace-option-i2"]'))
+      .find((entry) => entry.textContent?.includes("Beta"));
+    beta!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+    await nextTick();
+    await flushPromises();
+    expect(workspaceCalls).toBe(1);
+    expect(el('[data-test="team-preset-remote-workspace-i2"]').getAttribute("data-selected")).toBe("wb");
+
+    await click('[data-test="team-preset-create"]');
+    expect(createInputs).toHaveLength(1);
+    store.data.workspaces.i1 = [makeWorkspace("w1", { name: "Alpha" })];
+    await nextTick();
+    await flushPromises();
+    await settle();
+    expect(workspaceCalls).toBe(1);
+    expect(el('[data-test="team-preset-remote-workspace-i2"]').getAttribute("data-selected")).toBe("wb");
+
+    gate.resolve({
+      member: {
+        ...MEMBER,
+        id: "tm-running",
+        memberInstanceId: "i2",
+        memberThreadId: "member-running",
+        label: "Remote Dev",
+      },
+      thread: makeThread({ id: "member-running", title: "Remote Dev" }),
+    });
+    await flushPromises();
+    await flushPromises();
+    expect(el('[data-test="team-preset-result-success-0"]')).toBeTruthy();
+    expect(createInputs[0]).toMatchObject({ memberInstanceId: "i2", workspaceId: "wb" });
+    wrapper.unmount();
+  });
+
   it("shows no device UI in single-machine mode", async () => {
     const singlePreset: TeamPreset = {
       ...remotePreset,
@@ -1497,6 +1850,76 @@ describe("remote member panes, role info, save template, and toast identity", ()
     await settle();
     expect(el('[data-test="team-member-error"]').textContent).toContain("remote rpc exploded");
     failed.unmount();
+  });
+
+  it("auto-retries a failed remote member load when its target machine comes online and offers manual retry", async () => {
+    let fail = true;
+    const offlineInstances = [
+      makeRuntimeStatus("i1", { name: "Lead Mac", capabilities: ["team.remote.v1"] }),
+      makeRuntimeStatus("i2", { name: "Build Box", online: false, capabilities: ["team.remote.v1"] }),
+      makeRuntimeStatus("i3", { name: "Other Online", capabilities: ["team.remote.v1"] }),
+    ];
+    const { fake, store } = makeStore({
+      instances: offlineInstances,
+      overrides: {
+        "threads.get": (input) => {
+          const body = input as { instanceId?: string; threadId: string };
+          if (body.instanceId === "i2") {
+            if (fail) return Promise.reject(new Error("target offline"));
+            return {
+              thread: makeThread({
+                id: body.threadId,
+                title: "Recovered Ada",
+                workspaceId: "w2",
+              }),
+            };
+          }
+          return { thread: makeThread({ id: body.threadId, title: "Lead One", workspaceId: "w1" }) };
+        },
+      },
+    });
+    await store.ensureHostMode();
+    const wrapper = mount(TeamMemberTabBody, {
+      attachTo: document.body,
+      props: {
+        store,
+        scope: LEAD_SCOPE,
+        tabId: "tab-offline-retry",
+        active: true,
+        locale: "en",
+        member: remoteMember(),
+      },
+    });
+    await settle();
+    await settle();
+    const threadCalls = () => fake.calls.filter((call) => call.name === "threads.get"
+      && (call.input as { instanceId?: string }).instanceId === "i2").length;
+    expect(maybe('[data-test="team-member-offline"]')).toBeTruthy();
+    expect(el('[data-test="team-member-error"]').textContent).toContain("target offline");
+    expect(el('[data-test="team-member-retry"]')).toBeTruthy();
+    const before = threadCalls();
+    await click('[data-test="team-member-retry"]');
+    await settle();
+    await settle();
+    expect(threadCalls()).toBe(before + 1);
+    expect(el('[data-test="team-member-error"]').textContent).toContain("target offline");
+
+    fail = false;
+    store.data.remoteInstances = [
+      makeRuntimeStatus("i1", { name: "Lead Mac", capabilities: ["team.remote.v1"] }),
+      makeRuntimeStatus("i2", { name: "Build Box", capabilities: ["team.remote.v1"] }),
+      makeRuntimeStatus("i3", { name: "Other Online", capabilities: ["team.remote.v1"] }),
+    ];
+    await nextTick();
+    await settle();
+    await settle();
+    expect(threadCalls()).toBeGreaterThanOrEqual(before + 2);
+    expect(maybe('[data-test="team-member-error"]')).toBeNull();
+    expect(maybe('[data-test="team-member-offline"]')).toBeNull();
+    expect(maybe('[data-test="team-member-machine-offline"]')).toBeNull();
+    expect(maybe('[data-test="team-member-unavailable"]')).toBeNull();
+    expect(store.pane({ instanceId: "i2", threadId: "shared-1" })?.thread?.title).toBe("Recovered Ada");
+    wrapper.unmount();
   });
 
   it("shows machine context in the role dialog only in multi-machine mode", async () => {
@@ -1725,6 +2148,11 @@ describe("remote member panes, role info, save template, and toast identity", ()
 
 describe("WorkbenchShell cross-device team identity", () => {
   it("keeps two remote members with the same thread id distinct in tabs and restores the correct scope", async () => {
+    // Contract edge: thread ids are unique per machine, not globally, so the
+    // same memberThreadId can appear on different machines and across Lead
+    // conversations. Even when both rows are attached to one Lead, identity
+    // and restoration must use the full `${memberInstanceId}:${memberThreadId}`
+    // composite key instead of the bare thread id.
     const memberI2: TeamMember = {
       ...MEMBER,
       id: "tm-i2",

@@ -79,15 +79,9 @@ export function teamMachineChoices(
     seen.add(instance.instanceId);
     const online = instance.online === true;
     const capabilities = Array.isArray(instance.capabilities) ? instance.capabilities : [];
-    const extra = instance as { teamRemoteDisabled?: boolean; remoteTeamDisabled?: boolean };
-    const explicitlyDisabled = extra.teamRemoteDisabled === true
-      || extra.remoteTeamDisabled === true
-      || capabilities.includes("team.remote.disabled")
-      || capabilities.includes("team-remote-disabled");
-    const supported = capabilities.includes(TEAM_REMOTE_CAPABILITY) && !explicitlyDisabled;
+    const supported = capabilities.includes(TEAM_REMOTE_CAPABILITY);
     let reason: TeamMachineDisabledReason = "";
     if (!online) reason = "offline";
-    else if (explicitlyDisabled) reason = "disabled";
     else if (!supported) reason = "unsupported";
     choices.push({
       instanceId: instance.instanceId,
@@ -125,7 +119,9 @@ export function teamRemoteReasonText(reason: TeamMachineDisabledReason, locale: 
   const zh = isZhLocale(locale);
   if (reason === "offline") return zh ? "离线" : "Offline";
   if (reason === "disabled") return zh ? "未启用跨设备团队" : "Cross-device teams disabled";
-  if (reason === "unsupported") return zh ? "版本不支持，请更新" : "Update required";
+  if (reason === "unsupported") {
+    return zh ? "未启用跨设备团队或版本不支持" : "Cross-device team disabled or update required";
+  }
   return "";
 }
 
@@ -164,6 +160,10 @@ export function remoteWorkspaceErrorMessage(
   if (!choice) return zh ? "目标机器不可用。" : "The target machine is unavailable.";
   if (choice.reason === "offline") return zh ? "目标机器离线，无法创建成员。" : "The target machine is offline; the member cannot be created.";
   if (choice.reason === "disabled") return zh ? "目标机器未启用跨设备团队。" : "Cross-device teams are disabled on the target machine.";
-  if (choice.reason === "unsupported") return zh ? "目标机器版本不支持跨设备团队。" : "The target machine's version does not support cross-device teams.";
+  if (choice.reason === "unsupported") {
+    return zh
+      ? "目标机器未启用跨设备团队或版本不支持。"
+      : "Cross-device team disabled or update required on the target machine.";
+  }
   return "";
 }

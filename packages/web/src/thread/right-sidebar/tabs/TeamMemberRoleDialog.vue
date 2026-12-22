@@ -8,7 +8,7 @@ import {
   type TeamMember,
   type TeamRoleTemplate,
 } from "../../team-client";
-import { isZhLocale, mergeRoleTemplates } from "../../team-role-templates";
+import { isZhLocale, mergeRoleTemplates, teamRoleErrorText } from "../../team-role-templates";
 import {
   isTeamMultiMachine,
   machineDisplayName,
@@ -144,7 +144,7 @@ onMounted(async () => {
     try {
       await props.store.loadThread(props.scope);
     } catch (cause) {
-      if (!disposed && memberIsRemote.value) loadError.value = rpcMessage(cause);
+      if (!disposed && memberIsRemote.value) loadError.value = teamRoleErrorText(cause, localeCode.value, rpcMessage(cause));
     }
   }
   if (props.scope && teamInstanceId.value && typeof props.store.loadInstanceWorkspaces === "function") {
@@ -155,7 +155,9 @@ onMounted(async () => {
       );
     } catch (cause) {
       // Fall back to the workspace id when the name cannot be loaded.
-      if (!disposed && memberIsRemote.value && !loadError.value) loadError.value = rpcMessage(cause);
+      if (!disposed && memberIsRemote.value && !loadError.value) {
+        loadError.value = teamRoleErrorText(cause, localeCode.value, rpcMessage(cause));
+      }
     }
   }
 });
