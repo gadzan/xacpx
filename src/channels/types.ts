@@ -1,4 +1,4 @@
-import type { RealtimeEvent } from "@ganglion/xacpx-relay-protocol";
+import type { RealtimeEvent, TeamRemoteHost, TeamRemoteTransport } from "@ganglion/xacpx-relay-protocol";
 import type {
   ConversationPolicyPromptPayload,
   ConversationPromptPayload,
@@ -288,6 +288,10 @@ export interface ChannelStartInput {
   sessionResources?: SessionResourceCatalog;
   /** B-side remote execution host constructed by the daemon. Optional for old plugins. */
   remoteAgentHost?: RemoteAgentHost;
+  /** B-side remote team host (team.remote.v1). Optional for old plugins. */
+  teamRemoteHost?: TeamRemoteHost;
+  /** Explicit opt-in for the narrow same-account remote team link. Defaults to false. */
+  teamRemoteEnabled?: boolean;
   /**
    * Unified kernel RPC surface. Structured channels (local web, relay) expose
    * `POST /api/rpc` and `/ws/rpc` over it; text-only channels ignore it.
@@ -306,6 +310,11 @@ export interface ChannelStartInput {
    */
   remoteAgentTransportReady?: (input: {
     transport: RemoteSessionTransport;
+    instanceId?: string;
+  }) => void | Promise<void>;
+  /** A-side / B-side relay team transport announced once the socket is wired. */
+  teamRemoteTransportReady?: (input: {
+    transport: TeamRemoteTransport;
     instanceId?: string;
   }) => void | Promise<void>;
 }

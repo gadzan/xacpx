@@ -28,6 +28,8 @@ export interface ThreadRpcDependencies {
   config?: AppConfig;
   runtime?: SchedulerRuntime;
   scheduler?: TurnScheduler;
+  beforeThreadDelete?: (threadId: string, mode: "detach" | "delete") => Promise<void> | void;
+  beforeThreadArchive?: (threadId: string, archived: boolean) => Promise<void> | void;
 }
 const now = (): string => new Date().toISOString();
 type CompactUnavailableReason =
@@ -290,6 +292,7 @@ export class ThreadRpcHandlers {
   private async archiveThread(input: CoreRpcInput<"threads.archive">): Promise<CoreRpcOutput<"threads.archive">> {
     const thread = this.requireThread(input.threadId, input.instanceId);
     this.assertRevision(thread, input.expectedRevision);
+    await this.deps.beforeThreadArchive?.(thread.id, input.archived);
     const archived = this.deps.threads.archive(thread.id, input.archived);
     this.emitLatest(archived);
     if (input.archived) await this.deps.scheduler?.cancelThreadCompactions(thread.id);
@@ -298,6 +301,7 @@ export class ThreadRpcHandlers {
   private async deleteThread(input: CoreRpcInput<"threads.delete">): Promise<CoreRpcOutput<"threads.delete">> {
     const thread = this.requireThread(input.threadId, input.instanceId);
     this.assertRevision(thread, input.expectedRevision);
+    await this.deps.beforeThreadDelete?.(thread.id, input.mode);
     this.deps.threads.delete(thread.id, input.mode);
     // Detach only clears parent_thread_id; the thread and its warm session identity stay unchanged.
     if (input.mode !== "detach") await this.deps.scheduler?.cancelThreadCompactions(thread.id);

@@ -855,6 +855,7 @@ var teamMemberKindSchema = s.enum("worker", "partner");
 var teamMemberSchema = s.object({
   id: idSchema,
   instanceId: idSchema,
+  memberInstanceId: idSchema.optional(),
   leadThreadId: idSchema,
   memberThreadId: idSchema,
   kind: teamMemberKindSchema,
@@ -902,6 +903,7 @@ var teamDispatchSourceSchema = s.enum("user_mention", "lead_tool");
 var teamDispatchSchema = s.object({
   id: idSchema,
   instanceId: idSchema,
+  memberInstanceId: idSchema.optional(),
   leadThreadId: idSchema,
   memberThreadId: idSchema,
   source: teamDispatchSourceSchema,
@@ -1259,6 +1261,8 @@ var teamInputs = {
   membersCreate: s.object({
     instanceId: idSchema,
     leadThreadId: idSchema,
+    memberInstanceId: idSchema.optional(),
+    workspaceId: idSchema.optional(),
     label: s.string().max(500).optional(),
     agent: idSchema.optional(),
     model: s.string().min(1).max(200).optional(),
@@ -1273,6 +1277,7 @@ var teamInputs = {
     instanceId: idSchema,
     leadThreadId: idSchema,
     memberThreadId: idSchema,
+    memberInstanceId: idSchema.optional(),
     label: s.string().max(500).optional(),
     roleTemplateId: idSchema.optional(),
     roleName: s.string().min(1).max(100).optional(),

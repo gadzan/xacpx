@@ -201,6 +201,13 @@ export async function runConsole(paths: RuntimePaths, deps: RunConsoleDeps): Pro
       getInstanceId: () => kernel?.getInstanceId() ?? "local",
       terminalEnabled: kernel?.terminal?.enabled,
       remoteAgentHost: runtime.remoteAgentHost,
+      ...(runtime.teamRemoteEnabled ? {
+        teamRemoteHost: runtime.teamRemoteHost ?? kernel?.teamRemoteHost,
+        teamRemoteEnabled: true,
+        teamRemoteTransportReady: ({ transport }) => {
+          kernel?.setTeamRemoteTransport(transport);
+        },
+      } : { teamRemoteEnabled: false }),
       rpcGateway: kernel?.rpcGateway,
       remoteAgentTransportReady: async ({ transport, instanceId }) => {
         remoteExecutionState.transport = transport;

@@ -15,6 +15,8 @@ import {
   type TeamPreset,
   type TeamPresetSlot,
   type TeamRoleTemplate,
+  type TeamRemoteEventRequest,
+  type TeamRemoteTransport,
 } from "@ganglion/xacpx-relay-protocol";
 
 import type { AppConfig } from "../../config/types";
@@ -38,6 +40,11 @@ import { emitThreadEvent } from "../../threads/plugin/realtime";
 import { resolveThreadPermissionOverride } from "../../threads/plugin/turn-scheduler";
 import type { ThreadsPlugin } from "../../threads/plugin/threads-plugin";
 import { threadHasConversation } from "../../threads/thread-service";
+import { isTeamMemberThread } from "../../threads/team-membership";
+import {
+  teamRemoteLinkId,
+  type RemoteTeamRoleSnapshot,
+} from "./team-remote-host";
 import {
   BUILTIN_TEAM_ROLES,
   builtinTeamRoleIds,
@@ -54,11 +61,14 @@ import {
 export interface TeamServiceOptions {
   getInstanceId?: () => string;
   config?: AppConfig;
+  /** Secure default in production is false; tests with a fake transport may omit. */
+  isTeamRemoteEnabled?: () => boolean;
 }
 
 interface TeamMemberRow {
   id: string;
   instance_id: string;
+  member_instance_id: string;
   lead_thread_id: string;
   member_thread_id: string;
   kind: TeamMember["kind"];
@@ -96,6 +106,7 @@ interface TeamPresetSlotInput {
 interface TeamDispatchRow {
   id: string;
   instance_id: string;
+  member_instance_id: string;
   lead_thread_id: string;
   member_thread_id: string;
   source: TeamDispatchSource;
@@ -109,6 +120,7 @@ interface TeamDispatchRow {
   result_summary: string | null;
   error: string | null;
   reply_delivered_at: string | null;
+  remote_revision: number;
   created_at: string;
   updated_at: string;
 }
@@ -166,9 +178,11 @@ function hashId(prefix: string, parts: readonly string[], length = 32): string {
 
 function toTeamMember(row: TeamMemberRow): TeamMember {
   const hasRole = row.role_name !== null || row.role_template_id !== null || row.role_prompt !== null;
+  const memberInstanceId = row.member_instance_id || row.instance_id;
   return {
     id: row.id,
     instanceId: row.instance_id,
+    ...(memberInstanceId ? { memberInstanceId } : {}),
     leadThreadId: row.lead_thread_id,
     memberThreadId: row.member_thread_id,
     kind: row.kind,
@@ -200,9 +214,11 @@ function toTeamPreset(row: TeamPresetRow): TeamPreset {
 }
 
 function toTeamDispatch(row: TeamDispatchRow): TeamDispatch {
+  const memberInstanceId = row.member_instance_id || row.instance_id;
   return {
     id: row.id,
     instanceId: row.instance_id,
+    ...(memberInstanceId ? { memberInstanceId } : {}),
     leadThreadId: row.lead_thread_id,
     memberThreadId: row.member_thread_id,
     source: row.source,
@@ -239,22 +255,38 @@ export class TeamService extends Service implements TeamToolsHost {
   private readonly db: DbService;
   private readonly getInstanceId: () => string;
   private readonly config?: AppConfig;
+  private readonly isTeamRemoteEnabled: () => boolean;
   private readonly replyInFlight = new Map<string, Promise<void>>();
   private readonly dispatchLocks = new Map<string, Promise<void>>();
   private readonly disposers: Array<() => void> = [];
+  private remoteTransport?: TeamRemoteTransport;
+  private readonly remoteUnsubs: Array<() => void> = [];
+  private readonly openedRemoteLinks = new Set<string>();
+  private remoteTimer?: ReturnType<typeof setInterval>;
+  private cleanupFlushing = false;
 
   constructor(ctx: Context, options: TeamServiceOptions = {}) {
     super(ctx, "team");
     this.db = ctx.db as unknown as DbService;
     this.getInstanceId = options.getInstanceId ?? (() => "local");
     this.config = options.config;
+    this.isTeamRemoteEnabled = options.isTeamRemoteEnabled ?? (() => false);
     this.registerRpc();
     this.disposers.push(ctx.on("thread.event", (frame) => this.onRealtimeEvent(frame)));
     this.disposers.push(ctx.on("interaction.updated", (interaction) => this.onInteractionUpdated(interaction)));
     this.disposers.push(ctx.on("thread/work-item.settled", (event) => this.onWorkItemSettled(event)));
     this.disposers.push(ctx.on("thread/after-turn", (event) => this.onAfterTurn(event)));
     this.disposers.push(ctx.on("thread/turn.before", (event) => this.injectTeamRole(event)));
+    this.disposers.push(this.threadsPlugin().registerLifecycleHook({
+      beforeDelete: (threadId, mode) => this.beforeThreadDelete(threadId, mode),
+      beforeArchive: (threadId, archived) => this.beforeThreadArchive(threadId, archived),
+    }));
     ctx.effect(() => () => {
+      if (this.remoteTimer) clearInterval(this.remoteTimer);
+      this.remoteTimer = undefined;
+      for (const dispose of this.remoteUnsubs.splice(0).reverse()) dispose();
+      this.openedRemoteLinks.clear();
+      this.remoteTransport = undefined;
       for (const dispose of this.disposers.splice(0).reverse()) dispose();
       this.replyInFlight.clear();
       this.dispatchLocks.clear();
@@ -445,6 +477,398 @@ export class TeamService extends Service implements TeamToolsHost {
     return db.get<TeamDispatchRow>("SELECT * FROM team_dispatches WHERE id = ?", [id]);
   }
 
+  private memberInstanceOf(row: { instance_id: string; member_instance_id?: string | null }): string {
+    return this.normalizeInstance(row.member_instance_id || undefined) ?? this.currentInstanceId();
+  }
+
+  private isLocalMemberRow(row: { instance_id: string; member_instance_id?: string | null }): boolean {
+    return this.memberInstanceOf(row) === this.currentInstanceId();
+  }
+
+  private localMemberSql(alias: string): { sql: string; params: string[] } {
+    return {
+      sql: `(${alias}.member_instance_id = ? OR ${alias}.member_instance_id = '' OR ${alias}.member_instance_id = 'local')`,
+      params: [this.currentInstanceId()],
+    };
+  }
+
+  private teamRemoteEnabled(): boolean {
+    return this.isTeamRemoteEnabled();
+  }
+
+  private requireRemoteTransport(): TeamRemoteTransport {
+    if (!this.teamRemoteEnabled()) {
+      throw new RpcError("team-remote-disabled", "Remote team is disabled on this instance");
+    }
+    const transport = this.remoteTransport;
+    if (!transport || !transport.isConnected()) {
+      throw new RpcError("team-remote-unavailable", "remote team transport is unavailable");
+    }
+    return transport;
+  }
+
+  private mapRemoteError(error: unknown): RpcError {
+    const code = error && typeof error === "object" && "code" in error && typeof error.code === "string"
+      ? error.code
+      : "team-remote-failed";
+    const message = error instanceof Error ? error.message : String(error);
+    if (code === "TARGET_OFFLINE" || code === "relay-offline" || code === "instance-offline"
+      || code === "team-remote-timeout" || code === "team-remote-unavailable") {
+      return new RpcError("team-remote-unavailable", message || "remote team instance is unavailable");
+    }
+    if (code === "DELIVERY_DENIED") {
+      return new RpcError("team-remote-unavailable", message || "remote team request was denied");
+    }
+    if (error instanceof RpcError) return error;
+    return new RpcError(code, message);
+  }
+
+  private async ensureRemoteLink(
+    transport: TeamRemoteTransport,
+    leadThreadId: string,
+    targetInstanceId: string,
+  ): Promise<string> {
+    const local = this.currentInstanceId();
+    const linkId = teamRemoteLinkId(local, leadThreadId, targetInstanceId);
+    if (this.openedRemoteLinks.has(linkId)) return linkId;
+    try {
+      await transport.openLink({ linkId, leadThreadId, targetInstanceId });
+      this.openedRemoteLinks.add(linkId);
+      return linkId;
+    } catch (error) {
+      throw this.mapRemoteError(error);
+    }
+  }
+
+  private async remoteCall<T>(
+    transport: TeamRemoteTransport,
+    leadThreadId: string,
+    targetInstanceId: string,
+    method: string,
+    payload: unknown,
+  ): Promise<T> {
+    const local = this.currentInstanceId();
+    const linkId = teamRemoteLinkId(local, leadThreadId, targetInstanceId);
+    await this.ensureRemoteLink(transport, leadThreadId, targetInstanceId);
+    try {
+      return await transport.call<T>({ linkId, method, payload });
+    } catch (error) {
+      const mapped = this.mapRemoteError(error);
+      const rawCode = error && typeof error === "object" && "code" in error ? String(error.code) : "";
+      if (rawCode === "DELIVERY_DENIED" && this.teamRemoteEnabled()) {
+        // The hub may have restarted and forgotten its in-memory link table.
+        this.openedRemoteLinks.delete(linkId);
+        await this.ensureRemoteLink(transport, leadThreadId, targetInstanceId);
+        try {
+          return await transport.call<T>({ linkId, method, payload });
+        } catch (retryError) {
+          throw this.mapRemoteError(retryError);
+        }
+      }
+      throw mapped;
+    }
+  }
+
+  private ensureRemoteTimer(): void {
+    const pending = this.remoteTransport && this.teamRemoteEnabled()
+      && this.withDb((db) => {
+        const local = this.currentInstanceId();
+        const member = db.get<{ id: string }>(
+          `SELECT id FROM team_members
+           WHERE NOT (member_instance_id = ? OR member_instance_id = '' OR member_instance_id = 'local')
+           LIMIT 1`, [local],
+        );
+        const cleanup = db.get<{ id: number }>(
+          "SELECT id FROM team_remote_cleanup WHERE acked_at IS NULL LIMIT 1",
+        );
+        const pendingDispatch = db.get<{ id: string }>(
+          `SELECT id FROM team_dispatches
+           WHERE NOT (member_instance_id = ? OR member_instance_id = '' OR member_instance_id = 'local')
+             AND status NOT IN ('completed', 'failed', 'stopped')
+           LIMIT 1`, [local],
+        );
+        return Boolean(member || cleanup || pendingDispatch);
+      });
+    if (pending && !this.remoteTimer) {
+      this.remoteTimer = setInterval(() => {
+        void this.drainRemoteCleanup();
+        void this.reconcileRemoteDispatches();
+      }, 15_000);
+      this.remoteTimer.unref?.();
+    } else if (!pending && this.remoteTimer) {
+      clearInterval(this.remoteTimer);
+      this.remoteTimer = undefined;
+    }
+  }
+
+  /** Wire the A-side relay transport once the authenticated channel announces it. */
+  setRemoteTransport(transport: TeamRemoteTransport): void {
+    for (const dispose of this.remoteUnsubs.splice(0).reverse()) dispose();
+    this.remoteTransport = transport;
+    this.openedRemoteLinks.clear();
+    this.remoteUnsubs.push(transport.onEvent((event) => {
+      void this.handleRemoteEvent(event).catch((error) => this.ctx.logger.debug(error));
+    }));
+    this.remoteUnsubs.push(transport.onLinkClosed((event) => {
+      this.openedRemoteLinks.delete(event.linkId);
+    }));
+    this.ensureRemoteTimer();
+    if (this.teamRemoteEnabled()) {
+      void this.reconcileRemoteDispatches().catch((error) => this.ctx.logger.debug(error));
+      void this.drainRemoteCleanup().catch((error) => this.ctx.logger.debug(error));
+    }
+  }
+
+  private remoteSourceOfRow(row: TeamDispatchRow): string {
+    return this.memberInstanceOf(row);
+  }
+
+  private remoteAllowedStatus(value: unknown): value is TeamDispatchStatus {
+    return value === "delivered" || value === "running" || value === "needs_approval"
+      || value === "completed" || value === "failed" || value === "stopped";
+  }
+
+  private applyRemoteDispatchState(
+    sourceInstanceId: string,
+    payload: Record<string, unknown>,
+  ): TeamDispatchRow | undefined {
+    const dispatchId = typeof payload.dispatchId === "string" ? payload.dispatchId : "";
+    const leadThreadId = typeof payload.leadThreadId === "string" ? payload.leadThreadId : "";
+    const memberThreadId = typeof payload.memberThreadId === "string" ? payload.memberThreadId : "";
+    const status = payload.status;
+    const revision = payload.revision;
+    if (!dispatchId || !leadThreadId || !memberThreadId || !this.remoteAllowedStatus(status)
+      || typeof revision !== "number" || !Number.isInteger(revision) || revision < 0) return undefined;
+    const resultSummary = payload.resultSummary === undefined ? undefined : cleanText(payload.resultSummary);
+    const error = payload.error === undefined ? undefined : cleanText(payload.error);
+    let changed: TeamDispatchRow | undefined;
+    let current: TeamDispatchRow | undefined;
+    this.withDb((db) => {
+      const row = this.dispatchRow(db, dispatchId);
+      if (!row || !this.isRemoteMemberRow(row)) return;
+      if (this.memberInstanceOf(row) !== sourceInstanceId) return;
+      if (row.lead_thread_id !== leadThreadId || row.member_thread_id !== memberThreadId) return;
+      current = row;
+      if (isTerminalDispatch(row.status)) return;
+      if (revision <= row.remote_revision) return;
+      if (row.status === status && status !== "completed" && status !== "failed" && status !== "stopped") return;
+      const nextSummary = status === "completed"
+        ? (resultSummary || row.result_summary || null)
+        : row.result_summary;
+      const nextError = status === "failed" || status === "stopped"
+        ? (error || row.error || (status === "stopped" ? "member turn stopped" : "member turn failed"))
+        : (status === "running" || status === "needs_approval" ? null : row.error);
+      const update = db.run(
+        `UPDATE team_dispatches
+         SET status = ?, result_summary = ?, error = ?, remote_revision = ?, updated_at = ?
+         WHERE id = ? AND status NOT IN ('completed', 'failed', 'stopped') AND remote_revision < ?`,
+        [status, nextSummary, nextError, revision, now(), row.id, revision],
+      );
+      if (Number(update.changes) !== 1) return;
+      changed = this.dispatchRow(db, row.id);
+    }, "immediate");
+    if (changed) {
+      this.emitTeamEvent(changed.lead_thread_id, "team.dispatch.updated", { dispatch: toTeamDispatch(changed) });
+      if (isTerminalDispatch(changed.status) && changed.source === "lead_tool" && !changed.reply_delivered_at) {
+        void this.ensureReplyDelivery(changed).catch((error) => this.ctx.logger.debug(error));
+      }
+      return changed;
+    }
+    if (current && isTerminalDispatch(current.status) && current.source === "lead_tool" && !current.reply_delivered_at) {
+      void this.ensureReplyDelivery(current).catch((error) => this.ctx.logger.debug(error));
+    }
+    return current;
+  }
+
+  private isRemoteMemberRow(row: { instance_id: string; member_instance_id?: string | null }): boolean {
+    return !this.isLocalMemberRow(row);
+  }
+
+  private async handleRemoteEvent(event: TeamRemoteEventRequest): Promise<void> {
+    if (!this.teamRemoteEnabled()) return;
+    const source = typeof event.sourceInstanceId === "string" ? event.sourceInstanceId : "";
+    const payload = recordValue(event.payload);
+    if (!source) return;
+    if (event.event === "dispatch.status") {
+      this.applyRemoteDispatchState(source, payload);
+    } else if (event.event === "member.unavailable") {
+      const leadThreadId = typeof payload.leadThreadId === "string" ? payload.leadThreadId : "";
+      const memberThreadId = typeof payload.memberThreadId === "string" ? payload.memberThreadId : "";
+      const reason = cleanText(payload.reason) || "member unavailable";
+      if (leadThreadId && memberThreadId) {
+        const pending = this.withDb((db) => db.all<TeamDispatchRow>(
+          `SELECT * FROM team_dispatches
+           WHERE lead_thread_id = ? AND member_thread_id = ?
+             AND status NOT IN ('completed', 'failed', 'stopped')`,
+          [leadThreadId, memberThreadId],
+        ).filter((row) => this.isRemoteMemberRow(row) && this.memberInstanceOf(row) === source));
+        for (const row of pending) {
+          await this.handleTerminalDispatch(row.id, "failed", { error: `member unavailable: ${reason}` });
+        }
+      }
+    }
+    if (typeof payload.outboxId === "number" && Number.isInteger(payload.outboxId) && payload.outboxId > 0) {
+      const transport = this.remoteTransport;
+      if (transport && transport.isConnected()) {
+        const leadThreadId = typeof payload.leadThreadId === "string" ? payload.leadThreadId : "";
+        const memberThreadId = typeof payload.memberThreadId === "string" ? payload.memberThreadId : "";
+        if (leadThreadId) {
+          const linkId = teamRemoteLinkId(this.currentInstanceId(), leadThreadId, source);
+          void transport.call({
+            linkId,
+            method: "ack",
+            payload: {
+              outboxId: payload.outboxId,
+              ...(leadThreadId ? { leadThreadId } : {}),
+              ...(memberThreadId ? { memberThreadId } : {}),
+            },
+          }).catch(() => {});
+        }
+      }
+    }
+  }
+
+  private async reconcileRemoteDispatches(scope: { leadThreadId?: string } = {}): Promise<void> {
+    if (!this.teamRemoteEnabled()) return;
+    const transport = this.remoteTransport;
+    if (!transport || !transport.isConnected()) return;
+    const groups = this.withDb((db) => {
+      const rows = db.all<TeamDispatchRow>(
+        `SELECT * FROM team_dispatches
+         WHERE status NOT IN ('completed', 'failed', 'stopped')
+         ORDER BY created_at ASC, id ASC LIMIT 200`,
+      );
+      const grouped = new Map<string, { target: string; leadThreadId: string; dispatchIds: string[] }>();
+      for (const row of rows) {
+        if (!this.isRemoteMemberRow(row)) continue;
+        if (scope.leadThreadId && row.lead_thread_id !== scope.leadThreadId) continue;
+        const target = this.memberInstanceOf(row);
+        const key = `${target}\0${row.lead_thread_id}`;
+        const group = grouped.get(key) ?? { target, leadThreadId: row.lead_thread_id, dispatchIds: [] };
+        group.dispatchIds.push(row.id);
+        grouped.set(key, group);
+      }
+      return [...grouped.values()];
+    });
+    for (const group of groups) {
+      if (!transport.isConnected()) return;
+      try {
+        const result = await this.remoteCall<{ dispatches?: unknown[] }>(
+          transport, group.leadThreadId, group.target, "reconcile",
+          { leadThreadId: group.leadThreadId, dispatchIds: group.dispatchIds },
+        );
+        for (const entry of Array.isArray(result?.dispatches) ? result.dispatches : []) {
+          const payload = recordValue(entry);
+          this.applyRemoteDispatchState(group.target, payload);
+        }
+      } catch (error) {
+        this.ctx.logger.debug(error);
+      }
+    }
+  }
+
+  private async drainRemoteCleanup(): Promise<void> {
+    if (this.cleanupFlushing || !this.teamRemoteEnabled()) return;
+    const transport = this.remoteTransport;
+    if (!transport || !transport.isConnected()) return;
+    this.cleanupFlushing = true;
+    try {
+      const rows = this.withDb((db) => db.all<{
+        id: number; target_instance_id: string; lead_thread_id: string; member_thread_id: string;
+        stop_active_turn: number; attempts: number;
+      }>(
+        `SELECT id, target_instance_id, lead_thread_id, member_thread_id, stop_active_turn, attempts
+         FROM team_remote_cleanup
+         WHERE acked_at IS NULL AND next_attempt_at <= ?
+         ORDER BY next_attempt_at ASC, id ASC LIMIT 50`,
+        [now()],
+      ), "deferred");
+      for (const row of rows) {
+        if (!transport.isConnected()) break;
+        try {
+          await this.remoteCall(transport, row.lead_thread_id, row.target_instance_id, "member.detach", {
+            leadThreadId: row.lead_thread_id,
+            memberThreadId: row.member_thread_id,
+            stopActiveTurn: row.stop_active_turn === 1,
+          });
+          this.withDb((db) => db.run(
+            "UPDATE team_remote_cleanup SET acked_at = ?, attempts = attempts + 1 WHERE id = ?",
+            [now(), row.id],
+          ), "immediate");
+        } catch (error) {
+          const mapped = this.mapRemoteError(error);
+          if (mapped.code === "team-member-not-in-team") {
+            this.withDb((db) => db.run(
+              "UPDATE team_remote_cleanup SET acked_at = ?, attempts = attempts + 1 WHERE id = ?",
+              [now(), row.id],
+            ), "immediate");
+            continue;
+          }
+          const attempts = row.attempts + 1;
+          const delay = Math.min(60_000, 1_000 * 2 ** Math.min(6, attempts - 1));
+          this.withDb((db) => db.run(
+            "UPDATE team_remote_cleanup SET attempts = ?, next_attempt_at = ? WHERE id = ? AND acked_at IS NULL",
+            [attempts, new Date(Date.now() + delay).toISOString(), row.id],
+          ), "immediate");
+        }
+      }
+    } finally {
+      this.cleanupFlushing = false;
+      this.ensureRemoteTimer();
+    }
+  }
+
+  private beforeThreadDelete(threadId: string, mode: "detach" | "delete"): void {
+    if (mode !== "delete") return;
+    const removed: TeamMember[] = [];
+    this.withDb((db) => {
+      const timestamp = now();
+      const leadRows = db.all<TeamMemberRow>(
+        "SELECT * FROM team_members WHERE lead_thread_id = ?", [threadId],
+      );
+      for (const row of leadRows) {
+        if (this.isLocalMemberRow(row)) continue;
+        const target = this.memberInstanceOf(row);
+        db.run(
+          `INSERT INTO team_remote_cleanup(
+             target_instance_id, lead_thread_id, member_thread_id, kind, stop_active_turn,
+             payload_json, created_at, attempts, next_attempt_at, acked_at
+           ) VALUES (?, ?, ?, 'member.detach', 1, '{}', ?, 0, ?, NULL)
+           ON CONFLICT(target_instance_id, lead_thread_id, member_thread_id, kind) DO UPDATE SET
+             stop_active_turn = 1, acked_at = NULL, next_attempt_at = excluded.next_attempt_at`,
+          [target, threadId, row.member_thread_id, timestamp, timestamp],
+        );
+      }
+      const localCondition = this.localMemberSql("team_members");
+      const localRows = db.all<TeamMemberRow>(
+        `SELECT * FROM team_members WHERE member_thread_id = ? AND ${localCondition.sql}`,
+        [threadId, ...localCondition.params],
+      );
+      for (const row of localRows) {
+        if (row.lead_thread_id === threadId) continue;
+        db.run("DELETE FROM team_members WHERE id = ?", [row.id]);
+        removed.push(toTeamMember(row));
+      }
+    }, "immediate");
+    for (const member of removed) {
+      this.emitTeamEvent(member.leadThreadId, "team.member.removed", {
+        memberId: member.id,
+        memberThreadId: member.memberThreadId,
+        member,
+      });
+    }
+    if (removed.length > 0 || this.remoteTransport) {
+      this.ensureRemoteTimer();
+      void this.drainRemoteCleanup().catch((error) => this.ctx.logger.debug(error));
+    }
+  }
+
+  private beforeThreadArchive(threadId: string, archived: boolean): void {
+    if (!archived) return;
+    // Archiving a local member/Lead keeps the existing membership semantics.
+    void threadId;
+  }
+
   private registerRpc(): void {
     const register = <K extends CoreRpcName>(name: K, handler: (input: CoreRpcInput<K>) => CoreRpcOutput<K> | Promise<CoreRpcOutput<K>>): void => {
       this.disposers.push(this.ctx.rpc.register(CORE_RPCS[name] as never, handler as never));
@@ -489,6 +913,9 @@ export class TeamService extends Service implements TeamToolsHost {
     const instanceId = this.requireRequestInstance(input.instanceId);
     this.withDb((db) => this.requireLeadRow(db, instanceId, input.leadThreadId));
     await this.sweepTerminalDispatches({ leadThreadId: input.leadThreadId });
+    if (this.remoteTransport?.isConnected()) {
+      void this.reconcileRemoteDispatches({ leadThreadId: input.leadThreadId }).catch((error) => this.ctx.logger.debug(error));
+    }
     return this.withDb((db) => {
       this.requireLeadRow(db, instanceId, input.leadThreadId);
       return {
@@ -512,9 +939,24 @@ export class TeamService extends Service implements TeamToolsHost {
     };
   }
 
-  private createWorkerRpc(input: CoreRpcInput<"team.members.create">): CoreRpcOutput<"team.members.create"> {
+  private async createWorkerRpc(input: CoreRpcInput<"team.members.create">): Promise<CoreRpcOutput<"team.members.create">> {
     const instanceId = this.requireRequestInstance(input.instanceId);
-    return this.createWorker(instanceId, input.leadThreadId, {
+    const target = this.normalizeInstance(input.memberInstanceId) ?? this.currentInstanceId();
+    if (target !== this.currentInstanceId()) {
+      return await this.createRemoteWorker(instanceId, input.leadThreadId, target, {
+        ...(input.label !== undefined ? { label: input.label } : {}),
+        ...(input.agent !== undefined ? { agent: input.agent } : {}),
+        ...(input.model !== undefined ? { model: input.model } : {}),
+        ...(input.effort !== undefined ? { effort: input.effort } : {}),
+        ...(input.workspaceId !== undefined ? { workspaceId: input.workspaceId } : {}),
+        ...this.roleInput(input),
+        ...(input.requestId !== undefined ? { requestId: input.requestId } : {}),
+      });
+    }
+    if (input.workspaceId !== undefined) {
+      throw new RpcError("team-invalid-options", "workspaceId is only allowed when creating a remote member");
+    }
+    return await this.createWorker(instanceId, input.leadThreadId, {
       ...(input.label !== undefined ? { label: input.label } : {}),
       ...(input.agent !== undefined ? { agent: input.agent } : {}),
       ...(input.model !== undefined ? { model: input.model } : {}),
@@ -524,7 +966,155 @@ export class TeamService extends Service implements TeamToolsHost {
     });
   }
 
-  private createWorker(
+  private async createRemoteWorker(
+    instanceId: string,
+    leadThreadId: string,
+    target: string,
+    input: {
+      label?: string;
+      agent?: string;
+      model?: string;
+      effort?: string;
+      workspaceId?: string;
+      roleTemplateId?: string;
+      roleName?: string;
+      rolePrompt?: string;
+      readOnly?: boolean;
+      requestId?: string;
+    },
+  ): Promise<CoreRpcOutput<"team.members.create">> {
+    const requestId = input.requestId?.trim();
+    if (input.requestId !== undefined && !requestId) {
+      throw new RpcError("team-invalid-request-id", "requestId must not be blank");
+    }
+    const replayRow = requestId
+      ? this.withDb((db) => {
+        this.requireLeadRow(db, instanceId, leadThreadId);
+        const existing = db.get<TeamMemberRow>(
+          "SELECT * FROM team_members WHERE lead_thread_id = ? AND request_id = ?",
+          [leadThreadId, requestId],
+        );
+        if (!existing) return undefined;
+        if (this.isLocalMemberRow(existing) || this.memberInstanceOf(existing) !== target) {
+          throw new RpcError("team-idempotency-conflict", "requestId was already used for a different member target");
+        }
+        return existing;
+      })
+      : undefined;
+    if (replayRow) {
+      const transport = this.requireRemoteTransport();
+      try {
+        const read = await this.remoteCall<{ thread?: unknown }>(transport, leadThreadId, target, "member.read", {
+          leadThreadId,
+          memberThreadId: replayRow.member_thread_id,
+          limit: 1,
+        });
+        if (!read || typeof read.thread !== "object" || read.thread === null) {
+          throw new RpcError("team-remote-failed", "remote member thread snapshot was unavailable");
+        }
+        return {
+          member: toTeamMember(replayRow),
+          thread: read.thread as CoreRpcOutput<"team.members.create">["thread"],
+        };
+      } catch (error) {
+        if (error instanceof RpcError) throw error;
+        throw this.mapRemoteError(error);
+      }
+    }
+    const prepared = this.withDb((db) => {
+      this.requireLeadRow(db, instanceId, leadThreadId);
+      const trimmedLabel = input.label?.trim();
+      if (input.label !== undefined && !trimmedLabel) {
+        throw new RpcError("team-invalid-label", "member label must not be blank");
+      }
+      const label = trimmedLabel || `Worker ${db.get<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM team_members WHERE lead_thread_id = ? AND kind = 'worker'",
+        [leadThreadId],
+      )?.count as number + 1}`;
+      if (label.length > 500) throw new RpcError("team-invalid-label", "member label is too long");
+      const role = resolveRoleSnapshot(db, this.roleInput(input));
+      const requestedAgent = input.agent ?? role?.defaultAgent;
+      const requestedModel = input.model ?? role?.defaultModel;
+      const requestedEffort = input.effort ?? role?.defaultEffort;
+      const model = requestedModel?.trim();
+      const effort = requestedEffort?.trim();
+      if (requestedModel !== undefined && !model) throw new RpcError("team-invalid-options", "model must not be blank");
+      if (requestedEffort !== undefined && !effort) throw new RpcError("team-invalid-options", "effort must not be blank");
+      return {
+        label,
+        role,
+        ...(requestedAgent !== undefined ? { agent: requestedAgent.trim() } : {}),
+        ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
+      };
+    });
+    const transport = this.requireRemoteTransport();
+    const rolePayload: RemoteTeamRoleSnapshot | null = prepared.role ? {
+      ...(prepared.role.templateId ? { templateId: prepared.role.templateId } : {}),
+      name: prepared.role.name,
+      prompt: prepared.role.prompt,
+      readOnly: prepared.role.readOnly,
+      ...(prepared.role.defaultAgent ? { defaultAgent: prepared.role.defaultAgent } : {}),
+      ...(prepared.role.defaultModel ? { defaultModel: prepared.role.defaultModel } : {}),
+      ...(prepared.role.defaultEffort ? { defaultEffort: prepared.role.defaultEffort } : {}),
+    } : null;
+    let result: { memberThreadId?: unknown; thread?: unknown };
+    try {
+      result = await this.remoteCall<{ memberThreadId?: unknown; thread?: unknown }>(
+        transport, leadThreadId, target, "member.create", {
+          leadThreadId,
+          ...(requestId ? { requestId } : {}),
+          label: prepared.label,
+          ...(prepared.agent ? { agent: prepared.agent } : {}),
+          ...(prepared.model ? { model: prepared.model } : {}),
+          ...(prepared.effort ? { effort: prepared.effort } : {}),
+          ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+          role: rolePayload,
+        },
+      );
+    } catch (error) {
+      throw this.mapRemoteError(error);
+    }
+    const memberThreadId = typeof result?.memberThreadId === "string" ? result.memberThreadId : "";
+    if (!memberThreadId || !result.thread || typeof result.thread !== "object") {
+      throw new RpcError("team-remote-failed", "remote instance did not return a worker thread");
+    }
+    let member: TeamMember;
+    try {
+      member = this.withDb((db) => {
+        const timestamp = now();
+        const memberId = newId("tm");
+        const role = prepared.role;
+        db.run(
+          `INSERT INTO team_members(
+             id, instance_id, member_instance_id, lead_thread_id, member_thread_id, kind, label,
+             role_template_id, role_name, role_prompt, role_read_only, request_id, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, 'worker', ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            memberId, instanceId, target, leadThreadId, memberThreadId, prepared.label,
+            role?.templateId ?? null, role?.name ?? null, role?.prompt ?? null, role ? (role.readOnly ? 1 : 0) : 0,
+            requestId ?? null, timestamp, timestamp,
+          ],
+        );
+        return toTeamMember(db.get<TeamMemberRow>("SELECT * FROM team_members WHERE id = ?", [memberId])!);
+      }, "immediate");
+    } catch (error) {
+      const existing = this.withDb((db) => db.get<TeamMemberRow>(
+        "SELECT * FROM team_members WHERE lead_thread_id = ? AND member_thread_id = ?",
+        [leadThreadId, memberThreadId],
+      ));
+      if (!existing) throw error;
+      member = toTeamMember(existing);
+    }
+    this.emitTeamEvent(leadThreadId, "team.member.added", { member });
+    this.ensureRemoteTimer();
+    return {
+      member,
+      thread: result.thread as CoreRpcOutput<"team.members.create">["thread"],
+    };
+  }
+
+  private async createWorker(
     instanceId: string,
     leadThreadId: string,
     input: {
@@ -538,7 +1128,7 @@ export class TeamService extends Service implements TeamToolsHost {
       readOnly?: boolean;
       requestId?: string;
     },
-  ): CoreRpcOutput<"team.members.create"> {
+  ): Promise<CoreRpcOutput<"team.members.create">> {
     const requestId = input.requestId?.trim();
     if (input.requestId !== undefined && !requestId) {
       throw new RpcError("team-invalid-request-id", "requestId must not be blank");
@@ -551,6 +1141,9 @@ export class TeamService extends Service implements TeamToolsHost {
           [leadThreadId, requestId],
         );
         if (!existing) return undefined;
+        if (!this.isLocalMemberRow(existing)) {
+          throw new RpcError("team-idempotency-conflict", "requestId was already used for a different member target");
+        }
         const threadRow = this.threadRow(db, existing.member_thread_id);
         if (!threadRow) throw new RpcError("team-member-unavailable", "idempotent worker thread is unavailable");
         return {
@@ -641,11 +1234,11 @@ export class TeamService extends Service implements TeamToolsHost {
         const role = lead.role;
         db.run(
           `INSERT INTO team_members(
-             id, instance_id, lead_thread_id, member_thread_id, kind, label,
+             id, instance_id, member_instance_id, lead_thread_id, member_thread_id, kind, label,
              role_template_id, role_name, role_prompt, role_read_only, request_id, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, 'worker', ?, ?, ?, ?, ?, ?, ?, ?)`,
+           ) VALUES (?, ?, ?, ?, ?, 'worker', ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
-            memberId, instanceId, leadThreadId, bundle.thread.id, lead.label,
+            memberId, instanceId, instanceId, leadThreadId, bundle.thread.id, lead.label,
             role?.templateId ?? null, role?.name ?? null, role?.prompt ?? null, role ? (role.readOnly ? 1 : 0) : 0,
             lead.requestId, timestamp, timestamp,
           ],
@@ -671,7 +1264,7 @@ export class TeamService extends Service implements TeamToolsHost {
           "SELECT * FROM team_members WHERE lead_thread_id = ? AND request_id = ?",
           [leadThreadId, requestId],
         );
-        if (!existing) return undefined;
+        if (!existing || !this.isLocalMemberRow(existing)) return undefined;
         const threadRow = this.threadRow(db, existing.member_thread_id);
         if (!threadRow) return undefined;
         return {
@@ -690,8 +1283,12 @@ export class TeamService extends Service implements TeamToolsHost {
     return { member, thread: this.rpcThread(bundle.thread, profileId) };
   }
 
-  private attachPartnerRpc(input: CoreRpcInput<"team.members.attach">): CoreRpcOutput<"team.members.attach"> {
+  private async attachPartnerRpc(input: CoreRpcInput<"team.members.attach">): Promise<CoreRpcOutput<"team.members.attach">> {
     const instanceId = this.requireRequestInstance(input.instanceId);
+    const target = this.normalizeInstance(input.memberInstanceId) ?? this.currentInstanceId();
+    if (target !== this.currentInstanceId()) {
+      return await this.attachRemotePartner(instanceId, input.leadThreadId, target, input);
+    }
     if (input.memberThreadId === input.leadThreadId) {
       throw new RpcError("team-self-attach", "the lead thread cannot join itself as a member");
     }
@@ -706,9 +1303,10 @@ export class TeamService extends Service implements TeamToolsHost {
       || input.rolePrompt !== undefined || input.readOnly !== undefined;
     const result = this.withDb((db) => {
       this.requireLeadRow(db, instanceId, input.leadThreadId);
+      const localCondition = this.localMemberSql("team_members");
       const existing = db.get<TeamMemberRow>(
-        "SELECT * FROM team_members WHERE member_thread_id = ?",
-        [input.memberThreadId],
+        `SELECT * FROM team_members WHERE member_thread_id = ? AND ${localCondition.sql}`,
+        [input.memberThreadId, ...localCondition.params],
       );
       if (existing) {
         if (existing.lead_thread_id !== input.leadThreadId) {
@@ -738,6 +1336,10 @@ export class TeamService extends Service implements TeamToolsHost {
       }
       const row = this.threadRow(db, input.memberThreadId);
       if (!row) throw new RpcError("team-member-not-found", "member thread not found");
+      const remoteLink = db.get<{ id: string }>(
+        "SELECT id FROM team_remote_links WHERE member_thread_id = ? LIMIT 1", [input.memberThreadId],
+      );
+      if (remoteLink) throw new RpcError("team-member-conflict", "member thread is bound to a remote team");
       const policyInstance = this.normalizeInstance(parseJsonRecord(row.policy_json).instanceId as string | undefined)
         ?? this.currentInstanceId();
       if (policyInstance !== instanceId) {
@@ -754,11 +1356,11 @@ export class TeamService extends Service implements TeamToolsHost {
       const memberId = newId("tm");
       db.run(
         `INSERT INTO team_members(
-           id, instance_id, lead_thread_id, member_thread_id, kind, label,
+           id, instance_id, member_instance_id, lead_thread_id, member_thread_id, kind, label,
            role_template_id, role_name, role_prompt, role_read_only, request_id, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, 'partner', ?, ?, ?, ?, ?, NULL, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, 'partner', ?, ?, ?, ?, ?, NULL, ?, ?)`,
         [
-          memberId, instanceId, input.leadThreadId, input.memberThreadId, label,
+          memberId, instanceId, instanceId, input.leadThreadId, input.memberThreadId, label,
           role?.templateId ?? null, role?.name ?? null, role?.prompt ?? null, role ? (role.readOnly ? 1 : 0) : 0,
           timestamp, timestamp,
         ],
@@ -771,6 +1373,106 @@ export class TeamService extends Service implements TeamToolsHost {
     return { member: result.member, alreadyMember: result.alreadyMember };
   }
 
+  private async attachRemotePartner(
+    instanceId: string,
+    leadThreadId: string,
+    target: string,
+    input: CoreRpcInput<"team.members.attach">,
+  ): Promise<CoreRpcOutput<"team.members.attach">> {
+    if (input.memberThreadId === leadThreadId) {
+      throw new RpcError("team-self-attach", "the lead thread cannot join itself as a member");
+    }
+    const trimmedLabel = input.label?.trim();
+    if (input.label !== undefined && !trimmedLabel) {
+      throw new RpcError("team-invalid-label", "member label must not be blank");
+    }
+    if (trimmedLabel && trimmedLabel.length > 500) {
+      throw new RpcError("team-invalid-label", "member label is too long");
+    }
+    const roleProvided = input.roleTemplateId !== undefined || input.roleName !== undefined
+      || input.rolePrompt !== undefined || input.readOnly !== undefined;
+    const precheck = this.withDb((db) => {
+      this.requireLeadRow(db, instanceId, leadThreadId);
+      const existing = this.memberRow(db, leadThreadId, input.memberThreadId);
+      if (existing && (this.isLocalMemberRow(existing) || this.memberInstanceOf(existing) !== target)) {
+        throw new RpcError("team-member-conflict", "member thread already belongs to a different team target");
+      }
+      const role = roleProvided ? resolveRoleSnapshot(db, this.roleInput(input)) : undefined;
+      return { existing, role };
+    });
+    const transport = this.requireRemoteTransport();
+    const rolePayload: RemoteTeamRoleSnapshot | null = precheck.role ? {
+      ...(precheck.role.templateId ? { templateId: precheck.role.templateId } : {}),
+      name: precheck.role.name,
+      prompt: precheck.role.prompt,
+      readOnly: precheck.role.readOnly,
+      ...(precheck.role.defaultAgent ? { defaultAgent: precheck.role.defaultAgent } : {}),
+      ...(precheck.role.defaultModel ? { defaultModel: precheck.role.defaultModel } : {}),
+      ...(precheck.role.defaultEffort ? { defaultEffort: precheck.role.defaultEffort } : {}),
+    } : null;
+    let result: { label?: unknown; alreadyLinked?: unknown };
+    try {
+      result = await this.remoteCall(transport, leadThreadId, target, "member.attach", {
+        leadThreadId,
+        memberThreadId: input.memberThreadId,
+        ...(trimmedLabel ? { label: trimmedLabel } : {}),
+        role: rolePayload,
+      });
+    } catch (error) {
+      throw this.mapRemoteError(error);
+    }
+    const resolvedLabel = (trimmedLabel || (typeof result?.label === "string" ? result.label.trim() : "") || "Partner").slice(0, 500);
+    let member: TeamMember;
+    let alreadyMember = false;
+    let changed = false;
+    if (precheck.existing) {
+      alreadyMember = true;
+      const existing = precheck.existing;
+      const role = precheck.role;
+      const nextTemplateId = role ? role.templateId ?? null : existing.role_template_id;
+      const nextName = role ? role.name ?? null : existing.role_name;
+      const nextPrompt = role ? role.prompt ?? null : existing.role_prompt;
+      const nextReadOnly = role ? (role.readOnly ? 1 : 0) : existing.role_read_only;
+      const nextLabel = trimmedLabel ? resolvedLabel : existing.label;
+      changed = nextLabel !== existing.label || nextTemplateId !== existing.role_template_id
+        || nextName !== existing.role_name || nextPrompt !== existing.role_prompt
+        || nextReadOnly !== existing.role_read_only;
+      member = this.withDb((db) => {
+        if (changed) {
+          db.run(
+            `UPDATE team_members
+             SET label = ?, role_template_id = ?, role_name = ?, role_prompt = ?, role_read_only = ?, updated_at = ?
+             WHERE id = ?`,
+            [nextLabel, nextTemplateId, nextName, nextPrompt, nextReadOnly, now(), existing.id],
+          );
+        }
+        return toTeamMember(db.get<TeamMemberRow>("SELECT * FROM team_members WHERE id = ?", [existing.id])!);
+      }, "immediate");
+    } else {
+      member = this.withDb((db) => {
+        const timestamp = now();
+        const memberId = newId("tm");
+        const role = precheck.role;
+        db.run(
+          `INSERT INTO team_members(
+             id, instance_id, member_instance_id, lead_thread_id, member_thread_id, kind, label,
+             role_template_id, role_name, role_prompt, role_read_only, request_id, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, 'partner', ?, ?, ?, ?, ?, NULL, ?, ?)`,
+          [
+            memberId, instanceId, target, leadThreadId, input.memberThreadId, resolvedLabel,
+            role?.templateId ?? null, role?.name ?? null, role?.prompt ?? null, role ? (role.readOnly ? 1 : 0) : 0,
+            timestamp, timestamp,
+          ],
+        );
+        return toTeamMember(db.get<TeamMemberRow>("SELECT * FROM team_members WHERE id = ?", [memberId])!);
+      }, "immediate");
+    }
+    if (!alreadyMember) this.emitTeamEvent(leadThreadId, "team.member.added", { member });
+    else if (changed) this.emitTeamEvent(leadThreadId, "team.member.updated", { member });
+    this.ensureRemoteTimer();
+    return { member, alreadyMember };
+  }
+
   private async detachMemberRpc(input: CoreRpcInput<"team.members.detach">): Promise<CoreRpcOutput<"team.members.detach">> {
     const instanceId = this.requireRequestInstance(input.instanceId);
     const existing = this.withDb((db) => {
@@ -779,7 +1481,34 @@ export class TeamService extends Service implements TeamToolsHost {
     });
     if (!existing) return { detached: false };
     let stoppedTurnId: string | undefined;
-    if (input.stopActiveTurn) {
+    if (this.isRemoteMemberRow(existing)) {
+      const target = this.memberInstanceOf(existing);
+      const transport = this.requireRemoteTransport();
+      try {
+        const result = await this.remoteCall<{ stoppedTurnId?: unknown }>(
+          transport, input.leadThreadId, target, "member.detach", {
+            leadThreadId: input.leadThreadId,
+            memberThreadId: input.memberThreadId,
+            stopActiveTurn: input.stopActiveTurn === true,
+          },
+        );
+        if (typeof result?.stoppedTurnId === "string") stoppedTurnId = result.stoppedTurnId;
+      } catch (error) {
+        throw this.mapRemoteError(error);
+      }
+      if (input.stopActiveTurn) {
+        const pending = this.withDb((db) => db.all<TeamDispatchRow>(
+          `SELECT * FROM team_dispatches
+           WHERE lead_thread_id = ? AND member_thread_id = ?
+             AND status NOT IN ('completed', 'failed', 'stopped')`,
+          [input.leadThreadId, input.memberThreadId],
+        ).filter((row) => this.isRemoteMemberRow(row) && this.memberInstanceOf(row) === target));
+        for (const row of pending) {
+          await this.handleTerminalDispatch(row.id, "stopped", { error: "member detached from remote team" });
+          if (!stoppedTurnId && row.member_turn_id) stoppedTurnId = row.member_turn_id;
+        }
+      }
+    } else if (input.stopActiveTurn) {
       stoppedTurnId = await this.cancelMemberTeamTurns(input.leadThreadId, input.memberThreadId);
     }
     const removed = this.withDb((db) => {
@@ -794,10 +1523,12 @@ export class TeamService extends Service implements TeamToolsHost {
       memberThreadId: removed.memberThreadId,
       member: removed,
     });
+    this.ensureRemoteTimer();
     return { detached: true, ...(stoppedTurnId ? { stoppedTurnId } : {}) };
   }
 
   private async cancelMemberTeamTurns(leadThreadId: string, memberThreadId: string): Promise<string | undefined> {
+    const localCondition = this.localMemberSql("team_dispatches");
     const snapshot = this.withDb((db) => ({
       turns: db.all<{ id: string; status: string }>(
         `SELECT id, status FROM turns
@@ -808,9 +1539,9 @@ export class TeamService extends Service implements TeamToolsHost {
       ),
       dispatches: db.all<TeamDispatchRow>(
         `SELECT * FROM team_dispatches
-         WHERE lead_thread_id = ? AND member_thread_id = ?
+         WHERE lead_thread_id = ? AND member_thread_id = ? AND ${localCondition.sql}
            AND status NOT IN ('completed', 'failed', 'stopped')`,
-        [leadThreadId, memberThreadId],
+        [leadThreadId, memberThreadId, ...localCondition.params],
       ),
     }));
     if (snapshot.turns.length === 0 && snapshot.dispatches.length === 0) return undefined;
@@ -914,6 +1645,9 @@ export class TeamService extends Service implements TeamToolsHost {
     const instanceId = this.requireRequestInstance(input.instanceId);
     this.withDb((db) => this.requireLeadRow(db, instanceId, input.leadThreadId));
     await this.sweepTerminalDispatches({ leadThreadId: input.leadThreadId });
+    if (this.remoteTransport?.isConnected()) {
+      void this.reconcileRemoteDispatches({ leadThreadId: input.leadThreadId }).catch((error) => this.ctx.logger.debug(error));
+    }
     return this.withDb((db) => {
       this.requireLeadRow(db, instanceId, input.leadThreadId);
       return { dispatches: this.dispatchRows(db, input.leadThreadId, input.limit ?? 50).map(toTeamDispatch) };
@@ -1124,7 +1858,10 @@ export class TeamService extends Service implements TeamToolsHost {
       throw new RpcError("team-dispatch-invalid", "member threads must be unique");
     }
     const fingerprint = this.dispatchFingerprint(input.leadThreadId, text, input.memberThreadIds);
-    const targets = new Map<string, { member: TeamMemberRow; target: WorkingMember }>();
+    type DispatchTarget =
+      | { kind: "local"; member: TeamMemberRow; target: WorkingMember }
+      | { kind: "remote"; member: TeamMemberRow; memberInstanceId: string };
+    const targets = new Map<string, DispatchTarget>();
     const existingByMember = new Map<string, TeamDispatchRow>();
     this.withDb((db) => {
       this.requireLeadRow(db, input.instanceId, input.leadThreadId);
@@ -1139,6 +1876,12 @@ export class TeamService extends Service implements TeamToolsHost {
       for (const memberThreadId of input.memberThreadIds) {
         const member = this.memberRow(db, input.leadThreadId, memberThreadId);
         if (!member) throw new RpcError("team-member-not-in-team", `thread is not a member of this lead: ${memberThreadId}`);
+        if (this.isRemoteMemberRow(member)) {
+          // Remote members never touch local threads/turns; B performs its own
+          // availability checks behind the hub link.
+          targets.set(memberThreadId, { kind: "remote", member, memberInstanceId: this.memberInstanceOf(member) });
+          continue;
+        }
         const row = this.threadRow(db, memberThreadId);
         if (!row) throw new RpcError("team-member-unavailable", "member thread is unavailable");
         const policyInstance = this.normalizeInstance(parseJsonRecord(row.policy_json).instanceId as string | undefined)
@@ -1149,9 +1892,23 @@ export class TeamService extends Service implements TeamToolsHost {
         this.assertMemberThreadUsable(db, row);
         const target = this.resolveWorkingMember(db, memberThreadId);
         if (!target) throw new RpcError("team-member-unavailable", "member thread has no usable working profile");
-        targets.set(memberThreadId, { member, target });
+        targets.set(memberThreadId, { kind: "local", member, target });
       }
     });
+
+    // Preflight every remote target before creating receipts or delivering any
+    // local target: a disabled/offline/slow target fails closed and never
+    // degrades into local execution.
+    const transports = new Map<string, TeamRemoteTransport>();
+    for (const memberThreadId of input.memberThreadIds) {
+      const target = targets.get(memberThreadId)!;
+      if (target.kind !== "remote") continue;
+      const existing = existingByMember.get(memberThreadId);
+      if (existing && existing.member_turn_id) continue;
+      const transport = this.requireRemoteTransport();
+      await this.ensureRemoteLink(transport, input.leadThreadId, target.memberInstanceId);
+      transports.set(memberThreadId, transport);
+    }
 
     const dispatchResults: TeamDispatch[] = [];
     for (const memberThreadId of input.memberThreadIds) {
@@ -1160,9 +1917,13 @@ export class TeamService extends Service implements TeamToolsHost {
         dispatchResults.push(toTeamDispatch(existing));
         continue;
       }
-      const { member, target } = targets.get(memberThreadId)!;
-      const dispatchId = hashId("tdp", [input.instanceId, input.leadThreadId, requestId, memberThreadId], 32);
-      const deliveryRequestId = hashId("td", [input.instanceId, input.leadThreadId, requestId, memberThreadId], 40);
+      const target = targets.get(memberThreadId)!;
+      const localTarget = target.kind === "local" ? target.target : undefined;
+      const hashParts = target.kind === "remote"
+        ? [input.instanceId, input.leadThreadId, requestId, memberThreadId, target.memberInstanceId]
+        : [input.instanceId, input.leadThreadId, requestId, memberThreadId];
+      const dispatchId = hashId("tdp", hashParts, 32);
+      const deliveryRequestId = hashId("td", hashParts, 40);
       let row = existing;
       let created = false;
       if (!row) {
@@ -1171,11 +1932,13 @@ export class TeamService extends Service implements TeamToolsHost {
           this.withDb((db) => {
             db.run(
               `INSERT INTO team_dispatches(
-                 id, instance_id, lead_thread_id, member_thread_id, source, lead_turn_id, member_turn_id,
-                 request_id, request_fingerprint, delivery_request_id, prompt_preview, status, created_at, updated_at
-               ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 'delivered', ?, ?)`,
+                 id, instance_id, member_instance_id, lead_thread_id, member_thread_id, source,
+                 lead_turn_id, member_turn_id, request_id, request_fingerprint, delivery_request_id,
+                 prompt_preview, status, created_at, updated_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 'delivered', ?, ?)`,
               [
-                dispatchId, input.instanceId, input.leadThreadId, memberThreadId, input.source,
+                dispatchId, input.instanceId, this.memberInstanceOf(target.member),
+                input.leadThreadId, memberThreadId, input.source,
                 input.leadTurnId ?? null, requestId, fingerprint, deliveryRequestId,
                 cleanPreview(text), timestamp, timestamp,
               ],
@@ -1191,11 +1954,55 @@ export class TeamService extends Service implements TeamToolsHost {
         }
       }
       if (!row) throw new RpcError("team-dispatch-failed", "dispatch record was not persisted");
+      if (target.kind === "remote") {
+        const transport = transports.get(memberThreadId) ?? this.requireRemoteTransport();
+        try {
+          const accepted = await this.remoteCall<{ memberTurnId?: unknown; status?: unknown; revision?: unknown }>(
+            transport, input.leadThreadId, target.memberInstanceId, "dispatch", {
+              dispatchId: row.id,
+              deliveryRequestId,
+              leadThreadId: input.leadThreadId,
+              memberThreadId,
+              requestId,
+              source: input.source,
+              text,
+            },
+          );
+          const memberTurnId = typeof accepted?.memberTurnId === "string" ? accepted.memberTurnId : undefined;
+          const updated = this.withDb((db) => {
+            if (memberTurnId) {
+              db.run(
+                "UPDATE team_dispatches SET member_turn_id = COALESCE(member_turn_id, ?), updated_at = ? WHERE id = ?",
+                [memberTurnId, now(), row!.id],
+              );
+            }
+            return this.dispatchRow(db, row!.id)!;
+          }, "immediate");
+          row = updated;
+          if (created || !existing?.member_turn_id) {
+            this.emitTeamEvent(input.leadThreadId, "team.dispatch.updated", { dispatch: toTeamDispatch(row) });
+          }
+          dispatchResults.push(toTeamDispatch(row));
+        } catch (error) {
+          const mapped = this.mapRemoteError(error);
+          const uncertain = mapped.code === "team-remote-unavailable" || mapped.code === "team-remote-timeout";
+          if (!uncertain && !row.member_turn_id) {
+            // Explicit rejection (archived/deleted/not-in-team): roll the
+            // undelivered receipt back. Uncertain transport failures keep it
+            // so a retry with the same requestId/deliveryRequestId can heal.
+            this.withDb((db) => db.run(
+              "DELETE FROM team_dispatches WHERE id = ? AND member_turn_id IS NULL", [row!.id],
+            ), "immediate");
+          }
+          throw mapped;
+        }
+        continue;
+      }
       try {
         const delivered = await this.threadsPlugin().directedDelivery.deliver({
           instanceId: input.instanceId,
           threadId: memberThreadId,
-          memberId: target.memberId,
+          memberId: localTarget!.memberId,
           text,
           requestId: deliveryRequestId,
           source: "lead",
@@ -1274,43 +2081,49 @@ export class TeamService extends Service implements TeamToolsHost {
    */
   private reconcileTerminalDispatchesSync(scope: { leadThreadId?: string; memberThreadId?: string } = {}): TeamDispatchRow[] {
     const scopeClauses: string[] = [];
-    const params: string[] = [];
-    if (scope.leadThreadId) { scopeClauses.push("d.lead_thread_id = ?"); params.push(scope.leadThreadId); }
-    if (scope.memberThreadId) { scopeClauses.push("d.member_thread_id = ?"); params.push(scope.memberThreadId); }
+    const scopeParams: string[] = [];
+    if (scope.leadThreadId) { scopeClauses.push("d.lead_thread_id = ?"); scopeParams.push(scope.leadThreadId); }
+    if (scope.memberThreadId) { scopeClauses.push("d.member_thread_id = ?"); scopeParams.push(scope.memberThreadId); }
     const scopeSql = scopeClauses.length > 0 ? ` AND ${scopeClauses.join(" AND ")}` : "";
     const changed: TeamDispatchRow[] = [];
-    const terminal: TeamDispatchRow[] = [];
+    const terminal = new Map<string, TeamDispatchRow>();
     this.withDb((db) => {
+      const localCondition = this.localMemberSql("d");
+      // Only local member dispatches reconcile against local turns. Remote
+      // dispatches settle from B events/reconcile, never a coincidentally
+      // matching local thread/turn id.
       const rows = db.all<TeamDispatchRow & { turn_status: string | null }>(
         `SELECT d.*, t.status AS turn_status FROM team_dispatches d
-         LEFT JOIN turns t ON t.id = d.member_turn_id
-         WHERE (
-           (d.member_turn_id IS NOT NULL
-             AND t.status IN ('completed', 'failed', 'cancelled', 'indeterminate')
-             AND d.status NOT IN ('completed', 'failed', 'stopped'))
-           OR
-           (d.status IN ('completed', 'failed', 'stopped')
-             AND d.source = 'lead_tool'
-             AND d.reply_delivered_at IS NULL)
-         )${scopeSql}
-         ORDER BY d.created_at ASC, d.id ASC`, params,
+         LEFT JOIN turns t ON t.id = d.member_turn_id AND t.thread_id = d.member_thread_id
+         WHERE ${localCondition.sql}
+           AND d.member_turn_id IS NOT NULL
+           AND t.status IN ('completed', 'failed', 'cancelled', 'indeterminate')
+           AND d.status NOT IN ('completed', 'failed', 'stopped')${scopeSql}
+         ORDER BY d.created_at ASC, d.id ASC`,
+        [...localCondition.params, ...scopeParams],
       );
       for (const row of rows) {
-        let current: TeamDispatchRow = row;
-        if (!isTerminalDispatch(row.status) && row.turn_status) {
-          const status = dispatchStatusForTurn(row.turn_status);
-          if (!status) continue;
-          const outcome = this.terminalOutcomeFromDb(db, row.member_turn_id!);
-          const transitioned = this.transitionDispatchInDb(db, row.id, status, outcome);
-          if (!transitioned.row) continue;
-          current = transitioned.row;
-          if (transitioned.changed) changed.push(current);
-        }
-        if (isTerminalDispatch(current.status)) terminal.push(current);
+        const status = row.turn_status ? dispatchStatusForTurn(row.turn_status) : undefined;
+        if (!status) continue;
+        const outcome = this.terminalOutcomeFromDb(db, row.member_turn_id!);
+        const transitioned = this.transitionDispatchInDb(db, row.id, status, outcome);
+        if (!transitioned.row) continue;
+        if (transitioned.changed) changed.push(transitioned.row);
+        if (isTerminalDispatch(transitioned.row.status)) terminal.set(transitioned.row.id, transitioned.row);
       }
+      // Terminal Lead-tool replies are retried for both local and remote rows.
+      const pending = db.all<TeamDispatchRow>(
+        `SELECT * FROM team_dispatches d
+         WHERE d.status IN ('completed', 'failed', 'stopped')
+           AND d.source = 'lead_tool'
+           AND d.reply_delivered_at IS NULL${scopeSql}
+         ORDER BY d.created_at ASC, d.id ASC`,
+        scopeParams,
+      );
+      for (const row of pending) terminal.set(row.id, row);
     }, "immediate");
     for (const row of changed) this.emitTeamEvent(row.lead_thread_id, "team.dispatch.updated", { dispatch: toTeamDispatch(row) });
-    return terminal;
+    return [...terminal.values()];
   }
 
   private async sweepTerminalDispatches(scope: { leadThreadId?: string; memberThreadId?: string } = {}): Promise<void> {
@@ -1335,9 +2148,10 @@ export class TeamService extends Service implements TeamToolsHost {
   }
 
   private resolveDispatchForTurn(db: DbSession, turnId: string, threadId: string): TeamDispatchRow | undefined {
+    const localCondition = this.localMemberSql("team_dispatches");
     let row = db.get<TeamDispatchRow>(
-      "SELECT * FROM team_dispatches WHERE member_turn_id = ? AND member_thread_id = ?",
-      [turnId, threadId],
+      `SELECT * FROM team_dispatches WHERE member_turn_id = ? AND member_thread_id = ? AND ${localCondition.sql}`,
+      [turnId, threadId, ...localCondition.params],
     );
     if (row) return row;
     const message = db.get<{ payload_json: string }>(
@@ -1347,7 +2161,7 @@ export class TeamService extends Service implements TeamToolsHost {
     const dispatchId = recordValue(recordValue(parseJsonRecord(message?.payload_json).metadata).fromLead).dispatchId;
     if (typeof dispatchId !== "string") return undefined;
     const candidate = this.dispatchRow(db, dispatchId);
-    if (!candidate || candidate.member_thread_id !== threadId) return undefined;
+    if (!candidate || candidate.member_thread_id !== threadId || !this.isLocalMemberRow(candidate)) return undefined;
     db.run(
       "UPDATE team_dispatches SET member_turn_id = COALESCE(member_turn_id, ?), updated_at = ? WHERE id = ?",
       [turnId, now(), candidate.id],
@@ -1436,7 +2250,7 @@ export class TeamService extends Service implements TeamToolsHost {
           "SELECT * FROM team_members WHERE lead_thread_id = ? AND member_thread_id = ?",
           [lead.id, dbRow.member_thread_id],
         );
-        const memberThread = this.threadRow(db, dbRow.member_thread_id);
+        const memberThread = this.isRemoteMemberRow(dbRow) ? undefined : this.threadRow(db, dbRow.member_thread_id);
         const label = memberRow?.label ?? memberThread?.title?.trim() ?? "Member";
         return { recipient, label, memberRow };
       });
@@ -1451,6 +2265,7 @@ export class TeamService extends Service implements TeamToolsHost {
         kind: "member",
         memberThreadId: dbRow.member_thread_id,
         ...(lead.memberRow ? { teamMemberId: lead.memberRow.id, memberKind: lead.memberRow.kind } : {}),
+        ...(this.isRemoteMemberRow(dbRow) ? { memberInstanceId: this.memberInstanceOf(dbRow) } : {}),
         label: lead.label,
         dispatchId: dbRow.id,
         status,
@@ -1485,7 +2300,7 @@ export class TeamService extends Service implements TeamToolsHost {
         if (typeof fromLead.dispatchId === "string") {
           this.withDb((db) => {
             const row = this.dispatchRow(db, fromLead.dispatchId as string);
-            if (!row || row.member_thread_id !== threadId || row.member_turn_id) return;
+            if (!row || row.member_thread_id !== threadId || !this.isLocalMemberRow(row) || row.member_turn_id) return;
             db.run(
               "UPDATE team_dispatches SET member_turn_id = COALESCE(member_turn_id, ?), updated_at = ? WHERE id = ?",
               [event.turnId!, now(), row.id],
@@ -1551,9 +2366,10 @@ export class TeamService extends Service implements TeamToolsHost {
     threadId: string; turnId: string; status: "completed" | "cancelled" | "failed" | "indeterminate"; text?: string;
   }): Promise<void> {
     try {
+      const localCondition = this.localMemberSql("team_dispatches");
       const dispatch = this.withDb((db) => db.get<TeamDispatchRow>(
-        "SELECT * FROM team_dispatches WHERE member_turn_id = ? AND member_thread_id = ?",
-        [event.turnId, event.threadId],
+        `SELECT * FROM team_dispatches WHERE member_turn_id = ? AND member_thread_id = ? AND ${localCondition.sql}`,
+        [event.turnId, event.threadId, ...localCondition.params],
       ));
       if (!dispatch) return;
       const status = dispatchStatusForTurn(event.status);
@@ -1571,9 +2387,10 @@ export class TeamService extends Service implements TeamToolsHost {
     threadId: string; turnId: string; status: "completed" | "cancelled" | "failed" | "indeterminate";
   }): Promise<void> {
     try {
+      const localCondition = this.localMemberSql("team_dispatches");
       const dispatch = this.withDb((db) => db.get<TeamDispatchRow>(
-        "SELECT * FROM team_dispatches WHERE member_turn_id = ? AND member_thread_id = ?",
-        [event.turnId, event.threadId],
+        `SELECT * FROM team_dispatches WHERE member_turn_id = ? AND member_thread_id = ? AND ${localCondition.sql}`,
+        [event.turnId, event.threadId, ...localCondition.params],
       ));
       if (!dispatch) return;
       const status = dispatchStatusForTurn(event.status);
@@ -1627,7 +2444,7 @@ export class TeamService extends Service implements TeamToolsHost {
       if (!thread) return undefined;
       if (thread.archived === 1 || parseJsonRecord(thread.policy_json).status === "deleting") return undefined;
       if (thread.usage === TEAM_INTERNAL_USAGE) return undefined;
-      if (db.get<{ id: string }>("SELECT id FROM team_members WHERE member_thread_id = ? LIMIT 1", [thread.id])) return undefined;
+      if (isTeamMemberThread(db, thread.id)) return undefined;
       const policy = parseJsonRecord(thread.policy_json);
       if (recordValue(policy.settings).teamMode === false) return undefined;
       const policyInstance = this.normalizeInstance(typeof policy.instanceId === "string" ? policy.instanceId : undefined)
@@ -1720,7 +2537,7 @@ export class TeamService extends Service implements TeamToolsHost {
         if (!row) return false;
         if (row.archived === 1 || parseJsonRecord(row.policy_json).status === "deleting") return false;
         if (row.usage === TEAM_INTERNAL_USAGE) return false;
-        if (db.get<{ id: string }>("SELECT id FROM team_members WHERE member_thread_id = ? LIMIT 1", [row.id])) return false;
+        if (isTeamMemberThread(db, row.id)) return false;
         const policy = parseJsonRecord(row.policy_json);
         if (recordValue(policy.settings).teamMode === false) return false;
         const policyInstance = this.normalizeInstance(typeof policy.instanceId === "string" ? policy.instanceId : undefined)
@@ -1755,7 +2572,9 @@ export class TeamService extends Service implements TeamToolsHost {
       return { leadThreadId: context.leadThreadId, ...listed };
     }
     if (name === "create_worker") {
-      return this.createWorker(instanceId, context.leadThreadId, {
+      return this.createWorkerRpc({
+        instanceId,
+        leadThreadId: context.leadThreadId,
         ...(typeof args.label === "string" ? { label: args.label } : {}),
         ...(typeof args.agent === "string" ? { agent: args.agent } : {}),
         ...(typeof args.model === "string" ? { model: args.model } : {}),
@@ -1764,6 +2583,8 @@ export class TeamService extends Service implements TeamToolsHost {
         ...(typeof args.roleName === "string" ? { roleName: args.roleName } : {}),
         ...(typeof args.rolePrompt === "string" ? { rolePrompt: args.rolePrompt } : {}),
         ...(typeof args.readOnly === "boolean" ? { readOnly: args.readOnly } : {}),
+        ...(typeof args.memberInstanceId === "string" ? { memberInstanceId: args.memberInstanceId } : {}),
+        ...(typeof args.workspaceId === "string" ? { workspaceId: args.workspaceId } : {}),
       });
     }
     if (name === "attach_partner") {
@@ -1776,6 +2597,7 @@ export class TeamService extends Service implements TeamToolsHost {
         ...(typeof args.roleName === "string" ? { roleName: args.roleName } : {}),
         ...(typeof args.rolePrompt === "string" ? { rolePrompt: args.rolePrompt } : {}),
         ...(typeof args.readOnly === "boolean" ? { readOnly: args.readOnly } : {}),
+        ...(typeof args.memberInstanceId === "string" ? { memberInstanceId: args.memberInstanceId } : {}),
       });
     }
     if (name === "send_to_member") {
@@ -1811,17 +2633,48 @@ export class TeamService extends Service implements TeamToolsHost {
     const memberThreadId = String(args.memberThreadId ?? "");
     const afterSeq = typeof args.afterSeq === "number" ? args.afterSeq : 0;
     const limit = typeof args.limit === "number" ? args.limit : 50;
-    this.withDb((db) => {
+    const member = this.withDb((db) => {
       this.requireLeadRow(db, context.instanceId, context.leadThreadId);
-      if (!this.memberRow(db, context.leadThreadId, memberThreadId)) {
-        throw new RpcError("team-member-not-in-team", "thread is not a member of this lead");
-      }
+      const row = this.memberRow(db, context.leadThreadId, memberThreadId);
+      if (!row) throw new RpcError("team-member-not-in-team", "thread is not a member of this lead");
+      return row;
     });
+    if (this.isRemoteMemberRow(member)) {
+      const target = this.memberInstanceOf(member);
+      const transport = this.requireRemoteTransport();
+      let remote: Record<string, unknown>;
+      try {
+        remote = await this.remoteCall<Record<string, unknown>>(
+          transport, context.leadThreadId, target, "member.read", {
+            leadThreadId: context.leadThreadId,
+            memberThreadId,
+            afterSeq,
+            limit,
+          },
+        );
+      } catch (error) {
+        throw this.mapRemoteError(error);
+      }
+      const dispatches = this.withDb((db) => db.all<TeamDispatchRow>(
+        `SELECT * FROM team_dispatches WHERE lead_thread_id = ? AND member_thread_id = ?
+         ORDER BY created_at DESC, id DESC LIMIT 20`,
+        [context.leadThreadId, memberThreadId],
+      ).filter((row) => this.isRemoteMemberRow(row) && this.memberInstanceOf(row) === target).reverse());
+      return {
+        member: toTeamMember(member),
+        ...(remote.thread ? { thread: remote.thread } : {}),
+        ...(Array.isArray(remote.events) ? { events: remote.events } : { events: [] }),
+        ...(typeof remote.hasMore === "boolean" ? { hasMore: remote.hasMore } : { hasMore: false }),
+        ...(remote.nextSeq !== undefined ? { nextSeq: remote.nextSeq } : {}),
+        ...(remote.activeTurn ? { activeTurn: remote.activeTurn } : {}),
+        dispatches: dispatches.map(toTeamDispatch),
+      };
+    }
     await this.sweepTerminalDispatches({ leadThreadId: context.leadThreadId, memberThreadId });
     return this.withDb((db) => {
       this.requireLeadRow(db, context.instanceId, context.leadThreadId);
-      const member = this.memberRow(db, context.leadThreadId, memberThreadId);
-      if (!member) throw new RpcError("team-member-not-in-team", "thread is not a member of this lead");
+      const current = this.memberRow(db, context.leadThreadId, memberThreadId);
+      if (!current) throw new RpcError("team-member-not-in-team", "thread is not a member of this lead");
       const row = this.threadRow(db, memberThreadId);
       if (!row) throw new RpcError("team-member-unavailable", "member thread is unavailable");
       const policyInstance = this.normalizeInstance(parseJsonRecord(row.policy_json).instanceId as string | undefined)
@@ -1848,7 +2701,7 @@ export class TeamService extends Service implements TeamToolsHost {
         [memberThreadId],
       );
       return {
-        member: toTeamMember(member),
+        member: toTeamMember(current),
         thread: this.rpcThreadWithDb(db, toThread(row)),
         events: events.map(toRpcEvent),
         ...(hasMore && events.at(-1) ? { nextSeq: events.at(-1)!.seq } : {}),
@@ -1858,4 +2711,5 @@ export class TeamService extends Service implements TeamToolsHost {
       };
     });
   }
+
 }

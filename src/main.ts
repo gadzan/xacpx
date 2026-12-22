@@ -60,6 +60,8 @@ export interface AppRuntime {
   transport?: SessionTransport;
   kernel?: BootedXacpxKernel;
   remoteAgentHost?: RemoteAgentHost;
+  teamRemoteHost?: import("@ganglion/xacpx-relay-protocol").TeamRemoteHost;
+  teamRemoteEnabled?: boolean;
   daemonIdentity?: DaemonIdentity;
   orphanRegistry?: OrphanRegistry;
   reapStaleQueueOwners(): Promise<void>;
@@ -273,6 +275,8 @@ export async function buildApp(
     ...(transport ? { transport } : {}),
     ...(kernel ? { kernel } : {}),
     ...(remoteAgentHost ? { remoteAgentHost } : {}),
+    ...(kernel?.teamRemoteHost ? { teamRemoteHost: kernel.teamRemoteHost } : {}),
+    teamRemoteEnabled: config.teamRemote?.enabled === true,
     ...(deps.daemonIdentity ? { daemonIdentity: deps.daemonIdentity } : {}),
     ...(deps.orphanRegistry ? { orphanRegistry: deps.orphanRegistry } : {}),
     reapStaleQueueOwners: () => reconcileOrphanProcesses("startup"),

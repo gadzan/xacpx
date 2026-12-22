@@ -1431,3 +1431,33 @@ test("rejects agent env lists that are not arrays of non-empty names", () => {
     );
   }
 });
+
+test("parses teamRemote as an explicit opt-in with a positive link TTL", () => {
+  const configured = parseConfig({
+    transport: {},
+    agents: {},
+    workspaces: {},
+    teamRemote: { enabled: true, linkTtlDays: 3 },
+  });
+  expect(configured.teamRemote).toEqual({ enabled: true, linkTtlDays: 3 });
+  const unset = parseConfig({ transport: {}, agents: {}, workspaces: {} });
+  expect(unset.teamRemote).toBeUndefined();
+  const disabled = parseConfig({
+    transport: {}, agents: {}, workspaces: {}, teamRemote: {},
+  });
+  expect(disabled.teamRemote).toEqual({ enabled: false });
+});
+
+test("rejects malformed teamRemote config", () => {
+  expect(() => parseConfig({
+    transport: {}, agents: {}, workspaces: {}, teamRemote: "yes",
+  })).toThrow("teamRemote must be an object");
+  expect(() => parseConfig({
+    transport: {}, agents: {}, workspaces: {}, teamRemote: { enabled: "yes" },
+  })).toThrow("teamRemote.enabled must be a boolean");
+  for (const linkTtlDays of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, "7"]) {
+    expect(() => parseConfig({
+      transport: {}, agents: {}, workspaces: {}, teamRemote: { enabled: true, linkTtlDays },
+    })).toThrow("teamRemote.linkTtlDays must be a positive number");
+  }
+});

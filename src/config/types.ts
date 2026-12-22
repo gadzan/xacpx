@@ -111,6 +111,12 @@ export interface RemoteExecutionConfig {
   enabled: boolean;
   allowedAgents: string[];
 }
+export interface TeamRemoteConfig {
+  /** Secure default: false. When false this instance neither advertises nor accepts remote team calls. */
+  enabled: boolean;
+  /** Idle remote-team link retention before the member side sweeps it. Defaults to 7 days. */
+  linkTtlDays?: number;
+}
 export interface AutoUpdateConfig {
   enabled?: boolean;
   window?: { startHour: number; durationHours: number } | null;
@@ -132,6 +138,7 @@ export interface AppConfig {
   desktop?: DesktopConfig;
   files?: FilesConfig;
   remoteExecution?: RemoteExecutionConfig;
+  teamRemote?: TeamRemoteConfig;
   autoUpdate?: AutoUpdateConfig;
 }
 export function terminalEnabled(config: AppConfig): boolean {

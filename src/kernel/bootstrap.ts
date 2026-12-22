@@ -47,6 +47,7 @@ import type { KernelPluginDefinition } from "./plugin-host";
 import { DbPlugin } from "../threads/plugin/db-plugin";
 import { ThreadsPlugin, type ThreadsPluginConfig } from "../threads/plugin/threads-plugin";
 import { TeamService } from "./team/team-service";
+import { TeamRemoteHost } from "./team/team-remote-host";
 import { CommandsPlugin, type CommandsPluginOptions } from "./commands-plugin";
 import {
   ChannelBridge,
@@ -136,6 +137,8 @@ export interface BootXacpxKernelOptions {
   persistBuiltinPlugins?: boolean;
   /** A-side Relay transport used for explicit non-local execution targets. */
   getRemoteTransport?: () => import("../remote-agent/remote-agent-contract").RemoteSessionTransport | undefined;
+  /** Optional override for teamRemote config (tests); defaults to config.teamRemote. */
+  teamRemote?: { enabled?: boolean; linkTtlDays?: number };
 }
 
 export interface BootedXacpxKernel extends XacpxKernel {
@@ -149,6 +152,10 @@ export interface BootedXacpxKernel extends XacpxKernel {
   readonly getInstanceId: () => string;
   /** Re-targets the local blocks after relay pairing, without a daemon restart. */
   readonly setInstanceId: (instanceId: string) => Promise<void>;
+  /** B-side remote team host (client of the authenticated RelayChannel bridge). */
+  readonly teamRemoteHost: TeamRemoteHost;
+  /** A-side remote team transport bound by the authenticated relay channel. */
+  readonly setTeamRemoteTransport: (transport: import("@ganglion/xacpx-relay-protocol").TeamRemoteTransport) => void;
 }
 
 /** Move threads created before pairing off the legacy `local` identity. */
@@ -198,6 +205,24 @@ function alignLegacyLocalThreads(db: DbService, instanceId: string): void {
     if (columns.some((column) => column.name === "owner_instance_id")) {
       session.run("UPDATE threads SET owner_instance_id = ? WHERE owner_instance_id = 'local'", [instanceId]);
     }
+    // Phase 2: legacy local member rows have an empty member_instance_id.
+    // Remote member rows carry their target instance and are never touched.
+    session.run(
+      "UPDATE team_members SET member_instance_id = ? WHERE member_instance_id = '' OR member_instance_id = 'local'",
+      [instanceId],
+    );
+    session.run(
+      "UPDATE team_members SET instance_id = ? WHERE instance_id = 'local'",
+      [instanceId],
+    );
+    session.run(
+      "UPDATE team_dispatches SET member_instance_id = ? WHERE member_instance_id = '' OR member_instance_id = 'local'",
+      [instanceId],
+    );
+    session.run(
+      "UPDATE team_dispatches SET instance_id = ? WHERE instance_id = 'local'",
+      [instanceId],
+    );
   }, "immediate");
 }
 
@@ -440,6 +465,10 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
   let applyInstanceId: ((instanceId: string) => void) | undefined;
   let alignLegacyThreads: ((instanceId: string) => void) | undefined;
   let autoUpdateService: AutoUpdateService | undefined;
+  let teamService: TeamService | undefined;
+  let teamRemoteHost: TeamRemoteHost | undefined;
+  const teamRemoteEnabled = (options.teamRemote?.enabled ?? config?.teamRemote?.enabled) === true;
+  const teamRemoteLinkTtlDays = options.teamRemote?.linkTtlDays ?? config?.teamRemote?.linkTtlDays;
 
   const kernel = await createXacpxKernel({
     runtime: {
@@ -463,7 +492,19 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       await ctx.plugin(TeamService, {
         getInstanceId: () => currentInstanceId,
         ...(config ? { config } : {}),
+        isTeamRemoteEnabled: () => teamRemoteEnabled,
       });
+      teamService = ctx.get("team", false) as TeamService | undefined;
+      teamRemoteHost = new TeamRemoteHost({
+        ctx,
+        db: ctx.db as unknown as DbService,
+        threads: ctx.threads as unknown as ThreadsPlugin,
+        getInstanceId: () => currentInstanceId,
+        enabled: () => teamRemoteEnabled,
+        ...(config ? { config } : {}),
+        ...(teamRemoteLinkTtlDays !== undefined ? { linkTtlDays: teamRemoteLinkTtlDays } : {}),
+      });
+      ctx.effect(() => () => { void teamRemoteHost?.dispose(); }, "team-remote-host");
       await ctx.plugin(kernelExtensionsPlugin, {});
       const schedulerOptions: SchedulerPluginOptions | undefined = options.schedulerPlugin === false
         ? undefined
@@ -825,6 +866,12 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           sessionResources,
           getInstanceId: () => currentInstanceId,
           terminalEnabled: terminal.enabled,
+          ...(teamRemoteHost ? { teamRemoteHost } : {}),
+          teamRemoteEnabled,
+          teamRemoteTransportReady: ({ transport }: { transport: import("@ganglion/xacpx-relay-protocol").TeamRemoteTransport }) => {
+            teamService?.setRemoteTransport(transport);
+            teamRemoteHost?.flushOutbox();
+          },
         },
         ...options.channelBridge,
         ...(options.channels ? { channels: options.channels } : {}),
@@ -956,10 +1003,12 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
     },
   });
 
-  if (!gateway || !channels || !workspace || !terminal || !sessionResources) {
+  if (!gateway || !channels || !workspace || !terminal || !sessionResources || !teamRemoteHost) {
     await kernel.stop();
     throw new Error("kernel bootstrap did not complete");
   }
+  const remoteTeamHost = teamRemoteHost;
+  const remoteTeamService = teamService;
 
   let identityTail = Promise.resolve();
   const setInstanceId = (instanceId: string): Promise<void> => {
@@ -987,5 +1036,10 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
     ...(webShell ? { webShell } : {}),
     getInstanceId: () => currentInstanceId,
     setInstanceId,
+    teamRemoteHost: remoteTeamHost,
+    setTeamRemoteTransport: (transport: import("@ganglion/xacpx-relay-protocol").TeamRemoteTransport) => {
+      remoteTeamService?.setRemoteTransport(transport);
+      remoteTeamHost.flushOutbox();
+    },
   });
 }

@@ -60,6 +60,24 @@
 
 Thread 可以设置 `executionInstanceId`；省略表示本机。切换实例时始终执行完整交接，绝不复用跨机停泊的 native session。
 
+## 远端团队链路
+
+`teamRemote` 显式开启同账号远端团队窄链路（Relay 能力 `team.remote.v1`），默认关闭且不影响本地团队。开启后，Lead 可以传 `memberInstanceId` 在已配对实例上创建 worker 或挂载该实例已有会话（创建时可选 `workspaceId`）。目标实例校验归属、应用已存储的角色快照与只读权限，并通过持久 outbox 回报派发状态。目标不可用时 fail-closed，绝不降级为本地执行。
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `enabled` | `boolean` | 否 | 通过 Relay 接受同账号远端团队请求并声明 `team.remote.v1`，默认 `false`。 |
+| `linkTtlDays` | `number` | 否 | 链路空闲保留天数，超时后目标实例发出 `member.unavailable` 并清理链接，默认 `7`。 |
+
+```json
+{
+  "teamRemote": {
+    "enabled": true,
+    "linkTtlDays": 7
+  }
+}
+```
+
 ## 语言
 
 | 字段 | 类型 | 是否必填 | 说明 |
