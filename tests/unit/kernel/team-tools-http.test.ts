@@ -164,6 +164,74 @@ describe("team tools loopback MCP endpoint", () => {
     }
   });
 
+  test("accepts role fields on create_worker and attach_partner and rejects invalid values", async () => {
+    const calls: Array<{ name: TeamToolName; args: unknown }> = [];
+    const endpoint = await createTeamToolsHttpEndpoint({
+      binding: binding({
+        callTool: async (name, args) => {
+          calls.push({ name, args });
+          return { ok: true, name, args };
+        },
+      }),
+    });
+    try {
+      const tools = await rpc(endpoint, { jsonrpc: "2.0", id: 1, method: "tools/list" });
+      const createWorker = tools.json.result.tools.find((tool: { name: string }) => tool.name === "create_worker");
+      const attachPartner = tools.json.result.tools.find((tool: { name: string }) => tool.name === "attach_partner");
+      for (const property of ["roleTemplateId", "roleName", "rolePrompt", "readOnly"]) {
+        expect(createWorker.inputSchema.properties[property]).toBeDefined();
+        expect(attachPartner.inputSchema.properties[property]).toBeDefined();
+      }
+
+      const roleArgs = {
+        roleTemplateId: "reviewer",
+        roleName: "Custom reviewer",
+        rolePrompt: "Review the patch and cite evidence.",
+        readOnly: true,
+      };
+      const created = await rpc(endpoint, {
+        jsonrpc: "2.0", id: 2, method: "tools/call",
+        params: { name: "create_worker", arguments: { label: "Reviewer", ...roleArgs } },
+      });
+      expect(created.json.result.isError).toBeUndefined();
+      expect(JSON.parse(created.json.result.content[0].text)).toEqual({
+        ok: true, name: "create_worker", args: { label: "Reviewer", ...roleArgs },
+      });
+      const attached = await rpc(endpoint, {
+        jsonrpc: "2.0", id: 3, method: "tools/call",
+        params: { name: "attach_partner", arguments: { memberThreadId: "t2", ...roleArgs } },
+      });
+      expect(attached.json.result.isError).toBeUndefined();
+      expect(JSON.parse(attached.json.result.content[0].text)).toEqual({
+        ok: true, name: "attach_partner", args: { memberThreadId: "t2", ...roleArgs },
+      });
+      expect(calls).toHaveLength(2);
+
+      const invalidCases: Array<{ name: TeamToolName; arguments: Record<string, unknown> }> = [
+        { name: "create_worker", arguments: { roleName: 42 } },
+        { name: "create_worker", arguments: { roleName: "x".repeat(101) } },
+        { name: "create_worker", arguments: { roleTemplateId: "   " } },
+        { name: "create_worker", arguments: { rolePrompt: "x".repeat(8_001) } },
+        { name: "create_worker", arguments: { readOnly: "yes" } },
+        { name: "create_worker", arguments: { roleLevel: "senior" } },
+        { name: "attach_partner", arguments: { memberThreadId: "t2", rolePrompt: 7 } },
+        { name: "attach_partner", arguments: { memberThreadId: "t2", readOnly: 1 } },
+        { name: "attach_partner", arguments: { memberThreadId: "t2", unknownRole: true } },
+      ];
+      for (const [index, invalid] of invalidCases.entries()) {
+        const response = await rpc(endpoint, {
+          jsonrpc: "2.0", id: 10 + index, method: "tools/call",
+          params: { name: invalid.name, arguments: invalid.arguments },
+        });
+        expect(response.json.result.isError).toBe(true);
+        expect(response.json.result.content[0].text).toStartWith("team-tool-invalid:");
+      }
+      expect(calls).toHaveLength(2);
+    } finally {
+      await endpoint.close();
+    }
+  });
+
   test("serves JSON-RPC batches and closes its listener", async () => {
     const endpoint = await createTeamToolsHttpEndpoint({ binding: binding() });
     const batch = await rpc(endpoint, [

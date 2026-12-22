@@ -15,6 +15,8 @@ describe("thread schema", () => {
       "receipts",
       "team_dispatches",
       "team_members",
+      "team_presets",
+      "team_role_templates",
       "threads",
       "turns",
       "work_items",
@@ -38,7 +40,16 @@ describe("thread schema", () => {
       "side_effect_class", "result_json", "created_at", "updated_at",
     ]));
     expect(columns("team_members")).toEqual([
-      "id", "instance_id", "lead_thread_id", "member_thread_id", "kind", "label", "created_at", "updated_at",
+      "id", "instance_id", "lead_thread_id", "member_thread_id", "kind", "label",
+      "role_template_id", "role_name", "role_prompt", "role_read_only", "request_id",
+      "created_at", "updated_at",
+    ]);
+    expect(columns("team_role_templates")).toEqual([
+      "id", "name", "description", "prompt", "read_only", "default_agent", "default_model",
+      "default_effort", "created_at", "updated_at",
+    ]);
+    expect(columns("team_presets")).toEqual([
+      "id", "name", "description", "slots_json", "created_at", "updated_at",
     ]);
     expect(columns("team_dispatches")).toEqual([
       "id", "instance_id", "lead_thread_id", "member_thread_id", "source", "lead_turn_id",

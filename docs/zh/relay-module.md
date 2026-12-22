@@ -44,4 +44,4 @@ Hub 的 SQLite 表 `account_web_shells` 按 `account_id` 保存：
 
 ## RPC Schema
 
-`GET /api/rpc/schema` 返回 44 个核心 RPC 与实时事件 Schema。传入 `?instanceId=<id>` 时，如果该实例在线，会加入它的动态插件 RPC；离线时回退到核心 Schema，并附带 `instanceOffline: true`。
+`GET /api/rpc/schema` 返回 59 个核心 RPC 与实时事件 Schema。传入 `?instanceId=<id>` 时，如果该实例在线，会加入它的动态插件 RPC；离线时回退到核心 Schema，并附带 `instanceOffline: true`。

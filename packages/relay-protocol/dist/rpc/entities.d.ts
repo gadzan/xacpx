@@ -35,8 +35,60 @@ export declare const teamMemberSchema: import("./schema.js").Schema<{
     label: string;
     createdAt: string;
     updatedAt: string;
-} & {}>;
+} & {
+    roleTemplateId?: string | undefined;
+    roleName?: string | undefined;
+    readOnly?: boolean | undefined;
+}>;
 export type TeamMember = Infer<typeof teamMemberSchema>;
+export declare const teamRoleTemplateSchema: import("./schema.js").Schema<{
+    id: string;
+    name: string;
+    description: string;
+    readOnly: boolean;
+    prompt: string;
+    builtin: boolean;
+} & {
+    createdAt?: string | undefined;
+    updatedAt?: string | undefined;
+    defaultAgent?: string | undefined;
+    defaultModel?: string | undefined;
+    defaultEffort?: string | undefined;
+}>;
+export type TeamRoleTemplate = Infer<typeof teamRoleTemplateSchema>;
+export declare const teamPresetSlotSchema: import("./schema.js").Schema<{
+    roleName: string;
+    readOnly: boolean;
+    rolePrompt: string;
+} & {
+    agent?: string | undefined;
+    model?: string | undefined;
+    effort?: string | undefined;
+    label?: string | undefined;
+    roleTemplateId?: string | undefined;
+    memberInstanceId?: string | undefined;
+}>;
+export type TeamPresetSlot = Infer<typeof teamPresetSlotSchema>;
+export declare const teamPresetSchema: import("./schema.js").Schema<{
+    id: string;
+    name: string;
+    description: string;
+    createdAt: string;
+    updatedAt: string;
+    slots: ({
+        roleName: string;
+        readOnly: boolean;
+        rolePrompt: string;
+    } & {
+        agent?: string | undefined;
+        model?: string | undefined;
+        effort?: string | undefined;
+        label?: string | undefined;
+        roleTemplateId?: string | undefined;
+        memberInstanceId?: string | undefined;
+    })[];
+} & {}>;
+export type TeamPreset = Infer<typeof teamPresetSchema>;
 export declare const teamDispatchStatusSchema: import("./schema.js").Schema<"failed" | "delivered" | "running" | "needs_approval" | "completed" | "stopped">;
 export type TeamDispatchStatus = Infer<typeof teamDispatchStatusSchema>;
 export declare const teamDispatchSourceSchema: import("./schema.js").Schema<"user_mention" | "lead_tool">;
@@ -201,8 +253,8 @@ export declare const interactionSchema: import("./schema.js").Schema<{
     kind: "question" | "permission" | "approval";
     instanceId: string;
     createdAt: string;
-    threadId: string;
     prompt: string;
+    threadId: string;
 } & {
     expiresAt?: string | undefined;
     availableOutcomes?: ("allow_once" | "allow_always" | "reject_once" | "reject_always")[] | undefined;

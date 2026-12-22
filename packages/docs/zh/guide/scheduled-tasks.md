@@ -34,7 +34,7 @@ Thread 必须存在。任务通过 `turns.send` 触发，`requestId = scheduled:
 | `plugin.scheduler.delete` | 按 id 删除 |
 | `plugin.scheduler.toggle` | 启停并重算 `next_run_at` |
 
-这些是插件 RPC，不属于 44 个核心 RPC。
+这些是插件 RPC，不属于 59 个核心 RPC。
 
 ## 行为
 

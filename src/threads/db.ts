@@ -62,6 +62,7 @@ export class SqliteDbService implements DbService {
     this.migrateThreadsUsage();
     this.migrateTurnsDirectedMemberId();
     this.migrateTeamMembersCascade();
+    this.migrateTeamMembersRole();
     // Created after migrations: the index references queue_order, which a
     // legacy database only gains in migrateWorkItemsQueueOrder above.
     this.database.exec("CREATE INDEX IF NOT EXISTS idx_work_items_claim ON work_items(thread_id, status, round, queue_order, created_at, id)");
@@ -127,6 +128,8 @@ export class SqliteDbService implements DbService {
       && fk.to === "id"
       && fk.on_delete.toUpperCase() === "CASCADE");
     if (hasMemberCascade) return;
+    const legacyColumns = new Set((database.prepare("PRAGMA table_info(team_members)").all() as Array<{ name: string }>)
+      .map((column) => column.name));
     this.transaction((session) => {
       session.run(
         `DELETE FROM team_members
@@ -141,23 +144,57 @@ export class SqliteDbService implements DbService {
           member_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
           kind TEXT NOT NULL CHECK(kind IN ('worker', 'partner')),
           label TEXT NOT NULL,
+          role_template_id TEXT,
+          role_name TEXT,
+          role_prompt TEXT,
+          role_read_only INTEGER NOT NULL DEFAULT 0,
+          request_id TEXT,
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL,
           UNIQUE(member_thread_id),
           UNIQUE(lead_thread_id, member_thread_id)
         )
       `);
+      const roleColumn = (name: string, fallback: string): string => legacyColumns.has(name) ? name : fallback;
       session.run(
         `INSERT INTO team_members_new(
-           id, instance_id, lead_thread_id, member_thread_id, kind, label, created_at, updated_at
+           id, instance_id, lead_thread_id, member_thread_id, kind, label,
+           role_template_id, role_name, role_prompt, role_read_only, request_id,
+           created_at, updated_at
          )
-         SELECT id, instance_id, lead_thread_id, member_thread_id, kind, label, created_at, updated_at
+         SELECT id, instance_id, lead_thread_id, member_thread_id, kind, label,
+                ${roleColumn("role_template_id", "NULL")},
+                ${roleColumn("role_name", "NULL")},
+                ${roleColumn("role_prompt", "NULL")},
+                ${roleColumn("role_read_only", "0")},
+                ${roleColumn("request_id", "NULL")},
+                created_at, updated_at
          FROM team_members`,
       );
       session.exec("DROP TABLE team_members");
       session.exec("ALTER TABLE team_members_new RENAME TO team_members");
       session.exec("CREATE INDEX IF NOT EXISTS idx_team_members_lead ON team_members(lead_thread_id, created_at, id)");
     }, "immediate");
+  }
+
+  /** Idempotent role snapshot columns and request idempotency index for team_members. */
+  private migrateTeamMembersRole(): void {
+    const database = this.database;
+    if (!database) return;
+    const columns = database.prepare("PRAGMA table_info(team_members)").all() as Array<{ name: string }>;
+    if (columns.length === 0) return;
+    const names = new Set(columns.map((column) => column.name));
+    const additions: Array<[string, string]> = [
+      ["role_template_id", "TEXT"],
+      ["role_name", "TEXT"],
+      ["role_prompt", "TEXT"],
+      ["role_read_only", "INTEGER NOT NULL DEFAULT 0"],
+      ["request_id", "TEXT"],
+    ];
+    for (const [name, declaration] of additions) {
+      if (!names.has(name)) database.exec(`ALTER TABLE team_members ADD COLUMN ${name} ${declaration}`);
+    }
+    database.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_team_members_lead_request_id ON team_members (lead_thread_id, request_id) WHERE request_id IS NOT NULL");
   }
 
   transaction<T>(fn: (db: DbSession) => T, mode: "deferred" | "immediate" = "immediate"): T {

@@ -154,7 +154,7 @@ The local instance id is `local`. Relay pages normally use an id from `client.in
 
 ## Discover RPCs and events
 
-`GET /api/rpc/schema` returns RPC input/output schemas and realtime event schemas. Local hosts return the 44 core RPCs plus dynamic plugin RPCs. Relay returns the core schema without `instanceId`; pass `?instanceId=<id>` to include an online instance's plugin RPCs. Offline instances fall back to the core schema with `instanceOffline: true`.
+`GET /api/rpc/schema` returns RPC input/output schemas and realtime event schemas. Local hosts return the 59 core RPCs plus dynamic plugin RPCs. Relay returns the core schema without `instanceId`; pass `?instanceId=<id>` to include an online instance's plugin RPCs. Offline instances fall back to the core schema with `instanceOffline: true`.
 
 ```js
 const schema = await client.schema("local");

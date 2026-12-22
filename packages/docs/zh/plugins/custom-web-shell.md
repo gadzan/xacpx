@@ -154,7 +154,7 @@ Relay 实例选择顺序为：显式选项、`input.instanceId`、`input.executi
 
 ## 发现 RPC 与事件
 
-`GET /api/rpc/schema` 返回 RPC 输入输出 Schema 和实时事件 Schema。本地主机返回 44 个核心 RPC 以及动态插件 RPC。Relay 不传 `instanceId` 时返回核心 Schema；传入 `?instanceId=<id>` 可包含在线实例的插件 RPC。离线实例回退到核心 Schema，并附带 `instanceOffline: true`。
+`GET /api/rpc/schema` 返回 RPC 输入输出 Schema 和实时事件 Schema。本地主机返回 59 个核心 RPC 以及动态插件 RPC。Relay 不传 `instanceId` 时返回核心 Schema；传入 `?instanceId=<id>` 可包含在线实例的插件 RPC。离线实例回退到核心 Schema，并附带 `instanceOffline: true`。
 
 ```js
 const schema = await client.schema("local");

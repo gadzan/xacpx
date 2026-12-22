@@ -90,13 +90,33 @@ test("opening a legacy team_members database removes orphans, adds member cascad
     const db = new SqliteDbService();
     db.open(path);
     const state = db.transaction((session) => ({
-      rows: session.all<{ id: string }>("SELECT id FROM team_members ORDER BY id"),
+      rows: session.all<{
+        id: string;
+        role_template_id: string | null;
+        role_name: string | null;
+        role_prompt: string | null;
+        role_read_only: number;
+        request_id: string | null;
+      }>("SELECT id, role_template_id, role_name, role_prompt, role_read_only, request_id FROM team_members ORDER BY id"),
+      columns: session.all<{ name: string }>("PRAGMA table_info(team_members)").map((column) => column.name),
+      indexes: session.all<{ name: string }>("PRAGMA index_list(team_members)").map((index) => index.name),
       foreignKeys: session.all<{ table: string; from: string; to: string; on_delete: string }>(
         "PRAGMA foreign_key_list(team_members)",
       ),
     }), "deferred");
     db.close();
-    expect(state.rows.map((row) => row.id)).toEqual(["tm_valid"]);
+    expect(state.rows).toEqual([{
+      id: "tm_valid",
+      role_template_id: null,
+      role_name: null,
+      role_prompt: null,
+      role_read_only: 0,
+      request_id: null,
+    }]);
+    expect(state.columns).toEqual(expect.arrayContaining([
+      "role_template_id", "role_name", "role_prompt", "role_read_only", "request_id",
+    ]));
+    expect(state.indexes).toContain("idx_team_members_lead_request_id");
     expect(state.foreignKeys).toEqual(expect.arrayContaining([
       expect.objectContaining({ table: "threads", from: "lead_thread_id", to: "id", on_delete: "CASCADE" }),
       expect.objectContaining({ table: "threads", from: "member_thread_id", to: "id", on_delete: "CASCADE" }),
@@ -111,5 +131,76 @@ test("opening a legacy team_members database removes orphans, adds member cascad
     expect(remaining).toEqual([]);
   } finally {
     raw.close();
+  }
+});
+
+test("adds the five role columns and partial request index idempotently to a cascade-enabled legacy table", () => {
+  root = mkdtempSync(join(tmpdir(), "xacpx-team-role-migration-"));
+  const path = join(root, "legacy.sqlite");
+  const raw = new Database(path);
+  try {
+    raw.exec(`
+      CREATE TABLE threads (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        usage TEXT NOT NULL DEFAULT 'chat',
+        parent_thread_id TEXT,
+        title TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        archived INTEGER NOT NULL DEFAULT 0,
+        queue_paused INTEGER NOT NULL DEFAULT 0,
+        clear_epoch INTEGER NOT NULL DEFAULT 0,
+        next_seq INTEGER NOT NULL DEFAULT 0,
+        revision INTEGER NOT NULL DEFAULT 1,
+        policy_json TEXT NOT NULL DEFAULT '{}',
+        execution_instance_id TEXT,
+        execution_driver TEXT,
+        switch_target_json TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE team_members (
+        id TEXT PRIMARY KEY,
+        instance_id TEXT NOT NULL,
+        lead_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        member_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK(kind IN ('worker', 'partner')),
+        label TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(member_thread_id),
+        UNIQUE(lead_thread_id, member_thread_id)
+      );
+      INSERT INTO threads(id, kind, title, workspace_id, created_at, updated_at)
+        VALUES ('t1', 'group', 'Lead', 'w1', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+               ('t2', 'session', 'Member', 'w1', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+      INSERT INTO team_members(id, instance_id, lead_thread_id, member_thread_id, kind, label, created_at, updated_at)
+        VALUES ('tm_old', 'local', 't1', 't2', 'worker', 'Old', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+    `);
+  } finally {
+    raw.close();
+  }
+  for (let pass = 0; pass < 2; pass += 1) {
+    const db = new SqliteDbService();
+    db.open(path);
+    const state = db.transaction((session) => ({
+      columns: session.all<{ name: string }>("PRAGMA table_info(team_members)").map((column) => column.name),
+      indexes: session.all<{ name: string }>("PRAGMA index_list(team_members)").map((index) => index.name),
+      row: session.get<{
+        role_template_id: string | null;
+        role_name: string | null;
+        role_prompt: string | null;
+        role_read_only: number;
+        request_id: string | null;
+      }>("SELECT role_template_id, role_name, role_prompt, role_read_only, request_id FROM team_members WHERE id = 'tm_old'"),
+    }), "deferred");
+    db.close();
+    expect(state.columns).toEqual(expect.arrayContaining([
+      "role_template_id", "role_name", "role_prompt", "role_read_only", "request_id",
+    ]));
+    expect(state.indexes).toContain("idx_team_members_lead_request_id");
+    expect(state.row).toEqual({
+      role_template_id: null, role_name: null, role_prompt: null, role_read_only: 0, request_id: null,
+    });
   }
 });
