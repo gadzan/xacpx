@@ -1,3 +1,7 @@
+import { TEAM_TUNNEL } from "@ganglion/xacpx-relay-protocol";
+
+export { TEAM_TUNNEL };
+
 /**
  * The connector tunnel envelope, kept deliberately small.
  *
@@ -24,6 +28,7 @@ export const TUNNEL = {
   remoteAgentsList: "instance.remote-agents.list",
   remoteSessionNativeHistory: "instance.remote-session.native-history",
   remoteSessionEvent: "instance.remote-session.event",
+  ...TEAM_TUNNEL,
 } as const;
 
 export type RelayEnvelopeKind = "req" | "res" | "event";

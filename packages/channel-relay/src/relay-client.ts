@@ -89,6 +89,10 @@ const ALLOWED_UPWARD_REQUEST_TYPES: ReadonlySet<string> = new Set([
   TUNNEL.remoteModelCatalogRead,
   TUNNEL.remoteAgentsList,
   TUNNEL.remoteSessionNativeHistory,
+  // Same-account remote team narrow link. Events use sendEvent (TEAM_EVENT)
+  // and are not part of this request allow-list.
+  TUNNEL.TEAM_OPEN,
+  TUNNEL.TEAM_CALL,
 ]);
 
 /**

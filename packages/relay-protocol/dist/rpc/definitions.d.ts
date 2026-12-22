@@ -41,7 +41,7 @@ export declare const CORE_RPCS: {
             workspaceId?: string | undefined;
             policy?: ({
                 routing: "automatic" | "lead" | "manual";
-                collaboration: "roundtable" | "none" | "dispatch";
+                collaboration: "roundtable" | "dispatch" | "none";
                 memory: "on" | "off";
                 isolation: "shared" | "dedicated" | "worktree";
             } & {}) | undefined;
@@ -94,7 +94,7 @@ export declare const CORE_RPCS: {
             workspaceId?: string | undefined;
             policy?: ({
                 routing: "automatic" | "lead" | "manual";
-                collaboration: "roundtable" | "none" | "dispatch";
+                collaboration: "roundtable" | "dispatch" | "none";
                 memory: "on" | "off";
                 isolation: "shared" | "dedicated" | "worktree";
             } & {}) | undefined;
@@ -136,7 +136,7 @@ export declare const CORE_RPCS: {
             workspaceId?: string | undefined;
             policy?: ({
                 routing: "automatic" | "lead" | "manual";
-                collaboration: "roundtable" | "none" | "dispatch";
+                collaboration: "roundtable" | "dispatch" | "none";
                 memory: "on" | "off";
                 isolation: "shared" | "dedicated" | "worktree";
             } & {}) | undefined;
@@ -177,7 +177,7 @@ export declare const CORE_RPCS: {
             workspaceId?: string | undefined;
             policy?: ({
                 routing: "automatic" | "lead" | "manual";
-                collaboration: "roundtable" | "none" | "dispatch";
+                collaboration: "roundtable" | "dispatch" | "none";
                 memory: "on" | "off";
                 isolation: "shared" | "dedicated" | "worktree";
             } & {}) | undefined;
@@ -233,7 +233,7 @@ export declare const CORE_RPCS: {
             workspaceId?: string | undefined;
             policy?: ({
                 routing: "automatic" | "lead" | "manual";
-                collaboration: "roundtable" | "none" | "dispatch";
+                collaboration: "roundtable" | "dispatch" | "none";
                 memory: "on" | "off";
                 isolation: "shared" | "dedicated" | "worktree";
             } & {}) | undefined;
@@ -280,7 +280,7 @@ export declare const CORE_RPCS: {
             workspaceId?: string | undefined;
             policy?: ({
                 routing: "automatic" | "lead" | "manual";
-                collaboration: "roundtable" | "none" | "dispatch";
+                collaboration: "roundtable" | "dispatch" | "none";
                 memory: "on" | "off";
                 isolation: "shared" | "dedicated" | "worktree";
             } & {}) | undefined;
@@ -319,7 +319,7 @@ export declare const CORE_RPCS: {
             workspaceId?: string | undefined;
             policy?: ({
                 routing: "automatic" | "lead" | "manual";
-                collaboration: "roundtable" | "none" | "dispatch";
+                collaboration: "roundtable" | "dispatch" | "none";
                 memory: "on" | "off";
                 isolation: "shared" | "dedicated" | "worktree";
             } & {}) | undefined;
@@ -349,9 +349,9 @@ export declare const CORE_RPCS: {
             id: string;
             kind: "message" | "handoff" | "trace" | "route" | "switch" | "interaction" | "lifecycle";
             seq: number;
+            payload: import("./schema.js").JsonValue;
             createdAt: string;
             threadId: string;
-            payload: import("./schema.js").JsonValue;
         } & {
             turnId?: string | undefined;
             memberId?: string | undefined;
@@ -392,9 +392,9 @@ export declare const CORE_RPCS: {
             id: string;
             kind: "message" | "handoff" | "trace" | "route" | "switch" | "interaction" | "lifecycle";
             seq: number;
+            payload: import("./schema.js").JsonValue;
             createdAt: string;
             threadId: string;
-            payload: import("./schema.js").JsonValue;
         } & {
             turnId?: string | undefined;
             memberId?: string | undefined;
@@ -572,9 +572,9 @@ export declare const CORE_RPCS: {
             id: string;
             kind: "message" | "handoff" | "trace" | "route" | "switch" | "interaction" | "lifecycle";
             seq: number;
+            payload: import("./schema.js").JsonValue;
             createdAt: string;
             threadId: string;
-            payload: import("./schema.js").JsonValue;
         } & {
             turnId?: string | undefined;
             memberId?: string | undefined;
@@ -654,9 +654,9 @@ export declare const CORE_RPCS: {
             id: string;
             kind: "message" | "handoff" | "trace" | "route" | "switch" | "interaction" | "lifecycle";
             seq: number;
+            payload: import("./schema.js").JsonValue;
             createdAt: string;
             threadId: string;
-            payload: import("./schema.js").JsonValue;
         } & {
             turnId?: string | undefined;
             memberId?: string | undefined;
@@ -896,7 +896,7 @@ export declare const CORE_RPCS: {
     } & {}>, Schema<{
         policy: {
             routing: "automatic" | "lead" | "manual";
-            collaboration: "roundtable" | "none" | "dispatch";
+            collaboration: "roundtable" | "dispatch" | "none";
             memory: "on" | "off";
             isolation: "shared" | "dedicated" | "worktree";
         } & {};
@@ -906,14 +906,14 @@ export declare const CORE_RPCS: {
         threadId: string;
     } & {
         routing?: "automatic" | "lead" | "manual" | undefined;
-        collaboration?: "roundtable" | "none" | "dispatch" | undefined;
+        collaboration?: "roundtable" | "dispatch" | "none" | undefined;
         memory?: "on" | "off" | undefined;
         isolation?: "shared" | "dedicated" | "worktree" | undefined;
         expectedRevision?: number | undefined;
     }>, Schema<{
         policy: {
             routing: "automatic" | "lead" | "manual";
-            collaboration: "roundtable" | "none" | "dispatch";
+            collaboration: "roundtable" | "dispatch" | "none";
             memory: "on" | "off";
             isolation: "shared" | "dedicated" | "worktree";
         } & {};
@@ -998,14 +998,14 @@ export declare const CORE_RPCS: {
         ok: true;
     } & {}>>;
     readonly "team.members.list": RpcDefinition<Schema<{
-        instanceId: string;
         leadThreadId: string;
+        instanceId: string;
     } & {}>, Schema<{
         members: ({
             id: string;
             kind: "worker" | "partner";
-            instanceId: string;
             leadThreadId: string;
+            instanceId: string;
             memberThreadId: string;
             label: string;
             createdAt: string;
@@ -1018,8 +1018,8 @@ export declare const CORE_RPCS: {
         dispatches: ({
             id: string;
             status: "failed" | "delivered" | "running" | "needs_approval" | "completed" | "stopped";
-            instanceId: string;
             leadThreadId: string;
+            instanceId: string;
             memberThreadId: string;
             createdAt: string;
             updatedAt: string;
@@ -1034,8 +1034,8 @@ export declare const CORE_RPCS: {
         })[];
     } & {}>>;
     readonly "team.members.create": RpcDefinition<Schema<{
-        instanceId: string;
         leadThreadId: string;
+        instanceId: string;
     } & {
         requestId?: string | undefined;
         agent?: string | undefined;
@@ -1050,8 +1050,8 @@ export declare const CORE_RPCS: {
         member: {
             id: string;
             kind: "worker" | "partner";
-            instanceId: string;
             leadThreadId: string;
+            instanceId: string;
             memberThreadId: string;
             label: string;
             createdAt: string;
@@ -1079,7 +1079,7 @@ export declare const CORE_RPCS: {
             workspaceId?: string | undefined;
             policy?: ({
                 routing: "automatic" | "lead" | "manual";
-                collaboration: "roundtable" | "none" | "dispatch";
+                collaboration: "roundtable" | "dispatch" | "none";
                 memory: "on" | "off";
                 isolation: "shared" | "dedicated" | "worktree";
             } & {}) | undefined;
@@ -1096,8 +1096,8 @@ export declare const CORE_RPCS: {
         };
     } & {}>>;
     readonly "team.members.attach": RpcDefinition<Schema<{
-        instanceId: string;
         leadThreadId: string;
+        instanceId: string;
         memberThreadId: string;
     } & {
         label?: string | undefined;
@@ -1109,8 +1109,8 @@ export declare const CORE_RPCS: {
         member: {
             id: string;
             kind: "worker" | "partner";
-            instanceId: string;
             leadThreadId: string;
+            instanceId: string;
             memberThreadId: string;
             label: string;
             createdAt: string;
@@ -1123,8 +1123,8 @@ export declare const CORE_RPCS: {
         alreadyMember: boolean;
     } & {}>>;
     readonly "team.members.detach": RpcDefinition<Schema<{
-        instanceId: string;
         leadThreadId: string;
+        instanceId: string;
         memberThreadId: string;
     } & {
         stopActiveTurn?: boolean | undefined;
@@ -1136,15 +1136,15 @@ export declare const CORE_RPCS: {
     readonly "team.members.dispatch": RpcDefinition<Schema<{
         requestId: string;
         text: string;
-        instanceId: string;
         leadThreadId: string;
+        instanceId: string;
         memberThreadIds: string[];
     } & {}>, Schema<{
         dispatches: ({
             id: string;
             status: "failed" | "delivered" | "running" | "needs_approval" | "completed" | "stopped";
-            instanceId: string;
             leadThreadId: string;
+            instanceId: string;
             memberThreadId: string;
             createdAt: string;
             updatedAt: string;
@@ -1159,16 +1159,16 @@ export declare const CORE_RPCS: {
         })[];
     } & {}>>;
     readonly "team.dispatches.list": RpcDefinition<Schema<{
-        instanceId: string;
         leadThreadId: string;
+        instanceId: string;
     } & {
         limit?: number | undefined;
     }>, Schema<{
         dispatches: ({
             id: string;
             status: "failed" | "delivered" | "running" | "needs_approval" | "completed" | "stopped";
-            instanceId: string;
             leadThreadId: string;
+            instanceId: string;
             memberThreadId: string;
             createdAt: string;
             updatedAt: string;

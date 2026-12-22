@@ -1,10 +1,19 @@
 import {
   REMOTE_SESSION_LEASE_TTL_MS,
   REMOTE_SESSION_MAX_LEASES,
+  TEAM_LINK_IDLE_TTL_MS,
+  TEAM_LINK_MAX_LINKS,
+  TEAM_REMOTE_CAPABILITY,
+  TEAM_TUNNEL,
+  isAllowedTeamRemoteMethod,
+  isTeamTunnelPayloadWithinLimit,
   isRemoteSessionRequestType,
   parseRemoteExecCallPayload,
   parseRemoteSessionEventPayload,
   parseRemoteSessionPayload,
+  validateTeamCallPayload,
+  validateTeamEventPayload,
+  validateTeamOpenPayload,
   type RemoteModelCatalogReadPayload,
   type RemoteSessionEventPayload,
   type RemoteSessionRequestPayload,
@@ -27,6 +36,7 @@ import {
 /** Single authoritative default for the gateway RPC timeout, shared by the server layer. */
 export const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 export const REQUEST_RESPONSE_RESERVE_MS = 15_000;
+const TEAM_REQUEST_TIMEOUT_MS = 15_000;
 
 export interface GatewaySocket {
   send(data: string): void;
@@ -42,7 +52,10 @@ export interface InstanceGatewayDeps {
   instances: Pick<
     InstanceStore,
     "redeemPairingToken" | "registerInstanceForAccount" | "verifyCredential" | "touch"
-  >;
+  > & {
+    /** Optional ownership lookup so an offline target never leaks another account's existence. */
+    getOwned?: (instanceId: string, accountId: string) => unknown;
+  };
   accounts: Pick<AccountStore, "resolveLoginToken">;
   requestTimeoutMs?: number;
   heartbeatIntervalMs?: number;
@@ -69,6 +82,20 @@ interface RemoteLease {
   createdAt: number;
 }
 
+interface TeamLink {
+  sourceInstanceId: string;
+  targetInstanceId: string;
+  accountId: string;
+  createdAt: number;
+  lastUsedAt: number;
+}
+
+interface ConnectionState {
+  socket: GatewaySocket;
+  accountId: string;
+  capabilities: string[];
+}
+
 const REMOTE_REQUEST_TYPES = new Set<string>([
   TUNNEL.remoteSessionOpen,
   TUNNEL.remoteSessionPrompt,
@@ -82,9 +109,10 @@ const REMOTE_REQUEST_TYPES = new Set<string>([
 ]);
 
 export class InstanceGateway {
-  private readonly connections = new Map<string, { socket: GatewaySocket; accountId: string }>();
+  private readonly connections = new Map<string, ConnectionState>();
   private readonly pending = new Map<string, PendingRequest>();
   private readonly remoteLeases = new Map<string, RemoteLease>();
+  private readonly teamLinks = new Map<string, TeamLink>();
   private readonly logger: RelayLogger;
   private seq = 0;
 
@@ -104,6 +132,7 @@ export class InstanceGateway {
    */
   activityCounts(): { pending: number; remoteLeases: number } {
     this.pruneRemoteLeases();
+    this.pruneTeamLinks();
     return { pending: this.pending.size, remoteLeases: this.remoteLeases.size };
   }
 
@@ -132,6 +161,7 @@ export class InstanceGateway {
   private dropConnection(instanceId: string, accountId: string): void {
     this.connections.delete(instanceId);
     this.dropRemoteLeasesForInstance(instanceId);
+    this.dropTeamLinksForInstance(instanceId);
     this.deps.onStatusChange?.(instanceId, accountId, false);
     this.logger.info("relay.instance.offline", "instance disconnected", { instanceId, accountId });
   }
@@ -160,7 +190,11 @@ export class InstanceGateway {
       if (!identity) return;
       setAuthed(identity);
       const existing = this.connections.get(identity.instanceId);
-      this.connections.set(identity.instanceId, { socket, accountId: identity.accountId });
+      this.connections.set(identity.instanceId, {
+        socket,
+        accountId: identity.accountId,
+        capabilities: identity.capabilities,
+      });
       if (existing && existing.socket !== socket) {
         this.rejectPendingForSocket(existing.socket, "instance-reconnected");
         try {
@@ -232,6 +266,7 @@ export class InstanceGateway {
     payload: unknown,
     respond: (payload: unknown) => void,
   ): boolean {
+    if (this.handleTeamRequest(authed, type, payload, respond)) return true;
     if (type === TUNNEL.remoteExecCall) {
       const parsed = parseRemoteExecCallPayload(payload);
       if (!parsed) {
@@ -335,6 +370,33 @@ export class InstanceGateway {
     type: string,
     payload: unknown,
   ): boolean {
+    if (type === TEAM_TUNNEL.TEAM_EVENT) {
+      const parsed = validateTeamEventPayload(payload);
+      if (!parsed) return true;
+      this.pruneTeamLinks();
+      const link = this.teamLinks.get(parsed.linkId);
+      if (!link
+        || link.accountId !== authed.accountId
+        || (authed.instanceId !== link.sourceInstanceId && authed.instanceId !== link.targetInstanceId)) {
+        this.logger.warn("relay.team.event_denied", "dropped unauthorized remote team event", {
+          instanceId: authed.instanceId,
+          linkId: parsed.linkId,
+        });
+        return true;
+      }
+      if (!isTeamTunnelPayloadWithinLimit(parsed.payload)) return true;
+      const peer = authed.instanceId === link.sourceInstanceId ? link.targetInstanceId : link.sourceInstanceId;
+      if (!this.remotePeerOnline(peer, link.accountId)) return true;
+      link.lastUsedAt = Date.now();
+      this.sendEvent(peer, TEAM_TUNNEL.TEAM_EVENT, {
+        linkId: parsed.linkId,
+        event: parsed.event,
+        ...(parsed.payload !== undefined ? { payload: parsed.payload } : {}),
+        sourceInstanceId: authed.instanceId,
+      });
+      return true;
+    }
+    if (type === TEAM_TUNNEL.TEAM_LINK_CLOSED) return true;
     if (type !== TUNNEL.remoteExecCall && type !== TUNNEL.remoteSessionEvent) return false;
     if (type === TUNNEL.remoteExecCall) {
       const parsed = parseRemoteExecCallPayload(payload);
@@ -356,6 +418,153 @@ export class InstanceGateway {
     }
     this.sendEvent(lease.sourceInstanceId, TUNNEL.remoteSessionEvent, parsed);
     return true;
+  }
+
+  private handleTeamRequest(
+    authed: { instanceId: string; accountId: string },
+    type: string,
+    payload: unknown,
+    respond: (payload: unknown) => void,
+  ): boolean {
+    if (type === TEAM_TUNNEL.TEAM_OPEN) {
+      const parsed = validateTeamOpenPayload(payload);
+      const targetInstanceId = parsed?.targetInstanceId;
+      if (!parsed || !targetInstanceId) {
+        respond(errorPayload("invalid-payload", `${type}: malformed payload`));
+        return true;
+      }
+      const sourceInstanceId = authed.instanceId;
+      const accountId = authed.accountId;
+      if (targetInstanceId === sourceInstanceId) {
+        respond(errorPayload("DELIVERY_DENIED", "Team link target must be another instance"));
+        return true;
+      }
+      const target = this.connections.get(targetInstanceId);
+      if (!target) {
+        const owned = typeof this.deps.instances.getOwned === "function"
+          ? this.deps.instances.getOwned(targetInstanceId, accountId)
+          : undefined;
+        if (owned === null) {
+          respond(errorPayload("DELIVERY_DENIED", "Remote team target is unavailable"));
+          return true;
+        }
+        respond(errorPayload("TARGET_OFFLINE", `Remote team instance ${targetInstanceId} is offline`));
+        return true;
+      }
+      if (target.accountId !== accountId) {
+        respond(errorPayload("DELIVERY_DENIED", "Remote team target belongs to another account"));
+        return true;
+      }
+      if (!target.capabilities.includes(TEAM_REMOTE_CAPABILITY)) {
+        respond(errorPayload("team-remote-unsupported", "Remote team capability is not enabled on the target instance"));
+        return true;
+      }
+      this.pruneTeamLinks();
+      const existing = this.teamLinks.get(parsed.linkId);
+      if (existing && (existing.sourceInstanceId !== sourceInstanceId
+        || existing.targetInstanceId !== targetInstanceId
+        || existing.accountId !== accountId)) {
+        respond(errorPayload("DELIVERY_DENIED", "Team linkId is already bound to different identities"));
+        return true;
+      }
+      if (!existing && this.teamLinks.size >= TEAM_LINK_MAX_LINKS) {
+        respond(errorPayload("DELIVERY_DENIED", "Team link capacity reached"));
+        return true;
+      }
+      const forwarded = {
+        linkId: parsed.linkId,
+        leadThreadId: parsed.leadThreadId,
+        sourceInstanceId,
+        ...(parsed.sourceCoreVersion ? { sourceCoreVersion: parsed.sourceCoreVersion } : {}),
+      };
+      this.sendRequest(targetInstanceId, type, forwarded, { timeoutMs: TEAM_REQUEST_TIMEOUT_MS })
+        .then((result) => {
+          if (!isErrorPayload(result)) {
+            const now = Date.now();
+            this.teamLinks.set(parsed.linkId, {
+              sourceInstanceId,
+              targetInstanceId,
+              accountId,
+              createdAt: existing?.createdAt ?? now,
+              lastUsedAt: now,
+            });
+          }
+          respond(result);
+        })
+        .catch((error) => respond(this.teamFailurePayload(error)));
+      return true;
+    }
+
+    if (type === TEAM_TUNNEL.TEAM_CALL) {
+      const parsed = validateTeamCallPayload(payload);
+      if (!parsed) {
+        respond(errorPayload("invalid-payload", `${type}: malformed payload`));
+        return true;
+      }
+      this.pruneTeamLinks();
+      const link = this.teamLinks.get(parsed.linkId);
+      if (!link
+        || link.accountId !== authed.accountId
+        || (authed.instanceId !== link.sourceInstanceId && authed.instanceId !== link.targetInstanceId)) {
+        respond(errorPayload("DELIVERY_DENIED", "Team link is not owned by this instance"));
+        return true;
+      }
+      if (!isAllowedTeamRemoteMethod(parsed.method)) {
+        respond(errorPayload("team-remote-method-denied", `team remote method is not allowed: ${parsed.method}`));
+        return true;
+      }
+      if (!isTeamTunnelPayloadWithinLimit(parsed.payload)) {
+        respond(errorPayload("team-remote-payload-too-large", "Team remote call payload exceeds the size limit"));
+        return true;
+      }
+      const peer = authed.instanceId === link.sourceInstanceId ? link.targetInstanceId : link.sourceInstanceId;
+      if (!this.remotePeerOnline(peer, link.accountId)) {
+        respond(errorPayload("TARGET_OFFLINE", `Remote team instance ${peer} is offline`));
+        return true;
+      }
+      link.lastUsedAt = Date.now();
+      const forwarded = {
+        linkId: parsed.linkId,
+        method: parsed.method,
+        ...(parsed.payload !== undefined ? { payload: parsed.payload } : {}),
+        sourceInstanceId: authed.instanceId,
+      };
+      this.sendRequest(peer, type, forwarded, { timeoutMs: TEAM_REQUEST_TIMEOUT_MS })
+        .then(respond)
+        .catch((error) => respond(this.teamFailurePayload(error)));
+      return true;
+    }
+
+    return false;
+  }
+
+  private teamFailurePayload(error: unknown): unknown {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message === "timeout") {
+      return errorPayload("team-remote-timeout", "Remote team request timed out");
+    }
+    if (message === "instance-offline") {
+      return errorPayload("TARGET_OFFLINE", "Remote team peer is offline");
+    }
+    return this.failurePayload(error);
+  }
+
+  private pruneTeamLinks(): void {
+    const cutoff = Date.now() - TEAM_LINK_IDLE_TTL_MS;
+    for (const [linkId, link] of this.teamLinks) {
+      if (link.lastUsedAt <= cutoff) this.teamLinks.delete(linkId);
+    }
+  }
+
+  private dropTeamLinksForInstance(instanceId: string): void {
+    for (const [linkId, link] of this.teamLinks) {
+      if (link.sourceInstanceId !== instanceId && link.targetInstanceId !== instanceId) continue;
+      this.teamLinks.delete(linkId);
+      const peer = link.sourceInstanceId === instanceId ? link.targetInstanceId : link.sourceInstanceId;
+      if (this.remotePeerOnline(peer, link.accountId)) {
+        this.sendEvent(peer, TEAM_TUNNEL.TEAM_LINK_CLOSED, { linkId, reason: "peer_disconnected" });
+      }
+    }
   }
 
   private authorizedRemoteLease(
@@ -402,7 +611,7 @@ export class InstanceGateway {
   private handleHandshake(
     socket: GatewaySocket,
     envelope: RelayEnvelope,
-  ): { instanceId: string; accountId: string } | null {
+  ): { instanceId: string; accountId: string; capabilities: string[] } | null {
     const respond = (payload: unknown) => {
       socket.send(encodeEnvelope({
         protocolVersion: RELAY_PROTOCOL_VERSION,
@@ -433,8 +642,9 @@ export class InstanceGateway {
         return null;
       }
       respond({ instanceId: result.instanceId, credential: result.credential });
-      this.deps.instances.touch(result.instanceId, payload?.coreVersion, normalizeCapabilities(payload?.capabilities));
-      return { instanceId: result.instanceId, accountId: result.accountId };
+      const capabilities = normalizeCapabilities(payload?.capabilities);
+      this.deps.instances.touch(result.instanceId, payload?.coreVersion, capabilities);
+      return { instanceId: result.instanceId, accountId: result.accountId, capabilities };
     }
     if (envelope.type === TUNNEL.instanceAuth) {
       const payload = envelope.payload as {
@@ -450,8 +660,9 @@ export class InstanceGateway {
         return null;
       }
       respond({ ok: true });
-      this.deps.instances.touch(instance.id, payload?.coreVersion, normalizeCapabilities(payload?.capabilities));
-      return { instanceId: instance.id, accountId: instance.accountId };
+      const capabilities = normalizeCapabilities(payload?.capabilities);
+      this.deps.instances.touch(instance.id, payload?.coreVersion, capabilities);
+      return { instanceId: instance.id, accountId: instance.accountId, capabilities };
     }
     socket.close(4401, "unauthenticated");
     return null;
