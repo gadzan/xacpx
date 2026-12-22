@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
-import { Layers, Save, UserPlus, UsersRound } from "lucide-vue-next";
+import { Layers, Monitor, Save, UserPlus, UsersRound, WifiOff } from "lucide-vue-next";
 import type { RightSidebarTabKind, RightSidebarTabKindMeta, TeamMemberTabInfo } from "./types";
 import type { TeamMemberState } from "../team-client";
 import BotAvatar from "../../components/BotAvatar.vue";
@@ -47,9 +47,14 @@ const zh = computed(() => localeCode.value === "zh-CN");
 const label = (meta: RightSidebarTabKindMeta): string => (zh.value ? meta.labelZh : meta.labelEn);
 const isOpen = (kind: RightSidebarTabKind): boolean =>
   props.kinds.find((meta) => meta.kind === kind)?.singleton === true && props.openKinds.includes(kind);
+const memberScopeKey = (member: TeamMemberTabInfo): string => (
+  `${member.instanceId}:${member.memberThreadId}`
+);
 const hiddenMembers = computed(() => {
   const open = new Set(props.openMemberIds);
-  return props.members.filter((member) => !open.has(member.memberThreadId));
+  return props.members.filter((member) => (
+    !open.has(memberScopeKey(member)) && !open.has(member.memberThreadId)
+  ));
 });
 const statusOf = (member: TeamMemberTabInfo): TeamMemberState => member.status ?? "idle";
 </script>
@@ -134,6 +139,15 @@ const statusOf = (member: TeamMemberTabInfo): TeamMemberState => member.status ?
           />
         </span>
         <span class="rsb-add-label">{{ member.label }}</span>
+        <span
+          v-if="member.machineName"
+          class="rsb-add-machine"
+          :title="member.machineName"
+        >
+          <WifiOff v-if="member.machineOnline === false" :size="10" data-test="right-sidebar-add-member-machine-offline" aria-hidden="true" />
+          <Monitor v-else :size="10" aria-hidden="true" />
+          <span class="rsb-add-machine-name">{{ member.machineName }}</span>
+        </span>
       </button>
       <p v-if="!canCreateMember" class="rsb-add-note" data-test="right-sidebar-add-no-agents">
         {{ createMemberReason || tr("noAgents") }}
@@ -242,5 +256,21 @@ const statusOf = (member: TeamMemberTabInfo): TeamMemberState => member.status ?
 @media (pointer: coarse) {
   .rsb-add-item { min-height: 44px; }
   .rsb-add-link { min-height: 44px; padding: 0 0.25rem; }
+}
+.rsb-add-machine {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 7.5em;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 0.1875rem;
+  color: var(--fg-muted);
+  font-size: 0.625rem;
+  line-height: 1;
+}
+.rsb-add-machine-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, useSlots, watch } from "vue";
-import { ArrowLeft, Blocks, CalendarClock, FolderTree, Inbox, Keyboard, Languages, Monitor, Moon, MoreHorizontal, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, RefreshCw, Search, ServerCog, Settings, Sun, TerminalSquare, UsersRound, X } from "lucide-vue-next";
+import { ArrowLeft, Blocks, CalendarClock, FolderTree, Inbox, Keyboard, Languages, Monitor, Moon, MoreHorizontal, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, RefreshCw, Search, ServerCog, Settings, Sun, TerminalSquare, UsersRound, WifiOff, X } from "lucide-vue-next";
 import type { ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadScope, ThreadEngine } from "./store";
 import { scopeKey, useThreadStore } from "./store";
@@ -62,12 +62,21 @@ import {
   attachTeamMember,
   deriveTeam,
   detachTeamMember,
+  dispatchMemberScope,
   listTeamMembers,
+  memberScope as scopeForTeamMember,
+  memberScopeKeyOf,
+  teamMemberInstanceId,
   type TeamDispatch,
   type TeamMember,
   type TeamMemberState,
 } from "./team-client";
-import { attachRoleSnapshotForMember } from "./team-role-templates";
+import { attachRoleSnapshotForMember, teamRoleErrorText } from "./team-role-templates";
+import {
+  isTeamMultiMachine,
+  machineDisplayName,
+  teamMachineChoice,
+} from "./team-remote";
 import { avatarForThread as teamAvatarForThread } from "../lib/bot-avatar-state";
 import CenterTabStrip from "../components/CenterTabStrip.vue";
 import WindowTabStrip, { type WindowTabItem } from "../components/WindowTabStrip.vue";
@@ -1130,8 +1139,9 @@ function onRsbActivate(tabId: string): void {
   }
   activateRightSidebarTab(rsbKey.value, tabId);
   const tab = rightSidebarSession(rsbKey.value).tabs.find((entry) => entry.id === tabId);
-  if (tab?.kind === "team-member" && typeof tab.state.memberThreadId === "string") {
-    teamLastMemberByLead.set(rsbKey.value, tab.state.memberThreadId);
+  if (tab?.kind === "team-member") {
+    const key = memberKeyForTab(tab);
+    if (key) teamLastMemberByLead.set(rsbKey.value, key);
   }
 }
 
@@ -1217,9 +1227,11 @@ function openSplitThread(scope: ThreadScope): void {
     else openScope(scope);
     return;
   }
-  const member = teamMembers.value.find((entry) => entry.memberThreadId === scope.threadId && entry.instanceId === scope.instanceId);
+  const member = teamMembers.value.find((entry) => (
+    entry.memberThreadId === scope.threadId && teamMemberInstanceId(entry) === scope.instanceId
+  ));
   if (member) {
-    if (isMobile.value) openMobileMemberLayer(member.memberThreadId);
+    if (isMobile.value) openMobileMemberLayer(memberKey(member));
     else openTeamMemberTab(member, { activate: true });
     return;
   }
@@ -1228,15 +1240,17 @@ function openSplitThread(scope: ThreadScope): void {
     return;
   }
   void attachTeamMember(store, {
-    instanceId: scope.instanceId,
+    instanceId: lead.instanceId,
     leadThreadId: lead.threadId,
     memberThreadId: scope.threadId,
+    ...(scope.instanceId !== lead.instanceId ? { memberInstanceId: scope.instanceId } : {}),
   }).then((result) => {
     upsertTeamMember(result.member);
-    if (isMobile.value) openMobileMemberLayer(result.member.memberThreadId);
+    if (isMobile.value) openMobileMemberLayer(memberKey(result.member));
     else openTeamMemberTab(result.member, { activate: true });
   }).catch((error) => {
-    pluginHost.toast(error instanceof Error ? error.message : String(error), { tone: "error", duration: 6_000 });
+    const message = teamRoleErrorText(error, activeLocale.value, error instanceof Error ? error.message : String(error));
+    pluginHost.toast(message, { tone: "error", duration: 6_000 });
   });
 }
 
@@ -1281,33 +1295,60 @@ const teamContextKey = computed(() => {
   return `${mode}:${scopeKey(lead)}`;
 });
 const teamAvailableForActive = computed(() => Boolean(activeScope.value) && !teamDisabledReason.value);
+
+function memberKey(member: Pick<TeamMember, "instanceId" | "memberThreadId"> & { memberInstanceId?: string }): string {
+  return memberScopeKeyOf(teamMemberInstanceId(member), member.memberThreadId);
+}
+
+function memberKeyForTab(tab: RightSidebarTabState): string {
+  const instanceId = typeof tab.state.instanceId === "string" ? tab.state.instanceId : "";
+  const memberThreadId = typeof tab.state.memberThreadId === "string" ? tab.state.memberThreadId : "";
+  return instanceId && memberThreadId ? memberScopeKeyOf(instanceId, memberThreadId) : "";
+}
+
+function memberKeyForScope(scope: ThreadScope): string {
+  return memberScopeKeyOf(scope.instanceId, scope.threadId);
+}
+
 const teamDerived = computed(() => deriveTeam(store, teamMembers.value, teamDispatches.value));
 const teamMemberStatus = computed<Record<string, TeamMemberState>>(() => {
   const map: Record<string, TeamMemberState> = {};
-  for (const entry of teamDerived.value.members) map[entry.member.memberThreadId] = entry.state;
+  for (const entry of teamDerived.value.members) map[memberKey(entry.member)] = entry.state;
   return map;
 });
 const teamMemberTabsInfo = computed<TeamMemberTabInfo[]>(() => teamMembers.value.map((member) => {
-  const scope = { instanceId: member.instanceId, threadId: member.memberThreadId };
+  const executionInstanceId = teamMemberInstanceId(member);
+  const scope = { instanceId: executionInstanceId, threadId: member.memberThreadId };
   const pane = store.pane(scope);
   const thread = pane?.thread ?? null;
   const driver = thread
-    ? (thread.switchTarget?.agent ?? thread.executionDriver ?? store.driverForThread(thread, member.instanceId))
+    ? (thread.switchTarget?.agent ?? thread.executionDriver ?? store.driverForThread(thread, executionInstanceId))
     : null;
+  const multi = isTeamMultiMachine(store, teamLeadScope.value?.instanceId ?? member.instanceId);
+  const choice = multi && executionInstanceId !== member.instanceId
+    ? teamMachineChoice(store, teamLeadScope.value?.instanceId ?? member.instanceId, executionInstanceId, activeLocale.value)
+    : undefined;
   return {
-    instanceId: member.instanceId,
+    instanceId: executionInstanceId,
+    teamInstanceId: member.instanceId,
     leadThreadId: member.leadThreadId,
     memberThreadId: member.memberThreadId,
     kind: member.kind,
     label: member.label,
-    status: teamMemberStatus.value[member.memberThreadId] ?? "idle",
+    status: teamMemberStatus.value[memberKey(member)] ?? "idle",
     ...(thread ? { avatar: teamAvatarForThread(thread, pane?.events ?? []) } : {}),
     ...(driver ? { driver } : {}),
+    ...(multi && executionInstanceId !== member.instanceId
+      ? {
+          machineName: machineDisplayName(choice, executionInstanceId, activeLocale.value),
+          machineOnline: choice?.online === true,
+        }
+      : {}),
   };
 }));
 const teamAggregate = computed<TeamMemberState>(() => teamDerived.value.aggregate);
 const teamAttentionCount = computed(() => teamMembers.value.filter((member) => {
-  const state = teamMemberStatus.value[member.memberThreadId];
+  const state = teamMemberStatus.value[memberKey(member)];
   return state === "needs_approval" || state === "failed" || state === "running";
 }).length);
 const teamStatusLabel = computed(() => {
@@ -1334,7 +1375,6 @@ const mobileRoleMemberId = ref("");
 const mobileRoleReturnFocus = ref<HTMLElement | null>(null);
 let panelReturnFocus: HTMLElement | null = null;
 const teamMemberTabsVisible = computed(() => rsbTabs.value.some((tab) => tab.kind === "team-member" || tab.kind === "team-host"));
-const teamMemberTabsInfoById = computed(() => new Map(teamMembers.value.map((member) => [member.memberThreadId, member])));
 const mobileTeamLayerOpen = ref(false);
 const mobileTeamView = ref<"member" | "list" | "picker">("list");
 const mobileTeamActiveId = ref("");
@@ -1357,17 +1397,25 @@ const pendingLocalDetaches = new Set<string>();
 
 const teamMemberScopeCache = new Map<string, ThreadScope>();
 function teamScopeFor(member: TeamMember): ThreadScope {
-  const key = `${member.instanceId}:${member.memberThreadId}`;
+  const key = memberKey(member);
   let scope = teamMemberScopeCache.get(key);
   if (!scope) {
-    scope = { instanceId: member.instanceId, threadId: member.memberThreadId };
+    scope = scopeForTeamMember(member);
     teamMemberScopeCache.set(key, scope);
   }
   return scope;
 }
 
-function teamMemberForThread(threadId: string): TeamMember | undefined {
-  return teamMembers.value.find((member) => member.memberThreadId === threadId);
+function teamMemberByKey(key: string): TeamMember | undefined {
+  if (!key) return undefined;
+  return teamMembers.value.find((member) => memberKey(member) === key);
+}
+
+function teamMemberForThread(threadId: string, instanceId?: string): TeamMember | undefined {
+  return teamMembers.value.find((member) => (
+    member.memberThreadId === threadId
+    && (instanceId === undefined || teamMemberInstanceId(member) === instanceId)
+  ));
 }
 
 function teamTitleFor(thread: ThreadScope | null): string {
@@ -1456,21 +1504,35 @@ function reconcileTeamTabs(): void {
   if (!lead) return;
   const key = rsbKey.value;
   const session = rightSidebarSession(key);
-  const membersById = new Map(teamMembers.value.map((member) => [member.memberThreadId, member]));
+  const membersById = new Map(teamMembers.value.map((member) => [memberKey(member), member]));
   for (const tab of [...session.tabs]) {
     if (tab.kind !== "team-member") continue;
-    const memberThreadId = typeof tab.state.memberThreadId === "string" ? tab.state.memberThreadId : "";
-    const member = membersById.get(memberThreadId);
+    const memberKeyValue = memberKeyForTab(tab);
+    let member = membersById.get(memberKeyValue);
+    if (!member) {
+      const memberThreadId = typeof tab.state.memberThreadId === "string" ? tab.state.memberThreadId : "";
+      const matches = memberThreadId
+        ? teamMembers.value.filter((entry) => entry.memberThreadId === memberThreadId)
+        : [];
+      if (matches.length === 1) member = matches[0];
+    }
     if (!member) {
       closeRightSidebarTab(key, tab.id);
       continue;
     }
-    if (tab.title !== member.label || tab.state.label !== member.label || tab.state.kind !== member.kind) {
+    const executionInstanceId = teamMemberInstanceId(member);
+    if (
+      tab.title !== member.label
+      || tab.state.label !== member.label
+      || tab.state.kind !== member.kind
+      || tab.state.instanceId !== executionInstanceId
+      || tab.state.memberThreadId !== member.memberThreadId
+    ) {
       patchRightSidebarTabState(key, tab.id, {
         label: member.label,
         kind: member.kind,
         leadThreadId: member.leadThreadId,
-        instanceId: member.instanceId,
+        instanceId: executionInstanceId,
         memberThreadId: member.memberThreadId,
       });
       setRightSidebarTabTitle(key, tab.id, member.label);
@@ -1481,7 +1543,8 @@ function reconcileTeamTabs(): void {
 function upsertTeamMember(member: TeamMember): void {
   if (!member || typeof member.memberThreadId !== "string") return;
   teamMutationEpoch += 1;
-  const index = teamMembers.value.findIndex((entry) => entry.memberThreadId === member.memberThreadId);
+  const key = memberKey(member);
+  const index = teamMembers.value.findIndex((entry) => memberKey(entry) === key);
   if (index < 0) teamMembers.value = [...teamMembers.value, member];
   else {
     const next = [...teamMembers.value];
@@ -1490,13 +1553,19 @@ function upsertTeamMember(member: TeamMember): void {
   }
 }
 
-function removeTeamMember(memberThreadId: string): void {
+function removeTeamMember(memberKeyOrThreadId: string): void {
+  if (!memberKeyOrThreadId) return;
+  let member = teamMemberByKey(memberKeyOrThreadId);
+  if (!member && !memberKeyOrThreadId.includes(":")) {
+    member = teamMemberForThread(memberKeyOrThreadId);
+  }
+  const key = member ? memberKey(member) : memberKeyOrThreadId;
   teamMutationEpoch += 1;
-  teamMembers.value = teamMembers.value.filter((member) => member.memberThreadId !== memberThreadId);
-  if (mobileTeamActiveId.value === memberThreadId) {
-    const nextId = teamMembers.value[0]?.memberThreadId ?? "";
-    mobileTeamActiveId.value = nextId;
-    if (!nextId) mobileTeamView.value = "list";
+  teamMembers.value = teamMembers.value.filter((entry) => memberKey(entry) !== key);
+  if (mobileTeamActiveId.value === key) {
+    const nextKey = teamMembers.value[0] ? memberKey(teamMembers.value[0]!) : "";
+    mobileTeamActiveId.value = nextKey;
+    if (!nextKey) mobileTeamView.value = "list";
   }
   reconcileTeamTabs();
 }
@@ -1540,10 +1609,22 @@ const unsubscribeTeamEvents = store.subscribe((event) => {
     return;
   }
   if (action === "team.member.removed") {
+    const memberRow = payload.member as TeamMember | undefined;
     const memberThreadId = typeof payload.memberThreadId === "string"
       ? payload.memberThreadId
-      : (payload.member as TeamMember | undefined)?.memberThreadId;
-    if (memberThreadId && !pendingLocalDetaches.has(memberThreadId)) removeTeamMember(memberThreadId);
+      : memberRow?.memberThreadId;
+    const instanceHint = typeof payload.memberInstanceId === "string"
+      ? payload.memberInstanceId
+      : memberRow?.memberInstanceId?.trim() ?? "";
+    if (memberThreadId) {
+      let key = instanceHint ? memberScopeKeyOf(instanceHint, memberThreadId) : "";
+      if (!key) {
+        const matches = teamMembers.value.filter((member) => member.memberThreadId === memberThreadId);
+        if (matches.length > 1) return;
+        key = matches.length === 1 ? memberKey(matches[0]!) : memberThreadId;
+      }
+      if (!pendingLocalDetaches.has(key)) removeTeamMember(key);
+    }
     return;
   }
   if (action === "team.dispatch.updated") {
@@ -1631,18 +1712,24 @@ watch(() => rsbKey.value, () => {
   if (mobileTeamLayerOpen.value) closeMobileTeamLayer();
 });
 
-function focusTeamMemberTarget(memberThreadId: string, kind: "approval" | "error" | "member"): void {
+function focusTeamMemberTarget(key: string, kind: "approval" | "error" | "member"): void {
   const token = ++teamLocateToken;
   let attempts = 0;
   const tryFocus = (): void => {
     if (token !== teamLocateToken) return;
-    const host = document.querySelector<HTMLElement>(
-      isMobile.value
-        ? ".mobile-team-layer"
-        : mainSwap.value
-          ? ".workbench-pane.focused, .workbench-pane"
-          : ".rsb-pane:not([style*='display: none']) .team-member-tab",
-    );
+    let host: HTMLElement | null = null;
+    if (isMobile.value) {
+      const panes = Array.from(document.querySelectorAll<HTMLElement>(".mobile-team-pane"));
+      host = panes.find((pane) => (pane.dataset.memberScopeKey === key || pane.dataset.memberId === key) && pane.style.display !== "none")
+        ?? panes.find((pane) => pane.style.display !== "none")
+        ?? null;
+    } else if (mainSwap.value) {
+      host = memberKeyForScope(mainSwap.value.memberScope) === key
+        ? document.querySelector<HTMLElement>(".workbench-pane.focused, .workbench-pane")
+        : null;
+    } else {
+      host = document.querySelector<HTMLElement>(".rsb-pane:not([style*='display: none']) .team-member-tab");
+    }
     if (!host) {
       if (attempts++ < 30) setTimeout(tryFocus, 100);
       return;
@@ -1666,30 +1753,30 @@ function focusTeamMemberTarget(memberThreadId: string, kind: "approval" | "error
   void nextTick(tryFocus);
 }
 
-function focusTeamMemberComposer(memberThreadId: string, options: { pending?: boolean } = {}): void {
+function focusTeamMemberComposer(key: string, options: { pending?: boolean } = {}): void {
   const token = ++teamComposerFocusToken;
-  if (options.pending) pendingTeamFocusId = memberThreadId;
-  else if (pendingTeamFocusId && pendingTeamFocusId !== memberThreadId) pendingTeamFocusId = "";
+  if (options.pending) pendingTeamFocusId = key;
+  else if (pendingTeamFocusId && pendingTeamFocusId !== key) pendingTeamFocusId = "";
   let attempts = 0;
   const tryFocus = (): void => {
     if (token !== teamComposerFocusToken) return;
-    if (pendingTeamFocusId && pendingTeamFocusId !== memberThreadId) return;
+    if (pendingTeamFocusId && pendingTeamFocusId !== key) return;
     let host: HTMLElement | null = null;
     if (isMobile.value) {
-      if (mobileTeamLayerOpen.value && mobileTeamView.value === "member" && mobileTeamActiveId.value === memberThreadId) {
+      if (mobileTeamLayerOpen.value && mobileTeamView.value === "member" && mobileTeamActiveId.value === key) {
         host = Array.from(document.querySelectorAll<HTMLElement>(".mobile-team-pane"))
-          .find((pane) => pane.dataset.memberId === memberThreadId && pane.style.display !== "none") ?? null;
+          .find((pane) => (pane.dataset.memberScopeKey === key || pane.dataset.memberId === key) && pane.style.display !== "none") ?? null;
       }
     } else if (mainSwap.value) {
-      if (mainSwap.value.memberScope.threadId === memberThreadId) {
+      if (memberKeyForScope(mainSwap.value.memberScope) === key) {
         host = document.querySelector<HTMLElement>(".workbench-pane.focused, .workbench-pane");
       }
     } else {
       const session = rightSidebarSession(rsbKey.value);
       const tab = session.tabs.find((entry) => entry.kind === "team-member"
         && entry.id === session.activeTabId
-        && entry.state?.memberThreadId === memberThreadId)
-        ?? session.tabs.find((entry) => entry.kind === "team-member" && entry.state?.memberThreadId === memberThreadId);
+        && memberKeyForTab(entry) === key)
+        ?? session.tabs.find((entry) => entry.kind === "team-member" && memberKeyForTab(entry) === key);
       host = tab
         ? Array.from(document.querySelectorAll<HTMLElement>(".rsb-pane")).find((pane) => pane.dataset.tabId === tab.id) ?? null
         : null;
@@ -1726,49 +1813,45 @@ function focusTeamMemberComposer(memberThreadId: string, options: { pending?: bo
 function openTeamMemberTab(member: TeamMember | TeamMemberTabInfo, options: { focus?: boolean; activate?: boolean } = {}): string {
   const lead = teamLeadScope.value;
   if (!lead) return "";
+  const executionInstanceId = teamMemberInstanceId(member);
+  const key = memberScopeKeyOf(executionInstanceId, member.memberThreadId);
   if (mainSwap.value) {
-    if (
-      mainSwap.value.memberScope.instanceId === member.instanceId
-      && mainSwap.value.memberScope.threadId === member.memberThreadId
-    ) {
-      void nextTick(() => focusTeamMemberTarget(member.memberThreadId, "member"));
+    if (memberKeyForScope(mainSwap.value.memberScope) === key) {
+      void nextTick(() => focusTeamMemberTarget(key, "member"));
       return "";
     }
     swapBackToLead();
   }
-  const key = rsbKey.value;
-  const tab = addOrFocusTeamMemberTab(key, {
+  const scopeKeyValue = rsbKey.value;
+  const tab = addOrFocusTeamMemberTab(scopeKeyValue, {
     leadThreadId: lead.threadId,
     memberThreadId: member.memberThreadId,
-    instanceId: member.instanceId,
+    instanceId: executionInstanceId,
     kind: member.kind,
     label: member.label,
   });
-  if (options.activate !== false) activateRightSidebarTab(key, tab.id);
-  teamLastMemberByLead.set(key, member.memberThreadId);
-  setRightSidebarOpen(key, true);
-  if (options.focus) focusTeamMemberComposer(member.memberThreadId);
+  if (options.activate !== false) activateRightSidebarTab(scopeKeyValue, tab.id);
+  teamLastMemberByLead.set(scopeKeyValue, key);
+  setRightSidebarOpen(scopeKeyValue, true);
+  if (options.focus) focusTeamMemberComposer(key);
   return tab.id;
 }
 
-function openTeamMemberById(memberThreadId: string, options: { focus?: boolean; target?: "approval" | "error" | "member" } = {}): void {
-  const member = teamMemberForThread(memberThreadId);
+function openTeamMemberById(keyOrThreadId: string, options: { focus?: boolean; target?: "approval" | "error" | "member" } = {}): void {
+  const member = teamMemberByKey(keyOrThreadId) ?? teamMemberForThread(keyOrThreadId);
   if (!member) return;
-  if (
-    mainSwap.value
-    && mainSwap.value.memberScope.instanceId === member.instanceId
-    && mainSwap.value.memberScope.threadId === memberThreadId
-  ) {
-    void nextTick(() => focusTeamMemberTarget(memberThreadId, options.target ?? "member"));
+  const key = memberKey(member);
+  if (mainSwap.value && memberKeyForScope(mainSwap.value.memberScope) === key) {
+    void nextTick(() => focusTeamMemberTarget(key, options.target ?? "member"));
     return;
   }
   if (isMobile.value) {
-    openMobileMemberLayer(memberThreadId);
-    if (options.target) focusTeamMemberTarget(memberThreadId, options.target);
+    openMobileMemberLayer(key);
+    if (options.target) focusTeamMemberTarget(key, options.target);
     return;
   }
   openTeamMemberTab(member, { focus: options.focus ?? false });
-  if (options.target) focusTeamMemberTarget(memberThreadId, options.target);
+  if (options.target) focusTeamMemberTarget(key, options.target);
 }
 
 function toggleTeamTopbar(): void {
@@ -1790,16 +1873,16 @@ function toggleTeamTopbar(): void {
   const session = rightSidebarSession(key);
   const memberTabs = session.tabs.filter((tab) => tab.kind === "team-member" || tab.kind === "team-host");
   if (memberTabs.length > 0) {
-    const lastId = teamLastMemberByLead.get(key);
-    const target = memberTabs.find((tab) => tab.id === lastId)
+    const lastKey = teamLastMemberByLead.get(key);
+    const target = memberTabs.find((tab) => memberKeyForTab(tab) === lastKey)
       ?? memberTabs.find((tab) => tab.id === session.activeTabId)
       ?? memberTabs[0]!;
     activateRightSidebarTab(key, target.id);
     openRightSidebarPanel();
     return;
   }
-  const lastMemberId = teamLastMemberByLead.get(key);
-  const member = teamMembers.value.find((entry) => entry.memberThreadId === lastMemberId)
+  const lastMemberKey = teamLastMemberByLead.get(key);
+  const member = (lastMemberKey ? teamMemberByKey(lastMemberKey) : undefined)
     ?? teamMembers.value[0];
   if (member) openTeamMemberTab(member, { activate: true });
   else setRightSidebarOpen(key, true);
@@ -1873,12 +1956,13 @@ function onNewWorkerCreated(payload: {
   upsertTeamMember(member);
   teamAgentUnavailable.value = "";
   void refreshTeamContext({ quiet: true });
-  pendingTeamFocusId = member.memberThreadId;
+  const createdKey = memberKey(member);
+  pendingTeamFocusId = createdKey;
   if (payload.initialTaskFailed && payload.restoredTask) {
     // Restore into the member's composer storage before its pane mounts: the
     // composer owns the draft storage, so it shows the kept task immediately.
     const namespace = store.recentNamespace() ?? "local";
-    const draftKey = `${member.instanceId}:${member.memberThreadId}`;
+    const draftKey = createdKey;
     try {
       localStorage.setItem(`xacpx.thread.draft:${encodeURIComponent(namespace)}.${draftKey}`, payload.restoredTask);
     } catch {
@@ -1888,7 +1972,7 @@ function onNewWorkerCreated(payload: {
   let tabId = "";
   if (isMobile.value) {
     mobileTeamView.value = "member";
-    openMobileMemberLayer(member.memberThreadId);
+    openMobileMemberLayer(createdKey);
   } else {
     tabId = openTeamMemberTab(member, { focus: false, activate: true });
   }
@@ -1896,7 +1980,7 @@ function onNewWorkerCreated(payload: {
     pluginHost.toast(payload.permissionUpdateError, { tone: "error", duration: 6_000 });
   }
   if (payload.initialTaskFailed) {
-    focusTeamMemberComposer(member.memberThreadId, { pending: true });
+    focusTeamMemberComposer(createdKey, { pending: true });
     const detail = payload.initialTaskError ? `: ${payload.initialTaskError}` : "";
     pluginHost.toast(ui(
       `Worker 已创建，但初始任务发送失败${detail}。任务已放回成员的输入框。`,
@@ -1915,7 +1999,7 @@ function onNewWorkerCreated(payload: {
       }
     });
   } else {
-    focusTeamMemberComposer(member.memberThreadId, { pending: true });
+    focusTeamMemberComposer(createdKey, { pending: true });
   }
 }
 
@@ -1935,12 +2019,13 @@ function onPresetOpenMember(member: TeamMember): void {
   presetPanelOpen.value = false;
   void refreshTeamContext({ quiet: true });
   panelReturnFocus = null;
-  if (!teamMemberForThread(member.memberThreadId)) upsertTeamMember(member);
-  pendingTeamFocusId = member.memberThreadId;
+  const key = memberKey(member);
+  if (!teamMemberByKey(key)) upsertTeamMember(member);
+  pendingTeamFocusId = key;
   if (isMobile.value) {
     mobileTeamView.value = "member";
-    openMobileMemberLayer(member.memberThreadId);
-    focusTeamMemberComposer(member.memberThreadId, { pending: true });
+    openMobileMemberLayer(key);
+    focusTeamMemberComposer(key, { pending: true });
   } else {
     openTeamMemberTab(member, { focus: true, activate: true });
   }
@@ -1958,13 +2043,13 @@ function onSavePresetSaved(): void {
   focusAfterPanelClose();
 }
 
-const mobileRoleMember = computed(() => teamMemberForThread(mobileRoleMemberId.value) ?? null);
+const mobileRoleMember = computed(() => teamMemberByKey(mobileRoleMemberId.value) ?? null);
 
 function openMobileRoleInfo(member: TeamMember): void {
   mobileRoleReturnFocus.value = mobileDetachTrigger(member);
   mobileTeamMenuId.value = "";
   mobileTeamListRowMenu.value = "";
-  mobileRoleMemberId.value = member.memberThreadId;
+  mobileRoleMemberId.value = memberKey(member);
 }
 
 function closeMobileRoleInfo(): void {
@@ -1998,7 +2083,7 @@ function onTeamMemberAttached(payload: { member: TeamMember; alreadyMember: bool
   mobileTeamView.value = "member";
   void refreshTeamContext({ quiet: true });
   if (isMobile.value) {
-    openMobileMemberLayer(payload.member.memberThreadId);
+    openMobileMemberLayer(memberKey(payload.member));
   } else {
     openTeamMemberTab(payload.member, { activate: true });
   }
@@ -2009,7 +2094,7 @@ function onTeamMemberActivated(payload: { member: TeamMember }): void {
   mobileTeamView.value = "member";
   void refreshTeamContext({ quiet: true });
   if (isMobile.value) {
-    openMobileMemberLayer(payload.member.memberThreadId);
+    openMobileMemberLayer(memberKey(payload.member));
   } else {
     openTeamMemberTab(payload.member, { activate: true });
   }
@@ -2070,13 +2155,17 @@ function onTeamMemberDetached(payload: {
   memberScope: ThreadScope;
   undo: () => Promise<TeamMember>;
 }): void {
+  const detachedKey = memberKey(payload.member);
   const pending = pendingDetachTab && pendingDetachTab.key === scopeKey(payload.leadScope)
-    && pendingDetachTab.state.memberThreadId === payload.member.memberThreadId
+    && memberScopeKeyOf(
+      String(pendingDetachTab.state.instanceId ?? ""),
+      String(pendingDetachTab.state.memberThreadId ?? ""),
+    ) === detachedKey
     ? pendingDetachTab
     : null;
   pendingDetachTab = null;
-  pendingLocalDetaches.delete(payload.member.memberThreadId);
-  removeTeamMember(payload.member.memberThreadId);
+  pendingLocalDetaches.delete(detachedKey);
+  removeTeamMember(detachedKey);
   void refreshTeamContext({ quiet: true });
   focusRightSidebarAfterMemberRemoval();
   const tabToRestore = pending ?? {
@@ -2087,13 +2176,13 @@ function onTeamMemberDetached(payload: {
     state: {
       leadThreadId: payload.leadScope.threadId,
       memberThreadId: payload.member.memberThreadId,
-      instanceId: payload.member.instanceId,
+      instanceId: teamMemberInstanceId(payload.member),
       kind: payload.member.kind,
       label: payload.member.label,
     },
   };
   pluginHost.toast(ui(`${payload.member.label} 已移出团队`, `${payload.member.label} removed from team`), {
-    key: `team-detach:${payload.member.memberThreadId}`,
+    key: `team-detach:${detachedKey}`,
     tone: "info",
     duration: 8_000,
     action: {
@@ -2108,7 +2197,7 @@ function onTeamMemberDetached(payload: {
               ...tabToRestore.state,
               leadThreadId: payload.leadScope.threadId,
               memberThreadId: member.memberThreadId,
-              instanceId: member.instanceId,
+              instanceId: teamMemberInstanceId(member),
               kind: member.kind,
               label: member.label,
             },
@@ -2120,7 +2209,10 @@ function onTeamMemberDetached(payload: {
             tab?.focus({ preventScroll: true });
           });
         }).catch((error) => {
-          pluginHost.toast(error instanceof Error ? error.message : String(error), { tone: "error", duration: 6_000 });
+          pluginHost.toast(
+            teamRoleErrorText(error, activeLocale.value, error instanceof Error ? error.message : String(error)),
+            { tone: "error", duration: 6_000 },
+          );
         });
       },
     },
@@ -2130,12 +2222,14 @@ function onTeamMemberDetached(payload: {
 function onTeamMemberOpenMain(payload: { leadScope: ThreadScope; memberScope: ThreadScope }): void {
   if (isMobile.value || mainSwap.value) return;
   if (!activeScope.value || !sameScope(activeScope.value, payload.leadScope)) return;
-  const member = teamMemberForThread(payload.memberScope.threadId);
+  const member = teamMemberForThread(payload.memberScope.threadId, payload.memberScope.instanceId)
+    ?? teamMemberForThread(payload.memberScope.threadId);
   if (!member) return;
   const key = scopeKey(payload.leadScope);
   const session = rightSidebarSession(key);
+  const openMemberKey = memberKey(member);
   const index = session.tabs.findIndex((tab) => tab.kind === "team-member"
-    && tab.state.memberThreadId === member.memberThreadId);
+    && memberKeyForTab(tab) === openMemberKey);
   const existing = index >= 0 ? session.tabs[index] : undefined;
   if (existing) closeRightSidebarTab(key, existing.id);
   const hostTitle = ui("主持", "Host");
@@ -2157,7 +2251,7 @@ function onTeamMemberOpenMain(payload: { leadScope: ThreadScope; memberScope: Th
     tabState: existing ? { ...existing.state } : {
       leadThreadId: payload.leadScope.threadId,
       memberThreadId: member.memberThreadId,
-      instanceId: member.instanceId,
+      instanceId: teamMemberInstanceId(member),
       kind: member.kind,
       label: member.label,
     },
@@ -2188,21 +2282,23 @@ function swapBackToLead(): void {
 }
 
 function onTeamDispatchInspect(dispatch: TeamDispatch): void {
-  const member = teamMemberForThread(dispatch.memberThreadId);
+  const dispatchScope = dispatchMemberScope(dispatch);
+  const member = teamMemberForThread(dispatch.memberThreadId, dispatchScope.instanceId)
+    ?? teamMemberForThread(dispatch.memberThreadId);
   if (!member) return;
   const target = dispatch.status === "needs_approval"
     ? "approval"
     : dispatch.status === "failed"
       ? "error"
       : "member";
-  openTeamMemberById(dispatch.memberThreadId, { target });
+  openTeamMemberById(memberKey(member), { target });
 }
 
 function openMobileMemberLayerFromTopbar(): void {
   if (!teamLeadScope.value) return;
   const last = mobileTeamActiveId.value || teamLastMemberByLead.get(rsbKey.value) || "";
-  const member = teamMemberForThread(last) ?? teamMembers.value[0];
-  if (member) openMobileMemberLayer(member.memberThreadId);
+  const member = teamMemberByKey(last) ?? teamMembers.value[0];
+  if (member) openMobileMemberLayer(memberKey(member));
   else {
     mobileTeamView.value = "list";
     mobileTeamLayerOpen.value = true;
@@ -2210,15 +2306,16 @@ function openMobileMemberLayerFromTopbar(): void {
   }
 }
 
-function openMobileMemberLayer(memberThreadId: string, view: "member" | "list" = "member"): void {
-  const member = teamMemberForThread(memberThreadId);
+function openMobileMemberLayer(key: string, view: "member" | "list" = "member"): void {
+  const member = teamMemberByKey(key) ?? teamMemberForThread(key);
   if (!member) return;
+  const memberKeyValue = memberKey(member);
   mobileTeamLayerOpen.value = true;
   mobileTeamView.value = view;
-  mobileTeamActiveId.value = member.memberThreadId;
-  teamLastMemberByLead.set(rsbKey.value, member.memberThreadId);
-  if (!mobileTeamVisited.value.includes(member.memberThreadId)) {
-    mobileTeamVisited.value = [...mobileTeamVisited.value, member.memberThreadId];
+  mobileTeamActiveId.value = memberKeyValue;
+  teamLastMemberByLead.set(rsbKey.value, memberKeyValue);
+  if (!mobileTeamVisited.value.includes(memberKeyValue)) {
+    mobileTeamVisited.value = [...mobileTeamVisited.value, memberKeyValue];
   }
   void nextTick(() => mobileTeamBackRef.value?.focus());
 }
@@ -2249,8 +2346,8 @@ function mobileTeamBack(): void {
   }
 }
 
-function onMobileTeamSwitch(memberThreadId: string): void {
-  openMobileMemberLayer(memberThreadId);
+function onMobileTeamSwitch(key: string): void {
+  openMobileMemberLayer(key);
   mobileTeamMenuId.value = "";
   mobileTeamListRowMenu.value = "";
 }
@@ -2259,9 +2356,9 @@ function mobileDetachTrigger(member: TeamMember): HTMLElement | null {
   if (mobileTeamMenuId.value) {
     return document.querySelector<HTMLElement>('[data-test="mobile-team-more"]');
   }
-  if (mobileTeamListRowMenu.value === member.memberThreadId) {
+  if (mobileTeamListRowMenu.value === memberKey(member)) {
     return Array.from(document.querySelectorAll<HTMLElement>('[data-test="mobile-team-list-row-more"]'))
-      .find((button) => button.dataset.memberId === member.memberThreadId) ?? null;
+      .find((button) => (button.dataset.memberScopeKey ?? button.dataset.memberId) === memberKey(member)) ?? null;
   }
   return document.querySelector<HTMLElement>('[data-test="mobile-team-more"]')
     ?? document.querySelector<HTMLElement>('[data-test="mobile-team-back"]');
@@ -2310,31 +2407,34 @@ async function performMobileDetach(member: TeamMember, stopActiveTurn: boolean):
     });
     mobileTeamDetach.value = null;
     mobileDetachReturnFocus = null;
-    const wasActive = mobileTeamActiveId.value === member.memberThreadId;
+    const key = memberKey(member);
+    const wasActive = mobileTeamActiveId.value === key;
     const wasMemberView = mobileTeamView.value === "member";
-    removeTeamMember(member.memberThreadId);
+    removeTeamMember(key);
     void refreshTeamContext({ quiet: true });
     pluginHost.toast(ui(`${member.label} 已移出团队`, `${member.label} removed from team`), {
-      key: `team-detach:${member.memberThreadId}`,
+      key: `team-detach:${key}`,
       tone: "info",
       duration: 8_000,
       action: {
         label: ui("撤销", "Undo"),
         run: () => {
+          const memberExecutionInstanceId = teamMemberInstanceId(member);
           void attachRoleSnapshotForMember(store, member, activeLocale.value)
             .then((roleSnapshot) => attachTeamMember(store, {
               instanceId: lead.instanceId,
               leadThreadId: lead.threadId,
               memberThreadId: member.memberThreadId,
+              ...(memberExecutionInstanceId !== lead.instanceId ? { memberInstanceId: memberExecutionInstanceId } : {}),
               label: member.label,
               ...roleSnapshot,
             }))
             .then((result) => {
               upsertTeamMember(result.member);
               void refreshTeamContext({ quiet: true });
-              if (isMobile.value) openMobileMemberLayer(result.member.memberThreadId);
+              if (isMobile.value) openMobileMemberLayer(memberKey(result.member));
             }).catch((error) => {
-              pluginHost.toast(error instanceof Error ? error.message : String(error), { tone: "error", duration: 6_000 });
+              pluginHost.toast(teamRoleErrorText(error, activeLocale.value, error instanceof Error ? error.message : String(error)), { tone: "error", duration: 6_000 });
             });
         },
       },
@@ -2343,7 +2443,7 @@ async function performMobileDetach(member: TeamMember, stopActiveTurn: boolean):
       closeMobileTeamLayer();
     } else if (wasActive && wasMemberView) {
       const next = teamMembers.value[0];
-      if (next) openMobileMemberLayer(next.memberThreadId);
+      if (next) openMobileMemberLayer(memberKey(next));
     }
   } catch (error) {
     if (mobileTeamDetach.value) {
@@ -2388,11 +2488,14 @@ const teamContextVisible = computed(() => {
   return rsbOpen.value && teamMemberTabsVisible.value;
 });
 
-const teamMemberInfoByThread = computed(() => new Map(teamMemberTabsInfo.value.map((info) => [info.memberThreadId, info])));
+const teamMemberInfoByKey = computed(() => new Map(teamMemberTabsInfo.value.map((info) => [
+  memberScopeKeyOf(info.instanceId, info.memberThreadId),
+  info,
+])));
 const mobileTeamVisitedMembers = computed(() => mobileTeamVisited.value
-  .map((id) => teamMemberForThread(id))
+  .map((key) => teamMemberByKey(key))
   .filter((member): member is TeamMember => Boolean(member)));
-const activeMobileTeamMember = computed(() => teamMemberForThread(mobileTeamActiveId.value) ?? null);
+const activeMobileTeamMember = computed(() => teamMemberByKey(mobileTeamActiveId.value) ?? null);
 function memberStateCopy(state: TeamMemberState): string {
   if (state === "needs_approval") return ui("待审批", "Needs approval");
   if (state === "failed") return ui("异常", "Failed");
@@ -2401,13 +2504,24 @@ function memberStateCopy(state: TeamMemberState): string {
   return ui("空闲", "Idle");
 }
 function memberStateOf(member: TeamMember): TeamMemberState {
-  return teamMemberStatus.value[member.memberThreadId] ?? "idle";
+  return teamMemberStatus.value[memberKey(member)] ?? "idle";
 }
 function memberAvatarOf(member: TeamMember) {
-  return teamMemberInfoByThread.value.get(member.memberThreadId)?.avatar;
+  return teamMemberInfoByKey.value.get(memberKey(member))?.avatar;
 }
 function memberDriverOf(member: TeamMember): string {
-  return teamMemberInfoByThread.value.get(member.memberThreadId)?.driver ?? "";
+  return teamMemberInfoByKey.value.get(memberKey(member))?.driver ?? "";
+}
+function memberMachineOf(member: TeamMember): { name: string; offline: boolean } | null {
+  const leadId = teamLeadScope.value?.instanceId || member.instanceId;
+  const executionInstanceId = teamMemberInstanceId(member);
+  if (!leadId || executionInstanceId === leadId) return null;
+  if (!isTeamMultiMachine(store, leadId)) return null;
+  const choice = teamMachineChoice(store, leadId, executionInstanceId, activeLocale.value);
+  return {
+    name: machineDisplayName(choice, executionInstanceId, activeLocale.value),
+    offline: !choice || choice.online !== true,
+  };
 }
 function memberTypeCopy(member: TeamMember): string {
   if (member.kind === "worker") {
@@ -2418,10 +2532,12 @@ function memberTypeCopy(member: TeamMember): string {
 }
 
 function memberMetaCopy(member: TeamMember): string {
-  const base = `${memberStateCopy(memberStateOf(member))} · ${memberTypeCopy(member)}`;
+  let base = `${memberStateCopy(memberStateOf(member))} · ${memberTypeCopy(member)}`;
   if (member.kind === "worker" && member.readOnly === true) {
-    return `${base} · ${ui("只读", "Read-only")}`;
+    base = `${base} · ${ui("只读", "Read-only")}`;
   }
+  const machine = memberMachineOf(member);
+  if (machine) base = `${base} · ${machine.name}`;
   return base;
 }
 function memberIsActiveTurn(member: TeamMember): boolean {
@@ -2989,7 +3105,12 @@ function openNotificationScope(scope: ThreadScope): void {
   openScope(scope);
 }
 
-async function openNotificationTeam(request: { scope: ThreadScope; memberThreadId?: string; target?: "approval" | "error" | "member" }): Promise<void> {
+async function openNotificationTeam(request: {
+  scope: ThreadScope;
+  memberThreadId?: string;
+  memberInstanceId?: string;
+  target?: "approval" | "error" | "member";
+}): Promise<void> {
   openNotificationScope(request.scope);
   await nextTick();
   const lead = teamLeadScope.value;
@@ -2997,15 +3118,21 @@ async function openNotificationTeam(request: { scope: ThreadScope; memberThreadI
   await refreshTeamContext();
   const currentLead = teamLeadScope.value;
   if (!currentLead || scopeKey(currentLead) !== scopeKey(request.scope)) return;
-  const member = request.memberThreadId
-    ? teamMembers.value.find((entry) => entry.memberThreadId === request.memberThreadId)
-    : undefined;
+  const requestedKey = request.memberThreadId && request.memberInstanceId
+    ? memberScopeKeyOf(request.memberInstanceId, request.memberThreadId)
+    : "";
+  const member = requestedKey
+    ? teamMemberByKey(requestedKey)
+    : request.memberThreadId
+      ? teamMemberForThread(request.memberThreadId)
+      : undefined;
   if (member) {
+    const key = memberKey(member);
     if (isMobile.value) {
-      openMobileMemberLayer(member.memberThreadId);
-      if (request.target) focusTeamMemberTarget(member.memberThreadId, request.target);
+      openMobileMemberLayer(key);
+      if (request.target) focusTeamMemberTarget(key, request.target);
     } else {
-      openTeamMemberById(member.memberThreadId, { target: request.target ?? "member" });
+      openTeamMemberById(key, { target: request.target ?? "member" });
     }
     return;
   }
@@ -4294,7 +4421,7 @@ onBeforeUnmount(() => {
                   :active="tab.id === rsbActiveTabId"
                   :locale="activeLocale"
                   :state="tab.state"
-                  :member="teamMemberForThread(String(tab.state.memberThreadId ?? ''))"
+                  :member="teamMemberByKey(memberKeyForTab(tab))"
                   :dispatches="teamDispatches"
                   @patch-state="patchState"
                   @title-change="changeTitle"
@@ -4406,8 +4533,8 @@ onBeforeUnmount(() => {
       :sidebar-width="rsbWidth"
       :hide-team-toasts="teamToastHidden"
       :active-team-lead-key="teamContextVisible ? rsbKey : ''"
-      :active-team-member-ids="mainSwap ? [mainSwap.memberScope.threadId] : (isMobile && mobileTeamView === 'member' ? [mobileTeamActiveId] : [])"
-      :team-member-thread-ids="teamMembers.map((member) => member.memberThreadId)"
+      :active-team-member-ids="mainSwap ? [memberKeyForScope(mainSwap.memberScope)] : (isMobile && mobileTeamLayerOpen && mobileTeamView === 'member' ? [mobileTeamActiveId] : [])"
+      :team-member-thread-ids="teamMembers.map((member) => memberKey(member))"
       @open-scope="openNotificationScope($event)"
       @open-team="openNotificationTeam($event)"
     />
@@ -4474,6 +4601,7 @@ onBeforeUnmount(() => {
       v-if="mobileRoleMember"
       :store="store"
       :scope="teamScopeFor(mobileRoleMember)"
+      :team-scope="teamLeadScope"
       :member="mobileRoleMember"
       :locale="activeLocale"
       :return-focus="mobileRoleReturnFocus"
@@ -4590,14 +4718,15 @@ onBeforeUnmount(() => {
               <small>{{ ui('选择已有 Bot 或会话', 'Choose an existing Bot or conversation') }}</small>
             </div>
             <template v-else>
-              <div v-for="member in teamMembers" :key="member.memberThreadId" class="mobile-team-list-item">
+              <div v-for="member in teamMembers" :key="memberKey(member)" class="mobile-team-list-item">
                 <button
                   type="button"
                   class="mobile-team-list-row"
                   data-test="mobile-team-list-row"
                   :data-member-id="member.memberThreadId"
+                  :data-member-scope-key="memberKey(member)"
                   :aria-label="`${member.label} · ${memberMetaCopy(member)}`"
-                  @click="onMobileTeamSwitch(member.memberThreadId)"
+                  @click="onMobileTeamSwitch(memberKey(member))"
                 >
                   <span class="mobile-team-row-avatar">
                     <BotAvatar :avatar="memberAvatarOf(member)" :driver="memberDriverOf(member)" :name="member.label" :size="28" static />
@@ -4605,7 +4734,7 @@ onBeforeUnmount(() => {
                   </span>
                   <span class="mobile-team-row-copy">
                     <strong :title="member.label">{{ member.label }}</strong>
-                    <small :title="memberMetaCopy(member)">{{ memberMetaCopy(member) }}</small>
+                    <small :title="memberMetaCopy(member)"><WifiOff v-if="memberMachineOf(member)?.offline" :size="11" class="mobile-team-machine-icon" data-test="mobile-team-row-offline" aria-hidden="true" /><Monitor v-else-if="memberMachineOf(member)" :size="11" class="mobile-team-machine-icon" data-test="mobile-team-row-machine" aria-hidden="true" />{{ memberMetaCopy(member) }}</small>
                   </span>
                 </button>
                 <button
@@ -4613,13 +4742,14 @@ onBeforeUnmount(() => {
                   class="mobile-team-row-more"
                   data-test="mobile-team-list-row-more"
                   :data-member-id="member.memberThreadId"
+                  :data-member-scope-key="memberKey(member)"
                   :aria-label="ui(`${member.label} 更多操作`, `More actions for ${member.label}`)"
                   :title="ui('更多操作', 'More actions')"
                   aria-haspopup="menu"
-                  :aria-expanded="mobileTeamListRowMenu === member.memberThreadId"
-                  @click.stop="mobileTeamListRowMenu = mobileTeamListRowMenu === member.memberThreadId ? '' : member.memberThreadId"
+                  :aria-expanded="mobileTeamListRowMenu === memberKey(member)"
+                  @click.stop="mobileTeamListRowMenu = mobileTeamListRowMenu === memberKey(member) ? '' : memberKey(member)"
                 ><MoreHorizontal :size="18" aria-hidden="true" /></button>
-                <div v-if="mobileTeamListRowMenu === member.memberThreadId" class="mobile-team-menu" role="menu" data-test="mobile-team-menu">
+                <div v-if="mobileTeamListRowMenu === memberKey(member)" class="mobile-team-menu" role="menu" data-test="mobile-team-menu">
                   <button type="button" role="menuitem" data-test="mobile-team-list-role-info" @click="openMobileRoleInfo(member)">{{ ui('角色与说明…', 'Role & details…') }}</button>
                   <button v-if="memberIsActiveTurn(member)" type="button" role="menuitem" data-test="mobile-team-stop" @click="stopMobileMemberTurn(member)">{{ ui('停止当前回合', 'Stop current turn') }}</button>
                   <button type="button" role="menuitem" data-test="mobile-team-detach" @click="requestMobileDetach(member)">{{ ui('移出团队…', 'Remove from team…') }}</button>
@@ -4649,7 +4779,7 @@ onBeforeUnmount(() => {
               </span>
               <span class="mobile-team-title-copy">
                 <strong :title="activeMobileTeamMember?.label">{{ activeMobileTeamMember?.label }}</strong>
-                <small>{{ activeMobileTeamMember ? memberMetaCopy(activeMobileTeamMember) : '' }}</small>
+                <small><WifiOff v-if="activeMobileTeamMember && memberMachineOf(activeMobileTeamMember)?.offline" :size="11" class="mobile-team-machine-icon" data-test="mobile-team-title-offline" aria-hidden="true" /><Monitor v-else-if="activeMobileTeamMember && memberMachineOf(activeMobileTeamMember)" :size="11" class="mobile-team-machine-icon" data-test="mobile-team-title-machine" aria-hidden="true" />{{ activeMobileTeamMember ? memberMetaCopy(activeMobileTeamMember) : '' }}</small>
               </span>
             </button>
             <button type="button" class="mobile-team-bar-button" data-test="mobile-team-more" :aria-label="ui('更多操作', 'More actions')" aria-haspopup="menu" :aria-expanded="Boolean(mobileTeamMenuId)" @click="mobileTeamMenuId = mobileTeamMenuId ? '' : (mobileTeamActiveId || 'menu')"><MoreHorizontal :size="20" aria-hidden="true" /></button>
@@ -4663,17 +4793,18 @@ onBeforeUnmount(() => {
           <div v-if="teamMembers.length >= 2" class="mobile-team-switcher" role="tablist" data-test="mobile-team-switcher" :aria-label="ui('成员切换', 'Switch member')">
             <button
               v-for="member in teamMembers"
-              :key="member.memberThreadId"
+              :key="memberKey(member)"
               type="button"
               role="tab"
               class="mobile-team-switch"
-              :class="{ active: mobileTeamActiveId === member.memberThreadId }"
+              :class="{ active: mobileTeamActiveId === memberKey(member) }"
               data-test="mobile-team-switch"
               :data-member-id="member.memberThreadId"
-              :aria-selected="mobileTeamActiveId === member.memberThreadId"
+              :data-member-scope-key="memberKey(member)"
+              :aria-selected="mobileTeamActiveId === memberKey(member)"
               :aria-label="`${member.label} · ${memberStateCopy(memberStateOf(member))}`"
               :title="`${member.label} · ${memberStateCopy(memberStateOf(member))}`"
-              @click="onMobileTeamSwitch(member.memberThreadId)"
+              @click="onMobileTeamSwitch(memberKey(member))"
             >
               <span class="mobile-team-switch-avatar">
                 <BotAvatar :avatar="memberAvatarOf(member)" :driver="memberDriverOf(member)" :name="member.label" :size="32" static />
@@ -4684,11 +4815,12 @@ onBeforeUnmount(() => {
           <div class="mobile-team-body" data-test="mobile-team-body">
             <div
               v-for="member in mobileTeamVisitedMembers"
-              :key="member.memberThreadId"
-              v-show="mobileTeamActiveId === member.memberThreadId"
+              :key="memberKey(member)"
+              v-show="mobileTeamActiveId === memberKey(member)"
               class="mobile-team-pane"
               data-test="mobile-team-pane"
               :data-member-id="member.memberThreadId"
+              :data-member-scope-key="memberKey(member)"
             >
               <ThreadPane
                 :scope="teamScopeFor(member)"
@@ -4697,11 +4829,11 @@ onBeforeUnmount(() => {
                 :auto-load="true"
                 :mobile-chrome="false"
                 :hide-header="true"
-                :shortcut-active="mobileTeamActiveId === member.memberThreadId && mobileTeamLayerOpen"
+                :shortcut-active="mobileTeamActiveId === memberKey(member) && mobileTeamLayerOpen"
                 :team-lead="false"
                 @open="(target) => { mobileTeamLayerOpen = false; openScope(target); }"
-                @deleted="removeTeamMember(member.memberThreadId)"
-                @removed="removeTeamMember(member.memberThreadId)"
+                @deleted="removeTeamMember(memberKey(member))"
+                @removed="removeTeamMember(memberKey(member))"
               />
             </div>
           </div>
@@ -5916,6 +6048,11 @@ onBeforeUnmount(() => {
   font-size: 0.6875rem;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.mobile-team-machine-icon {
+  display: inline-block;
+  margin-right: 0.1875rem;
+  vertical-align: -0.125rem;
 }
 .mobile-team-title-status,
 .mobile-team-row-status-icon,

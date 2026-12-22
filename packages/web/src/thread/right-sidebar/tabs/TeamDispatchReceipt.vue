@@ -12,7 +12,14 @@ import {
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope } from "../../store";
 import { avatarForThread } from "../../../lib/bot-avatar-state";
-import type { TeamDispatch, TeamDispatchStatus, TeamMember } from "../../team-client";
+import {
+  dispatchMemberScope,
+  dispatchMemberScopeKey,
+  memberScopeKey,
+  type TeamDispatch,
+  type TeamDispatchStatus,
+  type TeamMember,
+} from "../../team-client";
 import BotAvatar from "../../../components/BotAvatar.vue";
 
 const props = withDefaults(defineProps<{
@@ -46,15 +53,24 @@ watch(() => dispatch.value?.id, () => { summaryExpanded.value = false; });
 
 const memberScope = computed<ThreadScope | null>(() => (
   dispatch.value?.instanceId && dispatch.value.memberThreadId
-    ? { instanceId: dispatch.value.instanceId, threadId: dispatch.value.memberThreadId }
+    ? dispatchMemberScope(dispatch.value)
     : null
 ));
 const resolvedThread = computed<Thread | null>(() => (
   props.thread
   ?? (props.store && memberScope.value ? props.store.pane(memberScope.value)?.thread ?? null : null)
 ));
+const matchedMember = computed<TeamMember | null>(() => {
+  const member = props.member;
+  const current = dispatch.value;
+  if (!member || !current) return null;
+  if (member.memberThreadId !== current.memberThreadId) return null;
+  const dispatchInstance = current.memberInstanceId?.trim();
+  if (!dispatchInstance) return member.instanceId === current.instanceId ? member : null;
+  return memberScopeKey(member) === dispatchMemberScopeKey(current) ? member : null;
+});
 const memberName = computed(() => (
-  props.member?.label?.trim()
+  matchedMember.value?.label?.trim()
   || resolvedThread.value?.title?.trim()
   || dispatch.value?.memberThreadId
   || tr("receipt.unavailable")

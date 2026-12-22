@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Check, ChevronRight, Lock, Trash2, UsersRound, X } from "lucide-vue-next";
-import type { Thread } from "@ganglion/xacpx-relay-protocol";
+import { Check, ChevronRight, Lock, Monitor, Trash2, UsersRound, WifiOff, X } from "lucide-vue-next";
+import type { Thread, Workspace } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope } from "../../store";
+import SelectMenu from "../../../components/SelectMenu.vue";
 import { useModalA11y } from "../../../lib/use-modal-a11y";
 import { randomUuid } from "../../../lib/random-id";
 import {
@@ -23,6 +24,13 @@ import {
   mergeTeamPresets,
   teamRoleErrorText,
 } from "../../team-role-templates";
+import {
+  isTeamMultiMachine,
+  machineDisplayName,
+  resolveRemoteWorkspaceSelection,
+  teamMachineChoice,
+  teamMachineChoices,
+} from "../../team-remote";
 
 const props = withDefaults(defineProps<{
   store: ThreadEngine;
@@ -71,8 +79,9 @@ const previewSlots = computed<TeamPresetSlot[]>(() => selectedPreset.value.slots
 const extraSlotCount = computed(() => Math.max(0, selectedPreset.value.slots.length - 3));
 const slotTotal = computed(() => selectedPreset.value.slots.length);
 const leadThread = computed(() => (props.scope ? props.store.pane(props.scope)?.thread ?? null : null));
+const leadWorkspaceId = computed(() => leadThread.value?.workspaceId?.trim() ?? "");
 const leadWorkspaceName = computed(() => {
-  const workspaceId = leadThread.value?.workspaceId?.trim();
+  const workspaceId = leadWorkspaceId.value;
   if (!workspaceId) return zh.value ? "当前工作区" : "Current workspace";
   return props.scope
     ? props.store.workspacesFor(props.scope).find((entry) => entry.id === workspaceId)?.name || workspaceId
@@ -81,6 +90,186 @@ const leadWorkspaceName = computed(() => {
 const workspaceLine = computed(() => (
   zh.value ? `Lead 当前工作区：${leadWorkspaceName.value}` : `Lead's current workspace: ${leadWorkspaceName.value}`
 ));
+const leadInstanceId = computed(() => props.scope?.instanceId ?? "");
+const multiMachineEnabled = computed(() => isTeamMultiMachine(props.store, leadInstanceId.value));
+
+interface RemoteTargetState {
+  instanceId: string;
+  loading: boolean;
+  loaded: boolean;
+  error: string;
+  errorCode?: string;
+  workspaces: Workspace[];
+  selectedWorkspaceId: string;
+}
+const remoteTargets = ref<Record<string, RemoteTargetState>>({});
+const remoteTargetEpochs = new Map<string, number>();
+
+function slotTargetId(slot: TeamPresetSlot): string {
+  return slot.memberInstanceId?.trim() || leadInstanceId.value;
+}
+function slotIsRemote(slot: TeamPresetSlot): boolean {
+  return slotTargetId(slot) !== leadInstanceId.value;
+}
+function machineLabel(instanceId: string): string {
+  const choice = teamMachineChoices(props.store, leadInstanceId.value, localeCode.value)
+    .find((entry) => entry.instanceId === instanceId);
+  return machineDisplayName(choice, instanceId, localeCode.value);
+}
+function slotMachineLabel(slot: TeamPresetSlot): string {
+  if (!multiMachineEnabled.value || !slotIsRemote(slot)) return "";
+  return machineLabel(slotTargetId(slot));
+}
+function machineOffline(instanceId: string): boolean {
+  const choice = teamMachineChoices(props.store, leadInstanceId.value, localeCode.value)
+    .find((entry) => entry.instanceId === instanceId);
+  return !choice || choice.online !== true;
+}
+const remoteTargetIds = computed(() => {
+  const ids: string[] = [];
+  for (const slot of selectedPreset.value.slots) {
+    if (!slotIsRemote(slot)) continue;
+    const target = slotTargetId(slot);
+    if (!ids.includes(target)) ids.push(target);
+  }
+  return ids;
+});
+const remoteTargetList = computed(() => remoteTargetIds.value.map((instanceId) => {
+  const choice = teamMachineChoices(props.store, leadInstanceId.value, localeCode.value)
+    .find((entry) => entry.instanceId === instanceId);
+  return {
+    instanceId,
+    label: machineLabel(instanceId),
+    choice,
+    state: remoteTargets.value[instanceId] ?? {
+      instanceId,
+      loading: false,
+      loaded: false,
+      error: "",
+      workspaces: [],
+      selectedWorkspaceId: "",
+    },
+  };
+}));
+const remoteTargetsLoading = computed(() => remoteTargetList.value.some((target) => target.state.loading));
+const remoteTargetsNeedChoice = computed(() => remoteTargetList.value.some((target) => (
+  !target.state.loading
+  && !target.state.error
+  && target.state.workspaces.length > 1
+  && !target.state.selectedWorkspaceId
+)));
+
+function remoteTargetState(targetId: string): RemoteTargetState {
+  if (!remoteTargets.value[targetId]) {
+    remoteTargets.value = {
+      ...remoteTargets.value,
+      [targetId]: {
+        instanceId: targetId,
+        loading: false,
+        loaded: false,
+        error: "",
+        workspaces: [],
+        selectedWorkspaceId: "",
+      },
+    };
+  }
+  return remoteTargets.value[targetId]!;
+}
+
+function codedError(code: string, source?: unknown): Error {
+  const error = new Error(
+    teamRoleErrorText(source ?? { code }, localeCode.value, zh.value ? "操作失败，请稍后重试。" : "Something went wrong. Try again."),
+  ) as Error & { code?: string };
+  error.code = code;
+  return error;
+}
+
+function targetAvailabilityError(targetId: string): Error | null {
+  if (!multiMachineEnabled.value) return codedError("team-remote-disabled");
+  const choice = teamMachineChoice(props.store, leadInstanceId.value, targetId, localeCode.value);
+  if (!choice) return codedError("team-remote-unavailable");
+  if (choice.reason === "offline") return codedError("team-remote-unavailable");
+  if (choice.reason === "disabled") return codedError("team-remote-disabled");
+  if (choice.reason === "unsupported") return codedError("team-remote-unsupported");
+  if (choice.disabled) return codedError("team-remote-unavailable");
+  return null;
+}
+
+async function loadRemoteTargetWorkspaces(targetId: string): Promise<void> {
+  if (!props.scope) return;
+  const state = remoteTargetState(targetId);
+  const epoch = (remoteTargetEpochs.get(targetId) ?? 0) + 1;
+  remoteTargetEpochs.set(targetId, epoch);
+  state.loading = true;
+  state.error = "";
+  state.errorCode = undefined;
+  state.workspaces = [];
+  state.selectedWorkspaceId = "";
+  const availability = targetAvailabilityError(targetId);
+  if (availability) {
+    state.loading = false;
+    state.error = availability.message;
+    state.errorCode = (availability as Error & { code?: string }).code;
+    return;
+  }
+  try {
+    if (typeof props.store.loadInstanceWorkspaces !== "function") {
+      throw new Error(zh.value ? "无法读取目标机器的工作区。" : "Could not read workspaces from the target machine.");
+    }
+    const workspaces = await props.store.loadInstanceWorkspaces(leadInstanceId.value, targetId);
+    if (disposed || remoteTargetEpochs.get(targetId) !== epoch) return;
+    const list = (workspaces ?? []).filter((workspace) => workspace && typeof workspace.id === "string" && workspace.kind !== "dedicated");
+    state.workspaces = list;
+    state.loaded = true;
+    if (!list.length) {
+      state.errorCode = "team-remote-no-workspace";
+      state.error = codedError("team-remote-no-workspace").message;
+      return;
+    }
+    state.selectedWorkspaceId = resolveRemoteWorkspaceSelection(list, {
+      id: leadWorkspaceId.value,
+      name: leadWorkspaceId.value ? leadWorkspaceName.value : "",
+    });
+  } catch (cause) {
+    if (disposed || remoteTargetEpochs.get(targetId) !== epoch) return;
+    const code = cause && typeof cause === "object" && typeof (cause as { code?: unknown }).code === "string"
+      ? (cause as { code: string }).code
+      : "";
+    if (code === "team-remote-unavailable" || code === "team-remote-disabled" || code === "team-remote-unsupported") {
+      state.errorCode = code;
+    }
+    state.error = teamRoleErrorText(cause, localeCode.value, zh.value ? "无法加载目标机器的工作区。" : "Could not load workspaces from the target machine.");
+  } finally {
+    if (!disposed && remoteTargetEpochs.get(targetId) === epoch) state.loading = false;
+  }
+}
+
+function retryRemoteTarget(targetId: string): void {
+  if (running.value) return;
+  void loadRemoteTargetWorkspaces(targetId);
+}
+
+function selectRemoteWorkspace(targetId: string, workspaceId: string): void {
+  if (running.value) return;
+  const state = remoteTargetState(targetId);
+  state.selectedWorkspaceId = workspaceId;
+  // A different workspace is a new request payload; retries of the same
+  // payload keep their requestId.
+  for (let index = 0; index < selectedPreset.value.slots.length; index += 1) {
+    if (slotTargetId(selectedPreset.value.slots[index]!) === targetId) slotRequestIds[index] = "";
+  }
+}
+
+function remoteWorkspaceGroups(targetId: string) {
+  const state = remoteTargetState(targetId);
+  return [{
+    options: state.workspaces.map((workspace) => ({
+      value: workspace.id,
+      label: workspace.name || workspace.id,
+      testId: `team-preset-remote-workspace-option-${targetId}`,
+    })),
+  }];
+}
 
 type SlotResultStatus = "pending" | "running" | "success" | "failed";
 interface SlotResult {
@@ -153,9 +342,30 @@ function resetResultsForCurrent(): void {
 function slotPayload(slot: TeamPresetSlot, requestId: string) {
   const scope = props.scope!;
   const label = (slot.label?.trim() || slot.roleName.trim() || (zh.value ? "Worker" : "Worker"));
+  let remoteFields: Record<string, string> = {};
+  if (slotIsRemote(slot)) {
+    const targetId = slotTargetId(slot);
+    const availability = targetAvailabilityError(targetId);
+    if (availability) throw availability;
+    const state = remoteTargetState(targetId);
+    if (!state.loaded) {
+      if (state.errorCode) throw codedError(state.errorCode);
+      if (state.error) throw new Error(state.error);
+      throw codedError("team-remote-unavailable");
+    }
+    if (!state.workspaces.length) throw codedError("team-remote-no-workspace");
+    if (!state.selectedWorkspaceId || !state.workspaces.some((entry) => entry.id === state.selectedWorkspaceId)) {
+      throw codedError("team-remote-workspace-required");
+    }
+    remoteFields = {
+      memberInstanceId: targetId,
+      workspaceId: state.selectedWorkspaceId,
+    };
+  }
   return {
     instanceId: scope.instanceId,
     leadThreadId: scope.threadId,
+    ...remoteFields,
     label,
     ...(slot.roleTemplateId !== undefined ? { roleTemplateId: slot.roleTemplateId } : {}),
     roleName: slot.roleName,
@@ -314,6 +524,31 @@ async function undoDelete(): Promise<void> {
   }
 }
 
+function refreshRemoteTargets(force = false): void {
+  if (!props.scope) return;
+  for (const targetId of remoteTargetIds.value) {
+    const existing = remoteTargets.value[targetId];
+    if (force || !existing || (!existing.loading && !existing.loaded && !existing.error)) {
+      void loadRemoteTargetWorkspaces(targetId);
+    }
+  }
+}
+
+watch(
+  [
+    () => selectedPreset.value.id,
+    () => selectedPreset.value.slots.map((slot) => `${slot.memberInstanceId ?? ""}:${slot.roleName}`).join("|"),
+    () => multiMachineEnabled.value,
+    () => leadInstanceId.value,
+    () => leadWorkspaceId.value,
+    () => leadWorkspaceName.value,
+  ],
+  () => {
+    refreshRemoteTargets(true);
+  },
+  { immediate: true },
+);
+
 function requestClose(): void {
   if (running.value) return;
   emit("close");
@@ -348,6 +583,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("keydown", onWindowKeydown);
   disposed = true;
   loadEpoch += 1;
+  remoteTargetEpochs.clear();
   if (undoTimer) {
     clearTimeout(undoTimer);
     undoTimer = null;
@@ -439,6 +675,11 @@ onBeforeUnmount(() => {
                   <span class="tp-slot-copy">
                     <strong>{{ slot.label || slot.roleName }}</strong>
                     <small v-if="slot.label && slot.label !== slot.roleName">{{ slot.roleName }}</small>
+                    <small
+                      v-if="slotMachineLabel(slot)"
+                      class="tp-slot-machine"
+                      :data-test="`team-preset-slot-machine-${index}`"
+                    ><WifiOff v-if="machineOffline(slotTargetId(slot))" :size="11" :data-test="`team-preset-slot-machine-offline-${index}`" aria-hidden="true" /><Monitor v-else :size="11" aria-hidden="true" /> {{ slotMachineLabel(slot) }}</small>
                   </span>
                   <span v-if="slot.readOnly" class="tp-slot-readonly"><Lock :size="12" aria-hidden="true" /> {{ tr("roleReadOnly") }}</span>
                 </li>
@@ -448,6 +689,66 @@ onBeforeUnmount(() => {
                 <span>{{ workspaceLine }}</span>
                 <small>{{ tr("workspaceHint") }}</small>
               </div>
+            </div>
+          </section>
+
+          <section
+            v-if="multiMachineEnabled && remoteTargetList.length"
+            class="tp-section"
+            data-test="team-preset-remote-targets"
+          >
+            <span class="tp-label">{{ tr("targetWorkspaces") }}</span>
+            <div
+              v-for="target in remoteTargetList"
+              :key="target.instanceId"
+              class="tp-remote-target"
+              :data-test="`team-preset-remote-target-${target.instanceId}`"
+            >
+              <div class="tp-remote-target-head">
+                <WifiOff v-if="!target.choice || target.choice.online !== true" :size="13" :data-test="`team-preset-remote-offline-${target.instanceId}`" aria-hidden="true" />
+                <Monitor v-else :size="13" aria-hidden="true" />
+                <strong>{{ target.label }}</strong>
+              </div>
+              <p
+                v-if="target.state.loading"
+                class="tp-note"
+                role="status"
+                :data-test="`team-preset-remote-loading-${target.instanceId}`"
+              >{{ tr("workspaceLoading") }}</p>
+              <template v-else-if="target.state.error">
+                <p
+                  class="tp-note is-error"
+                  role="alert"
+                  :data-test="`team-preset-remote-error-${target.instanceId}`"
+                >{{ target.state.error }}</p>
+                <button
+                  type="button"
+                  class="tp-link"
+                  :data-test="`team-preset-remote-retry-${target.instanceId}`"
+                  :disabled="running"
+                  @click="retryRemoteTarget(target.instanceId)"
+                >{{ tr("retry") }}</button>
+              </template>
+              <template v-else-if="target.state.workspaces.length > 1">
+                <SelectMenu
+                  :model-value="target.state.selectedWorkspaceId"
+                  :groups="remoteWorkspaceGroups(target.instanceId)"
+                  :disabled="running"
+                  :data-test="`team-preset-remote-workspace-${target.instanceId}`"
+                  :aria-label="tr('workspaceLabel')"
+                  :locale="localeCode"
+                  @update:model-value="selectRemoteWorkspace(target.instanceId, $event)"
+                />
+                <p
+                  v-if="!target.state.selectedWorkspaceId"
+                  class="tp-note is-error"
+                  role="status"
+                  :data-test="`team-preset-remote-choose-${target.instanceId}`"
+                >{{ tr("workspaceChoose") }}</p>
+              </template>
+              <p v-else class="tp-note" :data-test="`team-preset-remote-workspace-name-${target.instanceId}`">
+                {{ target.state.workspaces[0]?.name || target.state.workspaces[0]?.id || "" }}
+              </p>
             </div>
           </section>
 
@@ -467,6 +768,7 @@ onBeforeUnmount(() => {
                   >
                     <Check :size="15" aria-hidden="true" />
                     <span>{{ slot.label || slot.roleName }}</span>
+                    <small v-if="slotMachineLabel(slot)" class="tp-result-machine" :data-test="`team-preset-result-machine-${index}`"><WifiOff v-if="machineOffline(slotTargetId(slot))" :size="11" :data-test="`team-preset-result-machine-offline-${index}`" aria-hidden="true" /><Monitor v-else :size="11" aria-hidden="true" /> {{ slotMachineLabel(slot) }}</small>
                     <small>{{ results[index]?.member?.label }}</small>
                     <ChevronRight :size="14" aria-hidden="true" />
                   </button>
@@ -474,7 +776,10 @@ onBeforeUnmount(() => {
                 <template v-else-if="results[index]?.status === 'failed'">
                   <div class="tp-result-failed" :data-test="`team-preset-result-error-${index}`">
                     <span class="tp-result-failed-copy">
-                      <strong>{{ slot.label || slot.roleName }}</strong>
+                      <strong>
+                        {{ slot.label || slot.roleName }}
+                        <small v-if="slotMachineLabel(slot)" class="tp-result-machine"><WifiOff v-if="machineOffline(slotTargetId(slot))" :size="11" :data-test="`team-preset-result-machine-offline-${index}`" aria-hidden="true" /><Monitor v-else :size="11" aria-hidden="true" /> {{ slotMachineLabel(slot) }}</small>
+                      </strong>
                       <small role="alert">{{ results[index]?.error }}</small>
                     </span>
                     <button
@@ -505,7 +810,7 @@ onBeforeUnmount(() => {
               type="button"
               class="tp-button is-primary"
               data-test="team-preset-create"
-              :disabled="running || loadingPresets || !slotTotal || !scope"
+              :disabled="running || loadingPresets || !slotTotal || !scope || remoteTargetsLoading || remoteTargetsNeedChoice"
               :aria-busy="running ? 'true' : undefined"
               @click="createPreset"
             ><UsersRound :size="16" aria-hidden="true" /> {{ running ? progressText : tr("createMembers", { count: slotTotal }) }}</button>
@@ -680,7 +985,15 @@ onBeforeUnmount(() => {
 }
 .tp-slot-copy { display: grid; min-width: 0; flex: 1; gap: 0.0625rem; }
 .tp-slot-copy strong { overflow: hidden; font-size: 0.75rem; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.tp-slot-copy small { color: var(--fg-muted); font-size: 0.6875rem; }
+.tp-slot-copy small {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .tp-slot-readonly { display: inline-flex; flex: none; align-items: center; gap: 0.25rem; color: var(--fg-muted); font-size: 0.625rem; }
 .tp-workspace {
   display: grid;
@@ -693,6 +1006,42 @@ onBeforeUnmount(() => {
 }
 .tp-workspace span { overflow-wrap: anywhere; }
 .tp-workspace small { color: var(--fg-muted); font-size: 0.6875rem; }
+.tp-slot-machine,
+.tp-result-machine {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 0.1875rem;
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-size: 0.625rem;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tp-slot-machine svg,
+.tp-result-machine svg { flex: none; }
+.tp-result-machine { vertical-align: middle; margin-left: 0.25rem; }
+.tp-remote-target {
+  display: grid;
+  min-width: 0;
+  gap: 0.375rem;
+  padding: 0.5625rem 0.625rem;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-card);
+  background: var(--surface);
+}
+.tp-remote-target-head {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.3125rem;
+  color: var(--fg);
+  font-size: 0.75rem;
+}
+.tp-remote-target-head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.tp-remote-target-head svg { flex: none; color: var(--fg-muted); }
 .tp-note { margin: 0; color: var(--fg-muted); font-size: 0.6875rem; line-height: 1.45; }
 .tp-note.is-error { color: rgb(var(--c-danger-text)); }
 .tp-progress { margin: 0; color: var(--fg); font-size: 0.75rem; font-weight: 600; }
@@ -729,7 +1078,8 @@ onBeforeUnmount(() => {
   background: var(--surface);
 }
 .tp-result-failed-copy { display: grid; min-width: 0; flex: 1; gap: 0.125rem; }
-.tp-result-failed-copy strong { font-size: 0.75rem; font-weight: 600; }
+.tp-result-failed-copy strong { min-width: 0; font-size: 0.75rem; font-weight: 600; overflow-wrap: anywhere; }
+.tp-result-failed-copy strong .tp-result-machine { color: var(--fg-muted); overflow-wrap: normal; }
 .tp-result-failed-copy small { color: rgb(var(--c-danger-text)); font-size: 0.6875rem; line-height: 1.4; overflow-wrap: anywhere; }
 .tp-result-pending { display: block; padding: 0.375rem 0.5rem; color: var(--fg-muted); font-size: 0.75rem; }
 .tp-link {
@@ -826,6 +1176,7 @@ onBeforeUnmount(() => {
   .tp-icon-button { width: 44px; height: 44px; }
   .tp-preset-delete { width: 44px; }
   .tp-button { min-height: 48px; flex: 1; }
+  .tp-remote-target :deep([data-test^="team-preset-remote-workspace-"]) { min-height: 44px; }
 }
 @media (pointer: coarse) {
   .tp-icon-button,
@@ -837,6 +1188,7 @@ onBeforeUnmount(() => {
   .tp-icon-button { width: 44px; height: 44px; }
   .tp-preset-delete { width: 44px; }
   .tp-button { min-height: 48px; }
+  .tp-remote-target :deep([data-test^="team-preset-remote-workspace-"]) { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .tp-icon-button, .tp-button { transition: none; }

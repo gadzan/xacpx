@@ -1,17 +1,27 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { LoaderCircle, Search, X } from "lucide-vue-next";
+import { LoaderCircle, Monitor, Search, X } from "lucide-vue-next";
 import type { Thread, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope } from "../../store";
 import { avatarForThread } from "../../../lib/bot-avatar-state";
+import { useIsMobile } from "../../../lib/use-dropdown";
 import { rpcMessage } from "../../../lib/workspace-files";
+import SelectMenu from "../../../components/SelectMenu.vue";
 import {
   attachTeamMember,
   deriveMemberState,
+  memberScopeKey,
   type TeamMember,
   type TeamMemberState,
 } from "../../team-client";
+import {
+  isTeamMultiMachine,
+  machineDisplayName,
+  teamMachineChoices,
+  teamRemoteReasonText,
+} from "../../team-remote";
+import { teamRoleErrorText } from "../../team-role-templates";
 import BotAvatar from "../../../components/BotAvatar.vue";
 import TeamMemberStatusIcon from "../TeamMemberStatusIcon.vue";
 
@@ -47,27 +57,58 @@ const localeCode = computed(() => (
 const tr = (key: string, params: Record<string, unknown> = {}): string =>
   i18nT(`teamMember.${key}`, params, { locale: localeCode.value });
 
+const isMobile = useIsMobile();
 const baseId = `team-partner-picker-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
 const searchRef = ref<HTMLInputElement | null>(null);
-const candidates = ref<Thread[]>([]);
+interface Candidate {
+  instanceId: string;
+  thread: Thread;
+  key: string;
+}
+const candidates = ref<Candidate[]>([]);
 const loading = ref(false);
 const error = ref("");
+const loadError = ref("");
 const query = ref("");
 const activeIndex = ref(0);
-const busyThreadId = ref<string | null>(null);
+const busyKey = ref<string | null>(null);
+const machineFilter = ref("all");
 let loadEpoch = 0;
 let chooseEpoch = 0;
 let disposed = false;
 
 const leadInstanceId = computed(() => props.scope?.instanceId ?? "");
-const excludedId = computed(() => props.excludeThreadId || props.scope?.threadId || "");
-const memberByThreadId = computed(() => {
+const multiMachineEnabled = computed(() => isTeamMultiMachine(props.store, leadInstanceId.value));
+const machineChoices = computed(() => teamMachineChoices(props.store, leadInstanceId.value, localeCode.value));
+const eligibleMachines = computed(() => machineChoices.value.filter((choice) => !choice.disabled));
+const machineOptions = computed(() => [{
+  options: [
+    { value: "all", label: tr("picker.allMachines"), testId: "team-partner-machine-option-all" },
+    ...machineChoices.value.map((choice) => {
+      const reason = !choice.disabled ? "" : teamRemoteReasonText(choice.reason, localeCode.value);
+      return {
+        value: choice.instanceId,
+        label: machineDisplayName(choice, choice.instanceId, localeCode.value),
+        ...(reason ? { sub: reason, hint: reason } : {}),
+        disabled: choice.disabled,
+        testId: `team-partner-machine-option-${choice.instanceId}`,
+      };
+    }),
+  ],
+}]);
+const excludedKey = computed(() => `${leadInstanceId.value}:${props.excludeThreadId || props.scope?.threadId || ""}`);
+const memberByKey = computed(() => {
   const map = new Map<string, TeamMember>();
   for (const member of props.members) {
-    if (member.instanceId === leadInstanceId.value) map.set(member.memberThreadId, member);
+    if (member.instanceId === leadInstanceId.value) map.set(memberScopeKey(member), member);
   }
   return map;
 });
+
+function machineLabel(instanceId: string): string {
+  const choice = machineChoices.value.find((entry) => entry.instanceId === instanceId);
+  return machineDisplayName(choice, instanceId, localeCode.value);
+}
 
 function titleOf(thread: Thread): string {
   return thread.title?.trim() || thread.id;
@@ -77,51 +118,62 @@ function typeKey(thread: Thread): string {
   return thread.kind === "direct" ? "bot" : "session";
 }
 
-function statusOf(thread: Thread): TeamMemberState {
-  const scope = { instanceId: leadInstanceId.value, threadId: thread.id };
-  return deriveMemberState(props.store, scope, [], thread.id);
+function statusOf(row: { thread: Thread; instanceId: string }): TeamMemberState {
+  const scope = { instanceId: row.instanceId, threadId: row.thread.id };
+  return deriveMemberState(props.store, scope, [], row.thread.id, row.instanceId);
 }
 
-function avatarOf(thread: Thread) {
-  const pane = props.store.pane({ instanceId: leadInstanceId.value, threadId: thread.id });
-  return avatarForThread(thread, pane?.events ?? []);
+function avatarOf(row: { thread: Thread; instanceId: string }) {
+  const pane = props.store.pane({ instanceId: row.instanceId, threadId: row.thread.id });
+  return avatarForThread(row.thread, pane?.events ?? []);
 }
 
-function driverOf(thread: Thread): string {
-  const pane = props.store.pane({ instanceId: leadInstanceId.value, threadId: thread.id });
-  return thread.switchTarget?.agent
-    ?? thread.executionDriver
-    ?? props.store.driverForThread(thread, leadInstanceId.value)
+function driverOf(row: { thread: Thread; instanceId: string }): string {
+  const pane = props.store.pane({ instanceId: row.instanceId, threadId: row.thread.id });
+  return row.thread.switchTarget?.agent
+    ?? row.thread.executionDriver
+    ?? props.store.driverForThread(row.thread, row.instanceId)
     ?? (pane ? "" : "");
 }
 
 const filtered = computed(() => {
   const term = query.value.trim().toLowerCase();
-  const list = candidates.value.filter((thread) => (
-    thread.id !== excludedId.value
-    && thread.status !== "archived"
-    && (!term || titleOf(thread).toLowerCase().includes(term) || thread.id.toLowerCase().includes(term))
+  return candidates.value.filter((candidate) => (
+    candidate.key !== excludedKey.value
+    && candidate.thread.status !== "archived"
+    && (!term
+      || titleOf(candidate.thread).toLowerCase().includes(term)
+      || candidate.thread.id.toLowerCase().includes(term))
   ));
-  return list;
 });
 
-const partnerRows = computed(() => filtered.value.filter((thread) => thread.kind === "direct"));
-const sessionRows = computed(() => filtered.value.filter((thread) => thread.kind === "session"));
+const partnerRows = computed(() => filtered.value.filter((candidate) => candidate.thread.kind === "direct"));
+const sessionRows = computed(() => filtered.value.filter((candidate) => candidate.thread.kind === "session"));
 
 interface PickerRow {
+  candidate: Candidate;
   thread: Thread;
+  instanceId: string;
+  key: string;
   index: number;
 }
 
-const partnerOptions = computed<PickerRow[]>(() => partnerRows.value.map((thread, index) => ({ thread, index })));
-const sessionOptions = computed<PickerRow[]>(() => sessionRows.value.map((thread, index) => ({
-  thread,
-  index: partnerRows.value.length + index,
-})));
+function toRows(list: Candidate[], offset: number): PickerRow[] {
+  return list.map((candidate, index) => ({
+    candidate,
+    thread: candidate.thread,
+    instanceId: candidate.instanceId,
+    key: candidate.key,
+    index: offset + index,
+  }));
+}
+
+const partnerOptions = computed<PickerRow[]>(() => toRows(partnerRows.value, 0));
+const sessionOptions = computed<PickerRow[]>(() => toRows(sessionRows.value, partnerRows.value.length));
 const rows = computed<PickerRow[]>(() => [...partnerOptions.value, ...sessionOptions.value]);
 
-function optionId(threadId: string): string {
-  return `${baseId}-option-${threadId.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+function optionId(key: string): string {
+  return `${baseId}-option-${key.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
 }
 
 function focusOption(index: number): void {
@@ -129,10 +181,22 @@ function focusOption(index: number): void {
   if (!row) return;
   activeIndex.value = index;
   void nextTick(() => {
-    const element = document.getElementById(optionId(row.thread.id));
+    const element = document.getElementById(optionId(row.key));
     element?.focus();
     element?.scrollIntoView?.({ block: "nearest" });
   });
+}
+
+function targetMachineIds(): string[] {
+  const lead = leadInstanceId.value;
+  if (!lead) return [];
+  if (!multiMachineEnabled.value) return [lead];
+  const eligible = eligibleMachines.value.map((choice) => choice.instanceId);
+  if (machineFilter.value === "all") {
+    return [...new Set([lead, ...eligible])];
+  }
+  if (eligible.includes(machineFilter.value)) return [machineFilter.value];
+  return [lead];
 }
 
 async function loadCandidates(): Promise<void> {
@@ -142,23 +206,38 @@ async function loadCandidates(): Promise<void> {
   const epoch = ++loadEpoch;
   loading.value = true;
   error.value = "";
+  loadError.value = "";
   try {
+    const targets = targetMachineIds();
     const kinds: ThreadKind[] = ["session", "direct"];
-    const pages = await Promise.all(kinds.map((kind) => (
-      props.store.loadThreads({ instanceId, kind }).catch(() => null)
-    )));
+    let failed = false;
+    const pagesByTarget = await Promise.all(targets.map(async (target) => {
+      try {
+        const pages = await Promise.all(kinds.map((kind) => (
+          props.store.loadThreads({ instanceId: target, kind })
+        )));
+        return { target, pages };
+      } catch {
+        failed = true;
+        return { target, pages: [] };
+      }
+    }));
     if (disposed || epoch !== loadEpoch) return;
     const seen = new Set<string>();
-    const next: Thread[] = [];
-    for (const page of pages) {
-      for (const thread of page?.items ?? []) {
-        if (seen.has(thread.id) || thread.id === excludedId.value) continue;
-        seen.add(thread.id);
-        next.push(thread);
+    const next: Candidate[] = [];
+    for (const { target, pages } of pagesByTarget) {
+      for (const page of pages) {
+        for (const thread of page?.items ?? []) {
+          const key = `${target}:${thread.id}`;
+          if (seen.has(key) || key === excludedKey.value) continue;
+          seen.add(key);
+          next.push({ instanceId: target, thread, key });
+        }
       }
     }
     candidates.value = next;
     activeIndex.value = 0;
+    if (failed) loadError.value = tr("picker.loadFailed");
   } catch (cause) {
     if (disposed || epoch !== loadEpoch) return;
     error.value = rpcMessage(cause);
@@ -167,38 +246,40 @@ async function loadCandidates(): Promise<void> {
   }
 }
 
-async function choose(thread: Thread): Promise<void> {
-  const existing = memberByThreadId.value.get(thread.id);
+async function choose(row: PickerRow): Promise<void> {
+  const existing = memberByKey.value.get(row.key);
   if (existing) {
-    emit("activate", { member: existing, thread });
+    emit("activate", { member: existing, thread: row.thread });
     return;
   }
   const scope = props.scope;
-  if (!scope || busyThreadId.value) return;
+  if (!scope || busyKey.value) return;
   const scopeSnapshot = { instanceId: scope.instanceId, threadId: scope.threadId };
   const requestEpoch = ++chooseEpoch;
   const scopeUnchanged = (): boolean => (
     props.scope?.instanceId === scopeSnapshot.instanceId
     && props.scope?.threadId === scopeSnapshot.threadId
   );
-  busyThreadId.value = thread.id;
+  busyKey.value = row.key;
   error.value = "";
   try {
+    const remoteTarget = row.instanceId !== scopeSnapshot.instanceId;
     const result = await attachTeamMember(props.store, {
       instanceId: scopeSnapshot.instanceId,
       leadThreadId: scopeSnapshot.threadId,
-      memberThreadId: thread.id,
-      label: titleOf(thread),
+      memberThreadId: row.thread.id,
+      ...(remoteTarget ? { memberInstanceId: row.instanceId } : {}),
+      label: titleOf(row.thread),
     });
     if (disposed || requestEpoch !== chooseEpoch || !scopeUnchanged()) return;
-    if (result.alreadyMember) emit("activate", { member: result.member, thread });
-    else emit("attached", { member: result.member, thread, alreadyMember: false });
+    if (result.alreadyMember) emit("activate", { member: result.member, thread: row.thread });
+    else emit("attached", { member: result.member, thread: row.thread, alreadyMember: false });
   } catch (cause) {
     if (disposed || requestEpoch !== chooseEpoch || !scopeUnchanged()) return;
-    const message = rpcMessage(cause);
+    const message = teamRoleErrorText(cause, localeCode.value, rpcMessage(cause));
     error.value = tr("picker.attachFailed") + (message ? ` ${message}` : "");
   } finally {
-    if (requestEpoch === chooseEpoch) busyThreadId.value = null;
+    if (requestEpoch === chooseEpoch) busyKey.value = null;
   }
 }
 
@@ -226,25 +307,41 @@ function onKeydown(event: KeyboardEvent): void {
     if (target !== searchRef.value && !option) return;
     const optionIdValue = option?.id ?? "";
     const row = optionIdValue
-      ? rows.value.find((candidate) => optionId(candidate.thread.id) === optionIdValue)
+      ? rows.value.find((candidate) => optionId(candidate.key) === optionIdValue)
       : rows.value[activeIndex.value];
     if (!row) return;
     event.preventDefault();
-    void choose(row.thread);
+    void choose(row);
   }
 }
 
-watch(() => props.scope?.instanceId, () => {
-  loadEpoch += 1;
-  chooseEpoch += 1;
-  loading.value = false;
-  busyThreadId.value = null;
-  candidates.value = [];
-  query.value = "";
-  error.value = "";
-  activeIndex.value = 0;
-  void loadCandidates();
-});
+watch(
+  [
+    () => props.scope?.instanceId,
+    () => multiMachineEnabled.value,
+    () => machineFilter.value,
+    () => eligibleMachines.value.map((choice) => choice.instanceId).join("|"),
+  ],
+  () => {
+    if (
+      machineFilter.value !== "all"
+      && !eligibleMachines.value.some((choice) => choice.instanceId === machineFilter.value)
+    ) {
+      machineFilter.value = "all";
+      return;
+    }
+    loadEpoch += 1;
+    chooseEpoch += 1;
+    loading.value = false;
+    busyKey.value = null;
+    candidates.value = [];
+    query.value = "";
+    error.value = "";
+    loadError.value = "";
+    activeIndex.value = 0;
+    void loadCandidates();
+  },
+);
 
 watch(query, () => {
   activeIndex.value = 0;
@@ -254,7 +351,9 @@ watch(rows, (next) => {
 });
 
 if (props.autoLoad) void loadCandidates();
-void nextTick(() => searchRef.value?.focus({ preventScroll: true }));
+if (!isMobile.value) {
+  void nextTick(() => searchRef.value?.focus({ preventScroll: true }));
+}
 
 onBeforeUnmount(() => {
   disposed = true;
@@ -264,7 +363,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="team-partner-picker" data-test="team-partner-picker" @keydown="onKeydown">
+  <div class="team-partner-picker" data-test="team-partner-picker" :aria-busy="loading ? 'true' : undefined" @keydown="onKeydown">
     <header v-if="showHeader" class="team-partner-head">
       <h2 class="team-partner-title" data-test="team-partner-title">{{ tr("picker.title") }}</h2>
       <button
@@ -289,13 +388,32 @@ onBeforeUnmount(() => {
         :placeholder="tr('picker.searchPlaceholder')"
         :aria-label="tr('picker.searchPlaceholder')"
         :aria-controls="`${baseId}-list`"
-        :aria-activedescendant="rows[activeIndex] ? optionId(rows[activeIndex]!.thread.id) : undefined"
+        :aria-activedescendant="rows[activeIndex] ? optionId(rows[activeIndex]!.key) : undefined"
         autocomplete="off"
       >
       <LoaderCircle v-if="loading" :size="14" class="team-partner-spin" aria-hidden="true" />
     </label>
 
+    <div
+      v-if="multiMachineEnabled"
+      class="team-partner-machine"
+      data-test="team-partner-machine-field"
+    >
+      <Monitor :size="14" aria-hidden="true" />
+      <SelectMenu
+        :model-value="machineFilter"
+        :groups="machineOptions"
+        data-test="team-partner-machine"
+        :aria-label="tr('picker.machineLabel')"
+        :locale="localeCode"
+        @update:model-value="machineFilter = $event"
+      />
+    </div>
     <p v-if="error" class="team-partner-error" role="alert" data-test="team-partner-error">{{ error }}</p>
+    <p v-if="loadError" class="team-partner-error" role="alert" data-test="team-partner-load-error">
+      <span>{{ loadError }}</span>
+      <button type="button" class="team-partner-retry" data-test="team-partner-load-retry" @click="loadCandidates">{{ tr("picker.retry") }}</button>
+    </p>
     <p v-if="loading && !candidates.length" class="team-partner-note" role="status" data-test="team-partner-loading">
       {{ tr("picker.loading") }}
     </p>
@@ -305,22 +423,23 @@ onBeforeUnmount(() => {
         <h3>{{ tr("picker.partners") }}</h3>
         <button
           v-for="row in partnerOptions"
-          :id="optionId(row.thread.id)"
-          :key="row.thread.id"
+          :id="optionId(row.key)"
+          :key="row.key"
           type="button"
           role="option"
           class="team-partner-option"
           :class="{ 'is-active': activeIndex === row.index }"
           :aria-selected="activeIndex === row.index"
           :data-test="`team-partner-option-${row.thread.id}`"
+          :data-scope-key="row.key"
           :data-active="activeIndex === row.index ? 'true' : undefined"
           @focus="activeIndex = row.index"
           @mouseenter="activeIndex = row.index"
-          @click="choose(row.thread)"
+          @click="choose(row)"
         >
           <BotAvatar
-            :avatar="avatarOf(row.thread)"
-            :driver="driverOf(row.thread)"
+            :avatar="avatarOf(row)"
+            :driver="driverOf(row)"
             :name="titleOf(row.thread)"
             :size="22"
             static
@@ -328,20 +447,20 @@ onBeforeUnmount(() => {
           <span class="team-partner-copy">
             <strong>{{ titleOf(row.thread) }}</strong>
             <small>
-              {{ tr(`picker.${typeKey(row.thread)}`) }} · {{ tr(`status.${statusOf(row.thread)}`) }}
+              <template v-if="multiMachineEnabled"><Monitor :size="10" aria-hidden="true" /> {{ machineLabel(row.instanceId) }} · </template>{{ tr(`picker.${typeKey(row.thread)}`) }} · {{ tr(`status.${statusOf(row)}`) }}
             </small>
           </span>
           <span
-            v-if="memberByThreadId.get(row.thread.id)"
+            v-if="memberByKey.get(row.key)"
             class="team-partner-badge"
             data-test="team-partner-member-badge"
           >{{ tr("picker.alreadyMember") }}</span>
           <TeamMemberStatusIcon
-            :state="statusOf(row.thread)"
+            :state="statusOf(row)"
             data-test="team-partner-option-status"
           />
           <LoaderCircle
-            v-if="busyThreadId === row.thread.id"
+            v-if="busyKey === row.key"
             :size="14"
             class="team-partner-spin"
             aria-hidden="true"
@@ -353,22 +472,23 @@ onBeforeUnmount(() => {
         <h3>{{ tr("picker.sessions") }}</h3>
         <button
           v-for="row in sessionOptions"
-          :id="optionId(row.thread.id)"
-          :key="row.thread.id"
+          :id="optionId(row.key)"
+          :key="row.key"
           type="button"
           role="option"
           class="team-partner-option"
           :class="{ 'is-active': activeIndex === row.index }"
           :aria-selected="activeIndex === row.index"
           :data-test="`team-partner-option-${row.thread.id}`"
+          :data-scope-key="row.key"
           :data-active="activeIndex === row.index ? 'true' : undefined"
           @focus="activeIndex = row.index"
           @mouseenter="activeIndex = row.index"
-          @click="choose(row.thread)"
+          @click="choose(row)"
         >
           <BotAvatar
-            :avatar="avatarOf(row.thread)"
-            :driver="driverOf(row.thread)"
+            :avatar="avatarOf(row)"
+            :driver="driverOf(row)"
             :name="titleOf(row.thread)"
             :size="22"
             static
@@ -376,20 +496,20 @@ onBeforeUnmount(() => {
           <span class="team-partner-copy">
             <strong>{{ titleOf(row.thread) }}</strong>
             <small>
-              {{ tr(`picker.${typeKey(row.thread)}`) }} · {{ tr(`status.${statusOf(row.thread)}`) }}
+              <template v-if="multiMachineEnabled"><Monitor :size="10" aria-hidden="true" /> {{ machineLabel(row.instanceId) }} · </template>{{ tr(`picker.${typeKey(row.thread)}`) }} · {{ tr(`status.${statusOf(row)}`) }}
             </small>
           </span>
           <span
-            v-if="memberByThreadId.get(row.thread.id)"
+            v-if="memberByKey.get(row.key)"
             class="team-partner-badge"
             data-test="team-partner-member-badge"
           >{{ tr("picker.alreadyMember") }}</span>
           <TeamMemberStatusIcon
-            :state="statusOf(row.thread)"
+            :state="statusOf(row)"
             data-test="team-partner-option-status"
           />
           <LoaderCircle
-            v-if="busyThreadId === row.thread.id"
+            v-if="busyKey === row.key"
             :size="14"
             class="team-partner-spin"
             aria-hidden="true"
@@ -398,7 +518,7 @@ onBeforeUnmount(() => {
       </section>
     </div>
 
-    <p v-if="!loading && !rows.length" class="team-partner-note" data-test="team-partner-empty">
+    <p v-if="!loading && !loadError && !rows.length" class="team-partner-note" data-test="team-partner-empty">
       {{ tr("picker.empty") }}
     </p>
   </div>
@@ -417,6 +537,28 @@ onBeforeUnmount(() => {
   background: var(--raised);
   color: var(--fg);
 }
+.team-partner-machine {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--fg-muted);
+}
+.team-partner-machine > svg { flex: none; }
+.team-partner-machine > :last-child { min-width: 0; flex: 1; }
+.team-partner-retry {
+  min-height: 1.75rem;
+  margin-left: 0.375rem;
+  padding: 0 0.25rem;
+  border: 0;
+  background: transparent;
+  color: rgb(var(--c-accent-text));
+  font: inherit;
+  font-size: 0.6875rem;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.team-partner-retry:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .team-partner-head {
   display: flex;
   align-items: center;
@@ -554,6 +696,8 @@ onBeforeUnmount(() => {
 @media (pointer: coarse) {
   .team-partner-close { width: 44px; height: 44px; }
   .team-partner-search { min-height: 44px; }
+  .team-partner-retry { min-height: 44px; padding: 0 0.5rem; }
+  .team-partner-machine :deep([data-test="team-partner-machine"]) { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .team-partner-spin { animation: none; }

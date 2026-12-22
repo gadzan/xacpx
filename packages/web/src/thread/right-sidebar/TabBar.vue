@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Maximize2, Minimize2, PanelRightClose, Plus } from "lucide-vue-next";
+import { Maximize2, Minimize2, Monitor, PanelRightClose, Plus, WifiOff } from "lucide-vue-next";
 import { getTabKind, listTabKinds } from "./registry";
 import type {
   RightSidebarTabKind,
@@ -97,7 +97,12 @@ const menuTab = computed(() => props.tabs.find((tab) => tab.id === menuTabId.val
 const menuIndex = computed(() => props.tabs.findIndex((tab) => tab.id === menuTabId.value));
 const openMemberIds = computed(() => props.tabs
   .filter((tab) => tab.kind === "team-member")
-  .map((tab) => String(tab.state.memberThreadId ?? ""))
+  .map((tab) => {
+    const memberThreadId = typeof tab.state.memberThreadId === "string" ? tab.state.memberThreadId : "";
+    if (!memberThreadId) return "";
+    const instanceId = typeof tab.state.instanceId === "string" ? tab.state.instanceId : "";
+    return instanceId ? `${instanceId}:${memberThreadId}` : memberThreadId;
+  })
   .filter(Boolean));
 const memberByThreadId = computed(() => {
   const map = new Map<string, TeamMemberTabInfo>();
@@ -149,13 +154,22 @@ function tabLabel(tab: RightSidebarTabState): string {
   return meta ? (zh.value ? meta.labelZh : meta.labelEn) : tab.kind;
 }
 
+function memberMachineName(tab: RightSidebarTabState): string {
+  return memberInfoFor(tab)?.machineName ?? "";
+}
+
+function memberMachineOffline(tab: RightSidebarTabState): boolean {
+  return memberInfoFor(tab)?.machineOnline === false;
+}
+
 function tabAriaLabel(tab: RightSidebarTabState): string {
   if (!isMemberTab(tab)) return tabLabel(tab);
+  const machine = memberMachineName(tab);
   return tr("tabAria", {
     name: memberLabel(tab),
     type: tr(memberKind(tab)),
     status: tr(`status.${memberStatus(tab)}`),
-  });
+  }) + (machine ? ` · ${machine}` : "");
 }
 
 function closeLabel(tab: RightSidebarTabState): string {
@@ -549,6 +563,16 @@ onBeforeUnmount(() => {
             />
           </span>
           <span class="rsb-tab-label rsb-tab-member-label">{{ tabLabel(tab) }}</span>
+          <span
+            v-if="memberMachineName(tab)"
+            class="rsb-tab-machine"
+            data-test="right-sidebar-tab-machine"
+            :title="memberMachineName(tab)"
+          >
+            <WifiOff v-if="memberMachineOffline(tab)" :size="10" data-test="right-sidebar-tab-machine-offline" aria-hidden="true" />
+            <Monitor v-else :size="10" aria-hidden="true" />
+            <span class="rsb-tab-machine-name">{{ memberMachineName(tab) }}</span>
+          </span>
         </template>
         <template v-else>
           <component :is="tabIcon(tab.kind)" v-if="tabIcon(tab.kind)" :size="13" class="rsb-tab-icon" aria-hidden="true" />
@@ -728,6 +752,22 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 .rsb-tab-member-label { max-width: 9em; }
+.rsb-tab-machine {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 7.5em;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 0.1875rem;
+  color: var(--fg-muted);
+  font-size: 0.625rem;
+  line-height: 1;
+}
+.rsb-tab-machine-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .rsb-tab-member-avatar {
   position: relative;
   display: grid;

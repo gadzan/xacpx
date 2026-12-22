@@ -1,18 +1,24 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Lock, Save, X } from "lucide-vue-next";
+import { Lock, Monitor, Save, WifiOff, X } from "lucide-vue-next";
 import type { ThreadEngine, ThreadScope } from "../../store";
 import { useIsMobile } from "../../../lib/use-dropdown";
 import { useModalA11y } from "../../../lib/use-modal-a11y";
 import {
   listTeamTemplates,
   mutateTeamTemplate,
+  teamMemberInstanceId,
   type TeamMember,
   type TeamPreset,
   type TeamPresetSlot,
   type TeamRoleTemplate,
 } from "../../team-client";
+import {
+  isTeamMultiMachine,
+  machineDisplayName,
+  teamMachineChoice,
+} from "../../team-remote";
 import {
   TEAM_PRESET_LIMIT,
   TEAM_PRESET_SLOT_LIMIT,
@@ -65,12 +71,23 @@ let disposed = false;
 let loadEpoch = 0;
 
 const mergedTemplates = computed(() => mergeRoleTemplates(localeCode.value, serverTemplates.value));
+const multiMachineEnabled = computed(() => isTeamMultiMachine(props.store, props.scope?.instanceId ?? ""));
+function rowMachine(row: Row): { name: string; offline: boolean } | null {
+  if (!multiMachineEnabled.value || !row.memberInstanceId) return null;
+  const choice = teamMachineChoice(props.store, props.scope?.instanceId ?? "", row.memberInstanceId, localeCode.value);
+  return {
+    name: machineDisplayName(choice, row.memberInstanceId, localeCode.value),
+    offline: !choice || choice.online !== true,
+  };
+}
 const allPresets = computed(() => mergeTeamPresets(localeCode.value, serverPresets.value, mergedTemplates.value.all).all);
 const customPresetCount = computed(() => mergeTeamPresets(localeCode.value, serverPresets.value, mergedTemplates.value.all).customs.length);
 const atPresetLimit = computed(() => customPresetCount.value >= TEAM_PRESET_LIMIT);
 
 interface Row {
   member: TeamMember;
+  scopeKey: string;
+  memberInstanceId?: string;
   roleName: string;
   roleTemplateId?: string;
   rolePrompt: string;
@@ -91,13 +108,17 @@ const rows = computed<Row[]>(() => props.members
       ? mergedTemplates.value.all.find((entry) => entry.id === roleTemplateId)
       : undefined;
     const prompt = template?.prompt?.trim() ?? "";
-    const pane = props.store.pane({ instanceId: member.instanceId, threadId: member.memberThreadId });
+    const execInstanceId = teamMemberInstanceId(member);
+    const scopeKey = `${execInstanceId}:${member.memberThreadId}`;
+    const pane = props.store.pane({ instanceId: execInstanceId, threadId: member.memberThreadId });
     const thread = pane?.thread ?? null;
     const agent = thread?.switchTarget?.agent?.trim() || thread?.executionDriver?.trim() || "";
     const model = thread?.switchTarget?.model?.trim() || "";
     const effort = thread?.switchTarget?.effort?.trim() || "";
     return {
       member,
+      scopeKey,
+      ...(execInstanceId !== props.scope?.instanceId ? { memberInstanceId: execInstanceId } : {}),
       roleName,
       ...(roleTemplateId ? { roleTemplateId } : {}),
       rolePrompt: prompt,
@@ -118,6 +139,7 @@ const extraRowCount = computed(() => Math.max(0, saveableRows.value.length - TEA
 const slots = computed<TeamPresetSlot[]>(() => cappedRows.value.map((row) => ({
   label: row.label,
   ...(row.roleTemplateId ? { roleTemplateId: row.roleTemplateId } : {}),
+  ...(row.memberInstanceId ? { memberInstanceId: row.memberInstanceId } : {}),
   roleName: row.roleName,
   rolePrompt: row.rolePrompt,
   readOnly: row.readOnly,
@@ -164,7 +186,7 @@ async function loadMissingMemberThreads(): Promise<void> {
   const scopes: ThreadScope[] = [];
   for (const member of props.members) {
     if (member.kind !== "worker" || !member.roleName?.trim()) continue;
-    const scope = { instanceId: member.instanceId, threadId: member.memberThreadId };
+    const scope = { instanceId: teamMemberInstanceId(member), threadId: member.memberThreadId };
     const key = `${scope.instanceId}:${scope.threadId}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -342,7 +364,7 @@ onBeforeUnmount(() => {
             <ul v-if="rows.length" class="st-list" data-test="team-save-slots">
               <li
                 v-for="(row, index) in rows"
-                :key="row.member.memberThreadId"
+                :key="row.scopeKey"
                 class="st-row"
                 :class="{ 'is-unsaveable': Boolean(row.unsaveable) }"
                 :data-test="`team-save-slot-${index}`"
@@ -350,6 +372,11 @@ onBeforeUnmount(() => {
                 <span class="st-row-copy">
                   <strong>{{ row.label }}</strong>
                   <small>{{ row.roleName }}<template v-if="row.readOnly"> · {{ tr("readOnly") }}</template></small>
+                  <small
+                    v-if="rowMachine(row)"
+                    class="st-row-machine"
+                    :data-test="`team-save-slot-machine-${index}`"
+                  ><WifiOff v-if="rowMachine(row)!.offline" :size="11" :data-test="`team-save-slot-offline-${index}`" aria-hidden="true" /><Monitor v-else :size="11" aria-hidden="true" /> {{ rowMachine(row)!.name }}</small>
                   <small v-if="row.unsaveable" class="st-row-reason" data-test="team-save-unsaveable">{{ row.unsaveable }}</small>
                 </span>
                 <Lock v-if="row.readOnly" :size="13" aria-hidden="true" />

@@ -133,45 +133,55 @@ export function rememberSuccessfulWorker(input: {
   effort: string;
   permissionMode?: ThreadPermissionMode | null;
   instanceId?: string;
+  /** Keep the legacy bare-role alias in sync for the local machine only. */
+  legacy?: boolean;
 }): void {
   const roleId = input.roleId ?? "free";
   const prefs = readTeamWorkerPrefs();
   const key = teamRolePrefsKey(roleId, input.instanceId);
-  const byRole: Record<string, TeamRolePrefs> = {
-    ...(prefs.byRole ?? {}),
-    [key]: {
-      agent: input.agent,
-      model: input.model,
-      effort: input.effort,
-      ...(input.permissionMode && isPermissionMode(input.permissionMode) && input.permissionMode !== "default"
-        ? { permissionMode: input.permissionMode }
-        : {}),
-    },
-  };
-  writeTeamWorkerPrefs({
-    lastRoleId: roleId,
-    order: input.order,
+  const prefsValue: TeamRolePrefs = {
     agent: input.agent,
     model: input.model,
     effort: input.effort,
+    ...(input.permissionMode && isPermissionMode(input.permissionMode) && input.permissionMode !== "default"
+      ? { permissionMode: input.permissionMode }
+      : {}),
+  };
+  const byRole: Record<string, TeamRolePrefs> = {
+    ...(prefs.byRole ?? {}),
+    [key]: prefsValue,
+    ...(input.instanceId && input.legacy ? { [roleId]: prefsValue } : {}),
+  };
+  const legacySync = !input.instanceId || input.legacy === true;
+  writeTeamWorkerPrefs({
+    ...(legacySync
+      ? {
+          lastRoleId: roleId,
+          agent: input.agent,
+          model: input.model,
+          effort: input.effort,
+        }
+      : {}),
+    order: input.order,
     byRole,
   });
 }
 
 /** Drop a stored permission override after the user chooses to follow the default again. */
-export function clearRolePermissionPreference(roleId: string, instanceId?: string): void {
+export function clearRolePermissionPreference(roleId: string, instanceId?: string, legacy = false): void {
   const prefs = readTeamWorkerPrefs();
-  const key = teamRolePrefsKey(roleId, instanceId);
-  const existing = prefs.byRole?.[key];
-  if (!existing || existing.permissionMode === undefined) return;
-  const next: TeamRolePrefs = { ...existing };
-  delete next.permissionMode;
-  writeTeamWorkerPrefs({
-    byRole: {
-      ...(prefs.byRole ?? {}),
-      [key]: next,
-    },
-  });
+  const keys = [teamRolePrefsKey(roleId, instanceId), ...(instanceId && legacy ? [roleId] : [])];
+  const byRole: Record<string, TeamRolePrefs> = { ...(prefs.byRole ?? {}) };
+  let changed = false;
+  for (const key of keys) {
+    const existing = byRole[key];
+    if (!existing || existing.permissionMode === undefined) continue;
+    const next: TeamRolePrefs = { ...existing };
+    delete next.permissionMode;
+    byRole[key] = next;
+    changed = true;
+  }
+  if (changed) writeTeamWorkerPrefs({ byRole });
 }
 
 export function readTeamWorkerDraft(scopeKey: string): TeamWorkerDraft | null {
