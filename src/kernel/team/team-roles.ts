@@ -160,7 +160,11 @@ function normalizeOptionalText(value: unknown, max: number, field: string): stri
  * Resolve a role template or inline overrides into the immutable snapshot
  * stored on a member row. No role fields means a free blank worker.
  */
-export function resolveRoleSnapshot(db: DbSession, input: TeamRoleResolutionInput): TeamRoleSnapshot | null {
+export function resolveRoleSnapshot(
+  db: DbSession,
+  input: TeamRoleResolutionInput,
+  options: { includeLiveDefaultsForInline?: boolean } = {},
+): TeamRoleSnapshot | null {
   const hasInline = input.roleName !== undefined || input.rolePrompt !== undefined || input.readOnly !== undefined;
   const hasCompleteInline = (input.roleName?.trim().length ?? 0) > 0 && (input.rolePrompt?.trim().length ?? 0) > 0;
   if (input.roleTemplateId !== undefined) {
@@ -181,7 +185,7 @@ export function resolveRoleSnapshot(db: DbSession, input: TeamRoleResolutionInpu
       const name = input.roleName !== undefined ? validName(input.roleName) : baseName;
       const prompt = input.rolePrompt !== undefined ? validPrompt(input.rolePrompt) : basePrompt;
       const readOnly = input.readOnly !== undefined ? input.readOnly : baseReadOnly;
-      if (hasCompleteInline) {
+      if (hasCompleteInline && !options.includeLiveDefaultsForInline) {
         // A saved preset carries a complete inline role snapshot. Never read
         // live template defaults for it: editing the source template must not
         // drift a preset that was already saved.

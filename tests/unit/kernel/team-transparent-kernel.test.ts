@@ -1427,6 +1427,125 @@ describe("transparent team protocol and kernel service", () => {
     })).rejects.toMatchObject({ code: "team-role-template-not-found" });
   });
 
+  test("preset save with mixed inline shape freezes live template defaults and survives edit and delete", async () => {
+    await boot({ scheduler: false });
+    const lead = await createLead("Lead Mixed Preset Snapshot");
+    const createdRole = await kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "role", name: "Mixed Role", description: "Mixed shape role",
+      prompt: "Original mixed prompt.", readOnly: true,
+      defaultAgent: "mock", defaultModel: "mixed-model", defaultEffort: "high",
+    }) as { role: { id: string } };
+    const createdPreset = await kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "preset", name: "Mixed snapshot team",
+      slots: [{
+        label: "Mixed slot", roleTemplateId: createdRole.role.id,
+        roleName: "Mixed Role", rolePrompt: "Original mixed prompt.", readOnly: true,
+      }],
+    }) as { preset: { id: string; slots: Array<Record<string, unknown>> } };
+    const frozenSlot = createdPreset.preset.slots[0]!;
+    expect(frozenSlot).toEqual({
+      label: "Mixed slot", roleTemplateId: createdRole.role.id,
+      roleName: "Mixed Role", rolePrompt: "Original mixed prompt.", readOnly: true,
+      agent: "mock", model: "mixed-model", effort: "high",
+    });
+
+    await kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "role", id: createdRole.role.id, name: "Edited Mixed Role",
+      description: "Edited", prompt: "Edited mixed prompt.", readOnly: false,
+      defaultAgent: "mock", defaultModel: "edited-model", defaultEffort: "low",
+    });
+    const removed = await kernel!.rpc.dispatch("team.templates.remove", {
+      instanceId: INSTANCE, kind: "role", id: createdRole.role.id,
+    }) as { removed: boolean };
+    expect(removed.removed).toBe(true);
+
+    const created = await kernel!.rpc.dispatch("team.members.create", {
+      instanceId: INSTANCE, leadThreadId: lead, label: "Mixed Worker",
+      roleTemplateId: frozenSlot.roleTemplateId as string,
+      roleName: frozenSlot.roleName as string,
+      rolePrompt: frozenSlot.rolePrompt as string,
+      readOnly: frozenSlot.readOnly as boolean,
+      agent: frozenSlot.agent as string,
+      model: frozenSlot.model as string,
+      effort: frozenSlot.effort as string,
+    }) as { member: { id: string; roleTemplateId?: string; roleName?: string; readOnly?: boolean } };
+    expect(created.member).toMatchObject({
+      roleTemplateId: createdRole.role.id, roleName: "Mixed Role", readOnly: true,
+    });
+    const db = kernel!.db as unknown as DbService;
+    const profile = db.transaction((session) => session.get<{ agent: string; model: string | null; effort: string | null }>(
+      `SELECT p.agent, p.model, p.effort FROM team_members tm
+       JOIN members m ON m.thread_id = tm.member_thread_id
+       JOIN profiles p ON p.id = m.profile_id WHERE tm.id = ?`, [created.member.id],
+    ), "deferred");
+    expect(profile).toEqual({ agent: "mock", model: "mixed-model", effort: "high" });
+    const roleSnapshot = db.transaction((session) => session.get<{ role_prompt: string | null; role_name: string | null; role_read_only: number }>(
+      "SELECT role_prompt, role_name, role_read_only FROM team_members WHERE id = ?", [created.member.id],
+    ), "deferred");
+    expect(roleSnapshot).toEqual({
+      role_prompt: "Original mixed prompt.", role_name: "Mixed Role", role_read_only: 1,
+    });
+  });
+
+  test("saved inline preset snapshots do not drift when the live template later gains defaults", async () => {
+    await boot({ scheduler: false });
+    const lead = await createLead("Lead Inline Preset Drift");
+    const createdRole = await kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "role", name: "Drift Role", description: "Drift role",
+      prompt: "Initial drift prompt.", readOnly: false, defaultAgent: "mock",
+    }) as { role: { id: string } };
+    const createdPreset = await kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "preset", name: "Inline drift team",
+      slots: [{
+        label: "Drift slot", roleTemplateId: createdRole.role.id,
+        roleName: "Drift Role", rolePrompt: "Initial drift prompt.", readOnly: false,
+      }],
+    }) as { preset: { slots: Array<Record<string, unknown>> } };
+    const savedSlot = createdPreset.preset.slots[0]!;
+    expect(savedSlot).toEqual({
+      label: "Drift slot", roleTemplateId: createdRole.role.id,
+      roleName: "Drift Role", rolePrompt: "Initial drift prompt.", readOnly: false,
+      agent: "mock",
+    });
+    expect(savedSlot).not.toHaveProperty("model");
+
+    await kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "role", id: createdRole.role.id, name: "Drift Role",
+      description: "Drift role", prompt: "Initial drift prompt.", readOnly: false,
+      defaultAgent: "mock", defaultModel: "drifted",
+    });
+    const created = await kernel!.rpc.dispatch("team.members.create", {
+      instanceId: INSTANCE, leadThreadId: lead, label: "Drift Worker",
+      roleTemplateId: savedSlot.roleTemplateId as string,
+      roleName: savedSlot.roleName as string,
+      rolePrompt: savedSlot.rolePrompt as string,
+      readOnly: savedSlot.readOnly as boolean,
+      agent: savedSlot.agent as string,
+    }) as { member: { id: string } };
+    const db = kernel!.db as unknown as DbService;
+    const profile = db.transaction((session) => session.get<{ model: string | null; effort: string | null }>(
+      `SELECT p.model, p.effort FROM team_members tm
+       JOIN members m ON m.thread_id = tm.member_thread_id
+       JOIN profiles p ON p.id = m.profile_id WHERE tm.id = ?`, [created.member.id],
+    ), "deferred");
+    expect(profile?.model ?? null).toBeNull();
+    const roleSnapshot = db.transaction((session) => session.get<{ role_prompt: string | null }>(
+      "SELECT role_prompt FROM team_members WHERE id = ?", [created.member.id],
+    ), "deferred");
+    expect(roleSnapshot?.role_prompt).toBe("Initial drift prompt.");
+
+    const direct = await kernel!.rpc.dispatch("team.members.create", {
+      instanceId: INSTANCE, leadThreadId: lead, label: "Direct Drift Worker",
+      roleTemplateId: createdRole.role.id,
+    }) as { member: { id: string } };
+    const directProfile = db.transaction((session) => session.get<{ model: string | null }>(
+      `SELECT p.model FROM team_members tm
+       JOIN members m ON m.thread_id = tm.member_thread_id
+       JOIN profiles p ON p.id = m.profile_id WHERE tm.id = ?`, [direct.member.id],
+    ), "deferred");
+    expect(directProfile?.model).toBe("drifted");
+  });
+
   test("built-in read-only roles reject same-request readOnly downgrade through RPC and MCP", async () => {
     await boot({ scheduler: false });
     const lead = await createLead("Lead Readonly");

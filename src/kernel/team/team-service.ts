@@ -1079,7 +1079,7 @@ export class TeamService extends Service implements TeamToolsHost {
       const requestedModel = optional(slot.model, 200, "model");
       const requestedEffort = optional(slot.effort, 100, "effort");
       const memberInstanceId = optional(slot.memberInstanceId, 200, "memberInstanceId");
-      const role = resolveRoleSnapshot(db, this.roleInput(slot));
+      const role = resolveRoleSnapshot(db, this.roleInput(slot), { includeLiveDefaultsForInline: true });
       if (!role) throw new RpcError("team-preset-invalid", "each preset slot must resolve a role");
       const agent = requestedAgent ?? role.defaultAgent;
       const model = requestedModel ?? role.defaultModel;
