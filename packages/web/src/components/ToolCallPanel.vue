@@ -98,7 +98,7 @@ function toggleRow(id: string): void {
     <button
       type="button"
       data-test="tool-call-toggle"
-      class="work-header group flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 -mx-1.5 text-left text-fg-muted transition-colors"
+      class="work-header group flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-left text-fg-muted transition-colors"
       :class="canToggle ? 'cursor-pointer hover:bg-fg/5 hover:text-fg' : 'cursor-default'"
       :disabled="!canToggle"
       :aria-expanded="canToggle ? bodyVisible : undefined"
@@ -145,7 +145,7 @@ function toggleRow(id: string): void {
             type="button"
             data-test="tool-row"
             :aria-expanded="expanded.has(step.toolCallId)"
-            class="work-row group/row flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 -mx-1.5 text-left text-xs text-fg-muted transition-colors hover:bg-fg/5 hover:text-fg"
+            class="work-row group/row flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs text-fg-muted transition-colors hover:bg-fg/5 hover:text-fg"
             @click="toggleRow(step.toolCallId)"
           >
             <component :is="icons[step.kind] ?? Wrench" :size="12" class="shrink-0" />
@@ -165,7 +165,7 @@ function toggleRow(id: string): void {
             </span>
             <ChevronRight :size="10" class="row-chevron shrink-0 opacity-50" :class="{ 'is-open': expanded.has(step.toolCallId) }" />
           </button>
-          <div v-if="expanded.has(step.toolCallId)" class="tool-row-detail min-w-0 py-1 pl-5">
+          <div v-if="expanded.has(step.toolCallId)" class="tool-row-detail min-w-0 py-1 pl-7 pr-2">
             <ToolStepDetail :step="step" />
           </div>
         </li>

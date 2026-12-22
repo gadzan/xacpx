@@ -176,7 +176,49 @@ describe("work process simplification contracts", () => {
     expect(reasoning.find('[data-test="reasoning-done"]').exists()).toBe(false);
     const body = reasoning.get('[data-test="reasoning-body"]').classes();
     expect(body).not.toContain("border-l-2");
-    expect(body).toContain("pl-5");
+    expect(body).toContain("pl-7");
+    expect(body).toContain("pr-2");
+  });
+
+  it("removes negative horizontal margins from work-process rows and headers and uses symmetric padding", async () => {
+    for (const [name, source] of workProcessSources) {
+      expect(source, `${name} still has a negative horizontal margin`).not.toMatch(/-mx-/);
+      expect(source, `${name} has a negative horizontal CSS margin`).not.toMatch(/margin(?:-left|-right|-inline(?:-start|-end)?)?:\s*-[0-9.]/);
+    }
+    for (const source of [reasoningSource, toolCallSource]) {
+      expect(source).not.toMatch(/-mx-|margin(?:-left|-right|-inline(?:-start|-end)?)?:\s*-/);
+      expect(source).toContain("rounded-md px-2 py-1");
+    }
+    const reasoning = mount(ReasoningPanel, {
+      props: { reasoning: "Checking the affected files", defaultOpen: true },
+    });
+    const reasoningToggle = reasoning.get('[data-test="reasoning-toggle"]');
+    expect(reasoningToggle.classes()).toContain("rounded-md");
+    expect(reasoningToggle.classes()).toContain("px-2");
+    expect(reasoningToggle.classes()).toContain("py-1");
+    expect(reasoningToggle.classes()).not.toContain("-mx-1.5");
+    expect(reasoning.get('[data-test="reasoning-body"]').classes()).toEqual(expect.arrayContaining(["pl-7", "pr-2"]));
+
+    const tool = mount(ToolCallPanel, {
+      props: {
+        steps: Array.from({ length: 6 }, (_, index) => ({
+          toolCallId: `t-${index}`,
+          title: `Step ${index}`,
+          kind: "execute" as const,
+          status: "success" as const,
+        })),
+      },
+    });
+    const toolToggle = tool.get('[data-test="tool-call-toggle"]');
+    expect(toolToggle.classes()).toEqual(expect.arrayContaining(["rounded-md", "px-2", "py-1"]));
+    expect(toolToggle.classes()).not.toContain("-mx-1.5");
+    await toolToggle.trigger("click");
+    const row = tool.get('[data-test="tool-row"]');
+    expect(row.classes()).toEqual(expect.arrayContaining(["rounded-md", "px-2", "py-1"]));
+    expect(row.classes()).not.toContain("-mx-1.5");
+    await row.trigger("click");
+    const detail = tool.get(".tool-row-detail");
+    expect(detail.classes()).toEqual(expect.arrayContaining(["pl-7", "pr-2"]));
   });
 
   it("marks a successful tool row with a neutral check and keeps the copy command reachable", () => {

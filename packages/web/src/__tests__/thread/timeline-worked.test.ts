@@ -440,15 +440,25 @@ describe("worked-time surface", () => {
     expect(clearIntervalSpy).toHaveBeenCalled();
   });
 
-  it("keeps the worked chrome hairline-thin, tabular, motion-guarded, and safe at narrow widths", () => {
+  it("keeps the worked chrome left-aligned, quiet, tabular, motion-guarded, and safe at narrow widths", () => {
     const source = readFileSync(`${process.cwd()}/src/thread/ThreadTimeline.vue`, "utf8");
-    expect(source).toContain("height: 1px;");
-    expect(source).toContain("background: var(--hairline);");
+    expect(source).not.toContain(".timeline-work-divider::before");
+    expect(source).not.toContain(".timeline-work-divider::after");
+    expect(source).toMatch(/\.timeline-work-divider \{[\s\S]*?display: inline-flex;[\s\S]*?width: fit-content;[\s\S]*?max-width: 100%;[\s\S]*?text-align: left;/);
+    expect(source).toContain("padding: 0.25rem 0.5rem;");
+    expect(source).toContain("border-radius: 0.375rem;");
+    expect(source).toContain("background: color-mix(in srgb, var(--fg) 5%, transparent);");
+    expect(source).toContain("color: var(--fg);");
+    expect(source).not.toMatch(/\.timeline-work-divider[^}]*box-shadow/);
     expect(source).toContain("font-variant-numeric: tabular-nums;");
     expect(source).toContain(".timeline-work-chevron.is-expanded { transform: rotate(180deg); }");
-    expect(source).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\.timeline-work-chevron \{ transition: none; \}/);
+    expect(source).toContain("timeline-work-fold-enter-active");
+    expect(source).toContain('name="timeline-work-fold"');
+    expect(source).toMatch(/\.timeline-work-process \{[^}]*width: 100%;[^}]*min-width: 0;[^}]*max-width: 100%;/s);
+    expect(source).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\.timeline-work-chevron \{ transition: none; \}[\s\S]*?\.timeline-work-fold-enter-active/);
     expect(source).toContain("flex-wrap: wrap;");
     expect(source).toContain("min-height: 2.75rem;");
+    expect(source).not.toContain("-mx-");
   });
 });
 

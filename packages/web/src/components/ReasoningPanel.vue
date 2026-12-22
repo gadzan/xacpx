@@ -55,7 +55,7 @@ function toggle(): void {
     <button
       type="button"
       data-test="reasoning-toggle"
-      class="work-header group flex w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 -mx-1.5 text-left text-fg-muted transition-colors hover:bg-fg/5 hover:text-fg"
+      class="work-header group flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-left text-fg-muted transition-colors hover:bg-fg/5 hover:text-fg"
       :aria-expanded="open"
       @click="toggle"
     >
@@ -68,7 +68,7 @@ function toggle(): void {
       </span>
     </button>
     <Transition name="work-fold">
-      <p v-if="open" data-test="reasoning-body" class="work-body work-body-text my-0.5 pl-5 pr-1 text-[12.5px] leading-[1.6] text-fg-muted">
+      <p v-if="open" data-test="reasoning-body" class="work-body work-body-text my-0.5 pl-7 pr-2 text-[12.5px] leading-[1.6] text-fg-muted">
         {{ reasoning }}
       </p>
     </Transition>
