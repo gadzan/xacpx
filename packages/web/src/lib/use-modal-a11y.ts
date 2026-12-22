@@ -24,6 +24,8 @@ export interface ModalA11yOptions {
    *  there). Crossing to ≥lg closes it instead of leaving it mounted and invisible. */
   mobileOnly?: boolean;
   initialFocus?: () => HTMLElement | null;
+  /** Set false when the host owns focus restoration after this layer closes. */
+  restoreFocus?: boolean;
   /** Escape normally goes through navigateBack (history pop). A drawer that
    *  must restore focus synchronously handles it here instead: return true
    *  to claim the key. */
@@ -88,6 +90,6 @@ export function useModalA11y(
     unregister = null;
     unlockBodyScroll();
     document.removeEventListener("keydown", onKeydown);
-    previouslyFocused?.focus?.();
+    if (options.restoreFocus !== false) previouslyFocused?.focus?.();
   });
 }

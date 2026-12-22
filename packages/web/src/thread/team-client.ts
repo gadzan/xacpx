@@ -8,8 +8,117 @@ export interface TeamMember {
   memberThreadId: string;
   kind: TeamMemberKind;
   label: string;
+  /** Frozen Phase 1 role snapshot added with team role templates. */
+  roleTemplateId?: string;
+  roleName?: string;
+  readOnly?: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface TeamRoleTemplate {
+  id: string;
+  name: string;
+  description: string;
+  prompt: string;
+  readOnly: boolean;
+  builtin: boolean;
+  /** Optional defaults/timestamps from the server. */
+  defaultLabel?: string;
+  defaultAgent?: string;
+  defaultModel?: string;
+  defaultEffort?: string;
+  defaultName?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface TeamPresetSlot {
+  label?: string;
+  roleTemplateId?: string;
+  roleName: string;
+  rolePrompt: string;
+  readOnly: boolean;
+  agent?: string;
+  model?: string;
+  effort?: string;
+  /** Reserved for Phase 2 device-bound presets. */
+  memberInstanceId?: string;
+}
+
+export interface TeamPreset {
+  id: string;
+  name: string;
+  description: string;
+  slots: TeamPresetSlot[];
+  builtin?: boolean;
+  readOnly?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type TeamTemplateKind = "role" | "preset";
+
+export interface TeamTemplatesListInput {
+  instanceId: string;
+}
+
+export interface TeamTemplatesListResult {
+  roles: TeamRoleTemplate[];
+  presets: TeamPreset[];
+}
+
+/** Backward-compatible aliases for older daemons/tests. */
+export interface TeamTemplatesSenseResult {
+  roles?: TeamRoleTemplate[];
+  presets?: TeamPreset[];
+  templates?: TeamRoleTemplate[];
+  roleTemplates?: TeamRoleTemplate[];
+  teamPresets?: TeamPreset[];
+}
+
+export type TeamRoleTemplateMutateInput = {
+  instanceId: string;
+  kind: "role";
+  id?: string;
+  userId?: string;
+  name: string;
+  description?: string;
+  prompt: string;
+  readOnly: boolean;
+};
+
+export type TeamPresetMutateInput = {
+  instanceId: string;
+  kind: "preset";
+  id?: string;
+  userId?: string;
+  name: string;
+  description?: string;
+  slots: TeamPresetSlot[];
+};
+
+export type TeamTemplateMutateInput = TeamRoleTemplateMutateInput | TeamPresetMutateInput;
+
+export interface TeamTemplateMutateResult {
+  role?: TeamRoleTemplate;
+  preset?: TeamPreset;
+  /** Backward-compatible aliases for older daemons/tests. */
+  template?: TeamRoleTemplate;
+  roleTemplate?: TeamRoleTemplate;
+  teamPreset?: TeamPreset;
+  templates?: TeamRoleTemplate[];
+  presets?: TeamPreset[];
+}
+
+export interface TeamTemplateRemoveInput {
+  instanceId: string;
+  kind: TeamTemplateKind;
+  id: string;
+}
+
+export interface TeamTemplateRemoveResult {
+  removed: boolean;
 }
 
 export type TeamMemberKind = "worker" | "partner";
@@ -104,6 +213,11 @@ export interface TeamMembersCreateInput {
   agent?: string;
   model?: string;
   effort?: string;
+  roleTemplateId?: string;
+  roleName?: string;
+  rolePrompt?: string;
+  readOnly?: boolean;
+  requestId?: string;
 }
 
 export interface TeamMembersCreateResult {
@@ -116,6 +230,10 @@ export interface TeamMembersAttachInput {
   leadThreadId: string;
   memberThreadId: string;
   label?: string;
+  roleTemplateId?: string;
+  roleName?: string;
+  rolePrompt?: string;
+  readOnly?: boolean;
 }
 
 export interface TeamMembersAttachResult {
@@ -166,6 +284,12 @@ export const TEAM_MEMBER_RPCS = {
   dispatches: "team.dispatches.list",
 } as const;
 
+export const TEAM_TEMPLATE_RPCS = {
+  list: "team.templates.list",
+  mutate: "team.templates.mutate",
+  remove: "team.templates.remove",
+} as const;
+
 function routingFor(store: ThreadEngine, instanceId: string) {
   return store.isConfirmedRelay() ? { instanceId } : undefined;
 }
@@ -188,6 +312,11 @@ export function createTeamMember(store: ThreadEngine, input: TeamMembersCreateIn
       ...(input.agent !== undefined ? { agent: input.agent } : {}),
       ...(input.model !== undefined ? { model: input.model } : {}),
       ...(input.effort !== undefined ? { effort: input.effort } : {}),
+      ...(input.roleTemplateId !== undefined ? { roleTemplateId: input.roleTemplateId } : {}),
+      ...(input.roleName !== undefined ? { roleName: input.roleName } : {}),
+      ...(input.rolePrompt !== undefined ? { rolePrompt: input.rolePrompt } : {}),
+      ...(input.readOnly !== undefined ? { readOnly: input.readOnly } : {}),
+      ...(input.requestId !== undefined ? { requestId: input.requestId } : {}),
     },
     routingFor(store, input.instanceId),
   );
@@ -201,6 +330,10 @@ export function attachTeamMember(store: ThreadEngine, input: TeamMembersAttachIn
       leadThreadId: input.leadThreadId,
       memberThreadId: input.memberThreadId,
       ...(input.label !== undefined ? { label: input.label } : {}),
+      ...(input.roleTemplateId !== undefined ? { roleTemplateId: input.roleTemplateId } : {}),
+      ...(input.roleName !== undefined ? { roleName: input.roleName } : {}),
+      ...(input.rolePrompt !== undefined ? { rolePrompt: input.rolePrompt } : {}),
+      ...(input.readOnly !== undefined ? { readOnly: input.readOnly } : {}),
     },
     routingFor(store, input.instanceId),
   );
@@ -244,6 +377,79 @@ export function listTeamDispatches(store: ThreadEngine, input: TeamDispatchesLis
     routingFor(store, input.instanceId),
   );
 }
+
+
+export function listTeamTemplates(store: ThreadEngine, input: TeamTemplatesListInput): Promise<TeamTemplatesListResult> {
+  return store.rpc<TeamTemplatesListResult & TeamTemplatesSenseResult>(
+    TEAM_TEMPLATE_RPCS.list,
+    { instanceId: input.instanceId },
+    routingFor(store, input.instanceId),
+  ).then((result) => normalizeTeamTemplatesResult(result));
+}
+
+export function normalizeTeamTemplatesResult(
+  result: TeamTemplatesListResult | TeamTemplatesSenseResult | null | undefined,
+): TeamTemplatesListResult {
+  if (!result) return { roles: [], presets: [] };
+  const raw = result as TeamTemplatesSenseResult;
+  return {
+    roles: Array.isArray(raw.roles)
+      ? raw.roles
+      : Array.isArray(raw.templates)
+        ? raw.templates
+        : Array.isArray(raw.roleTemplates) ? raw.roleTemplates : [],
+    presets: Array.isArray(raw.presets)
+      ? raw.presets
+      : Array.isArray(raw.teamPresets) ? raw.teamPresets : [],
+  };
+}
+
+export function mutateTeamTemplate(
+  store: ThreadEngine,
+  input: TeamTemplateMutateInput,
+): Promise<TeamTemplateMutateResult> {
+  const body: Record<string, unknown> = { instanceId: input.instanceId, kind: input.kind };
+  if (input.id !== undefined) body.id = input.id;
+  if (input.userId !== undefined) body.userId = input.userId;
+  body.name = input.name;
+  if (input.description !== undefined) body.description = input.description;
+  if (input.kind === "role") {
+    body.prompt = input.prompt;
+    body.readOnly = input.readOnly;
+  } else {
+    body.slots = input.slots.map((slot) => ({
+      ...(slot.label !== undefined ? { label: slot.label } : {}),
+      ...(slot.roleTemplateId !== undefined ? { roleTemplateId: slot.roleTemplateId } : {}),
+      roleName: slot.roleName,
+      rolePrompt: slot.rolePrompt,
+      readOnly: slot.readOnly,
+      ...(slot.agent !== undefined ? { agent: slot.agent } : {}),
+      ...(slot.model !== undefined ? { model: slot.model } : {}),
+      ...(slot.effort !== undefined ? { effort: slot.effort } : {}),
+      ...(slot.memberInstanceId !== undefined ? { memberInstanceId: slot.memberInstanceId } : {}),
+    }));
+  }
+  return store.rpc<TeamTemplateMutateResult>(
+    TEAM_TEMPLATE_RPCS.mutate,
+    body,
+    routingFor(store, input.instanceId),
+  );
+}
+
+export function removeTeamTemplate(
+  store: ThreadEngine,
+  input: TeamTemplateRemoveInput,
+): Promise<TeamTemplateRemoveResult> {
+  return store.rpc<TeamTemplateRemoveResult>(
+    TEAM_TEMPLATE_RPCS.remove,
+    { instanceId: input.instanceId, kind: input.kind, id: input.id },
+    routingFor(store, input.instanceId),
+  );
+}
+
+export const listTeamRoleTemplates = listTeamTemplates;
+export const mutateTeamRoleTemplate = mutateTeamTemplate;
+export const removeTeamRoleTemplate = removeTeamTemplate;
 
 export function memberScope(member: Pick<TeamMember, "instanceId" | "memberThreadId"> | { instanceId: string; memberThreadId: string }): ThreadScope {
   return { instanceId: member.instanceId, threadId: member.memberThreadId };

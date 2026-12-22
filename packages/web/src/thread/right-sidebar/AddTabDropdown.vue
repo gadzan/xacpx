@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
-import { UserPlus, UsersRound } from "lucide-vue-next";
+import { Layers, Save, UserPlus, UsersRound } from "lucide-vue-next";
 import type { RightSidebarTabKind, RightSidebarTabKindMeta, TeamMemberTabInfo } from "./types";
 import type { TeamMemberState } from "../team-client";
 import BotAvatar from "../../components/BotAvatar.vue";
@@ -16,6 +16,7 @@ const props = withDefaults(defineProps<{
   canCreateMember?: boolean;
   createMemberReason?: string;
   showMemberActions?: boolean;
+  canSavePreset?: boolean;
 }>(), {
   locale: "en",
   members: () => [],
@@ -23,11 +24,14 @@ const props = withDefaults(defineProps<{
   canCreateMember: true,
   createMemberReason: "",
   showMemberActions: true,
+  canSavePreset: false,
 });
 
 const emit = defineEmits<{
   pick: [kind: RightSidebarTabKind];
   "create-worker": [];
+  "open-presets": [];
+  "save-team-template": [];
   "pick-member": [];
   "reopen-member": [member: TeamMemberTabInfo];
   "configure-agents": [];
@@ -66,6 +70,31 @@ const statusOf = (member: TeamMemberTabInfo): TeamMemberState => member.status ?
       >
         <UserPlus :size="14" class="rsb-add-icon" aria-hidden="true" />
         <span class="rsb-add-label">{{ tr("createWorker") }}</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        class="rsb-add-item"
+        data-test="right-sidebar-add-presets"
+        :aria-label="tr('createPreset')"
+        :title="tr('createPresetHint')"
+        @click="emit('open-presets')"
+      >
+        <Layers :size="14" class="rsb-add-icon" aria-hidden="true" />
+        <span class="rsb-add-label">{{ tr("createPreset") }}</span>
+      </button>
+      <button
+        v-if="canSavePreset"
+        type="button"
+        role="menuitem"
+        class="rsb-add-item"
+        data-test="right-sidebar-add-save-preset"
+        :aria-label="tr('savePreset')"
+        :title="tr('savePresetHint')"
+        @click="emit('save-team-template')"
+      >
+        <Save :size="14" class="rsb-add-icon" aria-hidden="true" />
+        <span class="rsb-add-label">{{ tr("savePreset") }}</span>
       </button>
       <button
         type="button"

@@ -27,6 +27,10 @@ import TeamMemberStatusIcon from "./right-sidebar/TeamMemberStatusIcon.vue";
 import BotAvatar from "../components/BotAvatar.vue";
 import TeamPartnerPicker from "./right-sidebar/tabs/TeamPartnerPicker.vue";
 import TeamMemberDetachDialog from "./right-sidebar/tabs/TeamMemberDetachDialog.vue";
+import TeamMemberRoleDialog from "./right-sidebar/tabs/TeamMemberRoleDialog.vue";
+import NewWorkerPanel from "./right-sidebar/tabs/NewWorkerPanel.vue";
+import TeamPresetPanel from "./right-sidebar/tabs/TeamPresetPanel.vue";
+import SaveTeamTemplatePanel from "./right-sidebar/tabs/SaveTeamTemplatePanel.vue";
 import {
   RightSidebarShell,
   EMPTY_SCOPE_KEY,
@@ -56,7 +60,6 @@ import {
 } from "./right-sidebar";
 import {
   attachTeamMember,
-  createTeamMember,
   deriveTeam,
   detachTeamMember,
   listTeamMembers,
@@ -64,6 +67,7 @@ import {
   type TeamMember,
   type TeamMemberState,
 } from "./team-client";
+import { attachRoleSnapshotForMember } from "./team-role-templates";
 import { avatarForThread as teamAvatarForThread } from "../lib/bot-avatar-state";
 import CenterTabStrip from "../components/CenterTabStrip.vue";
 import WindowTabStrip, { type WindowTabItem } from "../components/WindowTabStrip.vue";
@@ -1319,6 +1323,15 @@ const teamTopbarTitle = computed(() => {
   return `${ui("团队", "Team")} · ${teamMembers.value.length} ${ui("位成员", "members")} · ${teamStatusLabel.value}`;
 });
 const canCreateTeamMember = computed(() => !teamActionBusy.value && !teamAgentUnavailable.value);
+const teamCanSavePreset = computed(() => teamMembers.value.some((member) => (
+  member.kind === "worker" && Boolean(member.roleName?.trim())
+)));
+const newWorkerPanelOpen = ref(false);
+const presetPanelOpen = ref(false);
+const savePresetPanelOpen = ref(false);
+const mobileRoleMemberId = ref("");
+const mobileRoleReturnFocus = ref<HTMLElement | null>(null);
+let panelReturnFocus: HTMLElement | null = null;
 const teamMemberTabsVisible = computed(() => rsbTabs.value.some((tab) => tab.kind === "team-member" || tab.kind === "team-host"));
 const teamMemberTabsInfoById = computed(() => new Map(teamMembers.value.map((member) => [member.memberThreadId, member])));
 const mobileTeamLayerOpen = ref(false);
@@ -1543,6 +1556,10 @@ watch(teamContextKey, () => {
   mobileTeamListRowMenu.value = "";
   mobileTeamAddOpen.value = false;
   teamPickerOpen.value = false;
+  newWorkerPanelOpen.value = false;
+  presetPanelOpen.value = false;
+  savePresetPanelOpen.value = false;
+  mobileRoleMemberId.value = "";
   pendingDetachTab = null;
   const lead = teamLeadScope.value;
   resetTeamData();
@@ -1564,6 +1581,10 @@ watch(() => store.recentNamespace(), () => {
   mobileTeamVisited.value = [];
   mobileTeamMenuId.value = "";
   mobileTeamDetach.value = null;
+  newWorkerPanelOpen.value = false;
+  presetPanelOpen.value = false;
+  savePresetPanelOpen.value = false;
+  mobileRoleMemberId.value = "";
   mainSwap.value = null;
   teamLastMemberByLead.clear();
   pendingDetachTab = null;
@@ -1585,6 +1606,10 @@ store.onReconnect(() => {
 
 watch(() => rsbKey.value, () => {
   teamPickerOpen.value = false;
+  newWorkerPanelOpen.value = false;
+  presetPanelOpen.value = false;
+  savePresetPanelOpen.value = false;
+  mobileRoleMemberId.value = "";
   pendingDetachTab = null;
   pendingTeamFocusId = "";
   teamComposerFocusToken += 1;
@@ -1765,35 +1790,179 @@ function toggleTeamTopbar(): void {
   else setRightSidebarOpen(key, true);
 }
 
+function capturePanelTrigger(): void {
+  const active = document.activeElement;
+  panelReturnFocus = active instanceof HTMLElement
+    && active !== document.body
+    && active.getAttribute("data-test") !== "workbench-team-toggle"
+    ? active
+    : null;
+}
+
+function focusAfterPanelClose(): void {
+  const target = panelReturnFocus;
+  panelReturnFocus = null;
+  const focusTarget = (): void => {
+    const selectors = isMobile.value
+      ? ['mobile-team-add', 'mobile-team-back', 'mobile-team-title', 'mobile-team-create-worker']
+      : ['right-sidebar-empty-create-worker', 'right-sidebar-add', 'workbench-team-toggle'];
+    let fallback: HTMLElement | null = null;
+    for (const testId of selectors) {
+      fallback = document.querySelector<HTMLElement>(`[data-test="${testId}"]`);
+      if (fallback) break;
+    }
+    const next = target?.isConnected ? target : fallback;
+    next?.focus({ preventScroll: true });
+  };
+  void nextTick(() => {
+    focusTarget();
+    void nextTick(focusTarget);
+  });
+}
+
 function onTeamCreateWorker(): void {
-  const lead = teamLeadScope.value;
-  if (!lead || teamActionBusy.value) return;
-  teamActionBusy.value = true;
-  teamError.value = "";
-  void createTeamMember(store, {
-    instanceId: lead.instanceId,
-    leadThreadId: lead.threadId,
-  }).then((result) => {
-    upsertTeamMember(result.member);
-    teamAgentUnavailable.value = "";
-    void refreshTeamContext({ quiet: true });
-    pendingTeamFocusId = result.member.memberThreadId;
-    if (isMobile.value) {
-      mobileTeamView.value = "member";
-      openMobileMemberLayer(result.member.memberThreadId);
-    } else {
-      openTeamMemberTab(result.member, { focus: false, activate: true });
+  if (!teamLeadScope.value || teamActionBusy.value) return;
+  capturePanelTrigger();
+  newWorkerPanelOpen.value = true;
+}
+
+function openPresetPanel(): void {
+  if (!teamLeadScope.value) return;
+  capturePanelTrigger();
+  presetPanelOpen.value = true;
+}
+
+function openSavePresetPanel(): void {
+  if (!teamLeadScope.value || !teamCanSavePreset.value) return;
+  capturePanelTrigger();
+  savePresetPanelOpen.value = true;
+}
+
+function onNewWorkerClosed(): void {
+  newWorkerPanelOpen.value = false;
+  focusAfterPanelClose();
+}
+
+function onNewWorkerCreated(payload: {
+  member: TeamMember;
+  thread?: unknown;
+  initialTaskSent: boolean;
+  initialTaskFailed: boolean;
+  initialTaskError?: string;
+  restoredTask?: string;
+  permissionUpdateError?: string;
+}): void {
+  newWorkerPanelOpen.value = false;
+  panelReturnFocus = null;
+  const member = payload.member;
+  upsertTeamMember(member);
+  teamAgentUnavailable.value = "";
+  void refreshTeamContext({ quiet: true });
+  pendingTeamFocusId = member.memberThreadId;
+  if (payload.initialTaskFailed && payload.restoredTask) {
+    // Restore into the member's composer storage before its pane mounts: the
+    // composer owns the draft storage, so it shows the kept task immediately.
+    const namespace = store.recentNamespace() ?? "local";
+    const draftKey = `${member.instanceId}:${member.memberThreadId}`;
+    try {
+      localStorage.setItem(`xacpx.thread.draft:${encodeURIComponent(namespace)}.${draftKey}`, payload.restoredTask);
+    } catch {
+      // Storage failures must not hide the created member.
     }
-    focusTeamMemberComposer(result.member.memberThreadId, { pending: true });
-  }).catch((error) => {
-    const message = error instanceof Error ? error.message : String(error);
-    if (/agent|team-agent-unavailable/i.test(message)) {
-      teamAgentUnavailable.value = message;
-    } else {
-      pluginHost.toast(message, { tone: "error", duration: 6_000 });
+  }
+  let tabId = "";
+  if (isMobile.value) {
+    mobileTeamView.value = "member";
+    openMobileMemberLayer(member.memberThreadId);
+  } else {
+    tabId = openTeamMemberTab(member, { focus: false, activate: true });
+  }
+  if (payload.permissionUpdateError) {
+    pluginHost.toast(payload.permissionUpdateError, { tone: "error", duration: 6_000 });
+  }
+  if (payload.initialTaskFailed) {
+    focusTeamMemberComposer(member.memberThreadId, { pending: true });
+    const detail = payload.initialTaskError ? `: ${payload.initialTaskError}` : "";
+    pluginHost.toast(ui(
+      `Worker 已创建，但初始任务发送失败${detail}。任务已放回成员的输入框。`,
+      `Worker created, but the first task failed to send${detail}. The task was restored to the member's composer.`,
+    ), { tone: "error", duration: 8_000 });
+  } else if (payload.initialTaskSent) {
+    pendingTeamFocusId = "";
+    void nextTick(() => {
+      if (isMobile.value) {
+        const target = document.querySelector<HTMLElement>('[data-test="mobile-team-title"]')
+          ?? document.querySelector<HTMLElement>('[data-test="mobile-team-back"]');
+        target?.focus({ preventScroll: true });
+      } else if (tabId) {
+        Array.from(document.querySelectorAll<HTMLElement>('[data-test="right-sidebar-tab"]'))
+          .find((element) => element.dataset.tabId === tabId)?.focus({ preventScroll: true });
+      }
+    });
+  } else {
+    focusTeamMemberComposer(member.memberThreadId, { pending: true });
+  }
+}
+
+function onPresetPanelClosed(): void {
+  presetPanelOpen.value = false;
+  focusAfterPanelClose();
+}
+
+function onPresetMemberCreated(payload: { member: TeamMember }): void {
+  upsertTeamMember(payload.member);
+  teamAgentUnavailable.value = "";
+  void refreshTeamContext({ quiet: true });
+}
+
+function onPresetOpenMember(member: TeamMember): void {
+  presetPanelOpen.value = false;
+  panelReturnFocus = null;
+  if (!teamMemberForThread(member.memberThreadId)) upsertTeamMember(member);
+  pendingTeamFocusId = member.memberThreadId;
+  if (isMobile.value) {
+    mobileTeamView.value = "member";
+    openMobileMemberLayer(member.memberThreadId);
+    focusTeamMemberComposer(member.memberThreadId, { pending: true });
+  } else {
+    openTeamMemberTab(member, { focus: true, activate: true });
+  }
+}
+
+function onSavePresetClosed(): void {
+  savePresetPanelOpen.value = false;
+  focusAfterPanelClose();
+}
+
+function onSavePresetSaved(): void {
+  savePresetPanelOpen.value = false;
+  panelReturnFocus = null;
+  pluginHost.toast(ui("团队模板已保存", "Team template saved"), { tone: "info", duration: 4_000 });
+  focusAfterPanelClose();
+}
+
+const mobileRoleMember = computed(() => teamMemberForThread(mobileRoleMemberId.value) ?? null);
+
+function openMobileRoleInfo(member: TeamMember): void {
+  mobileRoleReturnFocus.value = mobileDetachTrigger(member);
+  mobileTeamMenuId.value = "";
+  mobileTeamListRowMenu.value = "";
+  mobileRoleMemberId.value = member.memberThreadId;
+}
+
+function closeMobileRoleInfo(): void {
+  const target = mobileRoleReturnFocus.value;
+  mobileRoleMemberId.value = "";
+  mobileRoleReturnFocus.value = null;
+  void nextTick(() => {
+    if (target?.isConnected) {
+      target.focus({ preventScroll: true });
+      return;
     }
-  }).finally(() => {
-    teamActionBusy.value = false;
+    const fallback = document.querySelector<HTMLElement>(
+      '[data-test="mobile-team-more"], [data-test="mobile-team-list-row-more"], [data-test="mobile-team-back"], [data-test="mobile-team-title"]',
+    );
+    fallback?.focus({ preventScroll: true });
   });
 }
 
@@ -1882,7 +2051,7 @@ function onTeamMemberDetached(payload: {
   member: TeamMember;
   leadScope: ThreadScope;
   memberScope: ThreadScope;
-  undo: () => Promise<void>;
+  undo: () => Promise<TeamMember>;
 }): void {
   const pending = pendingDetachTab && pendingDetachTab.key === scopeKey(payload.leadScope)
     && pendingDetachTab.state.memberThreadId === payload.member.memberThreadId
@@ -1913,9 +2082,20 @@ function onTeamMemberDetached(payload: {
     action: {
       label: ui("撤销", "Undo"),
       run: () => {
-        void payload.undo().then(() => {
-          upsertTeamMember(payload.member);
-          const restoredTabId = restoreTeamMemberTab(tabToRestore, { activate: true });
+        void payload.undo().then((member) => {
+          upsertTeamMember(member);
+          const restoredTabId = restoreTeamMemberTab({
+            ...tabToRestore,
+            title: member.label,
+            state: {
+              ...tabToRestore.state,
+              leadThreadId: payload.leadScope.threadId,
+              memberThreadId: member.memberThreadId,
+              instanceId: member.instanceId,
+              kind: member.kind,
+              label: member.label,
+            },
+          }, { activate: true });
           void refreshTeamContext({ quiet: true });
           void nextTick(() => {
             const tab = Array.from(document.querySelectorAll<HTMLElement>('[data-test="right-sidebar-tab"]'))
@@ -2124,18 +2304,21 @@ async function performMobileDetach(member: TeamMember, stopActiveTurn: boolean):
       action: {
         label: ui("撤销", "Undo"),
         run: () => {
-          void attachTeamMember(store, {
-            instanceId: lead.instanceId,
-            leadThreadId: lead.threadId,
-            memberThreadId: member.memberThreadId,
-            label: member.label,
-          }).then(() => {
-            upsertTeamMember(member);
-            void refreshTeamContext({ quiet: true });
-            if (isMobile.value) openMobileMemberLayer(member.memberThreadId);
-          }).catch((error) => {
-            pluginHost.toast(error instanceof Error ? error.message : String(error), { tone: "error", duration: 6_000 });
-          });
+          void attachRoleSnapshotForMember(store, member, activeLocale.value)
+            .then((roleSnapshot) => attachTeamMember(store, {
+              instanceId: lead.instanceId,
+              leadThreadId: lead.threadId,
+              memberThreadId: member.memberThreadId,
+              label: member.label,
+              ...roleSnapshot,
+            }))
+            .then((result) => {
+              upsertTeamMember(result.member);
+              void refreshTeamContext({ quiet: true });
+              if (isMobile.value) openMobileMemberLayer(result.member.memberThreadId);
+            }).catch((error) => {
+              pluginHost.toast(error instanceof Error ? error.message : String(error), { tone: "error", duration: 6_000 });
+            });
         },
       },
     });
@@ -2210,8 +2393,19 @@ function memberDriverOf(member: TeamMember): string {
   return teamMemberInfoByThread.value.get(member.memberThreadId)?.driver ?? "";
 }
 function memberTypeCopy(member: TeamMember): string {
-  if (member.kind === "worker") return "Worker";
+  if (member.kind === "worker") {
+    const roleName = member.roleName?.trim();
+    return roleName || "Worker";
+  }
   return ui("伙伴", "Partner");
+}
+
+function memberMetaCopy(member: TeamMember): string {
+  const base = `${memberStateCopy(memberStateOf(member))} · ${memberTypeCopy(member)}`;
+  if (member.kind === "worker" && member.readOnly === true) {
+    return `${base} · ${ui("只读", "Read-only")}`;
+  }
+  return base;
 }
 function memberIsActiveTurn(member: TeamMember): boolean {
   return Boolean(store.activeTurn(teamScopeFor(member)));
@@ -3996,7 +4190,10 @@ onBeforeUnmount(() => {
             :team-members="teamMemberTabsInfo"
             :can-create-member="canCreateTeamMember"
             :create-member-reason="teamAgentUnavailable || teamError"
+            :can-save-preset="teamCanSavePreset"
             @create-worker="onTeamCreateWorker"
+            @open-presets="openPresetPanel"
+            @save-team-template="openSavePresetPanel"
             @pick-member="openTeamPicker"
             @reopen-member="openTeamMemberTab($event, { activate: true })"
             @configure-agents="onTeamConfigureAgents"
@@ -4225,6 +4422,47 @@ onBeforeUnmount(() => {
     <ScheduledTasksPanel v-if="tasksOpen" :store="store" :locale="activeLocale" :instance-id="activeScope?.instanceId" @close="tasksOpen = false" @open-thread="openScope($event); tasksOpen = false" />
     <ManageInstanceDialog v-if="manageInstanceId" :store="store" :instance-id="manageInstanceId" :locale="activeLocale" :initial-tab="manageInitialTab" :relay-managed="canManageInstances" @close="manageInstanceId = null" @changed="instanceChanged" @removed="instanceRemoved" />
     <QuickSwitchSheet v-if="quickSwitchOpen" :store="store" :locale="activeLocale" :active-scope="activeScope" @close="quickSwitchOpen = false" @select-scope="openScope($event); quickSwitchOpen = false" />
+    <NewWorkerPanel
+      v-if="newWorkerPanelOpen && teamLeadScope"
+      :store="store"
+      :scope="teamLeadScope"
+      :members="teamMembers"
+      :locale="activeLocale"
+      :restore-focus="false"
+      @close="onNewWorkerClosed"
+      @created="onNewWorkerCreated"
+      @configure-agents="onTeamConfigureAgents"
+    />
+    <TeamPresetPanel
+      v-if="presetPanelOpen && teamLeadScope"
+      :store="store"
+      :scope="teamLeadScope"
+      :locale="activeLocale"
+      :restore-focus="false"
+      @close="onPresetPanelClosed"
+      @member-created="onPresetMemberCreated"
+      @open-member="onPresetOpenMember"
+    />
+    <SaveTeamTemplatePanel
+      v-if="savePresetPanelOpen && teamLeadScope"
+      :store="store"
+      :scope="teamLeadScope"
+      :members="teamMembers"
+      :locale="activeLocale"
+      :restore-focus="false"
+      @close="onSavePresetClosed"
+      @saved="onSavePresetSaved"
+    />
+    <TeamMemberRoleDialog
+      v-if="mobileRoleMember"
+      :store="store"
+      :scope="teamScopeFor(mobileRoleMember)"
+      :member="mobileRoleMember"
+      :locale="activeLocale"
+      :return-focus="mobileRoleReturnFocus"
+      @close="closeMobileRoleInfo"
+    />
+
     <MobileSheet
       v-if="teamPickerOpen && teamLeadScope && !isMobile"
       :title="ui('加入已有伙伴', 'Add an existing partner')"
@@ -4324,9 +4562,11 @@ onBeforeUnmount(() => {
               <h2>{{ ui('把伙伴拉进这个会话', 'Bring partners into this conversation') }}</h2>
               <p>{{ ui('新建 Worker，或加入已有伙伴。每个成员都是真实会话，你能直接对话和打断。', 'Create a Worker or add an existing partner. Every member is a real conversation you can talk to and interrupt.') }}</p>
               <button type="button" class="mobile-team-primary" data-test="mobile-team-create-worker" :disabled="!canCreateTeamMember" @click="onTeamCreateWorker">{{ ui('新建 Worker', 'New Worker') }}</button>
-              <small>{{ ui('使用当前工作区和默认代理，立即创建', 'Uses the current workspace and default agent; created immediately') }}</small>
+              <small>{{ ui('选择角色模板并配置 Worker', 'Choose a role template and configure the Worker') }}</small>
+              <button type="button" class="mobile-team-secondary" data-test="mobile-team-presets" @click="openPresetPanel">{{ ui('团队预设', 'Team presets') }}</button>
+              <button v-if="teamCanSavePreset" type="button" class="mobile-team-secondary" data-test="mobile-team-save-preset" @click="openSavePresetPanel">{{ ui('保存为团队模板', 'Save team as template') }}</button>
               <p v-if="!canCreateTeamMember" class="mobile-team-no-agents" data-test="mobile-team-no-agents">
-                <span>{{ teamAgentUnavailable || ui('没有可用代理，无法创建 Worker。', 'No agent is available for a new Worker.') }}</span>
+                <span>{{ teamAgentUnavailable || ui('没有可用 Agent，无法创建 Worker。', 'No agent is available for a new Worker.') }}</span>
                 <button type="button" data-test="mobile-team-configure-agents" @click="onTeamConfigureAgents">{{ ui('去配置', 'Configure agents') }}</button>
               </p>
               <button type="button" class="mobile-team-secondary" data-test="mobile-team-pick-member" @click="openTeamPicker">{{ ui('加入已有伙伴…', 'Add an existing partner…') }}</button>
@@ -4339,7 +4579,7 @@ onBeforeUnmount(() => {
                   class="mobile-team-list-row"
                   data-test="mobile-team-list-row"
                   :data-member-id="member.memberThreadId"
-                  :aria-label="`${member.label} · ${memberTypeCopy(member)} · ${memberStateCopy(memberStateOf(member))}`"
+                  :aria-label="`${member.label} · ${memberMetaCopy(member)}`"
                   @click="onMobileTeamSwitch(member.memberThreadId)"
                 >
                   <span class="mobile-team-row-avatar">
@@ -4348,7 +4588,7 @@ onBeforeUnmount(() => {
                   </span>
                   <span class="mobile-team-row-copy">
                     <strong :title="member.label">{{ member.label }}</strong>
-                    <small>{{ memberStateCopy(memberStateOf(member)) }} · {{ memberTypeCopy(member) }}</small>
+                    <small :title="memberMetaCopy(member)">{{ memberMetaCopy(member) }}</small>
                   </span>
                 </button>
                 <button
@@ -4363,6 +4603,7 @@ onBeforeUnmount(() => {
                   @click.stop="mobileTeamListRowMenu = mobileTeamListRowMenu === member.memberThreadId ? '' : member.memberThreadId"
                 ><MoreHorizontal :size="18" aria-hidden="true" /></button>
                 <div v-if="mobileTeamListRowMenu === member.memberThreadId" class="mobile-team-menu" role="menu" data-test="mobile-team-menu">
+                  <button type="button" role="menuitem" data-test="mobile-team-list-role-info" @click="openMobileRoleInfo(member)">{{ ui('角色与说明…', 'Role & details…') }}</button>
                   <button v-if="memberIsActiveTurn(member)" type="button" role="menuitem" data-test="mobile-team-stop" @click="stopMobileMemberTurn(member)">{{ ui('停止当前回合', 'Stop current turn') }}</button>
                   <button type="button" role="menuitem" data-test="mobile-team-detach" @click="requestMobileDetach(member)">{{ ui('移出团队…', 'Remove from team…') }}</button>
                 </div>
@@ -4375,6 +4616,8 @@ onBeforeUnmount(() => {
             </template>
             <template v-else>
               <button type="button" class="mobile-team-add" data-test="mobile-team-create-worker" :disabled="!canCreateTeamMember" @click="mobileTeamAddOpen = false; onTeamCreateWorker()">{{ ui('新建 Worker', 'New Worker') }}</button>
+              <button type="button" class="mobile-team-add" data-test="mobile-team-presets" @click="mobileTeamAddOpen = false; openPresetPanel()">{{ ui('团队预设', 'Team presets') }}</button>
+              <button v-if="teamCanSavePreset" type="button" class="mobile-team-add" data-test="mobile-team-save-preset" @click="mobileTeamAddOpen = false; openSavePresetPanel()">{{ ui('保存为团队模板', 'Save team as template') }}</button>
               <button type="button" class="mobile-team-add" data-test="mobile-team-pick-member" @click="mobileTeamAddOpen = false; openTeamPicker()">{{ ui('加入已有伙伴…', 'Add an existing partner…') }}</button>
             </template>
           </footer>
@@ -4389,11 +4632,12 @@ onBeforeUnmount(() => {
               </span>
               <span class="mobile-team-title-copy">
                 <strong :title="activeMobileTeamMember?.label">{{ activeMobileTeamMember?.label }}</strong>
-                <small>{{ activeMobileTeamMember ? memberStateCopy(memberStateOf(activeMobileTeamMember)) : '' }}</small>
+                <small>{{ activeMobileTeamMember ? memberMetaCopy(activeMobileTeamMember) : '' }}</small>
               </span>
             </button>
             <button type="button" class="mobile-team-bar-button" data-test="mobile-team-more" :aria-label="ui('更多操作', 'More actions')" aria-haspopup="menu" :aria-expanded="Boolean(mobileTeamMenuId)" @click="mobileTeamMenuId = mobileTeamMenuId ? '' : (mobileTeamActiveId || 'menu')"><MoreHorizontal :size="20" aria-hidden="true" /></button>
             <div v-if="mobileTeamMenuId && activeMobileTeamMember" class="mobile-team-menu is-header" role="menu" data-test="mobile-team-menu">
+              <button type="button" role="menuitem" data-test="mobile-team-role-info" @click="openMobileRoleInfo(activeMobileTeamMember)">{{ ui('角色与说明…', 'Role & details…') }}</button>
               <button v-if="memberIsActiveTurn(activeMobileTeamMember)" type="button" role="menuitem" data-test="mobile-team-stop" @click="stopMobileMemberTurn(activeMobileTeamMember)">{{ ui('停止当前回合', 'Stop current turn') }}</button>
               <button type="button" role="menuitem" data-test="mobile-team-detach" @click="requestMobileDetach(activeMobileTeamMember)">{{ ui('移出团队…', 'Remove from team…') }}</button>
               <button type="button" role="menuitem" data-test="mobile-team-list" @click="openMobileMemberList()">{{ ui('查看全部成员', 'All members') }}</button>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
-import { ChevronRight, UserPlus, UsersRound } from "lucide-vue-next";
+import { ChevronRight, Layers, Save, UserPlus, UsersRound } from "lucide-vue-next";
 import type { RightSidebarTabKind, RightSidebarTabKindMeta } from "./types";
 
 const props = withDefaults(defineProps<{
@@ -10,16 +10,20 @@ const props = withDefaults(defineProps<{
   canCreateMember?: boolean;
   createMemberReason?: string;
   hasScope?: boolean;
+  canSavePreset?: boolean;
 }>(), {
   locale: "en",
   canCreateMember: true,
   createMemberReason: "",
   hasScope: true,
+  canSavePreset: false,
 });
 
 const emit = defineEmits<{
   pick: [kind: RightSidebarTabKind];
   "create-worker": [];
+  "open-presets": [];
+  "save-team-template": [];
   "pick-member": [];
   "configure-agents": [];
 }>();
@@ -56,6 +60,35 @@ const label = (meta: RightSidebarTabKindMeta): string => (zh.value ? meta.labelZ
         <span class="rsb-empty-member-copy">
           <strong>{{ tr("emptyCreateWorker") }}</strong>
           <small>{{ tr("emptyCreateWorkerHint") }}</small>
+        </span>
+      </button>
+      <button
+        type="button"
+        class="rsb-empty-member"
+        data-test="right-sidebar-empty-presets"
+        :aria-label="tr('emptyCreatePreset')"
+        :title="tr('emptyCreatePresetHint')"
+        @click="emit('open-presets')"
+      >
+        <span class="rsb-empty-member-icon"><Layers :size="16" aria-hidden="true" /></span>
+        <span class="rsb-empty-member-copy">
+          <strong>{{ tr("emptyCreatePreset") }}</strong>
+          <small>{{ tr("emptyCreatePresetHint") }}</small>
+        </span>
+      </button>
+      <button
+        v-if="canSavePreset"
+        type="button"
+        class="rsb-empty-member"
+        data-test="right-sidebar-empty-save-preset"
+        :aria-label="tr('emptySavePreset')"
+        :title="tr('emptySavePresetHint')"
+        @click="emit('save-team-template')"
+      >
+        <span class="rsb-empty-member-icon"><Save :size="16" aria-hidden="true" /></span>
+        <span class="rsb-empty-member-copy">
+          <strong>{{ tr("emptySavePreset") }}</strong>
+          <small>{{ tr("emptySavePresetHint") }}</small>
         </span>
       </button>
       <button

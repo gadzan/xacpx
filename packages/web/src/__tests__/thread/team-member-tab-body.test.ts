@@ -375,7 +375,7 @@ describe("TeamMemberTabBody header and detach flows", () => {
       member: { label: string };
       leadScope: ThreadScope;
       memberScope: ThreadScope;
-      undo: () => Promise<void>;
+      undo: () => Promise<{ id: string }>;
     };
     expect(payload.member.label).toBe("Ada");
     expect(payload.leadScope).toEqual(LEAD_SCOPE);
@@ -389,6 +389,122 @@ describe("TeamMemberTabBody header and detach flows", () => {
     });
     expect(fake.calls.some((call) => /delete|archive/.test(call.name))).toBe(false);
     wrapper.unmount();
+  });
+
+  it("restores the detached role snapshot and returns the server member on undo", async () => {
+    const serverMember = {
+      id: "m1",
+      instanceId: "i1",
+      leadThreadId: "lead-1",
+      memberThreadId: "m1",
+      kind: "worker" as const,
+      label: "Ada",
+      roleTemplateId: "reviewer",
+      roleName: "Senior Reviewer",
+      readOnly: true,
+      createdAt: "",
+      updatedAt: "",
+    };
+    const { fake, store } = setup({
+      "team.members.attach": () => ({ member: serverMember, alreadyMember: false }),
+    });
+    const wrapper = mount(TeamMemberTabBody, {
+      attachTo: document.body,
+      props: {
+        store,
+        scope: LEAD_SCOPE,
+        tabId: "member-tab",
+        active: true,
+        locale: "en",
+        state: { ...MEMBER_STATE, roleTemplateId: "reviewer", roleName: "Reviewer", readOnly: true },
+      },
+      global: { stubs: { ThreadPane: ThreadPaneStub } },
+    });
+    await flushPromises();
+    await wrapper.get('[data-test="team-member-menu"]').trigger("click");
+    await wrapper.get('[data-test="team-member-menu-detach"]').trigger("click");
+    await flushPromises();
+    const payload = wrapper.emitted("detached")?.[0]?.[0] as {
+      undo: () => Promise<typeof serverMember>;
+    };
+    const restored = await payload.undo();
+    expect(restored).toBe(serverMember);
+    expect(fake.calls.find((call) => call.name === "team.members.attach")?.input).toMatchObject({
+      instanceId: "i1",
+      leadThreadId: "lead-1",
+      memberThreadId: "m1",
+      label: "Ada",
+      roleTemplateId: "reviewer",
+      roleName: "Reviewer",
+      readOnly: true,
+      rolePrompt: expect.stringContaining("Reviewer"),
+    });
+    expect(fake.calls.some((call) => /delete|archive/.test(call.name))).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("restores a custom role prompt from templates and refuses to downgrade a deleted custom role", async () => {
+    const customRole = {
+      id: "custom-role-1",
+      name: "Release manager",
+      description: "Coordinates releases.",
+      prompt: "Coordinate the release carefully.",
+      readOnly: false,
+      builtin: false,
+    };
+    const existing = setup({
+      "team.templates.list": () => ({ roles: [customRole], presets: [] }),
+    });
+    const wrapper = mount(TeamMemberTabBody, {
+      attachTo: document.body,
+      props: {
+        store: existing.store,
+        scope: LEAD_SCOPE,
+        tabId: "member-tab",
+        active: true,
+        locale: "en",
+        state: { ...MEMBER_STATE, roleTemplateId: "custom-role-1", roleName: "Release manager", readOnly: false },
+      },
+      global: { stubs: { ThreadPane: ThreadPaneStub } },
+    });
+    await flushPromises();
+    await wrapper.get('[data-test="team-member-menu"]').trigger("click");
+    await wrapper.get('[data-test="team-member-menu-detach"]').trigger("click");
+    await flushPromises();
+    const payload = wrapper.emitted("detached")?.[0]?.[0] as { undo: () => Promise<unknown> };
+    await payload.undo();
+    expect(existing.fake.calls.find((call) => call.name === "team.members.attach")?.input).toMatchObject({
+      roleTemplateId: "custom-role-1",
+      roleName: "Release manager",
+      rolePrompt: "Coordinate the release carefully.",
+      readOnly: false,
+    });
+    wrapper.unmount();
+    document.body.innerHTML = "";
+
+    const deleted = setup({
+      "team.templates.list": () => ({ roles: [], presets: [] }),
+    });
+    const deletedWrapper = mount(TeamMemberTabBody, {
+      attachTo: document.body,
+      props: {
+        store: deleted.store,
+        scope: LEAD_SCOPE,
+        tabId: "member-tab",
+        active: true,
+        locale: "en",
+        state: { ...MEMBER_STATE, roleTemplateId: "custom-role-1", roleName: "Release manager", readOnly: false },
+      },
+      global: { stubs: { ThreadPane: ThreadPaneStub } },
+    });
+    await flushPromises();
+    await deletedWrapper.get('[data-test="team-member-menu"]').trigger("click");
+    await deletedWrapper.get('[data-test="team-member-menu-detach"]').trigger("click");
+    await flushPromises();
+    const deletedPayload = deletedWrapper.emitted("detached")?.[0]?.[0] as { undo: () => Promise<unknown> };
+    await expect(deletedPayload.undo()).rejects.toThrow(/deleted/i);
+    expect(deleted.fake.calls.some((call) => call.name === "team.members.attach")).toBe(false);
+    deletedWrapper.unmount();
   });
 
   it("opens a confirmation for a running member with initial focus on Cancel, keeps focus on Escape, and supports the safe and dangerous actions", async () => {

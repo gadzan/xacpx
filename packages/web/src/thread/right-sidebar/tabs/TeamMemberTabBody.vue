@@ -19,8 +19,10 @@ import {
   type TeamMemberState,
 } from "../../team-client";
 import type { TeamMemberDetachedPayload } from "../types";
+import { attachRoleSnapshotForMember } from "../../team-role-templates";
 import TeamMemberStatusIcon from "../TeamMemberStatusIcon.vue";
 import TeamMemberDetachDialog from "./TeamMemberDetachDialog.vue";
+import TeamMemberRoleDialog from "./TeamMemberRoleDialog.vue";
 
 const props = withDefaults(defineProps<{
   store: ThreadEngine;
@@ -69,6 +71,7 @@ const menuRef = ref<HTMLElement | null>(null);
 const menuOpen = ref(false);
 const detachDialogOpen = ref(false);
 const detachDialogError = ref("");
+const roleDialogOpen = ref(false);
 const detaching = ref(false);
 const stopping = ref(false);
 const error = ref("");
@@ -110,15 +113,33 @@ const memberLabel = computed(() => (
   || memberThreadId.value
   || "Member"
 ));
-const member = computed<TeamMember>(() => props.member ?? {
-  id: `${leadThreadId.value}:${memberThreadId.value}`,
-  instanceId: instanceId.value,
-  leadThreadId: leadThreadId.value,
-  memberThreadId: memberThreadId.value,
-  kind: memberKind.value,
-  label: memberLabel.value,
-  createdAt: "",
-  updatedAt: "",
+const memberRoleName = computed(() => (
+  props.member?.roleName?.trim() || stateString("roleName")
+));
+const memberReadOnly = computed(() => (
+  memberKind.value === "worker" && (props.member?.readOnly === true || props.state?.readOnly === true)
+));
+const memberRoleTemplateId = computed(() => (
+  props.member?.roleTemplateId?.trim() || stateString("roleTemplateId")
+));
+const member = computed<TeamMember>(() => ({
+  ...(props.member ?? {
+    id: `${leadThreadId.value}:${memberThreadId.value}`,
+    instanceId: instanceId.value,
+    leadThreadId: leadThreadId.value,
+    memberThreadId: memberThreadId.value,
+    kind: memberKind.value,
+    label: memberLabel.value,
+    createdAt: "",
+    updatedAt: "",
+  }),
+  ...(memberRoleTemplateId.value ? { roleTemplateId: memberRoleTemplateId.value } : {}),
+  ...(memberRoleName.value ? { roleName: memberRoleName.value } : {}),
+  ...(memberReadOnly.value ? { readOnly: true } : {}),
+}));
+const memberTypeLabel = computed(() => {
+  if (memberKind.value !== "worker") return tr("partner");
+  return memberRoleName.value || tr("worker");
 });
 const allDispatches = computed(() => props.dispatches ?? internalDispatches.value);
 const memberState = computed<TeamMemberState>(() => (
@@ -192,6 +213,7 @@ watch([() => props.active, memberScopeKey], ([active, key], previous) => {
     error.value = "";
     detachDialogOpen.value = false;
     detachDialogError.value = "";
+    roleDialogOpen.value = false;
     menuOpen.value = false;
   }
   if (!active) {
@@ -227,6 +249,18 @@ function toggleMenu(): void {
       menuRef.value?.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')?.focus();
     });
   }
+}
+
+function openRoleDialog(): void {
+  closeMenu(false);
+  roleDialogOpen.value = true;
+}
+
+function closeRoleDialog(): void {
+  roleDialogOpen.value = false;
+  void nextTick(() => {
+    if (menuButton.value?.isConnected) menuButton.value.focus({ preventScroll: true });
+  });
 }
 
 function openMain(): void {
@@ -280,12 +314,15 @@ async function performDetach(stopActiveTurn: boolean): Promise<boolean> {
       leadScope: leadTarget,
       memberScope: memberTarget,
       undo: async () => {
-        await attachTeamMember(props.store, {
+        const roleSnapshot = await attachRoleSnapshotForMember(props.store, target, localeCode.value);
+        const result = await attachTeamMember(props.store, {
           instanceId: target.instanceId,
           leadThreadId: leadTarget.threadId,
           memberThreadId: target.memberThreadId,
           label: target.label,
+          ...roleSnapshot,
         });
+        return result.member;
       },
     });
     return true;
@@ -405,12 +442,7 @@ onBeforeUnmount(() => {
       </span>
       <span class="team-member-identity">
         <span class="team-member-name" data-test="team-member-name" :title="memberLabel">{{ memberLabel }}</span>
-        <span class="team-member-meta">
-          <span class="team-member-status" data-test="team-member-status" :data-state="memberState">
-            {{ tr(`status.${memberState}`) }}
-          </span>
-          <span class="team-member-type" data-test="team-member-type">{{ tr(memberKind) }}</span>
-        </span>
+        <span class="team-member-meta" data-test="team-member-meta"><span class="team-member-status" data-test="team-member-status" :data-state="memberState">{{ tr(`status.${memberState}`) }}</span><span class="team-member-meta-sep" aria-hidden="true"> · </span><span class="team-member-type" data-test="team-member-type" :data-role="memberRoleName || undefined">{{ memberTypeLabel }}</span><template v-if="memberReadOnly"><span class="team-member-meta-sep" aria-hidden="true"> · </span><span class="team-member-readonly" data-test="team-member-readonly">{{ tr("readOnly") }}</span></template></span>
       </span>
       <span class="team-member-actions">
         <button
@@ -445,6 +477,13 @@ onBeforeUnmount(() => {
         data-test="team-member-menu-list"
         tabindex="-1"
       >
+        <button
+          type="button"
+          role="menuitem"
+          class="team-member-menu-item"
+          data-test="team-member-menu-role"
+          @click="openRoleDialog"
+        >{{ tr("roleInfo.menu") }}</button>
         <button
           v-if="isRunning"
           type="button"
@@ -498,6 +537,15 @@ onBeforeUnmount(() => {
       @cancel="cancelDetachDialog"
       @keep="confirmDetach(false)"
       @stop="confirmDetach(true)"
+    />
+    <TeamMemberRoleDialog
+      v-if="roleDialogOpen"
+      :store="store"
+      :scope="memberScope"
+      :member="member"
+      :locale="locale"
+      :return-focus="menuButton"
+      @close="closeRoleDialog"
     />
   </div>
 </template>
@@ -553,7 +601,7 @@ onBeforeUnmount(() => {
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 0.375rem;
+  gap: 0.25rem;
   color: var(--fg-muted);
   font-size: 0.6875rem;
 }
@@ -568,7 +616,12 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.team-member-type::before { content: "·"; margin-right: 0.375rem; color: var(--fg-muted); }
+.team-member-meta-sep { flex: none; color: var(--fg-muted); }
+.team-member-readonly {
+  flex: none;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
 .team-member-actions { display: flex; flex: none; align-items: center; gap: 0.125rem; }
 .team-member-icon-button {
   display: grid;
