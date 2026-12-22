@@ -24,7 +24,7 @@ This wiki is for reading and maintaining the codebase: system boundaries, startu
 - **Kernel**: a Cordis service graph that owns Threads, commands, MCP tools, plugins, settings, and the runtime engine.
 - **Threads**: every conversation is a Thread backed by one SQLite database. Session aliases, Direct Threads, Groups, and Topics are projections of the same rows.
 - **Runtime**: one in-process `RuntimeEngine` creates a `RuntimeSession` object per logical session; each session owns one ACP agent child process and talks to it through `@agentclientprotocol/sdk`.
-- **Surfaces**: 44 schema-typed core RPCs over HTTP and WebSocket, consumed by the Web workbench and by the Relay Hub.
+- **Surfaces**: 56 schema-typed core RPCs over HTTP and WebSocket, consumed by the Web workbench and by the Relay Hub.
 
 Key entry points:
 
@@ -191,13 +191,13 @@ There is no bridge subprocess and no per-session worker process. `RuntimeEngine`
 
 ### 6.1 The contract
 
-[`packages/relay-protocol/src/rpc/definitions.ts`](../packages/relay-protocol/src/rpc/definitions.ts) defines 44 core RPCs with `s` schema combinators and `defineRpc`. `CORE_RPC_NAMES` is the authoritative list. Categories:
+[`packages/relay-protocol/src/rpc/definitions.ts`](../packages/relay-protocol/src/rpc/definitions.ts) defines 56 core RPCs with `s` schema combinators and `defineRpc`. `CORE_RPC_NAMES` is the authoritative list. Categories:
 
-`threads.*` · `turns.*` · `interactions.*` · `runtime.*` · `remote.*` · `workspaces.*` · `participants.*` · `policies.*` · `files.*` · `terminal.*` · `desktop.*` · `plugins.*` · `settings.*`
+`threads.*` · `turns.*` · `interactions.*` · `runtime.*` · `remote.*` · `workspaces.*` · `participants.*` · `policies.*` · `files.*` · `terminal.*` · `desktop.*` · `team.*` · `plugins.*` · `settings.*`
 
 Every response is `{ ok: true, data }` or `{ ok: false, error, code }`. The old 158-message control envelope is gone. Plugin RPCs use `plugin.<id>.<method>`.
 
-Realtime events: `thread.event`, `interaction.updated`, `runtime.status`, `terminal.output`, `plugin.changed`.
+Realtime events: `thread.event`, `interaction.updated`, `runtime.status`, `terminal.output`, `plugin.changed`. Team dispatch receipt changes travel as `thread.event` lifecycle events with `payload.action = "team.dispatch.updated"`.
 
 ### 6.2 Transports
 
@@ -215,6 +215,7 @@ Realtime events: `thread.event`, `interaction.updated`, `runtime.status`, `termi
 - `ThreadSidebar.vue` / `ThreadPane.vue` / `ThreadTimeline.vue` / `ThreadComposer.vue` — navigation and conversation.
 - `ThreadTerminal.vue` / `ThreadDesktop.vue` — terminal and RFB streams.
 - `ThreadSwitchControl.vue` — machine/agent/model/effort hot-switch.
+- `team-client.ts` / transparent team UI — core team RPCs, `@` member completion and dispatch receipts, member tabs (desktop right sidebar) and full-screen member layer (mobile); no team plugin mode or hidden internal workers.
 - `PluginsPanel.vue` / `plugin-config.ts` — plugin enable/disable and config forms.
 
 The router sends `/` to `WorkbenchView.vue`; `/login`, `/invite/:code`, and `/settings` remain separate.

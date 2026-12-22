@@ -84,6 +84,7 @@ const filesSnapshot = (workspaceKey: string): FilesPanelSnapshot => ({
 const gitSnapshot = (workspaceKey: string): GitChangesPanelSnapshot => ({ workspaceKey, query: "", collapsed: {} });
 
 function setup(overrides: Record<string, (input: unknown) => unknown> = {}) {
+  const attachedMembers: Array<Record<string, unknown>> = [];
   const fake = fakeClient({
     "remote.instances.list": () => ({
       instances: [
@@ -92,6 +93,17 @@ function setup(overrides: Record<string, (input: unknown) => unknown> = {}) {
       ],
     }),
     "plugin.terminal.sessions": () => { throw new Error("unknown-rpc"); },
+    "team.members.list": () => ({
+      members: [...attachedMembers],
+      dispatches: [],
+    }),
+    "team.members.attach": (input) => {
+      const data = input as { instanceId: string; leadThreadId: string; memberThreadId: string; label?: string };
+      const member = { id: "tm-attach", instanceId: data.instanceId, leadThreadId: data.leadThreadId, memberThreadId: data.memberThreadId, kind: "partner", label: data.label ?? "Thread t2", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
+      attachedMembers.push(member);
+      return { member, alreadyMember: false };
+    },
+    "team.dispatches.list": () => ({ dispatches: [] }),
     "terminal.open": (input) => {
       const { instanceId, threadId } = input as { instanceId: string; threadId: string };
       return { terminalId: `term-${instanceId}-${threadId}`, generation: "g1", cols: 80, rows: 24 };
@@ -1144,22 +1156,20 @@ describe("WorkbenchShell window tabs integration", () => {
     expect(wrapper.findAll('[data-test="workbench-window-tab"]').map((tab) => tab.attributes("data-scope-key"))).toEqual(["i1:t1"]);
     expect(wrapper.findAll(".workbench-pane")).toHaveLength(1);
     expect(wrapper.get('[data-test="workbench-window-tab"][data-scope-key="i1:t1"]').attributes("data-active")).toBe("true");
-    const splits = rightSidebarSession("i1:t1").tabs.filter((tab) => tab.kind === "split-thread");
-    expect(splits).toHaveLength(1);
-    expect(splits[0]!.state).toMatchObject({ instanceId: "i1", threadId: "t2" });
-    expect(wrapper.find('[data-test="right-sidebar-split-thread"]').exists()).toBe(true);
+    const members = rightSidebarSession("i1:t1").tabs.filter((tab) => tab.kind === "team-member");
+    expect(members).toHaveLength(1);
+    expect(members[0]!.state).toMatchObject({ instanceId: "i1", memberThreadId: "t2" });
+    expect(wrapper.find('[data-test="right-sidebar-team-member"]').exists()).toBe(true);
   });
 
-  it("uses the dirty-confirm and terminal close path when closing an explicit mobile split pane", async () => {
+  it("opens an explicit mobile split as a full-screen member layer instead of tiling panes", async () => {
     window.innerWidth = 390;
-    const { fake, store } = setup();
+    const { store } = setup();
     const host = document.createElement("div");
     document.body.appendChild(host);
-    const confirmWrapper = mount(ConfirmDialog, { attachTo: document.body });
     const wrapper = await mountShell(store, { attachTo: host });
     onTestFinished(() => {
       wrapper.unmount();
-      confirmWrapper.unmount();
       host.remove();
     });
     const sidebar = wrapper.findComponent(ThreadSidebar);
@@ -1167,43 +1177,10 @@ describe("WorkbenchShell window tabs integration", () => {
     await flushPromises();
     sidebar.vm.$emit("open", { scope: { instanceId: "i1", threadId: "t2" }, split: true });
     await flushPromises();
-    expect(wrapper.findAll(".workbench-pane")).toHaveLength(2);
-    expect(wrapper.get('[data-test="workbench-pane-1"]').text()).toContain("t2");
-    await wrapper.get('[data-test="workbench-pane-0"]').trigger("click");
-    await flushPromises();
-
-    openCenterFile("i1::t2", "src/mobile.ts");
-    setCenterTabDirty("i1::t2", "file:src/mobile.ts", true);
-    setCenterDraft("i1::t2", "file:src/mobile.ts", "mobile draft");
-    saveFilesPanelState("local", "i1:t2", filesSnapshot("w1"));
-
-    const closePane = wrapper.get('[data-test="workbench-pane-close-1"]');
-    await closePane.trigger("click");
-    await flushPromises();
-    await nextTick();
-    const dialog = document.body.querySelector<HTMLElement>('[data-test="confirm-dialog"]');
-    expect(dialog).not.toBeNull();
-    expect(dialog!.querySelector<HTMLElement>(".confirm-message")?.textContent).toContain("mobile.ts");
-    settleConfirm(false);
-    await flushPromises();
-    await nextTick();
-    expect(wrapper.findAll(".workbench-pane")).toHaveLength(2);
-    expect(centerDraftFor("i1::t2", "file:src/mobile.ts")).toBe("mobile draft");
-    expect(loadFilesPanelState("local", "i1:t2")).toBeDefined();
-    expect(fake.calls.some((call) => call.name === "plugin.terminal.closeIfUnwatched")).toBe(false);
-
-    await closePane.trigger("click");
-    await flushPromises();
-    await nextTick();
-    settleConfirm(true);
-    await flushPromises();
-    await flushPromises();
     await flushPromises();
     expect(wrapper.findAll(".workbench-pane")).toHaveLength(1);
-    expect(wrapper.get(".workbench-pane").text()).toContain("t1");
-    expect(centerDraftFor("i1::t2", "file:src/mobile.ts")).toBeUndefined();
-    expect(centerTabsFor("i1::t2")).toHaveLength(0);
-    expect(loadFilesPanelState("local", "i1:t2")).toBeUndefined();
+    expect(document.body.querySelector('[data-test="mobile-team-layer"]')).not.toBeNull();
+    expect(document.body.querySelector('[data-test="mobile-team-body"]')).not.toBeNull();
   });
 
   it("keeps focus on the tab close control when discarding is cancelled", async () => {

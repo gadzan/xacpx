@@ -1,16 +1,22 @@
 import type { Component } from "vue";
+import type { BotAvatarConfig } from "../../lib/bot-avatar/types";
 import type { ThreadEngine, ThreadScope } from "../store";
+import type { TeamMember, TeamMemberKind, TeamMemberState } from "../team-client";
 
-/** Every tab surface the right sidebar can host. Wave 2/3 register the ones
- *  they own; Wave 1 ships `file-browser` and `terminal`. */
+/** Every tab surface the right sidebar can host. */
 export type RightSidebarTabKind =
   | "file-browser"
   | "terminal"
-  | "split-thread"
-  | "team"
   | "review"
   | "background-tasks"
-  | "side-chat";
+  | "side-chat"
+  | "team-member"
+  /** The Lead conversation parked in the sidebar while a member takes the main pane. */
+  | "team-host"
+  /** Legacy runtime kinds kept only until the host workbench moves to
+   *  `team-member`; they are never registered, listed or restored. */
+  | "team"
+  | "split-thread";
 
 export interface RightSidebarTabState<T = Record<string, unknown>> {
   id: string;
@@ -19,8 +25,31 @@ export interface RightSidebarTabState<T = Record<string, unknown>> {
   state: T;
 }
 
+/** The persisted and runtime identity of one right-sidebar member tab. */
+export interface TeamMemberTabState {
+  leadThreadId: string;
+  memberThreadId: string;
+  instanceId: string;
+  kind: TeamMemberKind;
+  label: string;
+}
+
+/** Extra live presentation data a host can hand to the tab bar. */
+export interface TeamMemberTabInfo extends TeamMemberTabState {
+  status?: TeamMemberState;
+  avatar?: BotAvatarConfig;
+  driver?: string | null;
+}
+
+export interface TeamMemberDetachedPayload {
+  member: TeamMember;
+  leadScope: ThreadScope;
+  memberScope: ThreadScope;
+  undo: () => Promise<void>;
+}
+
 /**
- * The contract every tab body component accepts. Wave 2/3 bodies plug into
+ * The contract every tab body component accepts. Bodies plug into
  * `RightSidebarShell`'s `#body` slot without the shell knowing their kind.
  */
 export interface RightSidebarTabBodyProps {
@@ -51,6 +80,9 @@ export interface RightSidebarTabKindMeta {
   order: number;
   singleton: boolean;
   enabled: boolean;
+  /** Add-menu grouping: member tabs are created from the team picker/worker
+   *  flow, tools from the generic tab list. */
+  category?: "member" | "tool";
   /** Needs a host conversation (`scope`): hidden from add entries while none is open. */
   requiresScope?: boolean;
   defaultState: () => Record<string, unknown>;

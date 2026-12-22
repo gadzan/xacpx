@@ -6,7 +6,7 @@ This page is the condensed architecture map for the xacpx repository. The full s
 
 ```text
 Web Workbench ─┐
-Channel plugins ├─► 44 RPCs ─► Cordis kernel ─► Threads (SQLite) ─► RuntimeEngine ─► ACP agent
+Channel plugins ├─► 56 RPCs ─► Cordis kernel ─► Threads (SQLite) ─► RuntimeEngine ─► ACP agent
 Relay Hub ─────┘
 ```
 
@@ -24,6 +24,7 @@ Key services:
 | `ctx.commands` | Slash commands |
 | `ctx.channelBridge` | Channel I/O bridge |
 | `ctx.mcp` | In-process MCP tools, when the MCP block is mounted |
+| `ctx.team` | Transparent team membership and dispatch receipts; worker members are visible session threads and attached partners are existing session/direct conversations |
 
 Kernel hooks: `thread/turn.before`, `thread/route`, `thread/after-turn`, `channel/register`. `thread/route` uses `ctx.bail`, so register with `{ prepend: true }` to decide before `DefaultRouterPlugin`.
 
@@ -47,9 +48,9 @@ There is no bridge subprocess and no per-session worker process. Native ACP supp
 
 ## RPC surface
 
-The contract is schema-first in `packages/relay-protocol/src/rpc/`. There are 44 typed core RPCs:
+The contract is schema-first in `packages/relay-protocol/src/rpc/`. There are 56 typed core RPCs:
 
-`threads.*` · `turns.*` · `interactions.*` · `runtime.*` · `remote.*` · `workspaces.*` · `participants.*` · `policies.*` · `files.*` · `terminal.*` · `desktop.*` · `plugins.*` · `settings.*`
+`threads.*` · `turns.*` · `interactions.*` · `runtime.*` · `remote.*` · `workspaces.*` · `participants.*` · `policies.*` · `files.*` · `terminal.*` · `desktop.*` · `team.*` · `plugins.*` · `settings.*`
 
 Plugins add `plugin.<id>.<method>`. Responses are `{ ok: true, data }` or `{ ok: false, error, code }`.
 
@@ -57,7 +58,7 @@ Transports:
 
 - Local Web: `POST /api/rpc`, `WS /ws/rpc`.
 - Relay Hub: `POST /api/rpc`, `POST /api/instances/:id/rpc`, `WS /ws/rpc`.
-- Realtime events: `thread.event`, `interaction.updated`, `runtime.status`, `terminal.output`, `plugin.changed`.
+- Realtime events: `thread.event`, `interaction.updated`, `runtime.status`, `terminal.output`, `plugin.changed`. Team dispatch receipt changes travel as `thread.event` lifecycle events with `payload.action = "team.dispatch.updated"`.
 
 ## Web workbench
 

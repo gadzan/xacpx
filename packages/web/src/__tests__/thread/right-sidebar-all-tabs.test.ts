@@ -5,8 +5,7 @@ import WorkbenchShell from "../../thread/WorkbenchShell.vue";
 import ThreadPane from "../../thread/ThreadPane.vue";
 import ReviewTabBody from "../../thread/right-sidebar/tabs/ReviewTabBody.vue";
 import BackgroundTasksTabBody from "../../thread/right-sidebar/tabs/BackgroundTasksTabBody.vue";
-import SplitThreadTabBody from "../../thread/right-sidebar/tabs/SplitThreadTabBody.vue";
-import { addRightSidebarTab, listTabKinds, resetRightSidebarStore, rightSidebarSession } from "../../thread/right-sidebar";
+import { addRightSidebarTab, getTabKind, listTabKinds, resetRightSidebarStore, rightSidebarSession } from "../../thread/right-sidebar";
 import { createThreadEngine } from "../../thread/store";
 import { clearAllCenterTabs, centerTabsFor } from "../../lib/center-tabs";
 import { i18n } from "../../i18n";
@@ -27,7 +26,7 @@ function clearSidebarStorage(): void {
     if (key === STORAGE_KEY || key.startsWith(`${STORAGE_KEY}.`)) localStorage.removeItem(key);
   }
 }
-const ALL_KINDS = ["file-browser", "review", "terminal", "background-tasks", "side-chat", "team", "split-thread"];
+const ALL_KINDS = ["file-browser", "review", "terminal", "background-tasks", "side-chat"];
 
 function setup() {
   const fake = fakeClient({
@@ -59,6 +58,13 @@ function setup() {
     "plugin.team.goal.list": () => ({ goals: [] }),
     "plugin.team.goal.get": () => ({ goal: null }),
     "plugin.team.flow.list": () => ({ flows: [] }),
+    "team.members.list": (input) => ({
+      members: [
+        { id: "tm1", instanceId: "i1", leadThreadId: (input as { leadThreadId: string }).leadThreadId, memberThreadId: "t2", kind: "partner", label: "Review", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" },
+      ],
+      dispatches: [],
+    }),
+    "team.dispatches.list": () => ({ dispatches: [] }),
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
     "plugins.list": () => ({
       plugins: [
@@ -99,18 +105,6 @@ async function openPanel(wrapper: Awaited<ReturnType<typeof mountShell>>["wrappe
   await flushPromises();
 }
 
-async function splitFromSidebar(
-  wrapper: Awaited<ReturnType<typeof mountShell>>["wrapper"],
-  threadId: string,
-): Promise<void> {
-  const row = wrapper.get(`[data-test="thread-row-${threadId}"]`);
-  await row.get('[data-test="thread-row-menu"]').trigger("click");
-  await nextTick();
-  await row.get('[data-test="thread-split"]').trigger("click");
-  await flushPromises();
-  await flushPromises();
-}
-
 async function addViaMenu(
   wrapper: Awaited<ReturnType<typeof mountShell>>["wrapper"],
   kind: string,
@@ -138,7 +132,7 @@ afterEach(() => {
 });
 
 describe("right sidebar all-tab wiring", () => {
-  it("lists all seven kinds in the + menu, never Collab, and marks a singleton that is already open", async () => {
+  it("lists the five tool kinds in the + menu and offers the member group, never Team, Split thread or Collab", async () => {
     const { wrapper } = await mountShell();
     await openPanel(wrapper);
     await wrapper.get('[data-test="right-sidebar-add"]').trigger("click");
@@ -147,14 +141,21 @@ describe("right sidebar all-tab wiring", () => {
       expect(menu.find(`[data-test="right-sidebar-add-${kind}"]`).exists()).toBe(true);
     }
     expect(menu.find('[data-test="right-sidebar-add-collab"]').exists()).toBe(false);
+    expect(menu.find('[data-test="right-sidebar-add-team"]').exists()).toBe(false);
+    expect(menu.find('[data-test="right-sidebar-add-split-thread"]').exists()).toBe(false);
+    expect(menu.find('[data-test="right-sidebar-add-group-members"]').exists()).toBe(true);
+    expect(menu.find('[data-test="right-sidebar-add-create-worker"]').exists()).toBe(true);
+    expect(menu.find('[data-test="right-sidebar-add-pick-member"]').exists()).toBe(true);
+    expect(menu.find('[data-test="right-sidebar-add-group-tools"]').exists()).toBe(true);
+    expect(menu.text()).toContain("Members");
+    expect(menu.text()).toContain("Tools");
     expect(menu.text()).toContain("Files");
     expect(menu.text()).toContain("Review");
     expect(menu.text()).toContain("Terminal");
     expect(menu.text()).toContain("Tasks");
     expect(menu.text()).toContain("Side chat");
-    expect(menu.text()).toContain("Team");
     expect(menu.text()).not.toContain("Collab");
-    expect(menu.text()).toContain("Split thread");
+    expect(menu.text()).not.toContain("Split thread");
     // Files is open (the toggle opened it), so its row says so; Review does not.
     const filesRow = menu.get('[data-test="right-sidebar-add-file-browser"]');
     expect(filesRow.text()).toContain("Open");
@@ -162,34 +163,34 @@ describe("right sidebar all-tab wiring", () => {
     wrapper.unmount();
   });
 
-  it("carries Chinese labels for every kind", () => {
+  it("carries Chinese labels for every tool kind and the member metadata", () => {
     const zh = new Map(listTabKinds().map((meta) => [meta.kind, meta.labelZh]));
     expect(zh.get("file-browser")).toBe("文件");
     expect(zh.get("review")).toBe("审查");
     expect(zh.get("terminal")).toBe("终端");
     expect(zh.get("background-tasks")).toBe("后台任务");
     expect(zh.get("side-chat")).toBe("侧边追问");
-    expect(zh.get("team")).toBe("团队");
-    expect(zh.get("split-thread")).toBe("分栏会话");
+    expect(zh.has("team" as never)).toBe(false);
+    expect(zh.has("split-thread" as never)).toBe(false);
     expect(zh.has("collab" as never)).toBe(false);
+    expect(getTabKind("team-member")?.labelZh).toBe("成员");
   });
 
-  it("mounts each new tab body from the menu", async () => {
+  it("mounts each remaining tool body from the menu", async () => {
     const { wrapper } = await mountShell();
     await openPanel(wrapper);
     const expected: Array<[string, string]> = [
       ["review", "right-sidebar-review"],
       ["background-tasks", "right-sidebar-background-tasks"],
       ["side-chat", "right-sidebar-side-chat"],
-      ["team", "right-sidebar-team"],
-      ["split-thread", "right-sidebar-split-thread"],
     ];
     for (const [kind, testId] of expected) {
       await addViaMenu(wrapper, kind);
       expect(wrapper.find(`[data-test="${testId}"]`).exists()).toBe(true);
     }
-    expect(wrapper.findAll('[data-test="right-sidebar-tab"]')).toHaveLength(6);
+    expect(wrapper.findAll('[data-test="right-sidebar-tab"]')).toHaveLength(4);
     expect(wrapper.find('[data-test="right-sidebar-collab"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="right-sidebar-team"]').exists()).toBe(false);
     wrapper.unmount();
   });
 
@@ -209,23 +210,6 @@ describe("right sidebar all-tab wiring", () => {
     expect(wrapper.find('[data-test="right-sidebar-side-chat"]').exists()).toBe(true);
     const reviewWrapper = wrapper.get('[data-test="right-sidebar-review"]').element.parentElement as HTMLElement;
     expect(reviewWrapper.style.display).toBe("none");
-    wrapper.unmount();
-  });
-
-  it("persists patchState and titleChange into the tab record", async () => {
-    const { wrapper } = await mountShell();
-    await openPanel(wrapper);
-    await addViaMenu(wrapper, "split-thread");
-    const body = wrapper.findComponent(SplitThreadTabBody);
-    expect(body.exists()).toBe(true);
-    body.vm.$emit("patchState", { instanceId: "i1", threadId: "r1" });
-    body.vm.$emit("titleChange", "Remote split");
-    await flushPromises();
-    const tab = rightSidebarSession("i1:t1").tabs.find((candidate) => candidate.kind === "split-thread");
-    expect(tab?.state).toMatchObject({ instanceId: "i1", threadId: "r1" });
-    // The bound body owns the title once it loads the real conversation.
-    expect(tab?.title).toBe("Thread r1");
-    expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="split-thread"]').text()).toContain("Thread r1");
     wrapper.unmount();
   });
 
@@ -268,123 +252,6 @@ describe("right sidebar all-tab wiring", () => {
     wrapper.unmount();
   });
 
-  it("binds a split tab when the conversation pane asks to split", async () => {
-    const { wrapper } = await mountShell();
-    const pane = wrapper.findComponent(ThreadPane);
-    expect(pane.exists()).toBe(true);
-    pane.vm.$emit("split", { instanceId: "i1", threadId: "t2" });
-    await flushPromises();
-    await flushPromises();
-    const session = rightSidebarSession("i1:t1");
-    const tab = session.tabs.find((candidate) => candidate.kind === "split-thread");
-    expect(tab).toBeTruthy();
-    expect(tab?.state).toMatchObject({ instanceId: "i1", threadId: "t2" });
-    expect(session.open).toBe(true);
-    expect(wrapper.find('[data-test="right-sidebar-split-thread"]').exists()).toBe(true);
-    // The centre keeps its own pane; splitting no longer squeezes a second one in.
-    expect(wrapper.findAll(".workbench-pane")).toHaveLength(1);
-    wrapper.unmount();
-  });
-
-  it("reuses an existing split tab for the same conversation instead of stacking another", async () => {
-    const { wrapper } = await mountShell();
-    const pane = wrapper.findComponent(ThreadPane);
-    pane.vm.$emit("split", { instanceId: "i1", threadId: "t2" });
-    await flushPromises();
-    pane.vm.$emit("split", { instanceId: "i1", threadId: "t2" });
-    await flushPromises();
-    const splits = rightSidebarSession("i1:t1").tabs.filter((candidate) => candidate.kind === "split-thread");
-    expect(splits).toHaveLength(1);
-    wrapper.unmount();
-  });
-
-  it("opens the sidebar row's split action as a bound split tab and keeps the conversation usable", async () => {
-    const { wrapper } = await mountShell();
-    await splitFromSidebar(wrapper, "t2");
-
-    const session = rightSidebarSession("i1:t1");
-    expect(session.open).toBe(true);
-    const splits = session.tabs.filter((candidate) => candidate.kind === "split-thread");
-    expect(splits).toHaveLength(1);
-    expect(splits[0].state).toMatchObject({ instanceId: "i1", threadId: "t2" });
-
-    // The main pane stays on the conversation the reader was in and still works.
-    expect(wrapper.findAll(".workbench-pane")).toHaveLength(1);
-    expect(wrapper.findComponent(ThreadPane).props("scope")).toMatchObject({ instanceId: "i1", threadId: "t1" });
-    expect(wrapper.find('[data-test="workbench-pane-0"] [data-test="thread-composer"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="right-sidebar-split-thread"]').exists()).toBe(true);
-    expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="split-thread"]').text()).toContain("Thread t2");
-    wrapper.unmount();
-  });
-
-  it("reuses the split tab for the same conversation and lets a different one coexist", async () => {
-    const { wrapper } = await mountShell();
-    await splitFromSidebar(wrapper, "t2");
-    await splitFromSidebar(wrapper, "t2");
-    let splits = rightSidebarSession("i1:t1").tabs.filter((candidate) => candidate.kind === "split-thread");
-    expect(splits).toHaveLength(1);
-    expect(splits[0].state).toMatchObject({ instanceId: "i1", threadId: "t2" });
-
-    await splitFromSidebar(wrapper, "t3");
-    splits = rightSidebarSession("i1:t1").tabs.filter((candidate) => candidate.kind === "split-thread");
-    expect(splits).toHaveLength(2);
-    expect(splits.map((tab) => [tab.state.instanceId, tab.state.threadId])).toEqual([
-      ["i1", "t2"],
-      ["i1", "t3"],
-    ]);
-    expect(wrapper.findComponent(ThreadPane).props("scope")).toMatchObject({ instanceId: "i1", threadId: "t1" });
-    expect(wrapper.findAll(".workbench-pane")).toHaveLength(1);
-    wrapper.unmount();
-  });
-
-  it("relays the split tab's embedded pane: scheduled tasks, a nested split and delete release", async () => {
-    const { wrapper } = await mountShell();
-    await splitFromSidebar(wrapper, "t2");
-    const firstBody = wrapper.findComponent(SplitThreadTabBody);
-    expect(firstBody.exists()).toBe(true);
-    const embedded = firstBody.findComponent(ThreadPane);
-    expect(embedded.props("scope")).toMatchObject({ instanceId: "i1", threadId: "t2" });
-
-    embedded.vm.$emit("open-scheduled");
-    await flushPromises();
-    expect(wrapper.find('[data-test="scheduled-tasks-panel"]').exists()).toBe(true);
-    document.querySelector<HTMLElement>('[data-test="scheduled-tasks-close"]')?.click();
-    await flushPromises();
-
-    embedded.vm.$emit("split", { instanceId: "i1", threadId: "t3" });
-    await flushPromises();
-    await flushPromises();
-    let splits = rightSidebarSession("i1:t1").tabs.filter((tab) => tab.kind === "split-thread");
-    expect(splits.map((tab) => [tab.state.instanceId, tab.state.threadId])).toEqual([["i1", "t2"], ["i1", "t3"]]);
-
-    // Deleting the conversation bound to the first split releases only that
-    // split's binding: the other split keeps its own, the main pane is untouched.
-    const firstId = splits[0]!.id;
-    const t2Body = wrapper.findAllComponents(SplitThreadTabBody).find((candidate) => candidate.props("tabId") === firstId);
-    expect(t2Body).toBeTruthy();
-    t2Body!.findComponent(ThreadPane).vm.$emit("deleted", { instanceId: "i1", threadId: "t2" });
-    await flushPromises();
-    splits = rightSidebarSession("i1:t1").tabs.filter((tab) => tab.kind === "split-thread");
-    expect(splits).toHaveLength(2);
-    expect(splits.find((tab) => tab.id === firstId)!.state).toMatchObject({ instanceId: "", threadId: "" });
-    expect(splits.find((tab) => tab.id !== firstId)!.state).toMatchObject({ instanceId: "i1", threadId: "t3" });
-    expect(wrapper.findAll(".workbench-pane")).toHaveLength(1);
-    expect(wrapper.findComponent(ThreadPane).props("scope")).toMatchObject({ instanceId: "i1", threadId: "t1" });
-    wrapper.unmount();
-  });
-
-  it("opens the conversation chosen inside a split tab in the main pane", async () => {
-    const { wrapper } = await mountShell();
-    await splitFromSidebar(wrapper, "t2");
-    const embedded = wrapper.findComponent(SplitThreadTabBody).findComponent(ThreadPane);
-    embedded.vm.$emit("open", { instanceId: "i1", threadId: "t3" });
-    await flushPromises();
-    await flushPromises();
-    expect(wrapper.findAll(".workbench-pane")).toHaveLength(1);
-    expect(wrapper.findComponent(ThreadPane).props("scope")).toMatchObject({ instanceId: "i1", threadId: "t3" });
-    wrapper.unmount();
-  });
-
   it("lists only the global file and terminal kinds in the + menu when no conversation is open", async () => {
     const { wrapper } = await mountShell({ panes: [] });
     await wrapper.get('[data-test="workbench-right-sidebar-toggle"]').trigger("click");
@@ -393,9 +260,11 @@ describe("right sidebar all-tab wiring", () => {
     const menu = wrapper.get('[data-test="right-sidebar-add-menu"]');
     expect(menu.find('[data-test="right-sidebar-add-file-browser"]').exists()).toBe(true);
     expect(menu.find('[data-test="right-sidebar-add-terminal"]').exists()).toBe(true);
-    for (const kind of ["review", "background-tasks", "side-chat", "collab", "team", "split-thread"]) {
+    for (const kind of ["review", "background-tasks", "side-chat", "team-member", "collab", "team", "split-thread"]) {
       expect(menu.find(`[data-test="right-sidebar-add-${kind}"]`).exists()).toBe(false);
     }
+    expect(menu.find('[data-test="right-sidebar-add-create-worker"]').exists()).toBe(false);
+    expect(menu.find('[data-test="right-sidebar-add-pick-member"]').exists()).toBe(false);
     wrapper.unmount();
   });
 
@@ -460,7 +329,7 @@ describe("right sidebar all-tab wiring", () => {
   it("keeps A, B and C each on their own tabs and open state across switches", async () => {
     const { wrapper } = await mountShell();
     // C was used before: it has its own Team tab and was left open.
-    addRightSidebarTab("i1:t3", "team");
+    addRightSidebarTab("i1:t3", "review");
     await flushPromises();
 
     // A: opens Files and a terminal of its own.
@@ -487,11 +356,11 @@ describe("right sidebar all-tab wiring", () => {
     await flushPromises();
     await flushPromises();
     expect(rightSidebarSession("i1:t3").open).toBe(true);
-    expect(rightSidebarSession("i1:t3").tabs.map((tab) => tab.kind)).toEqual(["team"]);
+    expect(rightSidebarSession("i1:t3").tabs.map((tab) => tab.kind)).toEqual(["review"]);
     expect((wrapper.get('[data-test="right-sidebar"]').element as HTMLElement).style.display).toBe("");
-    expect(wrapper.findAll('[data-test="right-sidebar-tab"]').map((tab) => tab.attributes("data-kind"))).toEqual(["team"]);
-    expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="team"]').attributes("aria-selected")).toBe("true");
-    expect(wrapper.find('[data-test="right-sidebar-team"]').exists()).toBe(true);
+    expect(wrapper.findAll('[data-test="right-sidebar-tab"]').map((tab) => tab.attributes("data-kind"))).toEqual(["review"]);
+    expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="review"]').attributes("aria-selected")).toBe("true");
+    expect(wrapper.find('[data-test="right-sidebar-review"]').exists()).toBe(true);
 
     // Back to A: its Files and terminal tabs are intact, and its terminal is visible again.
     await wrapper.get('[data-test="thread-row-t1"] .thread-row-main').trigger("click");
@@ -505,12 +374,12 @@ describe("right sidebar all-tab wiring", () => {
     wrapper.unmount();
   });
 
-  it("does not carry a collapsed conversation's Team tab into another conversation or resurrect a closed tab", async () => {
+  it("does not carry a collapsed conversation's member tab into another conversation or resurrect a closed tab", async () => {
     const { wrapper } = await mountShell({ attachTo: document.body });
-    await wrapper.get('[data-test="thread-team-toggle"]').trigger("click");
+    await wrapper.get('[data-test="workbench-team-toggle"]').trigger("click");
     await flushPromises();
     await flushPromises();
-    expect(rightSidebarSession("i1:t1").tabs.filter((tab) => tab.kind === "team")).toHaveLength(1);
+    expect(rightSidebarSession("i1:t1").tabs.filter((tab) => tab.kind === "team-member")).toHaveLength(1);
     await wrapper.get('[data-test="workbench-right-sidebar-toggle"]').trigger("click");
     await flushPromises();
 
@@ -520,17 +389,15 @@ describe("right sidebar all-tab wiring", () => {
     await wrapper.get('[data-test="workbench-right-sidebar-toggle"]').trigger("click");
     await flushPromises();
     expect(rightSidebarSession("i1:t2").tabs.map((tab) => tab.kind)).toEqual(["file-browser"]);
-    expect(rightSidebarSession("i1:t2").tabs.some((tab) => tab.kind === "team")).toBe(false);
+    expect(rightSidebarSession("i1:t2").tabs.some((tab) => tab.kind === "team-member")).toBe(false);
 
     await wrapper.get('[data-test="thread-row-t1"] .thread-row-main').trigger("click");
     await flushPromises();
-    expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="team"]').attributes("aria-selected")).toBe("true");
+    expect(wrapper.get('[data-test="right-sidebar-tab"][data-kind="team-member"]').attributes("aria-selected")).toBe("true");
 
-    await wrapper.get('[data-test="right-sidebar-tab"][data-kind="team"] [data-test="right-sidebar-tab-close"]').trigger("click");
+    await wrapper.get('[data-test="right-sidebar-tab"][data-kind="team-member"] [data-test="right-sidebar-tab-close"]').trigger("click");
     await flushPromises();
-    await wrapper.get('[data-test="workbench-right-sidebar-toggle"]').trigger("click");
-    await flushPromises();
-    expect(rightSidebarSession("i1:t1").tabs.some((tab) => tab.kind === "team")).toBe(false);
+    expect(rightSidebarSession("i1:t1").tabs.some((tab) => tab.kind === "team-member")).toBe(false);
     wrapper.unmount();
   });
 });

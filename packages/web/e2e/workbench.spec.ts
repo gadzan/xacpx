@@ -175,17 +175,17 @@ test("creates a Group from the visual Bot picker with the recommended defaults",
   });
 });
 
-test("switches machine, agent and model without disturbing the split tab", async ({ page, hub }) => {
-  test.skip(isMobile(), "the split workbench is a desktop interaction");
+test("switches machine, agent and model without disturbing the open member tab", async ({ page, hub }) => {
+  test.skip(isMobile(), "the member tab is a desktop interaction");
   await boot(page);
   await openThread(page, "t1");
-  await revealThread(page, "t2");
-  const secondRow = page.getByTestId("thread-row-t2");
+  await revealThread(page, "t3");
+  const secondRow = page.getByTestId("thread-row-t3");
   await secondRow.hover();
   await secondRow.getByTestId("thread-row-menu").click();
   await secondRow.getByTestId("thread-row-menu-panel").getByTestId("thread-split").click();
-  // Desktop "open beside" binds the conversation into its own right-sidebar tab.
-  const splitTab = page.getByTestId("right-sidebar-split-thread");
+  // Desktop "open beside" attaches the conversation as a real transparent-team member tab.
+  const splitTab = page.getByTestId("right-sidebar-team-member");
   await expect(splitTab).toBeVisible();
   await expect(splitTab).toContainText("Review the diff");
 
@@ -208,7 +208,7 @@ test("switches machine, agent and model without disturbing the split tab", async
     target: { agent: "claude", model: "fast", effort: "high", executionInstanceId: "remote-1" },
   });
   await expect(splitTab).toContainText("Review the diff");
-  await expect(splitTab.getByTestId("thread-switch-trigger")).not.toContainText("claude");
+  await expect(splitTab.getByTestId("team-member-name")).toContainText("Review the diff");
 });
 
 test("answers a permission with the canonical ACP decision", async ({ page, hub }) => {
@@ -381,7 +381,7 @@ test("opens the phone home as the full conversation list under one glass bar", a
   await expect(page.getByTestId("mobile-home-brand")).toBeVisible();
 });
 
-test("mobile bar floats with symmetric conversation chrome and thumb-sized rows", async ({ page, hub }) => {
+test("mobile bar floats with thumb-sized conversation chrome and rows", async ({ page, hub }) => {
   test.skip(!isMobile(), "phone-specific layout");
   await boot(page);
   await page.getByTestId("thread-row-t1").locator(".thread-row-main").click();
@@ -394,21 +394,29 @@ test("mobile bar floats with symmetric conversation chrome and thumb-sized rows"
   expect(barBox!.y).toBe(0);
   expect(barBox!.x).toBe(0);
   expect(barBox!.width).toBe(page.viewportSize()!.width);
-  expect(await bar.locator("button").count()).toBe(3);
+  expect(await bar.locator("button").count()).toBe(4);
+  expect(await bar.getByTestId("mobile-team-open").count()).toBe(1);
   expect(await bar.getByTestId("workbench-command-open").count()).toBe(0);
   expect(await bar.getByTestId("workbench-inbox-open").count()).toBe(0);
   expect(await bar.getByTestId("workbench-sidebar-toggle").count()).toBe(0);
 
   const backBox = await page.getByTestId("mobile-back").boundingBox();
   const titleBox = await page.getByTestId("mobile-session-title").boundingBox();
+  const teamBox = await page.getByTestId("mobile-team-open").boundingBox();
   const moreBox = await page.getByTestId("mobile-more").boundingBox();
   expect(backBox!.width).toBeGreaterThanOrEqual(44);
   expect(backBox!.height).toBeGreaterThanOrEqual(44);
+  expect(teamBox!.width).toBeGreaterThanOrEqual(44);
+  expect(teamBox!.height).toBeGreaterThanOrEqual(44);
   expect(moreBox!.width).toBeGreaterThanOrEqual(44);
   expect(moreBox!.height).toBeGreaterThanOrEqual(44);
-  const leftGap = titleBox!.x - barBox!.x;
-  const rightGap = barBox!.x + barBox!.width - (titleBox!.x + titleBox!.width);
-  expect(Math.abs(leftGap - rightGap)).toBeLessThanOrEqual(4);
+  // Four thumb-sized controls: back, title, team, more. None overlaps and
+  // the title keeps the room left between the two trailing actions.
+  expect(backBox!.x + backBox!.width).toBeLessThanOrEqual(titleBox!.x);
+  expect(titleBox!.x + titleBox!.width).toBeLessThanOrEqual(teamBox!.x);
+  expect(teamBox!.x + teamBox!.width).toBeLessThanOrEqual(moreBox!.x);
+  expect(moreBox!.x + moreBox!.width).toBeLessThanOrEqual(barBox!.x + barBox!.width);
+  expect(titleBox!.width).toBeGreaterThanOrEqual(120);
 
   const mainInset = await page.locator(".workbench-main").evaluate((element) => parseFloat(getComputedStyle(element).paddingTop));
   expect(mainInset).toBe(0);
@@ -480,29 +488,69 @@ test("scrolls the phone home under the floating glass bar", async ({ page }) => 
   expect(rowBox!.y).toBeLessThan(barBox!.y + barBox!.height);
 });
 
-test("keeps the split title capsule symmetric with a compact page label", async ({ page }) => {
+test("opens a split conversation as a full-screen mobile member layer", async ({ page }) => {
   test.skip(!isMobile(), "phone-specific layout");
   await boot(page);
   await page.getByTestId("thread-row-t1").locator(".thread-row-main").click();
   await expect(page.getByTestId("thread-title")).toHaveText("Ship the release");
 
   await showSidebar(page);
-  await revealThread(page, "t2");
-  const secondRow = page.getByTestId("thread-row-t2");
+  await revealThread(page, "t3");
+  const secondRow = page.getByTestId("thread-row-t3");
   await secondRow.getByTestId("thread-row-menu").click();
   await secondRow.getByTestId("thread-row-menu-panel").getByTestId("thread-split").click();
-  await expect(page.locator(".workbench-panes")).toHaveClass(/has-pages/);
+  const layer = page.getByTestId("mobile-team-layer");
+  await expect(layer).toBeVisible();
+  await expect(layer.getByTestId("mobile-team-title")).toContainText("Review the diff");
+  await expect(layer.getByTestId("mobile-team-more")).toBeVisible();
+  const overflow = await layer.evaluate((element) => element.scrollWidth - element.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(1);
+});
 
-  const host = page.getByTestId("workbench-sidebar-host");
-  if ((await host.getAttribute("class"))?.includes("is-open")) await page.keyboard.press("Escape");
-  await expect(page.getByTestId("mobile-session-title").getByTestId("mobile-session-page")).toContainText("/ 2");
+test("creates a worker, dispatches a Lead mention, and confirms stopping a running member before detach", async ({ page, hub }) => {
+  await boot(page);
+  await openThread(page, "t1");
 
-  const barBox = await page.getByTestId("mobile-session-bar").boundingBox();
-  const titleBox = await page.getByTestId("mobile-session-title").boundingBox();
-  expect(titleBox).not.toBeNull();
-  const leftGap = titleBox!.x - barBox!.x;
-  const rightGap = barBox!.x + barBox!.width - (titleBox!.x + titleBox!.width);
-  expect(Math.abs(leftGap - rightGap)).toBeLessThanOrEqual(2);
+  if (isMobile()) {
+    await page.getByTestId(isMobile() ? "mobile-team-open" : "workbench-team-toggle").click();
+    await expect(page.getByTestId("mobile-team-layer")).toBeVisible();
+    await page.getByTestId("mobile-team-create-worker").click();
+    await expect.poll(() => hasCall(hub, "team.members.create")).toBe(true);
+    await expect(page.getByTestId("mobile-team-title")).toContainText("Worker");
+    await page.getByTestId("mobile-team-back").click();
+    await expect(page.getByTestId("mobile-team-layer")).toHaveCount(0);
+  } else {
+    await page.getByTestId(isMobile() ? "mobile-team-open" : "workbench-team-toggle").click();
+    await expect(page.getByTestId("right-sidebar-empty-create-worker")).toBeVisible();
+    await page.getByTestId("right-sidebar-empty-create-worker").click();
+    await expect.poll(() => hasCall(hub, "team.members.create")).toBe(true);
+    await expect(page.getByTestId("right-sidebar-team-member")).toContainText("Worker");
+  }
+
+  const leadPane = page.getByTestId("workbench-pane-0");
+  const composer = leadPane.getByTestId("thread-composer-text");
+  await composer.fill("@Worker inspect the diff");
+  await page.keyboard.press("Escape");
+  await leadPane.getByTestId("thread-composer-send").click();
+  await expect.poll(() => hasCall(hub, "team.members.dispatch")).toBe(true);
+  const leadTimeline = leadPane.getByTestId("thread-timeline");
+  await expect(leadTimeline.getByTestId("team-dispatch-receipt")).toContainText("Worker");
+  await expect(leadTimeline.getByTestId("team-dispatch-receipt")).toContainText("inspect the diff");
+
+  if (isMobile()) {
+    await page.getByTestId(isMobile() ? "mobile-team-open" : "workbench-team-toggle").click();
+    await expect(page.getByTestId("mobile-team-layer")).toBeVisible();
+    await page.getByTestId("mobile-team-more").click();
+    await page.getByTestId("mobile-team-detach").click();
+    const dialog = page.getByTestId("team-member-detach-dialog");
+    await expect(dialog).toBeVisible();
+    await page.getByTestId("team-member-detach-stop").click();
+    await expect.poll(() => hasCall(hub, "team.members.detach")).toBe(true);
+    expect(hub.calls.find((call) => call.name === "team.members.detach")?.input).toMatchObject({
+      stopActiveTurn: true,
+    });
+    await expect(dialog).toHaveCount(0);
+  }
 });
 
 test.describe("wide touch screens", () => {

@@ -39,7 +39,7 @@ export interface RunReceiptTaskScope {
   workspaceId: string;
 }
 
-/** Host-injected task identity check, used when the team block is unavailable. */
+/** Host-injected task identity check for verified goal runs. */
 export type RunReceiptTaskVerifier = (input: {
   instanceId: string;
   goalId: string;

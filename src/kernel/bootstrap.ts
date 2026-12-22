@@ -16,7 +16,6 @@ import type { EngineSessionInput } from "../bridge/engine/runtime-engine-contrac
 import type { DesktopHost } from "./plugins/desktop-plugin";
 import type { SettingsStore } from "./plugins/settings-plugin";
 import type { RuntimeServiceOptions } from "./runtime-service";
-import { TeamPlanCoordinator, type TeamPlanHostOptions } from "./team-plan-host";
 import { AutoUpdateService, autoUpdateResultFilePath, type AutoUpdateServiceDeps } from "../updater/auto-update-service.js";
 import { Context, type XacpxKernel } from "./context";
 import { createXacpxKernel } from "./index";
@@ -31,7 +30,6 @@ import { officialCapabilityPluginDefinitions } from "./plugins/capabilities/inde
 import { officialWave3PluginDefinitions } from "./plugins/wave3/index";
 import { officialWave4PluginDefinitions } from "./plugins/wave4/index";
 import { officialWave17PluginDefinitions } from "./plugins/wave17/index";
-import { officialTeamPluginDefinitions } from "./plugins/team/index";
 import { officialRunReceiptsPluginDefinitions } from "./plugins/run-receipts/index";
 import { officialWave19AgentNetPluginDefinitions } from "./plugins/wave19-agent-net/index";
 import { officialWave19RemoteControlPluginDefinitions } from "./plugins/wave19-remote-control/index";
@@ -48,6 +46,7 @@ import type { DbService } from "../threads/db";
 import type { KernelPluginDefinition } from "./plugin-host";
 import { DbPlugin } from "../threads/plugin/db-plugin";
 import { ThreadsPlugin, type ThreadsPluginConfig } from "../threads/plugin/threads-plugin";
+import { TeamService } from "./team/team-service";
 import { CommandsPlugin, type CommandsPluginOptions } from "./commands-plugin";
 import {
   ChannelBridge,
@@ -72,13 +71,6 @@ export interface BootXacpxKernelOptions {
   /** Defaults to `<stateDir>/xacpx.sqlite`; tests pass `:memory:`. */
   dbPath?: string;
   runtime?: RuntimeServiceOptions;
-  /**
-   * Minimal host-only team Lead selection for the restricted plan tool. Absent
-   * means no execution is designated and no session receives the tool.
-   */
-  teamPlan?: TeamPlanHostOptions;
-  /** Team execution wiring; a newly recorded batch auto-advances unless disabled. */
-  teamExecution?: { autoExecute?: boolean };
   /** Test/host seam for cold model discovery; production uses the native ACP inspector. */
   capabilityProbe?: (input: AgentCapabilityProbeRequest) => Promise<AgentCapabilityProbeResult>;
   config?: AppConfig;
@@ -459,7 +451,6 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
     storage: { rootDir: join(stateDir, "plugin-data"), ephemeral: dbPath === ":memory:" },
     setup: async (ctx: Context) => {
       await ctx.plugin(DbPlugin, { path: dbPath });
-      new TeamPlanCoordinator(ctx, options.teamPlan ?? {});
       await ctx.plugin(ThreadsPlugin, {
         instanceId: currentInstanceId,
         getInstanceId: () => currentInstanceId,
@@ -468,6 +459,10 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         dedicatedWorkspaceRoot: managedBotWorkspaceRoot(stateDir),
         ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
         ...(options.getRemoteTransport ? { getRemoteTransport: options.getRemoteTransport } : {}),
+      });
+      await ctx.plugin(TeamService, {
+        getInstanceId: () => currentInstanceId,
+        ...(config ? { config } : {}),
       });
       await ctx.plugin(kernelExtensionsPlugin, {});
       const schedulerOptions: SchedulerPluginOptions | undefined = options.schedulerPlugin === false
@@ -497,12 +492,6 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           ...(autoUpdateService ? { autoUpdateService } : {}),
         }),
         ...officialWave17PluginDefinitions({ getInstanceId: () => currentInstanceId, stateDir }),
-        ...officialTeamPluginDefinitions({
-          getInstanceId: () => currentInstanceId,
-          ...(options.teamExecution?.autoExecute !== undefined
-            ? { autoExecute: options.teamExecution.autoExecute }
-            : {}),
-        }),
         ...officialRunReceiptsPluginDefinitions({
           getInstanceId: () => currentInstanceId,
           ...(options.runReceipts?.provider ? { provider: options.runReceipts.provider } : {}),

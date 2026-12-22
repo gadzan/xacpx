@@ -122,3 +122,9 @@ Inbound text is offered to the kernel command registry first; otherwise it becom
 - [Runtime queue](./runtime-queue.md)
 - [Code Wiki](./code-wiki.md)
 - [Plugin development](./plugin-development.md)
+
+## Transparent team dispatch
+
+Team collaboration uses the core `team` Cordis service (`src/kernel/team/team-service.ts`) and six schema-typed RPCs, without a team plugin, plan/role DAG, or hidden internal execution threads. A local Lead thread owns a membership list of real visible threads: `team.members.create` creates a worker `session` thread in the Lead workspace, while `team.members.attach` links an existing local `session` or `direct` conversation that is not already bound to another Lead; `team.members.detach` removes only the membership and never deletes the conversation or history.
+
+`team.members.dispatch` sends one directed message to one or more member threads (idempotent per `requestId`) and writes a single annotated Lead `message` event (`metadata.source = "team-dispatch"`, `metadata.teamDispatchIds`) so the timeline can anchor inline dispatch receipts. Member replies carry `metadata.speaker` and render as speaker-attributed member messages rather than the user's own bubble. Dispatch receipts use the `delivered`, `running`, `needs_approval`, `completed`, `failed`, and `stopped` statuses per member and turn, update in place, and are emitted on the Lead thread as `thread.event` lifecycle events whose `payload.action` is `team.dispatch.updated`; they are also read through `team.dispatches.list`. A local Lead ACP session with unrestricted `approve-all` permission and advertised HTTP MCP support receives the host-owned loopback `team` MCP server exposing `list_members`, `create_worker`, `attach_partner`, `send_to_member`, and `read_member`; caller identity comes only from the host binding.

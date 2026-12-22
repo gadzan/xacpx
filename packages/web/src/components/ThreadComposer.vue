@@ -91,12 +91,16 @@ const props = defineProps<{
   /** Addressable conversations for `@`. The pane passes them explicitly; a
    *  standalone mount derives them from the store when a scope is given. */
   peers?: readonly CompletionPeer[];
+  /** Members of the Lead's transparent team; offered first when typing @. */
+  teamMembers?: readonly CompletionMember[];
   queue?: readonly WorkItem[];
   queuePaused?: boolean;
   events?: readonly ThreadEvent[];
   usage?: UsageSnapshot | null;
   usageSource?: UsageSource;
   switchTarget?: ThreadSwitchTarget | null;
+  /** Optional pre-send validation; returning false keeps the draft and attachments. */
+  beforeSend?: (payload: ThreadComposerPayload) => boolean;
   /** Test/embed override; the workbench host registry is used by default. */
   completionRegistry?: CompletionRegistry;
 }>();
@@ -318,6 +322,7 @@ const completionContext = computed<CompletionContext>(() => {
     commands: allCommands.value,
     members: completionMembers.value,
     peers: completionPeers.value,
+    teamMembers: [...(props.teamMembers ?? [])],
   };
 });
 
@@ -513,7 +518,7 @@ function onCompositionEnd(): void {
 watch(() => completionRegistry.revision.value, () => {
   if (completion.value || activeCompletionQuery.value) scheduleCompletion();
 });
-watch([allCommands, completionMembers, completionPeers, slashCatalogLoading], () => {
+watch([allCommands, completionMembers, completionPeers, () => props.teamMembers, slashCatalogLoading], () => {
   if (completion.value || activeCompletionQuery.value) scheduleCompletion();
 });
 
@@ -942,6 +947,12 @@ function submit(): void {
   }
   const value = composeTextWithPastedSnippets(text.value, pastedSnippets.value);
   const sending = readyAttachments.value;
+  const payload: ThreadComposerPayload = {
+    text: value,
+    ...(mentionsFromText(value) ? { mentions: mentionsFromText(value) } : {}),
+    ...(sending.length ? { attachments: sending } : {}),
+  };
+  if (props.beforeSend && !props.beforeSend(payload)) return;
   text.value = "";
   pastedSnippets.value = [];
   void nextTick(applyHeight);
@@ -958,11 +969,7 @@ function submit(): void {
   history.value = appendComposerHistory(history.value, value);
   writeComposerHistory(namespace.value, props.draftKey, history.value);
   resetHistoryTraversal();
-  emit("send", {
-    text: value,
-    ...(mentionsFromText(value) ? { mentions: mentionsFromText(value) } : {}),
-    ...(sending.length ? { attachments: sending } : {}),
-  });
+  emit("send", payload);
 }
 
 /** Append `@handle ` at the end and keep the caret there. Used by the group
@@ -1919,9 +1926,11 @@ onBeforeUnmount(() => {
 }
 .thread-composer-inner {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.5rem;
   width: 100%;
   max-width: 48rem;
+  min-width: 0;
   margin: 0 auto;
 }
 .thread-composer.is-dragging .thread-composer-surface,
@@ -1945,7 +1954,9 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  width: 100%;
   min-width: 0;
+  max-width: 100%;
 }
 .thread-composer-surface.is-editing-queue {
   border-color: color-mix(in srgb, var(--accent) 45%, var(--hairline));
@@ -2102,6 +2113,8 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.25rem;
+  min-width: 0;
+  max-width: 100%;
   max-height: 10rem;
   padding: 0.125rem 0.5rem 0.5rem;
   opacity: 1;

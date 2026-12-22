@@ -705,17 +705,20 @@ export class ThreadRpcHandlers {
     return { paused: input.paused, items: items.slice(0, 200).map((entry) => toRpcWorkItem(entry, entry.attemptGeneration)) };
   }
   private async cancelQueueItem(input: CoreRpcInput<"turns.queue.cancel">): Promise<CoreRpcOutput<"turns.queue.cancel">> {
-    this.requireThread(input.threadId, input.instanceId);
-    this.deps.db.transaction((db) => {
-      const item = db.get<{ id: string; turn_id: string; status: string }>(
-        "SELECT id, turn_id, status FROM work_items WHERE id = ? AND thread_id = ?",
+    const thread = this.requireThread(input.threadId, input.instanceId);
+    const outcome = this.deps.db.transaction((db) => {
+      const item = db.get<{ id: string; turn_id: string; status: string; member_id: string }>(
+        "SELECT id, turn_id, status, member_id FROM work_items WHERE id = ? AND thread_id = ?",
         [input.queueItemId, input.threadId],
       );
       if (!item) throw new RpcError("not-found", "queue item not found");
-      const attempt = db.get<{ status: string }>("SELECT status FROM attempts WHERE work_item_id = ? ORDER BY created_at DESC, id DESC LIMIT 1", [item.id]);
+      const attempt = db.get<{ id: string; status: string; generation: number }>(
+        "SELECT id, status, generation FROM attempts WHERE work_item_id = ? ORDER BY created_at DESC, id DESC LIMIT 1",
+        [item.id],
+      );
       if (item.status === "running" || attempt?.status === "started") throw new RpcError("conflict", "running work cannot be cancelled from the queue");
       if (item.status === "completed" || item.status === "failed" || item.status === "cancelled" || item.status === "indeterminate") {
-        return;
+        return undefined;
       }
       const timestamp = now();
       db.run("UPDATE attempts SET status = 'cancelled', owner_id = NULL, lease_expires_at = NULL, updated_at = ? WHERE work_item_id = ? AND status IN ('pending', 'claimed')", [timestamp, item.id]);
@@ -730,7 +733,7 @@ export class ThreadRpcHandlers {
         assertTurnTransition(foundTurn.status, turnStatus);
         db.run("UPDATE turns SET status = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND status = ?", [turnStatus, timestamp, foundTurn.id, foundTurn.status]);
       }
-      appendEvent(db, input.threadId, {
+      const emitted = appendEvent(db, input.threadId, {
         turnId: item.turn_id,
         workItemId: item.id,
         kind: "turn.queue.cancelled",
@@ -745,7 +748,31 @@ export class ThreadRpcHandlers {
       if (!remaining || Number(remaining.count) === 0) {
         db.run("UPDATE threads SET queue_paused = 0 WHERE id = ? AND queue_paused = 1", [input.threadId]);
       }
-    });
+      return {
+        emitted,
+        scope: {
+          threadId: input.threadId,
+          turnId: item.turn_id,
+          workItemId: item.id,
+          memberId: item.member_id,
+          clearEpoch: foundTurn?.clearEpoch ?? thread.clearEpoch,
+          attemptId: attempt?.id ?? "",
+          attemptGeneration: attempt?.generation ?? 0,
+        },
+      };
+    }, "immediate");
+    if (!outcome) return { ok: true };
+    this.emitEvent(thread, outcome.emitted);
+    this.deps.scheduler?.kick();
+    try {
+      if (this.deps.scheduler) {
+        await this.deps.scheduler.notifyWorkItemCancelled(outcome.scope);
+      } else {
+        await this.deps.ctx.parallel("thread/work-item.settled", { ...outcome.scope, status: "cancelled" });
+      }
+    } catch (error) {
+      this.deps.ctx.logger.debug(error);
+    }
     return { ok: true };
   }
   private editQueueItem(input: CoreRpcInput<"turns.queue.edit">): CoreRpcOutput<"turns.queue.edit"> {

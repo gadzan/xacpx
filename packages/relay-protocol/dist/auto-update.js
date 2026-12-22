@@ -103,11 +103,11 @@ function getAutoUpdateBlockReason(input) {
   return null;
 }
 export {
-  parseAutoUpdateWindow,
-  isNewerRelease,
-  isHourInAutoUpdateWindow,
-  getAutoUpdateBlockReason,
-  classifyUpdateRuntime,
+  AUTO_UPDATE_BACKOFF_FAILURE_THRESHOLD,
   AUTO_UPDATE_DEFAULT_QUIET_PERIOD_SECONDS,
-  AUTO_UPDATE_BACKOFF_FAILURE_THRESHOLD
+  classifyUpdateRuntime,
+  getAutoUpdateBlockReason,
+  isHourInAutoUpdateWindow,
+  isNewerRelease,
+  parseAutoUpdateWindow
 };

@@ -99,6 +99,8 @@ export interface InteractionPayload {
    *  opened before this field existed), which is not the same as an explicit
    *  empty array. `cancel` is the client's own dismissal and is never here. */
   availableOutcomes?: OfferedPermissionOutcome[];
+  /** Host-authoritative team member marker; suppresses ordinary member toasts. */
+  teamMember?: boolean;
 }
 
 /** Offered decisions only — `cancel` dismisses the request instead of deciding it. */
@@ -110,6 +112,7 @@ export function toRpcInteraction(value: InteractionPayload): RpcInteraction {
     ...(value.turnId ? { turnId: value.turnId } : {}), ...(value.workItemId ? { workItemId: value.workItemId } : {}),
     kind: value.kind, status: value.status, prompt: value.prompt,
     ...(value.availableOutcomes ? { availableOutcomes: value.availableOutcomes } : {}),
+    ...(value.teamMember ? { teamMember: true } : {}),
     ...(value.answer !== undefined ? { answer: value.answer as never } : {}), createdAt: value.createdAt,
     ...(value.expiresAt ? { expiresAt: value.expiresAt } : {}),
   };

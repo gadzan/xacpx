@@ -317,17 +317,15 @@ describe("ThreadHeader without the retired collaboration entry", () => {
     wrapper.unmount();
   });
 
-  it("reflects default-ready Team on the header pill and never shows Collab", async () => {
+  it("keeps the retired Team mode pill and Collab entry out of the header", async () => {
     const fake = fakeClient({ "threads.list": () => ({ items: [] }) });
     const store = createThreadEngine(fake.client);
     const thread = makeThread({ id: "t-self", kind: "direct", title: "Me" });
     const wrapper = mount(ThreadHeader, {
-      props: { scope, store, thread, adapter: adapterFor("direct"), locale: "en", teamAvailable: true },
+      props: { scope, store, thread, adapter: adapterFor("direct"), locale: "en" },
     });
     await flushPromises();
-    const pill = wrapper.get('[data-test="thread-team-toggle"]');
-    expect(pill.attributes("aria-pressed")).toBe("true");
-    expect(pill.attributes("data-team-mode")).toBe("ready");
+    expect(wrapper.find('[data-test="thread-team-toggle"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="thread-collab-open"]').exists()).toBe(false);
     wrapper.unmount();
   });

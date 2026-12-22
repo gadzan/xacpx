@@ -37,7 +37,7 @@ Every call uses one request and one response:
 
 Paged results use `{ items, nextCursor? }`; timeline results use `{ events, nextSeq?, hasMore, clearEpoch, revision }`.
 
-## 3. The 44 core RPCs
+## 3. The 56 core RPCs
 
 ### 3.1 Threads (10)
 
@@ -56,17 +56,23 @@ Paged results use `{ items, nextCursor? }`; timeline results use `{ events, next
 
 `switchTarget` rules: a model or effort change keeps the current execution machine; an explicit switch back to the owner sends `executionInstanceId = ownerInstanceId`; New Session / New Bot on this machine may omit it.
 
-### 3.2 Turns (7)
+### 3.2 Turns (13)
 
-| RPC | Input (essentials) | Output / behavior |
+| RPC | Input | Output |
 |---|---|---|
-| `turns.send` | `threadId`, `text`, `attachments?`, `mentions?`, `target?`, `requestId` | Accepts a Turn, creates the user event, returns `{ turn, event }` |
-| `turns.cancel` | `runId` or `requestId` | Cancels the active Turn; running queue work is not cancelled here |
-| `turns.queue.list` | `threadId` | WorkItems that have not started |
-| `turns.queue.cancel` | `queueItemId` | Cancels a queued item; a running item fails with `conflict` |
-| `turns.runs.list` | `threadId`, `cursor?`, `limit?` | Paged Turn/run history |
-| `turns.runs.get` | `runId` | `{ turn, workItems, attempts }` |
-| `turns.trace.get` | `runId`, `cursor?`, `limit?` | Trace events plus `recordingState` and an optional completeness reason |
+| `turns.send` | `instanceId`, `threadId`, `text`, `requestId`, `attachments?`, `mentions?`, `target?` | Accepts a Turn, creates the user event, returns `{ turn, event }` |
+| `turns.cancel` | `instanceId`, `threadId`, `runId?`, `requestId?` | Cancels the active Turn; running queue work is not cancelled here |
+| `turns.compact` | `instanceId`, `threadId` | Compacts the thread context; returns `{ compacted: true, usage? }` |
+| `turns.compact.status` | `instanceId`, `threadId` | Reports whether compaction is available and the reason when unavailable |
+| `turns.queue.list` | `instanceId`, `threadId` | WorkItems that have not started, plus `paused` when set |
+| `turns.queue.pause` | `instanceId`, `threadId`, `paused` | Pauses or resumes the queue; returns `{ paused, items }` |
+| `turns.queue.cancel` | `instanceId`, `threadId`, `queueItemId` | Cancels a queued item; a running item fails with `conflict` |
+| `turns.queue.move` | `instanceId`, `threadId`, `queueItemId`, `targetIndex` | Reorders a queued item; returns the updated `{ items }` |
+| `turns.queue.merge` | `instanceId`, `threadId`, `queueItemIds` (2–20) | Merges queued items into one kept item; returns `{ keptQueueItemId, keptTurnId, text, revision, items }` |
+| `turns.queue.edit` | `instanceId`, `threadId`, `queueItemId`, `text`, `requestId?` | Rewrites a queued item's text; idempotent per `requestId`, returns `{ ok: true, turnId, queueItemId, text, revision, event? }` |
+| `turns.runs.list` | `instanceId`, `threadId`, `cursor?`, `limit?` | Paged Turn/run history |
+| `turns.runs.get` | `instanceId`, `threadId`, `runId` | `{ turn, workItems, attempts }` |
+| `turns.trace.get` | `instanceId`, `threadId`, `runId`, `memberTurnId?`, `attempt?`, `cursor?`, `limit?` | Trace events plus `recordingState` and an optional completeness reason |
 
 `turns.send` is the only way a message becomes work. It routes through `thread/turn.before`, creates WorkItems, and lets `TurnScheduler` claim a lease.
 
@@ -129,7 +135,20 @@ Enums: `routing` is `lead | automatic | manual`; `collaboration` is `none | roun
 
 Terminal output and desktop frames arrive on realtime streams, not as RPC responses.
 
-### 3.9 Plugins and settings (4)
+### 3.9 Team (6)
+
+| RPC | Input | Output |
+|---|---|---|
+| `team.members.list` | `instanceId`, `leadThreadId` | `{ members, dispatches }` for one local Lead thread |
+| `team.members.create` | `instanceId`, `leadThreadId`, `label?`, `agent?`, `model?`, `effort?` | Creates a visible worker session thread in the Lead workspace and adds it |
+| `team.members.attach` | `instanceId`, `leadThreadId`, `memberThreadId`, `label?` | Attaches an existing local session/direct conversation; refuses a thread bound to another Lead |
+| `team.members.detach` | `instanceId`, `leadThreadId`, `memberThreadId`, `stopActiveTurn?` | Removes membership only; conversation and history stay |
+| `team.members.dispatch` | `instanceId`, `leadThreadId`, `memberThreadIds`, `text`, `requestId` | Creates or replays directed dispatch receipts; idempotent per `(instanceId, requestId)`, writes one annotated Lead `message` event per new request |
+| `team.dispatches.list` | `instanceId`, `leadThreadId`, `limit?` | Recent dispatch receipts for the Lead thread |
+
+Team state belongs to the core `team` Cordis service (`src/kernel/team/team-service.ts`); there is no team plugin or hidden internal execution thread. Worker members are real visible `session` threads; attached partners are existing local `session` or `direct` conversations. Dispatch receipts update in place and are emitted on the Lead thread as `thread.event` lifecycle events whose `payload.action` is `team.dispatch.updated`.
+
+### 3.10 Plugins and settings (4)
 
 | RPC | Input | Output |
 |---|---|---|
@@ -152,7 +171,7 @@ Auth is token/cookie based. On Relay, the account scope is resolved from the ses
 
 | Event | Meaning |
 |---|---|
-| `thread.event` | A new timeline event for a Thread |
+| `thread.event` | A new timeline event for a Thread; team dispatch receipt changes are lifecycle events with `payload.action = "team.dispatch.updated"` |
 | `interaction.updated` | Permission/elicitation state changed |
 | `runtime.status` | Instance presence, health, or connector state |
 | `terminal.output` | Terminal bytes/replay chunks |

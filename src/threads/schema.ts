@@ -118,6 +118,44 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS idx_events_turn ON events(turn_id, seq);
 
+CREATE TABLE IF NOT EXISTS team_members (
+  id TEXT PRIMARY KEY,
+  instance_id TEXT NOT NULL,
+  lead_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  member_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK(kind IN ('worker', 'partner')),
+  label TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(member_thread_id),
+  UNIQUE(lead_thread_id, member_thread_id)
+);
+CREATE INDEX IF NOT EXISTS idx_team_members_lead ON team_members(lead_thread_id, created_at, id);
+
+CREATE TABLE IF NOT EXISTS team_dispatches (
+  id TEXT PRIMARY KEY,
+  instance_id TEXT NOT NULL,
+  lead_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  member_thread_id TEXT NOT NULL,
+  source TEXT NOT NULL CHECK(source IN ('user_mention', 'lead_tool')),
+  lead_turn_id TEXT,
+  member_turn_id TEXT,
+  request_id TEXT NOT NULL,
+  request_fingerprint TEXT NOT NULL,
+  delivery_request_id TEXT NOT NULL UNIQUE,
+  prompt_preview TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('delivered', 'running', 'needs_approval', 'completed', 'failed', 'stopped')),
+  result_summary TEXT,
+  error TEXT,
+  reply_delivered_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(lead_thread_id, request_id, member_thread_id)
+);
+CREATE INDEX IF NOT EXISTS idx_team_dispatches_lead ON team_dispatches(lead_thread_id, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_team_dispatches_member_turn ON team_dispatches(member_turn_id);
+CREATE INDEX IF NOT EXISTS idx_team_dispatches_member_thread ON team_dispatches(member_thread_id);
+
 CREATE TABLE IF NOT EXISTS receipts (
   scope TEXT NOT NULL,
   source TEXT NOT NULL,

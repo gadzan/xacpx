@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, type Component } from "vue";
 import { useI18n } from "vue-i18n";
-import { Activity, Archive, ArchiveRestore, Copy, Download, GitBranch, GitFork, MessagesSquare, MoreHorizontal, RotateCcw, Settings2, Trash2, Users, UsersRound } from "lucide-vue-next";
+import { Activity, Archive, ArchiveRestore, Copy, Download, GitBranch, GitFork, MessagesSquare, MoreHorizontal, RotateCcw, Settings2, Trash2, Users } from "lucide-vue-next";
 import AgentIcon from "../components/AgentIcon.vue";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 
@@ -21,7 +21,6 @@ import GroupAvatarStack, { type AvatarMember } from "../components/GroupAvatarSt
 import type { BotAvatarConfig } from "../lib/bot-avatar/types";
 import type { UsageSnapshot } from "../lib/turn-parts";
 import type { UsageSource } from "../components/usage-state";
-import { teamModeEnabled } from "./team-model";
 
 const props = defineProps<{
   scope: ThreadScope;
@@ -44,8 +43,6 @@ const props = defineProps<{
   groupTopic?: boolean;
   /** A Topic whose parent kind is still being resolved keeps its group entries hidden. */
   groupUnknown?: boolean;
-  /** Confirmed `plugin-team-mode` availability on this instance; hidden until true. */
-  teamAvailable?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -64,7 +61,6 @@ const emit = defineEmits<{
   roundtable: [];
   trace: [];
   usage: [];
-  team: [];
   "export-markdown": [];
   "copy-markdown": [];
 }>();
@@ -102,7 +98,6 @@ const agentDriver = computed(() => {
   return explicit || props.store.driverForThread(props.thread, props.scope.instanceId) || "";
 });
 const canDelete = computed(() => kind.value === "topic" || kind.value === "session");
-const teamModeOn = computed(() => teamModeEnabled(props.thread));
 const { t: i18nT } = useI18n();
 
 interface MenuItem {
@@ -127,9 +122,6 @@ const toolItems = computed<MenuItem[]>(() => {
   }
   if (adapter.value.capabilities.fork) {
     items.push({ id: "fork", testId: "thread-fork", label: copy("Fork conversation", "分叉会话"), icon: GitFork, run: () => emit("fork") });
-  }
-  if (props.thread && props.teamAvailable) {
-    items.push({ id: "team", testId: "thread-team-open", label: copy("Team", "团队"), icon: UsersRound, run: () => emit("team") });
   }
   if (props.thread) {
     items.push({ id: "export-markdown", testId: "thread-export-markdown", label: t("exportMarkdown"), icon: Download, run: () => emit("export-markdown") });
@@ -405,18 +397,6 @@ const overrideContextKey = computed(() => [
             :title="copy('Group settings', '群设置')"
             @click="emit('policy')"
           ><Settings2 :size="15" aria-hidden="true" /></button>
-          <button
-            v-if="teamAvailable && thread"
-            type="button"
-            class="thread-header-pill thread-team-pill"
-            :class="{ 'is-active': teamModeOn }"
-            data-test="thread-team-toggle"
-            :data-team-mode="teamModeOn ? 'ready' : 'off'"
-            :aria-label="copy('Team', '团队')"
-            :title="teamModeOn ? copy('Team · Ready', '团队 · 就绪') : copy('Team · Off', '团队 · 已退出')"
-            :aria-pressed="teamModeOn"
-            @click="emit('team')"
-          ><UsersRound :size="15" aria-hidden="true" /></button>
           <button
             ref="moreTrigger"
             type="button"

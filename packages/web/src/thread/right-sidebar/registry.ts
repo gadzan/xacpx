@@ -1,4 +1,4 @@
-import { Columns2, FileDiff, Files, ListChecks, MessagesSquare, TerminalSquare, UsersRound } from "lucide-vue-next";
+import { FileDiff, Files, Home, ListChecks, MessagesSquare, TerminalSquare, UsersRound } from "lucide-vue-next";
 import type { RightSidebarTabKind, RightSidebarTabKindMeta } from "./types";
 
 const kinds = new Map<RightSidebarTabKind, RightSidebarTabKindMeta>();
@@ -30,6 +30,7 @@ registerTabKind({
   order: 10,
   singleton: true,
   enabled: true,
+  category: "tool",
   defaultState: () => ({}),
 });
 
@@ -41,6 +42,7 @@ registerTabKind({
   order: 20,
   singleton: true,
   enabled: true,
+  category: "tool",
   requiresScope: true,
   defaultState: () => ({}),
 });
@@ -54,6 +56,7 @@ registerTabKind({
   // One tab per conversation's terminal: several may be open side by side.
   singleton: false,
   enabled: true,
+  category: "tool",
   defaultState: () => ({}),
 });
 
@@ -65,6 +68,7 @@ registerTabKind({
   order: 40,
   singleton: true,
   enabled: true,
+  category: "tool",
   requiresScope: true,
   defaultState: () => ({}),
 });
@@ -77,31 +81,36 @@ registerTabKind({
   order: 50,
   singleton: false,
   enabled: true,
+  category: "tool",
   requiresScope: true,
   defaultState: () => ({}),
 });
 
+// Member tabs are created through the member actions (new Worker / picker /
+// reopen), never as a generic tool row; the metadata still gives persisted
+// tabs their icon, fallback label and default state.
 registerTabKind({
-  kind: "team",
-  labelZh: "团队",
-  labelEn: "Team",
-  icon: UsersRound,
-  order: 65,
+  kind: "team-host",
+  labelZh: "主持",
+  labelEn: "Host",
+  icon: Home,
+  order: 1,
   singleton: true,
-  enabled: true,
+  enabled: false,
+  category: "member",
   requiresScope: true,
   defaultState: () => ({}),
 });
 
 registerTabKind({
-  kind: "split-thread",
-  labelZh: "分栏会话",
-  labelEn: "Split thread",
-  icon: Columns2,
-  order: 70,
-  // Each split tab binds its own conversation.
+  kind: "team-member",
+  labelZh: "成员",
+  labelEn: "Member",
+  icon: UsersRound,
+  order: 5,
   singleton: false,
-  enabled: true,
+  enabled: false,
+  category: "member",
   requiresScope: true,
   defaultState: () => ({}),
 });

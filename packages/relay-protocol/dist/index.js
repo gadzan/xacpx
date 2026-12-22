@@ -173,11 +173,11 @@ function decodeCanonicalBase64(encoded) {
     const binary = globalThis.atob(encoded);
     if (globalThis.btoa(binary) !== encoded)
       return null;
-    const decoded2 = new Uint8Array(binary.length);
+    const decoded = new Uint8Array(binary.length);
     for (let i = 0;i < binary.length; i++) {
-      decoded2[i] = binary.charCodeAt(i) & 255;
+      decoded[i] = binary.charCodeAt(i) & 255;
     }
-    return decoded2;
+    return decoded;
   }
   const BufferCtor = globalThis.Buffer;
   if (!BufferCtor)
@@ -759,6 +759,35 @@ var policySchema = s.object({
   memory: s.enum("on", "off"),
   isolation: s.enum("shared", "dedicated", "worktree")
 });
+var teamMemberKindSchema = s.enum("worker", "partner");
+var teamMemberSchema = s.object({
+  id: idSchema,
+  instanceId: idSchema,
+  leadThreadId: idSchema,
+  memberThreadId: idSchema,
+  kind: teamMemberKindSchema,
+  label: s.string().min(1).max(500),
+  createdAt: timestampSchema,
+  updatedAt: timestampSchema
+});
+var teamDispatchStatusSchema = s.enum("delivered", "running", "needs_approval", "completed", "failed", "stopped");
+var teamDispatchSourceSchema = s.enum("user_mention", "lead_tool");
+var teamDispatchSchema = s.object({
+  id: idSchema,
+  instanceId: idSchema,
+  leadThreadId: idSchema,
+  memberThreadId: idSchema,
+  source: teamDispatchSourceSchema,
+  leadTurnId: idSchema.optional(),
+  memberTurnId: idSchema.optional(),
+  deliveryRequestId: idSchema,
+  promptPreview: s.string().max(500),
+  status: teamDispatchStatusSchema,
+  resultSummary: s.string().max(4000).optional(),
+  error: s.string().max(4000).optional(),
+  createdAt: timestampSchema,
+  updatedAt: timestampSchema
+});
 var threadSchema = s.object({
   id: idSchema,
   kind: threadKindSchema,
@@ -873,6 +902,7 @@ var interactionSchema = s.object({
   prompt: s.string().max(20000),
   availableOutcomes: s.array(offeredPermissionOutcomeSchema).max(4).optional(),
   answer: s.json().optional(),
+  teamMember: s.boolean().optional(),
   createdAt: timestampSchema,
   expiresAt: timestampSchema.optional()
 });
@@ -1064,6 +1094,41 @@ var turnsInput = {
     limit: limitSchema.optional()
   })
 };
+var teamInputs = {
+  membersList: s.object({ instanceId: idSchema, leadThreadId: idSchema }),
+  membersCreate: s.object({
+    instanceId: idSchema,
+    leadThreadId: idSchema,
+    label: s.string().max(500).optional(),
+    agent: idSchema.optional(),
+    model: s.string().min(1).max(200).optional(),
+    effort: s.string().min(1).max(100).optional()
+  }),
+  membersAttach: s.object({
+    instanceId: idSchema,
+    leadThreadId: idSchema,
+    memberThreadId: idSchema,
+    label: s.string().max(500).optional()
+  }),
+  membersDetach: s.object({
+    instanceId: idSchema,
+    leadThreadId: idSchema,
+    memberThreadId: idSchema,
+    stopActiveTurn: s.boolean().optional()
+  }),
+  membersDispatch: s.refine(s.object({
+    instanceId: idSchema,
+    leadThreadId: idSchema,
+    memberThreadIds: s.array(idSchema).min(1).max(20),
+    text: s.string().min(1).max(1e5),
+    requestId: idSchema
+  }), (value) => value.text.trim().length > 0 && new Set(value.memberThreadIds).size === value.memberThreadIds.length, "dispatch requires non-blank text and unique member threads"),
+  dispatchesList: s.object({
+    instanceId: idSchema,
+    leadThreadId: idSchema,
+    limit: limitSchema.optional()
+  })
+};
 var runtimeInput = {
   "models.get": s.object({
     instanceId: idSchema,
@@ -1245,6 +1310,28 @@ var CORE_RPCS = {
     security: s.enum("none", "password", "token")
   })),
   "desktop.close": defineRpc("desktop.close", "desktop", s.object({ instanceId: idSchema, streamId: idSchema }), ok()),
+  "team.members.list": defineRpc("team.members.list", "team", teamInputs.membersList, s.object({
+    members: s.array(teamMemberSchema).max(200),
+    dispatches: s.array(teamDispatchSchema).max(200)
+  })),
+  "team.members.create": defineRpc("team.members.create", "team", teamInputs.membersCreate, s.object({
+    member: teamMemberSchema,
+    thread: threadSchema
+  })),
+  "team.members.attach": defineRpc("team.members.attach", "team", teamInputs.membersAttach, s.object({
+    member: teamMemberSchema,
+    alreadyMember: s.boolean()
+  })),
+  "team.members.detach": defineRpc("team.members.detach", "team", teamInputs.membersDetach, s.object({
+    detached: s.boolean(),
+    stoppedTurnId: idSchema.optional()
+  })),
+  "team.members.dispatch": defineRpc("team.members.dispatch", "team", teamInputs.membersDispatch, s.object({
+    dispatches: s.array(teamDispatchSchema).max(200)
+  })),
+  "team.dispatches.list": defineRpc("team.dispatches.list", "team", teamInputs.dispatchesList, s.object({
+    dispatches: s.array(teamDispatchSchema).max(200)
+  })),
   "plugins.list": defineRpc("plugins.list", "plugins", s.object({}), s.object({ plugins: s.array(pluginManifestSchema).max(500) })),
   "plugins.set": defineRpc("plugins.set", "plugins", s.object({
     pluginId: pluginIdSchema,
@@ -1351,112 +1438,117 @@ var realtimeEventSchema = s.union(s.object({
 var parseRealtimeEvent = (value) => realtimeEventSchema.parse(value);
 var coreRpcDefinitions = Object.values(CORE_RPCS);
 export {
-  workspaceSchema,
-  workspaceNameFallback,
-  workItemSchema,
-  turnSchema,
-  timestampSchema,
-  threadUsageSchema,
-  threadSchema,
-  threadKindSchema,
-  threadEventSchema,
-  threadEventKindSchema,
-  switchTargetSchema,
-  stableHash8,
-  seqSchema,
-  s,
-  runtimeStatusSchema,
-  revisionSchema,
-  realtimeEventSchema,
-  profileSchema,
-  policySchema,
-  pluginRpcManifestSchema,
-  pluginManifestSchema,
-  parseTerminalEventPayload,
-  parseRemoteSessionPayload,
-  parseRemoteSessionEventPayload,
-  parseRemoteExecCallPayload,
-  parseRemoteAgentsListResult,
-  parseRealtimeEvent,
-  parseDesktopEventPayload,
-  parseDesktopCredential,
-  parseControlPayload,
-  parseCanonicalBase64,
-  optStr,
-  optNum,
-  offeredPermissionOutcomeSchema,
-  memberSchema,
-  maxBase64EncodedLength,
-  limitSchema,
-  isStr,
-  isRemoteSessionRequestType,
-  isObj,
-  isNonNegInt,
-  isIntInRange,
-  isErrorPayload,
-  isDesktopSecurityKind,
-  isBoundedStr,
-  interactionSchema,
-  idSchema,
-  hasWorkspaceNameChars,
-  hasOnlyKeys,
-  errorPayload,
-  encodeEnvelope,
-  defineRpc,
-  decodeEnvelope,
-  cursorSchema,
-  createRpcClient,
-  coreRpcDefinitions,
-  attemptSchema,
-  WEB_SHELL_ASSET_REQUEST_TYPE,
-  TERMINAL_REBASE_CHUNK_BYTES,
-  TERMINAL_EVENT_PAYLOAD_VALIDATORS,
-  TERMINAL_ERROR_CODES,
-  SchemaError,
-  RpcRegistry,
-  RpcError,
-  RPC_SCHEMA_REQUEST_TYPE,
-  ROUTER_COMMAND_MAX_LENGTH,
-  ROUTER_AUTH_ENV_PATTERN,
-  REMOTE_SESSION_MAX_LEASES,
-  REMOTE_SESSION_LEASE_TTL_MS,
-  RELAY_PROTOCOL_VERSION,
-  MSG,
-  MIN_TERMINAL_ROWS,
-  MIN_TERMINAL_COLS,
-  MAX_TERMINAL_VIEWER_ID_LENGTH,
-  MAX_TERMINAL_SESSION_ALIAS_LENGTH,
-  MAX_TERMINAL_ROWS,
-  MAX_TERMINAL_REBASE_TOTAL_BYTES,
-  MAX_TERMINAL_INPUT_BYTES,
-  MAX_TERMINAL_ID_LENGTH,
-  MAX_TERMINAL_GENERATION_LENGTH,
-  MAX_TERMINAL_ERROR_MESSAGE_LENGTH,
-  MAX_TERMINAL_COLS,
-  MAX_TERMINAL_ATTACHMENT_QUEUE_BYTES,
-  MAX_TERMINAL_ATTACHMENT_ID_LENGTH,
-  MAX_REMOTE_SESSION_ID_LENGTH,
-  MAX_REMOTE_SEQ,
-  MAX_REMOTE_PROMPT_CHARS,
-  MAX_REMOTE_PARAMS_BYTES,
-  MAX_REMOTE_MODEL_LENGTH,
-  MAX_REMOTE_ID_LENGTH,
-  MAX_REMOTE_HANDOFF_CHARS,
-  MAX_REMOTE_EVENT_TEXT_CHARS,
-  MAX_REMOTE_AGENT_LENGTH,
-  MAX_DESKTOP_TICKET_LENGTH,
-  MAX_DESKTOP_STREAM_ID_LENGTH,
-  MAX_DESKTOP_CREDENTIAL_FIELD_BYTES,
-  DESKTOP_WS_MAX_PAYLOAD_BYTES,
-  DESKTOP_TICKET_TTL_MS,
-  DESKTOP_TCP_CHUNK_BYTES,
-  DESKTOP_MAX_STREAMS_PER_INSTANCE,
-  DESKTOP_MAX_STREAMS_PER_ACCOUNT,
-  DESKTOP_INNER_RFB_SCHEME,
-  DESKTOP_ERROR_CODES,
-  DESKTOP_BUFFERED_SOFT_PAUSE_BYTES,
-  DESKTOP_BUFFERED_HARD_CLOSE_BYTES,
-  CORE_RPC_NAMES,
+  CONTROL_PAYLOAD_VALIDATORS,
   CORE_RPCS,
-  CONTROL_PAYLOAD_VALIDATORS
+  CORE_RPC_NAMES,
+  DESKTOP_BUFFERED_HARD_CLOSE_BYTES,
+  DESKTOP_BUFFERED_SOFT_PAUSE_BYTES,
+  DESKTOP_ERROR_CODES,
+  DESKTOP_INNER_RFB_SCHEME,
+  DESKTOP_MAX_STREAMS_PER_ACCOUNT,
+  DESKTOP_MAX_STREAMS_PER_INSTANCE,
+  DESKTOP_TCP_CHUNK_BYTES,
+  DESKTOP_TICKET_TTL_MS,
+  DESKTOP_WS_MAX_PAYLOAD_BYTES,
+  MAX_DESKTOP_CREDENTIAL_FIELD_BYTES,
+  MAX_DESKTOP_STREAM_ID_LENGTH,
+  MAX_DESKTOP_TICKET_LENGTH,
+  MAX_REMOTE_AGENT_LENGTH,
+  MAX_REMOTE_EVENT_TEXT_CHARS,
+  MAX_REMOTE_HANDOFF_CHARS,
+  MAX_REMOTE_ID_LENGTH,
+  MAX_REMOTE_MODEL_LENGTH,
+  MAX_REMOTE_PARAMS_BYTES,
+  MAX_REMOTE_PROMPT_CHARS,
+  MAX_REMOTE_SEQ,
+  MAX_REMOTE_SESSION_ID_LENGTH,
+  MAX_TERMINAL_ATTACHMENT_ID_LENGTH,
+  MAX_TERMINAL_ATTACHMENT_QUEUE_BYTES,
+  MAX_TERMINAL_COLS,
+  MAX_TERMINAL_ERROR_MESSAGE_LENGTH,
+  MAX_TERMINAL_GENERATION_LENGTH,
+  MAX_TERMINAL_ID_LENGTH,
+  MAX_TERMINAL_INPUT_BYTES,
+  MAX_TERMINAL_REBASE_TOTAL_BYTES,
+  MAX_TERMINAL_ROWS,
+  MAX_TERMINAL_SESSION_ALIAS_LENGTH,
+  MAX_TERMINAL_VIEWER_ID_LENGTH,
+  MIN_TERMINAL_COLS,
+  MIN_TERMINAL_ROWS,
+  MSG,
+  RELAY_PROTOCOL_VERSION,
+  REMOTE_SESSION_LEASE_TTL_MS,
+  REMOTE_SESSION_MAX_LEASES,
+  ROUTER_AUTH_ENV_PATTERN,
+  ROUTER_COMMAND_MAX_LENGTH,
+  RPC_SCHEMA_REQUEST_TYPE,
+  RpcError,
+  RpcRegistry,
+  SchemaError,
+  TERMINAL_ERROR_CODES,
+  TERMINAL_EVENT_PAYLOAD_VALIDATORS,
+  TERMINAL_REBASE_CHUNK_BYTES,
+  WEB_SHELL_ASSET_REQUEST_TYPE,
+  attemptSchema,
+  coreRpcDefinitions,
+  createRpcClient,
+  cursorSchema,
+  decodeEnvelope,
+  defineRpc,
+  encodeEnvelope,
+  errorPayload,
+  hasOnlyKeys,
+  hasWorkspaceNameChars,
+  idSchema,
+  interactionSchema,
+  isBoundedStr,
+  isDesktopSecurityKind,
+  isErrorPayload,
+  isIntInRange,
+  isNonNegInt,
+  isObj,
+  isRemoteSessionRequestType,
+  isStr,
+  limitSchema,
+  maxBase64EncodedLength,
+  memberSchema,
+  offeredPermissionOutcomeSchema,
+  optNum,
+  optStr,
+  parseCanonicalBase64,
+  parseControlPayload,
+  parseDesktopCredential,
+  parseDesktopEventPayload,
+  parseRealtimeEvent,
+  parseRemoteAgentsListResult,
+  parseRemoteExecCallPayload,
+  parseRemoteSessionEventPayload,
+  parseRemoteSessionPayload,
+  parseTerminalEventPayload,
+  pluginManifestSchema,
+  pluginRpcManifestSchema,
+  policySchema,
+  profileSchema,
+  realtimeEventSchema,
+  revisionSchema,
+  runtimeStatusSchema,
+  s,
+  seqSchema,
+  stableHash8,
+  switchTargetSchema,
+  teamDispatchSchema,
+  teamDispatchSourceSchema,
+  teamDispatchStatusSchema,
+  teamMemberKindSchema,
+  teamMemberSchema,
+  threadEventKindSchema,
+  threadEventSchema,
+  threadKindSchema,
+  threadSchema,
+  threadUsageSchema,
+  timestampSchema,
+  turnSchema,
+  workItemSchema,
+  workspaceNameFallback,
+  workspaceSchema
 };

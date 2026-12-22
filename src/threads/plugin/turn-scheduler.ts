@@ -14,6 +14,7 @@ import { aggregateTurnStatus, assertTurnTransition, isTurnTerminal } from "../tr
 import type { Attempt, Claim, Thread, ThreadService, Turn, WorkItem, ThreadWorkItemSettledEvent } from "../types";
 import { emitInteractionUpdated, emitThreadEvent, threadEventWasEmitted } from "./realtime";
 import { appendEvent, attempt, eventsAfterSeq, memberProfile, messagePayload, recordValue, threadOfTurn, turn, workspace } from "./store";
+import { isTeamMemberThread } from "../team-membership";
 import { toRpcEvent, toRpcInteraction, type InteractionPayload, type OfferedPermissionOutcome } from "./protocol";
 import { RemoteExecutionRouter } from "../../remote-agent/remote-execution-router";
 import type { RemoteSessionTransport } from "../../remote-agent/remote-agent-contract";
@@ -214,10 +215,18 @@ export class TurnScheduler {
     this.stopped = true;
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
-    await Promise.allSettled([...this.claims.values()].map(async (claim) => { this.options.threads.cancel(claim.turnId); }));
+    await Promise.allSettled([...this.claims.values()].map(async (claim) => {
+      const thread = this.threadForTurn(claim.turnId);
+      const before = thread ? this.latestSeq(thread.id) : 0;
+      this.options.threads.cancel(claim.turnId);
+      this.emitPending(thread, before);
+    }));
     await Promise.allSettled([...this.contexts.values()].map(async (info) => {
+      const before = this.latestSeq(info.thread.id);
       this.options.threads.cancel(info.turn.id);
       this.resolvePending(info.thread.id, info.turn.id);
+      this.emitPending(info.thread, before);
+      await this.notifyWorkItem(info, "cancelled").catch((error) => this.options.ctx.logger.debug(error));
       await this.cancelRuntime(info);
     }));
     await Promise.allSettled([...this.compactions.values()].map((operation) => this.cancelCompaction(operation)));
@@ -228,7 +237,7 @@ export class TurnScheduler {
   }
   kick(): void { void this.tick(); }
 
-  /** Read-only lookup for the in-process team-plan host; never exposes credentials. */
+  /** Read-only lookup for the in-process team host; never exposes credentials. */
   activeExecution(sessionKey: string): ActiveExecutionSnapshot | undefined {
     const matches = [...this.contexts.values()].filter((info) => info.sessionKey === sessionKey);
     if (matches.length !== 1) return undefined;
@@ -350,6 +359,10 @@ export class TurnScheduler {
     } catch (error) {
       this.options.ctx.logger.debug(error);
     }
+  }
+  /** Publish the settlement hook for a queued work item cancelled before execution. */
+  async notifyWorkItemCancelled(event: Omit<ThreadWorkItemSettledEvent, "status">): Promise<void> {
+    await this.options.ctx.parallel("thread/work-item.settled", { ...event, status: "cancelled" });
   }
   /** Cancel one member's work without cancelling sibling members of the same turn. */
   async cancelWorkItem(turnId: string, workItemId: string): Promise<boolean> {
@@ -881,11 +894,15 @@ export class TurnScheduler {
       if (directed && foundTurn.directedMemberId !== work.member_id) {
         throw new Error("directed work item does not match its persisted target member");
       }
+      const directedModel = member.profile.model?.trim()
+        || (typeof switchTarget.model === "string" && switchTarget.model.trim().length > 0 ? switchTarget.model : undefined);
+      const directedEffort = member.profile.effort?.trim()
+        || (typeof switchTarget.effort === "string" && switchTarget.effort.trim().length > 0 ? switchTarget.effort : undefined);
       const target: Record<string, unknown> = directed
         ? {
             ...(member.profile.agent ? { agent: member.profile.agent } : {}),
-            ...(member.profile.model ? { model: member.profile.model } : {}),
-            ...(member.profile.effort ? { effort: member.profile.effort } : {}),
+            ...(directedModel ? { model: directedModel } : {}),
+            ...(directedEffort ? { effort: directedEffort } : {}),
             ...(typeof switchTarget.executionInstanceId === "string"
               ? { executionInstanceId: switchTarget.executionInstanceId }
               : {}),
@@ -1084,6 +1101,7 @@ export class TurnScheduler {
       kind: raw.kind === "permission" || raw.kind === "approval" ? raw.kind : "question", status: "open",
       prompt: typeof raw.prompt === "string" ? raw.prompt : "Runtime input required",
       ...(offered !== undefined ? { availableOutcomes: offered } : {}),
+      ...(this.options.db.transaction((db) => isTeamMemberThread(db, info.thread.id), "deferred") ? { teamMember: true } : {}),
       createdAt: new Date().toISOString(), ...(typeof raw.expiresAt === "string" ? { expiresAt: raw.expiresAt } : {}),
     };
   }
