@@ -173,11 +173,11 @@ function decodeCanonicalBase64(encoded) {
     const binary = globalThis.atob(encoded);
     if (globalThis.btoa(binary) !== encoded)
       return null;
-    const decoded = new Uint8Array(binary.length);
+    const decoded2 = new Uint8Array(binary.length);
     for (let i = 0;i < binary.length; i++) {
-      decoded[i] = binary.charCodeAt(i) & 255;
+      decoded2[i] = binary.charCodeAt(i) & 255;
     }
-    return decoded;
+    return decoded2;
   }
   const BufferCtor = globalThis.Buffer;
   if (!BufferCtor)
@@ -504,6 +504,98 @@ function parseRemoteSessionEventPayload(payload) {
       return null;
   }
   return payload;
+}
+// packages/relay-protocol/src/team-tunnel.ts
+var TEAM_TUNNEL = {
+  TEAM_OPEN: "instance.team.open",
+  TEAM_CALL: "instance.team.call",
+  TEAM_EVENT: "instance.team.event",
+  TEAM_LINK_CLOSED: "instance.team.link.closed"
+};
+var TEAM_REMOTE_CAPABILITY = "team.remote.v1";
+var TEAM_REMOTE_METHODS = [
+  "catalog",
+  "member.create",
+  "member.attach",
+  "member.detach",
+  "dispatch",
+  "member.read",
+  "reconcile",
+  "ack"
+];
+var TEAM_REMOTE_METHOD_SET = new Set(TEAM_REMOTE_METHODS);
+var TEAM_TUNNEL_MAX_PAYLOAD_BYTES = 512 * 1024;
+var TEAM_LINK_IDLE_TTL_MS = 24 * 60 * 60000;
+var TEAM_LINK_MAX_LINKS = 1e4;
+var utf82 = new TextEncoder;
+function isAllowedTeamRemoteMethod(value) {
+  return typeof value === "string" && TEAM_REMOTE_METHOD_SET.has(value);
+}
+function teamTunnelPayloadBytes(value) {
+  if (value === undefined)
+    return 0;
+  try {
+    const serialized = JSON.stringify(value);
+    if (serialized === undefined)
+      return Number.POSITIVE_INFINITY;
+    return utf82.encode(serialized).byteLength;
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
+function isTeamTunnelPayloadWithinLimit(value) {
+  return teamTunnelPayloadBytes(value) <= TEAM_TUNNEL_MAX_PAYLOAD_BYTES;
+}
+var OPEN_KEYS2 = {
+  linkId: true,
+  leadThreadId: true,
+  targetInstanceId: true,
+  sourceInstanceId: true,
+  sourceCoreVersion: true
+};
+var CALL_KEYS = { linkId: true, method: true, payload: true, sourceInstanceId: true };
+var EVENT_KEYS2 = { linkId: true, event: true, payload: true, sourceInstanceId: true };
+var LINK_CLOSED_KEYS = { linkId: true, reason: true };
+function optionalBounded2(value, max) {
+  return value === undefined || isBoundedStr(value, max);
+}
+function validateTeamOpenPayload(value) {
+  const o = isObj(value) ? value : null;
+  if (!o || !hasOnlyKeys(o, OPEN_KEYS2))
+    return null;
+  if (!isBoundedStr(o.linkId, MAX_REMOTE_ID_LENGTH) || !isBoundedStr(o.leadThreadId, MAX_REMOTE_SESSION_ID_LENGTH) || !optionalBounded2(o.targetInstanceId, MAX_REMOTE_ID_LENGTH) || !optionalBounded2(o.sourceInstanceId, MAX_REMOTE_ID_LENGTH) || !optionalBounded2(o.sourceCoreVersion, 128))
+    return null;
+  if (!isTeamTunnelPayloadWithinLimit(o))
+    return null;
+  return o;
+}
+function validateTeamCallPayload(value) {
+  const o = isObj(value) ? value : null;
+  if (!o || !hasOnlyKeys(o, CALL_KEYS))
+    return null;
+  if (!isBoundedStr(o.linkId, MAX_REMOTE_ID_LENGTH) || !isBoundedStr(o.method, 128) || !optionalBounded2(o.sourceInstanceId, MAX_REMOTE_ID_LENGTH))
+    return null;
+  if (!isTeamTunnelPayloadWithinLimit(o.payload))
+    return null;
+  return o;
+}
+function validateTeamEventPayload(value) {
+  const o = isObj(value) ? value : null;
+  if (!o || !hasOnlyKeys(o, EVENT_KEYS2))
+    return null;
+  if (!isBoundedStr(o.linkId, MAX_REMOTE_ID_LENGTH) || !isBoundedStr(o.event, 128) || !optionalBounded2(o.sourceInstanceId, MAX_REMOTE_ID_LENGTH))
+    return null;
+  if (!isTeamTunnelPayloadWithinLimit(o.payload))
+    return null;
+  return o;
+}
+function validateTeamLinkClosedPayload(value) {
+  const o = isObj(value) ? value : null;
+  if (!o || !hasOnlyKeys(o, LINK_CLOSED_KEYS))
+    return null;
+  if (!isBoundedStr(o.linkId, MAX_REMOTE_ID_LENGTH) || !isBoundedStr(o.reason, 128))
+    return null;
+  return o;
 }
 // packages/relay-protocol/src/workspace-name.ts
 function stableHash8(input) {
@@ -1533,120 +1625,133 @@ var realtimeEventSchema = s.union(s.object({
 var parseRealtimeEvent = (value) => realtimeEventSchema.parse(value);
 var coreRpcDefinitions = Object.values(CORE_RPCS);
 export {
-  CONTROL_PAYLOAD_VALIDATORS,
-  CORE_RPCS,
-  CORE_RPC_NAMES,
-  DESKTOP_BUFFERED_HARD_CLOSE_BYTES,
-  DESKTOP_BUFFERED_SOFT_PAUSE_BYTES,
-  DESKTOP_ERROR_CODES,
-  DESKTOP_INNER_RFB_SCHEME,
-  DESKTOP_MAX_STREAMS_PER_ACCOUNT,
-  DESKTOP_MAX_STREAMS_PER_INSTANCE,
-  DESKTOP_TCP_CHUNK_BYTES,
-  DESKTOP_TICKET_TTL_MS,
-  DESKTOP_WS_MAX_PAYLOAD_BYTES,
-  MAX_DESKTOP_CREDENTIAL_FIELD_BYTES,
-  MAX_DESKTOP_STREAM_ID_LENGTH,
-  MAX_DESKTOP_TICKET_LENGTH,
-  MAX_REMOTE_AGENT_LENGTH,
-  MAX_REMOTE_EVENT_TEXT_CHARS,
-  MAX_REMOTE_HANDOFF_CHARS,
-  MAX_REMOTE_ID_LENGTH,
-  MAX_REMOTE_MODEL_LENGTH,
-  MAX_REMOTE_PARAMS_BYTES,
-  MAX_REMOTE_PROMPT_CHARS,
-  MAX_REMOTE_SEQ,
-  MAX_REMOTE_SESSION_ID_LENGTH,
-  MAX_TERMINAL_ATTACHMENT_ID_LENGTH,
-  MAX_TERMINAL_ATTACHMENT_QUEUE_BYTES,
-  MAX_TERMINAL_COLS,
-  MAX_TERMINAL_ERROR_MESSAGE_LENGTH,
-  MAX_TERMINAL_GENERATION_LENGTH,
-  MAX_TERMINAL_ID_LENGTH,
-  MAX_TERMINAL_INPUT_BYTES,
-  MAX_TERMINAL_REBASE_TOTAL_BYTES,
-  MAX_TERMINAL_ROWS,
-  MAX_TERMINAL_SESSION_ALIAS_LENGTH,
-  MAX_TERMINAL_VIEWER_ID_LENGTH,
-  MIN_TERMINAL_COLS,
-  MIN_TERMINAL_ROWS,
-  MSG,
-  RELAY_PROTOCOL_VERSION,
-  REMOTE_SESSION_LEASE_TTL_MS,
-  REMOTE_SESSION_MAX_LEASES,
-  ROUTER_AUTH_ENV_PATTERN,
-  ROUTER_COMMAND_MAX_LENGTH,
-  RPC_SCHEMA_REQUEST_TYPE,
-  RpcError,
-  RpcRegistry,
-  SchemaError,
-  TERMINAL_ERROR_CODES,
-  TERMINAL_EVENT_PAYLOAD_VALIDATORS,
-  TERMINAL_REBASE_CHUNK_BYTES,
-  WEB_SHELL_ASSET_REQUEST_TYPE,
-  attemptSchema,
-  coreRpcDefinitions,
-  createRpcClient,
-  cursorSchema,
-  decodeEnvelope,
-  defineRpc,
-  encodeEnvelope,
-  errorPayload,
-  hasOnlyKeys,
-  hasWorkspaceNameChars,
-  idSchema,
-  interactionSchema,
-  isBoundedStr,
-  isDesktopSecurityKind,
-  isErrorPayload,
-  isIntInRange,
-  isNonNegInt,
-  isObj,
-  isRemoteSessionRequestType,
-  isStr,
-  limitSchema,
-  maxBase64EncodedLength,
-  memberSchema,
-  offeredPermissionOutcomeSchema,
-  optNum,
-  optStr,
-  parseCanonicalBase64,
-  parseControlPayload,
-  parseDesktopCredential,
-  parseDesktopEventPayload,
-  parseRealtimeEvent,
-  parseRemoteAgentsListResult,
-  parseRemoteExecCallPayload,
-  parseRemoteSessionEventPayload,
-  parseRemoteSessionPayload,
-  parseTerminalEventPayload,
-  pluginManifestSchema,
-  pluginRpcManifestSchema,
-  policySchema,
-  profileSchema,
-  realtimeEventSchema,
-  revisionSchema,
-  runtimeStatusSchema,
-  s,
-  seqSchema,
-  stableHash8,
-  switchTargetSchema,
-  teamDispatchSchema,
-  teamDispatchSourceSchema,
-  teamDispatchStatusSchema,
-  teamMemberKindSchema,
-  teamMemberSchema,
-  teamPresetSchema,
-  teamPresetSlotSchema,
-  teamRoleTemplateSchema,
-  threadEventKindSchema,
-  threadEventSchema,
-  threadKindSchema,
-  threadSchema,
-  threadUsageSchema,
-  timestampSchema,
-  turnSchema,
-  workItemSchema,
+  workspaceSchema,
   workspaceNameFallback,
-  workspaceSchema
+  workItemSchema,
+  validateTeamOpenPayload,
+  validateTeamLinkClosedPayload,
+  validateTeamEventPayload,
+  validateTeamCallPayload,
+  turnSchema,
+  timestampSchema,
+  threadUsageSchema,
+  threadSchema,
+  threadKindSchema,
+  threadEventSchema,
+  threadEventKindSchema,
+  teamTunnelPayloadBytes,
+  teamRoleTemplateSchema,
+  teamPresetSlotSchema,
+  teamPresetSchema,
+  teamMemberSchema,
+  teamMemberKindSchema,
+  teamDispatchStatusSchema,
+  teamDispatchSourceSchema,
+  teamDispatchSchema,
+  switchTargetSchema,
+  stableHash8,
+  seqSchema,
+  s,
+  runtimeStatusSchema,
+  revisionSchema,
+  realtimeEventSchema,
+  profileSchema,
+  policySchema,
+  pluginRpcManifestSchema,
+  pluginManifestSchema,
+  parseTerminalEventPayload,
+  parseRemoteSessionPayload,
+  parseRemoteSessionEventPayload,
+  parseRemoteExecCallPayload,
+  parseRemoteAgentsListResult,
+  parseRealtimeEvent,
+  parseDesktopEventPayload,
+  parseDesktopCredential,
+  parseControlPayload,
+  parseCanonicalBase64,
+  optStr,
+  optNum,
+  offeredPermissionOutcomeSchema,
+  memberSchema,
+  maxBase64EncodedLength,
+  limitSchema,
+  isTeamTunnelPayloadWithinLimit,
+  isStr,
+  isRemoteSessionRequestType,
+  isObj,
+  isNonNegInt,
+  isIntInRange,
+  isErrorPayload,
+  isDesktopSecurityKind,
+  isBoundedStr,
+  isAllowedTeamRemoteMethod,
+  interactionSchema,
+  idSchema,
+  hasWorkspaceNameChars,
+  hasOnlyKeys,
+  errorPayload,
+  encodeEnvelope,
+  defineRpc,
+  decodeEnvelope,
+  cursorSchema,
+  createRpcClient,
+  coreRpcDefinitions,
+  attemptSchema,
+  WEB_SHELL_ASSET_REQUEST_TYPE,
+  TERMINAL_REBASE_CHUNK_BYTES,
+  TERMINAL_EVENT_PAYLOAD_VALIDATORS,
+  TERMINAL_ERROR_CODES,
+  TEAM_TUNNEL_MAX_PAYLOAD_BYTES,
+  TEAM_TUNNEL,
+  TEAM_REMOTE_METHODS,
+  TEAM_REMOTE_CAPABILITY,
+  TEAM_LINK_MAX_LINKS,
+  TEAM_LINK_IDLE_TTL_MS,
+  SchemaError,
+  RpcRegistry,
+  RpcError,
+  RPC_SCHEMA_REQUEST_TYPE,
+  ROUTER_COMMAND_MAX_LENGTH,
+  ROUTER_AUTH_ENV_PATTERN,
+  REMOTE_SESSION_MAX_LEASES,
+  REMOTE_SESSION_LEASE_TTL_MS,
+  RELAY_PROTOCOL_VERSION,
+  MSG,
+  MIN_TERMINAL_ROWS,
+  MIN_TERMINAL_COLS,
+  MAX_TERMINAL_VIEWER_ID_LENGTH,
+  MAX_TERMINAL_SESSION_ALIAS_LENGTH,
+  MAX_TERMINAL_ROWS,
+  MAX_TERMINAL_REBASE_TOTAL_BYTES,
+  MAX_TERMINAL_INPUT_BYTES,
+  MAX_TERMINAL_ID_LENGTH,
+  MAX_TERMINAL_GENERATION_LENGTH,
+  MAX_TERMINAL_ERROR_MESSAGE_LENGTH,
+  MAX_TERMINAL_COLS,
+  MAX_TERMINAL_ATTACHMENT_QUEUE_BYTES,
+  MAX_TERMINAL_ATTACHMENT_ID_LENGTH,
+  MAX_REMOTE_SESSION_ID_LENGTH,
+  MAX_REMOTE_SEQ,
+  MAX_REMOTE_PROMPT_CHARS,
+  MAX_REMOTE_PARAMS_BYTES,
+  MAX_REMOTE_MODEL_LENGTH,
+  MAX_REMOTE_ID_LENGTH,
+  MAX_REMOTE_HANDOFF_CHARS,
+  MAX_REMOTE_EVENT_TEXT_CHARS,
+  MAX_REMOTE_AGENT_LENGTH,
+  MAX_DESKTOP_TICKET_LENGTH,
+  MAX_DESKTOP_STREAM_ID_LENGTH,
+  MAX_DESKTOP_CREDENTIAL_FIELD_BYTES,
+  DESKTOP_WS_MAX_PAYLOAD_BYTES,
+  DESKTOP_TICKET_TTL_MS,
+  DESKTOP_TCP_CHUNK_BYTES,
+  DESKTOP_MAX_STREAMS_PER_INSTANCE,
+  DESKTOP_MAX_STREAMS_PER_ACCOUNT,
+  DESKTOP_INNER_RFB_SCHEME,
+  DESKTOP_ERROR_CODES,
+  DESKTOP_BUFFERED_SOFT_PAUSE_BYTES,
+  DESKTOP_BUFFERED_HARD_CLOSE_BYTES,
+  CORE_RPC_NAMES,
+  CORE_RPCS,
+  CONTROL_PAYLOAD_VALIDATORS
 };
