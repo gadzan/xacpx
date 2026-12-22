@@ -326,8 +326,8 @@ const overrideContext = computed(() => ({
 </template>
 
 <style scoped>
-.round-strip { display: flex; min-width: 0; align-items: center; flex-wrap: wrap; gap: 0.375rem 0.75rem; border-bottom: 1px solid var(--border); background: var(--surface); padding: 0.375rem 1rem; font-size: 0.75rem; }
-.round-strip-main { display: flex; min-width: 0; align-items: center; flex-wrap: wrap; gap: 0.375rem; }
+.round-strip { display: flex; width: 100%; min-width: 0; max-width: 100%; contain: inline-size; align-items: center; flex-wrap: wrap; gap: 0.375rem 0.75rem; border-bottom: 1px solid var(--border); background: var(--surface); padding: 0.375rem 1rem; font-size: 0.75rem; }
+.round-strip-main { display: flex; min-width: 0; max-width: 100%; align-items: center; flex-wrap: wrap; gap: 0.375rem; }
 .round-strip-icon { color: var(--fg-muted); }
 .round-strip[data-state="running"] .round-strip-icon { color: var(--accent); }
 .round-strip[data-state="failed"] .round-strip-icon { color: var(--danger); }

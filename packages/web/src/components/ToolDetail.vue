@@ -114,7 +114,7 @@ function feedback(label: string): string {
 </script>
 
 <template>
-  <div class="space-y-2" data-test="tool-detail">
+  <div class="tool-detail-root space-y-2" data-test="tool-detail">
     <section v-if="inputText" class="tool-detail-section">
       <header class="tool-detail-heading">
         <span>{{ t("tools.input") }}</span>
@@ -158,9 +158,10 @@ function feedback(label: string): string {
 </template>
 
 <style scoped>
+.tool-detail-root { width: 100%; min-width: 0; max-width: 100%; contain: inline-size; }
 .tool-detail-section { min-width: 0; max-width: 100%; }
-.tool-detail-heading { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .25rem; color: var(--fg-muted); font-size: .6875rem; text-transform: uppercase; letter-spacing: .04em; }
-.tool-detail-copy-wrap { display: inline-flex; min-width: 0; align-items: center; gap: .25rem; }
+.tool-detail-heading { display: flex; min-width: 0; max-width: 100%; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .25rem; color: var(--fg-muted); font-size: .6875rem; text-transform: uppercase; letter-spacing: .04em; }
+.tool-detail-copy-wrap { display: inline-flex; min-width: 0; max-width: 100%; align-items: center; gap: .25rem; }
 .tool-copy-feedback { color: var(--fg-muted); font-size: .625rem; letter-spacing: 0; text-transform: none; white-space: nowrap; }
 .tool-copy-feedback.is-error { color: rgb(var(--c-danger-text)); }
 .tool-copy-button { display: grid; flex: 0 0 auto; width: 1.5rem; height: 1.5rem; place-items: center; border: 0; border-radius: var(--r-item); background: transparent; color: var(--fg-muted); cursor: pointer; }

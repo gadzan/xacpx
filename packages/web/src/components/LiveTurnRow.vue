@@ -214,6 +214,8 @@ onBeforeUnmount(() => {
 }
 
 .live-turn-text {
+  min-width: 0;
+  max-width: 100%;
   font-family: inherit;
 }
 

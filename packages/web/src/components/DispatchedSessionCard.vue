@@ -83,12 +83,12 @@ function openSession(): void {
 </template>
 
 <style scoped>
-.dispatched-card { display: flex; align-items: center; gap: 0.5rem; min-width: 0; border: 1px solid var(--hairline); border-radius: var(--r-card); background: var(--surface); padding: 0.5rem 0.625rem; cursor: pointer; transition: border-color var(--dur-base) var(--ease), background-color var(--dur-base) var(--ease); }
+.dispatched-card { display: flex; align-items: center; gap: 0.5rem; width: 100%; min-width: 0; max-width: 100%; contain: inline-size; border: 1px solid var(--hairline); border-radius: var(--r-card); background: var(--surface); padding: 0.5rem 0.625rem; cursor: pointer; transition: border-color var(--dur-base) var(--ease), background-color var(--dur-base) var(--ease); }
 .dispatched-card:hover { border-color: var(--hairline-strong); background: color-mix(in srgb, var(--surface) 94%, var(--fill-hover)); }
 .dispatched-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .dispatched-icon { display: inline-flex; flex: none; align-items: center; justify-content: center; color: var(--fg-muted); }
-.dispatched-main { display: grid; gap: 0.125rem; min-width: 0; flex: 1; }
-.dispatched-main strong { color: var(--fg); overflow-wrap: anywhere; font-size: 0.8125rem; }
+.dispatched-main { display: grid; gap: 0.125rem; min-width: 0; max-width: 100%; flex: 1; }
+.dispatched-main strong { min-width: 0; max-width: 100%; color: var(--fg); overflow-wrap: anywhere; word-break: break-word; font-size: 0.8125rem; }
 .dispatched-meta { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 0.375rem; color: var(--fg-muted); font-size: 0.6875rem; }
 .dispatched-status { display: inline-flex; flex: none; align-items: center; gap: 0.25rem; max-width: 100%; font-size: 0.6875rem; line-height: 1.25; }
 .dispatched-status.is-running { color: var(--warning); }

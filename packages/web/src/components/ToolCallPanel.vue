@@ -94,7 +94,7 @@ function toggleRow(id: string): void {
 </script>
 
 <template>
-  <div v-if="steps.length" data-test="tool-call-panel" class="min-w-0 text-xs">
+  <div v-if="steps.length" data-test="tool-call-panel" class="tool-call-panel min-w-0 max-w-full text-xs">
     <button
       type="button"
       data-test="tool-call-toggle"
@@ -112,7 +112,7 @@ function toggleRow(id: string): void {
       <span v-if="failed" data-test="tool-failed-count" class="shrink-0 truncate text-danger-text">{{ failed }} {{ t("tools.failed").toLowerCase() }}</span>
       <span v-if="running" data-test="tool-running" class="inline-flex shrink-0 items-center gap-1 text-accent"><LoaderPinwheel :size="11" class="animate-spin motion-reduce:animate-none" />{{ t("tools.running") }}</span>
       <span class="work-header-end ml-auto shrink-0 items-center gap-1.5">
-        <span v-if="hasDuration && !running" class="font-mono text-[11px] tabular-nums opacity-70">{{ formatDuration(totalDurationMs) }}</span>
+        <span v-if="hasDuration && !running" class="font-mono text-[11px] tabular-nums">{{ formatDuration(totalDurationMs) }}</span>
         <ChevronRight
           v-if="canToggle"
           :size="12"
@@ -149,7 +149,7 @@ function toggleRow(id: string): void {
             @click="toggleRow(step.toolCallId)"
           >
             <component :is="icons[step.kind] ?? Wrench" :size="12" class="shrink-0" />
-            <span class="min-w-0 flex-1 truncate font-mono text-xs" :title="step.title">{{ step.title }}</span>
+            <span class="tool-row-title font-mono text-xs" :title="step.title">{{ step.title }}</span>
             <span v-if="duration(step)" class="shrink-0 font-mono text-xs tabular-nums text-fg-muted">{{ duration(step) }}</span>
             <span
               data-test="tool-status-badge"
@@ -165,7 +165,7 @@ function toggleRow(id: string): void {
             </span>
             <ChevronRight :size="10" class="row-chevron shrink-0 opacity-50" :class="{ 'is-open': expanded.has(step.toolCallId) }" />
           </button>
-          <div v-if="expanded.has(step.toolCallId)" class="min-w-0 py-1 pl-5">
+          <div v-if="expanded.has(step.toolCallId)" class="tool-row-detail min-w-0 py-1 pl-5">
             <ToolStepDetail :step="step" />
           </div>
         </li>
@@ -175,6 +175,24 @@ function toggleRow(id: string): void {
 </template>
 
 <style scoped>
+.tool-call-panel {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  contain: inline-size;
+}
+.tool-row-title {
+  flex: 1 1 0%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tool-row-detail {
+  min-width: 0;
+  max-width: 100%;
+}
 .work-chevron {
   transition: transform var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
@@ -268,10 +286,6 @@ function toggleRow(id: string): void {
   }
 }
 @media (pointer: coarse) {
-  .work-header,
-  .work-row {
-    min-height: 2.5rem;
-  }
   .work-header,
   .work-row,
   .tool-status {

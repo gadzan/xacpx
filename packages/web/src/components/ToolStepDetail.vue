@@ -239,11 +239,11 @@ function stepCopyCaption(kind: "command" | "output"): string {
 </template>
 
 <style scoped>
-.tool-step-body { display: grid; min-width: 0; max-width: 100%; gap: 0.375rem; }
-.tool-step-summary { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 0.375rem; }
-.tool-step-heading { display: flex; min-width: 0; flex: 1; flex-wrap: wrap; align-items: baseline; gap: 0.3125rem; }
-.tool-step-heading strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.75rem; font-weight: 600; }
-.tool-step-heading small { min-width: 0; overflow: hidden; color: var(--fg-muted); text-overflow: ellipsis; white-space: nowrap; font-size: 0.625rem; }
+.tool-step-body { display: grid; width: 100%; min-width: 0; max-width: 100%; contain: inline-size; gap: 0.375rem; }
+.tool-step-summary { display: flex; min-width: 0; max-width: 100%; flex-wrap: wrap; align-items: center; gap: 0.375rem; }
+.tool-step-heading { display: flex; min-width: 0; max-width: 100%; flex: 1; flex-wrap: wrap; align-items: baseline; gap: 0.3125rem; }
+.tool-step-heading strong { display: block; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.75rem; font-weight: 600; }
+.tool-step-heading small { min-width: 0; max-width: 100%; overflow: hidden; color: var(--fg-muted); text-overflow: ellipsis; white-space: nowrap; font-size: 0.625rem; }
 .tool-step-status { flex: none; font-size: 0.625rem; font-weight: 600; }
 .tool-step-status.is-running { color: var(--accent); }
 .tool-step-status.is-success { color: var(--fg-muted); }
@@ -268,8 +268,8 @@ function stepCopyCaption(kind: "command" | "output"): string {
 .tool-step-content.is-output-expanded :deep(.tool-detail-code),
 .tool-step-content.is-output-expanded :deep(.tool-detail-markdown) { max-height: none; }
 .tool-step-output-toggle { display: inline-flex; min-height: 2rem; align-items: center; justify-content: center; gap: 0.25rem; border: 1px solid var(--border); border-radius: var(--r-item); background: var(--surface); color: var(--fg-muted); padding: 0 0.625rem; font: inherit; font-size: 0.6875rem; cursor: pointer; }
-.tool-step-copy-actions { display: inline-flex; flex: none; flex-wrap: wrap; align-items: center; gap: 0.25rem; margin-left: auto; }
-.tool-step-copy-button { display: inline-flex; min-height: 1.5rem; align-items: center; gap: 0.25rem; border: 1px solid transparent; border-radius: var(--r-item); background: transparent; color: var(--fg-muted); padding: 0 0.375rem; font: inherit; font-size: 0.625rem; font-weight: 600; cursor: pointer; transition: background-color 120ms var(--ease), color 120ms var(--ease); }
+.tool-step-copy-actions { display: inline-flex; flex: none; flex-wrap: wrap; align-items: center; gap: 0.25rem; min-width: 0; max-width: 100%; margin-left: auto; }
+.tool-step-copy-button { display: inline-flex; min-height: 1.5rem; max-width: 100%; align-items: center; gap: 0.25rem; border: 1px solid transparent; border-radius: var(--r-item); background: transparent; color: var(--fg-muted); padding: 0 0.375rem; font: inherit; font-size: 0.625rem; font-weight: 600; cursor: pointer; transition: background-color 120ms var(--ease), color 120ms var(--ease); }
 .tool-step-copy-button:hover, .tool-step-copy-button:focus-visible { background: var(--fill-hover); color: var(--fg); }
 .tool-step-copy-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .tool-step-copy-caption { white-space: nowrap; }

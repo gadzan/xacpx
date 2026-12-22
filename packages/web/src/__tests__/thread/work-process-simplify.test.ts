@@ -33,13 +33,65 @@ const workProcessSources: Array<[string, string]> = [
   ["LiveTurnRow", liveTurnSource],
 ];
 
-const legendIconPattern = /lucide-(?:circle|check-circle|alert-circle|x-circle|loader-circle|clock)[a-z0-9-]*/;
+const circularLucideNamePattern = /^(?:Circle(?:[A-Z][A-Za-z0-9]*)?|[A-Za-z0-9]*Circle[A-Za-z0-9]*|Loader(?:2|Circle)|Clock\d*)$/;
+function importedLucideIcons(source: string): string[] {
+  const names: string[] = [];
+  for (const match of source.matchAll(/import\s*\{([\s\S]*?)\}\s*from\s*["']lucide-vue-next["']/g)) {
+    for (const part of match[1]!.split(",")) {
+      const imported = part.trim().split(/\s+as\s+/)[0]?.trim();
+      if (imported) names.push(imported);
+    }
+  }
+  return names;
+}
+function circularLucideImports(source: string): string[] {
+  return importedLucideIcons(source).filter((name) => circularLucideNamePattern.test(name));
+}
 
 describe("work process simplification contracts", () => {
   it("uses bare status icons instead of circled lucide glyphs", () => {
     for (const [name, source] of workProcessSources) {
-      expect(source, `${name} imports/renders a circled lucide icon`).not.toMatch(legendIconPattern);
+      expect(circularLucideImports(source), `${name} imports a circled lucide icon`).toEqual([]);
     }
+  });
+
+  it("detects circled lucide imports so the source guard cannot pass vacuously", () => {
+    const legacy = 'import { AlertCircle, CheckCircle2, Circle, CircleAlert, CircleCheck, CircleX, Clock3, LoaderCircle, XCircle } from "lucide-vue-next";';
+    expect(circularLucideImports(legacy)).toEqual([
+      "AlertCircle", "CheckCircle2", "Circle", "CircleAlert", "CircleCheck", "CircleX", "Clock3", "LoaderCircle", "XCircle",
+    ]);
+    expect(circularLucideImports('import { AlertTriangle, Check, LoaderPinwheel } from "lucide-vue-next";')).toEqual([]);
+  });
+
+  it("contains work-process width and keeps long tool titles inside the available column", () => {
+    for (const [name, source] of workProcessSources) {
+      expect(source, `${name} lacks a min-width guard`).toContain("min-width: 0");
+      expect(source, `${name} lacks a max-width guard`).toContain("max-width: 100%");
+    }
+    for (const [name, source] of workProcessSources) {
+      if (name === "LiveTurnRow") continue;
+      expect(source, `${name} lacks inline-size containment`).toContain("contain: inline-size");
+    }
+    expect(toolCallSource).toMatch(/\.tool-row-title\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s);
+    expect(toolStepSource).toMatch(/\.tool-step-heading strong\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s);
+    expect(toolStepSource).toContain("overflow-wrap: anywhere");
+    expect(dispatchedSource).toContain("overflow-wrap: anywhere");
+  });
+
+  it("keeps duration and subagent filter counts at full semantic text contrast", () => {
+    expect(toolCallSource).not.toContain("opacity-70");
+    expect(reasoningSource).not.toContain("opacity-70");
+    expect(traceDialogSource).not.toMatch(/\.subagent-filter-count[^}]*opacity/);
+  });
+
+  it("renders a long unbroken tool title inside its truncating row line", () => {
+    const title = `Execute ${"very-long-unbroken-command-segment-".repeat(8)}tail`;
+    const panel = mount(ToolCallPanel, {
+      props: { steps: [{ toolCallId: "long", title, kind: "execute", status: "running" }] },
+    });
+    const line = panel.get(".tool-row-title");
+    expect(line.text()).toBe(title);
+    expect(line.attributes("title")).toBe(title);
   });
 
   it("keeps completed states neutral instead of green success capsules", () => {

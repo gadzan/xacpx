@@ -118,14 +118,14 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.plugin-timeline-card { display: block; min-width: 0; max-width: 100%; overflow: hidden; border: 1px solid var(--border); border-radius: 0.75rem; background: color-mix(in srgb, var(--surface) 64%, var(--bg)); }
-.plugin-timeline-mount { min-width: 0; padding: 0.625rem 0.75rem; }
+.plugin-timeline-card { display: block; min-width: 0; max-width: 100%; overflow: hidden; contain: inline-size; border: 1px solid var(--border); border-radius: 0.75rem; background: color-mix(in srgb, var(--surface) 64%, var(--bg)); }
+.plugin-timeline-mount { min-width: 0; max-width: 100%; padding: 0.625rem 0.75rem; }
 .plugin-timeline-mount:empty { display: none; }
-.plugin-timeline-header { display: flex; min-width: 0; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--border); }
+.plugin-timeline-header { display: flex; min-width: 0; max-width: 100%; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--border); }
 .plugin-timeline-glyph { display: inline-flex; flex: none; align-items: center; justify-content: center; color: var(--fg-muted); }
-.plugin-timeline-identity { display: flex; min-width: 0; flex: 1; flex-direction: column; line-height: 1.25; }
-.plugin-timeline-identity strong { overflow: hidden; color: var(--fg); font-size: 0.8125rem; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
-.plugin-timeline-identity small { overflow: hidden; color: var(--fg-muted); font-size: 0.6875rem; text-overflow: ellipsis; white-space: nowrap; }
+.plugin-timeline-identity { display: flex; min-width: 0; max-width: 100%; flex: 1; flex-direction: column; line-height: 1.25; }
+.plugin-timeline-identity strong { min-width: 0; max-width: 100%; overflow: hidden; color: var(--fg); font-size: 0.8125rem; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.plugin-timeline-identity small { min-width: 0; max-width: 100%; overflow: hidden; color: var(--fg-muted); font-size: 0.6875rem; text-overflow: ellipsis; white-space: nowrap; }
 .plugin-timeline-meta { display: inline-flex; min-width: 0; flex: none; align-items: center; gap: 0.3125rem; }
 .plugin-timeline-source { max-width: 7rem; overflow: hidden; color: var(--fg-muted); font-size: 0.625rem; text-overflow: ellipsis; white-space: nowrap; }
 .plugin-timeline-status { display: inline-flex; flex: none; align-items: center; gap: 0.1875rem; font-size: 0.625rem; font-weight: 600; white-space: nowrap; }

@@ -43,7 +43,7 @@ watch(() => props.active, (active) => { if (active !== undefined) expanded.value
 </script>
 
 <template>
-  <div v-if="entries.length" data-test="plan-panel" :data-plan-variant="variant" :class="['rounded-sm text-[12.5px]', variant === 'stack' ? 'max-h-[min(40vh,20rem)] overflow-hidden rounded-xl border border-hairline bg-bg/65 px-2 pt-2' : 'p-2']">
+  <div v-if="entries.length" data-test="plan-panel" :data-plan-variant="variant" :class="['plan-panel rounded-sm text-[12.5px]', variant === 'stack' ? 'max-h-[min(40vh,20rem)] overflow-hidden rounded-xl border border-hairline bg-bg/65 px-2 pt-2' : 'p-2']">
     <button
       type="button"
       data-test="plan-toggle"
@@ -88,6 +88,21 @@ watch(() => props.active, (active) => { if (active !== undefined) expanded.value
 </template>
 
 <style scoped>
+.plan-panel {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  contain: inline-size;
+}
+.plan-panel .work-header {
+  min-width: 0;
+  max-width: 100%;
+}
+.plan-panel ul,
+.plan-panel li {
+  min-width: 0;
+  max-width: 100%;
+}
 .work-chevron {
   transition: transform var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
@@ -104,13 +119,15 @@ watch(() => props.active, (active) => { if (active !== undefined) expanded.value
   transition: transform var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .plan-text {
+  min-width: 0;
+  max-width: 100%;
   overflow-wrap: anywhere;
   word-break: break-word;
   white-space: pre-wrap;
 }
 @media (pointer: coarse) {
   .work-header {
-    min-height: 2.5rem;
+    min-height: 2.75rem;
   }
 }
 @media (prefers-reduced-motion: reduce) {

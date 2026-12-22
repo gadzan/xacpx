@@ -198,7 +198,7 @@ describe("Work activity panels", () => {
   it("keeps the coarse-pointer touch height and reduced-motion respect in the panel CSS", () => {
     for (const source of [toolSource, reasoningSource, planSource]) {
       expect(source).toContain("@media (pointer: coarse)");
-      expect(source).toContain("min-height: 2.5rem");
+      expect(source).toContain("min-height: 2.75rem");
       expect(source).toContain("@media (prefers-reduced-motion: reduce)");
       expect(source).toContain("transition: none");
     }

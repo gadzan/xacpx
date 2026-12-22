@@ -78,15 +78,15 @@ const statusTone = computed(() => {
 </template>
 
 <style scoped>
-.subagent-card { display: grid; min-width: 0; overflow: hidden; gap: 0.25rem; border: 1px solid var(--hairline); border-radius: var(--r-card); background: var(--surface); padding: 0.5rem 0.625rem; }
-.subagent-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem; }
+.subagent-card { display: grid; min-width: 0; max-width: 100%; overflow: hidden; contain: inline-size; gap: 0.25rem; border: 1px solid var(--hairline); border-radius: var(--r-card); background: var(--surface); padding: 0.5rem 0.625rem; }
+.subagent-head { display: flex; min-width: 0; max-width: 100%; flex-wrap: wrap; align-items: center; gap: 0.375rem; }
 .subagent-state { flex: none; color: var(--fg-muted); }
 .subagent-state.is-running { color: var(--warning); }
 .subagent-state.is-completed { color: var(--fg-muted); }
 .subagent-state.is-failed { color: var(--danger); }
 .subagent-state.subagent-spin { animation: subagent-spin 1s linear infinite; }
 @keyframes subagent-spin { to { transform: rotate(360deg); } }
-.subagent-title { min-width: 5rem; flex: 1; overflow-wrap: anywhere; font-size: 0.8125rem; }
+.subagent-title { min-width: 0; max-width: 100%; flex: 1 1 5rem; overflow-wrap: anywhere; word-break: break-word; font-size: 0.8125rem; }
 .subagent-status, .subagent-depth, .subagent-duration { flex: none; color: var(--fg-muted); font-size: 0.6875rem; }
 .subagent-status { display: inline-flex; align-items: center; gap: 0.2rem; }
 .subagent-status.is-running { color: var(--warning); }
@@ -94,17 +94,17 @@ const statusTone = computed(() => {
 .subagent-status.is-failed { color: var(--danger); }
 .subagent-status.is-cancelled, .subagent-status.is-neutral { color: var(--fg-muted); }
 .subagent-parent { margin: 0; overflow-wrap: anywhere; color: var(--fg-muted); font-family: var(--font-mono); font-size: 0.625rem; }
-.subagent-steps { display: grid; gap: 0.125rem; margin: 0; padding: 0; list-style: none; }
-.subagent-step { border: 0; border-radius: 0; background: transparent; }
+.subagent-steps { display: grid; min-width: 0; max-width: 100%; gap: 0.125rem; margin: 0; padding: 0; list-style: none; }
+.subagent-step { min-width: 0; max-width: 100%; border: 0; border-radius: 0; background: transparent; }
 .subagent-step + .subagent-step { border-top: 1px solid var(--hairline); }
-.subagent-step summary { display: flex; align-items: center; gap: 0.375rem; padding: 0.3125rem 0.125rem; cursor: pointer; list-style: none; font-size: 0.75rem; }
+.subagent-step summary { display: flex; min-width: 0; max-width: 100%; align-items: center; gap: 0.375rem; padding: 0.3125rem 0.125rem; cursor: pointer; list-style: none; font-size: 0.75rem; }
 .subagent-step summary::-webkit-details-marker { display: none; }
 .subagent-chevron { flex: none; color: var(--fg-muted); transition: transform 140ms ease; }
 .subagent-step details[open] .subagent-chevron { transform: rotate(90deg); }
-.subagent-step-name { flex: none; font-weight: 600; }
+.subagent-step-name { flex: 0 1 auto; min-width: 0; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .subagent-step-status { min-width: 0; flex: 1; overflow-wrap: anywhere; color: var(--fg-muted); }
 .subagent-step-meta { flex: none; color: var(--fg-muted); font-size: 0.625rem; }
-.subagent-step-body { padding: 0.375rem 0.125rem 0.25rem; }
+.subagent-step-body { min-width: 0; max-width: 100%; padding: 0.375rem 0.125rem 0.25rem; }
 .subagent-empty { margin: 0; color: var(--fg-muted); font-size: 0.75rem; }
 @media (pointer: coarse) {
   .subagent-step summary { min-height: 2.75rem; }

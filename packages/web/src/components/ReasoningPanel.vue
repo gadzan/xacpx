@@ -51,7 +51,7 @@ function toggle(): void {
 </script>
 
 <template>
-  <div class="text-xs" :data-state="streaming ? 'streaming' : 'done'">
+  <div class="reasoning-panel text-xs" :data-state="streaming ? 'streaming' : 'done'">
     <button
       type="button"
       data-test="reasoning-toggle"
@@ -63,7 +63,7 @@ function toggle(): void {
       <span class="shrink-0 font-medium transition-colors" :class="streaming ? 'shimmer-text text-accent-text' : ''">{{ streaming ? t("reasoning.reasoningStreaming") : t("reasoning.reasoning") }}</span>
       <span v-if="streaming" data-test="reasoning-shimmer" class="inline-block h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-accent motion-reduce:animate-none" aria-hidden="true" />
       <span class="ml-auto inline-flex min-w-0 shrink-0 items-center gap-1.5">
-        <span v-if="durationLabel" class="font-mono text-[11px] tabular-nums opacity-70">{{ durationLabel }}</span>
+        <span v-if="durationLabel" class="font-mono text-[11px] tabular-nums">{{ durationLabel }}</span>
         <ChevronRight :size="12" class="work-chevron shrink-0 opacity-60" :class="{ 'is-open': open }" />
       </span>
     </button>
@@ -76,6 +76,16 @@ function toggle(): void {
 </template>
 
 <style scoped>
+.reasoning-panel {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  contain: inline-size;
+}
+.reasoning-panel .work-header {
+  min-width: 0;
+  max-width: 100%;
+}
 .work-chevron {
   transition: transform var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
@@ -99,7 +109,7 @@ function toggle(): void {
 }
 @media (pointer: coarse) {
   .work-header {
-    min-height: 2.5rem;
+    min-height: 2.75rem;
   }
 }
 @media (prefers-reduced-motion: reduce) {
