@@ -500,6 +500,8 @@ export const test = base.extend<{ hub: MockHub }>({
             createdAt: NOW,
             updatedAt: NOW,
           }] };
+        case "team.templates.list":
+          return { roles: [], presets: [] };
         case "team.members.list": {
           const instanceId = String(input.instanceId ?? LOCAL);
           const leadThreadId = String(input.leadThreadId ?? "");

@@ -1760,6 +1760,7 @@ onBeforeUnmount(() => {
   .nw-footer-actions { justify-content: stretch; }
   :deep(.perm-trigger) { width: 44px; height: 44px; }
   :deep(.nw-control input) { height: 44px; min-height: 44px; }
+  :deep(.nw-control [data-test="new-worker-effort"]) { height: 44px; min-height: 44px; }
   :deep(.nw-control input[data-test="new-worker-agent"]) { padding-right: 3rem; }
   :deep(.nw-control input[data-test="new-worker-model"]) { padding-right: 5.75rem; }
   :deep(.nw-control button[data-test="agent-picker-toggle"]),
@@ -1802,6 +1803,7 @@ onBeforeUnmount(() => {
   .nw-create { min-height: 48px; }
   :deep(.perm-trigger) { width: 44px; height: 44px; }
   :deep(.nw-control input) { height: 44px; min-height: 44px; }
+  :deep(.nw-control [data-test="new-worker-effort"]) { height: 44px; min-height: 44px; }
   :deep(.nw-control input[data-test="new-worker-agent"]) { padding-right: 3rem; }
   :deep(.nw-control input[data-test="new-worker-model"]) { padding-right: 5.75rem; }
   :deep(.nw-control button[data-test="agent-picker-toggle"]),
