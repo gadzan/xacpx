@@ -125,12 +125,39 @@ CREATE TABLE IF NOT EXISTS team_members (
   member_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
   kind TEXT NOT NULL CHECK(kind IN ('worker', 'partner')),
   label TEXT NOT NULL,
+  role_template_id TEXT,
+  role_name TEXT,
+  role_prompt TEXT,
+  role_read_only INTEGER NOT NULL DEFAULT 0,
+  request_id TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   UNIQUE(member_thread_id),
   UNIQUE(lead_thread_id, member_thread_id)
 );
 CREATE INDEX IF NOT EXISTS idx_team_members_lead ON team_members(lead_thread_id, created_at, id);
+
+CREATE TABLE IF NOT EXISTS team_role_templates (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  prompt TEXT NOT NULL,
+  read_only INTEGER NOT NULL DEFAULT 0,
+  default_agent TEXT,
+  default_model TEXT,
+  default_effort TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS team_presets (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  slots_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS team_dispatches (
   id TEXT PRIMARY KEY,

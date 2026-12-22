@@ -197,7 +197,7 @@ SDK 的 `webShell` 对象提供：
 
 ## Schema 与 RPC 自省
 
-`GET /api/rpc/schema` 返回 RPC 输入输出 Schema 和实时事件 Schema。本地主机返回 44 个核心 RPC 以及动态注册的插件 RPC。Relay 不传 `instanceId` 时返回核心 Schema；传入 `?instanceId=<id>` 后，若连接器在线，会包含该实例的插件 RPC。实例离线时回退到核心 Schema，并附带 `instanceOffline: true`。
+`GET /api/rpc/schema` 返回 RPC 输入输出 Schema 和实时事件 Schema。本地主机返回 59 个核心 RPC 以及动态注册的插件 RPC。Relay 不传 `instanceId` 时返回核心 Schema；传入 `?instanceId=<id>` 后，若连接器在线，会包含该实例的插件 RPC。实例离线时回退到核心 Schema，并附带 `instanceOffline: true`。
 
 ```js
 const schema = await client.schema("local");

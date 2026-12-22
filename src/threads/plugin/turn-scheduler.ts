@@ -15,6 +15,7 @@ import type { Attempt, Claim, Thread, ThreadService, Turn, WorkItem, ThreadWorkI
 import { emitInteractionUpdated, emitThreadEvent, threadEventWasEmitted } from "./realtime";
 import { appendEvent, attempt, eventsAfterSeq, memberProfile, messagePayload, recordValue, threadOfTurn, turn, workspace } from "./store";
 import { isTeamMemberThread } from "../team-membership";
+import { applyTeamRolePermission, READ_ONLY_PERMISSION } from "../../kernel/team/team-roles";
 import { toRpcEvent, toRpcInteraction, type InteractionPayload, type OfferedPermissionOutcome } from "./protocol";
 import { RemoteExecutionRouter } from "../../remote-agent/remote-execution-router";
 import type { RemoteSessionTransport } from "../../remote-agent/remote-agent-contract";
@@ -46,12 +47,7 @@ export function resolveThreadPermissionOverride(
       permissionPolicy: { autoApprove: ["read", "search", "edit", "write"] },
     };
   }
-  if (mode === "plan") {
-    return {
-      permissionMode: "approve-reads",
-      permissionPolicy: { autoApprove: ["read", "search"], defaultAction: "deny" },
-    };
-  }
+  if (mode === "plan") return READ_ONLY_PERMISSION;
   if (mode === "bypassPermissions") return { permissionMode: "approve-all" };
   return undefined;
 }
@@ -940,7 +936,13 @@ export class TurnScheduler {
         && resolvePath(nativePolicy.cwd) === resolvePath(cwd)
         ? nativePolicy.sessionId
         : undefined;
-      const permissionOverride = resolveThreadPermissionOverride(recordValue(thread.policy.settings));
+      const runtimePermissionMode = this.options.runtime?.currentPermissionMode?.();
+      const permissionOverride = applyTeamRolePermission(
+        db,
+        thread.id,
+        resolveThreadPermissionOverride(recordValue(thread.policy.settings)),
+        runtimePermissionMode ? { permissionMode: runtimePermissionMode } : undefined,
+      );
       const annotatedLogicalSessionId = typeof annotations.logicalSessionId === "string" && annotations.logicalSessionId.length > 0
         && annotations.logicalSessionId.startsWith(`${thread.id}:`)
         ? annotations.logicalSessionId

@@ -38,10 +38,52 @@ export const teamMemberSchema = s.object({
   memberThreadId: idSchema,
   kind: teamMemberKindSchema,
   label: s.string().min(1).max(500),
+  roleTemplateId: idSchema.optional(),
+  roleName: s.string().min(1).max(100).optional(),
+  readOnly: s.boolean().optional(),
   createdAt: timestampSchema,
   updatedAt: timestampSchema,
 });
 export type TeamMember = Infer<typeof teamMemberSchema>;
+
+export const teamRoleTemplateSchema = s.object({
+  id: idSchema,
+  name: s.string().min(1).max(100),
+  description: s.string().max(500),
+  prompt: s.string().min(1).max(8_000),
+  readOnly: s.boolean(),
+  builtin: s.boolean(),
+  defaultAgent: idSchema.optional(),
+  defaultModel: s.string().min(1).max(200).optional(),
+  defaultEffort: s.string().min(1).max(100).optional(),
+  createdAt: timestampSchema.optional(),
+  updatedAt: timestampSchema.optional(),
+});
+export type TeamRoleTemplate = Infer<typeof teamRoleTemplateSchema>;
+
+export const teamPresetSlotSchema = s.object({
+  label: s.string().max(500).optional(),
+  roleTemplateId: idSchema.optional(),
+  roleName: s.string().min(1).max(100),
+  rolePrompt: s.string().min(1).max(8_000),
+  readOnly: s.boolean(),
+  agent: idSchema.optional(),
+  model: s.string().min(1).max(200).optional(),
+  effort: s.string().min(1).max(100).optional(),
+  memberInstanceId: idSchema.optional(),
+});
+export type TeamPresetSlot = Infer<typeof teamPresetSlotSchema>;
+
+export const teamPresetSchema = s.object({
+  id: idSchema,
+  name: s.string().min(1).max(100),
+  description: s.string().max(500),
+  slots: s.array(teamPresetSlotSchema).min(1).max(20),
+  createdAt: timestampSchema,
+  updatedAt: timestampSchema,
+});
+export type TeamPreset = Infer<typeof teamPresetSchema>;
+
 
 export const teamDispatchStatusSchema = s.enum(
   "delivered", "running", "needs_approval", "completed", "failed", "stopped",

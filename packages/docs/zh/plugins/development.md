@@ -266,16 +266,19 @@ await client.rpc("plugins.set", { pluginId: "plugin-memory", enabled: false });
 
 团队协作是内核服务，不是插件。注册在 `src/kernel/team/team-service.ts` 的 Cordis 服务负责本地 Lead 线程的团队成员关系与任务派发；不再有 `plugin-team-mode` 条目、团队目标/计划/流程存储或隐藏的内部执行会话：worker 成员是真实可见的 `session` 线程，附加的伙伴是现有的本地 `session` 或 `direct` 会话，各自拥有自己的时间线、agent 与工作区。
 
-公开契约是 6 个 Schema 类型化核心 RPC（类别 `team`，属于 56 个核心 RPC）：
+公开契约是 9 个 Schema 类型化核心 RPC（类别 `team`，属于 59 个核心 RPC）：
 
 - `team.members.list { instanceId, leadThreadId }` 返回某个本地 Lead 线程的 `{ members, dispatches }`。
-- `team.members.create { instanceId, leadThreadId, label?, agent?, model?, effort? }` 在 Lead 工作区创建可见 worker 线程并加入团队。
-- `team.members.attach { instanceId, leadThreadId, memberThreadId, label? }` 附加已有的本地 session/direct 会话；已绑定到其他 Lead 的会话会被拒绝。
+- `team.members.create { instanceId, leadThreadId, label?, agent?, model?, effort?, roleTemplateId?, roleName?, rolePrompt?, readOnly?, requestId? }` 在 Lead 工作区创建可见 worker 线程，持久化解析后的角色快照并加入团队。同一 `(leadThreadId, requestId)` 重放时返回已有 `{ member, thread }`，不会重复创建线程。
+- `team.members.attach { instanceId, leadThreadId, memberThreadId, label?, roleTemplateId?, roleName?, rolePrompt?, readOnly? }` 附加已有的本地 session/direct 会话并可写入角色快照；已绑定到其他 Lead 的会话会被拒绝。
 - `team.members.detach { instanceId, leadThreadId, memberThreadId, stopActiveTurn? }` 只移除成员关系；会话与历史保留，`stopActiveTurn` 会先停止运行中的成员 turn。
 - `team.members.dispatch { instanceId, leadThreadId, memberThreadIds, text, requestId }` 向最多 20 个不重复成员线程发送一条定向任务消息，返回创建或重放的 `{ dispatches }`。按 `(instanceId, requestId)` 幂等；新请求会在 Lead 线程写入一条带标注的 `message` 事件（`metadata.source: "team-dispatch"`、`metadata.teamDispatchIds`）供时间线锚定回执，成员回复按 `metadata.speaker` 归属显示。
 - `team.dispatches.list { instanceId, leadThreadId, limit? }` 返回 Lead 线程最近的派发回执。
+- `team.templates.list { instanceId }` 返回 `{ roles, presets }`：五个内置角色（`developer`、`reviewer`、`tester`、`designer`、`researcher`）、最多 200 个自定义角色与最多 200 个预设。
+- `team.templates.mutate` 创建或更新角色模板（`name`、`description?`、`prompt`、`readOnly`、`defaultAgent?`、`defaultModel?`、`defaultEffort?`）或预设（`name`、`description?`、`slots` 1–20 项）。内置角色不可修改，重名会被拒绝，预设槽位在服务端解析并快照。
+- `team.templates.remove { instanceId, kind: "role" | "preset", id }` 返回 `{ removed }`；删除内置角色会抛 `team-role-builtin-immutable`，删除模板不影响已有成员快照与已保存预设。
 
-每条派发回执会经历 `delivered`、`running`、`needs_approval`、`completed`、`failed`、`stopped` 状态，并以 `thread.event` 生命周期事件发送到 Lead 线程（`payload.action` 为 `team.dispatch.updated`）；成员与消息变化沿用既有线程事件流。权限为 unrestricted `approve-all` 且声明支持 HTTP MCP 的本地 Lead 会话会获得宿主自有的 loopback `team` MCP 服务，提供五个工具：`list_members`、`create_worker`、`attach_partner`、`send_to_member`、`read_member`。调用者身份、Lead 线程、turn 与 attempt 均来自宿主绑定，绝不接受工具参数指定；每次调用都会重新校验当前运行中的 Lead attempt（见 [`runtime-mcp.md`](runtime-mcp.md)）。没有按线程的团队开关、角色名册注入或独立的工作区权限模型：成员线程沿用普通线程/工作区创建与运行时权限边界。旧的 `plugin-data/plugin-team-mode/team.sqlite` 数据保留在磁盘上不被改动，新服务也不读取。
+每条派发回执会经历 `delivered`、`running`、`needs_approval`、`completed`、`failed`、`stopped` 状态，并以 `thread.event` 生命周期事件发送到 Lead 线程（`payload.action` 为 `team.dispatch.updated`）；成员与消息变化沿用既有线程事件流。成员行在 `team_members` 中保存角色快照（`role_template_id`、`role_name`、`role_prompt`、`role_read_only`）；自定义模板和预设保存在 `team_role_templates` 与 `team_presets`。`thread/turn.before` 会把存储的角色提示以受 `MAX_HOOK_INPUT_CHARS` 约束的 `[TEAM ROLE — <名称> (read-only)]` 块注入，不修改可见 `message` 事件；`clear`/重启后重新注入，`detach` 后停止。只读角色在本地与远端授权路径上强制 `approve-reads` + 仅 `read`/`search` 的精确权限元组，且绝不放宽 `deny-all`。权限为 unrestricted `approve-all` 且声明支持 HTTP MCP 的本地 Lead 会话会获得宿主自有的 loopback `team` MCP 服务，提供五个工具：`list_members`、`create_worker`、`attach_partner`、`send_to_member`、`read_member`；其中 `create_worker` 与 `attach_partner` 还接受可选的 `roleTemplateId`、`roleName`、`rolePrompt`、`readOnly`，并做严格类型与长度校验。调用者身份、Lead 线程、turn 与 attempt 均来自宿主绑定，绝不接受工具参数指定；每次调用都会重新校验当前运行中的 Lead attempt（见 [`runtime-mcp.md`](runtime-mcp.md)）。没有按线程的团队开关或独立的工作区权限模型：成员线程沿用普通线程/工作区创建与运行时权限边界，并额外应用角色注入与只读门禁。旧的 `plugin-data/plugin-team-mode/team.sqlite` 数据保留在磁盘上不被改动，新服务也不读取。
 
 #### 运行回执插件
 
@@ -289,7 +292,7 @@ await client.rpc("plugins.set", { pluginId: "plugin-memory", enabled: false });
 
 ### 它组合的核心，而不是替换核心
 
-一个 SQLite 数据库仍然拥有全部 Thread。九张核心表是 `workspaces`、`threads`、`profiles`、`members`、`turns`、`work_items`、`attempts`、`events`、`receipts`；公开接口仍是 56 个 Schema 类型化 Core RPC。
+一个 SQLite 数据库仍然拥有全部 Thread。九张核心表是 `workspaces`、`threads`、`profiles`、`members`、`turns`、`work_items`、`attempts`、`events`、`receipts`；团队角色模板与预设新增 `team_role_templates`、`team_presets`，与 `team_members`、`team_dispatches` 并存；公开接口仍是 59 个 Schema 类型化 Core RPC。
 
 崩溃恢复由数据库约束，而不是插件：
 

@@ -45,6 +45,10 @@ const TOOL_DEFINITIONS = [
         agent: { type: "string", description: "Optional configured agent name. Omit to use the Lead's agent or first available." },
         model: { type: "string", description: "Optional model override." },
         effort: { type: "string", description: "Optional effort override." },
+        roleTemplateId: { type: "string", maxLength: 200, description: "Optional built-in or custom role template id. Omit for a free worker." },
+        roleName: { type: "string", maxLength: 100, description: "Optional role name override or inline role name." },
+        rolePrompt: { type: "string", maxLength: 8000, description: "Optional role prompt override or inline prompt." },
+        readOnly: { type: "boolean", description: "Optional read-only override or inline role flag." },
       },
       additionalProperties: false,
     },
@@ -57,6 +61,10 @@ const TOOL_DEFINITIONS = [
       properties: {
         memberThreadId: { type: "string", description: "Existing local thread id to attach." },
         label: { type: "string", description: "Optional display label." },
+        roleTemplateId: { type: "string", maxLength: 200, description: "Optional built-in or custom role template id." },
+        roleName: { type: "string", maxLength: 100, description: "Optional role name override or inline role name." },
+        rolePrompt: { type: "string", maxLength: 8000, description: "Optional role prompt override or inline prompt." },
+        readOnly: { type: "boolean", description: "Optional read-only override or inline role flag." },
       },
       required: ["memberThreadId"],
       additionalProperties: false,
@@ -183,18 +191,40 @@ function validateToolArgs(name: TeamToolName, raw: unknown): Record<string, unkn
   const requiredString = (key: string): void => {
     if (typeof args[key] !== "string" || !(args[key] as string).trim()) toolInputError(`${key} must be a non-empty string`);
   };
+  const optionalRoleFields = (): void => {
+    if (args.roleTemplateId !== undefined) {
+      if (typeof args.roleTemplateId !== "string" || !args.roleTemplateId.trim() || args.roleTemplateId.length > 200) {
+        toolInputError("roleTemplateId must be a non-empty string up to 200 characters");
+      }
+    }
+    if (args.roleName !== undefined) {
+      if (typeof args.roleName !== "string" || !args.roleName.trim() || args.roleName.length > 100) {
+        toolInputError("roleName must be a non-empty string up to 100 characters");
+      }
+    }
+    if (args.rolePrompt !== undefined) {
+      if (typeof args.rolePrompt !== "string" || !args.rolePrompt.trim() || args.rolePrompt.length > 8_000) {
+        toolInputError("rolePrompt must be a non-empty string up to 8000 characters");
+      }
+    }
+    if (args.readOnly !== undefined && typeof args.readOnly !== "boolean") {
+      toolInputError("readOnly must be a boolean");
+    }
+  };
   if (name === "list_members") {
     allow([]);
   } else if (name === "create_worker") {
-    allow(["label", "agent", "model", "effort"]);
+    allow(["label", "agent", "model", "effort", "roleTemplateId", "roleName", "rolePrompt", "readOnly"]);
     optionalString("label");
     optionalString("agent");
     optionalString("model");
     optionalString("effort");
+    optionalRoleFields();
   } else if (name === "attach_partner") {
-    allow(["memberThreadId", "label"]);
+    allow(["memberThreadId", "label", "roleTemplateId", "roleName", "rolePrompt", "readOnly"]);
     requiredString("memberThreadId");
     optionalString("label");
+    optionalRoleFields();
   } else if (name === "send_to_member") {
     allow(["memberThreadId", "text"]);
     requiredString("memberThreadId");

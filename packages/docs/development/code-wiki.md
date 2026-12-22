@@ -6,7 +6,7 @@ This page is the condensed architecture map for the xacpx repository. The full s
 
 ```text
 Web Workbench ─┐
-Channel plugins ├─► 56 RPCs ─► Cordis kernel ─► Threads (SQLite) ─► RuntimeEngine ─► ACP agent
+Channel plugins ├─► 59 RPCs ─► Cordis kernel ─► Threads (SQLite) ─► RuntimeEngine ─► ACP agent
 Relay Hub ─────┘
 ```
 
@@ -48,7 +48,7 @@ There is no bridge subprocess and no per-session worker process. Native ACP supp
 
 ## RPC surface
 
-The contract is schema-first in `packages/relay-protocol/src/rpc/`. There are 56 typed core RPCs:
+The contract is schema-first in `packages/relay-protocol/src/rpc/`. There are 59 typed core RPCs:
 
 `threads.*` · `turns.*` · `interactions.*` · `runtime.*` · `remote.*` · `workspaces.*` · `participants.*` · `policies.*` · `files.*` · `terminal.*` · `desktop.*` · `team.*` · `plugins.*` · `settings.*`
 
@@ -58,7 +58,7 @@ Transports:
 
 - Local Web: `POST /api/rpc`, `WS /ws/rpc`.
 - Relay Hub: `POST /api/rpc`, `POST /api/instances/:id/rpc`, `WS /ws/rpc`.
-- Realtime events: `thread.event`, `interaction.updated`, `runtime.status`, `terminal.output`, `plugin.changed`. Team dispatch receipt changes travel as `thread.event` lifecycle events with `payload.action = "team.dispatch.updated"`.
+- Realtime events: `thread.event`, `interaction.updated`, `runtime.status`, `terminal.output`, `plugin.changed`. Team dispatch receipt changes travel as `thread.event` lifecycle events with `payload.action = "team.dispatch.updated"`. The team service also owns role templates and presets (`team.templates.*`), member role snapshots, bounded `thread/turn.before` role-prompt injection, and read-only role permission gating.
 
 ## Web workbench
 

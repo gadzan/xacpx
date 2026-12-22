@@ -6,6 +6,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 import { bootXacpxKernel, type BootedXacpxKernel } from "../../../src/kernel/bootstrap";
 import type { RuntimeEngineLike } from "../../../src/kernel/runtime-service";
+import { createTeamToolsHttpEndpoint } from "../../../src/kernel/team-tools-http";
+import type { TeamService } from "../../../src/kernel/team/team-service";
 import type { DbService, DbSession } from "../../../src/threads/db";
 import type { DirectedDeliveryInput, DirectedDeliveryResult } from "../../../src/threads/types";
 import type { RealtimeEvent } from "@ganglion/xacpx-relay-protocol";
@@ -1111,5 +1113,515 @@ describe("transparent team protocol and kernel service", () => {
     expect(Array.isArray(leadPrompt?.mcpServers) ? (leadPrompt!.mcpServers as Array<{ name?: string }>).some((server) => server?.name === "team") : false).toBe(false);
     const members = await kernel!.rpc.dispatch("team.members.list", { instanceId: INSTANCE, leadThreadId: lead }) as { members: unknown[] };
     expect(members.members).toEqual([]);
+  });
+
+  test("lists built-in roles and keeps them immutable", async () => {
+    await boot({ scheduler: false });
+    const listed = await kernel!.rpc.dispatch("team.templates.list", { instanceId: INSTANCE }) as {
+      roles: Array<{ id: string; name: string; description: string; prompt: string; readOnly: boolean; builtin: boolean }>;
+      presets: unknown[];
+    };
+    expect(listed.presets).toEqual([]);
+    expect(listed.roles.map((role) => role.id)).toEqual([
+      "developer", "reviewer", "tester", "designer", "researcher",
+    ]);
+    for (const role of listed.roles) {
+      expect(role.builtin).toBe(true);
+      expect(role.description.length).toBeGreaterThan(10);
+      expect(role.prompt.length).toBeGreaterThanOrEqual(250);
+      expect(role.prompt.length).toBeLessThanOrEqual(700);
+    }
+    expect(listed.roles.filter((role) => role.readOnly).map((role) => role.id)).toEqual(["reviewer", "researcher"]);
+
+    await expect(kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "role", id: "developer", name: "Changed",
+      prompt: "Changed prompt", readOnly: false,
+    })).rejects.toMatchObject({ code: "team-role-builtin-immutable" });
+    await expect(kernel!.rpc.dispatch("team.templates.remove", {
+      instanceId: INSTANCE, kind: "role", id: "reviewer",
+    })).rejects.toMatchObject({ code: "team-role-builtin-immutable" });
+    const unchanged = await kernel!.rpc.dispatch("team.templates.list", { instanceId: INSTANCE }) as {
+      roles: Array<{ id: string; name: string; prompt: string }>;
+    };
+    expect(unchanged.roles.find((role) => role.id === "developer")).toMatchObject({
+      name: "Developer", prompt: listed.roles[0]!.prompt,
+    });
+  });
+
+  test("custom role templates support CRUD, name conflicts, and durable member snapshots", async () => {
+    await boot({ scheduler: false });
+    const lead = await createLead("Lead Roles");
+    const created = await kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "role", name: "Security reviewer", description: "Checks risk",
+      prompt: "Review every change for concrete security defects and cite evidence.", readOnly: true,
+      defaultAgent: "mock", defaultModel: "role-model", defaultEffort: "high",
+    }) as { role: { id: string; name: string; builtin: boolean; readOnly: boolean; defaultAgent?: string } };
+    expect(created.role.id).toMatch(/^trpl_/);
+    expect(created.role).toMatchObject({
+      name: "Security reviewer", builtin: false, readOnly: true, defaultAgent: "mock",
+    });
+
+    await expect(kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "role", name: "Reviewer", prompt: "Conflict", readOnly: true,
+    })).rejects.toMatchObject({ code: "team-role-name-conflict" });
+    await expect(kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "role", name: "security reviewer", prompt: "Duplicate", readOnly: false,
+    })).rejects.toMatchObject({ code: "team-role-name-conflict" });
+    await expect(kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "role", id: "trpl_missing", name: "Missing", prompt: "Missing", readOnly: false,
+    })).rejects.toMatchObject({ code: "team-role-template-not-found" });
+
+    const updated = await kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "role", id: created.role.id, name: "Application security",
+      description: "Updated", prompt: "Inspect input validation and secrets handling with concrete line references.",
+      readOnly: true, defaultAgent: "mock", defaultModel: "role-model-2", defaultEffort: "low",
+    }) as { role: { id: string; name: string; defaultModel?: string; defaultEffort?: string } };
+    expect(updated.role.name).toBe("Application security");
+    expect(updated.role.defaultModel).toBe("role-model-2");
+    expect(updated.role.defaultEffort).toBe("low");
+
+    const worker = await kernel!.rpc.dispatch("team.members.create", {
+      instanceId: INSTANCE, leadThreadId: lead, label: "Sec", roleTemplateId: created.role.id,
+    }) as {
+      member: { id: string; memberThreadId: string; roleTemplateId?: string; roleName?: string; readOnly?: boolean };
+      thread: { id: string; title?: string };
+    };
+    expect(worker.member).toMatchObject({
+      roleTemplateId: created.role.id, roleName: "Application security", readOnly: true,
+    });
+    const db = kernel!.db as unknown as DbService;
+    const profile = db.transaction((session) => session.get<{ agent: string; model: string | null; effort: string | null }>(
+      `SELECT p.agent, p.model, p.effort FROM team_members tm
+       JOIN members m ON m.thread_id = tm.member_thread_id
+       JOIN profiles p ON p.id = m.profile_id WHERE tm.id = ?`, [worker.member.id],
+    ), "deferred");
+    expect(profile).toEqual({ agent: "mock", model: "role-model-2", effort: "low" });
+
+    const removed = await kernel!.rpc.dispatch("team.templates.remove", {
+      instanceId: INSTANCE, kind: "role", id: created.role.id,
+    }) as { removed: boolean };
+    expect(removed.removed).toBe(true);
+    const removedAgain = await kernel!.rpc.dispatch("team.templates.remove", {
+      instanceId: INSTANCE, kind: "role", id: created.role.id,
+    }) as { removed: boolean };
+    expect(removedAgain.removed).toBe(false);
+    const listed = await kernel!.rpc.dispatch("team.members.list", {
+      instanceId: INSTANCE, leadThreadId: lead,
+    }) as { members: Array<{ memberThreadId: string; roleTemplateId?: string; roleName?: string; readOnly?: boolean }> };
+    expect(listed.members.find((member) => member.memberThreadId === worker.thread.id)).toMatchObject({
+      roleTemplateId: created.role.id, roleName: "Application security", readOnly: true,
+    });
+    const snapshot = db.transaction((session) => session.get<{ role_name: string | null; role_prompt: string | null; role_read_only: number }>(
+      "SELECT role_name, role_prompt, role_read_only FROM team_members WHERE id = ?", [worker.member.id],
+    ), "deferred");
+    expect(snapshot?.role_name).toBe("Application security");
+    expect(snapshot?.role_prompt).toBe("Inspect input validation and secrets handling with concrete line references.");
+    expect(snapshot?.role_read_only).toBe(1);
+  });
+
+  test("team presets snapshot resolved slots, reject duplicate names, and honor limits", async () => {
+    await boot({ scheduler: false });
+    const created = await kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "preset", name: "Release team", description: "Ship safely",
+      slots: [
+        { label: "Dev", roleTemplateId: "developer", agent: "mock", model: "m1", effort: "high" },
+        { roleName: "Inline review", rolePrompt: "Review the release notes.", readOnly: true },
+      ],
+    }) as { preset: { id: string; name: string; slots: Array<Record<string, unknown>> } };
+    expect(created.preset.id).toMatch(/^tprs_/);
+    expect(created.preset.slots).toHaveLength(2);
+    expect(created.preset.slots[0]).toMatchObject({
+      label: "Dev", roleTemplateId: "developer", roleName: "Developer",
+      rolePrompt: expect.stringContaining("Read the relevant code"), readOnly: false,
+      agent: "mock", model: "m1", effort: "high",
+    });
+    expect(created.preset.slots[1]).toMatchObject({
+      roleName: "Inline review", rolePrompt: "Review the release notes.", readOnly: true,
+    });
+    expect(created.preset.slots[1]?.roleTemplateId).toBeUndefined();
+
+    await expect(kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "preset", name: "release team",
+      slots: [{ roleTemplateId: "reviewer" }],
+    })).rejects.toMatchObject({ code: "team-preset-invalid" });
+    await expect(kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "preset", name: "Broken",
+      slots: [{ roleTemplateId: "trpl_missing" }],
+    })).rejects.toMatchObject({ code: "team-role-template-not-found" });
+
+    const updated = await kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "preset", id: created.preset.id, name: "Release team v2",
+      description: "Updated", slots: [{ roleTemplateId: "tester" }],
+    }) as { preset: { id: string; name: string; slots: Array<Record<string, unknown>> } };
+    expect(updated.preset.name).toBe("Release team v2");
+    expect(updated.preset.slots[0]).toMatchObject({ roleTemplateId: "tester", roleName: "Tester", readOnly: false });
+
+    const db = kernel!.db as unknown as DbService;
+    db.transaction((session) => {
+      const timestamp = "2026-01-01T00:00:00.000Z";
+      for (let index = 0; index < 200; index += 1) {
+        session.run(
+          `INSERT INTO team_presets(id, name, description, slots_json, created_at, updated_at)
+           VALUES (?, ?, '', '[]', ?, ?)`,
+          [`tprs_fill_${index}`, `Preset fill ${index}`, timestamp, timestamp],
+        );
+      }
+    }, "immediate");
+    await expect(kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "preset", name: "Over limit", slots: [{ roleTemplateId: "developer" }],
+    })).rejects.toMatchObject({ code: "team-preset-limit" });
+
+    const removed = await kernel!.rpc.dispatch("team.templates.remove", {
+      instanceId: INSTANCE, kind: "preset", id: created.preset.id,
+    }) as { removed: boolean };
+    expect(removed.removed).toBe(true);
+  });
+
+  test("team templates enforce the 200 custom role limit", async () => {
+    await boot({ scheduler: false });
+    const db = kernel!.db as unknown as DbService;
+    db.transaction((session) => {
+      const timestamp = "2026-01-01T00:00:00.000Z";
+      for (let index = 0; index < 200; index += 1) {
+        session.run(
+          `INSERT INTO team_role_templates(
+             id, name, description, prompt, read_only, default_agent, default_model, default_effort, created_at, updated_at
+           ) VALUES (?, ?, '', 'Prompt', 0, NULL, NULL, NULL, ?, ?)`,
+          [`trpl_fill_${index}`, `Role fill ${index}`, timestamp, timestamp],
+        );
+      }
+    }, "immediate");
+    await expect(kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "role", name: "Over limit", prompt: "Prompt", readOnly: false,
+    })).rejects.toMatchObject({ code: "team-role-limit" });
+  });
+
+  test("create and attach persist role snapshots and requestId replay never creates a second thread", async () => {
+    await boot({ scheduler: false });
+    const lead = await createLead("Lead Idempotent");
+    const worker = await kernel!.rpc.dispatch("team.members.create", {
+      instanceId: INSTANCE, leadThreadId: lead, label: "Builder", agent: "mock",
+      model: "worker-model", effort: "medium", roleTemplateId: "developer", requestId: "worker-request-1",
+    }) as {
+      member: { id: string; memberThreadId: string; label: string; roleTemplateId?: string; roleName?: string; readOnly?: boolean };
+      thread: { id: string; title?: string };
+    };
+    expect(worker.member).toMatchObject({
+      label: "Builder", roleTemplateId: "developer", roleName: "Developer", readOnly: false,
+    });
+    expect(worker.thread.title).toBe("Builder");
+    const db = kernel!.db as unknown as DbService;
+    const profile = db.transaction((session) => session.get<{ name: string; agent: string; model: string | null; effort: string | null }>(
+      `SELECT p.name, p.agent, p.model, p.effort FROM team_members tm
+       JOIN members m ON m.thread_id = tm.member_thread_id
+       JOIN profiles p ON p.id = m.profile_id WHERE tm.id = ?`, [worker.member.id],
+    ), "deferred");
+    expect(profile).toEqual({ name: "Builder", agent: "mock", model: "worker-model", effort: "medium" });
+
+    const countsBefore = db.transaction((session) => ({
+      threads: session.get<{ count: number }>("SELECT COUNT(*) AS count FROM threads")!.count,
+      members: session.get<{ count: number }>("SELECT COUNT(*) AS count FROM team_members")!.count,
+    }), "deferred");
+    const replayed = await kernel!.rpc.dispatch("team.members.create", {
+      instanceId: INSTANCE, leadThreadId: lead, label: "Builder", agent: "mock",
+      model: "worker-model", effort: "medium", roleTemplateId: "developer", requestId: "worker-request-1",
+    }) as { member: { id: string; memberThreadId: string }; thread: { id: string } };
+    expect(replayed.member.id).toBe(worker.member.id);
+    expect(replayed.thread.id).toBe(worker.thread.id);
+    const countsAfter = db.transaction((session) => ({
+      threads: session.get<{ count: number }>("SELECT COUNT(*) AS count FROM threads")!.count,
+      members: session.get<{ count: number }>("SELECT COUNT(*) AS count FROM team_members")!.count,
+    }), "deferred");
+    expect(countsAfter).toEqual(countsBefore);
+
+    const partner = await kernel!.rpc.dispatch("threads.create", {
+      instanceId: INSTANCE, kind: "session", agent: "mock", workspace: "home", title: "Partner Thread",
+    }) as { thread: { id: string } };
+    const attached = await kernel!.rpc.dispatch("team.members.attach", {
+      instanceId: INSTANCE, leadThreadId: lead, memberThreadId: partner.thread.id,
+      label: "Partner", roleTemplateId: "reviewer",
+    }) as { member: { id: string; roleTemplateId?: string; roleName?: string; readOnly?: boolean }; alreadyMember: boolean };
+    expect(attached.alreadyMember).toBe(false);
+    expect(attached.member).toMatchObject({
+      roleTemplateId: "reviewer", roleName: "Reviewer", readOnly: true,
+    });
+    const attachedAgain = await kernel!.rpc.dispatch("team.members.attach", {
+      instanceId: INSTANCE, leadThreadId: lead, memberThreadId: partner.thread.id,
+    }) as { member: { id: string; roleName?: string }; alreadyMember: boolean };
+    expect(attachedAgain.alreadyMember).toBe(true);
+    expect(attachedAgain.member).toMatchObject({ id: attached.member.id, roleName: "Reviewer" });
+  });
+
+  test("preset slots snapshot role defaults and survive source template edit and delete", async () => {
+    await boot({ scheduler: false });
+    const lead = await createLead("Lead Preset Snapshot");
+    const createdRole = await kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "role", name: "Preset Role", description: "Preset snapshot role",
+      prompt: "Original preset role prompt.", readOnly: true,
+      defaultAgent: "mock", defaultModel: "preset-model", defaultEffort: "high",
+    }) as { role: { id: string } };
+    const createdPreset = await kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "preset", name: "Snapshot team",
+      slots: [{ label: "Slot A", roleTemplateId: createdRole.role.id }],
+    }) as { preset: { id: string; slots: Array<Record<string, unknown>> } };
+    const originalSlot = createdPreset.preset.slots[0]!;
+    expect(originalSlot).toMatchObject({
+      label: "Slot A", roleTemplateId: createdRole.role.id, roleName: "Preset Role",
+      rolePrompt: "Original preset role prompt.", readOnly: true,
+      agent: "mock", model: "preset-model", effort: "high",
+    });
+    const slotInput = {
+      label: originalSlot.label as string,
+      roleTemplateId: originalSlot.roleTemplateId as string,
+      roleName: originalSlot.roleName as string,
+      rolePrompt: originalSlot.rolePrompt as string,
+      readOnly: originalSlot.readOnly as boolean,
+      agent: originalSlot.agent as string,
+      model: originalSlot.model as string,
+      effort: originalSlot.effort as string,
+    };
+    const db = kernel!.db as unknown as DbService;
+    const profileOf = (memberId: string) => db.transaction((session) => session.get<{ agent: string; model: string | null; effort: string | null }>(
+      `SELECT p.agent, p.model, p.effort FROM team_members tm
+       JOIN members m ON m.thread_id = tm.member_thread_id
+       JOIN profiles p ON p.id = m.profile_id WHERE tm.id = ?`, [memberId],
+    ), "deferred");
+
+    await kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "role", id: createdRole.role.id, name: "Edited Role",
+      description: "Edited", prompt: "Edited prompt.", readOnly: false,
+      defaultAgent: "mock", defaultModel: "edited-model", defaultEffort: "low",
+    });
+    const afterEdit = await kernel!.rpc.dispatch("team.members.create", {
+      instanceId: INSTANCE, leadThreadId: lead, ...slotInput,
+    }) as { member: { id: string; roleTemplateId?: string; roleName?: string; readOnly?: boolean } };
+    expect(afterEdit.member).toMatchObject({
+      roleTemplateId: createdRole.role.id, roleName: "Preset Role", readOnly: true,
+    });
+    expect(profileOf(afterEdit.member.id)).toEqual({ agent: "mock", model: "preset-model", effort: "high" });
+
+    const removed = await kernel!.rpc.dispatch("team.templates.remove", {
+      instanceId: INSTANCE, kind: "role", id: createdRole.role.id,
+    }) as { removed: boolean };
+    expect(removed.removed).toBe(true);
+
+    const afterDelete = await kernel!.rpc.dispatch("team.members.create", {
+      instanceId: INSTANCE, leadThreadId: lead, ...slotInput, label: "Slot B",
+    }) as { member: { id: string; roleTemplateId?: string; roleName?: string; readOnly?: boolean } };
+    expect(afterDelete.member).toMatchObject({
+      roleTemplateId: createdRole.role.id, roleName: "Preset Role", readOnly: true,
+    });
+    expect(profileOf(afterDelete.member.id)).toEqual({ agent: "mock", model: "preset-model", effort: "high" });
+
+    const copied = await kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "preset", name: "Snapshot team copy", slots: [slotInput],
+    }) as { preset: { slots: Array<Record<string, unknown>> } };
+    expect(copied.preset.slots[0]).toEqual(originalSlot);
+
+    await expect(kernel!.rpc.dispatch("team.members.create", {
+      instanceId: INSTANCE, leadThreadId: lead, roleTemplateId: createdRole.role.id,
+    })).rejects.toMatchObject({ code: "team-role-template-not-found" });
+    await expect(kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "preset", name: "Broken deleted role",
+      slots: [{ roleTemplateId: createdRole.role.id }],
+    })).rejects.toMatchObject({ code: "team-role-template-not-found" });
+  });
+
+  test("preset save with mixed inline shape freezes live template defaults and survives edit and delete", async () => {
+    await boot({ scheduler: false });
+    const lead = await createLead("Lead Mixed Preset Snapshot");
+    const createdRole = await kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "role", name: "Mixed Role", description: "Mixed shape role",
+      prompt: "Original mixed prompt.", readOnly: true,
+      defaultAgent: "mock", defaultModel: "mixed-model", defaultEffort: "high",
+    }) as { role: { id: string } };
+    const createdPreset = await kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "preset", name: "Mixed snapshot team",
+      slots: [{
+        label: "Mixed slot", roleTemplateId: createdRole.role.id,
+        roleName: "Mixed Role", rolePrompt: "Original mixed prompt.", readOnly: true,
+      }],
+    }) as { preset: { id: string; slots: Array<Record<string, unknown>> } };
+    const frozenSlot = createdPreset.preset.slots[0]!;
+    expect(frozenSlot).toEqual({
+      label: "Mixed slot", roleTemplateId: createdRole.role.id,
+      roleName: "Mixed Role", rolePrompt: "Original mixed prompt.", readOnly: true,
+      agent: "mock", model: "mixed-model", effort: "high",
+    });
+
+    await kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "role", id: createdRole.role.id, name: "Edited Mixed Role",
+      description: "Edited", prompt: "Edited mixed prompt.", readOnly: false,
+      defaultAgent: "mock", defaultModel: "edited-model", defaultEffort: "low",
+    });
+    const removed = await kernel!.rpc.dispatch("team.templates.remove", {
+      instanceId: INSTANCE, kind: "role", id: createdRole.role.id,
+    }) as { removed: boolean };
+    expect(removed.removed).toBe(true);
+
+    const created = await kernel!.rpc.dispatch("team.members.create", {
+      instanceId: INSTANCE, leadThreadId: lead, label: "Mixed Worker",
+      roleTemplateId: frozenSlot.roleTemplateId as string,
+      roleName: frozenSlot.roleName as string,
+      rolePrompt: frozenSlot.rolePrompt as string,
+      readOnly: frozenSlot.readOnly as boolean,
+      agent: frozenSlot.agent as string,
+      model: frozenSlot.model as string,
+      effort: frozenSlot.effort as string,
+    }) as { member: { id: string; roleTemplateId?: string; roleName?: string; readOnly?: boolean } };
+    expect(created.member).toMatchObject({
+      roleTemplateId: createdRole.role.id, roleName: "Mixed Role", readOnly: true,
+    });
+    const db = kernel!.db as unknown as DbService;
+    const profile = db.transaction((session) => session.get<{ agent: string; model: string | null; effort: string | null }>(
+      `SELECT p.agent, p.model, p.effort FROM team_members tm
+       JOIN members m ON m.thread_id = tm.member_thread_id
+       JOIN profiles p ON p.id = m.profile_id WHERE tm.id = ?`, [created.member.id],
+    ), "deferred");
+    expect(profile).toEqual({ agent: "mock", model: "mixed-model", effort: "high" });
+    const roleSnapshot = db.transaction((session) => session.get<{ role_prompt: string | null; role_name: string | null; role_read_only: number }>(
+      "SELECT role_prompt, role_name, role_read_only FROM team_members WHERE id = ?", [created.member.id],
+    ), "deferred");
+    expect(roleSnapshot).toEqual({
+      role_prompt: "Original mixed prompt.", role_name: "Mixed Role", role_read_only: 1,
+    });
+  });
+
+  test("saved inline preset snapshots do not drift when the live template later gains defaults", async () => {
+    await boot({ scheduler: false });
+    const lead = await createLead("Lead Inline Preset Drift");
+    const createdRole = await kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "role", name: "Drift Role", description: "Drift role",
+      prompt: "Initial drift prompt.", readOnly: false, defaultAgent: "mock",
+    }) as { role: { id: string } };
+    const createdPreset = await kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "preset", name: "Inline drift team",
+      slots: [{
+        label: "Drift slot", roleTemplateId: createdRole.role.id,
+        roleName: "Drift Role", rolePrompt: "Initial drift prompt.", readOnly: false,
+      }],
+    }) as { preset: { slots: Array<Record<string, unknown>> } };
+    const savedSlot = createdPreset.preset.slots[0]!;
+    expect(savedSlot).toEqual({
+      label: "Drift slot", roleTemplateId: createdRole.role.id,
+      roleName: "Drift Role", rolePrompt: "Initial drift prompt.", readOnly: false,
+      agent: "mock",
+    });
+    expect(savedSlot).not.toHaveProperty("model");
+
+    await kernel!.rpc.dispatch("team.templates.mutate", {
+      instanceId: INSTANCE, kind: "role", id: createdRole.role.id, name: "Drift Role",
+      description: "Drift role", prompt: "Initial drift prompt.", readOnly: false,
+      defaultAgent: "mock", defaultModel: "drifted",
+    });
+    const created = await kernel!.rpc.dispatch("team.members.create", {
+      instanceId: INSTANCE, leadThreadId: lead, label: "Drift Worker",
+      roleTemplateId: savedSlot.roleTemplateId as string,
+      roleName: savedSlot.roleName as string,
+      rolePrompt: savedSlot.rolePrompt as string,
+      readOnly: savedSlot.readOnly as boolean,
+      agent: savedSlot.agent as string,
+    }) as { member: { id: string } };
+    const db = kernel!.db as unknown as DbService;
+    const profile = db.transaction((session) => session.get<{ model: string | null; effort: string | null }>(
+      `SELECT p.model, p.effort FROM team_members tm
+       JOIN members m ON m.thread_id = tm.member_thread_id
+       JOIN profiles p ON p.id = m.profile_id WHERE tm.id = ?`, [created.member.id],
+    ), "deferred");
+    expect(profile?.model ?? null).toBeNull();
+    const roleSnapshot = db.transaction((session) => session.get<{ role_prompt: string | null }>(
+      "SELECT role_prompt FROM team_members WHERE id = ?", [created.member.id],
+    ), "deferred");
+    expect(roleSnapshot?.role_prompt).toBe("Initial drift prompt.");
+
+    const direct = await kernel!.rpc.dispatch("team.members.create", {
+      instanceId: INSTANCE, leadThreadId: lead, label: "Direct Drift Worker",
+      roleTemplateId: createdRole.role.id,
+    }) as { member: { id: string } };
+    const directProfile = db.transaction((session) => session.get<{ model: string | null }>(
+      `SELECT p.model FROM team_members tm
+       JOIN members m ON m.thread_id = tm.member_thread_id
+       JOIN profiles p ON p.id = m.profile_id WHERE tm.id = ?`, [direct.member.id],
+    ), "deferred");
+    expect(directProfile?.model).toBe("drifted");
+  });
+
+  test("built-in read-only roles reject same-request readOnly downgrade through RPC and MCP", async () => {
+    await boot({ scheduler: false });
+    const lead = await createLead("Lead Readonly");
+    await expect(kernel!.rpc.dispatch("team.members.create", {
+      instanceId: INSTANCE, leadThreadId: lead, label: "Downgraded",
+      roleTemplateId: "reviewer", readOnly: false,
+    })).rejects.toMatchObject({ code: "team-role-builtin-immutable" });
+    const partner = await kernel!.rpc.dispatch("threads.create", {
+      instanceId: INSTANCE, kind: "session", agent: "mock", workspace: "home", title: "RO Partner",
+    }) as { thread: { id: string } };
+    await expect(kernel!.rpc.dispatch("team.members.attach", {
+      instanceId: INSTANCE, leadThreadId: lead, memberThreadId: partner.thread.id,
+      roleTemplateId: "reviewer", readOnly: false,
+    })).rejects.toMatchObject({ code: "team-role-builtin-immutable" });
+    await expect(kernel!.rpc.dispatch("team.members.create", {
+      instanceId: INSTANCE, leadThreadId: lead, label: "Downgraded inline",
+      roleTemplateId: "researcher", roleName: "Researcher", rolePrompt: "Inspect the evidence.", readOnly: false,
+    })).rejects.toMatchObject({ code: "team-role-builtin-immutable" });
+
+    const team = (kernel as unknown as { get(name: string, strict?: boolean): unknown }).get("team", false) as TeamService;
+    const context = {
+      instanceId: INSTANCE, leadThreadId: lead, leadMemberId: "mb_lead",
+      leadTurnId: "tu_lead", leadAttemptId: "at_lead", sessionKey: `${lead}:mb_lead`,
+    };
+    const endpoint = await createTeamToolsHttpEndpoint({
+      binding: {
+        bindingId: "team-tools:test-readonly",
+        authorize: () => ({ ok: true as const, context }),
+        callTool: async (name, args, ctx) => (team as unknown as {
+          executeTool(name: string, args: Record<string, unknown>, context: typeof ctx): Promise<unknown>;
+        }).executeTool(name, args as Record<string, unknown>, ctx),
+      },
+    });
+    try {
+      const call = async (id: number, name: string, args: Record<string, unknown>) => {
+        const headers: Record<string, string> = { "content-type": "application/json" };
+        for (const header of endpoint.headers) headers[header.name] = header.value;
+        const response = await fetch(endpoint.url, {
+          method: "POST", headers,
+          body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }),
+        });
+        return await response.json() as { result?: { isError?: boolean; content?: Array<{ text?: string }> } };
+      };
+      const createResult = await call(1, "create_worker", { label: "MCP downgrade", roleTemplateId: "reviewer", readOnly: false });
+      expect(createResult.result?.isError).toBe(true);
+      expect(createResult.result?.content?.[0]?.text).toContain("team-role-builtin-immutable");
+      const attachResult = await call(2, "attach_partner", { memberThreadId: partner.thread.id, roleTemplateId: "reviewer", readOnly: false });
+      expect(attachResult.result?.isError).toBe(true);
+      expect(attachResult.result?.content?.[0]?.text).toContain("team-role-builtin-immutable");
+    } finally {
+      await endpoint.close();
+    }
+  });
+
+  test("create worker cleans up orphan thread and profile when team_members insert fails", async () => {
+    await boot({ scheduler: false });
+    const lead = await createLead("Lead Cleanup");
+    const db = kernel!.db as unknown as DbService;
+    const counts = () => db.transaction((session) => ({
+      threads: session.get<{ count: number }>("SELECT COUNT(*) AS count FROM threads")!.count,
+      profiles: session.get<{ count: number }>("SELECT COUNT(*) AS count FROM profiles")!.count,
+      members: session.get<{ count: number }>("SELECT COUNT(*) AS count FROM members")!.count,
+      events: session.get<{ count: number }>("SELECT COUNT(*) AS count FROM events")!.count,
+      teamMembers: session.get<{ count: number }>("SELECT COUNT(*) AS count FROM team_members")!.count,
+    }), "deferred");
+    const before = counts();
+    db.transaction((session) => {
+      session.run("CREATE TRIGGER fail_team_member_insert BEFORE INSERT ON team_members BEGIN SELECT RAISE(ABORT, 'forced team_members insert failure'); END");
+    }, "immediate");
+    try {
+      await expect(kernel!.rpc.dispatch("team.members.create", {
+        instanceId: INSTANCE, leadThreadId: lead, label: "Orphan", agent: "mock", requestId: "orphan-request",
+      })).rejects.toThrow(/forced team_members insert failure/);
+    } finally {
+      db.transaction((session) => { session.run("DROP TRIGGER IF EXISTS fail_team_member_insert"); }, "immediate");
+    }
+    expect(counts()).toEqual(before);
   });
 });

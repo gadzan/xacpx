@@ -44,7 +44,7 @@ xacpx 是一个开源的 AI 编程工作台，为同时运行多个 Agent、多�
 
 ## 乐高工作台：Bot、存储与 Web
 
-**不 fork 运行时，也能组合 Bot 行为。** `plugin-router`、`plugin-persona-bot`、`plugin-memory`、`plugin-group`、`plugin-topic` 都是普通 Plugin Host 条目，默认启用。内核提供 `ctx.threads.routing`、`ctx.threads.creation`、`ctx.threads.memory`；Web 宿主提供 `ui.registerThreadKind()` 与 `KindRegistry`，插件禁用后自动降级为仍可聊天的通用 Thread。这次拆分保留原有九张核心 Thread 表与 44 个 Schema 类型化 RPC，并通过 lease、attempt generation 与 receipt 约束崩溃恢复；已有 Thread 行保留身份与序列历史，不会被重编号或丢弃。详见[插件开发](./plugin-development_zh.md)。
+**不 fork 运行时，也能组合 Bot 行为。** `plugin-router`、`plugin-persona-bot`、`plugin-memory`、`plugin-group`、`plugin-topic` 都是普通 Plugin Host 条目，默认启用。内核提供 `ctx.threads.routing`、`ctx.threads.creation`、`ctx.threads.memory`；Web 宿主提供 `ui.registerThreadKind()` 与 `KindRegistry`，插件禁用后自动降级为仍可聊天的通用 Thread。这次拆分保留原有九张核心 Thread 表与 59 个 Schema 类型化 RPC，并通过 lease、attempt generation 与 receipt 约束崩溃恢复；已有 Thread 行保留身份与序列历史，不会被重编号或丢弃。详见[插件开发](./plugin-development_zh.md)。
 
 **每个插件都有专属持久化空间。** `ctx.storage` 位于 `<stateDir>/plugin-data/<pluginId>/`，提供 WAL + Node/Bun 双运行时的 `openSqlite()`、`kv`、受限路径与原子 JSON 读写。停用或重载会关闭全部句柄（Windows 也不会锁文件）；卸载默认保留数据，只有显式 `--purge-data` 才删除。
 
@@ -156,7 +156,7 @@ xacpx restart
 ```text
 Web 工作台 · 可选频道插件 · Relay Hub
                  │
-                 ▼  44 个 Schema 类型化 RPC
+                 ▼  59 个 Schema 类型化 RPC
         Cordis 插件内核
    Threads · 命令 · MCP · 插件
                  │

@@ -48,8 +48,8 @@ export declare const realtimeEventSchema: Schema<({
         kind: "question" | "permission" | "approval";
         instanceId: string;
         createdAt: string;
-        threadId: string;
         prompt: string;
+        threadId: string;
     } & {
         expiresAt?: string | undefined;
         availableOutcomes?: ("allow_once" | "allow_always" | "reject_once" | "reject_always")[] | undefined;
@@ -731,8 +731,8 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         kind: "question" | "permission" | "approval";
         instanceId: string;
         createdAt: string;
-        threadId: string;
         prompt: string;
+        threadId: string;
     } & {
         expiresAt?: string | undefined;
         availableOutcomes?: ("allow_once" | "allow_always" | "reject_once" | "reject_always")[] | undefined;
@@ -754,8 +754,8 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         kind: "question" | "permission" | "approval";
         instanceId: string;
         createdAt: string;
-        threadId: string;
         prompt: string;
+        threadId: string;
     } & {
         expiresAt?: string | undefined;
         availableOutcomes?: ("allow_once" | "allow_always" | "reject_once" | "reject_always")[] | undefined;
@@ -1040,7 +1040,11 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         label: string;
         createdAt: string;
         updatedAt: string;
-    } & {})[];
+    } & {
+        roleTemplateId?: string | undefined;
+        roleName?: string | undefined;
+        readOnly?: boolean | undefined;
+    })[];
     dispatches: ({
         id: string;
         status: "failed" | "delivered" | "running" | "needs_approval" | "completed" | "stopped";
@@ -1062,10 +1066,15 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
     instanceId: string;
     leadThreadId: string;
 } & {
+    requestId?: string | undefined;
     agent?: string | undefined;
     model?: string | undefined;
     effort?: string | undefined;
     label?: string | undefined;
+    roleTemplateId?: string | undefined;
+    roleName?: string | undefined;
+    readOnly?: boolean | undefined;
+    rolePrompt?: string | undefined;
 }>, Schema<{
     member: {
         id: string;
@@ -1076,7 +1085,11 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         label: string;
         createdAt: string;
         updatedAt: string;
-    } & {};
+    } & {
+        roleTemplateId?: string | undefined;
+        roleName?: string | undefined;
+        readOnly?: boolean | undefined;
+    };
     thread: {
         id: string;
         status: "active" | "archived" | "deleting" | "deleted";
@@ -1116,6 +1129,10 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
     memberThreadId: string;
 } & {
     label?: string | undefined;
+    roleTemplateId?: string | undefined;
+    roleName?: string | undefined;
+    readOnly?: boolean | undefined;
+    rolePrompt?: string | undefined;
 }>, Schema<{
     member: {
         id: string;
@@ -1126,7 +1143,11 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         label: string;
         createdAt: string;
         updatedAt: string;
-    } & {};
+    } & {
+        roleTemplateId?: string | undefined;
+        roleName?: string | undefined;
+        readOnly?: boolean | undefined;
+    };
     alreadyMember: boolean;
 } & {}>> | RpcDefinition<Schema<{
     instanceId: string;
@@ -1185,6 +1206,112 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         memberTurnId?: string | undefined;
         resultSummary?: string | undefined;
     })[];
+} & {}>> | RpcDefinition<Schema<{
+    instanceId: string;
+} & {}>, Schema<{
+    roles: ({
+        id: string;
+        name: string;
+        description: string;
+        readOnly: boolean;
+        prompt: string;
+        builtin: boolean;
+    } & {
+        createdAt?: string | undefined;
+        updatedAt?: string | undefined;
+        defaultAgent?: string | undefined;
+        defaultModel?: string | undefined;
+        defaultEffort?: string | undefined;
+    })[];
+    presets: ({
+        id: string;
+        name: string;
+        description: string;
+        createdAt: string;
+        updatedAt: string;
+        slots: ({
+            roleName: string;
+            readOnly: boolean;
+            rolePrompt: string;
+        } & {
+            agent?: string | undefined;
+            model?: string | undefined;
+            effort?: string | undefined;
+            label?: string | undefined;
+            roleTemplateId?: string | undefined;
+            memberInstanceId?: string | undefined;
+        })[];
+    } & {})[];
+} & {}>> | RpcDefinition<Schema<({
+    kind: "role";
+    name: string;
+    instanceId: string;
+    readOnly: boolean;
+    prompt: string;
+} & {
+    id?: string | undefined;
+    description?: string | undefined;
+    defaultAgent?: string | undefined;
+    defaultModel?: string | undefined;
+    defaultEffort?: string | undefined;
+}) | ({
+    kind: "preset";
+    name: string;
+    instanceId: string;
+    slots: ({} & {
+        agent?: string | undefined;
+        model?: string | undefined;
+        effort?: string | undefined;
+        label?: string | undefined;
+        roleTemplateId?: string | undefined;
+        roleName?: string | undefined;
+        readOnly?: boolean | undefined;
+        rolePrompt?: string | undefined;
+        memberInstanceId?: string | undefined;
+    })[];
+} & {
+    id?: string | undefined;
+    description?: string | undefined;
+})>, Schema<{} & {
+    role?: ({
+        id: string;
+        name: string;
+        description: string;
+        readOnly: boolean;
+        prompt: string;
+        builtin: boolean;
+    } & {
+        createdAt?: string | undefined;
+        updatedAt?: string | undefined;
+        defaultAgent?: string | undefined;
+        defaultModel?: string | undefined;
+        defaultEffort?: string | undefined;
+    }) | undefined;
+    preset?: ({
+        id: string;
+        name: string;
+        description: string;
+        createdAt: string;
+        updatedAt: string;
+        slots: ({
+            roleName: string;
+            readOnly: boolean;
+            rolePrompt: string;
+        } & {
+            agent?: string | undefined;
+            model?: string | undefined;
+            effort?: string | undefined;
+            label?: string | undefined;
+            roleTemplateId?: string | undefined;
+            memberInstanceId?: string | undefined;
+        })[];
+    } & {}) | undefined;
+}>> | RpcDefinition<Schema<{
+    id: string;
+    kind: "role" | "preset";
+    instanceId: string;
+} & {}>, Schema<{
+    removed: boolean;
 } & {}>> | RpcDefinition<Schema<{} & {}>, Schema<{
     plugins: ({
         id: string;
