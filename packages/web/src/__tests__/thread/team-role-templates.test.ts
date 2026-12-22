@@ -12,7 +12,13 @@ import EmptyState from "../../thread/right-sidebar/EmptyState.vue";
 import { listTabKinds } from "../../thread/right-sidebar/registry";
 import { createThreadEngine } from "../../thread/store";
 import type { ThreadScope } from "../../thread/store";
-import { clearAllTeamWorkerDrafts, readTeamRolePrefs, writeTeamWorkerPrefs } from "../../thread/team-role-storage";
+import {
+  clearAllTeamWorkerDrafts,
+  readTeamRolePrefs,
+  readTeamWorkerDraft,
+  teamWorkerScopeKey,
+  writeTeamWorkerPrefs,
+} from "../../thread/team-role-storage";
 import { attachRoleSnapshotForMember } from "../../thread/team-role-templates";
 import {
   attachTeamMember,
@@ -478,6 +484,194 @@ describe("New Worker panel role templates", () => {
     const third = await mountWorker();
     expect(el<HTMLTextAreaElement>('[data-test="new-worker-task"]').value).toBe("");
     third.wrapper.unmount();
+  });
+
+  it("restores model and effort from an unsubmitted draft before and after agents and models resolve", async () => {
+    const first = await mountWorker();
+    await click('[data-test="new-worker-template-chip-tester"]');
+    await setInput('[data-test="new-worker-model"]', "gpt-5");
+    await click('[data-test="new-worker-effort"]');
+    el('[data-test="new-worker-effort-option"][data-value="high"]').dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    await nextTick();
+    await click('[data-test="composer-permission-trigger"]');
+    el('[data-test="composer-permission-menu"] [data-test="permission-option"][data-permission-mode="acceptEdits"]').click();
+    await nextTick();
+    await click('[data-test="new-worker-advanced-toggle"]');
+    await setInput('[data-test="new-worker-name"]', "Draft Tester");
+    await setInput('[data-test="new-worker-task"]', "Check draft restore");
+    expect(el<HTMLInputElement>('[data-test="new-worker-agent"]').value).toBe("codex");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await flushPromises();
+    expect(first.wrapper.emitted("close")).toBeTruthy();
+    first.wrapper.unmount();
+    document.body.innerHTML = "";
+    expect(readTeamWorkerDraft(teamWorkerScopeKey("i1", "lead-1"))).toMatchObject({
+      roleId: "tester",
+      agent: "codex",
+      model: "gpt-5",
+      effort: "high",
+      permissionMode: "acceptEdits",
+      label: "Draft Tester",
+      task: "Check draft restore",
+    });
+
+    const agentsGate = deferred<{ agents: Array<{ name: string; driver: string; configured: boolean; installed: boolean }> }>();
+    const modelsGate = deferred<{ models: Array<{ modelId: string; name: string }> }>();
+    const { store } = makeStore({
+      "remote.agents.list": () => agentsGate.promise,
+      "runtime.models.get": () => modelsGate.promise,
+    });
+    const wrapper = mount(NewWorkerPanel, {
+      attachTo: document.body,
+      props: { store, scope: LEAD_SCOPE, members: [], locale: "en" },
+    });
+    await nextTick();
+    expect(el('[data-test="new-worker-template-chip-tester"]').getAttribute("aria-checked")).toBe("true");
+    expect(el<HTMLInputElement>('[data-test="new-worker-model"]').value).toBe("gpt-5");
+    expect(el('[data-test="new-worker-effort"]').textContent).toContain("high");
+    expect(el('[data-test="composer-permission-trigger"]').getAttribute("data-permission-mode")).toBe("acceptEdits");
+    expect(el<HTMLInputElement>('[data-test="new-worker-name"]').value).toBe("Draft Tester");
+    expect(el<HTMLTextAreaElement>('[data-test="new-worker-task"]').value).toBe("Check draft restore");
+    expect(readTeamWorkerDraft(teamWorkerScopeKey("i1", "lead-1"))).toMatchObject({ model: "gpt-5", effort: "high" });
+
+    agentsGate.resolve({ agents: [{ name: "codex", driver: "codex", configured: true, installed: true }] });
+    await flushPromises();
+    await nextTick();
+    expect(el<HTMLInputElement>('[data-test="new-worker-model"]').value).toBe("gpt-5");
+    expect(el('[data-test="new-worker-effort"]').textContent).toContain("high");
+    expect(readTeamWorkerDraft(teamWorkerScopeKey("i1", "lead-1"))).toMatchObject({ model: "gpt-5", effort: "high" });
+
+    modelsGate.resolve({ models: [{ modelId: "gpt-5", name: "GPT-5" }] });
+    await flushPromises();
+    await nextTick();
+    expect(el<HTMLInputElement>('[data-test="new-worker-model"]').value).toBe("gpt-5");
+    expect(el('[data-test="new-worker-effort"]').textContent).toContain("high");
+    expect(readTeamWorkerDraft(teamWorkerScopeKey("i1", "lead-1"))).toMatchObject({ model: "gpt-5", effort: "high" });
+    wrapper.unmount();
+  });
+
+  it("shows a role's remembered model and effort immediately while agents load and falls back when the agent disappears", async () => {
+    writeTeamWorkerPrefs({
+      lastRoleId: "tester",
+      byRole: { tester: { agent: "codex", model: "gpt-5", effort: "high", permissionMode: "acceptEdits" } },
+    });
+    const agentsGate = deferred<{ agents: Array<{ name: string; driver: string; configured: boolean; installed: boolean }> }>();
+    const { store } = makeStore({ "remote.agents.list": () => agentsGate.promise });
+    const wrapper = mount(NewWorkerPanel, {
+      attachTo: document.body,
+      props: { store, scope: LEAD_SCOPE, members: [], locale: "en" },
+    });
+    await nextTick();
+    expect(el('[data-test="new-worker-template-chip-tester"]').getAttribute("aria-checked")).toBe("true");
+    expect(el<HTMLInputElement>('[data-test="new-worker-agent"]').value).toBe("codex");
+    expect(el<HTMLInputElement>('[data-test="new-worker-model"]').value).toBe("gpt-5");
+    expect(el('[data-test="new-worker-effort"]').textContent).toContain("high");
+    expect(el('[data-test="composer-permission-trigger"]').getAttribute("data-permission-mode")).toBe("acceptEdits");
+    agentsGate.resolve({ agents: [{ name: "codex", driver: "codex", configured: true, installed: true }] });
+    await flushPromises();
+    await flushPromises();
+    expect(el<HTMLInputElement>('[data-test="new-worker-model"]').value).toBe("gpt-5");
+    expect(el('[data-test="new-worker-effort"]').textContent).toContain("high");
+    wrapper.unmount();
+    document.body.innerHTML = "";
+    localStorage.clear();
+    clearAllTeamWorkerDrafts();
+
+    writeTeamWorkerPrefs({
+      lastRoleId: "tester",
+      byRole: { tester: { agent: "gone-agent", model: "gpt-5", effort: "high" } },
+    });
+    const missingGate = deferred<{ agents: Array<{ name: string; driver: string; configured: boolean; installed: boolean }> }>();
+    const { store: missingStore } = makeStore({ "remote.agents.list": () => missingGate.promise });
+    const missingWrapper = mount(NewWorkerPanel, {
+      attachTo: document.body,
+      props: { store: missingStore, scope: LEAD_SCOPE, members: [], locale: "en" },
+    });
+    await nextTick();
+    expect(el<HTMLInputElement>('[data-test="new-worker-model"]').value).toBe("gpt-5");
+    expect(el('[data-test="new-worker-effort"]').textContent).toContain("high");
+    missingGate.resolve({ agents: [{ name: "other-agent", driver: "other", configured: true, installed: true }] });
+    await flushPromises();
+    await flushPromises();
+    expect(el<HTMLInputElement>('[data-test="new-worker-agent"]').value).toBe("other-agent");
+    expect(el<HTMLInputElement>('[data-test="new-worker-model"]').value).toBe("");
+    expect(el('[data-test="new-worker-effort"]').textContent).not.toContain("high");
+    missingWrapper.unmount();
+  });
+
+  it("does not let a slow agent list restore the previous role's memory after switching roles", async () => {
+    writeTeamWorkerPrefs({
+      lastRoleId: "tester",
+      byRole: {
+        tester: { agent: "codex", model: "old-model", effort: "high", permissionMode: "acceptEdits" },
+        developer: {},
+      },
+    });
+    const agentsGate = deferred<{ agents: Array<{ name: string; driver: string; configured: boolean; installed: boolean }> }>();
+    const { store } = makeStore({ "remote.agents.list": () => agentsGate.promise });
+    const wrapper = mount(NewWorkerPanel, {
+      attachTo: document.body,
+      props: { store, scope: LEAD_SCOPE, members: [], locale: "en" },
+    });
+    await nextTick();
+    expect(el('[data-test="new-worker-template-chip-tester"]').getAttribute("aria-checked")).toBe("true");
+    expect(el<HTMLInputElement>('[data-test="new-worker-model"]').value).toBe("old-model");
+    expect(el('[data-test="new-worker-effort"]').textContent).toContain("high");
+    await click('[data-test="new-worker-template-chip-developer"]');
+    expect(el('[data-test="new-worker-template-chip-developer"]').getAttribute("aria-checked")).toBe("true");
+    expect(el<HTMLInputElement>('[data-test="new-worker-model"]').value).toBe("");
+    expect(el('[data-test="new-worker-effort"]').textContent).not.toContain("high");
+    expect(el('[data-test="composer-permission-trigger"]').getAttribute("data-permission-mode")).toBe("default");
+    agentsGate.resolve({ agents: [{ name: "codex", driver: "codex", configured: true, installed: true }] });
+    await flushPromises();
+    await flushPromises();
+    expect(el('[data-test="new-worker-template-chip-developer"]').getAttribute("aria-checked")).toBe("true");
+    expect(el<HTMLInputElement>('[data-test="new-worker-model"]').value).toBe("");
+    expect(el('[data-test="new-worker-effort"]').textContent).not.toContain("high");
+    expect(el('[data-test="composer-permission-trigger"]').getAttribute("data-permission-mode")).toBe("default");
+    wrapper.unmount();
+  });
+
+  it("clears the previous agent's model and effort options before switching roles", async () => {
+    const { store } = makeStore({
+      "remote.agents.list": () => ({
+        agents: [
+          { name: "alpha", driver: "alpha", configured: true, installed: true },
+          { name: "beta", driver: "beta", configured: true, installed: false },
+        ],
+      }),
+      "runtime.models.get": (input: unknown) => {
+        if ((input as { agent: string }).agent === "beta") throw new Error("models offline");
+        return { models: [{ modelId: "alpha-old-model", name: "Alpha old" }] };
+      },
+      "runtime.capabilities.get": (input: unknown) => {
+        if ((input as { agent: string }).agent === "beta") throw new Error("capabilities offline");
+        return {
+          models: [{ modelId: "alpha-old-model", name: "Alpha old" }],
+          efforts: { available: ["high"], current: "high", known: true },
+          commands: {},
+        };
+      },
+    });
+    const wrapper = mount(NewWorkerPanel, {
+      attachTo: document.body,
+      props: { store, scope: LEAD_SCOPE, members: [], locale: "en" },
+    });
+    await flushPromises();
+    await flushPromises();
+    expect(el<HTMLInputElement>('[data-test="new-worker-agent"]').value).toBe("alpha");
+    await click('[data-test="new-worker-model"]');
+    expect(maybe('[data-test="model-option"][data-model-id="alpha-old-model"]')).not.toBeNull();
+    await click('[data-test="model-picker-toggle"]');
+    writeTeamWorkerPrefs({ byRole: { tester: { agent: "beta", model: "", effort: "" } } });
+    await click('[data-test="new-worker-template-chip-tester"]');
+    await flushPromises();
+    expect(el<HTMLInputElement>('[data-test="new-worker-agent"]').value).toBe("beta");
+    await click('[data-test="new-worker-effort"]');
+    expect(maybe('[data-test="new-worker-effort-option"][data-value="high"]')).toBeNull();
+    await click('[data-test="new-worker-model"]');
+    expect(maybe('[data-test="model-option"][data-model-id="alpha-old-model"]')).toBeNull();
+    wrapper.unmount();
   });
 
   it("reuses the same requestId on retry and restores the first task when sending fails", async () => {

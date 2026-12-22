@@ -229,12 +229,16 @@ const effectiveLabel = computed(() => {
   return generatedLabel.value;
 });
 const agentGroups = computed(() => agentOptions.value);
-const effortGroups = computed(() => [{
-  options: [
-    { value: "", label: zh.value ? "默认" : "Default", testId: "new-worker-effort-default" },
-    ...effortOptions.value.map((value) => ({ value, label: value, testId: "new-worker-effort-option" })),
-  ],
-}]);
+const effortGroups = computed(() => {
+  const values = [...effortOptions.value];
+  if (effort.value && !values.includes(effort.value)) values.unshift(effort.value);
+  return [{
+    options: [
+      { value: "", label: zh.value ? "默认" : "Default", testId: "new-worker-effort-default" },
+      ...values.map((value) => ({ value, label: value, testId: "new-worker-effort-option" })),
+    ],
+  }];
+});
 const taskPlaceholder = computed(() => {
   if (selectedRoleId.value === "reviewer") return tr("taskPlaceholderReviewer");
   if (selectedRoleId.value === "tester") return tr("taskPlaceholderTester");
@@ -291,6 +295,8 @@ function restoreRoleMemory(roleId: string): void {
   };
   if (nextAgent !== agent.value) {
     agentInitSuppress = true;
+    modelOptions.value = [];
+    effortOptions.value = [];
     agent.value = nextAgent;
     void loadModelsFor(nextAgent);
     void nextTick(() => {
@@ -762,7 +768,8 @@ async function loadModelsFor(agentName: string): Promise<void> {
 async function loadAgents(): Promise<void> {
   if (!props.scope) return;
   const scope = props.scope;
-  const rolePrefs = readTeamRolePrefs(selectedRoleId.value);
+  const roleId = selectedRoleId.value;
+  const rolePrefs = readTeamRolePrefs(roleId);
   const epoch = ++agentEpoch;
   loadingAgents.value = true;
   try {
@@ -772,10 +779,13 @@ async function loadAgents(): Promise<void> {
     if (disposed || epoch !== agentEpoch) return;
     agentOptions.value = (agents ?? []) as AgentOption[];
     const names = new Set(agentOptions.value.map((entry) => entry.name));
+    const activePrefs = selectedRoleId.value === roleId
+      ? rolePrefs
+      : readTeamRolePrefs(selectedRoleId.value);
     const previousAgent = agent.value;
     agentInitSuppress = true;
     if (!agent.value.trim() || (names.size > 0 && !names.has(agent.value))) {
-      const remembered = rolePrefs.agent?.trim() ?? "";
+      const remembered = activePrefs.agent?.trim() ?? "";
       const firstConfigured = agentOptions.value.find((entry) => entry.configured === true)?.name;
       agent.value = remembered && names.has(remembered)
         ? remembered
@@ -789,8 +799,8 @@ async function loadAgents(): Promise<void> {
     await loadModelsFor(agent.value);
     if (disposed) return;
     if (!initializedDraft) {
-      if (!model.value && rolePrefs.model && (!rolePrefs.agent || rolePrefs.agent === agent.value)) model.value = rolePrefs.model;
-      if (!effort.value && rolePrefs.effort && (!rolePrefs.agent || rolePrefs.agent === agent.value)) effort.value = rolePrefs.effort;
+      if (!model.value && activePrefs.model && (!activePrefs.agent || activePrefs.agent === agent.value)) model.value = activePrefs.model;
+      if (!effort.value && activePrefs.effort && (!activePrefs.agent || activePrefs.agent === agent.value)) effort.value = activePrefs.effort;
     }
   } catch {
     if (!disposed && epoch === agentEpoch) {
@@ -1019,6 +1029,7 @@ function onDocumentKeydown(event: KeyboardEvent): void {
 onMounted(async () => {
   const prefs = readTeamWorkerPrefs();
   initializedDraft = props.scope ? readTeamWorkerDraft(scopeKeyValue.value) : null;
+  agentInitSuppress = true;
   if (initializedDraft) {
     selectedRoleId.value = initializedDraft.roleId ?? "developer";
     task.value = initializedDraft.task ?? "";
@@ -1050,6 +1061,9 @@ onMounted(async () => {
   // If a restored custom/remembered role is missing once templates land, fall back.
   initialized.value = true;
   persistDraft();
+  void nextTick(() => {
+    if (!disposed) agentInitSuppress = false;
+  });
   document.addEventListener("keydown", onDocumentKeydown);
   window.addEventListener("keydown", onDocumentKeydown);
   if (isMobile.value) {
