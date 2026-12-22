@@ -484,7 +484,11 @@ export interface ThreadService {
   clear(threadId: string): Thread;
   switchSet(threadId: string, target: unknown): Thread;
   switchCancel(threadId: string): Thread;
+  /** Read-only preflight for archive so lifecycle hooks only run on an allowed mutation. */
+  assertArchiveAllowed(threadId: string, archived?: boolean): void;
   archive(threadId: string, archived?: boolean): Thread;
+  /** Read-only preflight for delete so lifecycle hooks only run on an allowed mutation. */
+  assertDeleteAllowed(threadId: string, mode: "detach" | "delete"): void;
   delete(threadId: string, mode: "detach" | "delete"): void;
   removeMember(threadId: string, memberId: string): void;
   timeline(input: TimelineInput): TimelineResult;

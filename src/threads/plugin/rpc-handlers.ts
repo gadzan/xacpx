@@ -292,6 +292,7 @@ export class ThreadRpcHandlers {
   private async archiveThread(input: CoreRpcInput<"threads.archive">): Promise<CoreRpcOutput<"threads.archive">> {
     const thread = this.requireThread(input.threadId, input.instanceId);
     this.assertRevision(thread, input.expectedRevision);
+    this.deps.threads.assertArchiveAllowed(thread.id, input.archived);
     await this.deps.beforeThreadArchive?.(thread.id, input.archived);
     const archived = this.deps.threads.archive(thread.id, input.archived);
     this.emitLatest(archived);
@@ -301,6 +302,7 @@ export class ThreadRpcHandlers {
   private async deleteThread(input: CoreRpcInput<"threads.delete">): Promise<CoreRpcOutput<"threads.delete">> {
     const thread = this.requireThread(input.threadId, input.instanceId);
     this.assertRevision(thread, input.expectedRevision);
+    this.deps.threads.assertDeleteAllowed(thread.id, input.mode);
     await this.deps.beforeThreadDelete?.(thread.id, input.mode);
     this.deps.threads.delete(thread.id, input.mode);
     // Detach only clears parent_thread_id; the thread and its warm session identity stay unchanged.

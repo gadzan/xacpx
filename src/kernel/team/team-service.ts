@@ -148,6 +148,7 @@ const TERMINAL_DISPATCH_STATUSES = new Set<TeamDispatchStatus>(["completed", "fa
 const REMOVAL_BARRIERS = new Set(["deleting", "indeterminate", "retired"]);
 const MAX_PREVIEW = 200;
 const MAX_TEXT = 2_000;
+const MAX_REMOTE_CLEANUP_ROWS = 1000;
 
 function recordValue(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -641,6 +642,7 @@ export class TeamService extends Service implements TeamToolsHost {
       || typeof revision !== "number" || !Number.isInteger(revision) || revision < 0) return undefined;
     const resultSummary = payload.resultSummary === undefined ? undefined : cleanText(payload.resultSummary);
     const error = payload.error === undefined ? undefined : cleanText(payload.error);
+    const memberTurnId = typeof payload.memberTurnId === "string" ? payload.memberTurnId.trim() : "";
     let changed: TeamDispatchRow | undefined;
     let current: TeamDispatchRow | undefined;
     this.withDb((db) => {
@@ -649,20 +651,41 @@ export class TeamService extends Service implements TeamToolsHost {
       if (this.memberInstanceOf(row) !== sourceInstanceId) return;
       if (row.lead_thread_id !== leadThreadId || row.member_thread_id !== memberThreadId) return;
       current = row;
-      if (isTerminalDispatch(row.status)) return;
-      if (revision <= row.remote_revision) return;
-      if (row.status === status && status !== "completed" && status !== "failed" && status !== "stopped") return;
+      let activeRow = row;
+      let memberTurnBackfilled = false;
+      if (memberTurnId && !row.member_turn_id) {
+        db.run(
+          "UPDATE team_dispatches SET member_turn_id = ?, updated_at = ? WHERE id = ? AND member_turn_id IS NULL",
+          [memberTurnId, now(), row.id],
+        );
+        activeRow = this.dispatchRow(db, row.id) ?? row;
+        current = activeRow;
+        memberTurnBackfilled = true;
+      }
+      if (isTerminalDispatch(activeRow.status)) {
+        if (memberTurnBackfilled) changed = activeRow;
+        return;
+      }
+      if (revision <= activeRow.remote_revision) {
+        if (memberTurnBackfilled) changed = activeRow;
+        return;
+      }
+      if (activeRow.status === status && status !== "completed" && status !== "failed" && status !== "stopped") {
+        if (memberTurnBackfilled) changed = activeRow;
+        return;
+      }
       const nextSummary = status === "completed"
-        ? (resultSummary || row.result_summary || null)
-        : row.result_summary;
+        ? (resultSummary || activeRow.result_summary || null)
+        : activeRow.result_summary;
       const nextError = status === "failed" || status === "stopped"
-        ? (error || row.error || (status === "stopped" ? "member turn stopped" : "member turn failed"))
-        : (status === "running" || status === "needs_approval" ? null : row.error);
+        ? (error || activeRow.error || (status === "stopped" ? "member turn stopped" : "member turn failed"))
+        : (status === "running" || status === "needs_approval" ? null : activeRow.error);
       const update = db.run(
         `UPDATE team_dispatches
-         SET status = ?, result_summary = ?, error = ?, remote_revision = ?, updated_at = ?
+         SET status = ?, result_summary = ?, error = ?, member_turn_id = COALESCE(member_turn_id, ?),
+             remote_revision = ?, updated_at = ?
          WHERE id = ? AND status NOT IN ('completed', 'failed', 'stopped') AND remote_revision < ?`,
-        [status, nextSummary, nextError, revision, now(), row.id, revision],
+        [status, nextSummary, nextError, memberTurnId || null, revision, now(), row.id, revision],
       );
       if (Number(update.changes) !== 1) return;
       changed = this.dispatchRow(db, row.id);
@@ -736,12 +759,13 @@ export class TeamService extends Service implements TeamToolsHost {
       const rows = db.all<TeamDispatchRow>(
         `SELECT * FROM team_dispatches
          WHERE status NOT IN ('completed', 'failed', 'stopped')
-         ORDER BY created_at ASC, id ASC LIMIT 200`,
+           ${scope.leadThreadId ? "AND lead_thread_id = ?" : ""}
+         ORDER BY created_at DESC, id DESC LIMIT 200`,
+        scope.leadThreadId ? [scope.leadThreadId] : [],
       );
       const grouped = new Map<string, { target: string; leadThreadId: string; dispatchIds: string[] }>();
       for (const row of rows) {
         if (!this.isRemoteMemberRow(row)) continue;
-        if (scope.leadThreadId && row.lead_thread_id !== scope.leadThreadId) continue;
         const target = this.memberInstanceOf(row);
         const key = `${target}\0${row.lead_thread_id}`;
         const group = grouped.get(key) ?? { target, leadThreadId: row.lead_thread_id, dispatchIds: [] };
@@ -767,22 +791,37 @@ export class TeamService extends Service implements TeamToolsHost {
     }
   }
 
+  private pruneCleanupRows(db: DbSession): void {
+    db.run("DELETE FROM team_remote_cleanup WHERE acked_at IS NOT NULL");
+    const count = db.get<{ count: number }>("SELECT COUNT(*) AS count FROM team_remote_cleanup")?.count ?? 0;
+    if (count <= MAX_REMOTE_CLEANUP_ROWS) return;
+    db.run(
+      `DELETE FROM team_remote_cleanup WHERE id IN (
+         SELECT id FROM team_remote_cleanup ORDER BY created_at ASC, id ASC LIMIT ?
+       )`,
+      [count - MAX_REMOTE_CLEANUP_ROWS],
+    );
+  }
+
   private async drainRemoteCleanup(): Promise<void> {
     if (this.cleanupFlushing || !this.teamRemoteEnabled()) return;
     const transport = this.remoteTransport;
     if (!transport || !transport.isConnected()) return;
     this.cleanupFlushing = true;
     try {
-      const rows = this.withDb((db) => db.all<{
-        id: number; target_instance_id: string; lead_thread_id: string; member_thread_id: string;
-        stop_active_turn: number; attempts: number;
-      }>(
-        `SELECT id, target_instance_id, lead_thread_id, member_thread_id, stop_active_turn, attempts
-         FROM team_remote_cleanup
-         WHERE acked_at IS NULL AND next_attempt_at <= ?
-         ORDER BY next_attempt_at ASC, id ASC LIMIT 50`,
-        [now()],
-      ), "deferred");
+      const rows = this.withDb((db) => {
+        this.pruneCleanupRows(db);
+        return db.all<{
+          id: number; target_instance_id: string; lead_thread_id: string; member_thread_id: string;
+          stop_active_turn: number; attempts: number;
+        }>(
+          `SELECT id, target_instance_id, lead_thread_id, member_thread_id, stop_active_turn, attempts
+           FROM team_remote_cleanup
+           WHERE acked_at IS NULL AND next_attempt_at <= ?
+           ORDER BY next_attempt_at ASC, id ASC LIMIT 50`,
+          [now()],
+        );
+      }, "immediate");
       for (const row of rows) {
         if (!transport.isConnected()) break;
         try {
@@ -791,17 +830,11 @@ export class TeamService extends Service implements TeamToolsHost {
             memberThreadId: row.member_thread_id,
             stopActiveTurn: row.stop_active_turn === 1,
           });
-          this.withDb((db) => db.run(
-            "UPDATE team_remote_cleanup SET acked_at = ?, attempts = attempts + 1 WHERE id = ?",
-            [now(), row.id],
-          ), "immediate");
+          this.withDb((db) => db.run("DELETE FROM team_remote_cleanup WHERE id = ?", [row.id]), "immediate");
         } catch (error) {
           const mapped = this.mapRemoteError(error);
           if (mapped.code === "team-member-not-in-team") {
-            this.withDb((db) => db.run(
-              "UPDATE team_remote_cleanup SET acked_at = ?, attempts = attempts + 1 WHERE id = ?",
-              [now(), row.id],
-            ), "immediate");
+            this.withDb((db) => db.run("DELETE FROM team_remote_cleanup WHERE id = ?", [row.id]), "immediate");
             continue;
           }
           const attempts = row.attempts + 1;
@@ -849,6 +882,7 @@ export class TeamService extends Service implements TeamToolsHost {
         db.run("DELETE FROM team_members WHERE id = ?", [row.id]);
         removed.push(toTeamMember(row));
       }
+      this.pruneCleanupRows(db);
     }, "immediate");
     for (const member of removed) {
       this.emitTeamEvent(member.leadThreadId, "team.member.removed", {

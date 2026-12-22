@@ -15,9 +15,10 @@ import {
 } from "@ganglion/xacpx-relay-protocol";
 
 import { bootXacpxKernel, type BootedXacpxKernel } from "../../../src/kernel/bootstrap";
-import { teamRemoteLinkId } from "../../../src/kernel/team/team-remote-host";
+import { MAX_REMOTE_OUTBOX_ROWS, teamRemoteLinkId } from "../../../src/kernel/team/team-remote-host";
 import type { RuntimeEngineLike } from "../../../src/kernel/runtime-service";
 import type { EnginePromptInput } from "../../../src/bridge/engine/runtime-engine-contract";
+import type { DbService } from "../../../src/threads/db";
 
 const A_ID = "instance-alpha";
 const B_ID = "instance-beta";
@@ -51,10 +52,14 @@ function codedError(code: string, message: string): Error & { code: string } {
   return error as Error & { code: string };
 }
 
+type TestAgentMap = Record<string, { driver: string; model?: string; argv?: string[]; command?: string }>;
+
 interface PairOptions {
   real?: boolean;
   bScheduler?: boolean;
   bPrompts?: EnginePromptInput[];
+  bAgents?: TestAgentMap;
+  bEngine?: RuntimeEngineLike;
   teamRemote?: boolean;
   linkTtlDays?: number;
   extraWorkspace?: boolean;
@@ -155,6 +160,8 @@ async function bootInstance(options: {
   prompts?: EnginePromptInput[];
   extraWorkspace?: boolean;
   agentsTrace: string;
+  agents?: TestAgentMap;
+  engine?: RuntimeEngineLike;
 }): Promise<BootedXacpxKernel> {
   const home = join(options.dir, "home");
   const other = join(options.dir, "other");
@@ -163,7 +170,7 @@ async function bootInstance(options: {
   const workspaces = [{ name: "home", cwd: home }];
   if (options.extraWorkspace) workspaces.push({ name: "other", cwd: other });
   const config = {
-    agents: { mock: { driver: "mock", argv: [process.execPath, MOCK_AGENT, options.agentsTrace] } },
+    agents: options.agents ?? { mock: { driver: "mock", argv: [process.execPath, MOCK_AGENT, options.agentsTrace] } },
     transport: {},
     channel: { ownerIds: [] },
     channels: [],
@@ -175,18 +182,20 @@ async function bootInstance(options: {
     workspaces,
     config,
     teamRemote: { enabled: true, ...(options.linkTtlDays !== undefined ? { linkTtlDays: options.linkTtlDays } : {}) },
-    ...(options.real
-      ? {
-          runtime: {
-            stateDir: join(options.dir, "acp-sessions"),
-            durableRootDir: options.dir,
-            queueDir: join(options.dir, "runtime-queue"),
-            permissionMode: "approve-all",
-            sessionInitTimeoutMs: 15_000,
-            idleTtlMs: 60_000,
-          },
-        }
-      : { runtime: { createEngine: () => fakeEngine(options.prompts) } }),
+    ...(options.engine
+      ? { runtime: { createEngine: () => options.engine! } }
+      : options.real
+        ? {
+            runtime: {
+              stateDir: join(options.dir, "acp-sessions"),
+              durableRootDir: options.dir,
+              queueDir: join(options.dir, "runtime-queue"),
+              permissionMode: "approve-all",
+              sessionInitTimeoutMs: 15_000,
+              idleTtlMs: 60_000,
+            },
+          }
+        : { runtime: { createEngine: () => fakeEngine(options.prompts) } }),
     scheduler: options.scheduler
       ? { intervalMs: 5, leaseMs: 5_000, maxConcurrent: 4 }
       : false,
@@ -226,6 +235,8 @@ async function bootPair(options: PairOptions = {}): Promise<KernelPair> {
     real: realB,
     scheduler: options.bScheduler ?? realB,
     ...(options.bPrompts ? { prompts: options.bPrompts } : {}),
+    ...(options.bAgents ? { agents: options.bAgents } : {}),
+    ...(options.bEngine ? { engine: options.bEngine } : {}),
     extraWorkspace: options.extraWorkspace,
     ...(options.linkTtlDays !== undefined ? { linkTtlDays: options.linkTtlDays } : {}),
     agentsTrace: bTrace,
@@ -243,6 +254,10 @@ async function bootPair(options: PairOptions = {}): Promise<KernelPair> {
   };
   cleanups.push(close);
   return { a, b, root, link };
+}
+
+function kernelDb(kernel: BootedXacpxKernel): DbService {
+  return (kernel as unknown as { threads: { db: DbService } }).threads.db;
 }
 
 async function createLead(kernel: BootedXacpxKernel, instanceId: string, title = "Lead"): Promise<string> {
@@ -557,6 +572,11 @@ describe("remote team kernel", () => {
       return row?.status === "completed" ? row : undefined;
     }, "A completion after outbox flush", 20_000);
     expect(completed.resultSummary).toContain("member-done:");
+    expect(link.bEventLog.some((entry) => {
+      if (entry.event !== "dispatch.status") return false;
+      const payload = entry.payload as { dispatchId?: string; memberTurnId?: string };
+      return payload.dispatchId === dispatch.id && payload.memberTurnId === dispatch.memberTurnId;
+    })).toBe(true);
 
     const reverse = await waitFor(async () => {
       const page = await a.rpc.dispatch("threads.timeline.get", {
@@ -589,6 +609,12 @@ describe("remote team kernel", () => {
     }) as { dispatches: Array<{ id: string; status: string; resultSummary?: string }> };
     expect(listed.dispatches.filter((entry) => entry.id === dispatch.id)).toHaveLength(1);
     expect(listed.dispatches[0]?.status).toBe("completed");
+    await waitFor(() => kernelDb(b).transaction((db) => {
+      const row = db.get<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM team_remote_outbox WHERE dispatch_id = ?", [dispatch.id],
+      );
+      return row?.count === 0 ? true : undefined;
+    }, "deferred"), "B outbox row deletion after ack", 10_000);
   }, 60_000);
 
   test("out-of-order events and lost acks never regress or duplicate the Lead reply", async () => {
@@ -821,6 +847,10 @@ describe("remote team kernel", () => {
       }
     }, "remote cleanup detach on B");
     expect(reattached.member.memberInstanceId).toBe(B_ID);
+    const cleanupRows = kernelDb(a).transaction((db) => db.get<{ count: number }>(
+      "SELECT COUNT(*) AS count FROM team_remote_cleanup",
+    ), "deferred");
+    expect(cleanupRows?.count).toBe(0);
     const stillOnB = await b.rpc.dispatch("threads.get", { instanceId: B_ID, threadId: remoteThreadId }) as {
       thread: { id: string };
     };
@@ -963,5 +993,347 @@ describe("remote team kernel", () => {
     }) as { events: Array<{ kind: string; payload?: { text?: string } }> };
     expect(bTimeline.events.filter((event) => event.kind === "message").map((event) => event.payload?.text))
       .toEqual(["Inspect the patch"]);
+  }, 30_000);
+
+  test("rejected archive and delete run no lifecycle hooks and keep local and remote team state", async () => {
+    const { a, b, link } = await bootPair();
+    const lead = await createLead(a, A_ID, "Blocked Lead");
+    const localId = (await a.rpc.dispatch("team.members.create", {
+      instanceId: A_ID, leadThreadId: lead, label: "Local Member", agent: "mock",
+    }) as { member: { memberThreadId: string } }).member.memberThreadId;
+    const remoteId = (await a.rpc.dispatch("team.members.create", {
+      instanceId: A_ID, leadThreadId: lead, label: "Remote Member", agent: "mock", memberInstanceId: B_ID,
+    }) as { member: { memberThreadId: string } }).member.memberThreadId;
+    await a.rpc.dispatch("turns.send", {
+      instanceId: A_ID, threadId: lead, text: "hold lead active", requestId: "blocked-lead-turn",
+    });
+    const rev = await a.rpc.dispatch("threads.get", { instanceId: A_ID, threadId: lead }) as { thread: { revision: number } };
+    const unavailableBefore = link.bEventLog.filter((entry) => entry.event === "member.unavailable").length;
+
+    await expect(a.rpc.dispatch("threads.archive", {
+      instanceId: A_ID, threadId: lead, archived: true, expectedRevision: rev.thread.revision,
+    })).rejects.toThrow(/active work/);
+    await expect(a.rpc.dispatch("threads.delete", {
+      instanceId: A_ID, threadId: lead, mode: "delete", expectedRevision: rev.thread.revision,
+    })).rejects.toThrow(/active work/);
+    const membersAfterLeadReject = await a.rpc.dispatch("team.members.list", {
+      instanceId: A_ID, leadThreadId: lead,
+    }) as { members: Array<{ memberThreadId: string; memberInstanceId?: string }> };
+    expect(membersAfterLeadReject.members.map((member) => member.memberThreadId)).toEqual(
+      expect.arrayContaining([localId, remoteId]),
+    );
+    expect(kernelDb(a).transaction((db) => db.get<{ count: number }>(
+      "SELECT COUNT(*) AS count FROM team_remote_cleanup",
+    ), "deferred")?.count).toBe(0);
+    expect(link.callLog.filter((entry) => entry.method === "member.detach")).toHaveLength(0);
+    expect(link.bEventLog.filter((entry) => entry.event === "member.unavailable")).toHaveLength(unavailableBefore);
+
+    const dispatched = await a.rpc.dispatch("team.members.dispatch", {
+      instanceId: A_ID,
+      leadThreadId: lead,
+      memberThreadIds: [remoteId],
+      text: "hold remote active",
+      requestId: "blocked-remote-dispatch",
+    }) as { dispatches: Array<{ id: string; status: string }> };
+    expect(dispatched.dispatches[0]!.status).toBe("delivered");
+    const bRev = await b.rpc.dispatch("threads.get", { instanceId: B_ID, threadId: remoteId }) as { thread: { revision: number } };
+    await expect(b.rpc.dispatch("threads.archive", {
+      instanceId: B_ID, threadId: remoteId, archived: true, expectedRevision: bRev.thread.revision,
+    })).rejects.toThrow(/active work/);
+    await expect(b.rpc.dispatch("threads.delete", {
+      instanceId: B_ID, threadId: remoteId, mode: "delete", expectedRevision: bRev.thread.revision,
+    })).rejects.toThrow(/active work/);
+    expect(link.bEventLog.filter((entry) => entry.event === "member.unavailable")).toHaveLength(unavailableBefore);
+    const bStillThere = await b.rpc.dispatch("threads.get", { instanceId: B_ID, threadId: remoteId }) as { thread: { id: string } };
+    expect(bStillThere.thread.id).toBe(remoteId);
+    const remoteRow = kernelDb(b).transaction((db) => db.get<{ status: string }>(
+      "SELECT status FROM team_remote_dispatches WHERE dispatch_id = ?", [dispatched.dispatches[0]!.id],
+    ), "deferred");
+    expect(remoteRow?.status).toBe("delivered");
+  }, 30_000);
+
+  test("detach-only delete on the target keeps a remote link and lets the active dispatch finish", async () => {
+    let releasePrompt!: () => void;
+    const gate = new Promise<void>((resolve) => { releasePrompt = resolve; });
+    const prompts: EnginePromptInput[] = [];
+    const engine = {
+      start() {},
+      async dispose() {},
+      async ensureSession() {},
+      currentPermissionMode: () => "approve-all",
+      async prompt(input: EnginePromptInput) {
+        prompts.push(input);
+        await gate;
+        return { text: "done after detach" };
+      },
+      async cancel() { return { cancelled: true, message: "cancelled" }; },
+    } as unknown as RuntimeEngineLike;
+    const { a, b, link } = await bootPair({ bScheduler: true, bEngine: engine });
+    const lead = await createLead(a, A_ID, "Detach Mode Lead");
+    const remoteId = (await a.rpc.dispatch("team.members.create", {
+      instanceId: A_ID, leadThreadId: lead, label: "Detach Mode Worker", agent: "mock", memberInstanceId: B_ID,
+    }) as { member: { memberThreadId: string } }).member.memberThreadId;
+    const dispatched = await a.rpc.dispatch("team.members.dispatch", {
+      instanceId: A_ID,
+      leadThreadId: lead,
+      memberThreadIds: [remoteId],
+      text: "wait behind the gate",
+      requestId: "detach-mode-dispatch",
+    }) as { dispatches: Array<{ id: string; status: string }> };
+    await waitFor(() => prompts.length === 1 ? true : undefined, "B prompt started");
+    const bRev = await b.rpc.dispatch("threads.get", { instanceId: B_ID, threadId: remoteId }) as { thread: { revision: number } };
+    await b.rpc.dispatch("threads.delete", {
+      instanceId: B_ID, threadId: remoteId, mode: "detach", expectedRevision: bRev.thread.revision,
+    });
+    expect(link.bEventLog.filter((entry) => entry.event === "member.unavailable")).toHaveLength(0);
+    const active = await a.rpc.dispatch("team.dispatches.list", {
+      instanceId: A_ID, leadThreadId: lead, limit: 20,
+    }) as { dispatches: Array<{ id: string; status: string }> };
+    expect(["delivered", "running"]).toContain(active.dispatches.find((row) => row.id === dispatched.dispatches[0]!.id)?.status);
+    releasePrompt();
+    const completed = await waitFor(async () => {
+      const listed = await a.rpc.dispatch("team.dispatches.list", {
+        instanceId: A_ID, leadThreadId: lead, limit: 20,
+      }) as { dispatches: Array<{ id: string; status: string; resultSummary?: string }> };
+      const row = listed.dispatches.find((entry) => entry.id === dispatched.dispatches[0]!.id);
+      return row?.status === "completed" ? row : undefined;
+    }, "detach mode dispatch completion", 10_000);
+    expect(completed.resultSummary).toBe("done after detach");
+    expect(link.bEventLog.filter((entry) => entry.event === "member.unavailable")).toHaveLength(0);
+    const stillOnB = await b.rpc.dispatch("threads.get", { instanceId: B_ID, threadId: remoteId }) as {
+      thread: { id: string };
+    };
+    expect(stillOnB.thread.id).toBe(remoteId);
+  }, 30_000);
+
+  test("target worker selection fails closed for unknown or missing agents", async () => {
+    const { a, b } = await bootPair({ bAgents: {} });
+    const lead = await createLead(a, A_ID, "No Agent Lead");
+    await expect(a.rpc.dispatch("team.members.create", {
+      instanceId: A_ID, leadThreadId: lead, label: "Unknown Agent", agent: "mock", memberInstanceId: B_ID,
+    })).rejects.toMatchObject({ code: "team-agent-unavailable" });
+    await expect(a.rpc.dispatch("team.members.create", {
+      instanceId: A_ID, leadThreadId: lead, label: "Default Agent", memberInstanceId: B_ID,
+    })).rejects.toMatchObject({ code: "team-no-agent-available" });
+    const members = await a.rpc.dispatch("team.members.list", { instanceId: A_ID, leadThreadId: lead }) as {
+      members: unknown[];
+    };
+    expect(members.members).toEqual([]);
+    const bThreads = await b.rpc.dispatch("threads.list", { instanceId: B_ID, limit: 100 }) as { items: unknown[] };
+    expect(bThreads.items).toEqual([]);
+
+    const custom = await bootPair({ bAgents: { custom: { driver: "codex" } } });
+    const customLead = await createLead(custom.a, A_ID, "Custom Agent Lead");
+    await expect(custom.a.rpc.dispatch("team.members.create", {
+      instanceId: A_ID, leadThreadId: customLead, label: "Unknown", agent: "mock", memberInstanceId: B_ID,
+    })).rejects.toMatchObject({ code: "team-agent-unavailable" });
+    const created = await custom.a.rpc.dispatch("team.members.create", {
+      instanceId: A_ID, leadThreadId: customLead, label: "Default Custom", memberInstanceId: B_ID,
+    }) as { member: { memberThreadId: string; memberInstanceId?: string } };
+    expect(created.member.memberInstanceId).toBe(B_ID);
+    const profile = kernelDb(custom.b).transaction((db) => db.get<{ agent: string }>(
+      `SELECT p.agent FROM members m JOIN profiles p ON p.id = m.profile_id
+       WHERE m.thread_id = ? LIMIT 1`,
+      [created.member.memberThreadId],
+    ), "deferred");
+    expect(profile?.agent).toBe("custom");
+  }, 30_000);
+
+  test("dispatch replay heals an existing remote receipt missing member_turn_id", async () => {
+    const { a, b } = await bootPair();
+    const lead = await createLead(a, A_ID, "Heal Lead");
+    const remoteId = (await a.rpc.dispatch("team.members.create", {
+      instanceId: A_ID, leadThreadId: lead, label: "Heal Worker", agent: "mock", memberInstanceId: B_ID,
+    }) as { member: { memberThreadId: string } }).member.memberThreadId;
+    const first = await a.rpc.dispatch("team.members.dispatch", {
+      instanceId: A_ID,
+      leadThreadId: lead,
+      memberThreadIds: [remoteId],
+      text: "heal this receipt",
+      requestId: "heal-dispatch-1",
+    }) as { dispatches: Array<{ id: string; memberTurnId?: string }> };
+    const dispatchId = first.dispatches[0]!.id;
+    const memberTurnId = first.dispatches[0]!.memberTurnId!;
+    expect(memberTurnId).toBeTruthy();
+    kernelDb(a).transaction((db) => db.run(
+      "UPDATE team_dispatches SET member_turn_id = NULL WHERE id = ?", [dispatchId],
+    ), "immediate");
+    kernelDb(b).transaction((db) => db.run(
+      "UPDATE team_remote_dispatches SET member_turn_id = NULL WHERE dispatch_id = ?", [dispatchId],
+    ), "immediate");
+    const retried = await a.rpc.dispatch("team.members.dispatch", {
+      instanceId: A_ID,
+      leadThreadId: lead,
+      memberThreadIds: [remoteId],
+      text: "heal this receipt",
+      requestId: "heal-dispatch-1",
+    }) as { dispatches: Array<{ id: string; memberTurnId?: string }> };
+    expect(retried.dispatches).toHaveLength(1);
+    expect(retried.dispatches[0]!.id).toBe(dispatchId);
+    expect(retried.dispatches[0]!.memberTurnId).toBe(memberTurnId);
+    const aRow = kernelDb(a).transaction((db) => db.get<{ member_turn_id: string | null }>(
+      "SELECT member_turn_id FROM team_dispatches WHERE id = ?", [dispatchId],
+    ), "deferred");
+    const bRow = kernelDb(b).transaction((db) => db.get<{ member_turn_id: string | null }>(
+      "SELECT member_turn_id FROM team_remote_dispatches WHERE dispatch_id = ?", [dispatchId],
+    ), "deferred");
+    expect(aRow?.member_turn_id).toBe(memberTurnId);
+    expect(bRow?.member_turn_id).toBe(memberTurnId);
+    const bTimeline = await b.rpc.dispatch("threads.timeline.get", {
+      instanceId: B_ID, threadId: remoteId, limit: 100,
+    }) as { events: Array<{ kind: string; payload?: { text?: string } }> };
+    expect(bTimeline.events.filter((event) => event.kind === "message"
+      && event.payload?.text === "heal this receipt")).toHaveLength(1);
+  }, 30_000);
+
+  test("reconcile with more than 200 historical rows targets requested ids and backfills memberTurnId", async () => {
+    const { a, b, link } = await bootPair();
+    const lead = await createLead(a, A_ID, "History Lead");
+    const remoteId = (await a.rpc.dispatch("team.members.create", {
+      instanceId: A_ID, leadThreadId: lead, label: "History Worker", agent: "mock", memberInstanceId: B_ID,
+    }) as { member: { memberThreadId: string } }).member.memberThreadId;
+    const targetId = "tdp_history_target";
+    const targetTurnId = "turn_backfilled_history";
+    const baseMs = Date.parse("2026-01-01T00:00:00.000Z");
+    const at = (ms: number) => new Date(ms).toISOString();
+    const targetTime = at(baseMs + 1_000_000);
+    kernelDb(a).transaction((db) => {
+      for (let i = 0; i < 205; i += 1) {
+        const created = at(baseMs + i * 1_000);
+        db.run(
+          `INSERT INTO team_dispatches(
+             id, instance_id, member_instance_id, lead_thread_id, member_thread_id, source,
+             lead_turn_id, member_turn_id, request_id, request_fingerprint, delivery_request_id,
+             prompt_preview, status, result_summary, error, reply_delivered_at, remote_revision,
+             created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, 'lead_tool', NULL, NULL, ?, ?, ?, 'filler', 'delivered', NULL, NULL, NULL, 0, ?, ?)`,
+          [`tdp_history_${i}`, A_ID, B_ID, lead, remoteId, `req-hist-${i}`, `fp-hist-${i}`, `del-hist-${i}`, created, created],
+        );
+      }
+      db.run(
+        `INSERT INTO team_dispatches(
+           id, instance_id, member_instance_id, lead_thread_id, member_thread_id, source,
+           lead_turn_id, member_turn_id, request_id, request_fingerprint, delivery_request_id,
+           prompt_preview, status, result_summary, error, reply_delivered_at, remote_revision,
+           created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, 'lead_tool', NULL, NULL, 'req-hist-target', 'fp-hist-target', 'del-hist-target',
+           'target', 'delivered', NULL, NULL, NULL, 0, ?, ?)`,
+        [targetId, A_ID, B_ID, lead, remoteId, targetTime, targetTime],
+      );
+    }, "immediate");
+    kernelDb(b).transaction((db) => {
+      for (let i = 0; i < 205; i += 1) {
+        const created = at(baseMs + i * 1_000);
+        db.run(
+          `INSERT INTO team_remote_dispatches(
+             dispatch_id, source_instance_id, lead_thread_id, member_thread_id, delivery_request_id,
+             request_id, source, member_turn_id, status, result_summary, error, revision, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, 'lead_tool', NULL, 'completed', 'old', NULL, 1, ?, ?)`,
+          [`b_history_${i}`, A_ID, lead, remoteId, `b-del-${i}`, `b-req-${i}`, created, created],
+        );
+      }
+      db.run(
+        `INSERT INTO team_remote_dispatches(
+           dispatch_id, source_instance_id, lead_thread_id, member_thread_id, delivery_request_id,
+           request_id, source, member_turn_id, status, result_summary, error, revision, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, 'del-hist-target', 'req-hist-target', 'lead_tool', ?, 'running', NULL, NULL, 3, ?, ?)`,
+        [targetId, A_ID, lead, remoteId, targetTurnId, targetTime, targetTime],
+      );
+    }, "immediate");
+
+    const targeted = await b.teamRemoteHost.handleCall({
+      linkId: teamRemoteLinkId(A_ID, lead, B_ID),
+      method: "reconcile",
+      payload: { leadThreadId: lead, memberThreadId: remoteId, dispatchIds: [targetId] },
+      sourceInstanceId: A_ID,
+    }) as { dispatches: Array<{ dispatchId: string; memberTurnId?: string }> };
+    expect(targeted.dispatches.map((row) => row.dispatchId)).toEqual([targetId]);
+    expect(targeted.dispatches[0]?.memberTurnId).toBe(targetTurnId);
+
+    await a.rpc.dispatch("team.dispatches.list", { instanceId: A_ID, leadThreadId: lead, limit: 20 });
+    const backfilled = await waitFor(async () => {
+      const listed = await a.rpc.dispatch("team.dispatches.list", {
+        instanceId: A_ID, leadThreadId: lead, limit: 20,
+      }) as { dispatches: Array<{ id: string; status: string; memberTurnId?: string }> };
+      const row = listed.dispatches.find((entry) => entry.id === targetId);
+      return row?.status === "running" && row.memberTurnId === targetTurnId ? row : undefined;
+    }, "A-side targeted reconcile backfill", 10_000);
+    expect(backfilled.memberTurnId).toBe(targetTurnId);
+    const reconcilePayloads = link.callLog
+      .filter((entry) => entry.method === "reconcile")
+      .map((entry) => entry.payload as { dispatchIds?: string[] });
+    expect(reconcilePayloads.some((payload) => Array.isArray(payload.dispatchIds)
+      && payload.dispatchIds.includes(targetId))).toBe(true);
+  }, 30_000);
+
+  test("deleting a local thread with a remote member's id keeps the remote member row", async () => {
+    const { a, b } = await bootPair();
+    const lead = await createLead(a, A_ID, "Shadow Lead");
+    const remoteId = (await a.rpc.dispatch("team.members.create", {
+      instanceId: A_ID, leadThreadId: lead, label: "Shadowed Remote", agent: "mock", memberInstanceId: B_ID,
+    }) as { member: { memberThreadId: string } }).member.memberThreadId;
+    kernelDb(a).transaction((db) => {
+      const workspace = db.get<{ id: string }>(
+        "SELECT id FROM workspaces WHERE kind <> 'dedicated' ORDER BY created_at ASC, id ASC LIMIT 1",
+      )!;
+      const timestamp = new Date().toISOString();
+      db.run(
+        `INSERT INTO threads(
+           id, kind, usage, parent_thread_id, title, workspace_id, archived, queue_paused, clear_epoch,
+           next_seq, revision, policy_json, created_at, updated_at
+         ) VALUES (?, 'session', 'chat', NULL, 'Shadow Local', ?, 0, 0, 0, 0, 1, '{}', ?, ?)`,
+        [remoteId, workspace.id, timestamp, timestamp],
+      );
+    }, "immediate");
+    const revision = await a.rpc.dispatch("threads.get", { instanceId: A_ID, threadId: remoteId }) as {
+      thread: { revision: number };
+    };
+    await a.rpc.dispatch("threads.delete", {
+      instanceId: A_ID, threadId: remoteId, mode: "delete", expectedRevision: revision.thread.revision,
+    });
+    const afterDelete = await a.rpc.dispatch("team.members.list", { instanceId: A_ID, leadThreadId: lead }) as {
+      members: Array<{ memberThreadId: string; memberInstanceId?: string }>;
+    };
+    expect(afterDelete.members.find((member) => member.memberThreadId === remoteId)?.memberInstanceId).toBe(B_ID);
+    await expect(a.rpc.dispatch("threads.get", { instanceId: A_ID, threadId: remoteId }))
+      .rejects.toThrow(/thread not found/);
+    const stillOnB = await b.rpc.dispatch("threads.get", { instanceId: B_ID, threadId: remoteId }) as {
+      thread: { id: string };
+    };
+    expect(stillOnB.thread.id).toBe(remoteId);
+  }, 30_000);
+
+  test("target outbox timer follows link activity and pending rows stay bounded", async () => {
+    const { a, b, link } = await bootPair();
+    const timerOf = () => (b.teamRemoteHost as unknown as { timer?: unknown }).timer;
+    expect(timerOf()).toBeUndefined();
+    const lead = await createLead(a, A_ID, "Timer Lead");
+    const remoteId = (await a.rpc.dispatch("team.members.create", {
+      instanceId: A_ID, leadThreadId: lead, label: "Timer Worker", agent: "mock", memberInstanceId: B_ID,
+    }) as { member: { memberThreadId: string } }).member.memberThreadId;
+    expect(timerOf()).toBeDefined();
+    await a.rpc.dispatch("team.members.detach", {
+      instanceId: A_ID, leadThreadId: lead, memberThreadId: remoteId,
+    });
+    expect(timerOf()).toBeUndefined();
+    const db = kernelDb(b);
+    db.transaction((tx) => {
+      const timestamp = new Date().toISOString();
+      for (let i = 0; i < MAX_REMOTE_OUTBOX_ROWS + 50; i += 1) {
+        tx.run(
+          `INSERT INTO team_remote_outbox(
+             source_instance_id, lead_thread_id, member_thread_id, kind, dispatch_id,
+             payload_json, created_at, attempts, next_attempt_at, acked_at
+           ) VALUES (?, ?, ?, 'dispatch.status', ?, '{}', ?, 0, ?, NULL)`,
+          [A_ID, lead, "th_cap_member", `cap_${i}`, timestamp, timestamp],
+        );
+      }
+    }, "immediate");
+    link.bSenderReady = false;
+    b.teamRemoteHost.flushOutbox();
+    const count = db.transaction((tx) => tx.get<{ count: number }>(
+      "SELECT COUNT(*) AS count FROM team_remote_outbox",
+    ), "deferred");
+    expect(count?.count).toBe(MAX_REMOTE_OUTBOX_ROWS);
   }, 30_000);
 });
