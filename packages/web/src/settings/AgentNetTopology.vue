@@ -60,8 +60,13 @@ function latencyText(peer: TopologyPeer): string {
 }
 
 /** Device name, never a raw UUID: fall back to an 8-char id prefix. */
+function fullName(peer: TopologyPeer): string {
+  return peer.name || peer.instanceId.slice(0, 8);
+}
+
+/** Rendered SVG label: capped so two long names can never overlap. */
 function shortName(peer: TopologyPeer): string {
-  const name = peer.name || peer.instanceId.slice(0, 8);
+  const name = fullName(peer);
   return name.length > 12 ? `${name.slice(0, 11)}…` : name;
 }
 
@@ -102,17 +107,17 @@ function peerIcon(peer: TopologyPeer) {
         tabindex="0"
         :data-test="`agent-net-topo-node-${item.peer.instanceId}`"
         :aria-current="item.selected ? 'true' : undefined"
-        :aria-label="`${shortName(item.peer)} · ${latencyText(item.peer)}`"
+        :aria-label="`${fullName(item.peer)} · ${latencyText(item.peer)}`"
         @click="emit('select', item.peer)"
         @keydown.enter.prevent="emit('select', item.peer)"
         @keydown.space.prevent="emit('select', item.peer)"
       >
-        <title>{{ shortName(item.peer) }}</title>
+        <title>{{ fullName(item.peer) }}</title>
         <!-- The whole node block is one hit target: ring plus its label, no dead gap. -->
         <rect
-          :x="item.x - 22"
+          :x="item.x - 25"
           :y="item.y - 20"
-          :width="44"
+          :width="50"
           :height="item.labelY + 22 - (item.y - 20)"
           class="topo-node-hit"
         />
@@ -143,8 +148,8 @@ function peerIcon(peer: TopologyPeer) {
 </template>
 
 <style scoped>
-.topology { display: grid; min-width: 0; gap: 0.375rem; }
-.topo-canvas { display: block; width: 100%; height: auto; max-width: 100%; }
+.topology { display: grid; min-width: 0; justify-items: center; gap: 0.375rem; }
+.topo-canvas { display: block; width: 100%; height: auto; max-width: 340px; max-height: 240px; margin-inline: auto; }
 .topo-overflow-note { margin: 0; color: var(--fg-muted); font-size: 0.75rem; line-height: 1.45; }
 .topo-link { stroke: var(--fg-muted); stroke-width: 1.5; stroke-opacity: 0.45; }
 .topo-link.offline { stroke-dasharray: 4 4; stroke-opacity: 0.3; }
@@ -167,4 +172,8 @@ function peerIcon(peer: TopologyPeer) {
 .topo-hub-icon { color: var(--fg); }
 .topo-hub-name { fill: var(--fg); font-size: 12px; font-weight: 600; }
 .topo-hub-sub { fill: var(--fg-muted); font-size: 12px; }
+@media (max-width: 640px) {
+  .topology { justify-items: stretch; }
+  .topo-canvas { max-width: 100%; max-height: none; }
+}
 </style>

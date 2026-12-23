@@ -142,6 +142,18 @@ describe("AgentNetTopology", () => {
     wrapper.unmount();
   });
 
+  it("shows the full device name in title and aria-label while the drawn label stays truncated", async () => {
+    const longName = "Workstation of the North Wing";
+    const wrapper = mount(AgentNetTopology, { props: { peers: [{ instanceId: "peer-long", name: longName, online: true, platform: "win32", latencyMs: 22 }] } });
+    await flushPromises();
+    const node = wrapper.get('[data-test="agent-net-topo-node-peer-long"]');
+    expect(node.get("title").text()).toBe(longName);
+    expect(node.attributes("aria-label")).toContain(longName);
+    // Rendered text still caps at 12 chars so two long names can never collide.
+    expect(node.get("text.topo-node-name").text()).toBe("Workstation…");
+    wrapper.unmount();
+  });
+
   it("renders nothing when there are no peers to draw", async () => {
     const wrapper = mount(AgentNetTopology, { props: { peers: [] } });
     await flushPromises();
@@ -496,6 +508,76 @@ describe("AgentNetSection machine-switch hygiene (CR-013 P3)", () => {
     await refresh();
     expect(wrapper.find('[data-test="agent-net-revoke-confirm-inv-1"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="agent-net-revoke-inv-1"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+});
+
+describe("AgentNetSection R3 fixes (UX-015)", () => {
+  it("counts only active invitation codes and confirms a revoke inline (F1)", async () => {
+    let list = [
+      { id: "inv-1", code: "JOIN-1", expiresAt: FUTURE },
+      { id: "inv-2", code: "JOIN-2", expiresAt: FUTURE },
+      { id: "inv-old", code: "JOIN-OLD", expiresAt: "2026-12-01T00:00:00.000Z" },
+      { id: "inv-rev", code: "JOIN-REV", expiresAt: FUTURE, revokedAt: "2026-12-22T00:00:00.000Z" },
+    ];
+    const { wrapper } = await mountSection({
+      "plugin.agent_net.invitations.list": () => ({ invitations: list }),
+      "plugin.agent_net.invitations.revoke": () => ({ ok: true }),
+    });
+    const toggle = () => wrapper.get('[data-test="agent-net-invites-toggle"]');
+    // 2 active codes; the expired and revoked rows must not inflate the badge.
+    expect(toggle().text()).toContain("(2)");
+    await toggle().trigger("click");
+    await wrapper.get('[data-test="agent-net-revoke-inv-1"]').trigger("click");
+    list = [
+      { id: "inv-1", code: "JOIN-1", expiresAt: FUTURE, revokedAt: new Date().toISOString() },
+      { id: "inv-2", code: "JOIN-2", expiresAt: FUTURE },
+      { id: "inv-old", code: "JOIN-OLD", expiresAt: "2026-12-01T00:00:00.000Z" },
+      { id: "inv-rev", code: "JOIN-REV", expiresAt: FUTURE, revokedAt: "2026-12-22T00:00:00.000Z" },
+    ];
+    await wrapper.get('[data-test="agent-net-revoke-confirm-inv-1"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(toggle().text()).toContain("(1)");
+    expect(toggle().text()).not.toContain("(2)");
+    const notice = wrapper.get('[data-test="agent-net-invitation-notice"]');
+    expect(notice.text()).toBe("Invitation revoked.");
+    expect(notice.attributes("role")).toBe("status");
+    // The notice stays scoped to the invitation fold, not a peer row.
+    expect(wrapper.find('[data-test="agent-net-peer-peer-mac"]').text()).not.toContain("Invitation revoked.");
+    wrapper.unmount();
+  });
+
+  it("opens a folded row before probing so the result is visible at once (F2)", async () => {
+    const { wrapper } = await mountSection({ "plugin.agent_net.peers.probe": () => ({ probe: { ok: true, detail: "endpoint-reachable" } }) });
+    const row = wrapper.get('[data-test="agent-net-peer-peer-mac"]');
+    expect(row.attributes("aria-expanded")).toBe("false");
+    expect(wrapper.find('[data-test="agent-net-probe-result-peer-mac"]').exists()).toBe(false);
+    await wrapper.get('[data-test="agent-net-probe-peer-mac"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.get('[data-test="agent-net-peer-peer-mac"]').attributes("aria-expanded")).toBe("true");
+    expect(wrapper.get('[data-test="agent-net-probe-result-peer-mac"]').text()).toContain("MacBook Pro");
+    wrapper.unmount();
+  });
+
+  it("renders no empty state while the first load is still in flight (F3)", async () => {
+    let release: ((value: unknown) => void) | undefined;
+    const { store } = makeStore({
+      ...baseHandlers(),
+      "plugin.agent_net.status": () => ({ status: { instanceId: "i1", onlinePeers: 0, totalPeers: 0, defaultPathPreference: "auto" } }),
+      "plugin.agent_net.invitations.list": () => ({ invitations: [] }),
+      "plugin.agent_net.peers.list": () => new Promise((resolve) => { release = resolve; }),
+    });
+    const wrapper = mount(AgentNetSection, { props: { rpc: store.rpc, store, workbenchState: state } });
+    await flushPromises();
+    expect(wrapper.get('[data-test="agent-net-status"]').text()).toContain("Loading");
+    expect(wrapper.find('[data-test="agent-net-empty"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="agent-net-empty-create"]').exists()).toBe(false);
+    release?.({ peers: [] });
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.find('[data-test="agent-net-empty"]').exists()).toBe(true);
     wrapper.unmount();
   });
 });

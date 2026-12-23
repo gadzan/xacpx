@@ -99,6 +99,7 @@ const unavailable = ref(false);
 const loading = ref(false);
 const loadError = ref("");
 const invitationError = ref("");
+const invitationNotice = ref("");
 
 const expandedPeerId = ref("");
 const offlineOpen = ref<boolean | null>(null);
@@ -173,7 +174,7 @@ const topologyPeers = computed<TopologyPeer[]>(() => sorted.value.filter((peer) 
 const activeInvitations = computed(() => invitations.value.filter((invitation) => invitationActive(invitation)));
 const historyInvitations = computed(() => activeInvitations.value.filter((invitation) => invitation.id !== latestInvitation.value?.id));
 const inactiveCount = computed(() => invitations.value.length - activeInvitations.value.length);
-const inviteFoldCount = computed(() => historyInvitations.value.length + inactiveCount.value);
+const inviteFoldCount = computed(() => activeInvitations.value.length);
 const invites = computed(() => historyInvitations.value.map((invitation) => ({
   invitation,
   id: invitation.id,
@@ -289,6 +290,8 @@ async function probePeer(peer: AgentNetPeer): Promise<void> {
   const current = epoch;
   const session = sessionEpoch;
   const id = peer.instanceId;
+  // The result renders inside the row panel, so a folded row opens before probing.
+  expandPeer(peer);
   probingId.value = id;
   const pending = { ...probeResults.value };
   delete pending[id];
@@ -426,6 +429,7 @@ async function createInvitation(): Promise<void> {
   const session = sessionEpoch;
   creatingInvitation.value = true;
   invitationError.value = "";
+  invitationNotice.value = "";
   try {
     const result = await props.rpc<{ invitation?: AgentNetInvitation; code?: string; token?: string }>(
       "plugin.agent_net.invitations.create",
@@ -455,11 +459,13 @@ async function revokeInvitation(invitation: AgentNetInvitation): Promise<void> {
   const id = invitation.id;
   revokingId.value = id;
   invitationError.value = "";
+  invitationNotice.value = "";
   try {
     await props.rpc("plugin.agent_net.invitations.revoke", { instanceId: instanceId.value, invitationId: id });
     if (disposed || current !== epoch) return;
     revokeConfirmId.value = "";
     if (latestInvitation.value?.id === id) latestInvitation.value = null;
+    invitationNotice.value = t("agentNet.invitationRevoked");
     await load();
   } catch (cause) {
     if (disposed || current !== epoch) return;
@@ -468,6 +474,16 @@ async function revokeInvitation(invitation: AgentNetInvitation): Promise<void> {
   } finally {
     if (!disposed && session === sessionEpoch) revokingId.value = "";
   }
+}
+
+function toggleInvites(): void {
+  invitesOpen.value = !invitesOpen.value;
+  if (!invitesOpen.value) invitationNotice.value = "";
+}
+
+function refresh(): void {
+  invitationNotice.value = "";
+  void load();
 }
 
 /**
@@ -482,6 +498,7 @@ function resetTransient(): void {
   topologyOpen.value = false;
   defaultPathOpen.value = false;
   invitationError.value = "";
+  invitationNotice.value = "";
   latestInvitation.value = null;
   copiedKey.value = "";
   revokeConfirmId.value = "";
@@ -524,7 +541,7 @@ onBeforeUnmount(() => {
           :aria-busy="loading ? 'true' : 'false'"
           :aria-label="t('agentNet.refresh')"
           :title="t('agentNet.refresh')"
-          @click="load"
+          @click="refresh"
         >
           <RefreshCw :size="15" :class="{ spinning: loading }" aria-hidden="true" />
         </button>
@@ -743,7 +760,7 @@ onBeforeUnmount(() => {
         </template>
       </div>
 
-      <div v-else class="agent-net-empty" data-test="agent-net-empty">
+      <div v-else-if="!loading && !loadError" class="agent-net-empty" data-test="agent-net-empty">
         <p>{{ t("agentNet.noPeers") }}</p>
         <button
           type="button"
@@ -760,16 +777,16 @@ onBeforeUnmount(() => {
 
       <div class="agent-net-folds">
         <button
-          v-if="inviteFoldCount"
+          v-if="inviteFoldCount || invitationNotice"
           type="button"
           class="agent-net-fold"
           data-test="agent-net-invites-toggle"
           :aria-expanded="invitesOpen"
           aria-controls="agent-net-invites"
-          @click="invitesOpen = !invitesOpen"
+          @click="toggleInvites"
         >
           <ChevronDown :size="14" class="agent-net-chevron" :class="{ open: invitesOpen }" aria-hidden="true" />
-          <span>{{ t("agentNet.inviteHistory") }} ({{ inviteFoldCount }})</span>
+          <span>{{ t("agentNet.inviteHistory") }}<template v-if="inviteFoldCount"> ({{ inviteFoldCount }})</template></span>
         </button>
         <button
           v-if="rows.length"
@@ -796,8 +813,9 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <div v-if="invitesOpen && inviteFoldCount" id="agent-net-invites" class="agent-net-invites" data-test="agent-net-invitations">
+      <div v-if="invitesOpen && (inviteFoldCount || invitationNotice)" id="agent-net-invites" class="agent-net-invites" data-test="agent-net-invitations">
         <p v-if="invitationError" class="agent-net-inline error" role="alert" data-test="agent-net-invitation-error">{{ invitationError }}</p>
+        <p v-if="invitationNotice" class="agent-net-inline" role="status" data-test="agent-net-invitation-notice">{{ invitationNotice }}</p>
         <div v-for="invite in invites" :key="invite.id" class="agent-net-invite-row" :data-test="`agent-net-invite-${invite.id}`">
           <code class="agent-net-code">{{ invite.code }}</code>
           <span v-if="invite.expiry" class="agent-net-expiry">{{ invite.expiry }}</span>

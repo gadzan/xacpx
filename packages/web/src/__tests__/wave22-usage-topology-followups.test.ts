@@ -86,6 +86,22 @@ describe("Wave22 usage & Agent Net follow-ups", () => {
     expect(source).not.toContain("overflow-x: auto");
   });
 
+  it("caps the desktop topology canvas and restores the phone canvas (UX-015 F4)", () => {
+    const source = readSrc("settings/AgentNetTopology.vue");
+    expect(source).toContain("max-width: 340px");
+    expect(source).toContain("max-height: 240px");
+    expect(source).toMatch(/@media \(max-width: 640px\) \{[\s\S]*\.topo-canvas \{ max-width: 100%; max-height: none; \}/);
+  });
+
+  it("topology overflow copy points at the device list above (UX-015 N3)", () => {
+    const en = readSrc("i18n/messages/en.ts");
+    const zh = readSrc("i18n/messages/zh-CN.ts");
+    expect(en).toMatch(/topologyOverflow: ".*device list above\."/);
+    expect(en).not.toMatch(/topologyOverflow: ".*list below/);
+    expect(zh).toMatch(/topologyOverflow: ".*上方设备列表/);
+    expect(zh).not.toMatch(/topologyOverflow: ".*下方列表/);
+  });
+
   it("topology ships no hardcoded colours and no sub-12px text (UX-013 V6, V29)", () => {
     const source = readSrc("settings/AgentNetTopology.vue");
     expect(source.match(/#[0-9a-fA-F]{3,8}/g) ?? []).toHaveLength(0);
