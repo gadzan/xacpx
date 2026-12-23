@@ -45,6 +45,7 @@ const horizontal = ref<DropdownHorizontalPlacement | null>(null);
 const composing = ref(false);
 const optionElements = ref<Record<string, HTMLElement | null>>({});
 const search = ref<HTMLInputElement | null>(null);
+const panel = ref<HTMLElement | null>(null);
 
 const rows = computed(() => props.groups.flatMap((group) => group.options));
 const needle = computed(() => query.value.trim().toLowerCase());
@@ -69,6 +70,47 @@ function isHighlighted(option: SelectOption): boolean {
   return navigableIndexByValue.value.get(option.value) === dd.highlight;
 }
 
+const SELECT_MIN_WIDTH = 240;
+const SELECT_MAX_WIDTH = 384;
+
+function horizontalInput(rect: DOMRect, fit: ReturnType<typeof measureDropdownPlacement>, desiredWidth?: number) {
+  return {
+    triggerLeft: rect.left,
+    triggerWidth: rect.width,
+    clipLeft: fit.clipLeft,
+    clipRight: fit.clipRight,
+    // A trigger wider than the component minimum keeps its own width: the
+    // panel's floor is the wider of the two, so short options never shrink
+    // below the trigger they hang from.
+    minWidth: Math.max(SELECT_MIN_WIDTH, rect.width),
+    maxWidth: SELECT_MAX_WIDTH,
+    // `bottom-end`/`top-end` hand their right anchoring to the shared
+    // placement computation, which still pins to the left clip edge when an
+    // end-aligned panel would spill past it.
+    preferredAlign: props.placement.endsWith("-end") ? ("end" as const) : undefined,
+    ...(desiredWidth ? { desiredWidth } : {}),
+  };
+}
+
+/**
+ * Second placement pass: the panel sizes itself (`w-max` between the floor
+ * and cap above) to the longest row's natural width, so once it is in the
+ * DOM its rendered width IS the desired width. Recompute against that real
+ * width so the offset keeps both edges inside the clip band even when a
+ * long label/sub widened the panel past the floor (no width jump: this pass
+ * only moves `left`).
+ */
+function measureAndCorrect(): void {
+  if (!dd.open) return;
+  const el = panel.value;
+  const rect = dd.trigger?.getBoundingClientRect();
+  if (!el || !rect || rect.width === 0) return;
+  const fit = measureDropdownPlacement(dd.trigger, props.placement);
+  horizontal.value = computeDropdownHorizontalPlacement(
+    horizontalInput(rect, fit, el.getBoundingClientRect().width),
+  );
+}
+
 function place(): void {
   const fit = measureDropdownPlacement(dd.trigger, props.placement);
   upward.value = fit.upward;
@@ -79,21 +121,13 @@ function place(): void {
     horizontal.value = null;
     return;
   }
-  // `bottom-end`/`top-end` keep their caller-chosen right alignment. Their
-  // width cap still respects the clip band, so an end panel hugging the right
-  // clip edge can only extend leftwards inside it.
-  const endAnchored = props.placement.endsWith("-end");
-  const computed = computeDropdownHorizontalPlacement({
-    triggerLeft: rect.left,
-    triggerWidth: rect.width,
-    clipLeft: fit.clipLeft,
-    clipRight: fit.clipRight,
-    minWidth: 240,
-    maxWidth: 384,
-  });
-  horizontal.value = endAnchored
-    ? { ...computed, align: "end", offsetX: rect.width - computed.width }
-    : computed;
+  // Keep the previous pass's width as the provisional desired width so a
+  // re-place (scroll/resize/filter) does not snap a widened panel back to
+  // the floor before the measure pass corrects it.
+  horizontal.value = computeDropdownHorizontalPlacement(
+    horizontalInput(rect, fit, horizontal.value?.width),
+  );
+  void nextTick(measureAndCorrect);
 }
 
 function startComposition(): void {
@@ -150,6 +184,7 @@ watch(() => dd.open, async (open) => {
 });
 
 watch(navigable, (options) => {
+  if (dd.open) place();
   dd.setNav(composing.value ? 0 : options.length, selectIndex);
 }, { immediate: true });
 
@@ -189,15 +224,16 @@ onBeforeUnmount(() => {
 
     <div
       v-if="dd.open"
+      ref="panel"
       data-dd-panel
       role="listbox"
       :aria-label="ariaLabel"
-      class="select-panel absolute z-40 flex max-h-80 visible min-w-60 w-max flex-col overflow-hidden rounded-menu border border-hairline bg-glass-strong p-0 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
+      class="select-panel absolute z-40 flex max-h-80 min-w-60 w-max flex-col overflow-hidden rounded-menu border border-hairline bg-glass-strong p-0 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
       :data-origin="upward ? 'bottom' : 'top'"
       :class="[upward ? 'bottom-full mb-1' : 'top-full mt-1']"
       :style="{
         maxHeight: `${maxHeight ?? 320}px`,
-        ...(horizontal ? { width: `${horizontal.width}px`, maxWidth: `${horizontal.maxWidth}px`, minWidth: `${horizontal.minWidth}px`, left: `${horizontal.offsetX}px` } : {}),
+        ...(horizontal ? { maxWidth: `${horizontal.maxWidth}px`, minWidth: `${horizontal.minWidth}px`, left: `${horizontal.offsetX}px` } : {}),
       }"
     >
       <div
@@ -243,7 +279,7 @@ onBeforeUnmount(() => {
             :aria-selected="option.value === modelValue"
             :data-highlighted="isHighlighted(option) ? 'true' : undefined"
             :disabled="option.disabled"
-            class="select-option flex min-h-[34px] w-max min-w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm disabled:cursor-not-allowed max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
+            class="select-option flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm disabled:cursor-not-allowed max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
             :class="[
               option.value === modelValue ? 'bg-fill-strong' : '',
               option.disabled

@@ -69,22 +69,60 @@ watch([() => props.loading, () => props.refreshing], ([loading, refreshing]) => 
   if (!loading && !refreshing) refreshPending.value = false;
 });
 
+const MODEL_MIN_WIDTH = 260;
+const MODEL_MAX_WIDTH = 360;
+
+function horizontalInput(rect: DOMRect, fit: ReturnType<typeof measureDropdownPlacement>, desiredWidth?: number) {
+  return {
+    triggerLeft: rect.left,
+    triggerWidth: rect.width,
+    clipLeft: fit.clipLeft,
+    clipRight: fit.clipRight,
+    // A trigger wider than the component minimum keeps its own width: the
+    // panel's floor is the wider of the two, so short options never shrink
+    // below the trigger they hang from.
+    minWidth: Math.max(MODEL_MIN_WIDTH, rect.width),
+    maxWidth: MODEL_MAX_WIDTH,
+    ...(desiredWidth ? { desiredWidth } : {}),
+  };
+}
+
+/**
+ * Second placement pass: the panel sizes itself (`w-max` between the floor
+ * and cap above) to the longest row's natural width, so once it is in the
+ * DOM its rendered width IS the desired width. Recompute against that real
+ * width so the offset keeps both edges inside the clip band even when a
+ * long model id widened the panel past the floor (no width jump: this pass
+ * only moves `left`).
+ */
+function measureAndCorrect(): void {
+  if (!dd.open) return;
+  const el = panel.value;
+  const rect = dd.trigger?.getBoundingClientRect();
+  if (!el || !rect || rect.width === 0) return;
+  const fit = measureDropdownPlacement(dd.trigger);
+  horizontal.value = computeDropdownHorizontalPlacement(
+    horizontalInput(rect, fit, el.getBoundingClientRect().width),
+  );
+}
+
 function place(): void {
   const fit = measureDropdownPlacement(dd.trigger);
   upward.value = fit.upward;
   maxHeight.value = fit.maxHeight;
   const rect = dd.trigger?.getBoundingClientRect();
   // jsdom reports zero geometry: keep the neutral CSS-only sizing there.
-  horizontal.value = rect && rect.width > 0
-    ? computeDropdownHorizontalPlacement({
-        triggerLeft: rect.left,
-        triggerWidth: rect.width,
-        clipLeft: fit.clipLeft,
-        clipRight: fit.clipRight,
-        minWidth: 260,
-        maxWidth: 360,
-      })
-    : null;
+  if (!rect || rect.width === 0) {
+    horizontal.value = null;
+    return;
+  }
+  // Keep the previous pass's width as the provisional desired width so a
+  // re-place (scroll/resize/filter) does not snap a widened panel back to
+  // the floor before the measure pass corrects it.
+  horizontal.value = computeDropdownHorizontalPlacement(
+    horizontalInput(rect, fit, horizontal.value?.width),
+  );
+  void nextTick(measureAndCorrect);
 }
 
 function open(resetQuery = true): void {
@@ -183,6 +221,7 @@ function selectHighlighted(event: KeyboardEvent): void {
 }
 
 watch(navigable, (values) => {
+  if (dd.open) place();
   dd.setNav(composing.value ? 0 : values.length, selectIndex);
   if (dd.highlight >= values.length) dd.highlight = values.length ? values.length - 1 : -1;
 }, { immediate: true });
@@ -289,7 +328,7 @@ onBeforeUnmount(() => {
       :class="upward ? 'bottom-full mb-1' : 'top-full mt-1'"
       :style="{
         maxHeight: `${maxHeight ?? 320}px`,
-        ...(horizontal ? { width: `${horizontal.width}px`, maxWidth: `${horizontal.maxWidth}px`, minWidth: `${horizontal.minWidth}px`, left: `${horizontal.offsetX}px` } : {}),
+        ...(horizontal ? { maxWidth: `${horizontal.maxWidth}px`, minWidth: `${horizontal.minWidth}px`, left: `${horizontal.offsetX}px` } : {}),
       }"
     >
       <div
@@ -325,7 +364,7 @@ onBeforeUnmount(() => {
           data-test="model-picker-default"
           :title="t('defaultOption')"
           :aria-selected="modelValue === ''"
-          class="flex min-h-[34px] w-max min-w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
+          class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
           :class="[modelValue === '' ? 'bg-fill-strong font-medium text-fg' : 'text-fg', dd.highlight === 0 ? 'bg-fill-hover' : '']"
           @mousedown.prevent
           @click="choose('')"
@@ -349,7 +388,7 @@ onBeforeUnmount(() => {
             :data-model-id="model.modelId"
             :title="optionTitle(model)"
             :aria-selected="model.modelId === modelValue"
-            class="flex min-h-[34px] w-max min-w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
+            class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
             :class="[model.modelId === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg', dd.highlight === detectedBase + index ? 'bg-fill-hover' : '']"
             @mousedown.prevent
             @click="choose(model.modelId)"
@@ -377,7 +416,7 @@ onBeforeUnmount(() => {
             :data-model-id="candidate"
             :title="candidate"
             :aria-selected="candidate === modelValue"
-            class="flex min-h-[34px] w-max min-w-full items-center gap-2 rounded-item px-2 py-1 text-left font-mono text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
+            class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left font-mono text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
             :class="[candidate === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg', dd.highlight === suggestionBase + index ? 'bg-fill-hover' : '']"
             @mousedown.prevent
             @click="choose(candidate)"

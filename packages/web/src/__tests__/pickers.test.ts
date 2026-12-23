@@ -410,6 +410,32 @@ describe("computeDropdownHorizontalPlacement (UX-016 §5)", () => {
     expect(fit.offsetX).toBe(0);
   });
 
+  it("honours a preferred end alignment through the shared computation", () => {
+    // SelectMenu bottom-end: the panel right-aligns to the trigger even
+    // though a start-aligned panel would also fit (CR-014 P3-1).
+    const fit = computeDropdownHorizontalPlacement({
+      triggerLeft: 848, triggerWidth: 105, clipLeft: 478, clipRight: 962, minWidth: 240, maxWidth: 384, desiredWidth: 300, preferredAlign: "end",
+    });
+    expect(fit.align).toBe("end");
+    expect(fit.width).toBe(300);
+    expect(fit.offsetX).toBe(-195);
+    expect(848 + fit.offsetX + fit.width).toBe(953);
+    expect(848 + fit.offsetX).toBeGreaterThanOrEqual(478);
+  });
+
+  it("pins a preferred end alignment to the left clip edge instead of spilling past it", () => {
+    const fit = computeDropdownHorizontalPlacement({
+      triggerLeft: 100, triggerWidth: 105, clipLeft: 95, clipRight: 400, minWidth: 240, maxWidth: 384, desiredWidth: 304, preferredAlign: "end",
+    });
+    // End-aligned, the left edge would land at 100 + (105-304) = -99, past the
+    // 95 clip edge: the shared computation pins it to clipLeft.
+    expect(fit.align).toBe("end");
+    expect(fit.width).toBe(304);
+    expect(fit.offsetX).toBe(-5);
+    expect(100 + fit.offsetX).toBe(95);
+    expect(100 + fit.offsetX + fit.width).toBeLessThanOrEqual(400);
+  });
+
   it("does not shrink a full-width mobile trigger below its own width", () => {
     // A 366px mobile Agent trigger must keep 366px even though the component
     // cap is 320px (UX-016 §4.2: trigger整行时即 366/296，无偏移).

@@ -335,6 +335,14 @@ export interface DropdownHorizontalInput {
   minWidth: number;
   maxWidth: number;
   desiredWidth?: number;
+  /**
+   * Caller-chosen anchoring. `"end"` right-aligns the panel to the trigger
+   * (bottom-end/top-end placements) and still pins to `clipLeft` when the
+   * end-aligned panel would spill past the left clip edge, so a preferred
+   * alignment can never bypass left-edge clipping. `"start"` (default)
+   * left-aligns and flips to `"end"` only when the panel would spill right.
+   */
+  preferredAlign?: DropdownHorizontalAlign;
 }
 
 export interface DropdownHorizontalPlacement {
@@ -381,7 +389,14 @@ export function computeDropdownHorizontalPlacement(
   const cappedWidth = Math.max(maxWidth, width);
   let align: DropdownHorizontalAlign = "start";
   let offsetX = 0;
-  if (input.triggerLeft + width > clipRight) {
+  if (input.preferredAlign === "end") {
+    align = "end";
+    offsetX = input.triggerWidth - width;
+    if (triggerRight - width < clipLeft) {
+      // End-anchored but too wide for the band from here: pin to the left edge.
+      offsetX = clipLeft - input.triggerLeft;
+    }
+  } else if (input.triggerLeft + width > clipRight) {
     // Left-aligned would spill past the right edge: right-align instead.
     align = "end";
     offsetX = input.triggerWidth - width;

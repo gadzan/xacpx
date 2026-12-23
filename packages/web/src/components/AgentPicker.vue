@@ -84,22 +84,60 @@ function installedLabel(agent: AgentOption): string {
   return t("installUnknown");
 }
 
+const AGENT_MIN_WIDTH = 240;
+const AGENT_MAX_WIDTH = 320;
+
+function horizontalInput(rect: DOMRect, fit: ReturnType<typeof measureDropdownPlacement>, desiredWidth?: number) {
+  return {
+    triggerLeft: rect.left,
+    triggerWidth: rect.width,
+    clipLeft: fit.clipLeft,
+    clipRight: fit.clipRight,
+    // A trigger wider than the component minimum keeps its own width: the
+    // panel's floor is the wider of the two, so short options never shrink
+    // below the trigger they hang from.
+    minWidth: Math.max(AGENT_MIN_WIDTH, rect.width),
+    maxWidth: AGENT_MAX_WIDTH,
+    ...(desiredWidth ? { desiredWidth } : {}),
+  };
+}
+
+/**
+ * Second placement pass: the panel sizes itself (`w-max` between the floor
+ * and cap above) to the longest row's natural width, so once it is in the
+ * DOM its rendered width IS the desired width. Recompute against that real
+ * width so the offset keeps both edges inside the clip band even when a
+ * long name/driver widened the panel past the floor (no width jump: this
+ * pass only moves `left`).
+ */
+function measureAndCorrect(): void {
+  if (!dd.open) return;
+  const el = panel.value;
+  const rect = dd.trigger?.getBoundingClientRect();
+  if (!el || !rect || rect.width === 0) return;
+  const fit = measureDropdownPlacement(dd.trigger);
+  horizontal.value = computeDropdownHorizontalPlacement(
+    horizontalInput(rect, fit, el.getBoundingClientRect().width),
+  );
+}
+
 function place(): void {
   const fit = measureDropdownPlacement(dd.trigger);
   upward.value = fit.upward;
   maxHeight.value = fit.maxHeight;
   const rect = dd.trigger?.getBoundingClientRect();
   // jsdom reports zero geometry: keep the neutral CSS-only sizing there.
-  horizontal.value = rect && rect.width > 0
-    ? computeDropdownHorizontalPlacement({
-        triggerLeft: rect.left,
-        triggerWidth: rect.width,
-        clipLeft: fit.clipLeft,
-        clipRight: fit.clipRight,
-        minWidth: 240,
-        maxWidth: 320,
-      })
-    : null;
+  if (!rect || rect.width === 0) {
+    horizontal.value = null;
+    return;
+  }
+  // Keep the previous pass's width as the provisional desired width so a
+  // re-place (scroll/resize/filter) does not snap a widened panel back to
+  // the floor before the measure pass corrects it.
+  horizontal.value = computeDropdownHorizontalPlacement(
+    horizontalInput(rect, fit, horizontal.value?.width),
+  );
+  void nextTick(measureAndCorrect);
 }
 
 function open(): void {
@@ -183,6 +221,7 @@ watch(() => dd.open, (open) => {
 });
 watch(navigable, (agents) => {
   dd.setNav(composing.value ? 0 : agents.length, selectIndex);
+  if (dd.open) place();
 }, { immediate: true });
 
 watch(needle, () => { dd.highlight = -1; });
@@ -250,7 +289,7 @@ onBeforeUnmount(() => {
       :class="upward ? 'bottom-full mb-1' : 'top-full mt-1'"
       :style="{
         maxHeight: `${maxHeight ?? 320}px`,
-        ...(horizontal ? { width: `${horizontal.width}px`, maxWidth: `${horizontal.maxWidth}px`, minWidth: `${horizontal.minWidth}px`, left: `${horizontal.offsetX}px` } : {}),
+        ...(horizontal ? { maxWidth: `${horizontal.maxWidth}px`, minWidth: `${horizontal.minWidth}px`, left: `${horizontal.offsetX}px` } : {}),
       }"
     >
       <p v-if="loading" class="px-2 py-3 text-sm text-fg-muted">{{ t("loading") }}</p>
@@ -269,7 +308,7 @@ onBeforeUnmount(() => {
           :title="`${agent.name} — ${agent.driver}`"
           :aria-selected="agent.name === modelValue"
           :data-highlighted="isHighlighted(agent.name) ? 'true' : undefined"
-          class="flex min-h-[34px] w-max min-w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
+          class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
           :class="[
             agent.name === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg',
             isHighlighted(agent.name) ? 'bg-fill-hover ring-1 ring-inset ring-hairline-strong' : '',
