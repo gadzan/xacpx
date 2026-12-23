@@ -19,13 +19,19 @@ describe("Agent Net view model", () => {
     expect(six.height).toBeGreaterThanOrEqual(three.height);
   });
 
-  it("never lets neighbouring node rings overlap", () => {
-    for (let count = 2; count <= TOPOLOGY_MAX_NODES; count += 1) {
+  it("never lets neighbouring node rings overlap, and keeps a lone peer off the hub", () => {
+    for (let count = 1; count <= TOPOLOGY_MAX_NODES; count += 1) {
       const { cx, cy, rx, ry } = topologyLayout(count);
       const points = Array.from({ length: count }, (_, index) => {
         const angle = (index / count) * Math.PI * 2 - Math.PI / 2;
         return { x: cx + Math.cos(angle) * rx, y: cy + Math.sin(angle) * ry };
       });
+      // A single peer must not collapse onto the hub: 18px hub ring + 13px node
+      // ring means anything under ~31px draws one circle over the other.
+      for (const point of points) {
+        expect(Math.hypot(point.x - cx, point.y - cy)).toBeGreaterThanOrEqual(35);
+      }
+      if (count === 1) continue;
       let min = Infinity;
       for (let i = 0; i < points.length; i += 1) {
         const a = points[i]!;

@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
+import { reactive } from "vue";
 import AgentNetTopology from "../settings/AgentNetTopology.vue";
 import { signalBars } from "../settings/signal-meter";
 import AgentNetSection from "../settings/AgentNetSection.vue";
@@ -93,6 +94,39 @@ describe("AgentNetTopology", () => {
     expect(node.text()).not.toContain(uuid);
     expect(node.text()).toContain("8b12bd02");
     expect(node.text()).toContain("—");
+    wrapper.unmount();
+  });
+
+  it("keeps a lone peer off the hub and draws a real link (CR-013 P1)", async () => {
+    const wrapper = mount(AgentNetTopology, {
+      props: { peers: [{ instanceId: "peer-only", name: "Peer Only", online: true, platform: "macOS", latencyMs: 12 }] },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    expect(wrapper.findAll('[data-test^="agent-net-topo-node-"]')).toHaveLength(1);
+
+    const ring = wrapper.get('[data-test="agent-net-topo-node-peer-only"]').get("circle.topo-node-ring");
+    const hub = wrapper.get("circle.topo-hub-ring");
+    const nx = Number(ring.attributes("cx"));
+    const ny = Number(ring.attributes("cy"));
+    const hx = Number(hub.attributes("cx"));
+    const hy = Number(hub.attributes("cy"));
+    // 18px hub ring + 13px peer ring: anything below ~31px paints one over the other.
+    expect(Math.hypot(nx - hx, ny - hy)).toBeGreaterThanOrEqual(35);
+
+    const link = wrapper.get("line.topo-link");
+    const length = Math.hypot(
+      Number(link.attributes("x2")) - Number(link.attributes("x1")),
+      Number(link.attributes("y2")) - Number(link.attributes("y1")),
+    );
+    expect(length).toBeGreaterThan(0);
+    expect(length).toBeCloseTo(Math.hypot(nx - hx, ny - hy), 5);
+
+    // The peer's two label baselines must clear the hub's label block entirely.
+    const texts = wrapper.findAll("text.topo-node-name, text.topo-node-latency");
+    const hubName = wrapper.get("text.topo-hub-name");
+    const peerBottom = Math.max(...texts.map((node) => Number(node.attributes("y"))));
+    expect(peerBottom).toBeLessThan(Number(hubName.attributes("y")));
     wrapper.unmount();
   });
 
@@ -345,6 +379,123 @@ describe("AgentNetSection busy flags", () => {
     await flushPromises();
     expect((wrapper.get('[data-test="agent-net-path-peer-mac"]').element as HTMLSelectElement).disabled).toBe(false);
     expect(fake.calls.filter((call) => call.name === "plugin.agent_net.peers.upsert")).toHaveLength(1);
+    wrapper.unmount();
+  });
+});
+
+describe("AgentNetSection machine-switch hygiene (CR-013 P3)", () => {
+  it("clears invitation busy state and stale results when the machine switches", async () => {
+    let releaseCreate: ((value: unknown) => void) | undefined;
+    const switchable = reactive({
+      safeMode: false,
+      activeScope: { instanceId: "i1", threadId: "t1" },
+      activeView: null as null,
+      locale: "en",
+      theme: "light" as "light" | "dark",
+    });
+    const { store } = makeStore({
+      ...baseHandlers(),
+      "plugin.agent_net.invitations.create": () => new Promise((resolve) => { releaseCreate = resolve; }),
+    });
+    const wrapper = mount(AgentNetSection, { props: { rpc: store.rpc, store, workbenchState: switchable } });
+    await flushPromises();
+    await flushPromises();
+
+    const createButton = () => wrapper.get('[data-test="agent-net-create-invite"]').element as HTMLButtonElement;
+    void wrapper.get('[data-test="agent-net-create-invite"]').trigger("click");
+    await flushPromises();
+    expect(createButton().disabled).toBe(true);
+
+    switchable.activeScope.instanceId = "i2";
+    await flushPromises();
+    await flushPromises();
+    // The new machine's create button must not stay locked behind the old request.
+    expect(createButton().disabled).toBe(false);
+
+    releaseCreate?.({ invitation: { id: "inv-late", code: "LATE-1" } });
+    await flushPromises();
+    await flushPromises();
+    // The late answer belongs to the machine we left.
+    expect(wrapper.find('[data-test="agent-net-latest-code"]').exists()).toBe(false);
+    expect(createButton().disabled).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("clears a pending revoke when the machine switches", async () => {
+    let releaseRevoke: ((value: unknown) => void) | undefined;
+    const switchable = reactive({
+      safeMode: false,
+      activeScope: { instanceId: "i1", threadId: "t1" },
+      activeView: null as null,
+      locale: "en",
+      theme: "light" as "light" | "dark",
+    });
+    const { store } = makeStore({
+      ...baseHandlers(),
+      "plugin.agent_net.invitations.revoke": () => new Promise((resolve) => { releaseRevoke = resolve; }),
+    });
+    const wrapper = mount(AgentNetSection, { props: { rpc: store.rpc, store, workbenchState: switchable } });
+    await flushPromises();
+    await flushPromises();
+
+    await wrapper.get('[data-test="agent-net-invites-toggle"]').trigger("click");
+    await wrapper.get('[data-test="agent-net-revoke-inv-1"]').trigger("click");
+    void wrapper.get('[data-test="agent-net-revoke-confirm-inv-1"]').trigger("click");
+    await flushPromises();
+    expect((wrapper.get('[data-test="agent-net-revoke-confirm-inv-1"]').element as HTMLButtonElement).disabled).toBe(true);
+
+    switchable.activeScope.instanceId = "i2";
+    await flushPromises();
+    await flushPromises();
+
+    await wrapper.get('[data-test="agent-net-invites-toggle"]').trigger("click");
+    await wrapper.get('[data-test="agent-net-revoke-inv-1"]').trigger("click");
+    // A new machine must not inherit the previous revoke's lock.
+    expect(wrapper.find('[data-test="agent-net-revoke-confirm-inv-1"]').exists()).toBe(true);
+    expect((wrapper.get('[data-test="agent-net-revoke-confirm-inv-1"]').element as HTMLButtonElement).disabled).toBe(false);
+
+    releaseRevoke?.({ ok: true });
+    await flushPromises();
+    await flushPromises();
+    expect((wrapper.get('[data-test="agent-net-revoke-confirm-inv-1"]').element as HTMLButtonElement).disabled).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("clears a pending revoke confirmation when the invitation is gone or inactive", async () => {
+    let list: Array<{ id: string; code: string; expiresAt: string; revokedAt?: string }> = [
+      { id: "inv-1", code: "JOIN-1234", expiresAt: FUTURE },
+    ];
+    const { wrapper } = await mountSection({ "plugin.agent_net.invitations.list": () => ({ invitations: list }) });
+    const openConfirm = async () => {
+      if (!wrapper.find('[data-test="agent-net-invitations"]').exists()) {
+        await wrapper.get('[data-test="agent-net-invites-toggle"]').trigger("click");
+      }
+      await wrapper.get('[data-test="agent-net-revoke-inv-1"]').trigger("click");
+      expect(wrapper.find('[data-test="agent-net-revoke-confirm-inv-1"]').exists()).toBe(true);
+    };
+    const refresh = async () => {
+      await wrapper.get('[data-test="agent-net-refresh"]').trigger("click");
+      await flushPromises();
+      await flushPromises();
+    };
+
+    // Vanishes from the list entirely.
+    await openConfirm();
+    list = [];
+    await refresh();
+    list = [{ id: "inv-1", code: "JOIN-1234", expiresAt: FUTURE }];
+    await refresh();
+    expect(wrapper.find('[data-test="agent-net-revoke-confirm-inv-1"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="agent-net-revoke-inv-1"]').exists()).toBe(true);
+
+    // Still listed, but revoked elsewhere so it is no longer active.
+    await openConfirm();
+    list = [{ id: "inv-1", code: "JOIN-1234", expiresAt: FUTURE, revokedAt: new Date().toISOString() }];
+    await refresh();
+    list = [{ id: "inv-1", code: "JOIN-1234", expiresAt: FUTURE }];
+    await refresh();
+    expect(wrapper.find('[data-test="agent-net-revoke-confirm-inv-1"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="agent-net-revoke-inv-1"]').exists()).toBe(true);
     wrapper.unmount();
   });
 });

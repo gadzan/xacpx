@@ -38,8 +38,10 @@ const placed = computed(() => {
   const count = shown.value.length;
   return shown.value.map((peer, index) => {
     const angle = (index / Math.max(count, 1)) * Math.PI * 2 - Math.PI / 2;
-    const x = count === 1 ? cx : cx + Math.cos(angle) * rx;
-    const y = count === 1 ? cy : cy + Math.sin(angle) * ry;
+    // A lone peer still takes the ring's top slot. Pinning it to the hub centre
+    // buried its ring under the hub and collapsed the link to zero length.
+    const x = cx + Math.cos(angle) * rx;
+    const y = cy + Math.sin(angle) * ry;
     return {
       peer,
       x,

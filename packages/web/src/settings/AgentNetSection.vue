@@ -124,6 +124,7 @@ const revokingId = ref("");
 let copyTimer: ReturnType<typeof setTimeout> | undefined;
 let disposed = false;
 let epoch = 0;
+let sessionEpoch = 0;
 
 const selfId = computed(() => status.value?.instanceId ?? instanceId.value);
 const localPeer = computed(() => peers.value.find((peer) => peer.instanceId === selfId.value));
@@ -252,6 +253,10 @@ async function load(): Promise<void> {
     peers.value = Array.isArray(nextPeers?.peers) ? nextPeers.peers : [];
     invitations.value = Array.isArray(nextInvitations?.invitations) ? nextInvitations.invitations : [];
     unavailable.value = false;
+    // A half-confirmed revoke only means something while its code is still listed.
+    if (revokeConfirmId.value && !invitations.value.some((invitation) => invitation.id === revokeConfirmId.value && invitationActive(invitation))) {
+      revokeConfirmId.value = "";
+    }
     const drafts = { ...pathDrafts.value };
     for (const peer of peers.value) {
       // Only seed peers that have no draft yet, so an unsaved edit survives a refresh.
@@ -282,6 +287,7 @@ function expandPeer(peer: TopologyPeer): void {
 async function probePeer(peer: AgentNetPeer): Promise<void> {
   if (probingId.value) return;
   const current = epoch;
+  const session = sessionEpoch;
   const id = peer.instanceId;
   probingId.value = id;
   const pending = { ...probeResults.value };
@@ -300,7 +306,7 @@ async function probePeer(peer: AgentNetPeer): Promise<void> {
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else probeResults.value = { ...probeResults.value, [id]: { ok: false, text: probeFailure(errorMessage(cause)) } };
   } finally {
-    if (!disposed) probingId.value = "";
+    if (!disposed && session === sessionEpoch) probingId.value = "";
   }
 }
 
@@ -327,6 +333,7 @@ async function savePeerPath(peer: AgentNetPeer): Promise<void> {
   const id = peer.instanceId;
   if (savingPathId.value || pathValue(peer) === (peer.preferredPath ?? "auto")) return;
   const current = epoch;
+  const session = sessionEpoch;
   savingPathId.value = id;
   const pending = { ...pathResults.value };
   delete pending[id];
@@ -348,7 +355,7 @@ async function savePeerPath(peer: AgentNetPeer): Promise<void> {
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else pathResults.value = { ...pathResults.value, [id]: { ok: false, text: errorMessage(cause) } };
   } finally {
-    if (!disposed) savingPathId.value = "";
+    if (!disposed && session === sessionEpoch) savingPathId.value = "";
   }
 }
 
@@ -361,6 +368,7 @@ async function sendPeerMessage(peer: AgentNetPeer): Promise<void> {
   const text = (messageDrafts.value[id] ?? "").trim();
   if (!text || messageSendingId.value) return;
   const current = epoch;
+  const session = sessionEpoch;
   messageSendingId.value = id;
   const pending = { ...messageResults.value };
   delete pending[id];
@@ -379,7 +387,7 @@ async function sendPeerMessage(peer: AgentNetPeer): Promise<void> {
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else messageResults.value = { ...messageResults.value, [id]: { ok: false, text: errorMessage(cause) } };
   } finally {
-    if (!disposed) messageSendingId.value = "";
+    if (!disposed && session === sessionEpoch) messageSendingId.value = "";
   }
 }
 
@@ -415,6 +423,7 @@ async function copyText(value: string, key: string): Promise<void> {
 async function createInvitation(): Promise<void> {
   if (creatingInvitation.value) return;
   const current = epoch;
+  const session = sessionEpoch;
   creatingInvitation.value = true;
   invitationError.value = "";
   try {
@@ -435,13 +444,14 @@ async function createInvitation(): Promise<void> {
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else invitationError.value = errorMessage(cause);
   } finally {
-    if (!disposed) creatingInvitation.value = false;
+    if (!disposed && session === sessionEpoch) creatingInvitation.value = false;
   }
 }
 
 async function revokeInvitation(invitation: AgentNetInvitation): Promise<void> {
   if (revokingId.value) return;
   const current = epoch;
+  const session = sessionEpoch;
   const id = invitation.id;
   revokingId.value = id;
   invitationError.value = "";
@@ -456,15 +466,47 @@ async function revokeInvitation(invitation: AgentNetInvitation): Promise<void> {
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else invitationError.value = errorMessage(cause);
   } finally {
-    if (!disposed) revokingId.value = "";
+    if (!disposed && session === sessionEpoch) revokingId.value = "";
   }
 }
 
-watch(instanceId, () => { void load(); }, { immediate: true });
+/**
+ * Everything below the device list belongs to one machine: busy flags, inline
+ * results, drafts, folds and a half-confirmed revoke all reset on a switch so
+ * nothing stays pinned to the machine the operator just left.
+ */
+function resetTransient(): void {
+  expandedPeerId.value = "";
+  offlineOpen.value = null;
+  invitesOpen.value = false;
+  topologyOpen.value = false;
+  defaultPathOpen.value = false;
+  invitationError.value = "";
+  latestInvitation.value = null;
+  copiedKey.value = "";
+  revokeConfirmId.value = "";
+  creatingInvitation.value = false;
+  revokingId.value = "";
+  probingId.value = "";
+  probeResults.value = {};
+  savingPathId.value = "";
+  pathDrafts.value = {};
+  pathResults.value = {};
+  messageDrafts.value = {};
+  messageSendingId.value = "";
+  messageResults.value = {};
+}
+
+watch(instanceId, () => {
+  sessionEpoch += 1;
+  resetTransient();
+  void load();
+}, { immediate: true });
 onBeforeUnmount(() => {
   disposed = true;
   epoch += 1;
   if (copyTimer) clearTimeout(copyTimer);
+  resetTransient();
 });
 </script>
 
