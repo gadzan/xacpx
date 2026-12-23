@@ -3,7 +3,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { Check, ChevronDown, RefreshCw, Search, SearchX } from "lucide-vue-next";
 import type { ThreadRuntimeModels } from "../thread/store";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "../thread/text";
-import { measureDropdownPlacement, useDropdown } from "../lib/use-dropdown";
+import { computeDropdownHorizontalPlacement, measureDropdownPlacement, useDropdown } from "../lib/use-dropdown";
+import type { DropdownHorizontalPlacement } from "../lib/use-dropdown";
 
 const props = withDefaults(defineProps<{
   modelValue: string;
@@ -32,6 +33,7 @@ const draft = ref(props.modelValue);
 const query = ref("");
 const upward = ref(false);
 const maxHeight = ref<number | null>(null);
+const horizontal = ref<DropdownHorizontalPlacement | null>(null);
 const panel = ref<HTMLElement | null>(null);
 const composing = ref(false);
 const refreshPending = ref(false);
@@ -67,10 +69,60 @@ watch([() => props.loading, () => props.refreshing], ([loading, refreshing]) => 
   if (!loading && !refreshing) refreshPending.value = false;
 });
 
+const MODEL_MIN_WIDTH = 260;
+const MODEL_MAX_WIDTH = 360;
+
+function horizontalInput(rect: DOMRect, fit: ReturnType<typeof measureDropdownPlacement>, desiredWidth?: number) {
+  return {
+    triggerLeft: rect.left,
+    triggerWidth: rect.width,
+    clipLeft: fit.clipLeft,
+    clipRight: fit.clipRight,
+    // A trigger wider than the component minimum keeps its own width: the
+    // panel's floor is the wider of the two, so short options never shrink
+    // below the trigger they hang from.
+    minWidth: Math.max(MODEL_MIN_WIDTH, rect.width),
+    maxWidth: MODEL_MAX_WIDTH,
+    ...(desiredWidth ? { desiredWidth } : {}),
+  };
+}
+
+/**
+ * Second placement pass: the panel sizes itself (`w-max` between the floor
+ * and cap above) to the longest row's natural width, so once it is in the
+ * DOM its rendered width IS the desired width. Recompute against that real
+ * width so the offset keeps both edges inside the clip band even when a
+ * long model id widened the panel past the floor (no width jump: this pass
+ * only moves `left`).
+ */
+function measureAndCorrect(): void {
+  if (!dd.open) return;
+  const el = panel.value;
+  const rect = dd.trigger?.getBoundingClientRect();
+  if (!el || !rect || rect.width === 0) return;
+  const fit = measureDropdownPlacement(dd.trigger);
+  horizontal.value = computeDropdownHorizontalPlacement(
+    horizontalInput(rect, fit, el.getBoundingClientRect().width),
+  );
+}
+
 function place(): void {
   const fit = measureDropdownPlacement(dd.trigger);
   upward.value = fit.upward;
   maxHeight.value = fit.maxHeight;
+  const rect = dd.trigger?.getBoundingClientRect();
+  // jsdom reports zero geometry: keep the neutral CSS-only sizing there.
+  if (!rect || rect.width === 0) {
+    horizontal.value = null;
+    return;
+  }
+  // Keep the previous pass's width as the provisional desired width so a
+  // re-place (scroll/resize/filter) does not snap a widened panel back to
+  // the floor before the measure pass corrects it.
+  horizontal.value = computeDropdownHorizontalPlacement(
+    horizontalInput(rect, fit, horizontal.value?.width),
+  );
+  void nextTick(measureAndCorrect);
 }
 
 function open(resetQuery = true): void {
@@ -169,6 +221,7 @@ function selectHighlighted(event: KeyboardEvent): void {
 }
 
 watch(navigable, (values) => {
+  if (dd.open) place();
   dd.setNav(composing.value ? 0 : values.length, selectIndex);
   if (dd.highlight >= values.length) dd.highlight = values.length ? values.length - 1 : -1;
 }, { immediate: true });
@@ -271,9 +324,12 @@ onBeforeUnmount(() => {
       data-dd-panel
       role="listbox"
       :aria-label="t('model')"
-      class="absolute z-40 flex max-h-80 w-full min-w-full max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-menu border border-hairline bg-glass-strong p-0 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
+      class="absolute z-40 flex max-h-80 w-max min-w-65 flex-col overflow-hidden rounded-menu border border-hairline bg-glass-strong p-0 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
       :class="upward ? 'bottom-full mb-1' : 'top-full mt-1'"
-      :style="{ maxHeight: `${maxHeight ?? 320}px` }"
+      :style="{
+        maxHeight: `${maxHeight ?? 320}px`,
+        ...(horizontal ? { maxWidth: `${horizontal.maxWidth}px`, minWidth: `${horizontal.minWidth}px`, left: `${horizontal.offsetX}px` } : {}),
+      }"
     >
       <div
         data-test="model-picker-filter"

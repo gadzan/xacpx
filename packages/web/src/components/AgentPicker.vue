@@ -3,7 +3,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { Check, ChevronDown, Search, SearchX } from "lucide-vue-next";
 import type { ThreadRemoteAgent } from "../thread/store";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "../thread/text";
-import { measureDropdownPlacement, useDropdown } from "../lib/use-dropdown";
+import { computeDropdownHorizontalPlacement, measureDropdownPlacement, useDropdown } from "../lib/use-dropdown";
+import type { DropdownHorizontalPlacement } from "../lib/use-dropdown";
 import AgentIcon from "./AgentIcon.vue";
 
 export type AgentOption = ThreadRemoteAgent & {
@@ -34,6 +35,7 @@ let dirty = false;
 const query = ref("");
 const upward = ref(false);
 const maxHeight = ref<number | null>(null);
+const horizontal = ref<DropdownHorizontalPlacement | null>(null);
 const panel = ref<HTMLElement | null>(null);
 const composing = ref(false);
 const pickerCopy = computed(() => resolveThreadLocale(props.locale) === "zh"
@@ -82,10 +84,60 @@ function installedLabel(agent: AgentOption): string {
   return t("installUnknown");
 }
 
+const AGENT_MIN_WIDTH = 240;
+const AGENT_MAX_WIDTH = 320;
+
+function horizontalInput(rect: DOMRect, fit: ReturnType<typeof measureDropdownPlacement>, desiredWidth?: number) {
+  return {
+    triggerLeft: rect.left,
+    triggerWidth: rect.width,
+    clipLeft: fit.clipLeft,
+    clipRight: fit.clipRight,
+    // A trigger wider than the component minimum keeps its own width: the
+    // panel's floor is the wider of the two, so short options never shrink
+    // below the trigger they hang from.
+    minWidth: Math.max(AGENT_MIN_WIDTH, rect.width),
+    maxWidth: AGENT_MAX_WIDTH,
+    ...(desiredWidth ? { desiredWidth } : {}),
+  };
+}
+
+/**
+ * Second placement pass: the panel sizes itself (`w-max` between the floor
+ * and cap above) to the longest row's natural width, so once it is in the
+ * DOM its rendered width IS the desired width. Recompute against that real
+ * width so the offset keeps both edges inside the clip band even when a
+ * long name/driver widened the panel past the floor (no width jump: this
+ * pass only moves `left`).
+ */
+function measureAndCorrect(): void {
+  if (!dd.open) return;
+  const el = panel.value;
+  const rect = dd.trigger?.getBoundingClientRect();
+  if (!el || !rect || rect.width === 0) return;
+  const fit = measureDropdownPlacement(dd.trigger);
+  horizontal.value = computeDropdownHorizontalPlacement(
+    horizontalInput(rect, fit, el.getBoundingClientRect().width),
+  );
+}
+
 function place(): void {
   const fit = measureDropdownPlacement(dd.trigger);
   upward.value = fit.upward;
   maxHeight.value = fit.maxHeight;
+  const rect = dd.trigger?.getBoundingClientRect();
+  // jsdom reports zero geometry: keep the neutral CSS-only sizing there.
+  if (!rect || rect.width === 0) {
+    horizontal.value = null;
+    return;
+  }
+  // Keep the previous pass's width as the provisional desired width so a
+  // re-place (scroll/resize/filter) does not snap a widened panel back to
+  // the floor before the measure pass corrects it.
+  horizontal.value = computeDropdownHorizontalPlacement(
+    horizontalInput(rect, fit, horizontal.value?.width),
+  );
+  void nextTick(measureAndCorrect);
 }
 
 function open(): void {
@@ -169,6 +221,7 @@ watch(() => dd.open, (open) => {
 });
 watch(navigable, (agents) => {
   dd.setNav(composing.value ? 0 : agents.length, selectIndex);
+  if (dd.open) place();
 }, { immediate: true });
 
 watch(needle, () => { dd.highlight = -1; });
@@ -232,9 +285,12 @@ onBeforeUnmount(() => {
       data-dd-panel
       role="listbox"
       :aria-label="t('agent')"
-      class="thin-scroll absolute z-40 max-h-80 w-full min-w-full max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain rounded-menu border border-hairline bg-glass-strong p-1 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
+      class="thin-scroll absolute z-40 max-h-80 w-max min-w-60 overflow-y-auto overscroll-contain rounded-menu border border-hairline bg-glass-strong p-1 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
       :class="upward ? 'bottom-full mb-1' : 'top-full mt-1'"
-      :style="{ maxHeight: `${maxHeight ?? 320}px` }"
+      :style="{
+        maxHeight: `${maxHeight ?? 320}px`,
+        ...(horizontal ? { maxWidth: `${horizontal.maxWidth}px`, minWidth: `${horizontal.minWidth}px`, left: `${horizontal.offsetX}px` } : {}),
+      }"
     >
       <p v-if="loading" class="px-2 py-3 text-sm text-fg-muted">{{ t("loading") }}</p>
       <template v-for="(group, groupIndex) in groups" :key="group.label ?? groupIndex">
