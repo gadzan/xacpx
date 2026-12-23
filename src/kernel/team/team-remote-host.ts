@@ -32,6 +32,8 @@ import { firstProfileId } from "../../threads/plugin/store";
 import { toRpcEvent, toRpcThread } from "../../threads/plugin/protocol";
 import { emitThreadEvent } from "../../threads/plugin/realtime";
 import type { ThreadsPlugin } from "../../threads/plugin/threads-plugin";
+import type { PluginSqliteDb } from "../plugin-storage";
+import { createRoutedTeamDb } from "./team-db";
 import { resolveRoleSnapshotForThread } from "./team-roles";
 
 export const TEAM_REMOTE_LINK_TTL_DAYS = 7;
@@ -193,6 +195,10 @@ interface OutboxRow {
 export interface TeamRemoteHostOptions {
   ctx: Context;
   db: DbService;
+  /** plugin-team's own SQLite file (Wave 2B), shared via the plugin-team
+   *  holder because plugin-team-remote owns a different storage identity.
+   *  Absent = isolated mounts keep the legacy single-connection behaviour. */
+  teamDb?: PluginSqliteDb;
   threads: ThreadsPlugin;
   getInstanceId: () => string;
   enabled?: boolean | (() => boolean);
@@ -329,7 +335,7 @@ export class TeamRemoteHost implements TeamRemoteHostContract {
 
   constructor(options: TeamRemoteHostOptions) {
     this.ctx = options.ctx;
-    this.db = options.db;
+    this.db = options.teamDb ? createRoutedTeamDb(options.db, options.teamDb) : options.db;
     this.threads = options.threads;
     this.getInstanceId = options.getInstanceId;
     this.config = options.config;

@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-import { RpcError, type RuntimeStatus } from "@ganglion/xacpx-relay-protocol";
+import { RpcError, type RuntimeStatus, type TeamRemoteHost as TeamRemoteHostContract } from "@ganglion/xacpx-relay-protocol";
 
 import type { AppConfig } from "../config/types";
 import { listAgentCatalog } from "../config/agent-catalog";
@@ -53,8 +53,12 @@ import type { DbService } from "../threads/db";
 import type { KernelPluginDefinition } from "./plugin-host";
 import { DbPlugin } from "../threads/plugin/db-plugin";
 import { ThreadsPlugin, type ThreadsPluginConfig } from "../threads/plugin/threads-plugin";
-import { TeamService } from "./team/team-service";
-import { TeamRemoteHost } from "./team/team-remote-host";
+import {
+  createTeamRemoteBinding,
+  createTeamRemoteHostProxy,
+  officialTeamPluginDefinitions,
+  type TeamPluginHolders,
+} from "./team/plugin-team";
 import { CommandsPlugin, type CommandsPluginOptions } from "./commands-plugin";
 import {
   ChannelBridge,
@@ -166,8 +170,10 @@ export interface BootedXacpxKernel extends XacpxKernel {
   readonly getInstanceId: () => string;
   /** Re-targets the local blocks after relay pairing, without a daemon restart. */
   readonly setInstanceId: (instanceId: string) => Promise<void>;
-  /** B-side remote team host (client of the authenticated RelayChannel bridge). */
-  readonly teamRemoteHost: TeamRemoteHost;
+  /** B-side remote team host (client of the authenticated RelayChannel bridge).
+   *  A stable delegating proxy: forwards to plugin-team-remote's host while
+   *  that plugin is enabled, fails closed when it is not. */
+  readonly teamRemoteHost: TeamRemoteHostContract;
   /** A-side remote team transport bound by the authenticated relay channel. */
   readonly setTeamRemoteTransport: (transport: import("@ganglion/xacpx-relay-protocol").TeamRemoteTransport) => void;
 }
@@ -219,24 +225,8 @@ function alignLegacyLocalThreads(db: DbService, instanceId: string): void {
     if (columns.some((column) => column.name === "owner_instance_id")) {
       session.run("UPDATE threads SET owner_instance_id = ? WHERE owner_instance_id = 'local'", [instanceId]);
     }
-    // Phase 2: legacy local member rows have an empty member_instance_id.
-    // Remote member rows carry their target instance and are never touched.
-    session.run(
-      "UPDATE team_members SET member_instance_id = ? WHERE member_instance_id = '' OR member_instance_id = 'local'",
-      [instanceId],
-    );
-    session.run(
-      "UPDATE team_members SET instance_id = ? WHERE instance_id = 'local'",
-      [instanceId],
-    );
-    session.run(
-      "UPDATE team_dispatches SET member_instance_id = ? WHERE member_instance_id = '' OR member_instance_id = 'local'",
-      [instanceId],
-    );
-    session.run(
-      "UPDATE team_dispatches SET instance_id = ? WHERE instance_id = 'local'",
-      [instanceId],
-    );
+    // Wave 2B: the team_members/team_dispatches alignment moved into
+    // plugin-team (its own SQLite file); bootstrap only aligns core rows.
   }, "immediate");
 }
 
@@ -479,8 +469,12 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
   let applyInstanceId: ((instanceId: string) => void) | undefined;
   let alignLegacyThreads: ((instanceId: string) => void) | undefined;
   let autoUpdateService: AutoUpdateService | undefined;
-  let teamService: TeamService | undefined;
-  let teamRemoteHost: TeamRemoteHost | undefined;
+  // Wave 2B: team service/host are first-class plugins (stage 2 below).
+  // Bootstrap only owns the cross-plugin holders, the pending-transport
+  // binding, and the stable channel-facing host proxy.
+  const teamHolders: TeamPluginHolders = {};
+  const teamBinding = createTeamRemoteBinding();
+  const teamRemoteHostProxy = createTeamRemoteHostProxy(teamHolders);
   const teamRemoteEnabled = (options.teamRemote?.enabled ?? config?.teamRemote?.enabled) === true;
   const teamRemoteLinkTtlDays = options.teamRemote?.linkTtlDays ?? config?.teamRemote?.linkTtlDays;
 
@@ -503,22 +497,6 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
         ...(options.getRemoteTransport ? { getRemoteTransport: options.getRemoteTransport } : {}),
       });
-      await ctx.plugin(TeamService, {
-        getInstanceId: () => currentInstanceId,
-        ...(config ? { config } : {}),
-        isTeamRemoteEnabled: () => teamRemoteEnabled,
-      });
-      teamService = ctx.get("team", false) as TeamService | undefined;
-      teamRemoteHost = new TeamRemoteHost({
-        ctx,
-        db: ctx.db as unknown as DbService,
-        threads: ctx.threads as unknown as ThreadsPlugin,
-        getInstanceId: () => currentInstanceId,
-        enabled: () => teamRemoteEnabled,
-        ...(config ? { config } : {}),
-        ...(teamRemoteLinkTtlDays !== undefined ? { linkTtlDays: teamRemoteLinkTtlDays } : {}),
-      });
-      ctx.effect(() => () => { void teamRemoteHost?.dispose(); }, "team-remote-host");
       await ctx.plugin(kernelExtensionsPlugin, {});
       const schedulerOptions: SchedulerPluginOptions | undefined = options.schedulerPlugin === false
         ? undefined
@@ -870,6 +848,48 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       for (const definition of stageTwoPlugins) ctx.plugins.register(definition);
       await ctx.plugins.enableMany(officialDefaultEnableOrder(stageTwoPlugins, enableLater));
 
+      // Wave 2B: plugin-team + plugin-team-remote register in stage 2 so
+      // plugin-remote (hard dependency of plugin-team-remote) enables first
+      // in the same batch. A team plugin whose hard dependencies are
+      // unselected or persisted-disabled stays registered-but-disabled
+      // instead of failing the whole boot (previously plugin-remote could
+      // be disabled on its own; the daemon must still start).
+      const teamPluginDefinitions = officialTeamPluginDefinitions({
+        getInstanceId: () => currentInstanceId,
+        ...(config ? { config } : {}),
+        isTeamRemoteEnabled: () => teamRemoteEnabled,
+        ...(teamRemoteLinkTtlDays !== undefined ? { linkTtlDays: teamRemoteLinkTtlDays } : {}),
+        binding: teamBinding,
+        holders: teamHolders,
+      });
+      const selectedTeamIds = new Set(
+        resolveOfficialPluginSelection(options.officialPlugins, teamPluginDefinitions.map((d) => d.id)).register,
+      );
+      const teamPlugins = teamPluginDefinitions.filter((definition) => selectedTeamIds.has(definition.id));
+      for (const definition of teamPlugins) ctx.plugins.register(definition);
+      {
+        const alreadyEnabled = new Set(
+          (await ctx.plugins.list()).filter((plugin) => plugin.enabled).map((plugin) => plugin.id),
+        );
+        const requested = new Set(officialDefaultEnableOrder(teamPlugins, enableLater));
+        let pruned = true;
+        while (pruned) {
+          pruned = false;
+          for (const id of [...requested]) {
+            const definition = teamPlugins.find((candidate) => candidate.id === id)!;
+            const missing = (definition.requires ?? []).filter(
+              (dependency) => !requested.has(dependency) && !alreadyEnabled.has(dependency),
+            );
+            if (missing.length > 0) {
+              requested.delete(id);
+              pruned = true;
+              ctx.logger.warn(`plugin "${id}" stays disabled: requires ${missing.join(", ")}`);
+            }
+          }
+        }
+        await ctx.plugins.enableMany([...requested]);
+      }
+
       if (schedulerOptions && selectedOfficial.has(SCHEDULER_PLUGIN_ID) && !disabledOfficialPlugins.has(SCHEDULER_PLUGIN_ID)) {
         await ctx.plugins.set(SCHEDULER_PLUGIN_ID, true);
       }
@@ -915,11 +935,10 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           sessionResources,
           getInstanceId: () => currentInstanceId,
           terminalEnabled: terminal.enabled,
-          ...(teamRemoteHost ? { teamRemoteHost } : {}),
+          teamRemoteHost: teamRemoteHostProxy,
           teamRemoteEnabled,
           teamRemoteTransportReady: ({ transport }: { transport: import("@ganglion/xacpx-relay-protocol").TeamRemoteTransport }) => {
-            teamService?.setRemoteTransport(transport);
-            teamRemoteHost?.flushOutbox();
+            teamBinding.bind(transport);
           },
         },
         ...options.channelBridge,
@@ -940,6 +959,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         if (webShellOptions) webShellOptions.localInstanceId = next;
         channelOptions.instanceId = next;
         alignLegacyThreads?.(next);
+        teamHolders.teamService?.alignInstanceId(next);
       };
 
       for (const definition of options.plugins ?? []) {
@@ -1057,12 +1077,10 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
     },
   });
 
-  if (!gateway || !channels || !workspace || !terminal || !sessionResources || !teamRemoteHost) {
+  if (!gateway || !channels || !workspace || !terminal || !sessionResources) {
     await kernel.stop();
     throw new Error("kernel bootstrap did not complete");
   }
-  const remoteTeamHost = teamRemoteHost;
-  const remoteTeamService = teamService;
 
   let identityTail = Promise.resolve();
   const setInstanceId = (instanceId: string): Promise<void> => {
@@ -1090,10 +1108,9 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
     ...(webShell ? { webShell } : {}),
     getInstanceId: () => currentInstanceId,
     setInstanceId,
-    teamRemoteHost: remoteTeamHost,
+    teamRemoteHost: teamRemoteHostProxy,
     setTeamRemoteTransport: (transport: import("@ganglion/xacpx-relay-protocol").TeamRemoteTransport) => {
-      remoteTeamService?.setRemoteTransport(transport);
-      remoteTeamHost.flushOutbox();
+      teamBinding.bind(transport);
     },
   });
 }

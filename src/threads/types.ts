@@ -326,9 +326,24 @@ export interface AfterTurnInput {
   attempt: Attempt;
 }
 
+/** Wave 2B: live team facts owned by plugin-team. Registered on
+ *  ThreadsPlugin while plugin-team is enabled; absent means team
+ *  semantics are off and member threads degrade to plain Threads. */
+export interface TeamProvider {
+  isMemberThread(threadId: string): boolean;
+  applyRolePermission(
+    threadId: string,
+    permissionOverride: { permissionMode?: string; permissionPolicy?: unknown } | undefined,
+    runtimeConfig?: { permissionMode?: string } | string,
+  ): { permissionMode?: string; permissionPolicy?: unknown } | undefined;
+}
+
 export interface ThreadHooks {
   /** Any workspace under this root is Bot-private even before its SQLite row is reclassified. */
   dedicatedWorkspaceRoot?: string;
+  /** Wave 2B: live team-membership answer from plugin-team when it is
+   *  enabled; undefined falls back to the guarded core-session query. */
+  isTeamMemberThread?: (threadId: string) => boolean | undefined;
   beforeTurn?: (input: BeforeTurnInput) => BeforeTurnDecision | void | Promise<BeforeTurnDecision | void>;
   route?: (input: RouteInput) => RouteDecision | Promise<RouteDecision>;
   afterTurn?: (input: AfterTurnInput) => void | Promise<void>;

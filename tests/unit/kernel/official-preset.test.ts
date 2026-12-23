@@ -126,9 +126,9 @@ describe("bootXacpxKernel default assembly", () => {
         plugins: Array<{ id: string; enabled: boolean }>;
       };
       const official = listed.plugins.filter((plugin) => OFFICIAL_PLUGIN_IDS.has(plugin.id));
-      // schedulerPlugin:false means the scheduler block never registers at all,
-      // so the other 25 preset blocks plus the 5 Wave 2A capability blocks are up (30).
-      expect(official).toHaveLength(30);
+      // schedulerPlugin:false means the scheduler block never registers at all:
+      // 25 preset blocks + 5 Wave 2A capability blocks + 2 Wave 2B team plugins.
+      expect(official).toHaveLength(32);
       expect(official.some((plugin) => plugin.id === SCHEDULER_PLUGIN_ID)).toBe(false);
       expect(official.every((plugin) => plugin.enabled)).toBe(true);
     } finally {

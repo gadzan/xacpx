@@ -18,6 +18,7 @@ export const OFFICIAL_DEFAULT_DISABLED_PLUGINS: ReadonlySet<string> = new Set([S
  */
 export interface OfficialPluginFamilies {
   capabilityBlocks?: readonly KernelPluginDefinition[];
+  team?: readonly KernelPluginDefinition[];
   scheduler?: readonly KernelPluginDefinition[];
   bot?: readonly KernelPluginDefinition[];
   capabilities?: readonly KernelPluginDefinition[];
@@ -35,6 +36,7 @@ export interface OfficialPluginFamilies {
 export function buildOfficialPluginDefinitions(families: OfficialPluginFamilies): KernelPluginDefinition[] {
   const definitions = [
     ...(families.capabilityBlocks ?? []),
+    ...(families.team ?? []),
     ...(families.scheduler ?? []),
     ...(families.bot ?? []),
     ...(families.capabilities ?? []),

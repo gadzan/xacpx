@@ -18,6 +18,15 @@ export const DESKTOP_PLUGIN_ID = "plugin-desktop";
 export const WORKSPACES_PLUGIN_ID = "plugin-workspaces";
 export const REMOTE_PLUGIN_ID = "plugin-remote";
 
+/** Wave 2B team blocks promoted from bootstrap direct mounts to first-class official plugins. */
+export const TEAM_PLUGIN_ID = "plugin-team";
+export const TEAM_REMOTE_PLUGIN_ID = "plugin-team-remote";
+
+export const OFFICIAL_TEAM_PLUGIN_IDS: ReadonlySet<string> = new Set([
+  TEAM_PLUGIN_ID,
+  TEAM_REMOTE_PLUGIN_ID,
+]);
+
 export const OFFICIAL_CAPABILITY_BLOCK_IDS: ReadonlySet<string> = new Set([
   FILES_PLUGIN_ID,
   TERMINAL_PLUGIN_ID,
@@ -41,4 +50,5 @@ export const OFFICIAL_PLUGIN_IDS: ReadonlySet<string> = new Set([
   ...OFFICIAL_WAVE27_DESKTOP_STREAM_PLUGIN_IDS,
   SCHEDULER_PLUGIN_ID,
   ...OFFICIAL_CAPABILITY_BLOCK_IDS,
+  ...OFFICIAL_TEAM_PLUGIN_IDS,
 ]);

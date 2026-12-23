@@ -225,31 +225,40 @@ export function resolveRoleSnapshot(
   };
 }
 
+/** Wave 2B: team tables live in plugin-team's SQLite file, not the core
+ *  database. Callers holding a core session (the turn scheduler's
+ *  permission path) must degrade to "not a team member" instead of
+ *  throwing `no such table` when plugin-team is absent; plugin-team
+ *  registers a live provider for the enabled path. */
+function safeTeamGet<T>(read: () => T | undefined): T | undefined {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
+}
+
 function roleRowForThread(db: DbSession, threadId: string): {
   role_template_id: string | null;
   role_name: string | null;
   role_prompt: string | null;
   role_read_only: number;
 } | undefined {
-  return db.get<{
+  type RoleRow = {
     role_template_id: string | null;
     role_name: string | null;
     role_prompt: string | null;
     role_read_only: number;
-  }>(
+  };
+  return safeTeamGet(() => db.get<RoleRow>(
     `SELECT role_template_id, role_name, role_prompt, role_read_only
      FROM team_members WHERE member_thread_id = ? LIMIT 1`,
     [threadId],
-  ) ?? db.get<{
-    role_template_id: string | null;
-    role_name: string | null;
-    role_prompt: string | null;
-    role_read_only: number;
-  }>(
+  )) ?? safeTeamGet(() => db.get<RoleRow>(
     `SELECT role_template_id, role_name, role_prompt, role_read_only
      FROM team_remote_links WHERE member_thread_id = ? LIMIT 1`,
     [threadId],
-  );
+  ));
 }
 
 export function resolveRoleSnapshotForThread(db: DbSession, threadId: string): TeamRoleSnapshot | null {
@@ -283,13 +292,13 @@ export function applyTeamRolePermission(
   permissionOverride: Pick<EngineSessionInput, "permissionMode" | "permissionPolicy"> | undefined,
   runtimeConfig?: { permissionMode?: string } | string,
 ): Pick<EngineSessionInput, "permissionMode" | "permissionPolicy"> | undefined {
-  const row = db.get<{ role_read_only: number }>(
+  const row = safeTeamGet(() => db.get<{ role_read_only: number }>(
     "SELECT role_read_only FROM team_members WHERE member_thread_id = ? LIMIT 1",
     [threadId],
-  ) ?? db.get<{ role_read_only: number }>(
+  )) ?? safeTeamGet(() => db.get<{ role_read_only: number }>(
     "SELECT role_read_only FROM team_remote_links WHERE member_thread_id = ? LIMIT 1",
     [threadId],
-  );
+  ));
   if (!row || row.role_read_only !== 1) return permissionOverride;
   if (permissionOverride?.permissionMode === "deny-all") return permissionOverride;
   if (runtimePermissionMode(runtimeConfig) === "deny-all") {

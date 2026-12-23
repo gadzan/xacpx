@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -19,6 +20,8 @@ import { MAX_REMOTE_OUTBOX_ROWS, teamRemoteLinkId } from "../../../src/kernel/te
 import type { RuntimeEngineLike } from "../../../src/kernel/runtime-service";
 import type { EnginePromptInput } from "../../../src/bridge/engine/runtime-engine-contract";
 import type { DbService } from "../../../src/threads/db";
+import type { PluginSqliteDb } from "../../../src/kernel/plugin-storage";
+import { createRoutedTeamDb } from "../../../src/kernel/team/team-db";
 
 const A_ID = "instance-alpha";
 const B_ID = "instance-beta";
@@ -205,6 +208,7 @@ async function bootInstance(options: {
     webShellPlugin: false,
     autoUpdate: false,
   });
+  kernelDirs.set(kernel, options.dir);
   return kernel;
 }
 
@@ -256,8 +260,36 @@ async function bootPair(options: PairOptions = {}): Promise<KernelPair> {
   return { a, b, root, link };
 }
 
+/** Wave 2B: team tables live in plugin-team's SQLite file; seed/read via
+ *  the routed facade over a second connection to that file. */
+let teamDbCache: { dir: string; conn: Database | undefined } | undefined;
+function teamFileConn(dir: string): Database {
+  if (teamDbCache?.dir !== dir) { teamDbCache?.conn?.close(); teamDbCache = { dir, conn: undefined }; }
+  teamDbCache.conn ??= new Database(join(dir, "plugin-data", "plugin-team", "team.sqlite"));
+  teamDbCache.conn.exec("PRAGMA busy_timeout = 5000");
+  return teamDbCache.conn;
+}
+const kernelDirs = new WeakMap<BootedXacpxKernel, string>();
+function teamDbFor(kernel: BootedXacpxKernel): PluginSqliteDb {
+  // bootInstance records each kernel's stateDir here; see its return.
+  const resolvedDir = kernelDirs.get(kernel) ?? "";
+  return {
+    name: "team", path: "",
+    exec: (sql) => teamFileConn(resolvedDir).exec(sql),
+    run: (sql, params = []) => { teamFileConn(resolvedDir).prepare(sql).run(...(params as never[])); },
+    get: (sql, params = []) => (teamFileConn(resolvedDir).prepare(sql).get(...(params as never[])) as never) ?? undefined,
+    all: (sql, params = []) => teamFileConn(resolvedDir).prepare(sql).all(...(params as never[])) as never,
+    transaction: (fn) => {
+      const db = teamFileConn(resolvedDir);
+      db.exec("BEGIN IMMEDIATE");
+      try { const result = fn(); db.exec("COMMIT"); return result; }
+      catch (error) { try { db.exec("ROLLBACK"); } catch { /* ignore */ } throw error; }
+    },
+    close: () => {},
+  };
+}
 function kernelDb(kernel: BootedXacpxKernel): DbService {
-  return (kernel as unknown as { threads: { db: DbService } }).threads.db;
+  return createRoutedTeamDb((kernel as unknown as { threads: { db: DbService } }).threads.db, teamDbFor(kernel));
 }
 
 async function createLead(kernel: BootedXacpxKernel, instanceId: string, title = "Lead"): Promise<string> {
@@ -1305,6 +1337,8 @@ describe("remote team kernel", () => {
 
   test("target outbox timer follows link activity and pending rows stay bounded", async () => {
     const { a, b, link } = await bootPair();
+    // Wave 2B: BootXacpxKernel.teamRemoteHost is a delegating proxy; the
+    // live host's timer is inspected through the proxy's forwarding API.
     const timerOf = () => (b.teamRemoteHost as unknown as { timer?: unknown }).timer;
     expect(timerOf()).toBeUndefined();
     const lead = await createLead(a, A_ID, "Timer Lead");

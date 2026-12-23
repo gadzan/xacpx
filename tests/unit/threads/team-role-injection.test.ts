@@ -4,6 +4,7 @@ import type { EnginePromptInput } from "../../../src/bridge/engine/runtime-engin
 import type { XacpxKernel } from "../../../src/kernel/context";
 import { createXacpxKernel } from "../../../src/kernel/index";
 import { TeamService } from "../../../src/kernel/team/team-service";
+import { TEAM_PLUGIN_SCHEMA } from "../../../src/kernel/team/team-db";
 import { applyTeamRolePermission, READ_ONLY_PERMISSION } from "../../../src/kernel/team/team-roles";
 import type { DbService, DbSession } from "../../../src/threads/db";
 import { DbPlugin } from "../../../src/threads/plugin/db-plugin";
@@ -46,6 +47,13 @@ async function boot(): Promise<{ kernel: XacpxKernel; prompts: EnginePromptInput
     runtime: { createEngine: () => engine },
     setup: async (ctx) => {
       await ctx.plugin(DbPlugin, { path: ":memory:" });
+      // Wave 2B: TeamService mounted directly (no plugin-team file here)
+      // reads team tables from the core connection — isolated mounts keep
+      // the legacy shape, so create the plugin schema in this database.
+      (ctx.db as unknown as DbService).transaction(
+        (session) => session.exec(TEAM_PLUGIN_SCHEMA.replace(/REFERENCES threads\(id\) ON DELETE CASCADE/g, "")),
+        "immediate",
+      );
       await ctx.plugin(ThreadsPlugin, {
         instanceId: INSTANCE,
         config: config as never,
