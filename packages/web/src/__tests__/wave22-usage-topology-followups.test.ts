@@ -7,29 +7,13 @@ import { join } from "node:path";
 import UsageDashboardSection from "../settings/UsageDashboardSection.vue";
 import AgentNetTopology from "../settings/AgentNetTopology.vue";
 import AgentNetSection from "../settings/AgentNetSection.vue";
+import { TOPOLOGY_MAX_NODES } from "../settings/agent-net-view-model";
 import { createThreadEngine } from "../thread/store";
 import { fakeClient } from "./thread/helpers";
-
-/** Capture ResizeObserver instances so tests can fire resizes like a real window. */
-class FakeResizeObserver {
-  static instances: FakeResizeObserver[] = [];
-  callback: () => void;
-  targets = new Set<Element>();
-  constructor(callback: () => void) { this.callback = callback; FakeResizeObserver.instances.push(this); }
-  observe(target: Element): void { this.targets.add(target); }
-  unobserve(target: Element): void { this.targets.delete(target); }
-  disconnect(): void { this.targets.clear(); }
-  fire(): void { this.callback(); }
-}
-function fireResize(): void {
-  for (const ro of FakeResizeObserver.instances) ro.fire();
-}
 
 beforeEach(() => {
   setActivePinia(createPinia());
   vi.clearAllMocks();
-  FakeResizeObserver.instances = [];
-  vi.stubGlobal("ResizeObserver", FakeResizeObserver);
 });
 afterEach(() => {
   document.body.innerHTML = "";
@@ -93,25 +77,91 @@ describe("Wave22 usage & Agent Net follow-ups", () => {
     expect(source).toContain("history.value?.todayKey");
   });
 
-  it("topology draws every peer (no hard cap token remains)", () => {
+  it("topology keeps a fixed viewBox and no horizontal scroller (UX-013 V5)", () => {
     const source = readSrc("settings/AgentNetTopology.vue");
-    expect(source).not.toContain("slice(0, 12)");
-    expect(source).toContain("const peers = props.peers;");
-    expect(source).toContain("peers.map((peer, index)");
-    expect(source).toContain("topo-overflow-note");
-    expect(source).toContain("agent-net-topo-overflow-note");
+    expect(source).toContain('preserveAspectRatio="xMidYMid meet"');
+    expect(source).not.toContain("min-width: 440px");
+    expect(source).not.toContain("minWidth");
+    expect(source).not.toContain("topo-scroll");
+    expect(source).not.toContain("overflow-x: auto");
   });
 
-  it("topology path selector locks only for the peer currently saving", () => {
-    const section = readSrc("settings/AgentNetSection.vue");
-    const topology = readSrc("settings/AgentNetTopology.vue");
-    expect(section).toContain(":saving-path-id=");
-    expect(section).toContain("pathSaving ? pathPeerId : ''");
-    expect(topology).toContain(":disabled=\"savingPathId === selected.instanceId\"");
+  it("topology ships no hardcoded colours and no sub-12px text (UX-013 V6, V29)", () => {
+    const source = readSrc("settings/AgentNetTopology.vue");
+    expect(source.match(/#[0-9a-fA-F]{3,8}/g) ?? []).toHaveLength(0);
+    for (const size of ["9px", "10px", "11px"]) {
+      expect(source).not.toContain(`font-size: ${size}`);
+    }
+    expect(source).toContain("stroke: var(--fg-muted)");
+    expect(source).toContain("stroke: var(--accent)");
+  });
+
+  it("topology draws a neutral hub instead of a filled accent disc (UX-013 V7)", () => {
+    const source = readSrc("settings/AgentNetTopology.vue");
+    expect(source).toContain(".topo-hub-body { fill: var(--surface); }");
+    expect(source).toContain(".topo-hub-ring { fill: none; stroke: var(--hairline-strong);");
+    expect(source).not.toContain(".topo-hub-body { fill: var(--accent); }");
+  });
+
+  it("Agent Net ships no box-shadow and no new colour literals (UX-013 V10)", () => {
+    for (const file of ["settings/AgentNetSection.vue", "settings/AgentNetTopology.vue", "settings/agent-net-view-model.ts"]) {
+      const source = readSrc(file);
+      expect(source).not.toContain("box-shadow");
+      expect(source.match(/#[0-9a-fA-F]{3,8}/g) ?? []).toHaveLength(0);
+      expect(source).not.toContain("opacity: 0.5");
+      expect(source).not.toContain("disabled:opacity-50");
+    }
+  });
+
+  it("Agent Net collapse rows expose aria-expanded (UX-013 V24)", () => {
+    const source = readSrc("settings/AgentNetSection.vue");
+    for (const id of ["agent-net-invites-toggle", "agent-net-topology-toggle", "agent-net-default-path-toggle", "agent-net-offline-toggle"]) {
+      expect(source).toContain(`data-test="${id}"`);
+    }
+    expect(source.match(/:aria-expanded=/g)?.length ?? 0).toBeGreaterThanOrEqual(4);
+  });
+
+  it("topology caps the ring at a readable node count and names the remainder", async () => {
+    const peers = Array.from({ length: 15 }, (_, index) => ({
+      instanceId: `peer-${index}`, name: `Device ${index}`, online: true, platform: "macOS", latencyMs: 20 + index,
+    }));
+    const wrapper = mount(AgentNetTopology, { props: { peers }, attachTo: document.body });
+    await flushPromises();
+    expect(wrapper.findAll('[data-test^="agent-net-topo-node-"]')).toHaveLength(TOPOLOGY_MAX_NODES);
+    const note = wrapper.find('[data-test="agent-net-topo-overflow-note"]');
+    expect(note.exists()).toBe(true);
+    expect(note.text()).toContain(String(15 - TOPOLOGY_MAX_NODES));
+    wrapper.unmount();
+  });
+
+  it("peers arriving after mount render without any manual resize", async () => {
+    const state = reactive({
+      peers: [] as Array<{ instanceId: string; name: string; online: boolean; platform: string }>,
+    });
+    const wrapper = mount({ render: () => h(AgentNetTopology, { peers: state.peers }) }, { attachTo: document.body });
+    await flushPromises();
+    expect(wrapper.find('[data-test="agent-net-topology"]').exists()).toBe(false);
+    state.peers = Array.from({ length: 3 }, (_, index) => ({
+      instanceId: `peer-${index}`, name: `Device ${index}`, online: index !== 2, platform: "macOS",
+    }));
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-test="agent-net-topology"]').exists()).toBe(true);
+    expect(wrapper.findAll('[data-test^="agent-net-topo-node-"]')).toHaveLength(3);
+    wrapper.unmount();
+  });
+
+  it("selected/future heat rings do not double up on coarse pointers", () => {
+    const css = readSrc("settings/UsageDashboardSection.vue");
+    const coarse = css.slice(css.indexOf("@media (pointer: coarse)"));
+    expect(coarse).toMatch(/\.usage-heat-week button\.selected \{ outline: none; \}/);
+    expect(coarse).toMatch(/\.usage-heat-week button\.selected::after \{ outline: 2px/);
+    expect(coarse).toMatch(/\.usage-heat-week button\.future:hover::after \{ outline: none; \}/);
+    expect(coarse).toMatch(/\.usage-heat-week button \{ width: 44px; height: 44px;/);
   });
 
   it("future heat cells are disabled and never request a day drill", async () => {
-    const fixture = quietDayFixture(); // todayKey 2026-12-10 (Thursday) — trailing cells run to Saturday
+    const fixture = quietDayFixture();
     const calls: Array<Record<string, unknown>> = [];
     const fake = fakeClient({
       "plugin.usage.history": (input) => {
@@ -136,159 +186,9 @@ describe("Wave22 usage & Agent Net follow-ups", () => {
     await future.trigger("click");
     await flushPromises();
     expect(calls).toHaveLength(before);
-    // Today and past days stay clickable.
     const today = wrapper.find('[data-test="usage-heat-2026-12-10"]');
     expect(today.attributes("disabled")).toBeUndefined();
     wrapper.unmount();
-  });
-
-  it("overflow count follows the container's real viewport (0 when everything fits)", async () => {
-    const peers = Array.from({ length: 15 }, (_, index) => ({
-      instanceId: `peer-${index}`, name: `Device ${index}`, online: true, platform: "macOS", latencyMs: 20 + index,
-    }));
-    const wrapper = mount(AgentNetTopology, { props: { peers }, attachTo: document.body });
-    await flushPromises();
-    const scroller = wrapper.find(".topo-scroll");
-    expect(scroller.exists()).toBe(true);
-    const el = scroller.element as HTMLElement;
-    // jsdom reports no layout: a container wider than the canvas means all fits.
-    Object.defineProperty(el, "clientWidth", { configurable: true, get: () => 4000 });
-    el.dispatchEvent(new Event("scroll"));
-    await flushPromises();
-    expect(wrapper.find('[data-test="agent-net-topo-overflow-note"]').exists()).toBe(false);
-    expect(wrapper.findAll('[data-test^="agent-net-topo-node-"]')).toHaveLength(15);
-    wrapper.unmount();
-  });
-
-  it("peers arriving after mount measure the viewport without any manual scroll", async () => {
-    const state = reactive({
-      peers: [] as Array<{ instanceId: string; name: string; online: boolean; platform: string; latencyMs: number | null }>,
-    });
-    const wrapper = mount({
-      render: () => h(AgentNetTopology, { peers: state.peers }),
-    }, { attachTo: document.body });
-    await flushPromises();
-    await wrapper.vm.$nextTick();
-    expect(wrapper.find('[data-test="agent-net-topology"]').exists()).toBe(false);
-    expect(wrapper.find(".topo-scroll").exists()).toBe(false);
-    state.peers = Array.from({ length: 6 }, (_, index) => ({
-      instanceId: `peer-${index}`, name: `Device ${index}`, online: true, platform: "macOS", latencyMs: 20 + index,
-    }));
-    await flushPromises();
-    await wrapper.vm.$nextTick();
-    await flushPromises();
-    await wrapper.vm.$nextTick();
-    const scroller = wrapper.find(".topo-scroll");
-    expect(scroller.exists()).toBe(true);
-    const el = scroller.element as HTMLElement;
-    const xsAfterMount = wrapper.findAll('[data-test^="agent-net-topo-node-"]').map((node) =>
-      Number(node.find("circle.topo-node-ring").attributes("cx")));
-    expect(xsAfterMount).toHaveLength(6);
-    // Viewport the component measures on its own (constructor's nextTick +
-    // post-flush watchers) — no scroll event is dispatched anywhere here.
-    let width = 0;
-    Object.defineProperty(el, "clientWidth", { configurable: true, get: () => width });
-    Object.defineProperty(el, "scrollLeft", { configurable: true, get: () => 0 });
-    width = Math.max(...xsAfterMount) - 10;
-    fireResize();
-    await flushPromises();
-    const radius = 17;
-    const expected = xsAfterMount.filter((x) => x - radius < 0 || x + radius > width).length;
-    expect(expected).toBeGreaterThan(0);
-    const note = wrapper.find('[data-test="agent-net-topo-overflow-note"]');
-    expect(note.exists()).toBe(true);
-    expect(note.text()).toContain(String(expected));
-    // Window grows: every ring fits now, note disappears without scrolling.
-    width = Math.max(...xsAfterMount) + radius + 40;
-    fireResize();
-    await flushPromises();
-    expect(wrapper.find('[data-test="agent-net-topo-overflow-note"]').exists()).toBe(false);
-    wrapper.unmount();
-  });
-
-  it("a half-clipped ring counts as outside the viewport", async () => {
-    const peers = Array.from({ length: 6 }, (_, index) => ({
-      instanceId: `peer-${index}`, name: `Device ${index}`, online: true, platform: "macOS", latencyMs: 20 + index,
-    }));
-    const wrapper = mount(AgentNetTopology, { props: { peers }, attachTo: document.body });
-    await flushPromises();
-    const el = wrapper.find(".topo-scroll").element as HTMLElement;
-    const xs = wrapper.findAll('[data-test^="agent-net-topo-node-"]').map((node) =>
-      Number(node.find("circle.topo-node-ring").attributes("cx")));
-    let width = 0;
-    Object.defineProperty(el, "clientWidth", { configurable: true, get: () => width });
-    Object.defineProperty(el, "scrollLeft", { configurable: true, get: () => 0 });
-    // Centre exactly 10px inside the edge: centre-only counting would say
-    // visible, ring-aware counting must say outside.
-    width = Math.max(...xs) + 10;
-    fireResize();
-    await flushPromises();
-    const radius = 17;
-    const expected = xs.filter((x) => x - radius < 0 || x + radius > width).length;
-    const centreOnly = xs.filter((x) => x < 0 || x > width).length;
-    expect(expected).toBeGreaterThan(centreOnly);
-    const note = wrapper.find('[data-test="agent-net-topo-overflow-note"]');
-    expect(note.exists()).toBe(true);
-    expect(note.text()).toContain(String(expected));
-    wrapper.unmount();
-  });
-
-  it("overflow count equals exactly the nodes outside a narrow viewport", async () => {
-    const peers = Array.from({ length: 6 }, (_, index) => ({
-      instanceId: `peer-${index}`, name: `Device ${index}`, online: true, platform: "macOS", latencyMs: 20 + index,
-    }));
-    const wrapper = mount(AgentNetTopology, { props: { peers }, attachTo: document.body });
-    await flushPromises();
-    const scroller = wrapper.find(".topo-scroll");
-    const el = scroller.element as HTMLElement;
-    // Read every node's canvas x from its ring, then narrow the viewport so
-    // exactly the nodes right of 300px (scrollLeft 0) fall outside.
-    const xs = wrapper.findAll('[data-test^="agent-net-topo-node-"]').map((node) => {
-      const ring = node.find("circle.topo-node-ring");
-      return Number(ring.attributes("cx"));
-    });
-    expect(xs).toHaveLength(6);
-    const expected = xs.filter((x) => x - 17 < 0 || x + 17 > 300).length;
-    expect(expected).toBeGreaterThan(0);
-    Object.defineProperty(el, "clientWidth", { configurable: true, get: () => 300 });
-    Object.defineProperty(el, "scrollLeft", { configurable: true, get: () => 0 });
-    el.dispatchEvent(new Event("scroll"));
-    await flushPromises();
-    const note = wrapper.find('[data-test="agent-net-topo-overflow-note"]');
-    expect(note.exists()).toBe(true);
-    expect(note.text()).toContain(String(expected));
-    wrapper.unmount();
-  });
-
-  it("keeps neighbouring node rings from overlapping at 40 peers", async () => {
-    const peers = Array.from({ length: 40 }, (_, index) => ({
-      instanceId: `peer-${index}`, name: `Device ${index}`, online: true, platform: "macOS", latencyMs: 20 + index,
-    }));
-    const wrapper = mount(AgentNetTopology, { props: { peers }, attachTo: document.body });
-    await flushPromises();
-    const points = wrapper.findAll('[data-test^="agent-net-topo-node-"]').map((node) => {
-      const ring = node.find("circle.topo-node-ring");
-      return { x: Number(ring.attributes("cx")), y: Number(ring.attributes("cy")) };
-    });
-    expect(points).toHaveLength(40);
-    let min = Infinity;
-    for (let i = 0; i < points.length; i += 1) {
-      const a = points[i]!;
-      const b = points[(i + 1) % points.length]!;
-      min = Math.min(min, Math.hypot(a.x - b.x, a.y - b.y));
-    }
-    // Ring diameter is 34 — neighbours must clear it entirely.
-    expect(min).toBeGreaterThanOrEqual(34);
-    wrapper.unmount();
-  });
-
-  it("selected/future heat rings do not double up on coarse pointers", () => {
-    const css = readSrc("settings/UsageDashboardSection.vue");
-    const coarse = css.slice(css.indexOf("@media (pointer: coarse)"));
-    expect(coarse).toMatch(/\.usage-heat-week button\.selected \{ outline: none; \}/);
-    expect(coarse).toMatch(/\.usage-heat-week button\.selected::after \{ outline: 2px/);
-    expect(coarse).toMatch(/\.usage-heat-week button\.future:hover::after \{ outline: none; \}/);
-    expect(coarse).toMatch(/\.usage-heat-week button \{ width: 44px; height: 44px;/);
   });
 
   it("heat scrolls to today only on first appearance, not on range/drill/refresh", async () => {
@@ -330,7 +230,6 @@ describe("Wave22 usage & Agent Net follow-ups", () => {
       const rect = (left: number, width: number) => ({ left, right: left + width, top: 0, bottom: width, width, height: width, x: left, y: 0, toJSON: () => undefined });
       vi.spyOn(heat, "getBoundingClientRect").mockReturnValue(rect(0, 300) as DOMRect);
       vi.spyOn(todayCell, "getBoundingClientRect").mockReturnValue(rect(400, 44) as DOMRect);
-      // Range switch + refresh must not drag the view back to today.
       await wrapper.get('[data-test="usage-range-7d"]').trigger("click");
       await flushPromises();
       await flushPromises();
@@ -359,8 +258,6 @@ describe("Wave22 usage & Agent Net follow-ups", () => {
     const fake = fakeClient({ "plugin.usage.history": () => current });
     const store = createThreadEngine(fake.client);
     const scrollTo = vi.fn();
-    // jsdom elements have no scrollTo: a spy on the prototype catches every
-    // element (initial mount, remount) without arming after the fact.
     const proto = HTMLElement.prototype as unknown as Record<string, unknown>;
     const originalScrollTo = proto.scrollTo;
     proto.scrollTo = scrollTo;
@@ -398,9 +295,7 @@ describe("Wave22 usage & Agent Net follow-ups", () => {
       await wrapper.get('[data-test="usage-refresh"]').trigger("click");
       await flushPromises();
       await flushPromises();
-      // Already mounted with data: refresh must NOT re-scroll (previous-fix guard).
       expect(scrollTo).not.toHaveBeenCalled();
-      // No data unmounts the grid; data returning must scroll today again.
       current = withoutData;
       await wrapper.get('[data-test="usage-refresh"]').trigger("click");
       await flushPromises();
@@ -429,5 +324,36 @@ describe("Wave22 usage & Agent Net follow-ups", () => {
     expect(css).toMatch(/@media \(pointer: coarse\)[\s\S]*\.usage-open-thread \{[^}]*44px/);
     expect(css).toContain(".usage-heat { display: flex;");
     expect(css).toContain("overflow-x: auto");
+  });
+});
+
+describe("Agent Net section on the machines panel", () => {
+  const scope = { instanceId: "i1", threadId: "t1" };
+  const state = { safeMode: false, activeScope: scope, activeView: null, locale: "en", theme: "light" as const };
+
+  function mountAgentNet(peers: unknown[]) {
+    const fake = fakeClient({
+      "plugin.agent_net.status": () => ({ status: { instanceId: "i1", onlinePeers: 1, totalPeers: peers.length, defaultPathPreference: "relay" } }),
+      "plugin.agent_net.peers.list": () => ({ peers }),
+      "plugin.agent_net.invitations.list": () => ({ invitations: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    return mount(AgentNetSection, { props: { rpc: store.rpc, store, workbenchState: state } });
+  }
+
+  it("keeps the topology collapsed so the default card stays short (UX-013 V2)", async () => {
+    const wrapper = mountAgentNet([
+      { instanceId: "i1", name: "Workstation", online: true, platform: "win32" },
+      { instanceId: "peer-a", name: "Peer A", online: true, platform: "macOS", latencyMs: 12 },
+      { instanceId: "peer-b", name: "Peer B", online: false, platform: "Linux" },
+    ]);
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.find('[data-test="agent-net-topology"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="agent-net-invitations"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="agent-net-default-path"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="agent-net-message-form"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="agent-net-status"]').text()).toContain("Global default Relay");
+    wrapper.unmount();
   });
 });

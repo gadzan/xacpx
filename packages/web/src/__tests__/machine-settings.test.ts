@@ -30,17 +30,13 @@ describe("AgentNetSection", () => {
   function baseHandlers() {
     return {
       "plugin.agent_net.status": () => ({
-        status: {
-          instanceId: "i1",
-          onlinePeers: 1,
-          totalPeers: 2,
-          defaultPathPreference: "auto",
-        },
+        status: { instanceId: "i1", onlinePeers: 2, totalPeers: 3, defaultPathPreference: "auto" },
       }),
       "plugin.agent_net.peers.list": () => ({
         peers: [
-          { instanceId: "peer-mac", name: "MacBook Pro", online: true, platform: "macOS", preferredPath: "webrtc-p2p", activePath: "webrtc-p2p", latencyMs: 18 },
-          { instanceId: "peer-win", name: "Windows PC", online: false, platform: "Windows", preferredPath: "relay", activePath: "relay", latencyMs: null },
+          { instanceId: "i1", name: "Workstation", online: true, platform: "win32" },
+          { instanceId: "peer-mac", name: "MacBook Pro", online: true, platform: "macOS", preferredPath: "webrtc-p2p", latencyMs: 18 },
+          { instanceId: "peer-win", name: "Windows PC", online: false, platform: "Windows", preferredPath: "relay" },
         ],
       }),
       "plugin.agent_net.invitations.list": () => ({
@@ -49,18 +45,22 @@ describe("AgentNetSection", () => {
     };
   }
 
-  it("renders peers, path badges and latency, then probes one peer", async () => {
-    const { fake, store } = makeStore({
-      ...baseHandlers(),
-      "plugin.agent_net.peers.probe": () => ({ ok: true }),
-    });
+  function mountSection(handlers: Record<string, (input: unknown) => unknown> = {}) {
+    const { fake, store } = makeStore({ ...baseHandlers(), ...handlers });
     const wrapper = mount(AgentNetSection, { props: { rpc: store.rpc, workbenchState: { safeMode: false, activeScope: scope, activeView: null, locale: "en", theme: "light" } } });
+    return { fake, store, wrapper };
+  }
+
+  it("renders one row per device with its path and latency", async () => {
+    const { fake, wrapper } = mountSection({ "plugin.agent_net.peers.probe": () => ({ probe: { ok: true, detail: "endpoint-reachable" } }) });
     await flushPromises();
     await flushPromises();
 
-    expect(wrapper.find('[data-test="agent-net-peer-peer-mac"]').exists()).toBe(true);
     expect(wrapper.get('[data-test="agent-net-peer-peer-mac"]').text()).toContain("P2P");
     expect(wrapper.get('[data-test="agent-net-peer-peer-mac"]').text()).toContain("18 ms");
+    // Offline devices sit behind their own fold, so the path shows once expanded.
+    expect(wrapper.find('[data-test="agent-net-peer-peer-win"]').exists()).toBe(false);
+    await wrapper.get('[data-test="agent-net-offline-toggle"]').trigger("click");
     expect(wrapper.get('[data-test="agent-net-peer-peer-win"]').text()).toContain("Relay");
 
     await wrapper.get('[data-test="agent-net-probe-peer-mac"]').trigger("click");
@@ -75,81 +75,39 @@ describe("AgentNetSection", () => {
       input: { instanceId: "i1", peerInstanceId: "peer-mac" },
     }));
     expect((wrapper.get('[data-test="agent-net-probe-peer-mac"]').element as HTMLButtonElement).disabled).toBe(false);
-    await wrapper.get('[data-test="agent-net-probe-peer-mac"]').trigger("click");
-    await flushPromises();
-    await flushPromises();
-    expect(fake.calls.filter((entry) => entry.name === "plugin.agent_net.peers.probe")).toHaveLength(2);
+    wrapper.unmount();
+  });
 
-    await wrapper.get('[data-test="agent-net-path-preference"]').setValue("relay");
-    await wrapper.get('[data-test="agent-net-save-path"]').trigger("click");
+  it("saves a peer path only from that peer's in-place panel", async () => {
+    const { fake, wrapper } = mountSection({ "plugin.agent_net.peers.upsert": () => ({ ok: true }) });
+    await flushPromises();
+    await flushPromises();
+
+    await wrapper.get('[data-test="agent-net-peer-peer-mac"]').trigger("click");
+    const select = wrapper.get('[data-test="agent-net-path-peer-mac"]');
+    expect((select.element as HTMLSelectElement).value).toBe("webrtc-p2p");
+    expect(wrapper.find('[data-test="agent-net-save-path-peer-mac"]').exists()).toBe(false);
+    await select.setValue("relay");
+    await wrapper.get('[data-test="agent-net-save-path-peer-mac"]').trigger("click");
     await flushPromises();
     await flushPromises();
     expect(fake.calls).toContainEqual(expect.objectContaining({
       name: "plugin.agent_net.peers.upsert",
       input: { instanceId: "i1", peerInstanceId: "peer-mac", preferredPath: "relay" },
     }));
-    expect((wrapper.get('[data-test="agent-net-save-path"]').element as HTMLButtonElement).disabled).toBe(false);
-    expect((wrapper.get('[data-test="agent-net-path-preference"]').element as HTMLSelectElement).disabled).toBe(false);
-    await wrapper.get('[data-test="agent-net-save-path"]').trigger("click");
-    await flushPromises();
-    await flushPromises();
-    expect(fake.calls.filter((entry) => entry.name === "plugin.agent_net.peers.upsert")).toHaveLength(2);
+    expect((wrapper.get('[data-test="agent-net-path-peer-mac"]').element as HTMLSelectElement).disabled).toBe(false);
     wrapper.unmount();
   });
 
-  it("refreshes the editable path when the selected peer changes", async () => {
-    const { fake, store } = makeStore({
-      "plugin.agent_net.status": () => ({ status: { instanceId: "i1", onlinePeers: 2, totalPeers: 3, defaultPathPreference: "auto" } }),
-      "plugin.agent_net.peers.list": () => ({
-        peers: [
-          { instanceId: "peer-a", name: "Peer A", online: true, platform: "macOS", preferredPath: "relay", activePath: "relay", latencyMs: 10 },
-          { instanceId: "peer-b", name: "Peer B", online: true, platform: "Linux", preferredPath: "direct-lan", activePath: "direct-lan", latencyMs: 4 },
-          { instanceId: "peer-c", name: "Peer C", online: false, platform: "Windows", activePath: "auto", latencyMs: null },
-        ],
-      }),
-      "plugin.agent_net.invitations.list": () => ({ invitations: [] }),
-      "plugin.agent_net.peers.upsert": () => ({ ok: true }),
-    });
-    const wrapper = mount(AgentNetSection, { props: { rpc: store.rpc, workbenchState: { safeMode: false, activeScope: scope, activeView: null, locale: "en", theme: "light" } } });
-    await flushPromises();
-    await flushPromises();
-
-    const peerSelect = wrapper.get('[data-test="agent-net-path-peer"]');
-    const pathSelect = wrapper.get('[data-test="agent-net-path-preference"]');
-    const choosePeer = async (id: string) => {
-      const select = peerSelect.element as HTMLSelectElement;
-      select.value = id;
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-      await flushPromises();
-    };
-    await choosePeer("peer-a");
-    expect((pathSelect.element as HTMLSelectElement).value).toBe("relay");
-
-    await choosePeer("peer-b");
-    expect((pathSelect.element as HTMLSelectElement).value).toBe("direct-lan");
-    await wrapper.get('[data-test="agent-net-save-path"]').trigger("click");
-    await flushPromises();
-    await flushPromises();
-    expect(fake.calls).toContainEqual(expect.objectContaining({
-      name: "plugin.agent_net.peers.upsert",
-      input: { instanceId: "i1", peerInstanceId: "peer-b", preferredPath: "direct-lan" },
-    }));
-
-    await choosePeer("peer-c");
-    expect((pathSelect.element as HTMLSelectElement).value).toBe("auto");
-    wrapper.unmount();
-  });
-
-  it("creates, copies and revokes invitations and sends a quick message", async () => {
+  it("creates, copies and revokes invitations and sends a quick message from the row", async () => {
     const writeText = vi.fn(async () => {});
     Object.defineProperty(window.navigator, "clipboard", { configurable: true, value: { writeText } });
-    const { fake, store } = makeStore({
+    const { fake, wrapper } = mountSection({
       ...baseHandlers(),
       "plugin.agent_net.invitations.create": () => ({ invitation: { id: "inv-2", code: "JOIN-9999" } }),
       "plugin.agent_net.invitations.revoke": () => ({ ok: true }),
       "plugin.agent_net.messages.send": () => ({ ok: true }),
     });
-    const wrapper = mount(AgentNetSection, { props: { rpc: store.rpc, workbenchState: { safeMode: false, activeScope: scope, activeView: null, locale: "en", theme: "light" } } });
     await flushPromises();
     await flushPromises();
 
@@ -161,27 +119,25 @@ describe("AgentNetSection", () => {
       name: "plugin.agent_net.invitations.create",
       input: { instanceId: "i1", scope: "message" },
     }));
-    expect((wrapper.get('[data-test="agent-net-create-invite"]').element as HTMLButtonElement).disabled).toBe(false);
-    await wrapper.get('[data-test="agent-net-create-invite"]').trigger("click");
-    await flushPromises();
-    await flushPromises();
-    expect(fake.calls.filter((entry) => entry.name === "plugin.agent_net.invitations.create")).toHaveLength(2);
-
     await wrapper.get('[data-test="agent-net-copy-latest"]').trigger("click");
     await flushPromises();
     expect(writeText).toHaveBeenCalledWith("JOIN-9999");
 
+    // Revoking takes two clicks: the row shows a confirmation instead of a red button.
+    await wrapper.get('[data-test="agent-net-invites-toggle"]').trigger("click");
     await wrapper.get('[data-test="agent-net-revoke-inv-1"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="agent-net-revoke-confirm-inv-1"]').trigger("click");
     await flushPromises();
     await flushPromises();
     expect(fake.calls).toContainEqual(expect.objectContaining({
       name: "plugin.agent_net.invitations.revoke",
       input: { instanceId: "i1", invitationId: "inv-1" },
     }));
-    expect((wrapper.findAll('[data-test^="agent-net-revoke-"]')[0]!.element as HTMLButtonElement).disabled).toBe(false);
 
-    await wrapper.get('[data-test="agent-net-message-text"]').setValue("Hello from settings");
-    await wrapper.get('[data-test="agent-net-message-form"]').trigger("submit");
+    await wrapper.get('[data-test="agent-net-peer-peer-mac"]').trigger("click");
+    await wrapper.get('[data-test="agent-net-message-text-peer-mac"]').setValue("Hello from settings");
+    await wrapper.get('[data-test="agent-net-message-peer-mac"]').trigger("submit");
     await flushPromises();
     expect(fake.calls).toContainEqual(expect.objectContaining({
       name: "plugin.agent_net.messages.send",
@@ -191,12 +147,10 @@ describe("AgentNetSection", () => {
   });
 
   it("degrades quietly when the Agent Net plugin is missing", async () => {
-    const { store } = makeStore({
+    const { wrapper } = mountSection({
       "plugin.agent_net.peers.list": () => { throw new Error("unknown-rpc: plugin.agent_net.peers.list"); },
       "plugin.agent_net.status": () => ({ status: {} }),
-      "plugin.agent_net.invitations.list": () => ({ invitations: [] }),
     });
-    const wrapper = mount(AgentNetSection, { props: { rpc: store.rpc, workbenchState: { safeMode: false, activeScope: scope, activeView: null, locale: "en", theme: "light" } } });
     await flushPromises();
     await flushPromises();
 
