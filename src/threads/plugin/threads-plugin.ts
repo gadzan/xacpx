@@ -104,6 +104,10 @@ export class ThreadsPlugin extends Service {
   /** Host-only entry for a verified single-member target; not an RPC. */
   readonly directedDelivery: ThreadDirectedDeliveryPort;
   readonly scheduler?: TurnScheduler;
+  private readonly lifecycleHooks: Array<{
+    beforeDelete?: (threadId: string, mode: "detach" | "delete") => Promise<void> | void;
+    beforeArchive?: (threadId: string, archived: boolean) => Promise<void> | void;
+  }> = [];
   constructor(ctx: Context, config: ThreadsPluginConfig = {}) {
     super(ctx, "threads");
     this.db = ctx.db as unknown as DbService;
@@ -138,6 +142,12 @@ export class ThreadsPlugin extends Service {
       ...(config.config ? { config: config.config } : {}),
       ...(runtime ? { runtime } : {}),
       ...(this.scheduler ? { scheduler: this.scheduler } : {}),
+      beforeThreadDelete: async (threadId, mode) => {
+        for (const hook of [...this.lifecycleHooks]) await hook.beforeDelete?.(threadId, mode);
+      },
+      beforeThreadArchive: async (threadId, archived) => {
+        for (const hook of [...this.lifecycleHooks]) await hook.beforeArchive?.(threadId, archived);
+      },
     });
     handlers.registerAll();
     this.directedDelivery = {
@@ -146,6 +156,19 @@ export class ThreadsPlugin extends Service {
     ctx.effect(() => () => this.scheduler?.stop(), "threads-scheduler");
     this.scheduler?.start();
   }
+
+  /** Register a narrow pre-delete/pre-archive hook (team membership cleanup). */
+  registerLifecycleHook(hook: {
+    beforeDelete?: (threadId: string, mode: "detach" | "delete") => Promise<void> | void;
+    beforeArchive?: (threadId: string, archived: boolean) => Promise<void> | void;
+  }): () => void {
+    this.lifecycleHooks.push(hook);
+    return () => {
+      const index = this.lifecycleHooks.indexOf(hook);
+      if (index >= 0) this.lifecycleHooks.splice(index, 1);
+    };
+  }
+
   private runtimeEngine(ctx: Context): SchedulerRuntime | undefined {
     const engine = (ctx.get("runtimeEngine", false) as RuntimeService | undefined)?.engine as SchedulerRuntime | undefined;
     return engine && typeof engine.prompt === "function" ? engine : undefined;

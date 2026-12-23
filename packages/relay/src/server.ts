@@ -12,6 +12,7 @@ import {
   DESKTOP_WS_MAX_PAYLOAD_BYTES,
   MAX_DESKTOP_TICKET_LENGTH,
   parseRealtimeEvent,
+  type RealtimeEvent,
 } from "@ganglion/xacpx-relay-protocol";
 
 import { createSqlDriver, initSchema, retireMessageTables, type SqlDriver } from "./db.js";
@@ -122,8 +123,19 @@ export async function createRelayRuntime(
         });
       }
     },
-    onStatusChange: (instanceId, _accountId, online) => {
+    onStatusChange: (instanceId, accountId, online, capabilities) => {
       if (!online) desktop.closeForInstance(instanceId);
+      const row = instances.getOwned(instanceId, accountId);
+      const event: RealtimeEvent = {
+        type: "runtime.status",
+        status: {
+          instanceId,
+          ...(row?.name ? { name: row.name } : {}),
+          online,
+          capabilities: [...capabilities],
+        },
+      };
+      rpcWeb.broadcast(accountId, event);
     },
   });
 

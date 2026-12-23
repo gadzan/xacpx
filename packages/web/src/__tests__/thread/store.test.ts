@@ -826,8 +826,7 @@ describe("thread store actions", () => {
     await store.loadWorkspaces(remoteScope);
     expect(store.workspacesFor(remoteScope)).toHaveLength(1);
     expect(fake.calls.find((entry) => entry.name === "workspaces.list")?.input).toEqual({
-      instanceId: "i1",
-      executionInstanceId: "i2",
+      instanceId: "i2",
     });
     await store.loadRemoteAgents("i2");
     expect(store.remoteAgentsFor("i2")).toEqual([{

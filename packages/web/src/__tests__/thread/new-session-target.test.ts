@@ -38,7 +38,7 @@ function dialogSetup(handlers: Record<string, (input: unknown) => unknown> = {})
         : [{ name: "codex", driver: "codex", workspaces: ["w1"] }, { name: "claude", driver: "claude", workspaces: ["w1"] }],
     }),
     "workspaces.list": (input) => ({
-      workspaces: (input as { executionInstanceId?: string }).executionInstanceId === "i2"
+      workspaces: (input as { instanceId?: string }).instanceId === "i2"
         ? [makeWorkspace("rw1")]
         : [makeWorkspace("w1")],
     }),

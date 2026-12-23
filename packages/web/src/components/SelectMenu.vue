@@ -220,9 +220,14 @@ onBeforeUnmount(() => {
             :aria-selected="option.value === modelValue"
             :data-highlighted="isHighlighted(option) ? 'true' : undefined"
             :disabled="option.disabled"
-            class="select-option flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm disabled:cursor-not-allowed disabled:opacity-50 max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
+            class="select-option flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm disabled:cursor-not-allowed max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
             :class="[
-              option.value === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg hover:bg-fill-hover',
+              option.value === modelValue ? 'bg-fill-strong' : '',
+              option.disabled
+                ? 'text-fg-muted'
+                : option.value === modelValue
+                  ? 'font-medium text-fg'
+                  : 'text-fg hover:bg-fill-hover',
               isHighlighted(option) ? 'bg-fill-hover ring-1 ring-inset ring-hairline-strong' : '',
             ]"
             @mousedown.prevent="choose(option.value)"

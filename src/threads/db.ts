@@ -61,8 +61,10 @@ export class SqliteDbService implements DbService {
     this.migrateThreadsQueuePaused();
     this.migrateThreadsUsage();
     this.migrateTurnsDirectedMemberId();
-    this.migrateTeamMembersCascade();
+    this.migrateTeamMembersRemote();
     this.migrateTeamMembersRole();
+    this.migrateTeamDispatchesRemote();
+    this.ensureTeamMemberIndexes();
     // Created after migrations: the index references queue_order, which a
     // legacy database only gains in migrateWorkItemsQueueOrder above.
     this.database.exec("CREATE INDEX IF NOT EXISTS idx_work_items_claim ON work_items(thread_id, status, round, queue_order, created_at, id)");
@@ -108,29 +110,32 @@ export class SqliteDbService implements DbService {
     }
   }
 
-  /**
-   * Legacy team_members tables created before member-thread cascade existed
-   * only had the lead FK. Rebuild them atomically with both FKs and drop
-   * orphaned rows whose lead or member thread no longer exists.
-   */
-  private migrateTeamMembersCascade(): void {
+  /** Phase 2 member-instance indexes are created after the table rebuild. */
+  private ensureTeamMemberIndexes(): void {
     const database = this.database;
     if (!database) return;
-    const foreignKeys = database.prepare("PRAGMA foreign_key_list(team_members)").all() as Array<{
-      table: string;
-      from: string;
-      to: string;
-      on_delete: string;
-    }>;
-    const hasMemberCascade = foreignKeys.some((fk) =>
-      fk.from === "member_thread_id"
-      && fk.table === "threads"
-      && fk.to === "id"
-      && fk.on_delete.toUpperCase() === "CASCADE");
-    if (hasMemberCascade) return;
+    const columns = database.prepare("PRAGMA table_info(team_members)").all() as Array<{ name: string }>;
+    if (!columns.some((column) => column.name === "member_instance_id")) return;
+    database.exec("CREATE INDEX IF NOT EXISTS idx_team_members_lead ON team_members(lead_thread_id, created_at, id)");
+    database.exec("CREATE INDEX IF NOT EXISTS idx_team_members_member ON team_members(member_instance_id, member_thread_id)");
+    database.exec("CREATE INDEX IF NOT EXISTS idx_team_members_member_thread ON team_members(member_thread_id)");
+  }
+
+  /**
+   * Phase 2 rebuild: team members can now live on another instance, so the
+   * local member-thread FK and single-column unique key are replaced with a
+   * nullable host binding plus composite uniqueness. The lead FK stays so
+   * deleting a Lead still removes its (local or remote) member rows.
+   */
+  private migrateTeamMembersRemote(): void {
+    const database = this.database;
+    if (!database) return;
     const legacyColumns = new Set((database.prepare("PRAGMA table_info(team_members)").all() as Array<{ name: string }>)
       .map((column) => column.name));
+    if (legacyColumns.size === 0 || legacyColumns.has("member_instance_id")) return;
     this.transaction((session) => {
+      // Pre-Phase-2 rows are all local, so orphan member threads can be
+      // dropped safely before removing the member FK.
       session.run(
         `DELETE FROM team_members
          WHERE lead_thread_id NOT IN (SELECT id FROM threads)
@@ -140,8 +145,9 @@ export class SqliteDbService implements DbService {
         CREATE TABLE team_members_new (
           id TEXT PRIMARY KEY,
           instance_id TEXT NOT NULL,
+          member_instance_id TEXT NOT NULL DEFAULT '',
           lead_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-          member_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+          member_thread_id TEXT NOT NULL,
           kind TEXT NOT NULL CHECK(kind IN ('worker', 'partner')),
           label TEXT NOT NULL,
           role_template_id TEXT,
@@ -151,18 +157,18 @@ export class SqliteDbService implements DbService {
           request_id TEXT,
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL,
-          UNIQUE(member_thread_id),
+          UNIQUE(member_instance_id, member_thread_id),
           UNIQUE(lead_thread_id, member_thread_id)
         )
       `);
       const roleColumn = (name: string, fallback: string): string => legacyColumns.has(name) ? name : fallback;
       session.run(
         `INSERT INTO team_members_new(
-           id, instance_id, lead_thread_id, member_thread_id, kind, label,
+           id, instance_id, member_instance_id, lead_thread_id, member_thread_id, kind, label,
            role_template_id, role_name, role_prompt, role_read_only, request_id,
            created_at, updated_at
          )
-         SELECT id, instance_id, lead_thread_id, member_thread_id, kind, label,
+         SELECT id, instance_id, '', lead_thread_id, member_thread_id, kind, label,
                 ${roleColumn("role_template_id", "NULL")},
                 ${roleColumn("role_name", "NULL")},
                 ${roleColumn("role_prompt", "NULL")},
@@ -174,7 +180,24 @@ export class SqliteDbService implements DbService {
       session.exec("DROP TABLE team_members");
       session.exec("ALTER TABLE team_members_new RENAME TO team_members");
       session.exec("CREATE INDEX IF NOT EXISTS idx_team_members_lead ON team_members(lead_thread_id, created_at, id)");
+      session.exec("CREATE INDEX IF NOT EXISTS idx_team_members_member ON team_members(member_instance_id, member_thread_id)");
+      session.exec("CREATE INDEX IF NOT EXISTS idx_team_members_member_thread ON team_members(member_thread_id)");
     }, "immediate");
+  }
+
+  /** Idempotent Phase 2 columns for team_dispatches (remote member binding + revision). */
+  private migrateTeamDispatchesRemote(): void {
+    const database = this.database;
+    if (!database) return;
+    const columns = database.prepare("PRAGMA table_info(team_dispatches)").all() as Array<{ name: string }>;
+    if (columns.length === 0) return;
+    const names = new Set(columns.map((column) => column.name));
+    if (!names.has("member_instance_id")) {
+      database.exec("ALTER TABLE team_dispatches ADD COLUMN member_instance_id TEXT NOT NULL DEFAULT ''");
+    }
+    if (!names.has("remote_revision")) {
+      database.exec("ALTER TABLE team_dispatches ADD COLUMN remote_revision INTEGER NOT NULL DEFAULT 0");
+    }
   }
 
   /** Idempotent role snapshot columns and request idempotency index for team_members. */

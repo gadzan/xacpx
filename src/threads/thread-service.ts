@@ -1056,15 +1056,29 @@ export class SqliteThreadService implements ThreadService {
     });
   }
 
+  assertArchiveAllowed(threadId: string, archived = true): void {
+    this.db.transaction((db) => {
+      const thread = this.requireThread(db, threadId);
+      if (archived) this.assertNoActiveWork(db, thread.id);
+    }, "deferred");
+  }
+
   archive(threadId: string, archived = true): Thread {
     return this.db.transaction((db) => {
-      this.requireThread(db, threadId);
-      if (archived) this.assertNoActiveWork(db, threadId);
+      const thread = this.requireThread(db, threadId);
+      if (archived) this.assertNoActiveWork(db, thread.id);
       const timestamp = now();
       db.run("UPDATE threads SET archived = ?, revision = revision + 1, updated_at = ? WHERE id = ?", [archived ? 1 : 0, timestamp, threadId]);
       this.appendEvent(db, threadId, { kind: archived ? "thread.archived" : "thread.restored", actor: "system", payload: {} });
       return this.requireThread(db, threadId);
     });
+  }
+
+  assertDeleteAllowed(threadId: string, mode: "detach" | "delete"): void {
+    this.db.transaction((db) => {
+      const thread = this.requireThread(db, threadId);
+      if (mode !== "detach") this.assertNoActiveWork(db, thread.id);
+    }, "deferred");
   }
 
   delete(threadId: string, mode: "detach" | "delete"): void {

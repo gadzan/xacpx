@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { ArrowUpRight, MoreHorizontal } from "lucide-vue-next";
+import { ArrowUpRight, Monitor, MoreHorizontal, WifiOff } from "lucide-vue-next";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope } from "../../store";
 import ThreadPane from "../../ThreadPane.vue";
@@ -13,13 +13,21 @@ import {
   deriveMemberState,
   detachTeamMember,
   listTeamDispatches,
+  memberScopeKeyOf,
+  teamMemberInstanceId,
   type TeamDispatch,
   type TeamMember,
   type TeamMemberKind,
   type TeamMemberState,
 } from "../../team-client";
+import {
+  isTeamMultiMachine,
+  machineDisplayName,
+  teamMachineChoice,
+  teamRemoteInstances,
+} from "../../team-remote";
 import type { TeamMemberDetachedPayload } from "../types";
-import { attachRoleSnapshotForMember } from "../../team-role-templates";
+import { attachRoleSnapshotForMember, teamRoleErrorText } from "../../team-role-templates";
 import TeamMemberStatusIcon from "../TeamMemberStatusIcon.vue";
 import TeamMemberDetachDialog from "./TeamMemberDetachDialog.vue";
 import TeamMemberRoleDialog from "./TeamMemberRoleDialog.vue";
@@ -76,6 +84,8 @@ const detaching = ref(false);
 const stopping = ref(false);
 const error = ref("");
 const memberMissing = ref(false);
+const memberLoading = ref(false);
+const memberLoadFailed = ref(false);
 const memberFocused = ref(false);
 const internalDispatches = ref<TeamDispatch[]>([]);
 const loadedScopeKey = ref("");
@@ -84,7 +94,17 @@ let loadEpoch = 0;
 let dispatchEpoch = 0;
 let disposed = false;
 
-const instanceId = computed(() => props.member?.instanceId || stateString("instanceId") || props.scope?.instanceId || "");
+const teamInstanceId = computed(() => (
+  props.member?.instanceId
+  || props.scope?.instanceId
+  || stateString("teamInstanceId")
+  || stateString("instanceId")
+  || ""
+));
+const instanceId = computed(() => {
+  if (props.member) return teamMemberInstanceId(props.member);
+  return stateString("instanceId") || props.scope?.instanceId || teamInstanceId.value;
+});
 const memberThreadId = computed(() => props.member?.memberThreadId || stateString("memberThreadId"));
 const leadThreadId = computed(() => props.member?.leadThreadId || stateString("leadThreadId") || props.scope?.threadId || "");
 const memberKind = computed<TeamMemberKind>(() => {
@@ -98,11 +118,33 @@ const memberScope = computed<ThreadScope | null>(() => (
 ));
 const leadScope = computed<ThreadScope | null>(() => {
   if (props.scope) return props.scope;
-  return instanceId.value && leadThreadId.value
-    ? { instanceId: instanceId.value, threadId: leadThreadId.value }
+  return teamInstanceId.value && leadThreadId.value
+    ? { instanceId: teamInstanceId.value, threadId: leadThreadId.value }
     : null;
 });
-const memberScopeKey = computed(() => (memberScope.value ? `${memberScope.value.instanceId}:${memberScope.value.threadId}` : ""));
+const memberScopeKey = computed(() => (memberScope.value ? memberScopeKeyOf(memberScope.value.instanceId, memberScope.value.threadId) : ""));
+const teamScopeInstanceId = computed(() => leadScope.value?.instanceId || teamInstanceId.value || props.scope?.instanceId || "");
+const multiMachineEnabled = computed(() => isTeamMultiMachine(props.store, teamScopeInstanceId.value));
+const memberIsRemote = computed(() => Boolean(instanceId.value) && instanceId.value !== teamScopeInstanceId.value);
+const memberMachineChoice = computed(() => (
+  multiMachineEnabled.value && memberIsRemote.value
+    ? teamMachineChoice(props.store, teamScopeInstanceId.value, instanceId.value, localeCode.value)
+    : undefined
+));
+const memberMachineLabel = computed(() => (
+  multiMachineEnabled.value && memberIsRemote.value
+    ? machineDisplayName(memberMachineChoice.value, instanceId.value, localeCode.value)
+    : ""
+));
+const memberMachineOffline = computed(() => (
+  multiMachineEnabled.value && memberIsRemote.value
+  && (!memberMachineChoice.value || memberMachineChoice.value.online !== true)
+));
+const targetInstanceOnline = computed(() => {
+  if (!memberIsRemote.value) return true;
+  const instance = teamRemoteInstances(props.store).find((entry) => entry.instanceId === instanceId.value);
+  return instance?.online === true;
+});
 const pane = computed(() => (memberScope.value ? props.store.pane(memberScope.value) : undefined));
 const targetThread = computed<Thread | null>(() => pane.value?.thread ?? null);
 const archived = computed(() => targetThread.value?.status === "archived");
@@ -122,21 +164,35 @@ const memberReadOnly = computed(() => (
 const memberRoleTemplateId = computed(() => (
   props.member?.roleTemplateId?.trim() || stateString("roleTemplateId")
 ));
-const member = computed<TeamMember>(() => ({
-  ...(props.member ?? {
-    id: `${leadThreadId.value}:${memberThreadId.value}`,
-    instanceId: instanceId.value,
-    leadThreadId: leadThreadId.value,
-    memberThreadId: memberThreadId.value,
-    kind: memberKind.value,
-    label: memberLabel.value,
-    createdAt: "",
-    updatedAt: "",
-  }),
-  ...(memberRoleTemplateId.value ? { roleTemplateId: memberRoleTemplateId.value } : {}),
-  ...(memberRoleName.value ? { roleName: memberRoleName.value } : {}),
-  ...(memberReadOnly.value ? { readOnly: true } : {}),
-}));
+const member = computed<TeamMember>(() => {
+  const base: TeamMember = props.member
+    ? {
+        ...props.member,
+        instanceId: teamInstanceId.value || props.member.instanceId,
+        ...(props.member.memberInstanceId
+          ? { memberInstanceId: teamMemberInstanceId(props.member) }
+          : memberIsRemote.value ? { memberInstanceId: instanceId.value } : {}),
+      }
+    : {
+        id: `${leadThreadId.value}:${memberThreadId.value}`,
+        instanceId: teamInstanceId.value || instanceId.value,
+        ...(memberIsRemote.value && instanceId.value !== teamInstanceId.value
+          ? { memberInstanceId: instanceId.value }
+          : {}),
+        leadThreadId: leadThreadId.value,
+        memberThreadId: memberThreadId.value,
+        kind: memberKind.value,
+        label: memberLabel.value,
+        createdAt: "",
+        updatedAt: "",
+      };
+  return {
+    ...base,
+    ...(memberRoleTemplateId.value ? { roleTemplateId: memberRoleTemplateId.value } : {}),
+    ...(memberRoleName.value ? { roleName: memberRoleName.value } : {}),
+    ...(memberReadOnly.value ? { readOnly: true } : {}),
+  };
+});
 const memberTypeLabel = computed(() => {
   if (memberKind.value !== "worker") return tr("partner");
   return memberRoleName.value || tr("worker");
@@ -144,7 +200,7 @@ const memberTypeLabel = computed(() => {
 const allDispatches = computed(() => props.dispatches ?? internalDispatches.value);
 const memberState = computed<TeamMemberState>(() => (
   memberScope.value
-    ? deriveMemberState(props.store, memberScope.value, allDispatches.value, memberThreadId.value)
+    ? deriveMemberState(props.store, memberScope.value, allDispatches.value, memberThreadId.value, instanceId.value)
     : "idle"
 ));
 const activeTurn = computed(() => (memberScope.value ? props.store.activeTurn(memberScope.value) : undefined));
@@ -168,17 +224,45 @@ async function ensureMemberLoaded(force = false, epoch?: number): Promise<void> 
   if (!props.active || !scope) return;
   const key = `${scope.instanceId}:${scope.threadId}`;
   if (!force && loadedScopeKey.value === key && !memberMissing.value) return;
+  if (force) {
+    error.value = "";
+    memberMissing.value = false;
+  }
   const requestEpoch = epoch ?? ++loadEpoch;
   loadedScopeKey.value = key;
   memberMissing.value = false;
-  await Promise.allSettled([
-    props.store.loadThread(scope),
-    props.store.loadTimeline(scope),
-    props.store.loadQueue(scope),
-    props.store.loadInteractions(scope),
-  ]);
-  if (disposed || requestEpoch !== loadEpoch) return;
-  if (!props.store.pane(scope)?.thread) memberMissing.value = true;
+  memberLoading.value = true;
+  try {
+    const results = await Promise.allSettled([
+      props.store.loadThread(scope),
+      props.store.loadTimeline(scope),
+      props.store.loadQueue(scope),
+      props.store.loadInteractions(scope),
+    ]);
+    if (disposed || requestEpoch !== loadEpoch) return;
+    const threadResult = results[0];
+    if (!props.store.pane(scope)?.thread) {
+      memberMissing.value = true;
+      if (memberIsRemote.value && threadResult.status === "rejected") {
+        memberLoadFailed.value = true;
+        const message = rpcMessage(threadResult.reason);
+        if (message) error.value = message;
+      }
+    } else if (memberIsRemote.value && threadResult.status === "rejected") {
+      memberLoadFailed.value = true;
+      const message = rpcMessage(threadResult.reason);
+      if (message) error.value = message;
+    } else {
+      memberLoadFailed.value = false;
+    }
+  } finally {
+    if (!disposed && requestEpoch === loadEpoch) memberLoading.value = false;
+  }
+}
+
+function retryMemberLoad(): void {
+  if (!props.active || memberLoading.value) return;
+  void ensureMemberLoaded(true);
 }
 
 async function loadDispatches(epoch?: number): Promise<void> {
@@ -209,6 +293,8 @@ watch([() => props.active, memberScopeKey], ([active, key], previous) => {
     dispatchEpoch += 1;
     loadedScopeKey.value = "";
     memberMissing.value = false;
+    memberLoading.value = false;
+    memberLoadFailed.value = false;
     internalDispatches.value = [];
     error.value = "";
     detachDialogOpen.value = false;
@@ -224,6 +310,17 @@ watch([() => props.active, memberScopeKey], ([active, key], previous) => {
   if (key) void ensureMemberLoaded(changed, changed ? loadEpoch : undefined);
   void loadDispatches(changed ? dispatchEpoch : undefined);
 }, { immediate: true });
+
+watch([() => instanceId.value, targetInstanceOnline], ([currentInstance, online], previous) => {
+  if (!previous || previous[0] !== currentInstance) return;
+  if (online !== true || previous[1] !== false) return;
+  if (!props.active || !memberIsRemote.value) return;
+  if (!error.value && !memberLoadFailed.value && !memberMissing.value && !memberMachineOffline.value) return;
+  error.value = "";
+  memberLoadFailed.value = false;
+  memberMissing.value = false;
+  void ensureMemberLoaded(true);
+});
 
 function onFocusIn(): void {
   memberFocused.value = true;
@@ -300,10 +397,12 @@ async function performDetach(stopActiveTurn: boolean): Promise<boolean> {
   const target = member.value;
   detaching.value = true;
   error.value = "";
-  emit("detach-begin", target.memberThreadId);
+  const teamInstance = teamScopeInstanceId.value || target.instanceId;
+  const memberInstance = teamMemberInstanceId(target);
+  emit("detach-begin", memberScopeKey.value);
   try {
     await detachTeamMember(props.store, {
-      instanceId: target.instanceId,
+      instanceId: teamInstance,
       leadThreadId: leadTarget.threadId,
       memberThreadId: target.memberThreadId,
       ...(stopActiveTurn ? { stopActiveTurn: true } : {}),
@@ -316,9 +415,10 @@ async function performDetach(stopActiveTurn: boolean): Promise<boolean> {
       undo: async () => {
         const roleSnapshot = await attachRoleSnapshotForMember(props.store, target, localeCode.value);
         const result = await attachTeamMember(props.store, {
-          instanceId: target.instanceId,
+          instanceId: teamInstance,
           leadThreadId: leadTarget.threadId,
           memberThreadId: target.memberThreadId,
+          ...(memberInstance !== teamInstance ? { memberInstanceId: memberInstance } : {}),
           label: target.label,
           ...roleSnapshot,
         });
@@ -327,8 +427,8 @@ async function performDetach(stopActiveTurn: boolean): Promise<boolean> {
     });
     return true;
   } catch (cause) {
-    emit("detach-end", target.memberThreadId);
-    const message = rpcMessage(cause);
+    emit("detach-end", memberScopeKey.value);
+    const message = teamRoleErrorText(cause, localeCode.value, rpcMessage(cause));
     error.value = tr("detachFailed", { name: memberLabel.value }) + (message ? ` ${message}` : "");
     return false;
   } finally {
@@ -442,7 +542,7 @@ onBeforeUnmount(() => {
       </span>
       <span class="team-member-identity">
         <span class="team-member-name" data-test="team-member-name" :title="memberLabel">{{ memberLabel }}</span>
-        <span class="team-member-meta" data-test="team-member-meta"><span class="team-member-status" data-test="team-member-status" :data-state="memberState">{{ tr(`status.${memberState}`) }}</span><span class="team-member-meta-sep" aria-hidden="true"> · </span><span class="team-member-type" data-test="team-member-type" :data-role="memberRoleName || undefined">{{ memberTypeLabel }}</span><template v-if="memberReadOnly"><span class="team-member-meta-sep" aria-hidden="true"> · </span><span class="team-member-readonly" data-test="team-member-readonly">{{ tr("readOnly") }}</span></template></span>
+        <span class="team-member-meta" data-test="team-member-meta"><span class="team-member-status" data-test="team-member-status" :data-state="memberState">{{ tr(`status.${memberState}`) }}</span><span class="team-member-meta-sep" aria-hidden="true"> · </span><span class="team-member-type" data-test="team-member-type" :data-role="memberRoleName || undefined">{{ memberTypeLabel }}</span><template v-if="memberReadOnly"><span class="team-member-meta-sep" aria-hidden="true"> · </span><span class="team-member-readonly" data-test="team-member-readonly">{{ tr("readOnly") }}</span></template><template v-if="multiMachineEnabled && memberIsRemote"><span class="team-member-meta-sep" aria-hidden="true"> · </span><span class="team-member-machine" data-test="team-member-machine" :title="memberMachineLabel"><WifiOff v-if="memberMachineOffline" :size="11" data-test="team-member-machine-offline" :aria-label="tr('remote.offline')" /><Monitor v-else :size="11" aria-hidden="true" /><span>{{ memberMachineLabel }}</span></span></template></span>
       </span>
       <span class="team-member-actions">
         <button
@@ -504,9 +604,30 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <p v-if="error" class="team-member-error" role="alert" data-test="team-member-error">{{ error }}</p>
+    <p v-if="error" class="team-member-error" role="alert" data-test="team-member-error">
+      <span>{{ error }}</span>
+      <button
+        type="button"
+        class="team-member-retry"
+        data-test="team-member-retry"
+        :disabled="memberLoading"
+        @click="retryMemberLoad"
+      >{{ tr("retry") }}</button>
+    </p>
+    <p v-if="memberMachineOffline" class="team-member-note team-member-offline" role="status" data-test="team-member-offline">
+      <WifiOff :size="13" aria-hidden="true" />
+      <span>{{ tr("remote.memberOffline") }}</span>
+      <button
+        v-if="!error"
+        type="button"
+        class="team-member-retry"
+        data-test="team-member-retry"
+        :disabled="memberLoading"
+        @click="retryMemberLoad"
+      >{{ tr("retry") }}</button>
+    </p>
     <p
-      v-if="archived || memberMissing"
+      v-if="archived || (memberMissing && !error)"
       class="team-member-note"
       role="status"
       data-test="team-member-unavailable"
@@ -542,6 +663,7 @@ onBeforeUnmount(() => {
       v-if="roleDialogOpen"
       :store="store"
       :scope="memberScope"
+      :team-scope="leadScope"
       :member="member"
       :locale="locale"
       :return-focus="menuButton"
@@ -600,8 +722,12 @@ onBeforeUnmount(() => {
 .team-member-meta {
   display: flex;
   min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.25rem;
+  column-gap: 0.25rem;
+  row-gap: 0.0625rem;
+  overflow: hidden;
   color: var(--fg-muted);
   font-size: 0.6875rem;
 }
@@ -622,6 +748,25 @@ onBeforeUnmount(() => {
   color: var(--fg-muted);
   white-space: nowrap;
 }
+.team-member-machine {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 0.1875rem;
+  overflow: hidden;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+.team-member-machine > span {
+  max-width: 7.5rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.team-member-machine svg { flex: none; }
+.team-member-offline { display: flex; align-items: flex-start; gap: 0.3125rem; }
+.team-member-offline svg { flex: none; margin-top: 0.0625rem; }
 .team-member-actions { display: flex; flex: none; align-items: center; gap: 0.125rem; }
 .team-member-icon-button {
   display: grid;
@@ -674,8 +819,36 @@ onBeforeUnmount(() => {
   font-size: 0.75rem;
   line-height: 1.45;
 }
+.team-member-error,
+.team-member-offline {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem 0.5rem;
+}
 .team-member-error { background: var(--surface); color: rgb(var(--c-danger-text)); }
 .team-member-note { background: var(--surface); color: var(--fg-muted); }
+.team-member-retry {
+  display: inline-flex;
+  min-height: 1.75rem;
+  min-width: 1.75rem;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  padding: 0 0.25rem;
+  border: 0;
+  background: transparent;
+  color: rgb(var(--c-accent-text));
+  font: inherit;
+  font-size: 0.6875rem;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.team-member-retry:hover:not(:disabled) { color: var(--fg); }
+.team-member-retry:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.team-member-retry:disabled { opacity: 0.5; cursor: default; }
 .team-member-pane {
   display: flex;
   min-width: 0;
@@ -687,10 +860,14 @@ onBeforeUnmount(() => {
   min-height: 0;
   flex: 1;
 }
+@media (max-width: 639px) {
+  .team-member-retry { min-height: 44px; min-width: 44px; padding: 0 0.5rem; }
+}
 @media (pointer: coarse) {
   .team-member-icon-button { width: 44px; height: 44px; }
   .team-member-head { min-height: 44px; }
   .team-member-menu-item { min-height: 44px; }
+  .team-member-retry { min-height: 44px; min-width: 44px; padding: 0 0.5rem; }
 }
 @media (prefers-reduced-motion: reduce) {
   .team-member-icon-button { transition: none; }

@@ -2,7 +2,12 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { AlertCircle, CheckCircle2, Info, X } from "lucide-vue-next";
 import type { RealtimeEvent } from "@ganglion/xacpx-relay-protocol";
-import type { TeamDispatch, TeamDispatchStatus } from "../thread/team-client";
+import {
+  dispatchMemberScope,
+  dispatchMemberScopeKey,
+  type TeamDispatch,
+  type TeamDispatchStatus,
+} from "../thread/team-client";
 import type { ThreadScope, ThreadEngine } from "../thread/store";
 import { scopeKey } from "../thread/store";
 import type { PluginToast, PluginUIHost } from "../thread/plugin-ui";
@@ -22,7 +27,7 @@ const props = withDefaults(defineProps<{
   activeTeamLeadKey?: string;
   /** Member threads of the visible team, so their turns never double-notify. */
   activeTeamMemberIds?: string[];
-  /** All member threads of the active Lead team. */
+  /** All member threads of the active Lead team as `${instanceId}:${threadId}` keys. */
   teamMemberThreadIds?: string[];
 }>(), {
   locale: "en",
@@ -36,7 +41,12 @@ const props = withDefaults(defineProps<{
 });
 const emit = defineEmits<{
   "open-scope": [scope: ThreadScope];
-  "open-team": [payload: { scope: ThreadScope; memberThreadId?: string; target?: "approval" | "error" | "member" }];
+  "open-team": [payload: {
+    scope: ThreadScope;
+    memberThreadId?: string;
+    memberInstanceId?: string;
+    target?: "approval" | "error" | "member";
+  }];
 }>();
 
 const zh = computed(() => props.locale.startsWith("zh"));
@@ -99,6 +109,8 @@ interface TeamSummaryMember {
   status: TeamDispatchStatus;
   dispatchId: string;
   memberThreadId: string;
+  memberInstanceId?: string;
+  memberKey: string;
   updatedAt: string;
 }
 const teamSummaries = new Map<string, Map<string, TeamSummaryMember>>();
@@ -115,18 +127,18 @@ function dispatchRecord(value: unknown): TeamDispatch | null {
 }
 
 function summaryMemberLabel(dispatch: TeamDispatch): string {
-  const scope = { instanceId: dispatch.instanceId, threadId: dispatch.memberThreadId };
+  const scope = dispatchMemberScope(dispatch);
   const fromThread = threadTitle(scope);
-  return fromThread && fromThread !== dispatch.instanceId ? fromThread : (zh.value ? "成员" : "Member");
+  return fromThread && fromThread !== scope.instanceId ? fromThread : (zh.value ? "成员" : "Member");
 }
 
 function pushTeamSummary(leadScope: ThreadScope, member: TeamSummaryMember, dispatch: TeamDispatch): void {
   const key = `team-summary:${scopeKey(leadScope)}`;
   const map = teamSummaries.get(key) ?? new Map<string, TeamSummaryMember>();
-  const existing = map.get(member.memberThreadId);
+  const existing = map.get(member.memberKey);
   if (existing && TERMINAL_DISPATCH.has(existing.status) && !TERMINAL_DISPATCH.has(member.status)) return;
   if (existing && existing.dispatchId === member.dispatchId && existing.status === member.status) return;
-  map.set(member.memberThreadId, member);
+  map.set(member.memberKey, member);
   teamSummaries.set(key, map);
   const entries = [...map.values()];
   const need = entries.filter((entry) => entry.status === "needs_approval" || entry.status === "failed");
@@ -134,7 +146,7 @@ function pushTeamSummary(leadScope: ThreadScope, member: TeamSummaryMember, disp
   if (need.length === 0 && completed.length === 0) return;
   const singleNeed = need.length === 1 ? (() => {
     const only = need[0]!;
-    const label = only.memberThreadId === member.memberThreadId
+    const label = only.memberKey === member.memberKey
       ? summaryMemberLabel(dispatch)
       : (zh.value ? "成员" : "Member");
     if (only.status === "failed") return zh.value ? `${label} 异常` : `${label} failed`;
@@ -153,17 +165,26 @@ function pushTeamSummary(leadScope: ThreadScope, member: TeamSummaryMember, disp
     scope: leadScope,
     action: {
       label: zh.value ? "查看" : "View",
-      run: () => emit("open-team", { scope: leadScope, memberThreadId: focus.memberThreadId, target }),
+      run: () => emit("open-team", {
+        scope: leadScope,
+        memberThreadId: focus.memberThreadId,
+        ...(focus.memberInstanceId ? { memberInstanceId: focus.memberInstanceId } : {}),
+        target,
+      }),
     },
   });
 }
 
-function isTeamMemberThread(threadId: string): boolean {
-  return props.teamMemberThreadIds.includes(threadId) || props.activeTeamMemberIds.includes(threadId);
+function isTeamMemberThread(scope: ThreadScope): boolean {
+  const key = scopeKey(scope);
+  return props.teamMemberThreadIds.includes(key)
+    || props.teamMemberThreadIds.includes(scope.threadId)
+    || props.activeTeamMemberIds.includes(key)
+    || props.activeTeamMemberIds.includes(scope.threadId);
 }
 function isActive(scope: ThreadScope): boolean {
   if (props.activeScope && scopeKey(scope) === scopeKey(props.activeScope)) return true;
-  return props.activeTeamMemberIds.includes(scope.threadId);
+  return props.activeTeamMemberIds.includes(scopeKey(scope)) || props.activeTeamMemberIds.includes(scope.threadId);
 }
 function payloadRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -181,8 +202,10 @@ function onThreadEvent(event: Extract<RealtimeEvent, { type: "thread.event" }>):
     if (props.hideTeamToasts) return;
     if (isActive(leadScope)) return;
     if (props.activeTeamLeadKey && props.activeTeamLeadKey === scopeKey(leadScope)) return;
-    if (props.activeTeamMemberIds.includes(dispatch.memberThreadId)) return;
-    const seenKey = `team-dispatch:${dispatch.id}:${dispatch.status}`;
+    const dispatchScope = dispatchMemberScope(dispatch);
+    const memberKey = dispatchMemberScopeKey(dispatch);
+    if (props.activeTeamMemberIds.includes(memberKey) || props.activeTeamMemberIds.includes(dispatch.memberThreadId)) return;
+    const seenKey = `team-dispatch:${memberKey}:${dispatch.id}:${dispatch.status}`;
     if (summarySeen.has(seenKey)) return;
     summarySeen.add(seenKey);
     if (summarySeen.size > 300) summarySeen.delete(summarySeen.values().next().value!);
@@ -190,6 +213,8 @@ function onThreadEvent(event: Extract<RealtimeEvent, { type: "thread.event" }>):
       status: dispatch.status,
       dispatchId: dispatch.id,
       memberThreadId: dispatch.memberThreadId,
+      ...(dispatchScope.instanceId ? { memberInstanceId: dispatchScope.instanceId } : {}),
+      memberKey,
       updatedAt: dispatch.updatedAt ?? "",
     }, dispatch);
     return;
@@ -200,7 +225,7 @@ function onThreadEvent(event: Extract<RealtimeEvent, { type: "thread.event" }>):
   const turnStatus = typeof payload.turnStatus === "string" ? payload.turnStatus : "";
   if (turnStatus !== "completed" && turnStatus !== "failed") return;
   if (payload.threadInternal === true) return;
-  if (isTeamMemberThread(scope.threadId)) return;
+  if (isTeamMemberThread(scope)) return;
   if (isActive(scope)) return;
   const key = `turn:${event.instanceId}:${event.threadId}:${event.event.turnId ?? event.event.seq}`;
   if (seen.has(key)) return;
@@ -212,7 +237,7 @@ function onInteraction(event: Extract<RealtimeEvent, { type: "interaction.update
   if (interaction.teamMember === true) return;
   if (interaction.status !== "open") return;
   const scope = { instanceId: interaction.instanceId, threadId: interaction.threadId };
-  if (isTeamMemberThread(scope.threadId)) return;
+  if (isTeamMemberThread(scope)) return;
   if (isActive(scope)) return;
   const key = `interaction:${interaction.instanceId}:${interaction.id}`;
   if (seen.has(key)) return;

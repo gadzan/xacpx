@@ -6,13 +6,15 @@ import {
   ChevronDown,
   Copy,
   Lock,
+  Monitor,
   Pencil,
   Plus,
   Trash2,
   UserPlus,
+  WifiOff,
   X,
 } from "lucide-vue-next";
-import type { Thread } from "@ganglion/xacpx-relay-protocol";
+import type { Thread, Workspace } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope, ThreadUpdateDraft } from "../../store";
 import type { ThreadRemoteAgent } from "../../store";
 import { useIsMobile } from "../../../lib/use-dropdown";
@@ -33,6 +35,15 @@ import {
   type TeamRoleTemplate,
   type TeamTemplateMutateResult,
 } from "../../team-client";
+import {
+  isTeamMultiMachine,
+  machineDisplayName,
+  remoteWorkspaceErrorMessage,
+  resolveRemoteWorkspaceSelection,
+  teamMachineChoice,
+  teamMachineChoices,
+  teamRemoteReasonText,
+} from "../../team-remote";
 import {
   TEAM_ROLE_TEMPLATE_LIMIT,
   builtinRoleTemplates,
@@ -127,6 +138,18 @@ const submitting = ref(false);
 const initialized = ref(false);
 const loadingWorkspaces = ref(false);
 const workspaceNames = ref<Record<string, string>>({});
+const remoteWorkspaces = ref<Workspace[]>([]);
+const remoteWorkspaceId = ref("");
+const remoteWorkspacesLoading = ref(false);
+const remoteWorkspacesError = ref("");
+const remoteAgentsError = ref("");
+const restoredWorkspaceMissing = ref(false);
+let workspaceEpoch = 0;
+let targetSwitchApplying = false;
+let pendingDraftWorkspaceId = "";
+let hydratingDraftTarget = "";
+let skipTargetResetFor = "";
+let initialDraftHydrationInProgress = false;
 
 const editorOpen = ref(false);
 const editingId = ref<string | null>(null);
@@ -157,6 +180,10 @@ let completedSuccessfully = false;
 let editorReturnSelector = "";
 
 const scopeKeyValue = computed(() => (props.scope ? teamWorkerScopeKey(props.scope.instanceId, props.scope.threadId) : ""));
+const leadInstanceId = computed(() => props.scope?.instanceId ?? "");
+const targetInstanceId = ref(props.scope?.instanceId ?? "");
+const isRemoteTarget = computed(() => Boolean(targetInstanceId.value) && targetInstanceId.value !== leadInstanceId.value);
+const multiMachineEnabled = computed(() => isTeamMultiMachine(props.store, leadInstanceId.value));
 const leadThread = computed(() => (props.scope ? props.store.pane(props.scope)?.thread ?? null : null));
 const leadWorkspaceId = computed(() => leadThread.value?.workspaceId?.trim() ?? "");
 const leadWorkspaceName = computed(() => {
@@ -167,14 +194,89 @@ const leadWorkspaceName = computed(() => {
     : undefined;
   return fromStore || workspaceNames.value[id] || id;
 });
+const machineChoices = computed(() => teamMachineChoices(props.store, leadInstanceId.value, localeCode.value));
+const machineOptions = computed(() => [{
+  options: machineChoices.value.map((choice) => {
+    const reason = !choice.disabled ? "" : teamRemoteReasonText(choice.reason, localeCode.value);
+    return {
+      value: choice.instanceId,
+      label: machineDisplayName(choice, choice.instanceId, localeCode.value),
+      ...(reason ? { sub: reason } : {}),
+      disabled: choice.disabled,
+      testId: `new-worker-machine-option-${choice.instanceId}`,
+    };
+  }),
+}]);
+const selectedMachineChoice = computed(() => (
+  machineChoices.value.find((choice) => choice.instanceId === targetInstanceId.value)
+  ?? teamMachineChoice(props.store, leadInstanceId.value, targetInstanceId.value, localeCode.value)
+));
+const selectedMachineLabel = computed(() => (
+  machineDisplayName(selectedMachineChoice.value, targetInstanceId.value || leadInstanceId.value, localeCode.value)
+));
+const selectedMachineBlockedReason = computed(() => {
+  if (!isRemoteTarget.value) return "";
+  const choice = selectedMachineChoice.value;
+  if (!choice) return zh.value ? "目标机器不可用。" : "The target machine is unavailable.";
+  if (choice.disabled) {
+    const reason = teamRemoteReasonText(choice.reason, localeCode.value);
+    return remoteWorkspaceErrorMessage(props.store, leadInstanceId.value, targetInstanceId.value, localeCode.value) || reason;
+  }
+  return "";
+});
+const selectedMachineReady = computed(() => {
+  if (!isRemoteTarget.value) return true;
+  const choice = selectedMachineChoice.value;
+  return Boolean(choice && !choice.disabled && choice.online && choice.supported);
+});
 const workspaceLine = computed(() => (
   zh.value ? `Lead 当前工作区：${leadWorkspaceName.value}` : `Lead's current workspace: ${leadWorkspaceName.value}`
 ));
-const workspaceHint = computed(() => (
-  zh.value
+const workspaceHint = computed(() => {
+  if (isRemoteTarget.value) {
+    return zh.value
+      ? `此 Worker 的文件和工具将在 ${selectedMachineLabel.value} 上执行。`
+      : `This Worker's files and tools run on ${selectedMachineLabel.value}.`;
+  }
+  return zh.value
     ? "新 Worker 会使用 Lead 的当前工作区，不能在这里切换工作区。"
-    : "The new Worker uses the Lead's current workspace; it cannot be changed here."
+    : "The new Worker uses the Lead's current workspace; it cannot be changed here.";
+});
+const remoteWorkspaceOptions = computed(() => [{
+  options: remoteWorkspaces.value.map((workspace) => ({
+    value: workspace.id,
+    label: workspace.name || workspace.id,
+    testId: "new-worker-workspace-option",
+  })),
+}]);
+const selectedRemoteWorkspace = computed(() => (
+  remoteWorkspaces.value.find((workspace) => workspace.id === remoteWorkspaceId.value) ?? null
 ));
+const remoteWorkspaceNeedsChoice = computed(() => (
+  isRemoteTarget.value
+  && !remoteWorkspacesLoading.value
+  && !remoteWorkspacesError.value
+  && !restoredWorkspaceMissing.value
+  && remoteWorkspaces.value.length > 1
+  && !selectedRemoteWorkspace.value
+));
+const remoteWorkspaceEmpty = computed(() => (
+  isRemoteTarget.value
+  && !remoteWorkspacesLoading.value
+  && !remoteWorkspacesError.value
+  && remoteWorkspaces.value.length === 0
+));
+const remoteTargetBlocked = computed(() => {
+  if (!isRemoteTarget.value) return false;
+  if (!multiMachineEnabled.value) return true;
+  if (selectedMachineBlockedReason.value) return true;
+  if (loadingAgents.value || loadingModels.value || remoteWorkspacesLoading.value) return true;
+  if (remoteAgentsError.value || remoteWorkspacesError.value) return true;
+  if (remoteWorkspaceEmpty.value) return true;
+  if (restoredWorkspaceMissing.value) return true;
+  return !selectedRemoteWorkspace.value;
+});
+const canSubmitWorker = computed(() => !remoteTargetBlocked.value);
 
 const mergedTemplates = computed(() => mergeRoleTemplates(localeCode.value, serverTemplates.value));
 const allTemplates = computed(() => mergedTemplates.value.all);
@@ -260,6 +362,8 @@ function snapshotDraft(): TeamWorkerDraft {
     effort: effort.value,
     permissionMode: permissionMode.value,
     advancedOpen: advancedOpen.value,
+    targetInstanceId: targetInstanceId.value || leadInstanceId.value,
+    remoteWorkspaceId: isRemoteTarget.value ? (pendingDraftWorkspaceId || remoteWorkspaceId.value) : "",
   };
 }
 
@@ -282,8 +386,15 @@ function agentForRolePrefs(prefs: TeamRolePrefs): string {
   return remembered || agent.value.trim();
 }
 
+function readPrefsForTarget(roleId: string, target = targetInstanceId.value || leadInstanceId.value): TeamRolePrefs {
+  const scoped = readTeamRolePrefs(roleId, target);
+  if (Object.keys(scoped).length > 0 || !target || target !== leadInstanceId.value) return scoped;
+  // Legacy phase-1 records live under the bare role key for the local machine.
+  return readTeamRolePrefs(roleId);
+}
+
 function restoreRoleMemory(roleId: string): void {
-  const prefs = readTeamRolePrefs(roleId);
+  const prefs = readPrefsForTarget(roleId);
   const epoch = ++roleMemoryEpoch;
   const nextAgent = agentForRolePrefs(prefs);
   const applyFields = (): void => {
@@ -312,7 +423,8 @@ function resetPermissionToDefault(): void {
   if (submitting.value || selectedReadOnly.value) return;
   permissionMode.value = "default";
   permissionError.value = "";
-  clearRolePermissionPreference(selectedRoleId.value);
+  const target = targetInstanceId.value || leadInstanceId.value;
+  clearRolePermissionPreference(selectedRoleId.value, target, !isRemoteTarget.value);
   persistDraft();
 }
 
@@ -696,26 +808,83 @@ async function undoAction(): Promise<void> {
 async function loadWorkspaces(): Promise<void> {
   if (!props.scope) return;
   const scope = props.scope;
+  const target = targetInstanceId.value || scope.instanceId;
+  const remote = target !== scope.instanceId;
+  const epoch = ++workspaceEpoch;
   loadingWorkspaces.value = true;
+  if (remote) {
+    remoteWorkspacesLoading.value = true;
+    remoteWorkspacesError.value = "";
+    restoredWorkspaceMissing.value = false;
+    remoteWorkspaces.value = [];
+    remoteWorkspaceId.value = "";
+  } else {
+    remoteWorkspacesLoading.value = false;
+    remoteWorkspacesError.value = "";
+    remoteWorkspaces.value = [];
+    remoteWorkspaceId.value = "";
+  }
   try {
+    if (remote) {
+      const choice = machineChoices.value.find((entry) => entry.instanceId === target);
+      if (!multiMachineEnabled.value || !choice || choice.disabled) {
+        remoteWorkspaces.value = [];
+        remoteWorkspaceId.value = "";
+        remoteWorkspacesError.value = "";
+        return;
+      }
+    }
     if (typeof props.store.loadInstanceWorkspaces === "function") {
       const workspaces = await props.store.loadInstanceWorkspaces(
         scope.instanceId,
-        typeof props.store.executionInstanceIdFor === "function"
-          ? props.store.executionInstanceIdFor(scope)
-          : scope.instanceId,
+        remote
+          ? target
+          : (typeof props.store.executionInstanceIdFor === "function"
+            ? props.store.executionInstanceIdFor(scope)
+            : scope.instanceId),
       );
-      if (disposed) return;
-      const map: Record<string, string> = {};
-      for (const workspace of workspaces ?? []) {
-        if (workspace && typeof workspace.id === "string") map[workspace.id] = workspace.name || workspace.id;
+      if (disposed || epoch !== workspaceEpoch || (targetInstanceId.value || scope.instanceId) !== target) return;
+      if (remote) {
+        const list = (workspaces ?? []).filter((workspace) => workspace && typeof workspace.id === "string" && workspace.kind !== "dedicated");
+        remoteWorkspaces.value = list;
+        if (pendingDraftWorkspaceId) {
+          if (list.some((workspace) => workspace.id === pendingDraftWorkspaceId)) {
+            const restoredId = pendingDraftWorkspaceId;
+            pendingDraftWorkspaceId = "";
+            restoredWorkspaceMissing.value = false;
+            remoteWorkspaceId.value = restoredId;
+          } else {
+            remoteWorkspaceId.value = "";
+            restoredWorkspaceMissing.value = true;
+          }
+        } else {
+          remoteWorkspaceId.value = resolveRemoteWorkspaceSelection(list, {
+            id: leadWorkspaceId.value,
+            name: leadWorkspaceId.value ? leadWorkspaceName.value : "",
+          });
+        }
+      } else {
+        const map: Record<string, string> = {};
+        for (const workspace of workspaces ?? []) {
+          if (workspace && typeof workspace.id === "string") map[workspace.id] = workspace.name || workspace.id;
+        }
+        workspaceNames.value = map;
       }
-      workspaceNames.value = map;
     }
-  } catch {
-    // Workspace display is informational; the lead thread still owns the real workspace.
+  } catch (cause) {
+    if (disposed || epoch !== workspaceEpoch) return;
+    if (remote) {
+      remoteWorkspaces.value = [];
+      remoteWorkspaceId.value = "";
+      restoredWorkspaceMissing.value = false;
+      remoteWorkspacesError.value = teamRoleErrorText(cause, localeCode.value, tr("remote.workspaceLoadFailed"));
+    }
+    // Local workspace display is informational; the lead thread still owns the real workspace.
   } finally {
-    if (!disposed) loadingWorkspaces.value = false;
+    if (!disposed && epoch === workspaceEpoch) {
+      loadingWorkspaces.value = false;
+      if (remote) remoteWorkspacesLoading.value = false;
+    }
   }
 }
 
@@ -725,18 +894,30 @@ async function loadModelsFor(agentName: string): Promise<void> {
     effortOptions.value = [];
     return;
   }
+  const scope = props.scope;
+  const target = targetInstanceId.value || scope.instanceId;
+  const remote = target !== scope.instanceId;
+  if (remote && !remoteWorkspaceId.value) {
+    modelOptions.value = [];
+    effortOptions.value = [];
+    loadingModels.value = false;
+    return;
+  }
   const epoch = ++modelEpoch;
-  const instanceId = props.scope.instanceId;
-  const executionId = typeof props.store.executionInstanceIdFor === "function"
-    ? props.store.executionInstanceIdFor(props.scope)
-    : instanceId;
-  const workspace = leadWorkspaceId.value;
+  const instanceId = scope.instanceId;
+  const executionId = remote
+    ? target
+    : (typeof props.store.executionInstanceIdFor === "function"
+      ? props.store.executionInstanceIdFor(scope)
+      : instanceId);
+  const workspace = remote ? remoteWorkspaceId.value : leadWorkspaceId.value;
   loadingModels.value = true;
   try {
     const cachedModels = typeof props.store.cachedModelsFor === "function"
       ? props.store.cachedModelsFor(executionId, agentName, workspace || undefined)
       : undefined;
     if (cachedModels?.length) modelOptions.value = cachedModels;
+    else if (remote) modelOptions.value = [];
     const cachedCap = typeof props.store.cachedCapabilitiesFor === "function"
       ? props.store.cachedCapabilitiesFor(executionId, agentName, workspace || undefined)
       : undefined;
@@ -768,47 +949,75 @@ async function loadModelsFor(agentName: string): Promise<void> {
 async function loadAgents(): Promise<void> {
   if (!props.scope) return;
   const scope = props.scope;
+  const target = targetInstanceId.value || scope.instanceId;
+  const remote = target !== scope.instanceId;
   const roleId = selectedRoleId.value;
-  const rolePrefs = readTeamRolePrefs(roleId);
+  const rolePrefs = readPrefsForTarget(roleId, target);
   const epoch = ++agentEpoch;
   loadingAgents.value = true;
+  remoteAgentsError.value = "";
+  if (remote) {
+    // Never present the previous/local machine's roster as the remote roster.
+    agentOptions.value = [];
+    modelOptions.value = [];
+    effortOptions.value = [];
+  }
   try {
+    if (remote) {
+      const choice = machineChoices.value.find((entry) => entry.instanceId === target);
+      if (!multiMachineEnabled.value || !choice || choice.disabled) {
+        agentOptions.value = [];
+        modelOptions.value = [];
+        effortOptions.value = [];
+        remoteAgentsError.value = "";
+        agentInitSuppress = false;
+        return;
+      }
+    }
     const agents = typeof props.store.loadRemoteAgents === "function"
-      ? await props.store.loadRemoteAgents(scope.instanceId)
+      ? await props.store.loadRemoteAgents(target)
       : [];
-    if (disposed || epoch !== agentEpoch) return;
+    if (disposed || epoch !== agentEpoch || (targetInstanceId.value || scope.instanceId) !== target) return;
     agentOptions.value = (agents ?? []) as AgentOption[];
     const names = new Set(agentOptions.value.map((entry) => entry.name));
     const activePrefs = selectedRoleId.value === roleId
       ? rolePrefs
-      : readTeamRolePrefs(selectedRoleId.value);
+      : readPrefsForTarget(selectedRoleId.value, target);
     const previousAgent = agent.value;
-    agentInitSuppress = true;
     if (!agent.value.trim() || (names.size > 0 && !names.has(agent.value))) {
       const remembered = activePrefs.agent?.trim() ?? "";
       const firstConfigured = agentOptions.value.find((entry) => entry.configured === true)?.name;
+      agentInitSuppress = true;
       agent.value = remembered && names.has(remembered)
         ? remembered
         : firstConfigured ?? agentOptions.value[0]?.name ?? "";
+      void nextTick(() => { agentInitSuppress = false; });
     }
-    agentInitSuppress = false;
-    if (!initializedDraft && previousAgent.trim() && previousAgent !== agent.value) {
+    const useMemory = !initializedDraft || targetSwitchApplying;
+    const draftAgentChanged = Boolean(initializedDraft) && previousAgent !== agent.value;
+    if ((useMemory || (remote && draftAgentChanged)) && previousAgent !== agent.value) {
       model.value = "";
       effort.value = "";
     }
     await loadModelsFor(agent.value);
-    if (disposed) return;
-    if (!initializedDraft) {
+    if (disposed || epoch !== agentEpoch) return;
+    if (useMemory) {
       if (!model.value && activePrefs.model && (!activePrefs.agent || activePrefs.agent === agent.value)) model.value = activePrefs.model;
       if (!effort.value && activePrefs.effort && (!activePrefs.agent || activePrefs.agent === agent.value)) effort.value = activePrefs.effort;
     }
-  } catch {
+  } catch (cause) {
     if (!disposed && epoch === agentEpoch) {
       agentOptions.value = [];
       agentInitSuppress = false;
+      if (remote) {
+        remoteAgentsError.value = teamRoleErrorText(cause, localeCode.value, tr("remote.agentsLoadFailed"));
+      }
     }
   } finally {
-    if (!disposed && epoch === agentEpoch) loadingAgents.value = false;
+    if (!disposed && epoch === agentEpoch) {
+      loadingAgents.value = false;
+      if (targetSwitchApplying) targetSwitchApplying = false;
+    }
   }
 }
 
@@ -835,6 +1044,157 @@ watch(advancedOpen, persistDraft);
 watch(() => props.members.map((member) => member.label).join("\u0000"), () => {
   labelError.value = "";
 });
+
+function clearTargetLists(): void {
+  agentOptions.value = [];
+  modelOptions.value = [];
+  effortOptions.value = [];
+  remoteWorkspaces.value = [];
+  remoteWorkspaceId.value = "";
+  remoteWorkspacesError.value = "";
+  remoteAgentsError.value = "";
+  loadingAgents.value = false;
+  loadingModels.value = false;
+  remoteWorkspacesLoading.value = false;
+}
+
+function resetTargetState(next: string): void {
+  if (!props.scope) return;
+  if (next !== hydratingDraftTarget) {
+    pendingDraftWorkspaceId = "";
+    restoredWorkspaceMissing.value = false;
+  }
+  roleMemoryEpoch += 1;
+  modelEpoch += 1;
+  agentEpoch += 1;
+  workspaceEpoch += 1;
+  const prefs = readPrefsForTarget(selectedRoleId.value, next);
+  agentInitSuppress = true;
+  clearTargetLists();
+  loadingWorkspaces.value = false;
+  agent.value = "";
+  model.value = "";
+  effort.value = "";
+  permissionMode.value = prefs.permissionMode ?? "default";
+  permissionError.value = "";
+  error.value = "";
+  labelError.value = "";
+  void nextTick(() => { agentInitSuppress = false; });
+  targetSwitchApplying = true;
+  if (next !== leadInstanceId.value) advancedOpen.value = true;
+  persistDraft();
+  const choice = machineChoices.value.find((entry) => entry.instanceId === next);
+  if (next !== leadInstanceId.value && choice?.disabled) {
+    targetSwitchApplying = false;
+    return;
+  }
+  void (async () => {
+    await Promise.allSettled([loadWorkspaces(), loadAgents()]);
+    if (disposed) return;
+    if (targetInstanceId.value === next) targetSwitchApplying = false;
+  })();
+}
+
+async function loadHydratedDraftTarget(): Promise<void> {
+  if (!props.scope) return;
+  const target = targetInstanceId.value || leadInstanceId.value;
+  if (target !== leadInstanceId.value) {
+    if (!multiMachineEnabled.value) return;
+    const choice = machineChoices.value.find((entry) => entry.instanceId === target);
+    if (!choice || choice.disabled) return;
+  }
+  await Promise.allSettled([loadWorkspaces(), loadAgents()]);
+}
+
+watch(multiMachineEnabled, (enabled, previous) => {
+  if (!props.scope) return;
+  if (!enabled) {
+    if (isRemoteTarget.value) {
+      const hydratingSelectedTarget = Boolean(hydratingDraftTarget && hydratingDraftTarget === targetInstanceId.value);
+      const preservedDraftWorkspace = hydratingSelectedTarget ? remoteWorkspaceId.value : "";
+      roleMemoryEpoch += 1;
+      modelEpoch += 1;
+      agentEpoch += 1;
+      workspaceEpoch += 1;
+      targetSwitchApplying = false;
+      clearTargetLists();
+      loadingWorkspaces.value = false;
+      restoredWorkspaceMissing.value = false;
+      if (hydratingSelectedTarget) {
+        if (preservedDraftWorkspace) pendingDraftWorkspaceId = preservedDraftWorkspace;
+        return;
+      }
+      agentInitSuppress = true;
+      agent.value = "";
+      model.value = "";
+      effort.value = "";
+      void nextTick(() => { agentInitSuppress = false; });
+    }
+    return;
+  }
+  if (previous === false && isRemoteTarget.value) {
+    if (initialDraftHydrationInProgress) return;
+    if (hydratingDraftTarget && hydratingDraftTarget === targetInstanceId.value) {
+      void loadHydratedDraftTarget();
+      return;
+    }
+    resetTargetState(targetInstanceId.value || leadInstanceId.value);
+  }
+});
+
+watch(() => props.scope?.instanceId, (next, previous) => {
+  if (!next || next === previous) return;
+  if (targetInstanceId.value !== next) targetInstanceId.value = next;
+});
+
+watch(targetInstanceId, (next, previous) => {
+  if (!props.scope || next === previous) return;
+  if (skipTargetResetFor && skipTargetResetFor === next) {
+    skipTargetResetFor = "";
+    return;
+  }
+  if (next !== hydratingDraftTarget) {
+    hydratingDraftTarget = "";
+    pendingDraftWorkspaceId = "";
+    restoredWorkspaceMissing.value = false;
+  }
+  resetTargetState(next);
+});
+
+watch(selectedMachineReady, (ready, previous) => {
+  if (!ready || previous !== false || !props.scope || !isRemoteTarget.value) return;
+  if (hydratingDraftTarget && hydratingDraftTarget === targetInstanceId.value) {
+    void loadHydratedDraftTarget();
+    return;
+  }
+  void Promise.allSettled([loadWorkspaces(), loadAgents()]);
+});
+
+watch(remoteWorkspaceId, (value, previous) => {
+  if (value === previous) return;
+  if (value && pendingDraftWorkspaceId && value !== pendingDraftWorkspaceId) {
+    pendingDraftWorkspaceId = "";
+    restoredWorkspaceMissing.value = false;
+  } else if (value && restoredWorkspaceMissing.value) {
+    restoredWorkspaceMissing.value = false;
+  }
+  if (isRemoteTarget.value) {
+    modelOptions.value = [];
+    effortOptions.value = [];
+    void loadModelsFor(agent.value);
+  }
+  persistDraft();
+});
+
+function retryRemoteWorkspaces(): void {
+  if (!props.scope || remoteWorkspacesLoading.value) return;
+  void loadWorkspaces();
+}
+
+function retryRemoteAgents(): void {
+  if (!props.scope || loadingAgents.value) return;
+  void loadAgents();
+}
 
 function onScrimClick(): void {
   requestClose();
@@ -898,6 +1258,38 @@ async function submit(): Promise<void> {
   error.value = "";
   labelError.value = "";
   permissionError.value = "";
+  if (isRemoteTarget.value) {
+    if (!multiMachineEnabled.value) {
+      error.value = zh.value ? "目标机器不可用，无法创建远端 Worker。" : "The target machine is unavailable; the remote Worker cannot be created.";
+      return;
+    }
+    if (selectedMachineBlockedReason.value) {
+      error.value = selectedMachineBlockedReason.value;
+      return;
+    }
+    if (remoteAgentsError.value) {
+      error.value = remoteAgentsError.value;
+      return;
+    }
+    if (remoteWorkspacesError.value) {
+      error.value = remoteWorkspacesError.value;
+      return;
+    }
+    if (remoteWorkspaceEmpty.value) {
+      error.value = tr("remote.noWorkspace");
+      return;
+    }
+    if (restoredWorkspaceMissing.value) {
+      error.value = tr("remote.workspaceMissing");
+      advancedOpen.value = true;
+      return;
+    }
+    if (!selectedRemoteWorkspace.value) {
+      error.value = tr("remote.workspaceChoose");
+      advancedOpen.value = true;
+      return;
+    }
+  }
   if (!isFree.value) {
     const exists = allTemplates.value.some((template) => template.id === selectedRoleId.value);
     if (!exists) {
@@ -932,9 +1324,16 @@ async function submit(): Promise<void> {
   const trimmedAgent = agent.value.trim();
   const trimmedModel = model.value.trim();
   const trimmedEffort = effort.value.trim();
+  const remoteFields = isRemoteTarget.value
+    ? {
+        memberInstanceId: targetInstanceId.value,
+        workspaceId: remoteWorkspaceId.value,
+      }
+    : {};
   const basePayload = {
     instanceId: props.scope.instanceId,
     leadThreadId: props.scope.threadId,
+    ...remoteFields,
     label,
     ...(trimmedAgent ? { agent: trimmedAgent } : {}),
     ...(trimmedModel ? { model: trimmedModel } : {}),
@@ -952,8 +1351,12 @@ async function submit(): Promise<void> {
     const result = await createTeamMember(props.store, { ...basePayload, requestId });
     if (disposed) return;
     const member = result.member;
+    const targetInstance = member.memberInstanceId?.trim()
+      || (isRemoteTarget.value ? targetInstanceId.value : "")
+      || member.instanceId
+      || props.scope.instanceId;
     const target = {
-      instanceId: member.instanceId || props.scope.instanceId,
+      instanceId: targetInstance,
       threadId: member.memberThreadId || result.thread?.id || "",
     };
     const permissionApplied = target.threadId ? await applyPermissionMode(target, result.thread) : true;
@@ -986,6 +1389,8 @@ async function submit(): Promise<void> {
       agent: agent.value.trim(),
       model: model.value.trim(),
       effort: effort.value.trim(),
+      instanceId: targetInstanceId.value || props.scope.instanceId,
+      legacy: !isRemoteTarget.value,
       ...(rememberedPermission ? { permissionMode: rememberedPermission } : {}),
     });
     clearTeamWorkerDraft(scopeKeyValue.value);
@@ -1039,6 +1444,17 @@ onMounted(async () => {
     effort.value = initializedDraft.effort ?? "";
     permissionMode.value = initializedDraft.permissionMode ?? "default";
     advancedOpen.value = initializedDraft.advancedOpen === true;
+    const draftTarget = (initializedDraft.targetInstanceId ?? "").trim();
+    if (draftTarget && draftTarget !== leadInstanceId.value) {
+      hydratingDraftTarget = draftTarget;
+      pendingDraftWorkspaceId = (initializedDraft.remoteWorkspaceId ?? "").trim();
+      restoredWorkspaceMissing.value = false;
+      advancedOpen.value = true;
+      if (targetInstanceId.value !== draftTarget) {
+        skipTargetResetFor = draftTarget;
+        targetInstanceId.value = draftTarget;
+      }
+    }
   } else {
     const remembered = prefs.lastRoleId ?? "developer";
     const hidden = new Set(hiddenIds.value);
@@ -1049,7 +1465,7 @@ onMounted(async () => {
         ? (hidden.has(remembered) ? firstVisible : remembered)
         : remembered;
     selectedRoleId.value = initial;
-    const rolePrefs = readTeamRolePrefs(initial);
+    const rolePrefs = readPrefsForTarget(initial);
     task.value = defaultTaskForRole(initial, localeCode.value);
     labelInput.value = "";
     agent.value = rolePrefs.agent ?? "";
@@ -1066,6 +1482,23 @@ onMounted(async () => {
   });
   document.addEventListener("keydown", onDocumentKeydown);
   window.addEventListener("keydown", onDocumentKeydown);
+  const hostReady = (async () => {
+    try {
+      await props.store.ensureHostMode?.();
+    } catch {
+      // Host mode stays unconfirmed; device UI remains hidden.
+    }
+    if (disposed || props.store.isConfirmedRelay?.() !== true) return;
+    if (typeof props.store.loadRemoteInstances === "function") {
+      try {
+        await props.store.loadRemoteInstances(true);
+      } catch {
+        // A failed discovery leaves single-machine mode; creation still works locally.
+      }
+    }
+  })();
+  const hydratingRemoteDraft = Boolean(hydratingDraftTarget);
+  if (!hydratingRemoteDraft) void hostReady;
   if (isMobile.value) {
     // The modal layer still traps focus but must never open the keyboard on arrival.
     void nextTick(() => {
@@ -1074,7 +1507,15 @@ onMounted(async () => {
       }
     });
   }
-  await Promise.all([refreshTemplates(), loadWorkspaces(), loadAgents()]);
+  if (hydratingRemoteDraft) {
+    initialDraftHydrationInProgress = true;
+    await hostReady;
+    initialDraftHydrationInProgress = false;
+    if (disposed) return;
+    await Promise.all([refreshTemplates(), loadHydratedDraftTarget()]);
+  } else {
+    await Promise.all([refreshTemplates(), loadWorkspaces(), loadAgents()]);
+  }
   if (!disposed) {
     // A remembered/deleted role may only be known after the template list arrives.
     if (!orderedChips.value.some((chip) => chip.id === selectedRoleId.value)) {
@@ -1105,6 +1546,7 @@ useModalA11y(dialogEl, requestClose, {
 });
 
 onBeforeUnmount(() => {
+  persistDraft();
   disposed = true;
   templateEpoch += 1;
   modelEpoch += 1;
@@ -1129,7 +1571,7 @@ onBeforeUnmount(() => {
         aria-modal="true"
         aria-labelledby="new-worker-title"
         data-test="new-worker-panel"
-        :aria-busy="submitting ? 'true' : undefined"
+        :aria-busy="submitting || (isRemoteTarget && (loadingAgents || remoteWorkspacesLoading || loadingModels)) ? 'true' : undefined"
         tabindex="-1"
       >
         <header class="nw-header">
@@ -1335,6 +1777,42 @@ onBeforeUnmount(() => {
                 <ChevronDown :size="15" :class="{ 'is-open': advancedOpen }" aria-hidden="true" />
                 <span>{{ tr("advanced") }}</span>
               </button>
+              <div
+                v-if="multiMachineEnabled"
+                class="nw-machine"
+                :class="{ 'is-summary': !advancedOpen }"
+                data-test="new-worker-machine-field"
+                :aria-busy="isRemoteTarget && (loadingAgents || remoteWorkspacesLoading || loadingModels) ? 'true' : undefined"
+              >
+                <span class="nw-machine-label">
+                  <Monitor :size="14" aria-hidden="true" />
+                  <span>{{ tr("remote.runsOn") }}</span>
+                </span>
+                <SelectMenu
+                  v-model="targetInstanceId"
+                  :groups="machineOptions"
+                  :disabled="submitting"
+                  data-test="new-worker-machine"
+                  :aria-label="tr('remote.runsOn')"
+                  :locale="localeCode"
+                />
+                <p v-if="selectedMachineBlockedReason" class="nw-error" role="alert" data-test="new-worker-machine-error">
+                  <WifiOff v-if="selectedMachineChoice?.reason === 'offline'" :size="13" aria-hidden="true" />
+                  <span>{{ selectedMachineBlockedReason }}</span>
+                </p>
+              </div>
+              <p
+                v-if="isRemoteTarget && multiMachineEnabled && (loadingAgents || remoteWorkspacesLoading)"
+                class="nw-note nw-remote-loading"
+                role="status"
+                data-test="new-worker-remote-loading"
+              >{{ tr("remote.loadingRemote") }}</p>
+              <p
+                v-if="isRemoteTarget && !multiMachineEnabled"
+                class="nw-error"
+                role="alert"
+                data-test="new-worker-remote-unavailable"
+              >{{ zh ? "目标机器当前不可用，无法创建远端 Worker。" : "The target machine is currently unavailable; the remote Worker cannot be created." }}</p>
               <div v-if="advancedOpen" id="nw-advanced-panel" class="nw-advanced-body" data-test="new-worker-advanced">
                 <label class="nw-field">
                   <span>{{ tr("memberName") }}</span>
@@ -1349,7 +1827,69 @@ onBeforeUnmount(() => {
                   />
                 </label>
                 <p v-if="labelError" class="nw-error" role="alert" data-test="new-worker-name-error">{{ labelError }}</p>
-                <div class="nw-workspace" data-test="new-worker-workspace">
+                <template v-if="isRemoteTarget && multiMachineEnabled && !selectedMachineBlockedReason">
+                  <div class="nw-field nw-remote-workspace" data-test="new-worker-workspace-field">
+                    <span>{{ tr("remote.workspaceLabel") }} · {{ selectedMachineLabel }}</span>
+                    <p
+                      v-if="remoteWorkspacesLoading"
+                      class="nw-note"
+                      role="status"
+                      data-test="new-worker-workspace-loading"
+                    >{{ tr("remote.workspaceLoading") }}</p>
+                    <template v-else-if="remoteWorkspacesError">
+                      <p class="nw-error" role="alert" data-test="new-worker-workspace-error">
+                        <span>{{ remoteWorkspacesError }}</span>
+                        <button
+                          type="button"
+                          class="nw-link"
+                          data-test="new-worker-workspace-retry"
+                          :disabled="submitting"
+                          @click="retryRemoteWorkspaces"
+                        >{{ tr("retry") }}</button>
+                      </p>
+                    </template>
+                    <p
+                      v-else-if="remoteWorkspaceEmpty"
+                      class="nw-error"
+                      role="alert"
+                      data-test="new-worker-workspace-empty"
+                    >{{ tr("remote.noWorkspace") }}</p>
+                    <template v-else>
+                      <SelectMenu
+                        v-model="remoteWorkspaceId"
+                        :groups="remoteWorkspaceOptions"
+                        :disabled="submitting"
+                        data-test="new-worker-workspace-select"
+                        :aria-label="tr('remote.workspaceLabel')"
+                        :locale="localeCode"
+                      />
+                      <p
+                        v-if="restoredWorkspaceMissing"
+                        class="nw-error"
+                        role="alert"
+                        data-test="new-worker-workspace-missing"
+                      >{{ tr("remote.workspaceMissing") }}</p>
+                      <p
+                        v-else-if="remoteWorkspaceNeedsChoice"
+                        class="nw-note is-error"
+                        role="status"
+                        data-test="new-worker-workspace-choose"
+                      >{{ tr("remote.workspaceChoose") }}</p>
+                    </template>
+                    <small data-test="new-worker-remote-hint">{{ workspaceHint }}</small>
+                  </div>
+                  <p v-if="remoteAgentsError" class="nw-error" role="alert" data-test="new-worker-agents-error">
+                    <span>{{ remoteAgentsError }}</span>
+                    <button
+                      type="button"
+                      class="nw-link"
+                      data-test="new-worker-agents-retry"
+                      :disabled="submitting"
+                      @click="retryRemoteAgents"
+                    >{{ tr("retry") }}</button>
+                  </p>
+                </template>
+                <div v-else-if="!isRemoteTarget" class="nw-workspace" data-test="new-worker-workspace">
                   <span>{{ workspaceLine }}</span>
                   <small>{{ workspaceHint }}</small>
                 </div>
@@ -1460,7 +2000,7 @@ onBeforeUnmount(() => {
               type="button"
               class="nw-button is-primary nw-create"
               data-test="new-worker-create"
-              :disabled="submitting || editorSaving || !scope"
+              :disabled="submitting || editorSaving || !scope || !canSubmitWorker"
               :aria-busy="submitting ? 'true' : undefined"
               @click="submit"
             >
@@ -1689,6 +2229,40 @@ onBeforeUnmount(() => {
 }
 .nw-workspace span { overflow-wrap: anywhere; }
 .nw-workspace small { color: var(--fg-muted); font-size: 0.6875rem; }
+.nw-machine {
+  display: grid;
+  min-width: 0;
+  gap: 0.375rem;
+  padding: 0.5625rem 0.625rem;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-input);
+  background: var(--surface);
+}
+.nw-machine.is-summary { padding: 0.5rem 0.625rem; }
+.nw-machine-label {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.3125rem;
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+.nw-machine-label svg { flex: none; }
+.nw-machine .nw-error { display: flex; align-items: flex-start; gap: 0.3125rem; }
+.nw-machine .nw-error svg { flex: none; margin-top: 0.0625rem; }
+.nw-remote-workspace {
+  display: grid;
+  min-width: 0;
+  gap: 0.375rem;
+  padding: 0.5625rem 0.625rem;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-input);
+  background: var(--surface);
+}
+.nw-remote-workspace small { color: var(--fg-muted); font-size: 0.6875rem; line-height: 1.45; }
+.nw-remote-loading { display: flex; align-items: center; gap: 0.375rem; }
+.nw-error .nw-link { margin-left: 0.25rem; }
 .nw-check { display: flex; min-height: 2rem; align-items: center; gap: 0.5rem; color: var(--fg); font-size: 0.75rem; cursor: pointer; }
 .nw-check input { width: 1rem; height: 1rem; accent-color: var(--accent); }
 .nw-editor {
@@ -1871,6 +2445,11 @@ onBeforeUnmount(() => {
   .nw-field input { height: 44px; }
   .nw-create { min-height: 48px; width: 100%; }
   .nw-footer-actions { justify-content: stretch; }
+  .nw-machine :deep([data-test="new-worker-machine"]),
+  .nw-remote-workspace :deep([data-test="new-worker-workspace-select"]) { min-height: 44px; }
+  .nw-machine .nw-link,
+  .nw-remote-workspace .nw-link,
+  .nw-close .nw-link { min-height: 44px; }
   :deep(.perm-trigger) { width: 44px; height: 44px; }
   :deep(.nw-control input) { height: 44px; min-height: 44px; }
   :deep(.nw-control [data-test="new-worker-effort"]) { height: 44px; min-height: 44px; }
@@ -1915,6 +2494,8 @@ onBeforeUnmount(() => {
   .nw-icon-button { width: 44px; height: 44px; }
   .nw-chip-add { width: 44px; }
   .nw-create { min-height: 48px; }
+  .nw-machine :deep([data-test="new-worker-machine"]),
+  .nw-remote-workspace :deep([data-test="new-worker-workspace-select"]) { min-height: 44px; }
   :deep(.perm-trigger) { width: 44px; height: 44px; }
   :deep(.nw-control input) { height: 44px; min-height: 44px; }
   :deep(.nw-control [data-test="new-worker-effort"]) { height: 44px; min-height: 44px; }
