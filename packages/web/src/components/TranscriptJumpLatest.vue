@@ -3,7 +3,10 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { ArrowDown } from "lucide-vue-next";
 
-const props = defineProps<{ visible: boolean; unread?: number; locale?: string }>();
+const props = withDefaults(
+  defineProps<{ visible: boolean; unread?: number; locale?: string; scrimVisible?: boolean }>(),
+  { scrimVisible: undefined },
+);
 const emit = defineEmits<{ jump: []; "pointer-enter": []; "pointer-leave": []; focus: []; blur: [] }>();
 const { locale: i18nLocale } = useI18n();
 
@@ -13,6 +16,10 @@ function copy(en: string, zhText: string): string {
 }
 
 const unread = computed(() => Math.max(0, Math.floor(props.unread ?? 0)));
+/** The scrim belongs to how far the reader is from the bottom, not to the
+ *  disc's 2s reading-intent lifecycle. Standalone callers keep the old
+ *  `visible` coupling when they do not pass `scrimVisible`. */
+const showScrim = computed(() => props.scrimVisible ?? props.visible);
 const countText = computed(() => unread.value >= 100 ? "99+" : String(unread.value));
 const ariaLabel = computed(() => unread.value
   ? (zh.value ? `${unread.value} 条新消息 · 回到底部` : `${unread.value} new message${unread.value === 1 ? "" : "s"} · Back to bottom`)
@@ -53,7 +60,7 @@ onBeforeUnmount(() => {
 
 <template>
   <Transition name="ui-fade">
-    <div v-if="visible" class="jump-scrim" aria-hidden="true" />
+    <div v-if="showScrim" class="jump-scrim" aria-hidden="true" />
   </Transition>
   <Transition name="ui-float">
     <button
