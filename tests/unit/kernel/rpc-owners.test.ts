@@ -37,6 +37,11 @@ const OFFICIAL_PREFIXES = [
   { id: "plugin-seamless-switch", rpcPrefixes: ["plugin.seamless_switch."] },
   { id: "plugin-agent-lifecycle", rpcPrefixes: ["plugin.agent_lifecycle."] },
   { id: "plugin-desktop-stream", rpcPrefixes: ["plugin.desktop_stream."] },
+  { id: "plugin-files", rpcPrefixes: ["files."] },
+  { id: "plugin-terminal", rpcPrefixes: ["terminal."] },
+  { id: "plugin-desktop", rpcPrefixes: ["desktop."] },
+  { id: "plugin-workspaces", rpcPrefixes: ["workspaces."] },
+  { id: "plugin-remote", rpcPrefixes: ["remote."] },
 ];
 
 describe("core RPC ownership", () => {
@@ -72,13 +77,23 @@ describe("core RPC ownership", () => {
     ])).toThrow(/both claim RPC prefix "plugin\.files\."/);
   });
 
-  test("block owners name the domain Wave 2 will move, and kernel owners stay primitives", () => {
+  test("plugin owners name the Wave 2A domains, block:team remains for Wave 2B, and kernel owners stay primitives", () => {
     const owners = Object.values(RPC_OWNERS) as CoreRpcOwner[];
-    expect(owners.every((owner) => owner.startsWith("kernel:") || owner.startsWith("block:"))).toBe(true);
-    // The four capability domains that already have a real block behind them.
-    for (const rpc of ["files.read", "terminal.open", "desktop.open", "team.members.list"] as const) {
-      expect(RPC_OWNERS[rpc].startsWith("block:")).toBe(true);
+    expect(owners.every((owner) => owner.startsWith("kernel:") || owner.startsWith("plugin:") || owner.startsWith("block:"))).toBe(true);
+    // Wave 2A moved the five capability domains to first-class official plugins.
+    const moved = {
+      "files.read": "plugin:plugin-files",
+      "terminal.open": "plugin:plugin-terminal",
+      "desktop.open": "plugin:plugin-desktop",
+      "workspaces.list": "plugin:plugin-workspaces",
+      "remote.instances.list": "plugin:plugin-remote",
+    } as const;
+    for (const [rpc, owner] of Object.entries(moved)) {
+      expect(RPC_OWNERS[rpc as CoreRpcName]).toBe(owner);
     }
+    // Team stays a kernel block until Wave 2B (DEV-020).
+    expect(RPC_OWNERS["team.members.list"]).toBe("block:team");
+    expect(owners.filter((owner) => owner.startsWith("block:"))).toHaveLength(9);
     // Conversation state never leaves the microkernel.
     for (const rpc of ["threads.get", "turns.send", "interactions.respond", "plugins.set"] as const) {
       expect(RPC_OWNERS[rpc].startsWith("kernel:")).toBe(true);

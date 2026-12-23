@@ -19,7 +19,7 @@ import type { RuntimeServiceOptions } from "./runtime-service";
 import { AutoUpdateService, autoUpdateResultFilePath, type AutoUpdateServiceDeps } from "../updater/auto-update-service.js";
 import { Context, type XacpxKernel } from "./context";
 import { createXacpxKernel } from "./index";
-import { installBuiltinBlocks } from "./plugins/index";
+import { installBuiltinBlocks, officialCapabilityBlockDefinitions } from "./plugins/index";
 import {
   BUILTIN_PLUGIN_STATE_FILE,
   loadBuiltinPluginState,
@@ -41,6 +41,8 @@ import {
   OFFICIAL_DEFAULT_DISABLED_PLUGINS,
   buildOfficialPluginDefinitions,
   officialDefaultEnableOrder,
+  resolveOfficialPluginSelection,
+  type OfficialPluginsSelection,
 } from "./presets.js";
 import { McpPlugin } from "./plugins/mcp-plugin";
 import { pluginMarket, type PluginMarketApi, type PluginMarketPluginOptions } from "./plugins/market-plugin";
@@ -87,6 +89,13 @@ export interface BootXacpxKernelOptions {
   remote?: RemotePortHost;
   settings?: SettingsStore;
   plugins?: readonly KernelPluginDefinition[];
+  /**
+   * Which official plugins to register/enable. Omitted (or "official") boots
+   * the full official preset — today's behavior. "minimal" / false boots the
+   * microkernel alone (E0 empty shell); a list registers exactly those ids.
+   * Scheduler keeps its lazy mount when selected. 100% backward compatible.
+   */
+  officialPlugins?: OfficialPluginsSelection;
   channels?: readonly ChannelBridgeChannel[];
   channelRuntimes?: readonly BridgeRuntime[];
   channelBridge?: Partial<Pick<ChannelBridgeOptions, "agent" | "driver" | "logger" | "turnTimeoutMs" | "maxTextChars">>;
@@ -618,11 +627,21 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           } : {}),
         }),
       });
-      for (const definition of officialPlugins) ctx.plugins.register(definition);
+      // Wave 2A selection (see BootXacpxKernelOptions.officialPlugins):
+      // omitted = full preset; minimal/false = microkernel only; a list
+      // registers exactly those ids. The five capability blocks register in
+      // stage 2 below, once their ports exist.
+      const selectedOfficialIds = resolveOfficialPluginSelection(
+        options.officialPlugins,
+        officialPlugins.map((definition) => definition.id),
+      ).register;
+      const selectedOfficial = new Set(selectedOfficialIds);
+      const stageOnePlugins = officialPlugins.filter((definition) => selectedOfficial.has(definition.id));
+      for (const definition of stageOnePlugins) ctx.plugins.register(definition);
       // Dependency-first enable order; `plugin-scheduler` stays out because it
       // mounts later (see OFFICIAL_DEFAULT_DISABLED_PLUGINS).
       const enableLater = new Set([...OFFICIAL_DEFAULT_DISABLED_PLUGINS, ...disabledOfficialPlugins]);
-      await ctx.plugins.enableMany(officialDefaultEnableOrder(officialPlugins, enableLater));
+      await ctx.plugins.enableMany(officialDefaultEnableOrder(stageOnePlugins, enableLater));
       // Without the market block, persist explicit enable/disable changes here.
       if (options.marketPlugin === false && persistBuiltinPlugins) {
         ctx.plugins.onChange(async (plugin) => {
@@ -763,8 +782,31 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       if (remoteAgentDirectory) {
         ctx.effect(() => () => remoteAgentDirectory.dispose(), "kernel-remote-agent-directory");
       }
+      // Kernel primitives stay mounted directly (runtime + settings KV).
       await installBuiltinBlocks(ctx, {
         runtime: runtimeOptions,
+        settings: settingsOptions,
+      });
+      // Wave 2A: the five capability blocks are first-class official plugins.
+      // Each carries a live getInstanceId so setInstanceId re-targets them in
+      // place; reinstalling their Fibers would close active PTY/desktop streams.
+      const capabilityBlocks = officialCapabilityBlockDefinitions({
+        files: {
+          ...filesOptions,
+          getInstanceId: () => currentInstanceId,
+        },
+        terminal: {
+          ...terminal.options,
+          getInstanceId: () => currentInstanceId,
+        },
+        desktop: {
+          ...desktopOptions,
+          getInstanceId: () => currentInstanceId,
+        },
+        workspaces: {
+          ...workspace.options,
+          getInstanceId: () => currentInstanceId,
+        },
         remote: {
           ...explicitRemote,
           localInstance: localStatus,
@@ -818,14 +860,17 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
             return [...configuredAgents, ...discoveredAgents];
           },
         },
-        workspaces: workspace.options,
-        files: filesOptions,
-        terminal: terminal.options,
-        desktop: desktopOptions,
-        settings: settingsOptions,
       });
+      const selectedCapabilityBlocks = resolveOfficialPluginSelection(
+        options.officialPlugins,
+        capabilityBlocks.map((definition) => definition.id),
+      ).register;
+      const capabilityBlockIds = new Set(selectedCapabilityBlocks);
+      const stageTwoPlugins = capabilityBlocks.filter((definition) => capabilityBlockIds.has(definition.id));
+      for (const definition of stageTwoPlugins) ctx.plugins.register(definition);
+      await ctx.plugins.enableMany(officialDefaultEnableOrder(stageTwoPlugins, enableLater));
 
-      if (schedulerOptions && !disabledOfficialPlugins.has(SCHEDULER_PLUGIN_ID)) {
+      if (schedulerOptions && selectedOfficial.has(SCHEDULER_PLUGIN_ID) && !disabledOfficialPlugins.has(SCHEDULER_PLUGIN_ID)) {
         await ctx.plugins.set(SCHEDULER_PLUGIN_ID, true);
       }
 

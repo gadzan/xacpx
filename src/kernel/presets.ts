@@ -17,6 +17,7 @@ export const OFFICIAL_DEFAULT_DISABLED_PLUGINS: ReadonlySet<string> = new Set([S
  * blocks here without touching `bootXacpxKernel`.
  */
 export interface OfficialPluginFamilies {
+  capabilityBlocks?: readonly KernelPluginDefinition[];
   scheduler?: readonly KernelPluginDefinition[];
   bot?: readonly KernelPluginDefinition[];
   capabilities?: readonly KernelPluginDefinition[];
@@ -33,6 +34,7 @@ export interface OfficialPluginFamilies {
 
 export function buildOfficialPluginDefinitions(families: OfficialPluginFamilies): KernelPluginDefinition[] {
   const definitions = [
+    ...(families.capabilityBlocks ?? []),
     ...(families.scheduler ?? []),
     ...(families.bot ?? []),
     ...(families.capabilities ?? []),
@@ -62,6 +64,29 @@ export function buildOfficialPluginDefinitions(families: OfficialPluginFamilies)
  * alone defers (`OFFICIAL_DEFAULT_DISABLED_PLUGINS`) and anything the operator
  * persisted as disabled are filtered out.
  */
+/**
+ * Which official plugins a boot registers and enables. Omitted (or `true`)
+ * means the full official preset — the only mode the daemon ships today.
+ * `false` / `"minimal"` boots the microkernel alone (E0 empty shell: no
+ * optional capability plugins, yet threads/turns/persistence work). A list
+ * registers exactly those ids (hard dependencies still resolve in topology
+ * order; scheduler keeps its lazy mount when selected). 100% backward
+ * compatible: existing callers pass nothing and get the full preset.
+ */
+export type OfficialPluginsSelection = boolean | "official" | "minimal" | readonly string[];
+
+export function resolveOfficialPluginSelection(
+  selection: OfficialPluginsSelection | undefined,
+  availableIds: readonly string[],
+): { register: string[] } {
+  if (selection === undefined || selection === true || selection === "official") {
+    return { register: [...availableIds] };
+  }
+  if (selection === false || selection === "minimal") return { register: [] };
+  const available = new Set(availableIds);
+  return { register: selection.filter((id) => available.has(id)) };
+}
+
 export function officialDefaultEnableOrder(
   definitions: readonly KernelPluginDefinition[],
   disabled: ReadonlySet<string> = OFFICIAL_DEFAULT_DISABLED_PLUGINS,

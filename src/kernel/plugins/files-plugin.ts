@@ -4,10 +4,12 @@ import { CORE_RPCS, RpcError, type JsonValue } from "@ganglion/xacpx-relay-proto
 
 import { WorkspaceFs, type WorkspaceRef } from "../ports/workspace-fs.js";
 import type { KernelPlugin } from "./shared.js";
-import { assertLocalInstance } from "./shared.js";
+import { assertLocalInstance, resolveLocalInstance } from "./shared.js";
 
 export interface FilesPluginOptions {
   localInstanceId?: string;
+  /** Resolve the current identity after relay pairing without a Fiber reinstall. */
+  getInstanceId?: () => string | undefined;
   /** The live workspace registry; the same list WorkspaceFs uses for scoping. */
   workspaces: () => readonly WorkspaceRef[];
   /** Defaults to enabled when the host does not provide a files policy. */
@@ -51,7 +53,7 @@ export const filesPlugin: KernelPlugin<FilesPluginOptions> = (ctx, options) => {
   const fs = options.fs ?? new WorkspaceFs(() => [...options.workspaces()]);
 
   ctx.rpc.register(CORE_RPCS["files.read"], async (input) => {
-    assertLocalInstance(input.instanceId, options.localInstanceId);
+    assertLocalInstance(input.instanceId, resolveLocalInstance(options));
     const { ref, rel } = locate(options, input.path);
     try {
       const file = await fs.readFile(ref.name, rel);
@@ -62,11 +64,11 @@ export const filesPlugin: KernelPlugin<FilesPluginOptions> = (ctx, options) => {
   });
 
   ctx.rpc.register(CORE_RPCS["files.write"], async (input) => {
-    assertLocalInstance(input.instanceId, options.localInstanceId);
+    assertLocalInstance(input.instanceId, resolveLocalInstance(options));
     if (options.writeEnabled === false) {
       throw new RpcError("files-write-disabled", "file writes are disabled by configuration");
     }
-    if (input.executionInstanceId !== undefined && input.executionInstanceId !== options.localInstanceId) {
+    if (input.executionInstanceId !== undefined && input.executionInstanceId !== resolveLocalInstance(options)) {
       throw new RpcError("remote-unavailable", "file writes require the execution machine");
     }
     const { ref, rel } = locate(options, input.path);
@@ -94,8 +96,8 @@ export const filesPlugin: KernelPlugin<FilesPluginOptions> = (ctx, options) => {
   });
 
   ctx.rpc.register(CORE_RPCS["files.diff"], async (input) => {
-    assertLocalInstance(input.instanceId, options.localInstanceId);
-    if (input.executionInstanceId !== undefined && input.executionInstanceId !== options.localInstanceId) {
+    assertLocalInstance(input.instanceId, resolveLocalInstance(options));
+    if (input.executionInstanceId !== undefined && input.executionInstanceId !== resolveLocalInstance(options)) {
       throw new RpcError("remote-unavailable", "file diffs require the execution machine");
     }
     const ref = options.workspaces().find((entry) => entry.name === input.workspace);

@@ -4,9 +4,11 @@ import { CORE_RPCS, RpcError, type CoreRpcName } from "@ganglion/xacpx-relay-pro
  * Where every core RPC is implemented today.
  *
  * `kernel:*` entries are microkernel primitives that stay in Core forever.
- * `block:*` entries are business capabilities that Wave 2 will move into
- * first-class built-in plugins; the identifier already names the block that
- * will own the RPC so the migration only has to move a row, never re-decide it.
+ * `plugin:<id>` entries are first-class official plugins (Wave 2A moved
+ * files/terminal/desktop/workspaces/remote out of the kernel blocks). The
+ * only remaining `block:team` rows move in Wave 2B (DEV-020); the workspaces
+ * table and WorkspaceFs stay kernel primitives — only the management RPCs
+ * moved to `plugin-workspaces` (D4).
  *
  * This table is a read-only fact, not a switch: nothing dispatches on it yet.
  * The gate below keeps it exact so a new `CORE_RPCS` entry cannot be added
@@ -20,12 +22,12 @@ export type CoreRpcOwner =
   | "kernel:policies"
   | "kernel:plugins"
   | "kernel:settings"
-  | "kernel:workspaces-core"
   | "kernel:runtime"
-  | "kernel:remote"
-  | "block:files"
-  | "block:terminal"
-  | "block:desktop"
+  | "plugin:plugin-files"
+  | "plugin:plugin-terminal"
+  | "plugin:plugin-desktop"
+  | "plugin:plugin-workspaces"
+  | "plugin:plugin-remote"
   | "block:team";
 
 export const RPC_OWNERS: Readonly<Record<CoreRpcName, CoreRpcOwner>> = {
@@ -71,28 +73,28 @@ export const RPC_OWNERS: Readonly<Record<CoreRpcName, CoreRpcOwner>> = {
   "settings.get": "kernel:settings",
   "settings.update": "kernel:settings",
 
-  "workspaces.list": "kernel:workspaces-core",
-  "workspaces.mutate": "kernel:workspaces-core",
+  "workspaces.list": "plugin:plugin-workspaces",
+  "workspaces.mutate": "plugin:plugin-workspaces",
 
   "runtime.models.get": "kernel:runtime",
   "runtime.capabilities.get": "kernel:runtime",
   "runtime.health.get": "kernel:runtime",
 
-  "remote.instances.list": "kernel:remote",
-  "remote.agents.list": "kernel:remote",
+  "remote.instances.list": "plugin:plugin-remote",
+  "remote.agents.list": "plugin:plugin-remote",
 
   // Business capabilities: owned by built-in blocks, moved by Wave 2.
-  "files.read": "block:files",
-  "files.write": "block:files",
-  "files.diff": "block:files",
+  "files.read": "plugin:plugin-files",
+  "files.write": "plugin:plugin-files",
+  "files.diff": "plugin:plugin-files",
 
-  "terminal.open": "block:terminal",
-  "terminal.input": "block:terminal",
-  "terminal.resize": "block:terminal",
-  "terminal.close": "block:terminal",
+  "terminal.open": "plugin:plugin-terminal",
+  "terminal.input": "plugin:plugin-terminal",
+  "terminal.resize": "plugin:plugin-terminal",
+  "terminal.close": "plugin:plugin-terminal",
 
-  "desktop.open": "block:desktop",
-  "desktop.close": "block:desktop",
+  "desktop.open": "plugin:plugin-desktop",
+  "desktop.close": "plugin:plugin-desktop",
 
   "team.members.list": "block:team",
   "team.members.create": "block:team",

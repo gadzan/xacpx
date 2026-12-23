@@ -284,7 +284,11 @@ export {
   buildOfficialPluginDefinitions,
   officialDefaultEnableOrder,
 } from "./kernel/presets.js";
-export type { OfficialPluginFamilies } from "./kernel/presets.js";
+export type { OfficialPluginFamilies, OfficialPluginsSelection } from "./kernel/presets.js";
+export { resolveOfficialPluginSelection } from "./kernel/presets.js";
+export {
+  DESKTOP_PLUGIN_ID, FILES_PLUGIN_ID, OFFICIAL_CAPABILITY_BLOCK_IDS, REMOTE_PLUGIN_ID, TERMINAL_PLUGIN_ID, WORKSPACES_PLUGIN_ID,
+} from "./kernel/plugins/official-ids.js";
 export type {
   PluginKvStore,
   PluginSqliteDb,

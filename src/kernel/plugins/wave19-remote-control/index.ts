@@ -1,5 +1,6 @@
 import type { Context } from "../../context.js";
 import type { KernelPluginDefinition } from "../../plugin-host.js";
+import { REMOTE_PLUGIN_ID } from "../official-ids.js";
 import { pluginRemoteControl, type RemoteControlPluginOptions } from "./remote-control-plugin.js";
 
 export {
@@ -46,6 +47,9 @@ export function officialWave19RemoteControlPluginDefinitions(
       version: "1.0.0",
       component: remote,
       rpcPrefixes: ["plugin.remote_ctrl."],
+      // Lease/policy control plane is independent of remote.* discovery; the
+      // base block is declared so an operator sees the pairing when removing it.
+      optionalRequires: [REMOTE_PLUGIN_ID],
     },
   ];
 }
