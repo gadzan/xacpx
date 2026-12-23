@@ -342,7 +342,7 @@ describe("worked-time surface", () => {
     expect(split.reply.map((part) => part.key)).toEqual(["m", "a"]);
   });
 
-  it("keeps settled process parts expanded by default when a tool step failed", () => {
+  it("keeps settled failed process parts folded and shows a compact failure badge on the divider", async () => {
     const events = [
       started("turn-1", 1, 0),
       trace("turn-1", 2, 5, {
@@ -354,10 +354,18 @@ describe("worked-time surface", () => {
     ];
     const wrapper = mountTimeline(events);
     const divider = wrapper.get('[data-test="timeline-work-divider"]');
+    expect(divider.attributes("aria-expanded")).toBe("false");
+    expect(wrapper.get('[data-test="timeline-work-process"]').isVisible()).toBe(false);
+    const badge = divider.get('[data-test="timeline-work-failed"]');
+    expect(badge.text()).toBe("1 步失败");
+    expect(badge.find("svg").exists()).toBe(true);
+    expect(wrapper.find('[data-test="work-process-ticker"]').exists()).toBe(false);
+    expect(wrapper.get(".timeline-agent-message").text()).toBe("Recovered.");
+
+    await divider.trigger("click");
     expect(divider.attributes("aria-expanded")).toBe("true");
     expect(wrapper.get('[data-test="timeline-work-process"]').isVisible()).toBe(true);
     expect(wrapper.get('[data-part="tools"]').isVisible()).toBe(true);
-    expect(wrapper.get(".timeline-agent-message").text()).toBe("Recovered.");
   });
 
   it("shows quiet worked time in the meta row for a settled plain reply (>= 1s only)", () => {
@@ -384,7 +392,7 @@ describe("worked-time surface", () => {
     expect(wrapper.text()).not.toContain("已工作");
   });
 
-  it("expands a running process by default and ticks the status every second, then freezes", async () => {
+  it("folds a running process by default, shows the live ticker, ticks every second, then removes the ticker on settle", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(at(10)));
     const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval");
@@ -396,9 +404,11 @@ describe("worked-time surface", () => {
     const wrapper = mountTimeline(base, { activeTurnId: "turn-1", locale: "zh" });
     const replyRow = wrapper.get('[data-test="timeline-agent-reply"]');
     const divider = replyRow.get('[data-test="timeline-work-divider"]');
-    expect(divider.attributes("aria-expanded")).toBe("true");
+    expect(divider.attributes("aria-expanded")).toBe("false");
     expect(divider.attributes("data-state")).toBe("running");
-    expect(replyRow.get('[data-test="timeline-work-process"]').isVisible()).toBe(true);
+    expect(divider.find('[data-test="timeline-work-status-dot"]').exists()).toBe(true);
+    expect(replyRow.get('[data-test="timeline-work-process"]').isVisible()).toBe(false);
+    expect(replyRow.find('[data-test="work-process-ticker"]').exists()).toBe(true);
     expect(replyRow.get('[data-test="timeline-worked-label"]').text()).toBe("已工作 10 秒");
 
     await vi.advanceTimersByTimeAsync(1_000);
@@ -414,11 +424,14 @@ describe("worked-time surface", () => {
       activeTurnId: null,
     });
     await flushPromises();
+    await vi.advanceTimersByTimeAsync(300);
+    await flushPromises();
     expect(replyRow.get('[data-test="timeline-work-divider"]').attributes("data-state")).toBe("completed");
     expect(replyRow.get('[data-test="timeline-work-divider"]').attributes("aria-expanded")).toBe("false");
     expect(replyRow.get('[data-test="timeline-worked-label"]').text()).toBe("已工作 14 秒");
     expect(clearIntervalSpy).toHaveBeenCalled();
     expect(replyRow.get('[data-test="timeline-work-process"]').isVisible()).toBe(false);
+    expect(replyRow.find('[data-test="work-process-ticker"]').exists()).toBe(false);
 
     await vi.advanceTimersByTimeAsync(5_000);
     expect(replyRow.get('[data-test="timeline-worked-label"]').text()).toBe("已工作 14 秒");
@@ -572,7 +585,8 @@ describe("real stream regression", () => {
     expect(labels[0]!.text()).toBe("已工作 6 秒");
     expect(replyRow.find('[data-test="timeline-worked-live"]').exists()).toBe(false);
     expect(replyRow.get('[data-test="timeline-work-divider"]').attributes("data-state")).toBe("running");
-    expect(replyRow.get('[data-test="timeline-work-divider"]').attributes("aria-expanded")).toBe("true");
+    expect(replyRow.get('[data-test="timeline-work-divider"]').attributes("aria-expanded")).toBe("false");
+    expect(replyRow.find('[data-test="work-process-ticker"]').exists()).toBe(true);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(replyRow.findAll('[data-test="timeline-worked-label"]')).toHaveLength(1);
     expect(replyRow.get('[data-test="timeline-worked-label"]').text()).toBe("已工作 7 秒");
@@ -654,7 +668,7 @@ describe("interleaved concurrent group stream", () => {
 });
 
 describe("default work-process fold honesty", () => {
-  it("keeps a settled trace-only row with no answer body expanded", () => {
+  it("folds a settled trace-only row by default and reveals it on manual expand", async () => {
     const wrapper = mountTimeline([
       started("turn-1", 1, 0),
       trace("turn-1", 2, 1, { type: "prompt.thought", text: "Inspecting the release" }),
@@ -665,13 +679,18 @@ describe("default work-process fold honesty", () => {
       settled("turn-1", 4, 3),
     ]);
     const reply = wrapper.get('[data-test="timeline-agent-reply"]');
-    expect(reply.get('[data-test="timeline-work-divider"]').attributes("aria-expanded")).toBe("true");
+    const divider = reply.get('[data-test="timeline-work-divider"]');
+    expect(divider.attributes("aria-expanded")).toBe("false");
+    expect(reply.get('[data-test="timeline-work-process"]').isVisible()).toBe(false);
+    expect(reply.find('[data-test="work-process-ticker"]').exists()).toBe(false);
+    await divider.trigger("click");
+    expect(divider.attributes("aria-expanded")).toBe("true");
     expect(reply.get('[data-test="timeline-work-process"]').isVisible()).toBe(true);
     expect(reply.find('[data-test="reasoning-toggle"]').exists()).toBe(true);
     expect(reply.find('[data-test="tool-call-panel"]').exists()).toBe(true);
   });
 
-  it("keeps a row open while its plan still has in-progress steps, even after settle", () => {
+  it("keeps a plan in-progress row folded but live in the ticker even after settle", async () => {
     const wrapper = mountTimeline([
       started("turn-1", 1, 0),
       trace("turn-1", 2, 1, {
@@ -685,14 +704,19 @@ describe("default work-process fold honesty", () => {
       settled("turn-1", 4, 3),
     ]);
     const reply = wrapper.get('[data-test="timeline-agent-reply"]');
-    expect(reply.get('[data-test="timeline-work-divider"]').attributes("aria-expanded")).toBe("true");
-    expect(reply.get('[data-test="timeline-work-process"]').isVisible()).toBe(true);
-    expect(reply.find('[data-test="plan-panel"]').exists()).toBe(true);
+    const divider = reply.get('[data-test="timeline-work-divider"]');
+    expect(divider.attributes("aria-expanded")).toBe("false");
+    expect(divider.attributes("data-state")).toBe("running");
+    expect(reply.get('[data-test="timeline-work-process"]').isVisible()).toBe(false);
+    expect(reply.find('[data-test="work-process-ticker"]').exists()).toBe(true);
     // The answer still lives outside the fold.
     expect(reply.get('[data-test="timeline-agent-body"]').text()).toContain("Waiting on the final step.");
+    await divider.trigger("click");
+    expect(reply.get('[data-test="timeline-work-process"]').isVisible()).toBe(true);
+    expect(reply.find('[data-test="plan-panel"]').exists()).toBe(true);
   });
 
-  it("keeps a row open while a tool is still running, even after settle", () => {
+  it("keeps a running-tool row folded but live in the ticker even after settle", () => {
     const wrapper = mountTimeline([
       started("turn-1", 1, 0),
       trace("turn-1", 2, 1, {
@@ -703,11 +727,13 @@ describe("default work-process fold honesty", () => {
       settled("turn-1", 4, 3),
     ]);
     const reply = wrapper.get('[data-test="timeline-agent-reply"]');
-    expect(reply.get('[data-test="timeline-work-divider"]').attributes("aria-expanded")).toBe("true");
-    expect(reply.get('[data-test="timeline-work-process"]').isVisible()).toBe(true);
+    expect(reply.get('[data-test="timeline-work-divider"]').attributes("aria-expanded")).toBe("false");
+    expect(reply.get('[data-test="timeline-work-divider"]').attributes("data-state")).toBe("running");
+    expect(reply.get('[data-test="timeline-work-process"]').isVisible()).toBe(false);
+    expect(reply.find('[data-test="work-process-ticker"]').exists()).toBe(true);
   });
 
-  it("keeps an unsettled row with an answer open until its real settle arrives", async () => {
+  it("folds an unsettled row with an answer by default and retires its ticker on the real settle", async () => {
     const base = [
       started("turn-1", 1, 0, "w-a"),
       trace("turn-1", 2, 1, { type: "prompt.thought", text: "A thinking" }, "w-a"),
@@ -715,14 +741,18 @@ describe("default work-process fold honesty", () => {
     ];
     const wrapper = mountTimeline(base, { activeTurnId: null });
     const replyRow = wrapper.get('[data-test="timeline-agent-reply"]');
-    expect(replyRow.get('[data-test="timeline-work-divider"]').attributes("aria-expanded")).toBe("true");
-    expect(replyRow.get('[data-test="timeline-work-process"]').isVisible()).toBe(true);
+    expect(replyRow.get('[data-test="timeline-work-divider"]').attributes("aria-expanded")).toBe("false");
+    expect(replyRow.get('[data-test="timeline-work-process"]').isVisible()).toBe(false);
+    expect(replyRow.find('[data-test="work-process-ticker"]').exists()).toBe(true);
 
-    // Once the member settle lands, the same row folds to its answer.
+    // Once the member settle lands, the same row stays folded and no ticker
+    // survives to spin a timer for a settled turn.
     await wrapper.setProps({ events: [...base, settled("turn-1", 4, 5, { workItemId: "w-a" })] });
+    await flushPromises();
     await flushPromises();
     expect(replyRow.get('[data-test="timeline-work-divider"]').attributes("aria-expanded")).toBe("false");
     expect(replyRow.get('[data-test="timeline-work-process"]').isVisible()).toBe(false);
+    expect(replyRow.find('[data-test="work-process-ticker"]').exists()).toBe(false);
     expect(replyRow.get(".timeline-agent-message").text()).toBe("Done.");
   });
 

@@ -27,6 +27,12 @@ test("renders structured trace cards and follows new messages only at the bottom
   hub.emitThread("t1", "trace", { stream: { type: "prompt.tool_event", event: { toolCallId: "tool-1", title: "Read CHANGELOG.md", kind: "read", status: "success", rawInput: { path: "CHANGELOG.md" }, rawOutput: { content: "1.0.0" } } } });
   hub.emitThread("t1", "trace", { stream: { type: "prompt.plan", entries: [{ content: "Stage release", status: "completed" }, { content: "Ship it", status: "in_progress" }] } });
 
+  // Work process starts folded: open it explicitly before inspecting the cards.
+  const divider = page.getByTestId("timeline-work-divider").first();
+  await expect(divider).toBeVisible();
+  await divider.click();
+  await expect(divider).toHaveAttribute("aria-expanded", "true");
+
   await expect(page.getByTestId("reasoning-toggle")).toBeVisible();
   await expect(page.getByTestId("tool-call-panel")).toBeVisible();
   await expect(page.getByTestId("plan-panel")).toBeVisible();
@@ -55,7 +61,8 @@ test("renders structured trace cards and follows new messages only at the bottom
   // Reading upward must not raise the disc; a trace frame must not invent unread.
   await scrollTo(0);
   await expect(page.getByTestId("jump-latest")).toHaveCount(0);
-  await expect(page.locator(".jump-scrim")).toHaveCount(0);
+  // Reading away from the bottom retires the disc but keeps the bottom scrim.
+  await expect(page.locator(".jump-scrim")).toBeVisible();
   hub.emitThread("t1", "trace", { stream: { type: "prompt.thought", text: "A trace must not count as a new message" } });
   await page.waitForTimeout(150);
   await expect(page.getByTestId("jump-latest")).toHaveCount(0);
@@ -107,7 +114,7 @@ test("a real mouse wheel down reveals the jump disc and scrim after reading up",
   await page.mouse.wheel(0, -400);
   await expect.poll(() => timeline.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop)).toBeGreaterThan(100);
   await expect(page.getByTestId("jump-latest")).toHaveCount(0);
-  await expect(page.locator(".jump-scrim")).toHaveCount(0);
+  await expect(page.locator(".jump-scrim")).toBeVisible();
 
   // +90 real Chromium wheel delta: the passive armAutoLoad callback runs after
   // scrollTop already advanced, so it must not re-base lastScrollTop.

@@ -64,7 +64,9 @@ describe("intent-driven jump-to-bottom", () => {
     vi.advanceTimersByTime(2);
     await settle();
     expect(wrapper.find(select("jump-latest")).exists()).toBe(false);
-    expect(wrapper.find(".jump-scrim").exists()).toBe(false);
+    // Only the disc fades with reading intent; the bottom scrim stays while
+    // the reader is still away from the true bottom.
+    expect(wrapper.find(".jump-scrim").exists()).toBe(true);
 
     // A fresh downward delta raises it again; scrolling up puts it away at once.
     stubScrollMetrics(scroller, 240);
@@ -303,7 +305,7 @@ describe("programmatic scroll never invents jump intent", () => {
     scroller.dispatchEvent(new Event("scroll"));
     await settle();
     expect(wrapper.find(select("jump-latest")).exists()).toBe(false);
-    expect(wrapper.find(".jump-scrim").exists()).toBe(false);
+    expect(wrapper.find(".jump-scrim").exists()).toBe(true);
 
     // After the anchor window closes, a real downward reader delta raises the disc again.
     await wait(950);
@@ -337,7 +339,7 @@ describe("programmatic scroll never invents jump intent", () => {
       scroller.dispatchEvent(new Event("scroll"));
       await settle();
       expect(wrapper.find(select("jump-latest")).exists()).toBe(false);
-      expect(wrapper.find(".jump-scrim").exists()).toBe(false);
+      expect(wrapper.find(".jump-scrim").exists()).toBe(true);
 
       await wait(360);
       scroller.scrollTop = 260;
@@ -405,7 +407,7 @@ describe("programmatic scroll never invents jump intent", () => {
       await settle();
       expect(scrollCalls).toBeGreaterThanOrEqual(2);
       expect(wrapper.find(select("jump-latest")).exists()).toBe(false);
-      expect(wrapper.find(".jump-scrim").exists()).toBe(false);
+      expect(wrapper.find(".jump-scrim").exists()).toBe(true);
 
       // A real wheel gesture after the programmatic jump owns the viewport again.
       scroller.dispatchEvent(new Event("wheel"));

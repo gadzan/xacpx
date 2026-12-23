@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
-import { Activity, CalendarClock, Check, ChevronDown, ChevronUp, Copy, GitFork, Quote, RotateCw, TriangleAlert } from "lucide-vue-next";
+import { Activity, AlertTriangle, CalendarClock, Check, ChevronDown, ChevronUp, Copy, GitFork, Quote, RotateCw, TriangleAlert } from "lucide-vue-next";
 import type { Thread, ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import TranscriptRow from "../components/TranscriptRow.vue";
 import StreamMarkdown from "../components/StreamMarkdown.vue";
 import BotAvatar from "../components/BotAvatar.vue";
 import TurnParts from "../components/TurnParts.vue";
+import WorkProcessTicker from "../components/WorkProcessTicker.vue";
 import AgentSwitchDivider from "../components/AgentSwitchDivider.vue";
 import TranscriptJumpLatest from "../components/TranscriptJumpLatest.vue";
 import SelectionQuoteButton from "../components/SelectionQuoteButton.vue";
@@ -124,7 +125,11 @@ const memberById = computed(() => new Map(
     .map((member) => [member.memberThreadId, member]),
 ));
 const scrollEl = ref<HTMLElement | null>(null);
+const rowsEl = ref<HTMLElement | null>(null);
 const atBottom = ref(true);
+/** The bottom scrim follows distance-from-bottom (>2px), decoupled from the
+ *  jump disc's 48px intent band and its 2s auto-hide. */
+const scrimVisible = ref(false);
 const unread = ref(0);
 /** Scroll-intent visibility for the floating jump-to-bottom disc. Reading upward
  *  lowers the curtain; a downward scroll (past the 1px dead zone) raises it for
@@ -873,16 +878,17 @@ function processRowKey(row: TimelineRow): string {
   const scopePart = props.scope ? transcriptScrollKey(props.scope.instanceId, props.scope.threadId) : "";
   return `${scopePart}\0${row.key}`;
 }
-function processHasFailedTool(row: TimelineRow): boolean {
-  return rowWorkParts(row).some((part) => part.type === "tool" && part.step.status === "error");
-}
-/** A live plan step or running tool is still changing, so the row stays open. */
-function processHasActiveStep(row: TimelineRow): boolean {
+/** A live plan step or running tool is still changing. A pending plan item is
+ *  not active work, so it must not keep the row alive forever. */
+function processHasRunningStep(row: TimelineRow): boolean {
   return rowWorkParts(row).some((part) => {
     if (part.type === "tool") return part.step.status === "running";
-    if (part.type === "plan") return part.entries.some((entry) => entry.status !== "completed");
+    if (part.type === "plan") return part.entries.some((entry) => entry.status === "in_progress");
     return false;
   });
+}
+function processFailedToolCount(row: TimelineRow): number {
+  return rowWorkParts(row).filter((part) => part.type === "tool" && part.step.status === "error").length;
 }
 /** True when this row's member/turn has a real settle in the loaded timeline. */
 function rowHasSettled(row: TimelineRow): boolean {
@@ -890,27 +896,52 @@ function rowHasSettled(row: TimelineRow): boolean {
   if (!turnId) return false;
   return isWorkSettled(workedIndex.value, { turnId, workItemId: rowWorkItemId(row) ?? undefined });
 }
-/** A row still working (live or a running tool/plan) stays open, and a failure
- *  the reader has to see does too. A trace-only row with no answer body stays
- *  open because folding it would empty the whole reply, and a row whose turn
- *  has not settled yet stays open until its real settle arrives. Everything
- *  else — a settled row with a readable answer outside the fold — collapses. */
-function processDefaultExpanded(row: TimelineRow): boolean {
+function processIsRunning(row: TimelineRow): boolean {
   const worked = workedForRow(row);
-  if (worked?.running === true || rowStreaming(row)) return true;
-  if (processHasFailedTool(row) || processHasActiveStep(row)) return true;
-  if (row.display === "parts" && rowReplyParts(row).length === 0) return true;
-  return !rowHasSettled(row);
+  return worked?.running === true
+    || rowStreaming(row)
+    || processHasRunningStep(row)
+    || !rowHasSettled(row);
+}
+/** The work process now starts folded for every row, including a live turn.
+ *  The collapsed divider plus the live ticker carry the progress; the manual
+ *  expansion override is the only way a row opens. */
+function processDefaultExpanded(_row: TimelineRow): boolean {
+  return false;
 }
 function processExpanded(row: TimelineRow): boolean {
-  const override = processExpandedOverrides.value[processRowKey(row)];
-  return override === undefined ? processDefaultExpanded(row) : override;
+  return processExpandedOverrides.value[processRowKey(row)] === true;
 }
 function toggleProcessRow(row: TimelineRow): void {
   processExpandedOverrides.value = {
     ...processExpandedOverrides.value,
     [processRowKey(row)]: !processExpanded(row),
   };
+}
+function processTickerVisible(row: TimelineRow): boolean {
+  return partsRowHasDivider(row) && !processExpanded(row) && processIsRunning(row);
+}
+const tickerLocale = computed(() => resolveThreadLocale(props.locale));
+function processFailedToolLabel(row: TimelineRow): string {
+  const count = processFailedToolCount(row);
+  return resolveThreadLocale(props.locale) === "zh" ? `${count} 步失败` : `${count} failed`;
+}
+function expandProcessFromTicker(row: TimelineRow): void {
+  processExpandedOverrides.value = {
+    ...processExpandedOverrides.value,
+    [processRowKey(row)]: true,
+  };
+  const key = processRowKey(row);
+  void nextTick(() => {
+    const buttons = scrollEl.value?.querySelectorAll<HTMLButtonElement>('[data-test="timeline-work-divider"]');
+    if (!buttons) return;
+    for (const button of buttons) {
+      if (button.dataset.processKey === key) {
+        button.focus();
+        return;
+      }
+    }
+  });
 }
 function processToggleLabel(row: TimelineRow): string {
   const zh = resolveThreadLocale(props.locale) === "zh";
@@ -1070,6 +1101,24 @@ function quoteRow(row: TimelineRow): void {
 function distanceFromBottom(element: HTMLElement): number {
   return element.scrollHeight - element.clientHeight - element.scrollTop;
 }
+let scrimRaf: number | null = null;
+function measureScrim(): void {
+  const element = scrollEl.value;
+  if (!element) {
+    scrimVisible.value = false;
+    return;
+  }
+  const distance = Math.max(0, element.scrollHeight - element.clientHeight - element.scrollTop);
+  scrimVisible.value = distance > 2;
+}
+/** Coalesce resize/content observations into one frame; never a timer. */
+function scheduleScrimMeasure(): void {
+  if (scrimRaf !== null) return;
+  scrimRaf = requestAnimationFrame(() => {
+    scrimRaf = null;
+    measureScrim();
+  });
+}
 function clearJumpHideTimer(): void {
   if (!jumpHideTimer) return;
   clearTimeout(jumpHideTimer);
@@ -1149,6 +1198,7 @@ function scrollToBottom(): void {
   lastScrollTop = element.scrollTop;
   atBottom.value = true;
   unread.value = 0;
+  scrimVisible.value = false;
   clearJumpIntent();
 }
 function savePosition(): void {
@@ -1186,6 +1236,7 @@ function onScroll(): void {
     if (unread.value > 0) clearJumpHideTimer();
     else scheduleJumpAutoHide(JUMP_INTENT_IDLE_MS);
   }
+  measureScrim();
   maybeAutoLoadOlder(element);
   scheduleSave();
 }
@@ -1507,6 +1558,8 @@ function restorePosition(): void {
     atBottom.value = distanceFromBottom(scrollEl.value) <= 48;
     unread.value = 0;
     clearJumpIntent();
+    measureScrim();
+    scheduleScrimMeasure();
   });
 }
 
@@ -1520,6 +1573,7 @@ watch(
     void nextTick(() => {
       const element = scrollEl.value;
       if (!element) return;
+      measureScrim();
       if (prepended) {
         // Only the find bar's own load-earlier landing may steal the scroll,
         // and only when that same query gained a hit in the new page. Jump
@@ -1535,6 +1589,7 @@ watch(
           return;
         }
         settlePrependAnchor();
+        scheduleScrimMeasure();
         scheduleSave();
         return;
       }
@@ -1576,6 +1631,7 @@ watch(
     unread.value = 0;
     atBottom.value = true;
     lastScrollTop = 0;
+    scrimVisible.value = false;
     clearJumpIntent();
     processExpandedOverrides.value = {};
     restorePosition();
@@ -1597,6 +1653,7 @@ let observedHeight = 0;
 function onTimelineResize(): void {
   // Height/width reflow can clamp scrollTop on its own; never read that as intent.
   suppressJumpIntent(JUMP_RESIZE_SUPPRESS_MS);
+  scheduleScrimMeasure();
 }
 function observeWidth(): void {
   const element = scrollEl.value;
@@ -1605,6 +1662,7 @@ function observeWidth(): void {
   observedHeight = element.clientHeight;
   widthObserver?.disconnect();
   widthObserver = new ResizeObserver(() => {
+    scheduleScrimMeasure();
     const target = scrollEl.value;
     if (!target) return;
     const width = target.clientWidth;
@@ -1619,10 +1677,17 @@ function observeWidth(): void {
     scheduleCollapseMeasure();
   });
   widthObserver.observe(element);
+  if (rowsEl.value) widthObserver.observe(rowsEl.value);
 }
+watch(rowsEl, (next, previous) => {
+  if (!widthObserver) return;
+  if (previous) widthObserver.unobserve(previous);
+  if (next) widthObserver.observe(next);
+});
 
 onMounted(() => {
   restorePosition();
+  measureScrim();
   scheduleCollapseMeasure();
   observeWidth();
   window.addEventListener("resize", onTimelineResize);
@@ -1636,6 +1701,7 @@ onBeforeUnmount(() => {
   widthObserver = null;
   window.removeEventListener("resize", onTimelineResize);
   if (collapseRaf !== null) { cancelAnimationFrame(collapseRaf); collapseRaf = null; }
+  if (scrimRaf !== null) { cancelAnimationFrame(scrimRaf); scrimRaf = null; }
   releasePrependAnchor();
   document.removeEventListener("keydown", onFindEscape, true);
   document.removeEventListener("focusin", onFindFocusIn, true);
@@ -1671,7 +1737,7 @@ onBeforeUnmount(() => {
         {{ t('noMessages') }}
       </div>
 
-      <ol v-if="rows.length > 0" class="thread-timeline-list">
+      <ol v-if="rows.length > 0" ref="rowsEl" class="thread-timeline-list">
         <li
           v-for="(row, index) in rows"
           :key="row.key"
@@ -1776,17 +1842,37 @@ onBeforeUnmount(() => {
                   <button
                     type="button"
                     class="timeline-work-divider hover:bg-fg/5"
-                    :class="{ 'is-live': workedForRow(row)?.running === true }"
+                    :class="{ 'is-live': processIsRunning(row) }"
                     data-test="timeline-work-divider"
-                    :data-state="workedForRow(row)?.running ? 'running' : 'completed'"
+                    :data-process-key="processRowKey(row)"
+                    :data-state="processIsRunning(row) ? 'running' : 'completed'"
                     :aria-expanded="processExpanded(row)"
                     :aria-controls="processExpanded(row) ? `${processRegionId}-${row.event.id}` : undefined"
                     :aria-label="processToggleLabel(row)"
                     @click.stop="toggleProcessRow(row)"
                   >
+                    <span
+                      v-if="processIsRunning(row)"
+                      class="timeline-work-status-dot"
+                      data-test="timeline-work-status-dot"
+                      aria-hidden="true"
+                    />
                     <span class="timeline-work-divider-label" data-test="timeline-worked-label">{{ workedLabelForRow(row) }}</span>
+                    <span
+                      v-if="processFailedToolCount(row) > 0"
+                      class="timeline-work-failed"
+                      data-test="timeline-work-failed"
+                    ><AlertTriangle :size="11" aria-hidden="true" />{{ processFailedToolLabel(row) }}</span>
                     <ChevronDown :size="13" class="timeline-work-chevron" :class="{ 'is-expanded': processExpanded(row) }" aria-hidden="true" />
                   </button>
+                  <Transition name="work-ticker-fold">
+                    <WorkProcessTicker
+                      v-if="processTickerVisible(row)"
+                      :parts="rowWorkParts(row)"
+                      :locale="tickerLocale"
+                      @expand="expandProcessFromTicker(row)"
+                    />
+                  </Transition>
                   <Transition name="timeline-work-fold">
                     <div
                       v-show="processExpanded(row)"
@@ -1822,17 +1908,37 @@ onBeforeUnmount(() => {
                   <button
                     type="button"
                     class="timeline-work-divider hover:bg-fg/5"
-                    :class="{ 'is-live': workedForRow(row)?.running === true }"
+                    :class="{ 'is-live': processIsRunning(row) }"
                     data-test="timeline-work-divider"
-                    :data-state="workedForRow(row)?.running ? 'running' : 'completed'"
+                    :data-process-key="processRowKey(row)"
+                    :data-state="processIsRunning(row) ? 'running' : 'completed'"
                     :aria-expanded="processExpanded(row)"
                     :aria-controls="processExpanded(row) ? `${processRegionId}-${row.event.id}` : undefined"
                     :aria-label="processToggleLabel(row)"
                     @click.stop="toggleProcessRow(row)"
                   >
+                    <span
+                      v-if="processIsRunning(row)"
+                      class="timeline-work-status-dot"
+                      data-test="timeline-work-status-dot"
+                      aria-hidden="true"
+                    />
                     <span class="timeline-work-divider-label" data-test="timeline-worked-label">{{ workedLabelForRow(row) }}</span>
+                    <span
+                      v-if="processFailedToolCount(row) > 0"
+                      class="timeline-work-failed"
+                      data-test="timeline-work-failed"
+                    ><AlertTriangle :size="11" aria-hidden="true" />{{ processFailedToolLabel(row) }}</span>
                     <ChevronDown :size="13" class="timeline-work-chevron" :class="{ 'is-expanded': processExpanded(row) }" aria-hidden="true" />
                   </button>
+                  <Transition name="work-ticker-fold">
+                    <WorkProcessTicker
+                      v-if="processTickerVisible(row)"
+                      :parts="rowWorkParts(row)"
+                      :locale="tickerLocale"
+                      @expand="expandProcessFromTicker(row)"
+                    />
+                  </Transition>
                   <Transition name="timeline-work-fold">
                     <div
                       v-show="processExpanded(row)"
@@ -2050,6 +2156,7 @@ onBeforeUnmount(() => {
     <SelectionQuoteButton :container="scrollEl" :locale="locale" @quote="emit('quote', $event)" />
     <TranscriptJumpLatest
       :visible="jumpLatestVisible"
+      :scrim-visible="scrimVisible"
       :unread="unread"
       @jump="jumpLatest"
       @pointer-enter="onJumpPointerEnter"
@@ -2312,6 +2419,34 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+.timeline-work-status-dot {
+  flex: none;
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 999px;
+  background: rgb(var(--c-accent-text));
+  animation: timeline-work-dot-pulse 1.6s ease-in-out infinite;
+}
+@keyframes timeline-work-dot-pulse {
+  0%, 100% { opacity: 0.55; transform: scale(0.8); }
+  50% { opacity: 1; transform: scale(1); }
+}
+.timeline-work-failed {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.1875rem;
+  color: rgb(var(--c-danger-text));
+  font-size: 0.6875rem;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.timeline-work-failed :deep(svg) {
+  flex: none;
+  width: 11px;
+  height: 11px;
+}
 .timeline-work-chevron {
   flex: none;
   transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -2566,6 +2701,7 @@ button.timeline-scheduler-origin:focus-visible { outline: none; box-shadow: 0 0 
 @media (prefers-reduced-motion: reduce) {
   .timeline-user-toggle { transition: none; }
   .timeline-work-divider { transition: none; }
+  .timeline-work-status-dot { animation: none; }
   .timeline-work-chevron { transition: none; }
   .timeline-work-fold-enter-active,
   .timeline-work-fold-leave-active { transition: none; }
