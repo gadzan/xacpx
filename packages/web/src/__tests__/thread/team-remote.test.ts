@@ -2217,3 +2217,49 @@ describe("WorkbenchShell cross-device team identity", () => {
     wrapper.unmount();
   });
 });
+
+describe("machine dropdown disabled options", () => {
+  const DISABLED_REASONS: Array<[string, string]> = [
+    ["i3", "Cross-device team disabled or update required"],
+    ["i4", "Offline"],
+  ];
+
+  function expectDisabledOption(option: HTMLElement, reason: string): void {
+    expect(option.hasAttribute("disabled")).toBe(true);
+    expect(option.textContent?.split(reason).length ?? 1).toBe(2);
+    expect(option.className).toContain("text-fg-muted");
+    expect(option.className).not.toContain("disabled:opacity-50");
+    expect(option.className).not.toContain("hover:bg-fill-hover");
+  }
+
+  it("renders each disabled machine reason once in NewWorkerPanel", async () => {
+    const { wrapper } = await mountWorker({ instances: MULTI_INSTANCES });
+    await click('[data-test="new-worker-machine"]');
+    for (const [instanceId, reason] of DISABLED_REASONS) {
+      expectDisabledOption(el(`[data-test="new-worker-machine-option-${instanceId}"]`), reason);
+    }
+    const enabled = el('[data-test="new-worker-machine-option-i2"]');
+    expect(enabled.hasAttribute("disabled")).toBe(false);
+    expect(enabled.className).not.toContain("text-fg-muted");
+    wrapper.unmount();
+  });
+
+  it("renders each disabled machine reason once in TeamPartnerPicker", async () => {
+    const { store } = makeStore({
+      instances: MULTI_INSTANCES,
+      overrides: { "threads.list": () => ({ items: [] }) },
+    });
+    await store.ensureHostMode();
+    const wrapper = mount(TeamPartnerPicker, {
+      attachTo: document.body,
+      props: { store, scope: LEAD_SCOPE, members: [], locale: "en" },
+    });
+    await flushPromises();
+    await flushPromises();
+    await click('[data-test="team-partner-machine"]');
+    for (const [instanceId, reason] of DISABLED_REASONS) {
+      expectDisabledOption(el(`[data-test="team-partner-machine-option-${instanceId}"]`), reason);
+    }
+    wrapper.unmount();
+  });
+});

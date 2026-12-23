@@ -89,7 +89,7 @@ const machineOptions = computed(() => [{
       return {
         value: choice.instanceId,
         label: machineDisplayName(choice, choice.instanceId, localeCode.value),
-        ...(reason ? { sub: reason, hint: reason } : {}),
+        ...(reason ? { sub: reason } : {}),
         disabled: choice.disabled,
         testId: `team-partner-machine-option-${choice.instanceId}`,
       };
