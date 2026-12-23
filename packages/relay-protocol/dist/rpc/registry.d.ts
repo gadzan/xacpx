@@ -1072,8 +1072,8 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
     agent?: string | undefined;
     model?: string | undefined;
     effort?: string | undefined;
-    label?: string | undefined;
     memberInstanceId?: string | undefined;
+    label?: string | undefined;
     roleTemplateId?: string | undefined;
     roleName?: string | undefined;
     readOnly?: boolean | undefined;
@@ -1133,8 +1133,8 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
     instanceId: string;
     memberThreadId: string;
 } & {
-    label?: string | undefined;
     memberInstanceId?: string | undefined;
+    label?: string | undefined;
     roleTemplateId?: string | undefined;
     roleName?: string | undefined;
     readOnly?: boolean | undefined;
@@ -1246,8 +1246,8 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             agent?: string | undefined;
             model?: string | undefined;
             effort?: string | undefined;
-            label?: string | undefined;
             memberInstanceId?: string | undefined;
+            label?: string | undefined;
             roleTemplateId?: string | undefined;
         })[];
     } & {})[];
@@ -1271,8 +1271,8 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         agent?: string | undefined;
         model?: string | undefined;
         effort?: string | undefined;
-        label?: string | undefined;
         memberInstanceId?: string | undefined;
+        label?: string | undefined;
         roleTemplateId?: string | undefined;
         roleName?: string | undefined;
         readOnly?: boolean | undefined;
@@ -1310,8 +1310,8 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             agent?: string | undefined;
             model?: string | undefined;
             effort?: string | undefined;
-            label?: string | undefined;
             memberInstanceId?: string | undefined;
+            label?: string | undefined;
             roleTemplateId?: string | undefined;
         })[];
     } & {}) | undefined;

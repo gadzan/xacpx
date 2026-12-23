@@ -855,11 +855,11 @@ var teamMemberKindSchema = s.enum("worker", "partner");
 var teamMemberSchema = s.object({
   id: idSchema,
   instanceId: idSchema,
+  memberInstanceId: idSchema.optional(),
   leadThreadId: idSchema,
   memberThreadId: idSchema,
   kind: teamMemberKindSchema,
   label: s.string().min(1).max(500),
-  memberInstanceId: idSchema.optional(),
   roleTemplateId: idSchema.optional(),
   roleName: s.string().min(1).max(100).optional(),
   readOnly: s.boolean().optional(),
@@ -903,9 +903,9 @@ var teamDispatchSourceSchema = s.enum("user_mention", "lead_tool");
 var teamDispatchSchema = s.object({
   id: idSchema,
   instanceId: idSchema,
+  memberInstanceId: idSchema.optional(),
   leadThreadId: idSchema,
   memberThreadId: idSchema,
-  memberInstanceId: idSchema.optional(),
   source: teamDispatchSourceSchema,
   leadTurnId: idSchema.optional(),
   memberTurnId: idSchema.optional(),
@@ -1261,6 +1261,8 @@ var teamInputs = {
   membersCreate: s.object({
     instanceId: idSchema,
     leadThreadId: idSchema,
+    memberInstanceId: idSchema.optional(),
+    workspaceId: idSchema.optional(),
     label: s.string().max(500).optional(),
     agent: idSchema.optional(),
     model: s.string().min(1).max(200).optional(),
@@ -1269,20 +1271,18 @@ var teamInputs = {
     roleName: s.string().min(1).max(100).optional(),
     rolePrompt: s.string().min(1).max(8000).optional(),
     readOnly: s.boolean().optional(),
-    requestId: idSchema.optional(),
-    memberInstanceId: idSchema.optional(),
-    workspaceId: idSchema.optional()
+    requestId: idSchema.optional()
   }),
   membersAttach: s.object({
     instanceId: idSchema,
     leadThreadId: idSchema,
     memberThreadId: idSchema,
+    memberInstanceId: idSchema.optional(),
     label: s.string().max(500).optional(),
     roleTemplateId: idSchema.optional(),
     roleName: s.string().min(1).max(100).optional(),
     rolePrompt: s.string().min(1).max(8000).optional(),
-    readOnly: s.boolean().optional(),
-    memberInstanceId: idSchema.optional()
+    readOnly: s.boolean().optional()
   }),
   membersDetach: s.object({
     instanceId: idSchema,

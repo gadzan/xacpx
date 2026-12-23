@@ -205,7 +205,7 @@ export async function runConsole(paths: RuntimePaths, deps: RunConsoleDeps): Pro
         teamRemoteHost: runtime.teamRemoteHost ?? kernel?.teamRemoteHost,
         teamRemoteEnabled: true,
         teamRemoteTransportReady: ({ transport }) => {
-          kernel?.setTeamRemoteTransport(transport);
+          kernel?.setTeamRemoteTransport?.(transport);
         },
       } : { teamRemoteEnabled: false }),
       rpcGateway: kernel?.rpcGateway,

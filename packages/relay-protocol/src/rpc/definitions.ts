@@ -267,8 +267,6 @@ const teamInputs = {
     rolePrompt: s.string().min(1).max(8_000).optional(),
     readOnly: s.boolean().optional(),
     requestId: idSchema.optional(),
-    memberInstanceId: idSchema.optional(),
-    workspaceId: idSchema.optional(),
   }),
   membersAttach: s.object({
     instanceId: idSchema,
@@ -281,7 +279,6 @@ const teamInputs = {
     roleName: s.string().min(1).max(100).optional(),
     rolePrompt: s.string().min(1).max(8_000).optional(),
     readOnly: s.boolean().optional(),
-    memberInstanceId: idSchema.optional(),
   }),
   membersDetach: s.object({
     instanceId: idSchema,

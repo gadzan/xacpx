@@ -65,8 +65,8 @@ export declare const teamPresetSlotSchema: import("./schema.js").Schema<{
     agent?: string | undefined;
     model?: string | undefined;
     effort?: string | undefined;
-    label?: string | undefined;
     memberInstanceId?: string | undefined;
+    label?: string | undefined;
     roleTemplateId?: string | undefined;
 }>;
 export type TeamPresetSlot = Infer<typeof teamPresetSlotSchema>;
@@ -84,8 +84,8 @@ export declare const teamPresetSchema: import("./schema.js").Schema<{
         agent?: string | undefined;
         model?: string | undefined;
         effort?: string | undefined;
-        label?: string | undefined;
         memberInstanceId?: string | undefined;
+        label?: string | undefined;
         roleTemplateId?: string | undefined;
     })[];
 } & {}>;
