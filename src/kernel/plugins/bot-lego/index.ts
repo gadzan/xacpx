@@ -7,6 +7,7 @@ import { pluginMemory } from "./memory.js";
 import { pluginPersonaBot } from "./persona-bot.js";
 import { pluginRouter } from "./router.js";
 import { pluginTopic } from "./topic.js";
+import { SCHEDULER_PLUGIN_ID } from "../scheduler-plugin.js";
 
 export { BUILTIN_PLUGIN_STATE_FILE, loadBuiltinPluginState, persistBuiltinPluginEnabled } from "./state.js";
 export {
@@ -72,6 +73,9 @@ export function officialBotPluginDefinitions(options: OfficialBotPluginsOptions 
       version: "1.0.0",
       component: capabilities,
       rpcPrefixes: ["plugin.bot_caps."],
+      // It projects routines and memory into a turn, but both lookups already
+      // degrade to "not available" when those blocks are absent or disabled.
+      optionalRequires: [SCHEDULER_PLUGIN_ID, MEMORY_PLUGIN_ID],
     },
   ];
 }

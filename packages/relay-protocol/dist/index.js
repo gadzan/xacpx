@@ -173,11 +173,11 @@ function decodeCanonicalBase64(encoded) {
     const binary = globalThis.atob(encoded);
     if (globalThis.btoa(binary) !== encoded)
       return null;
-    const decoded = new Uint8Array(binary.length);
+    const decoded2 = new Uint8Array(binary.length);
     for (let i = 0;i < binary.length; i++) {
-      decoded[i] = binary.charCodeAt(i) & 255;
+      decoded2[i] = binary.charCodeAt(i) & 255;
     }
-    return decoded;
+    return decoded2;
   }
   const BufferCtor = globalThis.Buffer;
   if (!BufferCtor)
@@ -1047,13 +1047,16 @@ var pluginRpcManifestSchema = s.object({
   input: s.json(),
   output: s.json()
 });
+var pluginRefSchema = s.string().min(1).max(100).pattern(/^[a-z][a-z0-9-]*$/);
 var pluginManifestSchema = s.object({
   id: s.string().min(1).max(100),
   name: s.string().min(1).max(200),
   version: s.string().min(1).max(100),
   enabled: s.boolean(),
   revision: revisionSchema,
-  rpcs: s.array(pluginRpcManifestSchema).max(500)
+  rpcs: s.array(pluginRpcManifestSchema).max(500),
+  requires: s.array(pluginRefSchema).max(64).optional(),
+  optionalRequires: s.array(pluginRefSchema).max(64).optional()
 });
 // packages/relay-protocol/src/rpc/definitions.ts
 function defineRpc(name, domain, input, output) {
@@ -1528,7 +1531,8 @@ var CORE_RPCS = {
   "plugins.set": defineRpc("plugins.set", "plugins", s.object({
     pluginId: pluginIdSchema,
     enabled: s.boolean(),
-    config: s.json().optional()
+    config: s.json().optional(),
+    cascade: s.boolean().optional()
   }), s.object({ plugin: pluginManifestSchema })),
   "settings.get": defineRpc("settings.get", "settings", s.object({
     scope: s.enum("user", "instance"),

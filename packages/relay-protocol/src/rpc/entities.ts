@@ -276,6 +276,8 @@ export const pluginRpcManifestSchema = s.object({
   input: s.json(),
   output: s.json(),
 });
+/** Same shape as `pluginIdSchema` in definitions.ts; kept local so entities stays self-contained. */
+const pluginRefSchema = s.string().min(1).max(100).pattern(/^[a-z][a-z0-9-]*$/);
 export const pluginManifestSchema = s.object({
   id: s.string().min(1).max(100),
   name: s.string().min(1).max(200),
@@ -283,5 +285,9 @@ export const pluginManifestSchema = s.object({
   enabled: s.boolean(),
   revision: revisionSchema,
   rpcs: s.array(pluginRpcManifestSchema).max(500),
+  /** Hard dependencies: none of them may be missing or disabled while this plugin runs. */
+  requires: s.array(pluginRefSchema).max(64).optional(),
+  /** Soft dependencies: absence degrades this plugin but never blocks it. */
+  optionalRequires: s.array(pluginRefSchema).max(64).optional(),
 });
 export type PluginManifest = Infer<typeof pluginManifestSchema>;

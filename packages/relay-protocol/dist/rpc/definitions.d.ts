@@ -1312,13 +1312,17 @@ export declare const CORE_RPCS: {
                 input: import("./schema.js").JsonValue;
                 output: import("./schema.js").JsonValue;
             } & {})[];
-        } & {})[];
+        } & {
+            requires?: string[] | undefined;
+            optionalRequires?: string[] | undefined;
+        })[];
     } & {}>>;
     readonly "plugins.set": RpcDefinition<Schema<{
         enabled: boolean;
         pluginId: string;
     } & {
         config?: import("./schema.js").JsonValue | undefined;
+        cascade?: boolean | undefined;
     }>, Schema<{
         plugin: {
             id: string;
@@ -1331,7 +1335,10 @@ export declare const CORE_RPCS: {
                 input: import("./schema.js").JsonValue;
                 output: import("./schema.js").JsonValue;
             } & {})[];
-        } & {};
+        } & {
+            requires?: string[] | undefined;
+            optionalRequires?: string[] | undefined;
+        };
     } & {}>>;
     readonly "settings.get": RpcDefinition<Schema<{
         scope: "user" | "instance";

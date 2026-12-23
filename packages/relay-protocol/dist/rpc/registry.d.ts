@@ -1333,12 +1333,16 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             input: import("./schema.js").JsonValue;
             output: import("./schema.js").JsonValue;
         } & {})[];
-    } & {})[];
+    } & {
+        requires?: string[] | undefined;
+        optionalRequires?: string[] | undefined;
+    })[];
 } & {}>> | RpcDefinition<Schema<{
     enabled: boolean;
     pluginId: string;
 } & {
     config?: import("./schema.js").JsonValue | undefined;
+    cascade?: boolean | undefined;
 }>, Schema<{
     plugin: {
         id: string;
@@ -1351,7 +1355,10 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             input: import("./schema.js").JsonValue;
             output: import("./schema.js").JsonValue;
         } & {})[];
-    } & {};
+    } & {
+        requires?: string[] | undefined;
+        optionalRequires?: string[] | undefined;
+    };
 } & {}>> | RpcDefinition<Schema<{
     scope: "user" | "instance";
 } & {

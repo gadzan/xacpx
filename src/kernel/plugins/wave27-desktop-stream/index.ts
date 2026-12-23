@@ -1,6 +1,7 @@
 import type { Context } from "../../context.js";
 import type { KernelPluginDefinition } from "../../plugin-host.js";
 import { pluginDesktopStream, type DesktopStreamPluginOptions } from "./desktop-stream-plugin.js";
+import { REMOTE_CONTROL_PLUGIN_ID } from "../wave19-remote-control/ids.js";
 
 export {
   DESKTOP_STREAM_CODEC,
@@ -98,6 +99,9 @@ export function officialWave27DesktopStreamPluginDefinitions(
       version: "1.0.0",
       component: stream,
       rpcPrefixes: ["plugin.desktop_stream."],
+      // A stream is gated on the remote-control lease; without that block the
+      // lease check fails closed and the viewer gets `stream-lease-required`.
+      optionalRequires: [REMOTE_CONTROL_PLUGIN_ID],
     },
   ];
 }
