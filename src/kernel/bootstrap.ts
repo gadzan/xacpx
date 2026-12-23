@@ -37,6 +37,11 @@ import { officialWave20SeamlessSwitchPluginDefinitions } from "./plugins/wave20-
 import { officialWave21AgentLifecyclePluginDefinitions } from "./plugins/wave21-agent-lifecycle/index";
 import { officialWave27DesktopStreamPluginDefinitions } from "./plugins/wave27-desktop-stream/index";
 import { OFFICIAL_PLUGIN_IDS } from "./plugins/official-ids";
+import {
+  OFFICIAL_DEFAULT_DISABLED_PLUGINS,
+  buildOfficialPluginDefinitions,
+  officialDefaultEnableOrder,
+} from "./presets.js";
 import { McpPlugin } from "./plugins/mcp-plugin";
 import { pluginMarket, type PluginMarketApi, type PluginMarketPluginOptions } from "./plugins/market-plugin";
 import { webShellPlugin, type WebShellPluginOptions } from "./plugins/web-shell-plugin";
@@ -512,16 +517,16 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
             ...(options.schedulerPlugin ?? {}),
             getInstanceId: () => currentInstanceId,
           };
-      const officialPlugins = [
-        ...(schedulerOptions ? [officialSchedulerPluginDefinition(schedulerOptions)] : []),
-        ...officialBotPluginDefinitions({ getInstanceId: () => currentInstanceId }),
-        ...officialCapabilityPluginDefinitions({
+      const officialPlugins = buildOfficialPluginDefinitions({
+        ...(schedulerOptions ? { scheduler: [officialSchedulerPluginDefinition(schedulerOptions)] } : {}),
+        bot: officialBotPluginDefinitions({ getInstanceId: () => currentInstanceId }),
+        capabilities: officialCapabilityPluginDefinitions({
           getInstanceId: () => currentInstanceId,
           ...(config ? { config } : {}),
           runtimeRoot: stateDir,
         }),
-        ...officialWave3PluginDefinitions({ getInstanceId: () => currentInstanceId, stateDir }),
-        ...officialWave4PluginDefinitions({
+        wave3: officialWave3PluginDefinitions({ getInstanceId: () => currentInstanceId, stateDir }),
+        wave4: officialWave4PluginDefinitions({
           getInstanceId: () => currentInstanceId,
           stateDir,
           workspaces: () => workspace?.refs() ?? [],
@@ -532,14 +537,14 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           desktopAvailable: config?.desktop?.enabled !== false && Boolean(options.desktop?.host),
           ...(autoUpdateService ? { autoUpdateService } : {}),
         }),
-        ...officialWave17PluginDefinitions({ getInstanceId: () => currentInstanceId, stateDir }),
-        ...officialRunReceiptsPluginDefinitions({
+        wave17: officialWave17PluginDefinitions({ getInstanceId: () => currentInstanceId, stateDir }),
+        runReceipts: officialRunReceiptsPluginDefinitions({
           getInstanceId: () => currentInstanceId,
           ...(options.runReceipts?.provider ? { provider: options.runReceipts.provider } : {}),
           ...(options.runReceipts?.verifyTask ? { verifyTask: options.runReceipts.verifyTask } : {}),
           ...(options.runReceipts?.stepKey ? { stepKey: options.runReceipts.stepKey } : {}),
         }),
-        ...officialWave19AgentNetPluginDefinitions({
+        agentNet: officialWave19AgentNetPluginDefinitions({
           getInstanceId: () => currentInstanceId,
           stateDir,
           capabilities: [
@@ -580,13 +585,13 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
             throw new Error(`unsupported agent-net action: ${action}`);
           }),
         }),
-        ...officialWave19RemoteControlPluginDefinitions({
+        remoteControl: officialWave19RemoteControlPluginDefinitions({
           getInstanceId: () => currentInstanceId,
           stateDir,
           desktopAvailable: config?.desktop?.enabled !== false && Boolean(options.desktop?.host),
         }),
-        ...officialWave20SeamlessSwitchPluginDefinitions({ getInstanceId: () => currentInstanceId, stateDir }),
-        ...officialWave21AgentLifecyclePluginDefinitions({
+        seamlessSwitch: officialWave20SeamlessSwitchPluginDefinitions({ getInstanceId: () => currentInstanceId, stateDir }),
+        agentLifecycle: officialWave21AgentLifecyclePluginDefinitions({
           getInstanceId: () => currentInstanceId,
           // Live config wins over the boot snapshot so agents added at runtime
           // are visible to scan/doctor immediately.
@@ -600,7 +605,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
             ...(options.agentLifecycle.runCommand ? { runCommand: options.agentLifecycle.runCommand } : {}),
           } : {}),
         }),
-        ...officialWave27DesktopStreamPluginDefinitions({
+        desktopStream: officialWave27DesktopStreamPluginDefinitions({
           getInstanceId: () => currentInstanceId,
           ...(options.desktopStream ? {
             ...(options.desktopStream.platform ? { platform: options.desktopStream.platform } : {}),
@@ -612,13 +617,12 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
             ...(options.desktopStream.now ? { now: options.desktopStream.now } : {}),
           } : {}),
         }),
-      ];
+      });
       for (const definition of officialPlugins) ctx.plugins.register(definition);
-      for (const definition of officialPlugins) {
-        if (definition.id !== SCHEDULER_PLUGIN_ID && !disabledOfficialPlugins.has(definition.id)) {
-          await ctx.plugins.set(definition.id, true);
-        }
-      }
+      // Dependency-first enable order; `plugin-scheduler` stays out because it
+      // mounts later (see OFFICIAL_DEFAULT_DISABLED_PLUGINS).
+      const enableLater = new Set([...OFFICIAL_DEFAULT_DISABLED_PLUGINS, ...disabledOfficialPlugins]);
+      await ctx.plugins.enableMany(officialDefaultEnableOrder(officialPlugins, enableLater));
       // Without the market block, persist explicit enable/disable changes here.
       if (options.marketPlugin === false && persistBuiltinPlugins) {
         ctx.plugins.onChange(async (plugin) => {
@@ -930,6 +934,11 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       };
 
       ctx.on("thread.event", (event) => liveGateway.publish(event));
+      // Cascaded dependency stops happen inside the plugin host rather than in a
+      // `plugins.set` reply, so they surface through this event instead.
+      ctx.on("plugins.changed", (plugin) => liveGateway.publish({
+        type: "plugin.changed", pluginId: plugin.id, enabled: plugin.enabled, revision: plugin.revision,
+      }));
       ctx.on("interaction.updated", (interaction) => liveGateway.publish({ type: "interaction.updated", interaction }));
       if (terminal.bus) {
         const unsubscribe = terminal.bus.subscribe((event) => {

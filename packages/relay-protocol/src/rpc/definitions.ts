@@ -557,6 +557,8 @@ export const CORE_RPCS = {
     pluginId: pluginIdSchema,
     enabled: s.boolean(),
     config: s.json().optional(),
+    /** Disable hard dependents in reverse topological order instead of refusing. */
+    cascade: s.boolean().optional(),
   }), s.object({ plugin: pluginManifestSchema })),
 
   "settings.get": defineRpc("settings.get", "settings", s.object({

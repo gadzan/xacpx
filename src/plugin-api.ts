@@ -275,6 +275,16 @@ export type {
   ThreadRoutingPort,
 } from "./threads/types.js";
 export type { KernelPluginDefinition } from "./kernel/plugin-host.js";
+// Wave 1 contract surface: an out-of-tree plugin needs the same ownership
+// vocabulary the built-in blocks use, or it cannot declare dependencies.
+export type { CoreRpcOwner, RpcPrefixOwner as PluginRpcPrefixOwner } from "./kernel/rpc-owners.js";
+export { RPC_OWNERS, assertCoreRpcOwnershipComplete as assertPluginRpcOwnership } from "./kernel/rpc-owners.js";
+export {
+  OFFICIAL_DEFAULT_DISABLED_PLUGINS,
+  buildOfficialPluginDefinitions,
+  officialDefaultEnableOrder,
+} from "./kernel/presets.js";
+export type { OfficialPluginFamilies } from "./kernel/presets.js";
 export type {
   PluginKvStore,
   PluginSqliteDb,

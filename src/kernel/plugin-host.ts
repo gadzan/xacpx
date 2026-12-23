@@ -27,6 +27,17 @@ export interface KernelPluginDefinition {
   config?: unknown;
   /** Extra RPC prefixes this plugin owns beyond `plugin.<id>.`. */
   rpcPrefixes?: readonly string[];
+  /**
+   * Hard dependencies. Enabling this plugin requires every id here to be both
+   * registered and enabled; disabling one of them is refused unless the caller
+   * explicitly cascades.
+   */
+  requires?: readonly string[];
+  /**
+   * Soft dependencies. A missing or disabled entry degrades this plugin but
+   * never blocks it, and disabling one is not refused.
+   */
+  optionalRequires?: readonly string[];
 }
 
 interface Entry {
@@ -38,6 +49,8 @@ interface Entry {
   fiber?: Fiber;
   storage?: PluginStorageHandle;
   rpcPrefixes: readonly string[];
+  requires: readonly string[];
+  optionalRequires: readonly string[];
   enabled: boolean;
   revision: number;
 }
@@ -45,6 +58,28 @@ interface Entry {
 const isComponent = (value: unknown): value is Component =>
   typeof value === "function"
   || (typeof value === "object" && value !== null && typeof (value as { apply?: unknown }).apply === "function");
+
+/** Validate, de-duplicate and reject self-references in a declared dependency list. */
+function dependencyList(
+  ownerId: string,
+  list: readonly string[] | undefined,
+  field: "requires" | "optionalRequires",
+): readonly string[] {
+  if (list === undefined) return [];
+  const seen = new Set<string>();
+  for (const id of list) {
+    if (typeof id !== "string" || id === ownerId) {
+      throw new RpcError("invalid-plugin-dependency", `plugin "${ownerId}" declares an invalid ${field} entry: ${String(id)}`);
+    }
+    try {
+      assertPluginId(id);
+    } catch (error) {
+      throw new RpcError("invalid-plugin-dependency", `plugin "${ownerId}" declares an invalid ${field} entry: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    seen.add(id);
+  }
+  return [...seen];
+}
 
 function componentOf(input: KernelPluginDefinition): Component {
   const direct = input.component ?? input.apply ?? input.service;
@@ -75,7 +110,7 @@ export class PluginHostService extends Service {
     ctx.effect(() => () => this.storage.dispose(), "plugin-storage-root");
     this.ctx.rpc.register(CORE_RPCS["plugins.list"], () => ({ plugins: this.list() }));
     this.ctx.rpc.register(CORE_RPCS["plugins.set"], async (input) => ({
-      plugin: await this.set(input.pluginId, input.enabled, input.config),
+      plugin: await this.set(input.pluginId, input.enabled, input.config, input.cascade === true ? { cascade: true } : undefined),
     }));
   }
 
@@ -107,6 +142,8 @@ export class PluginHostService extends Service {
       component,
       ...(definition.config !== undefined ? { config: definition.config } : {}),
       rpcPrefixes: definition.rpcPrefixes ?? [],
+      requires: dependencyList(definition.id, definition.requires, "requires"),
+      optionalRequires: dependencyList(definition.id, definition.optionalRequires, "optionalRequires"),
       enabled: false,
       revision: 0,
     };
@@ -120,10 +157,16 @@ export class PluginHostService extends Service {
       .sort((a, b) => a.id.localeCompare(b.id));
   }
 
-  async set(id: string, enabled: boolean, config?: unknown): Promise<PluginManifest> {
+  async set(
+    id: string,
+    enabled: boolean,
+    config?: unknown,
+    options?: { cascade?: boolean },
+  ): Promise<PluginManifest> {
     const entry = this.entries.get(id);
     if (!entry) throw new RpcError("unknown-plugin", `plugin not registered: ${id}`);
     if (enabled) {
+      this.assertHardDependenciesEnabled(entry);
       if (entry.fiber && config !== undefined) {
         // A config update is a new incarnation: close old handles before the
         // component runs again instead of handing it a closed storage object.
@@ -135,8 +178,20 @@ export class PluginHostService extends Service {
       } else if (!entry.fiber) {
         await this.startEntry(entry, config);
       }
-    } else if (entry.fiber || entry.storage) {
-      await this.stopEntry(entry);
+    } else {
+      const dependents = this.enabledHardDependents(id);
+      if (dependents.length > 0 && options?.cascade !== true) {
+        throw new RpcError(
+          "plugin-dependency-active",
+          `plugin "${id}" is required by active plugins: ${dependents.join(", ")}`,
+        );
+      }
+      if (options?.cascade === true) {
+        for (const dependent of dependents) await this.stopCascaded(dependent);
+      }
+      if (entry.fiber || entry.storage) {
+        await this.stopEntry(entry);
+      }
     }
     if (config !== undefined) entry.config = config;
     entry.enabled = enabled;
@@ -144,6 +199,99 @@ export class PluginHostService extends Service {
     const manifest = this.manifest(entry);
     await this.changeListener?.(manifest, entry.config);
     return manifest;
+  }
+
+  /**
+   * Topological enable order for `ids`: every hard dependency comes before the
+   * plugin that requires it. Missing or unregistered ids are rejected (their
+   * own `set` would reject them anyway); cycles throw `plugin-dependency-cycle`.
+   */
+  resolveEnableOrder(ids: readonly string[]): string[] {
+    const order: string[] = [];
+    const state = new Map<string, "visiting" | "done">();
+    const visit = (id: string, stack: readonly string[]): void => {
+      const mark = state.get(id);
+      if (mark === "done") return;
+      if (mark === "visiting") {
+        const loop = [...stack.slice(stack.indexOf(id)), id];
+        throw new RpcError("plugin-dependency-cycle", `plugin dependency cycle: ${loop.join(" -> ")}`);
+      }
+      const entry = this.entries.get(id);
+      if (!entry) throw new RpcError("unknown-plugin", `plugin not registered: ${id}`);
+      state.set(id, "visiting");
+      for (const dependency of entry.requires) {
+        if (this.entries.has(dependency)) visit(dependency, [...stack, id]);
+      }
+      state.set(id, "done");
+      order.push(id);
+    };
+    for (const id of ids) visit(id, []);
+    return order;
+  }
+
+  /**
+   * Enable a set of plugins in dependency order. Every id is checked for a
+   * complete hard-dependency closure before the first plugin starts, so a
+   * failure never leaves a half-enabled batch behind.
+   */
+  async enableMany(ids: readonly string[]): Promise<PluginManifest[]> {
+    const order = this.resolveEnableOrder(ids);
+    const pending = new Set(order);
+    for (const id of order) {
+      const entry = this.entries.get(id)!;
+      const missing = entry.requires.filter((dependency) => !this.entries.get(dependency)?.enabled && !pending.has(dependency));
+      if (missing.length > 0) {
+        throw new RpcError(
+          "plugin-dependency-unsatisfied",
+          `plugin "${id}" requires missing or disabled plugins: ${missing.join(", ")}`,
+        );
+      }
+    }
+    const manifests: PluginManifest[] = [];
+    for (const id of order) {
+      if (this.entries.get(id)!.enabled) continue;
+      manifests.push(await this.set(id, true));
+    }
+    return manifests;
+  }
+
+  private assertHardDependenciesEnabled(entry: Entry): void {
+    const missing = entry.requires.filter((dependency) => !this.entries.get(dependency)?.enabled);
+    if (missing.length > 0) {
+      throw new RpcError(
+        "plugin-dependency-unsatisfied",
+        `plugin "${entry.id}" requires missing or disabled plugins: ${missing.join(", ")}`,
+      );
+    }
+  }
+
+  /** Enabled plugins whose hard `requires` closure includes `id`, deepest dependents first. */
+  private enabledHardDependents(id: string): string[] {
+    const result: string[] = [];
+    const visited = new Set<string>([id]);
+    const walk = (target: string): void => {
+      for (const entry of this.entries.values()) {
+        if (!entry.enabled || visited.has(entry.id) || !entry.requires.includes(target)) continue;
+        visited.add(entry.id);
+        walk(entry.id);
+        result.push(entry.id);
+      }
+    };
+    walk(id);
+    return result;
+  }
+
+  private async stopCascaded(id: string): Promise<void> {
+    const entry = this.entries.get(id);
+    if (!entry || !entry.enabled) return;
+    if (entry.fiber || entry.storage) await this.stopEntry(entry);
+    entry.enabled = false;
+    entry.revision += 1;
+    const manifest = this.manifest(entry);
+    await this.changeListener?.(manifest, entry.config);
+    // A cascaded stop is not the caller's `plugins.set` reply, so it needs its
+    // own notification or a subscriber would keep showing the plugin as active.
+    this.ctx.emit("plugins.changed", manifest);
   }
 
   async replace(id: string, component: Component): Promise<PluginManifest> {
@@ -162,6 +310,8 @@ export class PluginHostService extends Service {
     entry.version = definition.version ?? entry.version;
     if (definition.config !== undefined) entry.config = definition.config;
     if (definition.rpcPrefixes !== undefined) entry.rpcPrefixes = definition.rpcPrefixes;
+    if (definition.requires !== undefined) entry.requires = dependencyList(id, definition.requires, "requires");
+    if (definition.optionalRequires !== undefined) entry.optionalRequires = dependencyList(id, definition.optionalRequires, "optionalRequires");
     const wasEnabled = entry.enabled;
     if (entry.fiber || entry.storage) await this.stopEntry(entry);
     if (wasEnabled) {
@@ -244,6 +394,9 @@ export class PluginHostService extends Service {
           input: rpc.input as JsonValue,
           output: rpc.output as JsonValue,
         })),
+      // Omitted when empty so existing manifests keep their exact wire shape.
+      ...(entry.requires.length > 0 ? { requires: [...entry.requires] } : {}),
+      ...(entry.optionalRequires.length > 0 ? { optionalRequires: [...entry.optionalRequires] } : {}),
     };
   }
 }

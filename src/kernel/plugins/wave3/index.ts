@@ -8,6 +8,7 @@ import {
   BOT_LIFECYCLE_PLUGIN_ID, GROUP_ORCHESTRATOR_PLUGIN_ID, TOPIC_MANAGER_PLUGIN_ID, TRACE_PLUGIN_ID, WORKTREE_PLUGIN_ID,
 } from "./ids.js";
 import { worktreePlugin, type WorktreePluginOptions } from "./worktree-plugin.js";
+import { USAGE_PLUGIN_ID } from "../capabilities/ids.js";
 
 export {
   BOT_LIFECYCLE_PLUGIN_ID, GROUP_ORCHESTRATOR_PLUGIN_ID, OFFICIAL_WAVE3_PLUGIN_IDS, TOPIC_MANAGER_PLUGIN_ID,
@@ -54,6 +55,9 @@ export function officialWave3PluginDefinitions(options: OfficialWave3PluginsOpti
     {
       id: TOPIC_MANAGER_PLUGIN_ID, name: "Topic Manager", version: "1.0.0", component: topicManager,
       rpcPrefixes: ["plugin.topics."],
+      // Deleting a topic also cleans up its bound worktree; without that block
+      // the topic still deletes, the worktree is simply left on disk.
+      optionalRequires: [WORKTREE_PLUGIN_ID],
     },
     {
       id: WORKTREE_PLUGIN_ID, name: "Worktree", version: "1.0.0", component: worktree,
@@ -62,6 +66,8 @@ export function officialWave3PluginDefinitions(options: OfficialWave3PluginsOpti
     {
       id: TRACE_PLUGIN_ID, name: "Trace", version: "1.0.0", component: trace,
       rpcPrefixes: ["plugin.trace."],
+      // Trace enriches its detail with token usage when that block is present.
+      optionalRequires: [USAGE_PLUGIN_ID],
     },
   ];
 }

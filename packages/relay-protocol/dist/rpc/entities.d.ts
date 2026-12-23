@@ -291,5 +291,8 @@ export declare const pluginManifestSchema: import("./schema.js").Schema<{
         input: import("./schema.js").JsonValue;
         output: import("./schema.js").JsonValue;
     } & {})[];
-} & {}>;
+} & {
+    requires?: string[] | undefined;
+    optionalRequires?: string[] | undefined;
+}>;
 export type PluginManifest = Infer<typeof pluginManifestSchema>;
