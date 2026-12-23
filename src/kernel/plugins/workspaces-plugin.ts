@@ -3,7 +3,7 @@ import { basename, isAbsolute, relative, resolve } from "node:path";
 import { CORE_RPCS, RpcError, type Workspace } from "@ganglion/xacpx-relay-protocol";
 
 import type { KernelPlugin } from "./shared.js";
-import { assertLocalInstance } from "./shared.js";
+import { assertLocalInstance, resolveLocalInstance } from "./shared.js";
 
 export interface WorkspaceRecord {
   id?: string;
@@ -21,6 +21,8 @@ export interface WorkspaceRecord {
 
 export interface WorkspacesPluginOptions {
   localInstanceId?: string;
+  /** Resolve the current identity after relay pairing without a Fiber reinstall. */
+  getInstanceId?: () => string | undefined;
   /** Public creation may never place a workspace inside this Bot-private root. */
   dedicatedRoot?: string;
   list: (input: { executionInstanceId?: string }) => WorkspaceRecord[] | Promise<WorkspaceRecord[]>;
@@ -63,7 +65,7 @@ async function find(records: WorkspaceRecord[], workspaceId: string): Promise<Wo
 
 export const workspacesPlugin: KernelPlugin<WorkspacesPluginOptions> = (ctx, options) => {
   const list = async (executionInstanceId?: string, includeDedicated = false): Promise<WorkspaceRecord[]> => {
-    if (executionInstanceId !== undefined && executionInstanceId !== options.localInstanceId) {
+    if (executionInstanceId !== undefined && executionInstanceId !== resolveLocalInstance(options)) {
       throw new RpcError("remote-unavailable", "workspace mutations require the execution machine");
     }
     const source = includeDedicated && options.listAll ? options.listAll : options.list;
@@ -78,14 +80,14 @@ export const workspacesPlugin: KernelPlugin<WorkspacesPluginOptions> = (ctx, opt
   };
 
   ctx.rpc.register(CORE_RPCS["workspaces.list"], async (input) => {
-    assertLocalInstance(input.instanceId, options.localInstanceId);
+    assertLocalInstance(input.instanceId, resolveLocalInstance(options));
     const records = publicRecords(await list(input.executionInstanceId));
-    return { workspaces: records.map((record) => project(record, options.localInstanceId)) };
+    return { workspaces: records.map((record) => project(record, resolveLocalInstance(options))) };
   });
 
   ctx.rpc.register(CORE_RPCS["workspaces.mutate"], async (input) => {
-    assertLocalInstance(input.instanceId, options.localInstanceId);
-    if (input.executionInstanceId !== undefined && input.executionInstanceId !== options.localInstanceId) {
+    assertLocalInstance(input.instanceId, resolveLocalInstance(options));
+    if (input.executionInstanceId !== undefined && input.executionInstanceId !== resolveLocalInstance(options)) {
       throw new RpcError("remote-unavailable", "workspace mutations require the execution machine");
     }
 
@@ -111,7 +113,7 @@ export const workspacesPlugin: KernelPlugin<WorkspacesPluginOptions> = (ctx, opt
         }
         throw new RpcError("workspace-conflict", `workspace already exists: ${input.name}`);
       }
-      return { workspace: project(await options.create({ name: input.name, cwd: input.cwd }), options.localInstanceId) };
+      return { workspace: project(await options.create({ name: input.name, cwd: input.cwd }), resolveLocalInstance(options)) };
     }
 
     const records = await list(input.executionInstanceId, true);
@@ -120,11 +122,11 @@ export const workspacesPlugin: KernelPlugin<WorkspacesPluginOptions> = (ctx, opt
     if (input.action === "remove") {
       if (!options.remove) throw new RpcError("unsupported", "workspace removal is unavailable");
       await options.remove(input.workspaceId);
-      return { workspace: project(existing, options.localInstanceId) };
+      return { workspace: project(existing, resolveLocalInstance(options)) };
     }
 
     if (!options.rename) throw new RpcError("unsupported", "workspace rename is unavailable");
-    return { workspace: project(await options.rename(input.workspaceId, input.name), options.localInstanceId) };
+    return { workspace: project(await options.rename(input.workspaceId, input.name), resolveLocalInstance(options)) };
   });
 };
 workspacesPlugin.inject = ["rpc"];

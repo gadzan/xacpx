@@ -86,7 +86,12 @@ describe("official workbench preset", () => {
   });
 
   test("every declared dependency names a real official plugin id", () => {
-    const ids = new Set(officialDefinitions().map((definition) => definition.id));
+    // Wave 2A capability blocks (plugin-files etc.) register in bootstrap
+    // stage 2, so the preset-local families may reference them.
+    const ids = new Set([
+      ...officialDefinitions().map((definition) => definition.id),
+      ...OFFICIAL_PLUGIN_IDS,
+    ]);
     for (const definition of officialDefinitions()) {
       for (const dependency of [...(definition.requires ?? []), ...(definition.optionalRequires ?? [])]) {
         expect(ids.has(dependency)).toBe(true);
@@ -122,8 +127,8 @@ describe("bootXacpxKernel default assembly", () => {
       };
       const official = listed.plugins.filter((plugin) => OFFICIAL_PLUGIN_IDS.has(plugin.id));
       // schedulerPlugin:false means the scheduler block never registers at all,
-      // so the other 25 official blocks are all up.
-      expect(official).toHaveLength(25);
+      // so the other 25 preset blocks plus the 5 Wave 2A capability blocks are up (30).
+      expect(official).toHaveLength(30);
       expect(official.some((plugin) => plugin.id === SCHEDULER_PLUGIN_ID)).toBe(false);
       expect(official.every((plugin) => plugin.enabled)).toBe(true);
     } finally {

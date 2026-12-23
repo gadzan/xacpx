@@ -11,6 +11,21 @@ import { OFFICIAL_WAVE21_AGENT_LIFECYCLE_PLUGIN_IDS } from "./wave21-agent-lifec
 import { OFFICIAL_WAVE27_DESKTOP_STREAM_PLUGIN_IDS } from "./wave27-desktop-stream/ids.js";
 import { SCHEDULER_PLUGIN_ID } from "./scheduler-plugin.js";
 
+/** Wave 2A capability blocks promoted from kernel-builtin blocks to first-class official plugins. */
+export const FILES_PLUGIN_ID = "plugin-files";
+export const TERMINAL_PLUGIN_ID = "plugin-terminal";
+export const DESKTOP_PLUGIN_ID = "plugin-desktop";
+export const WORKSPACES_PLUGIN_ID = "plugin-workspaces";
+export const REMOTE_PLUGIN_ID = "plugin-remote";
+
+export const OFFICIAL_CAPABILITY_BLOCK_IDS: ReadonlySet<string> = new Set([
+  FILES_PLUGIN_ID,
+  TERMINAL_PLUGIN_ID,
+  DESKTOP_PLUGIN_ID,
+  WORKSPACES_PLUGIN_ID,
+  REMOTE_PLUGIN_ID,
+]);
+
 /** Every built-in block that is protected from market install/uninstall and persists its enabled flag. */
 export const OFFICIAL_PLUGIN_IDS: ReadonlySet<string> = new Set([
   ...OFFICIAL_BOT_PLUGIN_IDS,
@@ -25,4 +40,5 @@ export const OFFICIAL_PLUGIN_IDS: ReadonlySet<string> = new Set([
   ...OFFICIAL_WAVE21_AGENT_LIFECYCLE_PLUGIN_IDS,
   ...OFFICIAL_WAVE27_DESKTOP_STREAM_PLUGIN_IDS,
   SCHEDULER_PLUGIN_ID,
+  ...OFFICIAL_CAPABILITY_BLOCK_IDS,
 ]);

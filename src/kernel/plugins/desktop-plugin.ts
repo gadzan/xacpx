@@ -1,7 +1,7 @@
 import { CORE_RPCS, RpcError } from "@ganglion/xacpx-relay-protocol";
 
 import type { KernelPlugin } from "./shared.js";
-import { assertLocalInstance } from "./shared.js";
+import { assertLocalInstance, resolveLocalInstance } from "./shared.js";
 
 export interface DesktopStream {
   streamId: string;
@@ -19,6 +19,8 @@ export interface DesktopHost {
 
 export interface DesktopPluginOptions {
   localInstanceId?: string;
+  /** Resolve the current identity after relay pairing without a Fiber reinstall. */
+  getInstanceId?: () => string | undefined;
   host: DesktopHost;
 }
 
@@ -27,14 +29,14 @@ export const desktopPlugin: KernelPlugin<DesktopPluginOptions> = (ctx, options) 
   const active = new Set<string>();
 
   ctx.rpc.register(CORE_RPCS["desktop.open"], async (input) => {
-    assertLocalInstance(input.instanceId, options.localInstanceId);
+    assertLocalInstance(input.instanceId, resolveLocalInstance(options));
     const stream = await options.host.open(input.instanceId);
     active.add(stream.streamId);
     return stream;
   });
 
   ctx.rpc.register(CORE_RPCS["desktop.close"], async (input) => {
-    assertLocalInstance(input.instanceId, options.localInstanceId);
+    assertLocalInstance(input.instanceId, resolveLocalInstance(options));
     if (!active.has(input.streamId)) throw new RpcError("unknown-desktop-stream", "desktop stream is not open");
     await options.host.close(input.streamId);
     active.delete(input.streamId);

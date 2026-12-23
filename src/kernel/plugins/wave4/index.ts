@@ -11,6 +11,7 @@ import { terminalSessionPlugin, type TerminalSessionPluginOptions } from "./term
 import {
   FILES_EXPLORER_PLUGIN_ID, GIT_PLUGIN_ID, INSTANCE_ADMIN_PLUGIN_ID, TERMINAL_SESSION_PLUGIN_ID,
 } from "./ids.js";
+import { FILES_PLUGIN_ID, TERMINAL_PLUGIN_ID } from "../official-ids.js";
 
 export {
   FILES_EXPLORER_PLUGIN_ID, GIT_PLUGIN_ID, INSTANCE_ADMIN_PLUGIN_ID, OFFICIAL_WAVE4_PLUGIN_IDS,
@@ -70,14 +71,21 @@ export function officialWave4PluginDefinitions(options: OfficialWave4PluginsOpti
     {
       id: FILES_EXPLORER_PLUGIN_ID, name: "Files Explorer", version: "1.0.0", component: files,
       rpcPrefixes: ["plugin.files."],
+      // Reads through the kernel WorkspaceFs port, not the files.* RPC
+      // surface, so disabling plugin-files degrades parity but never blocks.
+      optionalRequires: [FILES_PLUGIN_ID],
     },
     {
       id: GIT_PLUGIN_ID, name: "Git", version: "1.0.0", component: git,
       rpcPrefixes: ["plugin.git."],
+      optionalRequires: [FILES_PLUGIN_ID],
     },
     {
       id: TERMINAL_SESSION_PLUGIN_ID, name: "Terminal Sessions", version: "1.0.0", component: terminal,
       rpcPrefixes: ["plugin.terminal."],
+      // Drives the kernel TerminalService port directly; the base terminal
+      // block (terminal.*) is its sibling surface, not a runtime dependency.
+      optionalRequires: [TERMINAL_PLUGIN_ID],
     },
     {
       id: INSTANCE_ADMIN_PLUGIN_ID, name: "Instance Admin", version: "1.0.0", component: admin,
