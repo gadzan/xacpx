@@ -1011,6 +1011,7 @@ export declare const CORE_RPCS: {
             createdAt: string;
             updatedAt: string;
         } & {
+            memberInstanceId?: string | undefined;
             roleTemplateId?: string | undefined;
             roleName?: string | undefined;
             readOnly?: boolean | undefined;
@@ -1028,6 +1029,7 @@ export declare const CORE_RPCS: {
             promptPreview: string;
         } & {
             error?: string | undefined;
+            memberInstanceId?: string | undefined;
             leadTurnId?: string | undefined;
             memberTurnId?: string | undefined;
             resultSummary?: string | undefined;
@@ -1042,10 +1044,12 @@ export declare const CORE_RPCS: {
         model?: string | undefined;
         effort?: string | undefined;
         label?: string | undefined;
+        memberInstanceId?: string | undefined;
         roleTemplateId?: string | undefined;
         roleName?: string | undefined;
         readOnly?: boolean | undefined;
         rolePrompt?: string | undefined;
+        workspaceId?: string | undefined;
     }>, Schema<{
         member: {
             id: string;
@@ -1057,6 +1061,7 @@ export declare const CORE_RPCS: {
             createdAt: string;
             updatedAt: string;
         } & {
+            memberInstanceId?: string | undefined;
             roleTemplateId?: string | undefined;
             roleName?: string | undefined;
             readOnly?: boolean | undefined;
@@ -1101,6 +1106,7 @@ export declare const CORE_RPCS: {
         memberThreadId: string;
     } & {
         label?: string | undefined;
+        memberInstanceId?: string | undefined;
         roleTemplateId?: string | undefined;
         roleName?: string | undefined;
         readOnly?: boolean | undefined;
@@ -1116,6 +1122,7 @@ export declare const CORE_RPCS: {
             createdAt: string;
             updatedAt: string;
         } & {
+            memberInstanceId?: string | undefined;
             roleTemplateId?: string | undefined;
             roleName?: string | undefined;
             readOnly?: boolean | undefined;
@@ -1153,6 +1160,7 @@ export declare const CORE_RPCS: {
             promptPreview: string;
         } & {
             error?: string | undefined;
+            memberInstanceId?: string | undefined;
             leadTurnId?: string | undefined;
             memberTurnId?: string | undefined;
             resultSummary?: string | undefined;
@@ -1177,6 +1185,7 @@ export declare const CORE_RPCS: {
             promptPreview: string;
         } & {
             error?: string | undefined;
+            memberInstanceId?: string | undefined;
             leadTurnId?: string | undefined;
             memberTurnId?: string | undefined;
             resultSummary?: string | undefined;
@@ -1214,8 +1223,8 @@ export declare const CORE_RPCS: {
                 model?: string | undefined;
                 effort?: string | undefined;
                 label?: string | undefined;
-                roleTemplateId?: string | undefined;
                 memberInstanceId?: string | undefined;
+                roleTemplateId?: string | undefined;
             })[];
         } & {})[];
     } & {}>>;
@@ -1240,11 +1249,11 @@ export declare const CORE_RPCS: {
             model?: string | undefined;
             effort?: string | undefined;
             label?: string | undefined;
+            memberInstanceId?: string | undefined;
             roleTemplateId?: string | undefined;
             roleName?: string | undefined;
             readOnly?: boolean | undefined;
             rolePrompt?: string | undefined;
-            memberInstanceId?: string | undefined;
         })[];
     } & {
         id?: string | undefined;
@@ -1279,8 +1288,8 @@ export declare const CORE_RPCS: {
                 model?: string | undefined;
                 effort?: string | undefined;
                 label?: string | undefined;
-                roleTemplateId?: string | undefined;
                 memberInstanceId?: string | undefined;
+                roleTemplateId?: string | undefined;
             })[];
         } & {}) | undefined;
     }>>;

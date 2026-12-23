@@ -67,6 +67,12 @@ The remote-execution frame names are wire-compatible with the previous connector
 
 ## 6. RPC routes
 
+### Team narrow link
+
+Same-account cross-instance team collaboration reuses the instance socket under a separate, allow-listed frame family: `instance.team.open`, `instance.team.call`, `instance.team.event`, and `instance.team.link.closed`. The Hub validates the link owner and account, stamps `sourceInstanceId` from the authenticated socket, caps payloads at 512 KiB, and only forwards the eight `TEAM_REMOTE_METHODS`. It stores no team conversation state, never accepts a payload-supplied source identity, and never broadcasts these frames to browser `/ws/rpc`. Expired links notify both endpoints, and disconnects notify the online peer. The connector's `RemoteTeamBridge` fails closed when `teamRemote.enabled` is false or no host is mounted.
+
+Remote team application state stays on each daemon: the A side keeps remote dispatch rows keyed by `member_instance_id`; the B side keeps links, idempotent remote dispatches, and a compressed outbox (`dispatch.status`, `member.unavailable`) that retries with backoff until the A side acks.
+
 | Route | Behavior |
 |---|---|
 | `POST /api/rpc` | Account-scoped local instance RPC |

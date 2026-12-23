@@ -60,6 +60,17 @@
 
 Thread 可以设置 `executionInstanceId`；省略表示本机。切换实例时始终执行完整交接，绝不复用跨机停泊的 native session。
 
+## 远程团队协作
+
+`teamRemote` 通过 Relay 窄链路启用同账号跨实例团队成员。默认关闭；关闭时本实例既不声明 `team.remote.v1`，也不挂载 B 端宿主。远程成员会话始终位于目标实例，绝不会回退成本地创建或本地执行。
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `enabled` | `boolean` | 否 | 挂载远程团队宿主并声明能力，默认 `false`。 |
+| `linkTtlDays` | `number` | 否 | B 端链路空闲超过该天数后清理，默认 `7`。 |
+
+A 端 `team.members.create` 与 `team.members.attach` 支持可选的 `memberInstanceId`；`workspaceId` 仅对远程成员生效。目标离线、未启用或不支持时，分别以 `team-remote-unavailable`、`team-remote-disabled`、`team-remote-unsupported` 失败关闭。
+
 ## 语言
 
 | 字段 | 类型 | 是否必填 | 说明 |

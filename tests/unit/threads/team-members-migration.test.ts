@@ -81,7 +81,7 @@ function createLegacyTeamMembersDatabase(path: string): void {
   }
 }
 
-test("opening a legacy team_members database removes orphans, adds member cascade FK, and cascades deletes", () => {
+test("opening a legacy team_members database removes orphans and drops the member-thread FK", () => {
   root = mkdtempSync(join(tmpdir(), "xacpx-team-members-migration-"));
   const path = join(root, "legacy.sqlite");
   createLegacyTeamMembersDatabase(path);
@@ -114,21 +114,61 @@ test("opening a legacy team_members database removes orphans, adds member cascad
       request_id: null,
     }]);
     expect(state.columns).toEqual(expect.arrayContaining([
-      "role_template_id", "role_name", "role_prompt", "role_read_only", "request_id",
+      "member_instance_id", "role_template_id", "role_name", "role_prompt", "role_read_only", "request_id",
     ]));
     expect(state.indexes).toContain("idx_team_members_lead_request_id");
     expect(state.foreignKeys).toEqual(expect.arrayContaining([
       expect.objectContaining({ table: "threads", from: "lead_thread_id", to: "id", on_delete: "CASCADE" }),
-      expect.objectContaining({ table: "threads", from: "member_thread_id", to: "id", on_delete: "CASCADE" }),
     ]));
+    expect(state.foreignKeys.some((fk) => fk.from === "member_thread_id")).toBe(false);
   }
 
   const raw = new Database(path);
   try {
     raw.exec("PRAGMA foreign_keys = ON");
     raw.exec("DELETE FROM threads WHERE id = 'th_member'");
-    const remaining = raw.query("SELECT id FROM team_members").all() as Array<{ id: string }>;
-    expect(remaining).toEqual([]);
+    expect(raw.query("SELECT id FROM team_members").all()).toEqual([
+      expect.objectContaining({ id: "tm_valid" }),
+    ]);
+    raw.exec("DELETE FROM team_members WHERE member_thread_id = 'th_member' AND member_instance_id = 'local'");
+    expect(raw.query("SELECT id FROM team_members").all()).toEqual([]);
+  } finally {
+    raw.close();
+  }
+});
+
+test("explicit local cleanup never removes a remote row with the same member thread id", () => {
+  root = mkdtempSync(join(tmpdir(), "xacpx-team-members-remote-cleanup-"));
+  const path = join(root, "fresh.sqlite");
+  const db = new SqliteDbService();
+  db.open(path);
+  db.transaction((session) => {
+    session.run(
+      "INSERT INTO workspaces(id, name, path, kind, created_at, updated_at) VALUES ('w1', 'W', '/w', 'registered', '2025-01-01', '2025-01-01')",
+    );
+    session.run(
+      "INSERT INTO threads(id, kind, title, workspace_id, policy_json, created_at, updated_at) VALUES ('lead1', 'group', 'L1', 'w1', '{}', '2025-01-01', '2025-01-01')",
+    );
+    session.run(
+      "INSERT INTO threads(id, kind, title, workspace_id, policy_json, created_at, updated_at) VALUES ('lead2', 'group', 'L2', 'w1', '{}', '2025-01-01', '2025-01-01')",
+    );
+    session.run(
+      "INSERT INTO threads(id, kind, title, workspace_id, policy_json, created_at, updated_at) VALUES ('shared', 'session', 'M', 'w1', '{}', '2025-01-01', '2025-01-01')",
+    );
+    session.run(
+      `INSERT INTO team_members(id, instance_id, lead_thread_id, member_thread_id, member_instance_id, kind, label, created_at, updated_at)
+       VALUES ('local_row', 'local', 'lead1', 'shared', 'local', 'worker', 'Local', '2025-01-01', '2025-01-01')`,
+    );
+    session.run(
+      `INSERT INTO team_members(id, instance_id, lead_thread_id, member_thread_id, member_instance_id, kind, label, created_at, updated_at)
+       VALUES ('remote_row', 'local', 'lead2', 'shared', 'remote-instance', 'worker', 'Remote', '2025-01-01', '2025-01-01')`,
+    );
+    session.run("DELETE FROM team_members WHERE member_thread_id = 'shared' AND member_instance_id = 'local'");
+  }, "immediate");
+  db.close();
+  const raw = new Database(path);
+  try {
+    expect(raw.query("SELECT id FROM team_members").all()).toEqual([{ id: "remote_row" }]);
   } finally {
     raw.close();
   }

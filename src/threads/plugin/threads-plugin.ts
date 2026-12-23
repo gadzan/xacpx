@@ -48,6 +48,8 @@ export interface ThreadsPluginConfig {
   scheduler?: boolean | TurnSchedulerConfig;
   /** A-side Relay transport used for explicit non-local execution targets. */
   getRemoteTransport?: () => RemoteSessionTransport | undefined;
+  /** Snapshot remote-team state before a local thread is archived or deleted. */
+  onThreadDeleting?: (threadId: string, reason?: string) => void;
 }
 
 const TERMINAL_TURN_STATUSES: readonly TurnStatus[] = ["completed", "failed", "cancelled", "indeterminate"];
@@ -138,6 +140,7 @@ export class ThreadsPlugin extends Service {
       ...(config.config ? { config: config.config } : {}),
       ...(runtime ? { runtime } : {}),
       ...(this.scheduler ? { scheduler: this.scheduler } : {}),
+      ...(config.onThreadDeleting ? { onThreadDeleting: config.onThreadDeleting } : {}),
     });
     handlers.registerAll();
     this.directedDelivery = {

@@ -60,6 +60,17 @@ There is no `WEACPX_WEIXIN_SDK` override — the `weixin-agent-sdk` entry is res
 
 Threads may set `executionInstanceId`; omitted means local. Switching instances always performs a full handoff and never resumes a parked native session across machines.
 
+## Remote team collaboration
+
+`teamRemote` enables same-account cross-instance team members over the Relay narrow link. It is disabled by default; when off, the instance neither advertises `team.remote.v1` nor mounts the B-side host. A remote member thread always lives on the target instance and never falls back to local creation or execution.
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `enabled` | `boolean` | No | Mount the remote team host and advertise the capability. Defaults to `false`. |
+| `linkTtlDays` | `number` | No | Drop a B-side link after this many idle days. Defaults to `7`. |
+
+A-side `team.members.create` and `team.members.attach` accept an optional `memberInstanceId`; `workspaceId` is remote-only. Offline, disabled, or unsupported targets fail closed with `team-remote-unavailable`, `team-remote-disabled`, or `team-remote-unsupported`.
+
 ## Language
 
 | Field | Type | Required | Description |

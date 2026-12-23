@@ -36,6 +36,7 @@ export declare const teamMemberSchema: import("./schema.js").Schema<{
     createdAt: string;
     updatedAt: string;
 } & {
+    memberInstanceId?: string | undefined;
     roleTemplateId?: string | undefined;
     roleName?: string | undefined;
     readOnly?: boolean | undefined;
@@ -65,8 +66,8 @@ export declare const teamPresetSlotSchema: import("./schema.js").Schema<{
     model?: string | undefined;
     effort?: string | undefined;
     label?: string | undefined;
-    roleTemplateId?: string | undefined;
     memberInstanceId?: string | undefined;
+    roleTemplateId?: string | undefined;
 }>;
 export type TeamPresetSlot = Infer<typeof teamPresetSlotSchema>;
 export declare const teamPresetSchema: import("./schema.js").Schema<{
@@ -84,8 +85,8 @@ export declare const teamPresetSchema: import("./schema.js").Schema<{
         model?: string | undefined;
         effort?: string | undefined;
         label?: string | undefined;
-        roleTemplateId?: string | undefined;
         memberInstanceId?: string | undefined;
+        roleTemplateId?: string | undefined;
     })[];
 } & {}>;
 export type TeamPreset = Infer<typeof teamPresetSchema>;
@@ -106,6 +107,7 @@ export declare const teamDispatchSchema: import("./schema.js").Schema<{
     promptPreview: string;
 } & {
     error?: string | undefined;
+    memberInstanceId?: string | undefined;
     leadTurnId?: string | undefined;
     memberTurnId?: string | undefined;
     resultSummary?: string | undefined;

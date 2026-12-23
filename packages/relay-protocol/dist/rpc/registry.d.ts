@@ -1041,6 +1041,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         createdAt: string;
         updatedAt: string;
     } & {
+        memberInstanceId?: string | undefined;
         roleTemplateId?: string | undefined;
         roleName?: string | undefined;
         readOnly?: boolean | undefined;
@@ -1058,6 +1059,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         promptPreview: string;
     } & {
         error?: string | undefined;
+        memberInstanceId?: string | undefined;
         leadTurnId?: string | undefined;
         memberTurnId?: string | undefined;
         resultSummary?: string | undefined;
@@ -1071,10 +1073,12 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
     model?: string | undefined;
     effort?: string | undefined;
     label?: string | undefined;
+    memberInstanceId?: string | undefined;
     roleTemplateId?: string | undefined;
     roleName?: string | undefined;
     readOnly?: boolean | undefined;
     rolePrompt?: string | undefined;
+    workspaceId?: string | undefined;
 }>, Schema<{
     member: {
         id: string;
@@ -1086,6 +1090,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         createdAt: string;
         updatedAt: string;
     } & {
+        memberInstanceId?: string | undefined;
         roleTemplateId?: string | undefined;
         roleName?: string | undefined;
         readOnly?: boolean | undefined;
@@ -1129,6 +1134,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
     memberThreadId: string;
 } & {
     label?: string | undefined;
+    memberInstanceId?: string | undefined;
     roleTemplateId?: string | undefined;
     roleName?: string | undefined;
     readOnly?: boolean | undefined;
@@ -1144,6 +1150,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         createdAt: string;
         updatedAt: string;
     } & {
+        memberInstanceId?: string | undefined;
         roleTemplateId?: string | undefined;
         roleName?: string | undefined;
         readOnly?: boolean | undefined;
@@ -1179,6 +1186,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         promptPreview: string;
     } & {
         error?: string | undefined;
+        memberInstanceId?: string | undefined;
         leadTurnId?: string | undefined;
         memberTurnId?: string | undefined;
         resultSummary?: string | undefined;
@@ -1202,6 +1210,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         promptPreview: string;
     } & {
         error?: string | undefined;
+        memberInstanceId?: string | undefined;
         leadTurnId?: string | undefined;
         memberTurnId?: string | undefined;
         resultSummary?: string | undefined;
@@ -1238,8 +1247,8 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             model?: string | undefined;
             effort?: string | undefined;
             label?: string | undefined;
-            roleTemplateId?: string | undefined;
             memberInstanceId?: string | undefined;
+            roleTemplateId?: string | undefined;
         })[];
     } & {})[];
 } & {}>> | RpcDefinition<Schema<({
@@ -1263,11 +1272,11 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         model?: string | undefined;
         effort?: string | undefined;
         label?: string | undefined;
+        memberInstanceId?: string | undefined;
         roleTemplateId?: string | undefined;
         roleName?: string | undefined;
         readOnly?: boolean | undefined;
         rolePrompt?: string | undefined;
-        memberInstanceId?: string | undefined;
     })[];
 } & {
     id?: string | undefined;
@@ -1302,8 +1311,8 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             model?: string | undefined;
             effort?: string | undefined;
             label?: string | undefined;
-            roleTemplateId?: string | undefined;
             memberInstanceId?: string | undefined;
+            roleTemplateId?: string | undefined;
         })[];
     } & {}) | undefined;
 }>> | RpcDefinition<Schema<{

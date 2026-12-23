@@ -10,6 +10,7 @@ import type { OutboundQuota } from "./outbound-quota.js";
 import type { PerfTracer } from "../perf/perf-tracer.js";
 import type { Locale } from "../i18n/index.js";
 import type { RemoteAgentHost, RemoteSessionTransport } from "../remote-agent/remote-agent-contract.js";
+import type { TeamRemoteHost, TeamRemoteTransport } from "@ganglion/xacpx-relay-protocol";
 import type {
   ChannelElicitationDecision,
   ChannelElicitationMode,
@@ -288,6 +289,15 @@ export interface ChannelStartInput {
   sessionResources?: SessionResourceCatalog;
   /** B-side remote execution host constructed by the daemon. Optional for old plugins. */
   remoteAgentHost?: RemoteAgentHost;
+  /** B-side remote team host; only mounted when `teamRemote.enabled` is true. */
+  teamRemoteHost?: TeamRemoteHost;
+  /** Whether this instance advertises the remote team capability. */
+  teamRemoteEnabled?: boolean;
+  /** A-side transport announcement from the relay channel (open/call/events). */
+  teamRemoteTransportReady?: (input: {
+    transport: TeamRemoteTransport;
+    instanceId?: string;
+  }) => void | Promise<void>;
   /**
    * Unified kernel RPC surface. Structured channels (local web, relay) expose
    * `POST /api/rpc` and `/ws/rpc` over it; text-only channels ignore it.

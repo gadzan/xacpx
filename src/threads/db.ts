@@ -61,8 +61,9 @@ export class SqliteDbService implements DbService {
     this.migrateThreadsQueuePaused();
     this.migrateThreadsUsage();
     this.migrateTurnsDirectedMemberId();
-    this.migrateTeamMembersCascade();
     this.migrateTeamMembersRole();
+    this.migrateTeamMembersRemote();
+    this.migrateTeamDispatchesRemote();
     // Created after migrations: the index references queue_order, which a
     // legacy database only gains in migrateWorkItemsQueueOrder above.
     this.database.exec("CREATE INDEX IF NOT EXISTS idx_work_items_claim ON work_items(thread_id, status, round, queue_order, created_at, id)");
@@ -109,72 +110,102 @@ export class SqliteDbService implements DbService {
   }
 
   /**
-   * Legacy team_members tables created before member-thread cascade existed
-   * only had the lead FK. Rebuild them atomically with both FKs and drop
-   * orphaned rows whose lead or member thread no longer exists.
+   * Rebuild legacy team_members tables into the remote-safe shape: keep the
+   * lead FK, drop the member thread FK (a remote member thread lives on
+   * another instance), add member_instance_id, and move uniqueness from the
+   * bare member thread id to (member_instance_id, member_thread_id).
    */
-  private migrateTeamMembersCascade(): void {
+  private migrateTeamMembersRemote(): void {
     const database = this.database;
     if (!database) return;
-    const foreignKeys = database.prepare("PRAGMA foreign_key_list(team_members)").all() as Array<{
-      table: string;
-      from: string;
-      to: string;
-      on_delete: string;
-    }>;
-    const hasMemberCascade = foreignKeys.some((fk) =>
-      fk.from === "member_thread_id"
-      && fk.table === "threads"
-      && fk.to === "id"
-      && fk.on_delete.toUpperCase() === "CASCADE");
-    if (hasMemberCascade) return;
-    const legacyColumns = new Set((database.prepare("PRAGMA table_info(team_members)").all() as Array<{ name: string }>)
-      .map((column) => column.name));
-    this.transaction((session) => {
-      session.run(
-        `DELETE FROM team_members
-         WHERE lead_thread_id NOT IN (SELECT id FROM threads)
-            OR member_thread_id NOT IN (SELECT id FROM threads)`,
-      );
-      session.exec(`
-        CREATE TABLE team_members_new (
-          id TEXT PRIMARY KEY,
-          instance_id TEXT NOT NULL,
-          lead_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-          member_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-          kind TEXT NOT NULL CHECK(kind IN ('worker', 'partner')),
-          label TEXT NOT NULL,
-          role_template_id TEXT,
-          role_name TEXT,
-          role_prompt TEXT,
-          role_read_only INTEGER NOT NULL DEFAULT 0,
-          request_id TEXT,
-          created_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL,
-          UNIQUE(member_thread_id),
-          UNIQUE(lead_thread_id, member_thread_id)
-        )
-      `);
-      const roleColumn = (name: string, fallback: string): string => legacyColumns.has(name) ? name : fallback;
-      session.run(
-        `INSERT INTO team_members_new(
-           id, instance_id, lead_thread_id, member_thread_id, kind, label,
-           role_template_id, role_name, role_prompt, role_read_only, request_id,
-           created_at, updated_at
-         )
-         SELECT id, instance_id, lead_thread_id, member_thread_id, kind, label,
-                ${roleColumn("role_template_id", "NULL")},
-                ${roleColumn("role_name", "NULL")},
-                ${roleColumn("role_prompt", "NULL")},
-                ${roleColumn("role_read_only", "0")},
-                ${roleColumn("request_id", "NULL")},
-                created_at, updated_at
-         FROM team_members`,
-      );
-      session.exec("DROP TABLE team_members");
-      session.exec("ALTER TABLE team_members_new RENAME TO team_members");
-      session.exec("CREATE INDEX IF NOT EXISTS idx_team_members_lead ON team_members(lead_thread_id, created_at, id)");
-    }, "immediate");
+    const columns = database.prepare("PRAGMA table_info(team_members)").all() as Array<{ name: string }>;
+    if (columns.length === 0) return;
+    const names = new Set(columns.map((column) => column.name));
+    const foreignKeys = database.prepare("PRAGMA foreign_key_list(team_members)").all() as Array<{ table: string; from: string }>;
+    const hasMemberFk = foreignKeys.some((fk) => fk.from === "member_thread_id" && fk.table === "threads");
+    const uniqueIndexes = database.prepare("PRAGMA index_list(team_members)").all() as Array<{ name: string; unique: number; origin?: string }>;
+    let legacyMemberUnique = false;
+    for (const index of uniqueIndexes) {
+      if (index.unique !== 1) continue;
+      const info = database.prepare(`PRAGMA index_info("${index.name.replace(/"/gu, "\"\"")}")`).all() as Array<{ name: string }>;
+      if (info.length === 1 && info[0]?.name === "member_thread_id") legacyMemberUnique = true;
+    }
+    const alreadyRemoteSafe = names.has("member_instance_id") && !hasMemberFk && !legacyMemberUnique;
+    if (!alreadyRemoteSafe) {
+      const hasMemberInstance = names.has("member_instance_id");
+      const hasRoleTemplate = names.has("role_template_id");
+      const hasRoleName = names.has("role_name");
+      const hasRolePrompt = names.has("role_prompt");
+      const hasRoleReadOnly = names.has("role_read_only");
+      const hasRequestId = names.has("request_id");
+      this.transaction((session) => {
+        session.run("DELETE FROM team_members WHERE lead_thread_id NOT IN (SELECT id FROM threads)");
+        if (!hasMemberInstance) {
+          // Legacy rows were all local; keep the old orphan cleanup for them.
+          session.run("DELETE FROM team_members WHERE member_thread_id NOT IN (SELECT id FROM threads)");
+        }
+        session.exec(`
+          CREATE TABLE team_members_new (
+            id TEXT PRIMARY KEY,
+            instance_id TEXT NOT NULL,
+            lead_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+            member_thread_id TEXT NOT NULL,
+            member_instance_id TEXT NOT NULL DEFAULT '',
+            kind TEXT NOT NULL CHECK(kind IN ('worker', 'partner')),
+            label TEXT NOT NULL,
+            role_template_id TEXT,
+            role_name TEXT,
+            role_prompt TEXT,
+            role_read_only INTEGER NOT NULL DEFAULT 0,
+            request_id TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(member_instance_id, member_thread_id),
+            UNIQUE(lead_thread_id, member_thread_id)
+          )
+        `);
+        const select = (name: string, fallback: string, predicate: boolean): string => predicate ? name : fallback;
+        session.run(
+          `INSERT INTO team_members_new(
+             id, instance_id, lead_thread_id, member_thread_id, member_instance_id, kind, label,
+             role_template_id, role_name, role_prompt, role_read_only, request_id,
+             created_at, updated_at
+           )
+           SELECT id, instance_id, lead_thread_id, member_thread_id,
+                  ${select("member_instance_id", "instance_id", hasMemberInstance)},
+                  kind, label,
+                  ${select("role_template_id", "NULL", hasRoleTemplate)},
+                  ${select("role_name", "NULL", hasRoleName)},
+                  ${select("role_prompt", "NULL", hasRolePrompt)},
+                  ${select("role_read_only", "0", hasRoleReadOnly)},
+                  ${select("request_id", "NULL", hasRequestId)},
+                  created_at, updated_at
+           FROM team_members`,
+        );
+        session.exec("DROP TABLE team_members");
+        session.exec("ALTER TABLE team_members_new RENAME TO team_members");
+      }, "immediate");
+    }
+    database.exec("CREATE INDEX IF NOT EXISTS idx_team_members_lead ON team_members(lead_thread_id, created_at, id)");
+    database.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_team_members_member_instance ON team_members(member_instance_id, member_thread_id)");
+    database.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_team_members_lead_thread ON team_members(lead_thread_id, member_thread_id)");
+    database.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_team_members_lead_request_id ON team_members (lead_thread_id, request_id) WHERE request_id IS NOT NULL");
+  }
+
+  /** Idempotent remote-instance columns for team_dispatches. */
+  private migrateTeamDispatchesRemote(): void {
+    const database = this.database;
+    if (!database) return;
+    const columns = database.prepare("PRAGMA table_info(team_dispatches)").all() as Array<{ name: string }>;
+    if (columns.length === 0) return;
+    const names = new Set(columns.map((column) => column.name));
+    if (!names.has("member_instance_id")) {
+      database.exec("ALTER TABLE team_dispatches ADD COLUMN member_instance_id TEXT NOT NULL DEFAULT ''");
+    }
+    if (!names.has("remote_revision")) {
+      database.exec("ALTER TABLE team_dispatches ADD COLUMN remote_revision INTEGER NOT NULL DEFAULT 0");
+    }
+    database.exec("CREATE INDEX IF NOT EXISTS idx_team_dispatches_instance ON team_dispatches(member_instance_id, lead_thread_id)");
   }
 
   /** Idempotent role snapshot columns and request idempotency index for team_members. */
@@ -194,7 +225,6 @@ export class SqliteDbService implements DbService {
     for (const [name, declaration] of additions) {
       if (!names.has(name)) database.exec(`ALTER TABLE team_members ADD COLUMN ${name} ${declaration}`);
     }
-    database.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_team_members_lead_request_id ON team_members (lead_thread_id, request_id) WHERE request_id IS NOT NULL");
   }
 
   transaction<T>(fn: (db: DbSession) => T, mode: "deferred" | "immediate" = "immediate"): T {

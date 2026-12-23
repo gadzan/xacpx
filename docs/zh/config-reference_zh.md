@@ -718,6 +718,27 @@ orchestration 服务及其委派/worker 策略已不存在。`orchestration` 配
 }
 ```
 
+
+## `teamRemote`
+
+同账号跨实例团队协作的 Relay 窄链路配置。默认关闭；关闭时本实例既不声明 `team.remote.v1`，也不挂载 B 端远程团队宿主。远程成员始终是目标实例上的真实会话，绝不会回退成本地创建或本地执行。
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `enabled` | `boolean` | 否 | 是否启用远程团队宿主和能力声明，默认 `false`。 |
+| `linkTtlDays` | `number` | 否 | B 端链路无流量超过该天数后清理，默认 `7`。 |
+
+```json
+{
+  "teamRemote": {
+    "enabled": true,
+    "linkTtlDays": 7
+  }
+}
+```
+
+A 端 `team.members.create` / `team.members.attach` 支持可选的 `memberInstanceId`；`workspaceId` 仅对远程成员生效。`enabled: false` 时远端目标以 `team-remote-disabled` 失败关闭，不会静默改写成本地创建。
+
 Thread 可以设置可选的 `executionInstanceId`；省略表示在本机执行。切换到不同实例时始终执行完整交接，绝不复用停泊的 native session。
 
 ## `conversations`（旧键，已忽略）

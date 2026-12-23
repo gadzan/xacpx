@@ -42,6 +42,12 @@ Hub 的 SQLite 表 `account_web_shells` 按 `account_id` 保存：
 - 实例资源缺失时尽可能回退到内置资源。
 - `/__preview/` 只提供当前账号的预览模式，不改变激活模式。Relay 会把预览页面资源重写到 `/__preview/`，把救砖资源重写到 `/__rescue/`。
 
+## 团队窄链路
+
+同账号跨实例团队协作复用实例 socket，但走独立且白名单化的帧族：`instance.team.open`、`instance.team.call`、`instance.team.event`、`instance.team.link.closed`。Hub 校验链路归属与账号，从已认证 socket 盖章 `sourceInstanceId`，payload 上限 512 KiB，且只转发八种 `TEAM_REMOTE_METHODS`。Hub 不保存团队会话状态，不接受 payload 自报身份，也不会把这些帧广播到浏览器 `/ws/rpc`。链路过期会通知双端，断连会通知在线对端；`teamRemote.enabled` 为假或未挂载宿主时，连接器的 `RemoteTeamBridge` 一律失败关闭。
+
+远程团队应用状态留在各 daemon：A 端按 `member_instance_id` 保存远程 dispatch；B 端保存链路、幂等远程 dispatch，以及压缩 outbox（`dispatch.status`、`member.unavailable`），按退避重试直到 A 端 ack。
+
 ## RPC Schema
 
 `GET /api/rpc/schema` 返回 59 个核心 RPC 与实时事件 Schema。传入 `?instanceId=<id>` 时，如果该实例在线，会加入它的动态插件 RPC；离线时回退到核心 Schema，并附带 `instanceOffline: true`。

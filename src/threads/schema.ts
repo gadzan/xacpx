@@ -122,7 +122,8 @@ CREATE TABLE IF NOT EXISTS team_members (
   id TEXT PRIMARY KEY,
   instance_id TEXT NOT NULL,
   lead_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-  member_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  member_thread_id TEXT NOT NULL,
+  member_instance_id TEXT NOT NULL DEFAULT '',
   kind TEXT NOT NULL CHECK(kind IN ('worker', 'partner')),
   label TEXT NOT NULL,
   role_template_id TEXT,
@@ -132,7 +133,7 @@ CREATE TABLE IF NOT EXISTS team_members (
   request_id TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  UNIQUE(member_thread_id),
+  UNIQUE(member_instance_id, member_thread_id),
   UNIQUE(lead_thread_id, member_thread_id)
 );
 CREATE INDEX IF NOT EXISTS idx_team_members_lead ON team_members(lead_thread_id, created_at, id);
@@ -164,6 +165,7 @@ CREATE TABLE IF NOT EXISTS team_dispatches (
   instance_id TEXT NOT NULL,
   lead_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
   member_thread_id TEXT NOT NULL,
+  member_instance_id TEXT NOT NULL DEFAULT '',
   source TEXT NOT NULL CHECK(source IN ('user_mention', 'lead_tool')),
   lead_turn_id TEXT,
   member_turn_id TEXT,
@@ -175,6 +177,7 @@ CREATE TABLE IF NOT EXISTS team_dispatches (
   result_summary TEXT,
   error TEXT,
   reply_delivered_at TEXT,
+  remote_revision INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   UNIQUE(lead_thread_id, request_id, member_thread_id)
@@ -182,6 +185,83 @@ CREATE TABLE IF NOT EXISTS team_dispatches (
 CREATE INDEX IF NOT EXISTS idx_team_dispatches_lead ON team_dispatches(lead_thread_id, created_at, id);
 CREATE INDEX IF NOT EXISTS idx_team_dispatches_member_turn ON team_dispatches(member_turn_id);
 CREATE INDEX IF NOT EXISTS idx_team_dispatches_member_thread ON team_dispatches(member_thread_id);
+
+CREATE TABLE IF NOT EXISTS team_remote_links (
+  id TEXT PRIMARY KEY,
+  link_id TEXT NOT NULL,
+  source_instance_id TEXT NOT NULL,
+  lead_thread_id TEXT NOT NULL,
+  member_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK(kind IN ('worker', 'partner')),
+  label TEXT NOT NULL,
+  role_template_id TEXT,
+  role_name TEXT,
+  role_prompt TEXT,
+  role_read_only INTEGER NOT NULL DEFAULT 0,
+  request_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,
+  UNIQUE(member_thread_id),
+  UNIQUE(source_instance_id, lead_thread_id, member_thread_id)
+);
+CREATE INDEX IF NOT EXISTS idx_team_remote_links_link ON team_remote_links(link_id);
+
+CREATE TABLE IF NOT EXISTS team_remote_dispatches (
+  id TEXT PRIMARY KEY,
+  link_id TEXT NOT NULL,
+  source_instance_id TEXT NOT NULL,
+  lead_thread_id TEXT NOT NULL,
+  member_thread_id TEXT NOT NULL,
+  member_turn_id TEXT,
+  request_id TEXT NOT NULL,
+  delivery_request_id TEXT NOT NULL UNIQUE,
+  request_fingerprint TEXT NOT NULL,
+  source TEXT NOT NULL CHECK(source IN ('user_mention', 'lead_tool')),
+  prompt_preview TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('delivered', 'running', 'needs_approval', 'completed', 'failed', 'stopped')),
+  result_summary TEXT,
+  error TEXT,
+  revision INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(member_thread_id, request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_team_remote_dispatches_link ON team_remote_dispatches(link_id, member_thread_id);
+CREATE INDEX IF NOT EXISTS idx_team_remote_dispatches_turn ON team_remote_dispatches(member_turn_id);
+
+CREATE TABLE IF NOT EXISTS team_remote_outbox (
+  id TEXT PRIMARY KEY,
+  dispatch_id TEXT NOT NULL,
+  link_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 0,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at TEXT NOT NULL,
+  acked_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(dispatch_id, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_team_remote_outbox_pending ON team_remote_outbox(acked_at, next_attempt_at);
+
+CREATE TABLE IF NOT EXISTS team_remote_cleanup (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  source_instance_id TEXT NOT NULL,
+  target_instance_id TEXT NOT NULL,
+  link_id TEXT NOT NULL,
+  lead_thread_id TEXT NOT NULL,
+  member_thread_id TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at TEXT NOT NULL,
+  completed_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_team_remote_cleanup_pending ON team_remote_cleanup(completed_at, next_attempt_at);
 
 CREATE TABLE IF NOT EXISTS receipts (
   scope TEXT NOT NULL,

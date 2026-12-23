@@ -111,6 +111,10 @@ export interface RemoteExecutionConfig {
   enabled: boolean;
   allowedAgents: string[];
 }
+export interface TeamRemoteConfig {
+  enabled?: boolean;
+  linkTtlDays?: number;
+}
 export interface AutoUpdateConfig {
   enabled?: boolean;
   window?: { startHour: number; durationHours: number } | null;
@@ -132,6 +136,7 @@ export interface AppConfig {
   desktop?: DesktopConfig;
   files?: FilesConfig;
   remoteExecution?: RemoteExecutionConfig;
+  teamRemote?: TeamRemoteConfig;
   autoUpdate?: AutoUpdateConfig;
 }
 export function terminalEnabled(config: AppConfig): boolean {

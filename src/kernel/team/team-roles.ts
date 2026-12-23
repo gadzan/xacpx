@@ -226,16 +226,17 @@ export function resolveRoleSnapshot(
 }
 
 export function resolveRoleSnapshotForThread(db: DbSession, threadId: string): TeamRoleSnapshot | null {
-  const row = db.get<{
+  const select = (table: "team_members" | "team_remote_links") => db.get<{
     role_template_id: string | null;
     role_name: string | null;
     role_prompt: string | null;
     role_read_only: number;
   }>(
     `SELECT role_template_id, role_name, role_prompt, role_read_only
-     FROM team_members WHERE member_thread_id = ? LIMIT 1`,
+     FROM ${table} WHERE member_thread_id = ? LIMIT 1`,
     [threadId],
   );
+  const row = select("team_members") ?? select("team_remote_links");
   if (!row) return null;
   const name = row.role_name?.trim() ?? "";
   const prompt = row.role_prompt?.trim() ?? "";
@@ -265,10 +266,11 @@ export function applyTeamRolePermission(
   permissionOverride: Pick<EngineSessionInput, "permissionMode" | "permissionPolicy"> | undefined,
   runtimeConfig?: { permissionMode?: string } | string,
 ): Pick<EngineSessionInput, "permissionMode" | "permissionPolicy"> | undefined {
-  const row = db.get<{ role_read_only: number }>(
-    "SELECT role_read_only FROM team_members WHERE member_thread_id = ? LIMIT 1",
+  const select = (table: "team_members" | "team_remote_links") => db.get<{ role_read_only: number }>(
+    `SELECT role_read_only FROM ${table} WHERE member_thread_id = ? LIMIT 1`,
     [threadId],
   );
+  const row = select("team_members") ?? select("team_remote_links");
   if (!row || row.role_read_only !== 1) return permissionOverride;
   if (permissionOverride?.permissionMode === "deny-all") return permissionOverride;
   if (runtimePermissionMode(runtimeConfig) === "deny-all") {

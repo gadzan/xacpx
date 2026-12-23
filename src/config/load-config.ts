@@ -27,6 +27,7 @@ import type {
   PluginConfig,
   ReplyMode,
   RemoteExecutionConfig,
+  TeamRemoteConfig,
   WorkspaceConfig,
 } from "./types";
 const DEFAULT_PERF_LOG_CONFIG: PerfLogConfig = {
@@ -326,6 +327,7 @@ export function parseConfig(raw: unknown, options: { defaultLoggingLevel?: Loggi
   const laterConfig = parseLaterConfig(raw.later);
   const plugins = parsePlugins(raw.plugins);
   const remoteExecution = parseRemoteExecution(raw.remoteExecution);
+  const teamRemote = parseTeamRemote(raw.teamRemote);
   const autoUpdate = parseAutoUpdateConfig(raw.autoUpdate);
   const language = isLocale(raw.language) ? raw.language : undefined;
   return {
@@ -375,6 +377,7 @@ export function parseConfig(raw: unknown, options: { defaultLoggingLevel?: Loggi
     later: laterConfig,
     ...(conversations ? { conversations } : {}),
     ...(remoteExecution ? { remoteExecution } : {}),
+    ...(teamRemote ? { teamRemote } : {}),
     ...(autoUpdate ? { autoUpdate } : {}),
     ...(language ? { language } : {}),
     ...(raw.terminal && typeof raw.terminal === "object"
@@ -477,6 +480,21 @@ function parseRemoteExecution(raw: unknown): RemoteExecutionConfig | undefined {
   return {
     enabled: raw.enabled === true,
     allowedAgents: [...new Set(allowedAgents.map((agent) => (agent as string).trim()))],
+  };
+}
+function parseTeamRemote(raw: unknown): TeamRemoteConfig | undefined {
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw)) throw new Error("teamRemote must be an object");
+  if (raw.enabled !== undefined && typeof raw.enabled !== "boolean") {
+    throw new Error("teamRemote.enabled must be a boolean");
+  }
+  if (raw.linkTtlDays !== undefined
+    && (typeof raw.linkTtlDays !== "number" || !Number.isFinite(raw.linkTtlDays) || raw.linkTtlDays <= 0)) {
+    throw new Error("teamRemote.linkTtlDays must be a positive number");
+  }
+  return {
+    enabled: raw.enabled === true,
+    ...(typeof raw.linkTtlDays === "number" ? { linkTtlDays: raw.linkTtlDays } : {}),
   };
 }
 function parsePlugins(rawPlugins: unknown): PluginConfig[] {
