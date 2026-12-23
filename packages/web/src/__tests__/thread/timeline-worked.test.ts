@@ -406,7 +406,7 @@ describe("worked-time surface", () => {
     const divider = replyRow.get('[data-test="timeline-work-divider"]');
     expect(divider.attributes("aria-expanded")).toBe("false");
     expect(divider.attributes("data-state")).toBe("running");
-    expect(divider.find('[data-test="timeline-work-status-dot"]').exists()).toBe(true);
+    expect(divider.get('[data-test="timeline-work-status-dot"]').classes()).toContain("is-running");
     expect(replyRow.get('[data-test="timeline-work-process"]').isVisible()).toBe(false);
     expect(replyRow.find('[data-test="work-process-ticker"]').exists()).toBe(true);
     expect(replyRow.get('[data-test="timeline-worked-label"]').text()).toBe("已工作 10 秒");
@@ -690,7 +690,7 @@ describe("default work-process fold honesty", () => {
     expect(reply.find('[data-test="tool-call-panel"]').exists()).toBe(true);
   });
 
-  it("keeps a plan in-progress row folded but live in the ticker even after settle", async () => {
+  it("folds a settled plan whose last update left a step in progress, with no live chrome", async () => {
     const wrapper = mountTimeline([
       started("turn-1", 1, 0),
       trace("turn-1", 2, 1, {
@@ -706,9 +706,13 @@ describe("default work-process fold honesty", () => {
     const reply = wrapper.get('[data-test="timeline-agent-reply"]');
     const divider = reply.get('[data-test="timeline-work-divider"]');
     expect(divider.attributes("aria-expanded")).toBe("false");
-    expect(divider.attributes("data-state")).toBe("running");
+    // A settle wins over a stale `in_progress` entry: no running state, no dot,
+    // no ticker left spinning for a turn that already finished.
+    expect(divider.attributes("data-state")).toBe("completed");
+    expect(divider.classes()).not.toContain("is-live");
+    expect(divider.get('[data-test="timeline-work-status-dot"]').classes()).not.toContain("is-running");
     expect(reply.get('[data-test="timeline-work-process"]').isVisible()).toBe(false);
-    expect(reply.find('[data-test="work-process-ticker"]').exists()).toBe(true);
+    expect(reply.find('[data-test="work-process-ticker"]').exists()).toBe(false);
     // The answer still lives outside the fold.
     expect(reply.get('[data-test="timeline-agent-body"]').text()).toContain("Waiting on the final step.");
     await divider.trigger("click");
@@ -716,37 +720,49 @@ describe("default work-process fold honesty", () => {
     expect(reply.find('[data-test="plan-panel"]').exists()).toBe(true);
   });
 
-  it("keeps a running-tool row folded but live in the ticker even after settle", () => {
+  it("drops live chrome for a cancelled turn that still carries a running tool", () => {
     const wrapper = mountTimeline([
       started("turn-1", 1, 0),
-      trace("turn-1", 2, 1, {
+      trace("turn-1", 2, 1, { type: "prompt.thought", text: "Starting" }),
+      trace("turn-1", 3, 2, {
         type: "prompt.tool_event",
         event: { toolCallId: "tool-1", title: "Run tests", kind: "shell", status: "running" },
       }),
-      trace("turn-1", 3, 2, { type: "prompt.segment", text: "Tests in flight." }),
-      settled("turn-1", 4, 3),
-    ]);
+      makeEvent("t1", 4, {
+        kind: "lifecycle",
+        turnId: "turn-1",
+        createdAt: at(3),
+        payload: { action: "turn.cancelled", status: "cancelled", turnStatus: "cancelled", turnTerminal: true },
+      }),
+    // The store may still hold the cancelled turn as the active one for a
+    // moment, so the gate must also honour the real cancel frame.
+    ], { activeTurnId: "turn-1" });
     const reply = wrapper.get('[data-test="timeline-agent-reply"]');
-    expect(reply.get('[data-test="timeline-work-divider"]').attributes("aria-expanded")).toBe("false");
-    expect(reply.get('[data-test="timeline-work-divider"]').attributes("data-state")).toBe("running");
+    const divider = reply.get('[data-test="timeline-work-divider"]');
+    expect(divider.attributes("aria-expanded")).toBe("false");
+    expect(divider.attributes("data-state")).toBe("completed");
+    expect(divider.classes()).not.toContain("is-live");
+    expect(divider.get('[data-test="timeline-work-status-dot"]').classes()).not.toContain("is-running");
     expect(reply.get('[data-test="timeline-work-process"]').isVisible()).toBe(false);
-    expect(reply.find('[data-test="work-process-ticker"]').exists()).toBe(true);
+    expect(reply.find('[data-test="work-process-ticker"]').exists()).toBe(false);
   });
 
-  it("folds an unsettled row with an answer by default and retires its ticker on the real settle", async () => {
+  it("shows no live chrome for an unsettled row whose turn is not the active one", async () => {
     const base = [
       started("turn-1", 1, 0, "w-a"),
       trace("turn-1", 2, 1, { type: "prompt.thought", text: "A thinking" }, "w-a"),
       reply("turn-1", 3, 2, "Done.", false, "w-a"),
     ];
+    // A truncated page leaves the turn without a settle, but nothing is running
+    // it now: an empty active turn must not resurrect the ticker from history.
     const wrapper = mountTimeline(base, { activeTurnId: null });
     const replyRow = wrapper.get('[data-test="timeline-agent-reply"]');
     expect(replyRow.get('[data-test="timeline-work-divider"]').attributes("aria-expanded")).toBe("false");
+    expect(replyRow.get('[data-test="timeline-work-divider"]').attributes("data-state")).toBe("completed");
     expect(replyRow.get('[data-test="timeline-work-process"]').isVisible()).toBe(false);
-    expect(replyRow.find('[data-test="work-process-ticker"]').exists()).toBe(true);
+    expect(replyRow.find('[data-test="work-process-ticker"]').exists()).toBe(false);
 
-    // Once the member settle lands, the same row stays folded and no ticker
-    // survives to spin a timer for a settled turn.
+    // The real settle changes nothing: still folded, still no ticker.
     await wrapper.setProps({ events: [...base, settled("turn-1", 4, 5, { workItemId: "w-a" })] });
     await flushPromises();
     await flushPromises();
@@ -754,6 +770,39 @@ describe("default work-process fold honesty", () => {
     expect(replyRow.get('[data-test="timeline-work-process"]').isVisible()).toBe(false);
     expect(replyRow.find('[data-test="work-process-ticker"]').exists()).toBe(false);
     expect(replyRow.get(".timeline-agent-message").text()).toBe("Done.");
+  });
+
+  it("keeps a reloaded history row free of tickers and timers even with stale live steps", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(at(30)));
+    const wrapper = mountTimeline([
+      started("turn-1", 1, 0),
+      trace("turn-1", 2, 1, {
+        type: "prompt.plan",
+        entries: [
+          { content: "Stage release", status: "completed" },
+          { content: "Ship it", status: "in_progress" },
+        ],
+      }),
+      trace("turn-1", 3, 2, {
+        type: "prompt.tool_event",
+        event: { toolCallId: "tool-1", title: "Run tests", kind: "shell", status: "running" },
+      }),
+      trace("turn-1", 4, 3, { type: "prompt.segment", text: "Waiting on the final step." }),
+      settled("turn-1", 5, 4),
+    ], { activeTurnId: null });
+    await flushPromises();
+    const divider = wrapper.get('[data-test="timeline-work-divider"]');
+    expect(divider.attributes("data-state")).toBe("completed");
+    expect(divider.classes()).not.toContain("is-live");
+    expect(divider.get('[data-test="timeline-work-status-dot"]').classes()).not.toContain("is-running");
+    expect(wrapper.find('[data-test="work-process-ticker"]').exists()).toBe(false);
+    // No ticker means no throttle and no live clock: once the one-shot rAF work
+    // drains, the timer count must stay flat instead of spinning.
+    await vi.advanceTimersByTimeAsync(400);
+    const drainedTimers = vi.getTimerCount();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(vi.getTimerCount()).toBe(drainedTimers);
   });
 
   it("still collapses a settled row whose answer is readable outside the fold", () => {

@@ -459,7 +459,7 @@ describe("ticker on the real timeline", () => {
     await flushPromises();
     const divider = wrapper.get('[data-test="timeline-work-divider"]');
     expect(divider.attributes("data-state")).toBe("completed");
-    expect(divider.find('[data-test="timeline-work-status-dot"]').exists()).toBe(false);
+    expect(divider.get('[data-test="timeline-work-status-dot"]').classes()).not.toContain("is-running");
     expect(wrapper.find('[data-test="work-process-ticker"]').exists()).toBe(false);
   });
 
@@ -524,5 +524,90 @@ describe("ticker on the real timeline", () => {
     await vi.advanceTimersByTimeAsync(50);
     expect(wrapper.find('[data-test="work-process-ticker"]').exists()).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("never mounts a zero-height ticker on a merged row whose work is only narration", async () => {
+    // A merged row folds its whole part list, and a `prompt.segment` trace is a
+    // markdown part: it divides the fold but narrates nothing the ticker can
+    // announce. Mounting a focusable `<button>` with no rows would put an empty
+    // tab stop in the timeline.
+    const events = [
+      started("turn-1", 1, 0),
+      trace("turn-1", 2, 2, { type: "prompt.segment", text: "Let me look at the layout." }),
+      reply("turn-1", 3, 3, "Partial answer", true),
+    ];
+    const wrapper = mountTimeline(events, { activeTurnId: "turn-1" });
+    await flushPromises();
+    const divider = wrapper.get('[data-test="timeline-work-divider"]');
+    expect(divider.attributes("data-state")).toBe("running");
+    expect(wrapper.find('[data-test="work-process-ticker"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="work-process-ticker-live"]').exists()).toBe(false);
+    // The fold itself stays available: the narration is still hidden process.
+    await divider.trigger("click");
+    expect(wrapper.get('[data-test="timeline-work-process"]').isVisible()).toBe(true);
+    expect(wrapper.get('[data-test="timeline-work-process"]').text()).toContain("Let me look at the layout.");
+  });
+
+  it("announces failed steps in the divider aria-label so the badge is spoken", async () => {
+    const events = [
+      started("turn-1", 1, 0),
+      trace("turn-1", 2, 2, {
+        type: "prompt.tool_event",
+        event: { toolCallId: "tool-1", title: "Run tests", kind: "shell", status: "error" },
+      }),
+      trace("turn-1", 3, 3, {
+        type: "prompt.tool_event",
+        event: { toolCallId: "tool-2", title: "Read log", kind: "read", status: "error" },
+      }),
+      reply("turn-1", 4, 4, "Recovered.", false),
+      settled("turn-1", 5, 5),
+    ];
+    const zh = mountTimeline(events, { locale: "zh" });
+    await flushPromises();
+    const zhLabel = zh.get('[data-test="timeline-work-divider"]').attributes("aria-label")!;
+    expect(zhLabel).toContain("展开工作过程");
+    expect(zhLabel).toContain("含 2 步失败");
+    expect(zh.get('[data-test="timeline-work-failed"]').text()).toBe("2 步失败");
+
+    const en = mountTimeline(events, { locale: "en" });
+    await flushPromises();
+    const enLabel = en.get('[data-test="timeline-work-divider"]').attributes("aria-label")!;
+    expect(enLabel).toContain("Expand work process");
+    expect(enLabel).toContain("2 failed");
+    expect(en.get('[data-test="timeline-work-failed"]').text()).toBe("2 failed");
+  });
+
+  it("holds the status dot slot in both states so the label never shifts on settle", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(at(10)));
+    const base = [
+      started("turn-1", 1, 0),
+      trace("turn-1", 2, 4, { type: "prompt.thought", text: "Working on it" }),
+      reply("turn-1", 3, 9, "Partial answer", true),
+    ];
+    const wrapper = mountTimeline(base, { activeTurnId: "turn-1", locale: "zh" });
+    await flushPromises();
+    const divider = wrapper.get('[data-test="timeline-work-divider"]');
+    const runningDot = divider.get('[data-test="timeline-work-status-dot"]');
+    expect(runningDot.classes()).toContain("is-running");
+    const runningText = divider.get('[data-test="timeline-worked-label"]').text();
+
+    vi.setSystemTime(new Date(at(16)));
+    await wrapper.setProps({
+      events: [...base.slice(0, 2), reply("turn-1", 3, 9, "Partial answer", false), settled("turn-1", 4, 14)],
+      activeTurnId: null,
+    });
+    await flushPromises();
+    // The same 6px slot stays in the flow; only its paint is toggled, which is
+    // what keeps the label from jumping 12px (6px dot + 6px gap) on settle.
+    expect(wrapper.findAll('[data-test="timeline-work-status-dot"]')).toHaveLength(1);
+    expect(wrapper.get('[data-test="timeline-work-status-dot"]').classes()).not.toContain("is-running");
+    expect(divider.get('[data-test="timeline-worked-label"]').text()).not.toBe(runningText);
+    expect(divider.get('[data-test="timeline-worked-label"]').text()).toBe("已工作 14 秒");
+
+    const source = readFileSync(`${process.cwd()}/src/thread/ThreadTimeline.vue`, "utf8");
+    expect(source).toMatch(/\.timeline-work-status-dot \{[^}]*width: 0\.375rem;[^}]*height: 0\.375rem;[^}]*opacity: 0;/s);
+    expect(source).toMatch(/\.timeline-work-status-dot\.is-running \{[^}]*opacity: 1;[^}]*animation: timeline-work-dot-pulse/s);
+    expect(source).not.toContain(`v-if="processIsRunning(row)"\n                      class="timeline-work-status-dot"`);
   });
 });

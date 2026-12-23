@@ -18,6 +18,7 @@ import type { AvatarMember } from "../components/GroupAvatarStack.vue";
 import { avatarForThread } from "../lib/bot-avatar-state";
 import { timelinePart, turnPartsFromEvents, type TurnPartView } from "../lib/turn-parts";
 import { formatWorkedDuration, indexWorkedEvents, isWorkSettled, resolveWorkedFromIndex, splitRowParts, type TurnWorkedTiming } from "../lib/timeline-worked";
+import { extractTickerEntries } from "../lib/work-ticker";
 import { readTranscriptScroll, writeTranscriptScroll, transcriptScrollKey } from "../lib/transcript-scroll";
 import { adapterFor } from "./kind-adapters";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost, type TimelineCardContext, type TimelineCardMatch } from "./plugin-ui";
@@ -896,12 +897,24 @@ function rowHasSettled(row: TimelineRow): boolean {
   if (!turnId) return false;
   return isWorkSettled(workedIndex.value, { turnId, workItemId: rowWorkItemId(row) ?? undefined });
 }
+/** A row only owns live chrome while its own turn is the one the engine is
+ *  running right now. A reloaded history row, a settled turn, or a turn the
+ *  reader cancelled can all keep a stale `running` tool step or `in_progress`
+ *  plan entry in its parts; none of those may spin the divider or mount the
+ *  ticker for a turn that is no longer running. */
+function rowIsActiveTurn(row: TimelineRow): boolean {
+  const turnId = rowTurnId(row);
+  return Boolean(turnId) && props.activeTurnId != null && props.activeTurnId === turnId;
+}
 function processIsRunning(row: TimelineRow): boolean {
-  const worked = workedForRow(row);
-  return worked?.running === true
+  if (!rowIsActiveTurn(row)) return false;
+  // A real settle ends the turn even when the active pointer has not moved
+  // yet: `turns.cancel` / `turn.cancelled` / `turn.settled` land before the
+  // store clears its active turn.
+  if (rowHasSettled(row)) return false;
+  return workedForRow(row)?.running === true
     || rowStreaming(row)
-    || processHasRunningStep(row)
-    || !rowHasSettled(row);
+    || processHasRunningStep(row);
 }
 /** The work process now starts folded for every row, including a live turn.
  *  The collapsed divider plus the live ticker carry the progress; the manual
@@ -918,10 +931,22 @@ function toggleProcessRow(row: TimelineRow): void {
     [processRowKey(row)]: !processExpanded(row),
   };
 }
-function processTickerVisible(row: TimelineRow): boolean {
-  return partsRowHasDivider(row) && !processExpanded(row) && processIsRunning(row);
-}
 const tickerLocale = computed(() => resolveThreadLocale(props.locale));
+/** Rows that carry at least one narratable work step. A merged row whose work
+ *  is only narration has nothing to announce, so it must not mount a
+ *  zero-height focusable ticker button. */
+const tickerableRowKeys = computed(() => {
+  const keys = new Set<string>();
+  const locale = tickerLocale.value;
+  for (const row of rows.value) {
+    if (row.own || !row.display || !partsRowHasDivider(row)) continue;
+    if (extractTickerEntries(rowWorkParts(row), locale).length > 0) keys.add(row.key);
+  }
+  return keys;
+});
+function processTickerVisible(row: TimelineRow): boolean {
+  return !processExpanded(row) && processIsRunning(row) && tickerableRowKeys.value.has(row.key);
+}
 function processFailedToolLabel(row: TimelineRow): string {
   const count = processFailedToolCount(row);
   return resolveThreadLocale(props.locale) === "zh" ? `${count} 步失败` : `${count} failed`;
@@ -946,14 +971,17 @@ function expandProcessFromTicker(row: TimelineRow): void {
 function processToggleLabel(row: TimelineRow): string {
   const zh = resolveThreadLocale(props.locale) === "zh";
   const duration = workedForRow(row)?.label ?? null;
-  if (processExpanded(row)) {
-    return duration
-      ? (zh ? `收起工作过程（${duration}）` : `Collapse work process (${duration})`)
-      : (zh ? "收起工作过程" : "Collapse work process");
-  }
-  return duration
-    ? (zh ? `展开工作过程（${duration}）` : `Expand work process (${duration})`)
+  const failed = processFailedToolCount(row);
+  // The visible failure badge must also be spoken, or the button announces a
+  // clean fold while its own text reports failed steps.
+  const details = [
+    duration,
+    failed > 0 ? (zh ? `含 ${failed} 步失败` : `${failed} failed`) : null,
+  ].filter((part): part is string => Boolean(part)).join(zh ? "，" : ", ");
+  const action = processExpanded(row)
+    ? (zh ? "收起工作过程" : "Collapse work process")
     : (zh ? "展开工作过程" : "Expand work process");
+  return details ? `${action}（${details}）` : action;
 }
 
 /**
@@ -1852,8 +1880,8 @@ onBeforeUnmount(() => {
                     @click.stop="toggleProcessRow(row)"
                   >
                     <span
-                      v-if="processIsRunning(row)"
                       class="timeline-work-status-dot"
+                      :class="{ 'is-running': processIsRunning(row) }"
                       data-test="timeline-work-status-dot"
                       aria-hidden="true"
                     />
@@ -1918,8 +1946,8 @@ onBeforeUnmount(() => {
                     @click.stop="toggleProcessRow(row)"
                   >
                     <span
-                      v-if="processIsRunning(row)"
                       class="timeline-work-status-dot"
+                      :class="{ 'is-running': processIsRunning(row) }"
                       data-test="timeline-work-status-dot"
                       aria-hidden="true"
                     />
@@ -2419,12 +2447,19 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+/* The dot keeps its 6px slot in both states — together with the 6px gap it is
+   exactly the 12px the label would otherwise jump when a turn settles. Only
+   the paint is toggled, so the label never moves. */
 .timeline-work-status-dot {
   flex: none;
   width: 0.375rem;
   height: 0.375rem;
   border-radius: 999px;
   background: rgb(var(--c-accent-text));
+  opacity: 0;
+}
+.timeline-work-status-dot.is-running {
+  opacity: 1;
   animation: timeline-work-dot-pulse 1.6s ease-in-out infinite;
 }
 @keyframes timeline-work-dot-pulse {
@@ -2701,7 +2736,7 @@ button.timeline-scheduler-origin:focus-visible { outline: none; box-shadow: 0 0 
 @media (prefers-reduced-motion: reduce) {
   .timeline-user-toggle { transition: none; }
   .timeline-work-divider { transition: none; }
-  .timeline-work-status-dot { animation: none; }
+  .timeline-work-status-dot.is-running { animation: none; }
   .timeline-work-chevron { transition: none; }
   .timeline-work-fold-enter-active,
   .timeline-work-fold-leave-active { transition: none; }

@@ -60,14 +60,6 @@ const renderedRows = shallowRef<RenderedRow[]>([]);
 let previousVisibleKeys = new Set<string>();
 let pruneTimer: ReturnType<typeof setTimeout> | null = null;
 
-function pruneLeavingRows(): void {
-  if (pruneTimer !== null) {
-    clearTimeout(pruneTimer);
-    pruneTimer = null;
-  }
-  renderedRows.value = renderedRows.value.filter((row) => !row.leaving);
-}
-
 function reconcileRows(entries: TickerEntry[]): void {
   const nextKeys = new Set(entries.map((entry) => entry.key));
   const enteringKeys = new Set(entries
@@ -239,7 +231,7 @@ onBeforeUnmount(() => {
               aria-hidden="true"
             />
             <Check v-else :size="11" class="work-ticker-icon" aria-hidden="true" />
-            <span class="work-ticker-label">{{ row.label }}</span>
+            <span class="work-ticker-label" :title="row.label">{{ row.label }}</span>
             <span v-if="metaText(row)" class="work-ticker-meta">{{ metaText(row) }}</span>
           </span>
         </span>
