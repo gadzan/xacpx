@@ -33,7 +33,10 @@ export type TeamMemberKind = Infer<typeof teamMemberKindSchema>;
 
 export const teamMemberSchema = s.object({
   id: idSchema,
+  /** Lead/team owner instance. */
   instanceId: idSchema,
+  /** Instance where the member thread lives; local members equal instanceId. */
+  memberInstanceId: idSchema.optional(),
   leadThreadId: idSchema,
   memberThreadId: idSchema,
   kind: teamMemberKindSchema,
@@ -96,7 +99,10 @@ export type TeamDispatchSource = Infer<typeof teamDispatchSourceSchema>;
 
 export const teamDispatchSchema = s.object({
   id: idSchema,
+  /** Lead/team owner instance. */
   instanceId: idSchema,
+  /** Instance where the member turn runs; local dispatches equal instanceId. */
+  memberInstanceId: idSchema.optional(),
   leadThreadId: idSchema,
   memberThreadId: idSchema,
   memberInstanceId: idSchema.optional(),

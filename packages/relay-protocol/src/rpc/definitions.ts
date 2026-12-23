@@ -254,6 +254,10 @@ const teamInputs = {
   membersCreate: s.object({
     instanceId: idSchema,
     leadThreadId: idSchema,
+    /** Target member instance; omitted/local creates locally. */
+    memberInstanceId: idSchema.optional(),
+    /** Only allowed when memberInstanceId targets a remote instance. */
+    workspaceId: idSchema.optional(),
     label: s.string().max(500).optional(),
     agent: idSchema.optional(),
     model: s.string().min(1).max(200).optional(),
@@ -270,6 +274,8 @@ const teamInputs = {
     instanceId: idSchema,
     leadThreadId: idSchema,
     memberThreadId: idSchema,
+    /** Target instance where memberThreadId lives; omitted/local attaches locally. */
+    memberInstanceId: idSchema.optional(),
     label: s.string().max(500).optional(),
     roleTemplateId: idSchema.optional(),
     roleName: s.string().min(1).max(100).optional(),

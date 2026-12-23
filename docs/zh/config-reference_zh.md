@@ -741,6 +741,24 @@ A 端 `team.members.create` / `team.members.attach` 支持可选的 `memberInsta
 
 Thread 可以设置可选的 `executionInstanceId`；省略表示在本机执行。切换到不同实例时始终执行完整交接，绝不复用停泊的 native session。
 
+## `teamRemote`
+
+显式开启同账号远端团队窄链路（Relay 能力 `team.remote.v1`）。默认关闭；本地团队成员与本地派发不受影响。开启后，Lead 可以通过 `memberInstanceId` 在另一台已配对实例上创建 worker 或挂载已有会话（远端创建时还可传 `workspaceId`）。目标实例会校验归属、按已存储的角色快照执行（含只读权限），并通过持久 outbox 回报派发状态。链路不可用时远端目标会 fail-closed，绝不会降级为本地执行。
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `enabled` | `boolean` | 否 | 通过 Relay 接受同账号远端团队请求并声明 `team.remote.v1` 能力。默认 `false`。 |
+| `linkTtlDays` | `number` | 否 | 远端团队链路空闲保留天数，超过后目标实例发出 `member.unavailable` 并清理链接。默认 `7`。 |
+
+```json
+{
+  "teamRemote": {
+    "enabled": true,
+    "linkTtlDays": 7
+  }
+}
+```
+
 ## `conversations`（旧键，已忽略）
 
 自动协作 router 与 `followupRedispatch` 策略已不存在。`conversations` 仍会被解析以便旧配置加载，但没有任何内核 block 读取它。群组路由与协作属于 Thread 策略（`policies.update`）；成员选择由 `DefaultRouterPlugin` 与 `thread/route` 钩子完成。

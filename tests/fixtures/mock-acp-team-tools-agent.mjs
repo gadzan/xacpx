@@ -169,6 +169,22 @@ async function handlePrompt(id, params) {
       respond(id, { sessionId, stopReason: "end_turn" });
       return;
     }
+    const remoteFlow = /RUN_TEAM_REMOTE_FLOW:([^:\s]+):([^\n]+)/.exec(command);
+    if (remoteFlow) {
+      const target = remoteFlow[1].trim();
+      const label = (remoteFlow[2] || "Remote Worker").trim();
+      const created = await callTeamTool(sessionId, "create_worker", {
+        label, memberInstanceId: target,
+      }, "create-remote");
+      const memberThreadId = created?.json?.thread?.id ?? created?.json?.member?.memberThreadId;
+      const dispatched = memberThreadId ? await callTeamTool(sessionId, "send_to_member", {
+        memberThreadId, text: `worker-task: ${label} build remotely`,
+      }, "dispatch-remote") : undefined;
+      if (memberThreadId) await callTeamTool(sessionId, "read_member", { memberThreadId }, "read-remote");
+      emitText(sessionId, `lead-remote-dispatched:${memberThreadId ?? "none"}:${dispatched?.json?.dispatches?.[0]?.id ?? "none"}`);
+      respond(id, { sessionId, stopReason: "end_turn" });
+      return;
+    }
     const holdFlow = /RUN_TEAM_HOLD_FLOW(?::([^\n]+))?/.exec(command);
     if (holdFlow) {
       const label = (holdFlow[1] || "Hold Worker").trim();
