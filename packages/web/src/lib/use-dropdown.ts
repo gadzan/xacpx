@@ -305,6 +305,93 @@ export interface DropdownPlacement {
   upward: boolean;
   /** Pixel cap for the panel, or null when the space is roomy (or unmeasurable). */
   maxHeight: number | null;
+  /** Left edge of the usable horizontal band (clipping ancestors ∩ viewport). */
+  clipLeft: number;
+  /** Right edge of the usable horizontal band. */
+  clipRight: number;
+  /** Usable width: `clipRight - clipLeft`. */
+  availWidth: number;
+}
+
+/** Horizontal alignment of a panel against its trigger. */
+export type DropdownHorizontalAlign = "start" | "end";
+
+/**
+ * Pure horizontal placement for a dropdown panel (UX-016 §5).
+ *
+ * Given the trigger box, the usable band `[clipLeft, clipRight]`, the trigger
+ * width, the content's natural width (`desiredWidth`, already at least the
+ * trigger width), and the component's minimum/cap widths, decide which width
+ * the panel takes and how far it shifts from the trigger's left edge so both
+ * panel edges land inside the band. `minWidth`/`maxWidth` are the component's
+ * standalone limits; each is clamped to the band so a narrow clip area (a
+ * dialog on a 320px phone) degrades to the band instead of overflowing it.
+ */
+export interface DropdownHorizontalInput {
+  triggerLeft: number;
+  triggerWidth: number;
+  clipLeft: number;
+  clipRight: number;
+  minWidth: number;
+  maxWidth: number;
+  desiredWidth?: number;
+}
+
+export interface DropdownHorizontalPlacement {
+  /** Panel edges stay inside `[clipLeft, clipRight]` whenever the band allows. */
+  width: number;
+  /** `start` aligns the panel's left edge with the trigger's; `end` its right. */
+  align: DropdownHorizontalAlign;
+  /** Signed shift from the trigger's left edge (0 for a plain `start` panel). */
+  offsetX: number;
+  /**
+   * The resolved cap applied to the panel. Never below `width`: a trigger
+   * wider than the component cap keeps its own width, so the cap the panel
+   * actually wears is `max(min(maxWidth, availWidth), width)`.
+   */
+  maxWidth: number;
+  minWidth: number;
+  clipLeft: number;
+  clipRight: number;
+  availWidth: number;
+}
+
+export function computeDropdownHorizontalPlacement(
+  input: DropdownHorizontalInput,
+): DropdownHorizontalPlacement {
+  const clipLeft = input.clipLeft;
+  const clipRight = input.clipRight;
+  const availWidth = Math.max(0, clipRight - clipLeft);
+  const minWidth = Math.min(Math.max(0, input.minWidth), availWidth);
+  const maxWidth = Math.min(Math.max(0, input.maxWidth), availWidth);
+  const triggerRight = input.triggerLeft + input.triggerWidth;
+  // The panel is at least the trigger and the component minimum, and never
+  // wider than the clip band. When the content's natural width is wider than
+  // the component cap (a long model id under `w-max`), the cap is what keeps
+  // the panel inside the band — a wider `desiredWidth` alone must never be
+  // allowed to push a panel edge past the clip edge.
+  // A trigger wider than the component cap keeps its own width (the
+  // ThreadSwitchControl panel case): the cap governs how far *content*
+  // growth may push the panel, never a shrink below the trigger.
+  const desired = Math.min(
+    Math.max(input.triggerWidth, minWidth, input.desiredWidth ?? 0),
+    Math.max(maxWidth, minWidth, input.triggerWidth),
+  );
+  const width = Math.max(minWidth, desired);
+  const cappedWidth = Math.max(maxWidth, width);
+  let align: DropdownHorizontalAlign = "start";
+  let offsetX = 0;
+  if (input.triggerLeft + width > clipRight) {
+    // Left-aligned would spill past the right edge: right-align instead.
+    align = "end";
+    offsetX = input.triggerWidth - width;
+    if (triggerRight - width < clipLeft) {
+      // Even end-aligned spills left (the trigger hugs the left edge and the
+      // band is narrower than the panel): pin to the left clip edge.
+      offsetX = clipLeft - input.triggerLeft;
+    }
+  }
+  return { width, align, offsetX, maxWidth: cappedWidth, minWidth, clipLeft, clipRight, availWidth };
 }
 
 // A panel may be as tall as the shared `max-h-80`, and never collapses below the
@@ -333,15 +420,24 @@ export function measureDropdownPlacement(
   placement: "bottom" | "bottom-end" | "top" | "top-end" = "bottom",
 ): DropdownPlacement {
   const explicitTop = placement === "top" || placement === "top-end";
-  const neutral: DropdownPlacement = { upward: explicitTop, maxHeight: null };
+  const neutral: DropdownPlacement = {
+    upward: explicitTop,
+    maxHeight: null,
+    clipLeft: VIEWPORT_GAP,
+    clipRight: typeof window !== "undefined" ? window.innerWidth - VIEWPORT_GAP : 0,
+    availWidth: typeof window !== "undefined" ? Math.max(0, window.innerWidth - VIEWPORT_GAP * 2) : 0,
+  };
   if (!trigger || typeof window === "undefined") return neutral;
   const rect = trigger.getBoundingClientRect();
   if (rect.width === 0 && rect.height === 0) return neutral;
 
   // Every clipping ancestor narrows the window, so intersect them all (a form
-  // inside a dialog inside the viewport). `overflow-*` on one axis clips both.
+  // inside a dialog inside the viewport). `overflow-*` on one axis clips both
+  // axes, so one pass narrows the vertical and the horizontal band alike.
   let clipTop = VIEWPORT_GAP;
   let clipBottom = window.innerHeight - VIEWPORT_GAP;
+  let clipLeft = VIEWPORT_GAP;
+  let clipRight = window.innerWidth - VIEWPORT_GAP;
   for (let el = trigger.parentElement; el; el = el.parentElement) {
     const cs = getComputedStyle(el);
     const clips = [cs.overflowX, cs.overflowY].some((v) => v !== "visible");
@@ -350,6 +446,8 @@ export function measureDropdownPlacement(
     if (box.height === 0) continue;
     clipTop = Math.max(clipTop, box.top);
     clipBottom = Math.min(clipBottom, box.bottom);
+    clipLeft = Math.max(clipLeft, box.left);
+    clipRight = Math.min(clipRight, box.right);
   }
 
   const spaceBelow = clipBottom - rect.bottom - VIEWPORT_GAP;
@@ -359,5 +457,5 @@ export function measureDropdownPlacement(
   const upward = explicitTop || (spaceBelow < FLIP_BELOW && spaceAbove > spaceBelow);
   const space = Math.floor(upward ? spaceAbove : spaceBelow);
   const maxHeight = space < PANEL_MAX_HEIGHT ? Math.max(PANEL_MIN_HEIGHT, space) : null;
-  return { upward, maxHeight };
+  return { upward, maxHeight, clipLeft, clipRight, availWidth: Math.max(0, clipRight - clipLeft) };
 }

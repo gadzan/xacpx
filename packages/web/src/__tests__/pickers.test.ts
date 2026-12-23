@@ -3,6 +3,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import AgentPicker from "../components/AgentPicker.vue";
 import ModelPicker from "../components/ModelPicker.vue";
 import SelectMenu from "../components/SelectMenu.vue";
+import { computeDropdownHorizontalPlacement, measureDropdownPlacement } from "../lib/use-dropdown";
 
 describe("AgentPicker", () => {
   it("groups configured and discovered agents with installed state and keeps custom input", async () => {
@@ -321,5 +322,116 @@ describe("SelectMenu", () => {
     await en.get("button").trigger("click");
     await flushPromises();
     expect(en.text()).toContain("No matches");
+  });
+});
+
+describe("computeDropdownHorizontalPlacement (UX-016 §5)", () => {
+  it("keeps a left-aligned panel on the trigger edge when it fits", () => {
+    const fit = computeDropdownHorizontalPlacement({
+      triggerLeft: 531, triggerWidth: 157, clipLeft: 478, clipRight: 962, minWidth: 240, maxWidth: 320,
+    });
+    expect(fit.width).toBe(240);
+    expect(fit.align).toBe("start");
+    expect(fit.offsetX).toBe(0);
+    expect(fit.maxWidth).toBe(320);
+    expect(fit.availWidth).toBe(484);
+  });
+
+  it("flips to end alignment when a left-aligned panel would cross the clip edge", () => {
+    const fit = computeDropdownHorizontalPlacement({
+      triggerLeft: 848, triggerWidth: 105, clipLeft: 478, clipRight: 962, minWidth: 240, maxWidth: 384,
+    });
+    expect(fit.align).toBe("end");
+    expect(fit.width).toBe(240);
+    expect(fit.offsetX).toBe(-135);
+    expect(fit.offsetX).toBe(fit.width * -1 + 105);
+    // End-aligned right edge lands on the trigger's right edge, inside the band.
+    expect(848 + fit.offsetX + fit.width).toBe(953);
+    expect(848 + fit.offsetX).toBeGreaterThanOrEqual(478);
+  });
+
+  it("pins to the left clip edge when even end alignment would spill", () => {
+    const fit = computeDropdownHorizontalPlacement({
+      triggerLeft: 100, triggerWidth: 200, clipLeft: 90, clipRight: 380, minWidth: 240, maxWidth: 360, desiredWidth: 290,
+    });
+    // The content's 290px natural width fills the whole 290px band, so the
+    // panel pins to the band's left edge rather than overflowing either side.
+    expect(fit.width).toBe(290);
+    expect(fit.align).toBe("end");
+    expect(fit.offsetX).toBe(-10);
+    expect(100 + fit.offsetX).toBe(90);
+    expect(100 + fit.offsetX + fit.width).toBeLessThanOrEqual(380);
+  });
+
+  it("keeps the minimum width inside a 320px phone band via end alignment", () => {
+    const fit = computeDropdownHorizontalPlacement({
+      triggerLeft: 163, triggerWidth: 145, clipLeft: 8, clipRight: 312, minWidth: 260, maxWidth: 360,
+    });
+    expect(fit.availWidth).toBe(304);
+    expect(fit.minWidth).toBe(260);
+    expect(fit.maxWidth).toBe(304);
+    expect(fit.width).toBe(260);
+    expect(fit.align).toBe("end");
+    expect(fit.offsetX).toBe(-115);
+    expect(163 + fit.offsetX).toBe(48);
+    expect(163 + fit.offsetX + fit.width).toBe(308);
+  });
+
+  it("degrades below the minimum when the band itself is narrower than it", () => {
+    const fit = computeDropdownHorizontalPlacement({
+      triggerLeft: 120, triggerWidth: 120, clipLeft: 8, clipRight: 248, minWidth: 260, maxWidth: 360,
+    });
+    expect(fit.availWidth).toBe(240);
+    expect(fit.minWidth).toBe(240);
+    expect(fit.maxWidth).toBe(240);
+    expect(fit.width).toBe(240);
+    expect(fit.offsetX).toBe(-112);
+    expect(120 + fit.offsetX).toBe(8);
+    expect(120 + fit.offsetX + fit.width).toBe(248);
+  });
+
+  it("clamps a wider-than-cap content width to the component cap inside the band", () => {
+    // Long model ids widen a `w-max` panel: a 420px natural width must not be
+    // allowed to push the right edge past the clip edge.
+    const fit = computeDropdownHorizontalPlacement({
+      triggerLeft: 696, triggerWidth: 144, clipLeft: 478, clipRight: 962, minWidth: 260, maxWidth: 360, desiredWidth: 420,
+    });
+    expect(fit.width).toBe(360);
+    expect(fit.maxWidth).toBe(360);
+    expect(696 + fit.offsetX + fit.width).toBeLessThanOrEqual(962);
+  });
+
+  it("keeps a wider trigger at its own width with no shift", () => {
+    const fit = computeDropdownHorizontalPlacement({
+      triggerLeft: 100, triggerWidth: 294, clipLeft: 8, clipRight: 1432, minWidth: 240, maxWidth: 384,
+    });
+    expect(fit.width).toBe(294);
+    expect(fit.align).toBe("start");
+    expect(fit.offsetX).toBe(0);
+  });
+
+  it("does not shrink a full-width mobile trigger below its own width", () => {
+    // A 366px mobile Agent trigger must keep 366px even though the component
+    // cap is 320px (UX-016 §4.2: trigger整行时即 366/296，无偏移).
+    const fit = computeDropdownHorizontalPlacement({
+      triggerLeft: 12, triggerWidth: 366, clipLeft: 8, clipRight: 382, minWidth: 240, maxWidth: 320,
+    });
+    expect(fit.width).toBe(366);
+    expect(fit.align).toBe("start");
+    expect(fit.offsetX).toBe(0);
+    // The cap the panel wears never drops below its own width.
+    expect(fit.maxWidth).toBe(366);
+  });
+});
+
+describe("measureDropdownPlacement horizontal band", () => {
+  it("stays neutral under jsdom's zeroed geometry", () => {
+    const el = document.createElement("button");
+    const fit = measureDropdownPlacement(el);
+    expect(fit.upward).toBe(false);
+    expect(fit.maxHeight).toBeNull();
+    expect(fit.clipLeft).toBe(8);
+    expect(fit.clipRight).toBe(window.innerWidth - 8);
+    expect(fit.availWidth).toBe(Math.max(0, window.innerWidth - 16));
   });
 });

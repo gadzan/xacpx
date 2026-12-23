@@ -3,7 +3,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { Check, ChevronDown, Search, SearchX } from "lucide-vue-next";
 import type { ThreadRemoteAgent } from "../thread/store";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "../thread/text";
-import { measureDropdownPlacement, useDropdown } from "../lib/use-dropdown";
+import { computeDropdownHorizontalPlacement, measureDropdownPlacement, useDropdown } from "../lib/use-dropdown";
+import type { DropdownHorizontalPlacement } from "../lib/use-dropdown";
 import AgentIcon from "./AgentIcon.vue";
 
 export type AgentOption = ThreadRemoteAgent & {
@@ -34,6 +35,7 @@ let dirty = false;
 const query = ref("");
 const upward = ref(false);
 const maxHeight = ref<number | null>(null);
+const horizontal = ref<DropdownHorizontalPlacement | null>(null);
 const panel = ref<HTMLElement | null>(null);
 const composing = ref(false);
 const pickerCopy = computed(() => resolveThreadLocale(props.locale) === "zh"
@@ -86,6 +88,18 @@ function place(): void {
   const fit = measureDropdownPlacement(dd.trigger);
   upward.value = fit.upward;
   maxHeight.value = fit.maxHeight;
+  const rect = dd.trigger?.getBoundingClientRect();
+  // jsdom reports zero geometry: keep the neutral CSS-only sizing there.
+  horizontal.value = rect && rect.width > 0
+    ? computeDropdownHorizontalPlacement({
+        triggerLeft: rect.left,
+        triggerWidth: rect.width,
+        clipLeft: fit.clipLeft,
+        clipRight: fit.clipRight,
+        minWidth: 240,
+        maxWidth: 320,
+      })
+    : null;
 }
 
 function open(): void {
@@ -232,9 +246,12 @@ onBeforeUnmount(() => {
       data-dd-panel
       role="listbox"
       :aria-label="t('agent')"
-      class="thin-scroll absolute z-40 max-h-80 w-full min-w-full max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain rounded-menu border border-hairline bg-glass-strong p-1 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
+      class="thin-scroll absolute z-40 max-h-80 w-max min-w-60 overflow-y-auto overscroll-contain rounded-menu border border-hairline bg-glass-strong p-1 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
       :class="upward ? 'bottom-full mb-1' : 'top-full mt-1'"
-      :style="{ maxHeight: `${maxHeight ?? 320}px` }"
+      :style="{
+        maxHeight: `${maxHeight ?? 320}px`,
+        ...(horizontal ? { width: `${horizontal.width}px`, maxWidth: `${horizontal.maxWidth}px`, minWidth: `${horizontal.minWidth}px`, left: `${horizontal.offsetX}px` } : {}),
+      }"
     >
       <p v-if="loading" class="px-2 py-3 text-sm text-fg-muted">{{ t("loading") }}</p>
       <template v-for="(group, groupIndex) in groups" :key="group.label ?? groupIndex">
@@ -252,7 +269,7 @@ onBeforeUnmount(() => {
           :title="`${agent.name} — ${agent.driver}`"
           :aria-selected="agent.name === modelValue"
           :data-highlighted="isHighlighted(agent.name) ? 'true' : undefined"
-          class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
+          class="flex min-h-[34px] w-max min-w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
           :class="[
             agent.name === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg',
             isHighlighted(agent.name) ? 'bg-fill-hover ring-1 ring-inset ring-hairline-strong' : '',

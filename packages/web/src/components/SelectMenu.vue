@@ -16,7 +16,8 @@ export interface SelectGroup {
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { Check, ChevronDown, Search, SearchX } from "lucide-vue-next";
-import { measureDropdownPlacement, useDropdown } from "../lib/use-dropdown";
+import { computeDropdownHorizontalPlacement, measureDropdownPlacement, useDropdown } from "../lib/use-dropdown";
+import type { DropdownHorizontalPlacement } from "../lib/use-dropdown";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "../thread/text";
 
 const props = withDefaults(defineProps<{
@@ -40,7 +41,7 @@ const dd = useDropdown();
 const query = ref("");
 const upward = ref(false);
 const maxHeight = ref<number | null>(null);
-const alignRight = ref(false);
+const horizontal = ref<DropdownHorizontalPlacement | null>(null);
 const composing = ref(false);
 const optionElements = ref<Record<string, HTMLElement | null>>({});
 const search = ref<HTMLInputElement | null>(null);
@@ -73,7 +74,26 @@ function place(): void {
   upward.value = fit.upward;
   maxHeight.value = fit.maxHeight;
   const rect = dd.trigger?.getBoundingClientRect();
-  alignRight.value = !!rect && rect.left + Math.min(384, window.innerWidth - 16) > window.innerWidth - 8;
+  // jsdom reports zero geometry: keep the neutral CSS-only sizing there.
+  if (!rect || rect.width === 0) {
+    horizontal.value = null;
+    return;
+  }
+  // `bottom-end`/`top-end` keep their caller-chosen right alignment. Their
+  // width cap still respects the clip band, so an end panel hugging the right
+  // clip edge can only extend leftwards inside it.
+  const endAnchored = props.placement.endsWith("-end");
+  const computed = computeDropdownHorizontalPlacement({
+    triggerLeft: rect.left,
+    triggerWidth: rect.width,
+    clipLeft: fit.clipLeft,
+    clipRight: fit.clipRight,
+    minWidth: 240,
+    maxWidth: 384,
+  });
+  horizontal.value = endAnchored
+    ? { ...computed, align: "end", offsetX: rect.width - computed.width }
+    : computed;
 }
 
 function startComposition(): void {
@@ -172,10 +192,13 @@ onBeforeUnmount(() => {
       data-dd-panel
       role="listbox"
       :aria-label="ariaLabel"
-      class="select-panel absolute z-40 flex max-h-80 min-w-full w-max flex-col overflow-hidden rounded-menu border border-hairline bg-glass-strong p-0 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
+      class="select-panel absolute z-40 flex max-h-80 visible min-w-60 w-max flex-col overflow-hidden rounded-menu border border-hairline bg-glass-strong p-0 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
       :data-origin="upward ? 'bottom' : 'top'"
-      :class="[upward ? 'bottom-full mb-1' : 'top-full mt-1', alignRight ? 'right-0' : 'left-0']"
-      :style="{ maxHeight: `${maxHeight ?? 320}px`, maxWidth: 'min(24rem, calc(100vw - 1rem))' }"
+      :class="[upward ? 'bottom-full mb-1' : 'top-full mt-1']"
+      :style="{
+        maxHeight: `${maxHeight ?? 320}px`,
+        ...(horizontal ? { width: `${horizontal.width}px`, maxWidth: `${horizontal.maxWidth}px`, minWidth: `${horizontal.minWidth}px`, left: `${horizontal.offsetX}px` } : {}),
+      }"
     >
       <div
         v-if="showSearch"
@@ -220,7 +243,7 @@ onBeforeUnmount(() => {
             :aria-selected="option.value === modelValue"
             :data-highlighted="isHighlighted(option) ? 'true' : undefined"
             :disabled="option.disabled"
-            class="select-option flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm disabled:cursor-not-allowed max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
+            class="select-option flex min-h-[34px] w-max min-w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm disabled:cursor-not-allowed max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
             :class="[
               option.value === modelValue ? 'bg-fill-strong' : '',
               option.disabled
