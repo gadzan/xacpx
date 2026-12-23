@@ -36,7 +36,7 @@ function setup(options: { group?: boolean } = {}) {
       agents: agentsByMachine[(input as { executionInstanceId: string }).executionInstanceId] ?? [],
     }),
     "workspaces.list": (input) => ({
-      workspaces: (input as { executionInstanceId?: string }).executionInstanceId === "i2"
+      workspaces: (input as { instanceId?: string }).instanceId === "i2"
         ? [makeWorkspace("rw1")]
         : [makeWorkspace("w1")],
     }),

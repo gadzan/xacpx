@@ -1427,8 +1427,15 @@ export function createThreadEngine(client: ThreadClient) {
       const status = event.status;
       const name = runtimeInstanceName(status);
       if (name) data.instanceNames[status.instanceId] = name;
+      const previous = data.remoteInstances.find((entry) => entry.instanceId === status.instanceId);
+      // The daemon's unscoped status frame carries no connector capabilities.
+      // Preserve the last hub-discovered list across offline/online edges so a
+      // restart does not look like a machine that lost team support.
+      const merged = previous && previous.capabilities.length > 0 && status.capabilities.length === 0
+        ? { ...status, capabilities: [...previous.capabilities] }
+        : status;
       const list = data.remoteInstances.filter((entry) => entry.instanceId !== status.instanceId);
-      data.remoteInstances = [...list, status];
+      data.remoteInstances = [...list, merged];
       const runtime = ensureRuntime(status.instanceId);
       if (runtime.driver !== status.driver) {
         runtime.models = undefined;
@@ -2480,10 +2487,17 @@ export function createThreadEngine(client: ThreadClient) {
   /** Sidebar and creation dialog have no Thread scope yet. */
   async function loadInstanceWorkspaces(instanceId: string, executionInstanceId?: string): Promise<Workspace[]> {
     const target = executionInstanceId ?? instanceId;
-    const result = await client.rpc["workspaces.list"]({
-      instanceId,
-      ...(target === instanceId ? {} : { executionInstanceId: target }),
-    });
+    // Workspaces are owned by the machine that executes them. In relay mode a
+    // remote target must be addressed directly (its RPC validates instanceId
+    // against itself, so forwarding through the lead instance is rejected).
+    const result = target === instanceId
+      ? await client.rpc["workspaces.list"]({ instanceId })
+      : await pluginRpc<CoreRpcOutput<"workspaces.list">>(
+        client,
+        "workspaces.list",
+        { instanceId: target },
+        { instanceId: target },
+      );
     const publicWorkspaces = result.workspaces.filter((workspace) => workspace.kind !== "dedicated");
     data.workspaces[target] = publicWorkspaces;
     return publicWorkspaces;
@@ -2708,6 +2722,7 @@ export function createThreadEngine(client: ThreadClient) {
       ...Object.keys(data.commands).filter((id) => !offline.has(id)),
     ]);
     for (const instanceId of commandRefreshIds) refreshHotCommands(instanceId);
+    await ensureHostMode();
     await Promise.allSettled([
       ...lists.map((list) => loadThreads(list.query)),
       ...openPanes.map((p) => loadThread(p)),
@@ -2716,7 +2731,9 @@ export function createThreadEngine(client: ThreadClient) {
       ...activeScopes.map((scope) => refreshActiveTurn(scope)),
       ...[...instanceIds].map((instanceId) => loadInstanceInteractions(instanceId)),
       loadRemoteInstances(true),
-      listPlugins(),
+      // An unscoped plugins.list is only valid in direct-local mode; the hub
+      // rejects it without an instance (400), so wait for a pane's routed refresh.
+      isConfirmedRelay() ? Promise.resolve() : listPlugins(),
     ]);
   }
 

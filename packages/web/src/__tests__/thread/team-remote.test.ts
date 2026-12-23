@@ -523,9 +523,9 @@ describe("New Worker cross-device flow", () => {
           return target === "i2" ? agents.promise : { agents: [{ name: "codex", driver: "codex", configured: true }] };
         },
         "workspaces.list": (input) => {
-          const body = input as { instanceId: string; executionInstanceId?: string };
-          if (body.executionInstanceId === "i2") return workspaces.promise;
-          if (body.executionInstanceId) return { workspaces: [makeWorkspace("remote-w3", { name: "Remote C" })] };
+          const body = input as { instanceId?: string };
+          if (body.instanceId === "i2") return workspaces.promise;
+          if (body.instanceId !== "i1") return { workspaces: [makeWorkspace("remote-w3", { name: "Remote C" })] };
           return { workspaces: [makeWorkspace("w1", { name: "Repo One" })] };
         },
       },
@@ -548,8 +548,7 @@ describe("New Worker cross-device flow", () => {
     expect(fake.calls.some((call) => call.name === "remote.agents.list"
       && (call.input as { executionInstanceId: string }).executionInstanceId === "i2")).toBe(true);
     expect(fake.calls.some((call) => call.name === "workspaces.list"
-      && (call.input as { instanceId: string; executionInstanceId?: string }).instanceId === "i1"
-      && (call.input as { executionInstanceId?: string }).executionInstanceId === "i2")).toBe(true);
+      && (call.input as { instanceId?: string }).instanceId === "i2")).toBe(true);
     agents.resolve({ agents: [{ name: "claude", driver: "claude", configured: true, installed: true }] });
     workspaces.resolve({ workspaces: [makeWorkspace("remote-w2", { name: "Remote Repo" })] });
     await flushPromises();
@@ -568,11 +567,11 @@ describe("New Worker cross-device flow", () => {
       overrides: {
         "remote.agents.list": () => ({ agents: [{ name: "claude", driver: "claude", configured: true }] }),
         "workspaces.list": (input) => {
-          const body = input as { executionInstanceId?: string };
-          if (body.executionInstanceId === "i2") {
+          const body = input as { instanceId?: string };
+          if (body.instanceId === "i2") {
             return { workspaces: [makeWorkspace("wa", { name: "Alpha" }), makeWorkspace("wb", { name: "Beta" })] };
           }
-          if (body.executionInstanceId) return { workspaces: [makeWorkspace("wc", { name: "Gamma" })] };
+          if (body.instanceId !== "i1") return { workspaces: [makeWorkspace("wc", { name: "Gamma" })] };
           return { workspaces: [makeWorkspace("w1", { name: "Repo One" })] };
         },
       },
@@ -611,11 +610,11 @@ describe("New Worker cross-device flow", () => {
           return { agents: [{ name: "claude", driver: "claude", configured: true }] };
         },
         "workspaces.list": (input) => {
-          const body = input as { executionInstanceId?: string };
-          if (body.executionInstanceId === "i2") {
+          const body = input as { instanceId?: string };
+          if (body.instanceId === "i2") {
             return { workspaces: [...workspaces] };
           }
-          if (body.executionInstanceId) return { workspaces: [makeWorkspace("w3", { name: "Remote C" })] };
+          if (body.instanceId !== "i1") return { workspaces: [makeWorkspace("w3", { name: "Remote C" })] };
           return { workspaces: [makeWorkspace("w1", { name: "Repo One" })] };
         },
       },
@@ -644,8 +643,8 @@ describe("New Worker cross-device flow", () => {
       overrides: {
         "remote.agents.list": () => ({ agents: [{ name: "claude", driver: "claude", configured: true }] }),
         "workspaces.list": (input) => {
-          const body = input as { executionInstanceId?: string };
-          if (body.executionInstanceId === "i2") {
+          const body = input as { instanceId?: string };
+          if (body.instanceId === "i2") {
             if (workspaceFails) return Promise.reject(new Error("workspace downtime"));
             return { workspaces: [makeWorkspace("w2", { name: "Remote Repo" })] };
           }
@@ -681,7 +680,7 @@ describe("New Worker cross-device flow", () => {
     expect(fake.calls.some((call) => call.name === "remote.agents.list"
       && (call.input as { executionInstanceId: string }).executionInstanceId === "i4")).toBe(false);
     expect(fake.calls.some((call) => call.name === "workspaces.list"
-      && (call.input as { executionInstanceId?: string }).executionInstanceId === "i4")).toBe(false);
+      && (call.input as { instanceId?: string }).instanceId === "i4")).toBe(false);
     wrapper.unmount();
   });
 
@@ -693,8 +692,8 @@ describe("New Worker cross-device flow", () => {
       overrides: {
         "remote.agents.list": () => ({ agents: [{ name: "claude", driver: "claude", configured: true }] }),
         "workspaces.list": (input) => {
-          const body = input as { executionInstanceId?: string };
-          if (body.executionInstanceId === "i2") {
+          const body = input as { instanceId?: string };
+          if (body.instanceId === "i2") {
             return { workspaces: [makeWorkspace("remote-w2", { name: "Remote Repo" })] };
           }
           return { workspaces: [makeWorkspace("w1", { name: "Repo One" })] };
@@ -780,8 +779,8 @@ describe("New Worker cross-device flow", () => {
       overrides: {
         "remote.agents.list": () => ({ agents: [{ name: "claude", driver: "claude", configured: true }] }),
         "workspaces.list": (input) => {
-          const body = input as { executionInstanceId?: string };
-          if (body.executionInstanceId === "i2") {
+          const body = input as { instanceId?: string };
+          if (body.instanceId === "i2") {
             return { workspaces: [makeWorkspace("remote-w2", { name: "Remote Repo" })] };
           }
           return { workspaces: [makeWorkspace("w1", { name: "Repo One" })] };
@@ -820,8 +819,8 @@ describe("New Worker cross-device flow", () => {
         return { agents: [{ name: "codex", driver: "codex", configured: true, installed: true }] };
       },
       "workspaces.list": (input: unknown) => {
-        const body = input as { executionInstanceId?: string };
-        if (body.executionInstanceId === "i2") {
+        const body = input as { instanceId?: string };
+        if (body.instanceId === "i2") {
           return { workspaces: [makeWorkspace("wa", { name: "Alpha" }), makeWorkspace("wb", { name: "Beta" })] };
         }
         return { workspaces: [makeWorkspace("w1", { name: "Repo One" })] };
@@ -914,8 +913,8 @@ describe("New Worker cross-device flow", () => {
       overrides: {
         ...remoteDraftHandlers(),
         "workspaces.list": (input) => {
-          const body = input as { executionInstanceId?: string };
-          if (body.executionInstanceId === "i2") return onlineWorkspaces();
+          const body = input as { instanceId?: string };
+          if (body.instanceId === "i2") return onlineWorkspaces();
           return { workspaces: [makeWorkspace("w1", { name: "Repo One" })] };
         },
       },
@@ -940,8 +939,8 @@ describe("New Worker cross-device flow", () => {
       overrides: {
         ...remoteDraftHandlers(),
         "workspaces.list": (input) => {
-          const body = input as { executionInstanceId?: string };
-          if (body.executionInstanceId === "i2") return onlineWorkspaces();
+          const body = input as { instanceId?: string };
+          if (body.instanceId === "i2") return onlineWorkspaces();
           return { workspaces: [makeWorkspace("w1", { name: "Repo One" })] };
         },
       },
@@ -957,7 +956,7 @@ describe("New Worker cross-device flow", () => {
     expect(second.fake.calls.some((call) => call.name === "remote.agents.list"
       && (call.input as { executionInstanceId: string }).executionInstanceId === "i2")).toBe(false);
     expect(second.fake.calls.some((call) => call.name === "workspaces.list"
-      && (call.input as { executionInstanceId?: string }).executionInstanceId === "i2")).toBe(false);
+      && (call.input as { instanceId?: string }).instanceId === "i2")).toBe(false);
     expect(second.fake.calls.some((call) => call.name === "team.members.create")).toBe(false);
     await click('[data-test="new-worker-close"]');
     expect(readTeamWorkerDraft(teamWorkerScopeKey("i1", "lead-1"))).toMatchObject({
@@ -973,8 +972,8 @@ describe("New Worker cross-device flow", () => {
       overrides: {
         ...remoteDraftHandlers(),
         "workspaces.list": (input) => {
-          const body = input as { executionInstanceId?: string };
-          if (body.executionInstanceId === "i2") {
+          const body = input as { instanceId?: string };
+          if (body.instanceId === "i2") {
             return { workspaces: [makeWorkspace("remote-w2", { name: "Remote Repo" })] };
           }
           return { workspaces: [makeWorkspace("w1", { name: "Repo One" })] };
@@ -996,8 +995,8 @@ describe("New Worker cross-device flow", () => {
       overrides: {
         ...remoteDraftHandlers(),
         "workspaces.list": (input) => {
-          const body = input as { executionInstanceId?: string };
-          if (body.executionInstanceId === "i2") {
+          const body = input as { instanceId?: string };
+          if (body.instanceId === "i2") {
             return { workspaces: [makeWorkspace("remote-new", { name: "New Repo" })] };
           }
           return { workspaces: [makeWorkspace("w1", { name: "Repo One" })] };
@@ -1354,8 +1353,8 @@ describe("cross-device team presets", () => {
       ],
       overrides: {
         "workspaces.list": (input) => {
-          const body = input as { executionInstanceId?: string };
-          if (body.executionInstanceId === "i2") {
+          const body = input as { instanceId?: string };
+          if (body.instanceId === "i2") {
             return { workspaces: [makeWorkspace("remote-w2", { name: "Remote Repo" })] };
           }
           return { workspaces: [makeWorkspace("w1", { name: "Repo One" })] };
@@ -1384,8 +1383,7 @@ describe("cross-device team presets", () => {
     expect(el('[data-test="team-preset-remote-offline-i4"]')).toBeTruthy();
     expect(el('[data-test="team-preset-remote-workspace-name-i2"]').textContent).toContain("Remote Repo");
     expect(fake.calls.some((call) => call.name === "workspaces.list"
-      && (call.input as { instanceId: string; executionInstanceId?: string }).instanceId === "i1"
-      && (call.input as { executionInstanceId?: string }).executionInstanceId === "i2")).toBe(true);
+      && (call.input as { instanceId?: string }).instanceId === "i2")).toBe(true);
     await click('[data-test="team-preset-create"]');
     await flushPromises();
     await flushPromises();
@@ -1411,8 +1409,8 @@ describe("cross-device team presets", () => {
       instances: MULTI_INSTANCES,
       overrides: {
         "workspaces.list": (input) => {
-          const body = input as { executionInstanceId?: string };
-          if (body.executionInstanceId === "i2") {
+          const body = input as { instanceId?: string };
+          if (body.instanceId === "i2") {
             return { workspaces: [makeWorkspace("wa", { name: "Alpha" }), makeWorkspace("wb", { name: "Beta" })] };
           }
           return { workspaces: [makeWorkspace("w1", { name: "Repo One" })] };
@@ -1444,9 +1442,9 @@ describe("cross-device team presets", () => {
       instances: MULTI_INSTANCES,
       overrides: {
         "workspaces.list": (input) => {
-          const body = input as { executionInstanceId?: string };
-          if (body.executionInstanceId === "i2") return { workspaces: [makeWorkspace("remote-w2", { name: "Remote Repo" })] };
-          if (body.executionInstanceId === "i4") return { workspaces: [makeWorkspace("remote-w4", { name: "Remote QA" })] };
+          const body = input as { instanceId?: string };
+          if (body.instanceId === "i2") return { workspaces: [makeWorkspace("remote-w2", { name: "Remote Repo" })] };
+          if (body.instanceId === "i4") return { workspaces: [makeWorkspace("remote-w4", { name: "Remote QA" })] };
           return { workspaces: [makeWorkspace("w1", { name: "Repo One" })] };
         },
         "team.members.create": (input) => {
@@ -1493,8 +1491,8 @@ describe("cross-device team presets", () => {
       instances: MULTI_INSTANCES,
       overrides: {
         "workspaces.list": (input) => {
-          const body = input as { executionInstanceId?: string };
-          if (body.executionInstanceId === "i2") {
+          const body = input as { instanceId?: string };
+          if (body.instanceId === "i2") {
             return { workspaces: [makeWorkspace("wa", { name: "Alpha" }), makeWorkspace("wb", { name: "Beta" })] };
           }
           return { workspaces: [makeWorkspace("w1", { name: "Repo One" })] };
@@ -1556,8 +1554,8 @@ describe("cross-device team presets", () => {
       instances: MULTI_INSTANCES,
       overrides: {
         "workspaces.list": (input) => {
-          const body = input as { executionInstanceId?: string };
-          if (body.executionInstanceId === "i2") {
+          const body = input as { instanceId?: string };
+          if (body.instanceId === "i2") {
             return { workspaces: [makeWorkspace("wa", { name: "Alpha" }), makeWorkspace("wb", { name: "Beta" })] };
           }
           return { workspaces: [makeWorkspace("w1", { name: "Repo One" })] };
@@ -1589,8 +1587,8 @@ describe("cross-device team presets", () => {
       instances: MULTI_INSTANCES,
       overrides: {
         "workspaces.list": (input) => {
-          const body = input as { executionInstanceId?: string };
-          if (body.executionInstanceId === "i2") {
+          const body = input as { instanceId?: string };
+          if (body.instanceId === "i2") {
             calls += 1;
             if (calls === 1) return { workspaces: [makeWorkspace("wa", { name: "Alpha" })] };
             return Promise.reject(new Error("workspace refresh failed"));
@@ -1627,8 +1625,8 @@ describe("cross-device team presets", () => {
       instances: MULTI_INSTANCES,
       overrides: {
         "workspaces.list": (input) => {
-          const body = input as { executionInstanceId?: string };
-          if (body.executionInstanceId === "i2") {
+          const body = input as { instanceId?: string };
+          if (body.instanceId === "i2") {
             workspaceCalls += 1;
             return { workspaces: [makeWorkspace("wa", { name: "Alpha" }), makeWorkspace("wb", { name: "Beta" })] };
           }
@@ -1938,8 +1936,8 @@ describe("remote member panes, role info, save template, and toast identity", ()
           };
         },
         "workspaces.list": (input) => {
-          const body = input as { executionInstanceId?: string };
-          if (body.executionInstanceId === "i2") return { workspaces: [makeWorkspace("remote-w2", { name: "Remote Repo" })] };
+          const body = input as { instanceId?: string };
+          if (body.instanceId === "i2") return { workspaces: [makeWorkspace("remote-w2", { name: "Remote Repo" })] };
           return { workspaces: [makeWorkspace("w1", { name: "Repo One" })] };
         },
         "runtime.models.get": () => ({ models: [{ modelId: "m2", name: "Remote Model" }] }),

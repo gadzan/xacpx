@@ -60,7 +60,7 @@ export interface InstanceGatewayDeps {
   requestTimeoutMs?: number;
   heartbeatIntervalMs?: number;
   onEvent?: (instanceId: string, accountId: string, envelope: RelayEnvelope) => void;
-  onStatusChange?: (instanceId: string, accountId: string, online: boolean) => void;
+  onStatusChange?: (instanceId: string, accountId: string, online: boolean, capabilities: string[]) => void;
   /** Test seam: swallow one matching response to exercise retry paths. */
   dropRequestResponse?: (instanceId: string, type: string, payload: unknown) => boolean;
   /** Injectable clock for team-link TTL tests; defaults to Date.now. */
@@ -171,10 +171,11 @@ export class InstanceGateway {
   }
 
   private dropConnection(instanceId: string, accountId: string): void {
+    const connection = this.connections.get(instanceId);
     this.connections.delete(instanceId);
     this.dropRemoteLeasesForInstance(instanceId);
     this.dropTeamStateForInstance(instanceId);
-    this.deps.onStatusChange?.(instanceId, accountId, false);
+    this.deps.onStatusChange?.(instanceId, accountId, false, connection?.capabilities ?? []);
     this.logger.info("relay.instance.offline", "instance disconnected", { instanceId, accountId });
   }
 
@@ -218,7 +219,7 @@ export class InstanceGateway {
           });
         }
       }
-      this.deps.onStatusChange?.(identity.instanceId, identity.accountId, true);
+      this.deps.onStatusChange?.(identity.instanceId, identity.accountId, true, identity.capabilities);
       this.logger.info("relay.instance.online", "instance connected", identity);
       return;
     }

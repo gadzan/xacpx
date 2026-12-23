@@ -1,9 +1,7 @@
-import type { RuntimeStatus, Workspace } from "@ganglion/xacpx-relay-protocol";
+import { TEAM_REMOTE_CAPABILITY, type RuntimeStatus, type Workspace } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine } from "./store";
 import { isZhLocale } from "./team-role-templates";
 
-/** Capability advertised by machines that accept remote team members. */
-export const TEAM_REMOTE_CAPABILITY = "team.remote.v1";
 
 export type TeamMachineDisabledReason = "offline" | "unsupported" | "disabled" | "";
 

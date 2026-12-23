@@ -136,6 +136,18 @@ test("real hub + two connectors: same-account open, bidirectional calls/events, 
   const browser = new WebSocket(`ws://127.0.0.1:${relay.httpPort}/ws/rpc`, { headers: { cookie } });
   const browserFrames: unknown[] = [];
   browser.on("message", (data) => browserFrames.push(JSON.parse(String(data))));
+  // The hub legitimately pushes runtime.status to browser sessions when an
+  // instance goes online/offline. Team-tunnel traffic must never reach them, so
+  // leaks are asserted on tunnel frames while status broadcasts are pinned
+  // separately below.
+  const tunnelLeaks = () => browserFrames.filter((frame) => {
+    const text = JSON.stringify(frame);
+    return text.includes("instance.team.") || text.includes(TEAM_TUNNEL.TEAM_EVENT);
+  });
+  const offlineStatuses = () => browserFrames.filter((frame) => {
+    const status = (frame as { type?: string; status?: { online?: boolean } }).status;
+    return (frame as { type?: string }).type === "runtime.status" && status?.online === false;
+  });
 
   try {
     await new Promise<void>((resolve, reject) => {
@@ -194,7 +206,7 @@ test("real hub + two connectors: same-account open, bidirectional calls/events, 
       linkId: "link-1", event: "dispatch.updated", payload: { id: "d_1" }, sourceInstanceId: instanceB.instanceId,
     });
     await Bun.sleep(120);
-    expect(browserFrames).toEqual([]);
+    expect(tunnelLeaks()).toEqual([]);
 
     await runB.stop();
     runB = undefined;
@@ -202,8 +214,12 @@ test("real hub + two connectors: same-account open, bidirectional calls/events, 
     expect(aClosed[0]).toEqual({ linkId: "link-1", reason: "peer_disconnected" });
     await expect(transportA.call({ linkId: "link-1", method: "catalog", payload: {} }))
       .rejects.toMatchObject({ code: "DELIVERY_DENIED" });
-    await Bun.sleep(80);
-    expect(browserFrames).toEqual([]);
+    await waitUntil(() => offlineStatuses().length === 1, "offline runtime.status broadcast to browser");
+    expect(offlineStatuses()[0]).toMatchObject({
+      type: "runtime.status",
+      status: { instanceId: instanceB.instanceId, online: false },
+    });
+    expect(tunnelLeaks()).toEqual([]);
 
     const hostB2 = makeTeamHost("b2");
     runB2 = await startTeamChannel({ url: gatewayUrl, credentialStore: storeB, host: hostB2 });
@@ -220,7 +236,7 @@ test("real hub + two connectors: same-account open, bidirectional calls/events, 
       host: "b2", method: "catalog", payload: { reopened: true }, sourceInstanceId: instanceA.instanceId,
     });
     await Bun.sleep(80);
-    expect(browserFrames).toEqual([]);
+    expect(tunnelLeaks()).toEqual([]);
     expect(TEAM_TUNNEL.TEAM_EVENT).toBe("instance.team.event");
   } finally {
     try { browser.close(); } catch { /* ignore */ }

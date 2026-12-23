@@ -224,6 +224,11 @@ const selectedMachineBlockedReason = computed(() => {
   }
   return "";
 });
+const selectedMachineReady = computed(() => {
+  if (!isRemoteTarget.value) return true;
+  const choice = selectedMachineChoice.value;
+  return Boolean(choice && !choice.disabled && choice.online && choice.supported);
+});
 const workspaceLine = computed(() => (
   zh.value ? `Lead 当前工作区：${leadWorkspaceName.value}` : `Lead's current workspace: ${leadWorkspaceName.value}`
 ));
@@ -1154,6 +1159,15 @@ watch(targetInstanceId, (next, previous) => {
     restoredWorkspaceMissing.value = false;
   }
   resetTargetState(next);
+});
+
+watch(selectedMachineReady, (ready, previous) => {
+  if (!ready || previous !== false || !props.scope || !isRemoteTarget.value) return;
+  if (hydratingDraftTarget && hydratingDraftTarget === targetInstanceId.value) {
+    void loadHydratedDraftTarget();
+    return;
+  }
+  void Promise.allSettled([loadWorkspaces(), loadAgents()]);
 });
 
 watch(remoteWorkspaceId, (value, previous) => {
