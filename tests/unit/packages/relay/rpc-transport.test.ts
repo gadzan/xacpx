@@ -15,6 +15,52 @@ const RELAY_RPC_REQUEST_TYPE = "rpc.unified";
 const RELAY_RPC_EVENT_TYPE = "rpc.event";
 const INSTANCE_AUTH = "instance.auth";
 
+/**
+ * Reads frames in arrival order without losing one that lands before the test
+ * starts awaiting it. The hub broadcasts a connector's `runtime.status` edge to
+ * every browser socket of its account, so a test that only arms `once("message")`
+ * after authenticating can catch that status frame instead of the event under
+ * test. Queueing from socket creation keeps both frames observable.
+ */
+function frameReader(socket: WebSocket) {
+  const frames: unknown[] = [];
+  const waiters: Array<(frame: unknown) => void> = [];
+  socket.on("message", (data) => {
+    const frame = JSON.parse(String(data)) as unknown;
+    const waiter = waiters.shift();
+    if (waiter) waiter(frame);
+    else frames.push(frame);
+  });
+  return {
+    next(timeoutMs = 2000): Promise<unknown | "timeout"> {
+      if (frames.length) return Promise.resolve(frames.shift());
+      return new Promise((resolve) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const waiter = (frame: unknown) => {
+          if (timer) clearTimeout(timer);
+          resolve(frame);
+        };
+        timer = setTimeout(() => {
+          const index = waiters.indexOf(waiter);
+          if (index >= 0) waiters.splice(index, 1);
+          resolve("timeout");
+        }, timeoutMs);
+        waiters.push(waiter);
+      });
+    },
+  };
+}
+
+async function expectOnlineStatus(
+  reader: ReturnType<typeof frameReader>,
+  instanceId: string,
+): Promise<void> {
+  expect(await reader.next()).toMatchObject({
+    type: "runtime.status",
+    status: { instanceId, online: true },
+  });
+}
+
 async function kernelWithEcho() {
   const kernel = await createXacpxKernel({
     runtime: { createEngine: () => ({ start: () => undefined, dispose: async () => undefined }) },
@@ -348,7 +394,9 @@ test("/ws/rpc is cookie-authenticated and account-scoped", async () => {
   expect(refusedOpen).toBe(false);
 
   const socket = new WebSocket(`ws://127.0.0.1:${relay.httpPort}/ws/rpc`, { headers: { cookie } });
+  const browserFrames = frameReader(socket);
   const event = { type: "plugin.changed" as const, pluginId: "acme", enabled: false, revision: 4 };
+  let connector: WebSocket | null = null;
   try {
     await new Promise<void>((resolve, reject) => {
       socket.once("open", () => resolve());
@@ -361,18 +409,19 @@ test("/ws/rpc is cookie-authenticated and account-scoped", async () => {
     const redeemed = relay.runtime.instances.redeemPairingToken(
       relay.runtime.instances.issuePairingToken(account.id, "pc", 600_000).token,
     )!;
-    const connector = new WebSocket(`ws://127.0.0.1:${relay.httpPort}/gateway`);
+    const connectorSocket = new WebSocket(`ws://127.0.0.1:${relay.httpPort}/gateway`);
+    connector = connectorSocket;
     await new Promise<void>((resolve, reject) => {
-      connector.once("open", () => resolve());
-      connector.once("error", reject);
+      connectorSocket.once("open", () => resolve());
+      connectorSocket.once("error", reject);
     });
     const authResponse = new Promise<void>((resolve, reject) => {
-      connector.once("message", (data) => {
+      connectorSocket.once("message", (data) => {
         const decoded = decodeEnvelope(String(data));
         decoded.ok && decoded.envelope.kind === "res" ? resolve() : reject(new Error("unexpected auth frame"));
       });
     });
-    connector.send(encodeEnvelope({
+    connectorSocket.send(encodeEnvelope({
       protocolVersion: RELAY_PROTOCOL_VERSION,
       kind: "req",
       id: "auth-1",
@@ -381,18 +430,19 @@ test("/ws/rpc is cookie-authenticated and account-scoped", async () => {
     }));
     await authResponse;
 
-    const received = new Promise<unknown>((resolve) => {
-      socket.once("message", (data) => resolve(JSON.parse(String(data))));
-    });
-    connector.send(encodeEnvelope({
+    // Authenticating the connector broadcasts its online edge to this account's
+    // browser sockets. Consume that frame first so the assertion below still
+    // covers the `plugin.changed` fan-out this test is named for.
+    await expectOnlineStatus(browserFrames, redeemed.instanceId);
+    connectorSocket.send(encodeEnvelope({
       protocolVersion: RELAY_PROTOCOL_VERSION,
       kind: "event",
       type: RELAY_RPC_EVENT_TYPE,
       payload: { event },
     }));
-    expect(await received).toEqual(event);
-    connector.close();
+    expect(await browserFrames.next()).toEqual(event);
   } finally {
+    connector?.close();
     socket.close();
     await relay.close();
   }
@@ -422,6 +472,10 @@ test("/ws/rpc plugin.changed attribution reaches only opt-in sockets of the conn
   const optedIn = new WebSocket(`ws://127.0.0.1:${relay.httpPort}/ws/rpc?pluginAttribution=1`, { headers: { cookie } });
   const outsider = new WebSocket(`ws://127.0.0.1:${relay.httpPort}/ws/rpc?pluginAttribution=1`, { headers: { cookie: otherCookie } });
   const sockets = [plain, optedIn, outsider];
+  const plainFrames = frameReader(plain);
+  const optedInFrames = frameReader(optedIn);
+  const outsiderFrames = frameReader(outsider);
+  let connector: WebSocket | null = null;
   try {
     for (const socket of sockets) {
       await new Promise<void>((resolve, reject) => {
@@ -429,32 +483,23 @@ test("/ws/rpc plugin.changed attribution reaches only opt-in sockets of the conn
         socket.once("error", reject);
       });
     }
-    const nextFrame = (socket: WebSocket) => new Promise<unknown>((resolve) => {
-      socket.once("message", (data) => resolve(JSON.parse(String(data))));
-    });
-    const assertNoFrame = async (socket: WebSocket, ms = 250) => {
-      const got = await Promise.race([
-        nextFrame(socket).then(() => true),
-        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), ms)),
-      ]);
-      expect(got).toBe(false);
-    };
 
     const redeemed = relay.runtime.instances.redeemPairingToken(
       relay.runtime.instances.issuePairingToken(account.id, "pc", 600_000).token,
     )!;
-    const connector = new WebSocket(`ws://127.0.0.1:${relay.httpPort}/gateway`);
+    const connectorSocket = new WebSocket(`ws://127.0.0.1:${relay.httpPort}/gateway`);
+    connector = connectorSocket;
     await new Promise<void>((resolve, reject) => {
-      connector.once("open", () => resolve());
-      connector.once("error", reject);
+      connectorSocket.once("open", () => resolve());
+      connectorSocket.once("error", reject);
     });
     const authResponse = new Promise<void>((resolve, reject) => {
-      connector.once("message", (data) => {
+      connectorSocket.once("message", (data) => {
         const decoded = decodeEnvelope(String(data));
         decoded.ok && decoded.envelope.kind === "res" ? resolve() : reject(new Error("unexpected auth frame"));
       });
     });
-    connector.send(encodeEnvelope({
+    connectorSocket.send(encodeEnvelope({
       protocolVersion: RELAY_PROTOCOL_VERSION,
       kind: "req",
       id: "auth-1",
@@ -463,34 +508,38 @@ test("/ws/rpc plugin.changed attribution reaches only opt-in sockets of the conn
     }));
     await authResponse;
 
+    // The connector's online edge reaches both same-account sockets, and only
+    // those: the other account's opted-in socket must stay silent.
+    await expectOnlineStatus(plainFrames, redeemed.instanceId);
+    await expectOnlineStatus(optedInFrames, redeemed.instanceId);
+    expect(await outsiderFrames.next(250)).toBe("timeout");
+
     const event = { type: "plugin.changed" as const, pluginId: "acme", enabled: false, revision: 4 };
-    const plainReceived = nextFrame(plain);
-    const optedInReceived = nextFrame(optedIn);
-    connector.send(encodeEnvelope({
+    connectorSocket.send(encodeEnvelope({
       protocolVersion: RELAY_PROTOCOL_VERSION,
       kind: "event",
       type: RELAY_RPC_EVENT_TYPE,
       payload: { event },
     }));
     // Undeclared sockets keep the exact legacy raw frame (strict-schema safe).
-    expect(await plainReceived).toEqual(event);
+    expect(await plainFrames.next()).toEqual(event);
     // Declared sockets get the authenticated source around the same inner event.
-    expect(await optedInReceived).toEqual({ data: event, instanceId: redeemed.instanceId });
+    expect(await optedInFrames.next()).toEqual({ data: event, instanceId: redeemed.instanceId });
     // The other account's opted-in socket receives nothing from this connector.
-    await assertNoFrame(outsider);
+    expect(await outsiderFrames.next(250)).toBe("timeout");
 
     // Other event types stay raw even on declared sockets.
     const status = { type: "runtime.status" as const, status: { instanceId: redeemed.instanceId, online: true, capabilities: [] } };
-    const optedStatus = nextFrame(optedIn);
-    connector.send(encodeEnvelope({
+    connectorSocket.send(encodeEnvelope({
       protocolVersion: RELAY_PROTOCOL_VERSION,
       kind: "event",
       type: RELAY_RPC_EVENT_TYPE,
       payload: { event: status },
     }));
-    expect(await optedStatus).toEqual(status);
-    connector.close();
+    expect(await optedInFrames.next()).toEqual(status);
+    expect(await plainFrames.next()).toEqual(status);
   } finally {
+    connector?.close();
     for (const socket of sockets) socket.close();
     await relay.close();
   }
