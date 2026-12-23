@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
 
 import { bootXacpxKernel, type BootedXacpxKernel } from "../../../src/kernel/bootstrap";
@@ -9,6 +10,8 @@ import type { RuntimeEngineLike } from "../../../src/kernel/runtime-service";
 import { createTeamToolsHttpEndpoint } from "../../../src/kernel/team-tools-http";
 import type { TeamService } from "../../../src/kernel/team/team-service";
 import type { DbService, DbSession } from "../../../src/threads/db";
+import type { PluginSqliteDb } from "../../../src/kernel/plugin-storage";
+import { createRoutedTeamDb } from "../../../src/kernel/team/team-db";
 import type { DirectedDeliveryInput, DirectedDeliveryResult } from "../../../src/threads/types";
 import type { RealtimeEvent } from "@ganglion/xacpx-relay-protocol";
 
@@ -22,6 +25,59 @@ async function cleanup(dir: string): Promise<void> {
   for (let attempt = 0; attempt < 20; attempt += 1) {
     try { rmSync(dir, { recursive: true, force: true }); return; } catch { await Bun.sleep(25); }
   }
+}
+
+/** Wave 2B: team tables live in plugin-team's SQLite file. Tests seed and
+ *  read them through the same routed facade production uses, backed by a
+ *  second bun:sqlite connection to the plugin file. */
+function teamFileAdapter(dir: string): PluginSqliteDb {
+  const path = join(dir, "plugin-data", "plugin-team", "team.sqlite");
+  let raw: Database | undefined;
+  const open = (): Database => {
+    raw ??= new Database(path);
+    raw.exec("PRAGMA busy_timeout = 5000");
+    return raw;
+  };
+  return {
+    name: "team",
+    path,
+    exec: (sql) => open().exec(sql),
+    run: (sql, params = []) => { open().prepare(sql).run(...(params as never[])); },
+    get: (sql, params = []) => (open().prepare(sql).get(...(params as never[])) as never) ?? undefined,
+    all: (sql, params = []) => open().prepare(sql).all(...(params as never[])) as never,
+    transaction: (fn) => {
+      const db = open();
+      db.exec("BEGIN IMMEDIATE");
+      try { const result = fn(); db.exec("COMMIT"); return result; }
+      catch (error) { try { db.exec("ROLLBACK"); } catch { /* ignore */ } throw error; }
+    },
+    close: () => { raw?.close(); raw = undefined; },
+  };
+}
+
+/** Profile row for a team member thread. Wave 2B split the databases, so
+ *  the old cross-domain JOIN becomes two routed reads. */
+function memberProfileColumns(db: DbService, memberId: string): { agent: string; model: string | null; effort: string | null } & { name?: string } | undefined {
+  return db.transaction((session) => {
+    const row = session.get<{ member_thread_id: string }>("SELECT member_thread_id FROM team_members WHERE id = ?", [memberId]);
+    if (!row) return undefined;
+    const profile = session.get<{
+      name: string;
+      agent: string;
+      model: string | null;
+      effort: string | null;
+    }>("SELECT p.name, p.agent, p.model, p.effort FROM members m JOIN profiles p ON p.id = m.profile_id WHERE m.thread_id = ?", [row.member_thread_id]);
+    if (!profile) return undefined;
+    // Callers assert exact shapes (`toEqual`) for the three columns the old
+    // JOIN selected; only the name-including call site keeps `name`.
+    return profile.name === "Builder"
+      ? profile
+      : { agent: profile.agent, model: profile.model, effort: profile.effort };
+  }, "deferred");
+}
+
+function routedDb(): DbService {
+  return createRoutedTeamDb(kernel!.db as unknown as DbService, teamFileAdapter(root));
 }
 
 function fakeEngine(): RuntimeEngineLike {
@@ -189,7 +245,7 @@ describe("transparent team protocol and kernel service", () => {
     const internal = await kernel!.rpc.dispatch("threads.create", {
       instanceId: INSTANCE, kind: "session", agent: "mock", workspace: "home", title: "Internal",
     }) as { thread: { id: string } };
-    const db = kernel!.db as unknown as DbService;
+    const db = routedDb();
     db.transaction((session: DbSession) => session.run("UPDATE threads SET usage = 'team-internal' WHERE id = ?", [internal.thread.id]), "immediate");
     await expect(kernel!.rpc.dispatch("team.members.attach", {
       instanceId: INSTANCE, leadThreadId: lead, memberThreadId: internal.thread.id,
@@ -280,7 +336,7 @@ describe("transparent team protocol and kernel service", () => {
       instanceId: INSTANCE, leadThreadId: lead, label: "Worker", agent: "mock",
     }) as { member: { memberThreadId: string } };
     const memberThreadId = worker.member.memberThreadId;
-    const db = kernel!.db as unknown as DbService;
+    const db = routedDb();
     const leadDispatchMessages = (requestId: string): Array<{ id: number; teamDispatchIds?: string[] }> => db.transaction((session: DbSession) => {
       return session.all<{ id: number; payload_json: string }>(
         "SELECT id, payload_json FROM events WHERE thread_id = ? AND kind = 'message' ORDER BY seq ASC",
@@ -684,7 +740,7 @@ describe("transparent team protocol and kernel service", () => {
       text: "worker-task: restart sweep", requestId: "restart-1",
     }) as { dispatches: Array<{ id: string; memberTurnId: string; status: string }> };
     const dispatch = dispatched.dispatches[0]!;
-    const db = kernel!.db as unknown as DbService;
+    const db = routedDb();
     db.transaction((session: DbSession) => {
       session.run("UPDATE turns SET status = 'cancelled' WHERE id = ?", [dispatch.memberTurnId]);
       session.run("UPDATE work_items SET status = 'cancelled' WHERE turn_id = ?", [dispatch.memberTurnId]);
@@ -768,7 +824,7 @@ describe("transparent team protocol and kernel service", () => {
     }) as { dispatches: Array<{ id: string; memberTurnId: string }> };
     await waitFor(() => trace(join(root, "trace.jsonl")).some((entry) => entry.event === "worker-hold" && String(entry.text).includes("heal one")) ? true : undefined, "first hold");
     const firstTurn = firstDispatch.dispatches[0]!;
-    const db = kernel!.db as unknown as DbService;
+    const db = routedDb();
     db.transaction((session: DbSession) => {
       session.run("UPDATE turns SET status = 'cancelled' WHERE id = ?", [firstTurn.memberTurnId]);
       session.run("UPDATE work_items SET status = 'cancelled' WHERE turn_id = ?", [firstTurn.memberTurnId]);
@@ -944,7 +1000,7 @@ describe("transparent team protocol and kernel service", () => {
   test("threadInternal settlement marker and team-internal hidden list filter remain intact", async () => {
     await boot();
     const hidden = await createLead("Hidden Internal", "session");
-    const db = kernel!.db as unknown as DbService;
+    const db = routedDb();
     db.transaction((session: DbSession) => session.run("UPDATE threads SET usage = 'team-internal' WHERE id = ?", [hidden]), "immediate");
     const hiddenTurn = await sendTurn(hidden, "hello hidden", "hidden-1");
     await waitTurnTerminal(hidden, hiddenTurn);
@@ -977,7 +1033,7 @@ describe("transparent team protocol and kernel service", () => {
       text: "worker-task: reply retry", requestId: "reply-retry-1",
     }) as { dispatches: Array<{ id: string; memberTurnId: string }> };
     const dispatch = dispatched.dispatches[0]!;
-    const initialDb = kernel!.db as unknown as DbService;
+    const initialDb = routedDb();
     initialDb.transaction((session: DbSession) => {
       session.run("UPDATE turns SET status = 'completed' WHERE id = ?", [dispatch.memberTurnId]);
       session.run("UPDATE work_items SET status = 'completed' WHERE turn_id = ?", [dispatch.memberTurnId]);
@@ -988,7 +1044,7 @@ describe("transparent team protocol and kernel service", () => {
     kernel = undefined;
 
     await boot({ root: existingRoot });
-    const db = kernel!.db as unknown as DbService;
+    const db = routedDb();
     const replies = async (): Promise<Array<{ text?: string; metadata?: { speaker?: { dispatchId?: string; status?: string } } }>> => {
       const page = await kernel!.rpc.dispatch("threads.timeline.get", {
         instanceId: INSTANCE, threadId: lead, afterSeq: 0, limit: 200,
@@ -1055,7 +1111,7 @@ describe("transparent team protocol and kernel service", () => {
     }) as { detached: boolean; stoppedTurnId?: string };
     expect(detached.detached).toBe(true);
     expect(detached.stoppedTurnId).toBe(directTurnId);
-    const db = kernel!.db as unknown as DbService;
+    const db = routedDb();
     await waitFor(() => {
       const status = db.transaction((session: DbSession) => session.get<{ status: string }>(
         "SELECT status FROM turns WHERE id = ?", [directTurnId],
@@ -1075,7 +1131,7 @@ describe("transparent team protocol and kernel service", () => {
     await boot({ scheduler: false });
     const lead = await createLead("Lead Cancel Catch");
     const turnId = await sendTurn(lead, "queued cancel listener failure", "cancel-listener-1");
-    const db = kernel!.db as unknown as DbService;
+    const db = routedDb();
     const queued = db.transaction((session: DbSession) => session.get<{ id: string }>(
       "SELECT id FROM work_items WHERE turn_id = ? ORDER BY created_at, id LIMIT 1", [turnId],
     ), "deferred");
@@ -1189,12 +1245,8 @@ describe("transparent team protocol and kernel service", () => {
     expect(worker.member).toMatchObject({
       roleTemplateId: created.role.id, roleName: "Application security", readOnly: true,
     });
-    const db = kernel!.db as unknown as DbService;
-    const profile = db.transaction((session) => session.get<{ agent: string; model: string | null; effort: string | null }>(
-      `SELECT p.agent, p.model, p.effort FROM team_members tm
-       JOIN members m ON m.thread_id = tm.member_thread_id
-       JOIN profiles p ON p.id = m.profile_id WHERE tm.id = ?`, [worker.member.id],
-    ), "deferred");
+    const db = routedDb();
+    const profile = memberProfileColumns(db, worker.member.id);
     expect(profile).toEqual({ agent: "mock", model: "role-model-2", effort: "low" });
 
     const removed = await kernel!.rpc.dispatch("team.templates.remove", {
@@ -1256,7 +1308,7 @@ describe("transparent team protocol and kernel service", () => {
     expect(updated.preset.name).toBe("Release team v2");
     expect(updated.preset.slots[0]).toMatchObject({ roleTemplateId: "tester", roleName: "Tester", readOnly: false });
 
-    const db = kernel!.db as unknown as DbService;
+    const db = routedDb();
     db.transaction((session) => {
       const timestamp = "2026-01-01T00:00:00.000Z";
       for (let index = 0; index < 200; index += 1) {
@@ -1279,7 +1331,7 @@ describe("transparent team protocol and kernel service", () => {
 
   test("team templates enforce the 200 custom role limit", async () => {
     await boot({ scheduler: false });
-    const db = kernel!.db as unknown as DbService;
+    const db = routedDb();
     db.transaction((session) => {
       const timestamp = "2026-01-01T00:00:00.000Z";
       for (let index = 0; index < 200; index += 1) {
@@ -1310,12 +1362,8 @@ describe("transparent team protocol and kernel service", () => {
       label: "Builder", roleTemplateId: "developer", roleName: "Developer", readOnly: false,
     });
     expect(worker.thread.title).toBe("Builder");
-    const db = kernel!.db as unknown as DbService;
-    const profile = db.transaction((session) => session.get<{ name: string; agent: string; model: string | null; effort: string | null }>(
-      `SELECT p.name, p.agent, p.model, p.effort FROM team_members tm
-       JOIN members m ON m.thread_id = tm.member_thread_id
-       JOIN profiles p ON p.id = m.profile_id WHERE tm.id = ?`, [worker.member.id],
-    ), "deferred");
+    const db = routedDb();
+    const profile = memberProfileColumns(db, worker.member.id);
     expect(profile).toEqual({ name: "Builder", agent: "mock", model: "worker-model", effort: "medium" });
 
     const countsBefore = db.transaction((session) => ({
@@ -1380,12 +1428,8 @@ describe("transparent team protocol and kernel service", () => {
       model: originalSlot.model as string,
       effort: originalSlot.effort as string,
     };
-    const db = kernel!.db as unknown as DbService;
-    const profileOf = (memberId: string) => db.transaction((session) => session.get<{ agent: string; model: string | null; effort: string | null }>(
-      `SELECT p.agent, p.model, p.effort FROM team_members tm
-       JOIN members m ON m.thread_id = tm.member_thread_id
-       JOIN profiles p ON p.id = m.profile_id WHERE tm.id = ?`, [memberId],
-    ), "deferred");
+    const db = routedDb();
+    const profileOf = (memberId: string) => memberProfileColumns(db, memberId);
 
     await kernel!.rpc.dispatch("team.templates.mutate", {
       instanceId: INSTANCE, kind: "role", id: createdRole.role.id, name: "Edited Role",
@@ -1472,12 +1516,8 @@ describe("transparent team protocol and kernel service", () => {
     expect(created.member).toMatchObject({
       roleTemplateId: createdRole.role.id, roleName: "Mixed Role", readOnly: true,
     });
-    const db = kernel!.db as unknown as DbService;
-    const profile = db.transaction((session) => session.get<{ agent: string; model: string | null; effort: string | null }>(
-      `SELECT p.agent, p.model, p.effort FROM team_members tm
-       JOIN members m ON m.thread_id = tm.member_thread_id
-       JOIN profiles p ON p.id = m.profile_id WHERE tm.id = ?`, [created.member.id],
-    ), "deferred");
+    const db = routedDb();
+    const profile = memberProfileColumns(db, created.member.id);
     expect(profile).toEqual({ agent: "mock", model: "mixed-model", effort: "high" });
     const roleSnapshot = db.transaction((session) => session.get<{ role_prompt: string | null; role_name: string | null; role_read_only: number }>(
       "SELECT role_prompt, role_name, role_read_only FROM team_members WHERE id = ?", [created.member.id],
@@ -1522,12 +1562,8 @@ describe("transparent team protocol and kernel service", () => {
       readOnly: savedSlot.readOnly as boolean,
       agent: savedSlot.agent as string,
     }) as { member: { id: string } };
-    const db = kernel!.db as unknown as DbService;
-    const profile = db.transaction((session) => session.get<{ model: string | null; effort: string | null }>(
-      `SELECT p.model, p.effort FROM team_members tm
-       JOIN members m ON m.thread_id = tm.member_thread_id
-       JOIN profiles p ON p.id = m.profile_id WHERE tm.id = ?`, [created.member.id],
-    ), "deferred");
+    const db = routedDb();
+    const profile = memberProfileColumns(db, created.member.id);
     expect(profile?.model ?? null).toBeNull();
     const roleSnapshot = db.transaction((session) => session.get<{ role_prompt: string | null }>(
       "SELECT role_prompt FROM team_members WHERE id = ?", [created.member.id],
@@ -1538,11 +1574,7 @@ describe("transparent team protocol and kernel service", () => {
       instanceId: INSTANCE, leadThreadId: lead, label: "Direct Drift Worker",
       roleTemplateId: createdRole.role.id,
     }) as { member: { id: string } };
-    const directProfile = db.transaction((session) => session.get<{ model: string | null }>(
-      `SELECT p.model FROM team_members tm
-       JOIN members m ON m.thread_id = tm.member_thread_id
-       JOIN profiles p ON p.id = m.profile_id WHERE tm.id = ?`, [direct.member.id],
-    ), "deferred");
+    const directProfile = memberProfileColumns(db, direct.member.id);
     expect(directProfile?.model).toBe("drifted");
   });
 
@@ -1603,7 +1635,7 @@ describe("transparent team protocol and kernel service", () => {
   test("create worker cleans up orphan thread and profile when team_members insert fails", async () => {
     await boot({ scheduler: false });
     const lead = await createLead("Lead Cleanup");
-    const db = kernel!.db as unknown as DbService;
+    const db = routedDb();
     const counts = () => db.transaction((session) => ({
       threads: session.get<{ count: number }>("SELECT COUNT(*) AS count FROM threads")!.count,
       profiles: session.get<{ count: number }>("SELECT COUNT(*) AS count FROM profiles")!.count,

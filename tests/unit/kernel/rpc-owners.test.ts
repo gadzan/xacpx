@@ -42,6 +42,7 @@ const OFFICIAL_PREFIXES = [
   { id: "plugin-desktop", rpcPrefixes: ["desktop."] },
   { id: "plugin-workspaces", rpcPrefixes: ["workspaces."] },
   { id: "plugin-remote", rpcPrefixes: ["remote."] },
+  { id: "plugin-team", rpcPrefixes: ["team."] },
 ];
 
 describe("core RPC ownership", () => {
@@ -77,9 +78,9 @@ describe("core RPC ownership", () => {
     ])).toThrow(/both claim RPC prefix "plugin\.files\."/);
   });
 
-  test("plugin owners name the Wave 2A domains, block:team remains for Wave 2B, and kernel owners stay primitives", () => {
+  test("plugin owners name the Wave 2A+2B domains, zero block:* owners remain (G-S1)", () => {
     const owners = Object.values(RPC_OWNERS) as CoreRpcOwner[];
-    expect(owners.every((owner) => owner.startsWith("kernel:") || owner.startsWith("plugin:") || owner.startsWith("block:"))).toBe(true);
+    expect(owners.every((owner) => owner.startsWith("kernel:") || owner.startsWith("plugin:"))).toBe(true);
     // Wave 2A moved the five capability domains to first-class official plugins.
     const moved = {
       "files.read": "plugin:plugin-files",
@@ -91,9 +92,9 @@ describe("core RPC ownership", () => {
     for (const [rpc, owner] of Object.entries(moved)) {
       expect(RPC_OWNERS[rpc as CoreRpcName]).toBe(owner);
     }
-    // Team stays a kernel block until Wave 2B (DEV-020).
-    expect(RPC_OWNERS["team.members.list"]).toBe("block:team");
-    expect(owners.filter((owner) => owner.startsWith("block:"))).toHaveLength(9);
+    // Wave 2B (DEV-020) moved team to plugin-team; no block owners remain.
+    expect(RPC_OWNERS["team.members.list"]).toBe("plugin:plugin-team");
+    expect(owners.filter((owner) => owner.startsWith("block:"))).toHaveLength(0);
     // Conversation state never leaves the microkernel.
     for (const rpc of ["threads.get", "turns.send", "interactions.respond", "plugins.set"] as const) {
       expect(RPC_OWNERS[rpc].startsWith("kernel:")).toBe(true);

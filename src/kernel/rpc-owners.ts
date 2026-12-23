@@ -5,8 +5,8 @@ import { CORE_RPCS, RpcError, type CoreRpcName } from "@ganglion/xacpx-relay-pro
  *
  * `kernel:*` entries are microkernel primitives that stay in Core forever.
  * `plugin:<id>` entries are first-class official plugins (Wave 2A moved
- * files/terminal/desktop/workspaces/remote out of the kernel blocks). The
- * only remaining `block:team` rows move in Wave 2B (DEV-020); the workspaces
+ * files/terminal/desktop/workspaces/remote out; Wave 2B/DEV-020 moved team).
+ * Zero `block:*` owners remain (G-S1); the workspaces
  * table and WorkspaceFs stay kernel primitives — only the management RPCs
  * moved to `plugin-workspaces` (D4).
  *
@@ -28,7 +28,7 @@ export type CoreRpcOwner =
   | "plugin:plugin-desktop"
   | "plugin:plugin-workspaces"
   | "plugin:plugin-remote"
-  | "block:team";
+  | "plugin:plugin-team";
 
 export const RPC_OWNERS: Readonly<Record<CoreRpcName, CoreRpcOwner>> = {
   // Microkernel: conversation state, turns, and the interaction gate.
@@ -83,7 +83,7 @@ export const RPC_OWNERS: Readonly<Record<CoreRpcName, CoreRpcOwner>> = {
   "remote.instances.list": "plugin:plugin-remote",
   "remote.agents.list": "plugin:plugin-remote",
 
-  // Business capabilities: owned by built-in blocks, moved by Wave 2.
+  // Business capabilities: owned by first-class official plugins (Wave 2).
   "files.read": "plugin:plugin-files",
   "files.write": "plugin:plugin-files",
   "files.diff": "plugin:plugin-files",
@@ -96,15 +96,15 @@ export const RPC_OWNERS: Readonly<Record<CoreRpcName, CoreRpcOwner>> = {
   "desktop.open": "plugin:plugin-desktop",
   "desktop.close": "plugin:plugin-desktop",
 
-  "team.members.list": "block:team",
-  "team.members.create": "block:team",
-  "team.members.attach": "block:team",
-  "team.members.detach": "block:team",
-  "team.members.dispatch": "block:team",
-  "team.dispatches.list": "block:team",
-  "team.templates.list": "block:team",
-  "team.templates.mutate": "block:team",
-  "team.templates.remove": "block:team",
+  "team.members.list": "plugin:plugin-team",
+  "team.members.create": "plugin:plugin-team",
+  "team.members.attach": "plugin:plugin-team",
+  "team.members.detach": "plugin:plugin-team",
+  "team.members.dispatch": "plugin:plugin-team",
+  "team.dispatches.list": "plugin:plugin-team",
+  "team.templates.list": "plugin:plugin-team",
+  "team.templates.mutate": "plugin:plugin-team",
+  "team.templates.remove": "plugin:plugin-team",
 };
 
 /** One plugin's declared RPC prefixes, as the ownership gate sees them. */

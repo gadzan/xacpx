@@ -29,6 +29,8 @@ import type {
   TeamToolsSessionBinding,
 } from "../../bridge/engine/runtime/team-tools";
 import type { Context } from "../context";
+import type { PluginSqliteDb } from "../plugin-storage";
+import { createRoutedTeamDb, DirectTeamSession } from "./team-db";
 import type { DbService, DbSession } from "../../threads/db";
 import { toEvent, toThread, type EventRow, type ThreadRow, type WorkspaceRow } from "../../threads/rows";
 import type { Thread, ThreadTurnBeforeEvent } from "../../threads/types";
@@ -51,6 +53,7 @@ import {
   builtinTeamRoleNames,
   normalizeRoleOptionalText,
   resolveRoleSnapshot,
+  applyTeamRolePermission,
   resolveRoleSnapshotForThread,
   roleTemplateFromRow,
   type RoleTemplateRow,
@@ -60,6 +63,9 @@ import {
 
 export interface TeamServiceOptions {
   getInstanceId?: () => string;
+  /** plugin-team's own SQLite file (Wave 2B). Absent = isolated mounts keep
+   *  the legacy single-connection behaviour against the core database. */
+  teamDb?: PluginSqliteDb;
   config?: AppConfig;
   /** Secure default in production is false; tests with a fake transport may omit. */
   isTeamRemoteEnabled?: () => boolean;
@@ -254,6 +260,7 @@ function dispatchStatusForTurn(status: string): TeamDispatchStatus | undefined {
 export class TeamService extends Service implements TeamToolsHost {
   static inject = ["db", "rpc", "threads"] as const;
   private readonly db: DbService;
+  private readonly teamDb?: PluginSqliteDb;
   private readonly getInstanceId: () => string;
   private readonly config?: AppConfig;
   private readonly isTeamRemoteEnabled: () => boolean;
@@ -268,7 +275,9 @@ export class TeamService extends Service implements TeamToolsHost {
 
   constructor(ctx: Context, options: TeamServiceOptions = {}) {
     super(ctx, "team");
-    this.db = ctx.db as unknown as DbService;
+    const coreDb = ctx.db as unknown as DbService;
+    this.db = options.teamDb ? createRoutedTeamDb(coreDb, options.teamDb) : coreDb;
+    this.teamDb = options.teamDb;
     this.getInstanceId = options.getInstanceId ?? (() => "local");
     this.config = options.config;
     this.isTeamRemoteEnabled = options.isTeamRemoteEnabled ?? (() => false);
@@ -520,6 +529,12 @@ export class TeamService extends Service implements TeamToolsHost {
     if (code === "DELIVERY_DENIED") {
       return new RpcError("team-remote-unavailable", message || "remote team request was denied");
     }
+    // B-side "member thread was not found" on a deleted remote member is a
+    // not-in-team outcome for the Lead (pre-Wave-2B shared-connection code
+    // reached the same classification through its local row check).
+    if (code === "team-member-not-found") {
+      return new RpcError("team-member-not-in-team", message || "member thread was not found on the target instance");
+    }
     if (error instanceof RpcError) return error;
     return new RpcError(code, message);
   }
@@ -602,11 +617,22 @@ export class TeamService extends Service implements TeamToolsHost {
     }
   }
 
+  /** Unbind the A-side relay transport (plugin-team-remote stopped). Local
+   *  team operations keep working; remote members simply stop syncing. */
+  clearRemoteTransport(): void {
+    for (const dispose of this.remoteUnsubs.splice(0).reverse()) dispose();
+    this.remoteTransport = undefined;
+    this.openedRemoteLinks.clear();
+    if (this.remoteTimer) {
+      clearInterval(this.remoteTimer);
+      this.remoteTimer = undefined;
+    }
+  }
+
   /** Wire the A-side relay transport once the authenticated channel announces it. */
   setRemoteTransport(transport: TeamRemoteTransport): void {
-    for (const dispose of this.remoteUnsubs.splice(0).reverse()) dispose();
+    this.clearRemoteTransport();
     this.remoteTransport = transport;
-    this.openedRemoteLinks.clear();
     this.remoteUnsubs.push(transport.onEvent((event) => {
       void this.handleRemoteEvent(event).catch((error) => this.ctx.logger.debug(error));
     }));
@@ -618,6 +644,52 @@ export class TeamService extends Service implements TeamToolsHost {
       void this.reconcileRemoteDispatches().catch((error) => this.ctx.logger.debug(error));
       void this.drainRemoteCleanup().catch((error) => this.ctx.logger.debug(error));
     }
+  }
+
+  /** Phase-2 legacy alignment for the plugin database (moved out of the
+   *  kernel's alignLegacyLocalThreads in Wave 2B): rows recorded against
+   *  the pre-pairing `local` identity adopt the paired instance id. Runs
+   *  on plugin init and on every setInstanceId while plugin-team is on. */
+  alignInstanceId(instanceId: string): void {
+    if (!instanceId || instanceId === "local") return;
+    this.withDb((db) => {
+      db.run(
+        "UPDATE team_members SET member_instance_id = ? WHERE member_instance_id = '' OR member_instance_id = 'local'",
+        [instanceId],
+      );
+      db.run("UPDATE team_members SET instance_id = ? WHERE instance_id = 'local'", [instanceId]);
+      db.run(
+        "UPDATE team_dispatches SET member_instance_id = ? WHERE member_instance_id = '' OR member_instance_id = 'local'",
+        [instanceId],
+      );
+      db.run("UPDATE team_dispatches SET instance_id = ? WHERE instance_id = 'local'", [instanceId]);
+    }, "immediate");
+  }
+
+  /** Kernel-facing provider surface (registered on ThreadsPlugin by the
+   *  plugin-team component): the scheduler/kernel ask these instead of
+   *  reading plugin tables out of the core database. The kernel invokes
+   *  them INSIDE its own core transaction, so they must never open a
+   *  nested one (DbService throws on nesting) — they read directly. */
+  isTeamMemberThread(threadId: string): boolean {
+    return this.teamDb
+      ? isTeamMemberThread(new DirectTeamSession(this.teamDb), threadId)
+      : this.withDb((db) => isTeamMemberThread(db, threadId), "deferred");
+  }
+
+  applyTeamRolePermission(
+    threadId: string,
+    permissionOverride: { permissionMode?: string; permissionPolicy?: unknown } | undefined,
+    runtimeConfig?: { permissionMode?: string } | string,
+  ): { permissionMode?: string; permissionPolicy?: unknown } | undefined {
+    const db = this.teamDb ? new DirectTeamSession(this.teamDb) : undefined;
+    const result = db
+      ? applyTeamRolePermission(db, threadId, permissionOverride as never, runtimeConfig)
+      : this.withDb(
+          (session) => applyTeamRolePermission(session, threadId, permissionOverride as never, runtimeConfig),
+          "deferred",
+        );
+    return result as ReturnType<typeof applyTeamRolePermission> | undefined;
   }
 
   private remoteSourceOfRow(row: TeamDispatchRow): string {
@@ -860,6 +932,10 @@ export class TeamService extends Service implements TeamToolsHost {
         "SELECT * FROM team_members WHERE lead_thread_id = ?", [threadId],
       );
       for (const row of leadRows) {
+        // Wave 2B: the core FK cascade is gone (separate SQLite file), so
+        // deleting a Lead must delete its member rows here — local rows
+        // outright, remote rows after queueing the B-side detach below.
+        db.run("DELETE FROM team_members WHERE id = ?", [row.id]);
         if (this.isLocalMemberRow(row)) continue;
         const target = this.memberInstanceOf(row);
         db.run(
@@ -2126,18 +2202,34 @@ export class TeamService extends Service implements TeamToolsHost {
       // Only local member dispatches reconcile against local turns. Remote
       // dispatches settle from B events/reconcile, never a coincidentally
       // matching local thread/turn id.
-      const rows = db.all<TeamDispatchRow & { turn_status: string | null }>(
-        `SELECT d.*, t.status AS turn_status FROM team_dispatches d
-         LEFT JOIN turns t ON t.id = d.member_turn_id AND t.thread_id = d.member_thread_id
+      const rows = db.all<TeamDispatchRow>(
+        `SELECT d.* FROM team_dispatches d
          WHERE ${localCondition.sql}
            AND d.member_turn_id IS NOT NULL
-           AND t.status IN ('completed', 'failed', 'cancelled', 'indeterminate')
            AND d.status NOT IN ('completed', 'failed', 'stopped')${scopeSql}
          ORDER BY d.created_at ASC, d.id ASC`,
         [...localCondition.params, ...scopeParams],
       );
+      // Wave 2B: dispatches and turns now live in different SQLite files, so
+      // the old cross-domain JOIN is two statements: terminal turn statuses
+      // are fetched from the core connection and matched by (turn, thread).
+      const turnStatusByKey = new Map<string, string>();
+      if (rows.length > 0) {
+        const turnIds = [...new Set(rows.map((row) => row.member_turn_id).filter((id): id is string => Boolean(id)))];
+        const placeholders = turnIds.map(() => "?").join(", ");
+        for (const turn of db.all<{ id: string; thread_id: string; status: string }>(
+          `SELECT id, thread_id, status FROM turns WHERE id IN (${placeholders})`,
+          turnIds,
+        )) {
+          turnStatusByKey.set(`${turn.id}:${turn.thread_id}`, turn.status);
+        }
+      }
       for (const row of rows) {
-        const status = row.turn_status ? dispatchStatusForTurn(row.turn_status) : undefined;
+        const turnStatus = row.member_turn_id
+          ? turnStatusByKey.get(`${row.member_turn_id}:${row.member_thread_id}`)
+          : undefined;
+        if (!turnStatus || !['completed', 'failed', 'cancelled', 'indeterminate'].includes(turnStatus)) continue;
+        const status = dispatchStatusForTurn(turnStatus);
         if (!status) continue;
         const outcome = this.terminalOutcomeFromDb(db, row.member_turn_id!);
         const transitioned = this.transitionDispatchInDb(db, row.id, status, outcome);

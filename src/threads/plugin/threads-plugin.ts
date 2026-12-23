@@ -21,6 +21,7 @@ import type {
   ThreadCreationPort,
   ThreadDirectedDeliveryPort,
   ThreadHooks,
+  TeamProvider,
   ThreadMemoryPort,
   ThreadRouteDecision,
   ThreadRouteSnapshot,
@@ -116,6 +117,7 @@ export class ThreadsPlugin extends Service {
     this.routing = new SqliteThreadRouting(this.db);
     this.memory = new SqliteThreadMemory(this.db);
     const hooks: ThreadHooks = {
+      isTeamMemberThread: (threadId) => this.teamProviderInstance?.isMemberThread(threadId),
       ...(config.dedicatedWorkspaceRoot ? { dedicatedWorkspaceRoot: config.dedicatedWorkspaceRoot } : {}),
       beforeTurn: (input) => this.beforeTurn(input),
       route: (input) => this.route(input),
@@ -130,6 +132,7 @@ export class ThreadsPlugin extends Service {
       const schedulerConfig = typeof config.scheduler === "object" ? config.scheduler : {};
       this.scheduler = new TurnScheduler({
         ctx, db: this.db, threads: this.core, runtime, instanceId: this.instanceId,
+        teamProvider: () => this.teamProviderInstance,
         getInstanceId: () => this.instanceId, ...schedulerConfig,
         ...(config.config ? { config: config.config } : {}),
         ...(config.runtimeRoot ? { runtimeRoot: config.runtimeRoot } : {}),
@@ -155,6 +158,17 @@ export class ThreadsPlugin extends Service {
     };
     ctx.effect(() => () => this.scheduler?.stop(), "threads-scheduler");
     this.scheduler?.start();
+  }
+
+  private teamProviderInstance?: TeamProvider;
+
+  /** Register (or replace) the live team-facts provider owned by plugin-team
+   *  (Wave 2B). Returns a disposer that only clears its own registration. */
+  registerTeamProvider(provider: TeamProvider): () => void {
+    this.teamProviderInstance = provider;
+    return () => {
+      if (this.teamProviderInstance === provider) this.teamProviderInstance = undefined;
+    };
   }
 
   /** Register a narrow pre-delete/pre-archive hook (team membership cleanup). */

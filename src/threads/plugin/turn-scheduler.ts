@@ -11,7 +11,7 @@ import type { Context } from "../../kernel/context";
 import type { KernelExtensionRegistry } from "../../kernel/extensions";
 import type { DbService } from "../db";
 import { aggregateTurnStatus, assertTurnTransition, isTurnTerminal } from "../transitions";
-import type { Attempt, Claim, Thread, ThreadService, Turn, WorkItem, ThreadWorkItemSettledEvent } from "../types";
+import type { Attempt, Claim, TeamProvider, Thread, ThreadService, Turn, WorkItem, ThreadWorkItemSettledEvent } from "../types";
 import { emitInteractionUpdated, emitThreadEvent, threadEventWasEmitted } from "./realtime";
 import { appendEvent, attempt, eventsAfterSeq, memberProfile, messagePayload, recordValue, threadOfTurn, turn, workspace } from "./store";
 import { isTeamMemberThread } from "../team-membership";
@@ -143,6 +143,9 @@ export interface SchedulerOptions extends TurnSchedulerConfig {
   runtimeRoot?: string;
   /** A-side Relay transport for explicit remote targets; absent fails closed. */
   getRemoteTransport?: () => RemoteSessionTransport | undefined;
+  /** Wave 2B: live team provider from plugin-team (membership + read-only
+   *  role permission). Absent = plain-thread degradation. */
+  teamProvider?: () => TeamProvider | undefined;
 }
 interface ExecutionContext {
   thread: Thread;
@@ -937,10 +940,15 @@ export class TurnScheduler {
         ? nativePolicy.sessionId
         : undefined;
       const runtimePermissionMode = this.options.runtime?.currentPermissionMode?.();
-      const permissionOverride = applyTeamRolePermission(
+      const basePermissionOverride = resolveThreadPermissionOverride(recordValue(thread.policy.settings));
+      const permissionOverride = (this.options.teamProvider?.()?.applyRolePermission(
+        thread.id,
+        basePermissionOverride,
+        runtimePermissionMode ? { permissionMode: runtimePermissionMode } : undefined,
+      ) as ReturnType<typeof applyTeamRolePermission> | undefined) ?? applyTeamRolePermission(
         db,
         thread.id,
-        resolveThreadPermissionOverride(recordValue(thread.policy.settings)),
+        basePermissionOverride,
         runtimePermissionMode ? { permissionMode: runtimePermissionMode } : undefined,
       );
       const annotatedLogicalSessionId = typeof annotations.logicalSessionId === "string" && annotations.logicalSessionId.length > 0
@@ -1103,7 +1111,8 @@ export class TurnScheduler {
       kind: raw.kind === "permission" || raw.kind === "approval" ? raw.kind : "question", status: "open",
       prompt: typeof raw.prompt === "string" ? raw.prompt : "Runtime input required",
       ...(offered !== undefined ? { availableOutcomes: offered } : {}),
-      ...(this.options.db.transaction((db) => isTeamMemberThread(db, info.thread.id), "deferred") ? { teamMember: true } : {}),
+      ...((this.options.teamProvider?.()?.isMemberThread(info.thread.id)
+        ?? this.options.db.transaction((db) => isTeamMemberThread(db, info.thread.id), "deferred")) ? { teamMember: true } : {}),
       createdAt: new Date().toISOString(), ...(typeof raw.expiresAt === "string" ? { expiresAt: raw.expiresAt } : {}),
     };
   }

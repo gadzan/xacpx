@@ -775,7 +775,7 @@ export class SqliteThreadService implements ThreadService {
       const turnStatus = aggregateTurnStatus(statuses);
       const attribution = attributionMetadata(db, turn.id);
       const internalThread = thread.usage === "team-internal";
-      const teamMemberThread = isTeamMemberThread(db, thread.id);
+      const teamMemberThread = this.hooks.isTeamMemberThread?.(thread.id) ?? isTeamMemberThread(db, thread.id);
       this.appendEvent(db, thread.id, {
         turnId: turn.id,
         workItemId: workItem.id,
@@ -1250,7 +1250,7 @@ export class SqliteThreadService implements ThreadService {
         db.run("UPDATE turns SET status = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND status = ?", [status, timestamp, turn.id, turn.status]);
       }
       const attribution = attributionMetadata(db, turn.id);
-      const teamMemberThread = isTeamMemberThread(db, thread.id);
+      const teamMemberThread = this.hooks.isTeamMemberThread?.(thread.id) ?? isTeamMemberThread(db, thread.id);
       this.appendEvent(db, turn.threadId, {
         turnId: turn.id,
         workItemId: workItem.id,
