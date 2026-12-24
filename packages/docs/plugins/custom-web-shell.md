@@ -228,3 +228,11 @@ The built-in rollback banner can restore the built-in Web Shell permanently or a
 - Verify Relay instance ownership and availability.
 - Back up shell source separately from xacpx state.
 - Use the CLI reset path before editing state files by hand.
+
+## Assembling an official workbench (Wave 4A)
+
+The official preset is 11 capability domains (`officialWorkbenchPreset`): `plugin-files`, `plugin-terminal`, `plugin-desktop`, `plugin-workspaces`, `plugin-remote`, `plugin-team`, `plugin-agent-net`, `plugin-remote-control`, `plugin-usage`, `plugin-scheduler`, and `plugin-bots`. Boot exactly the domains you want with `bootXacpxKernel({ officialPlugins })` on the daemon and `createWorkbench({ plugins })` in the browser: omitted means the full preset, `[]` means the minimal kernel shell, a subset boots only those domains, and unknown ids throw instead of vanishing. The 33 pre-Wave-4A fragment ids no longer register; a fragment disabled before the upgrade keeps its domain disabled (`inheritedDisabled`) until the domain is enabled as a whole. Full examples live in the source doc (`docs/custom-web-shell.md`).
+
+## Rolling back across the Wave 4A upgrade (A18)
+
+Enable/disable state is `builtin-plugins.json` in the configured plugin home (default `<xacpxHome>/plugins/`, or `marketPlugin.pluginHome` when set). Wave 4A writes v2 (domain ids); older builds wrote v1 (fragment ids) and read only v1 — starting an older build against a v2 file enables every official plugin, so never do that. Keep a v1 backup before upgrading. To roll back while preserving your current configuration (the default), stop the daemon, keep a copy of the v2 file, and project its current effective disables into a v1 file: each disabled domain maps to its historical same-name id plus its renamed fragments (`plugin-files` → `plugin-files`, `plugin-attachments`, `plugin-files-explorer`, `plugin-git`; pure same-id domains such as `plugin-remote-control` and `plugin-scheduler` map to themselves alone). Restoring the pre-upgrade v1 backup is a separate, intentional path that discards post-upgrade toggle changes. Either way, verify conservatively in the plugin list after starting the older build before trusting it. The full mapping table and worked examples are in the source doc.
