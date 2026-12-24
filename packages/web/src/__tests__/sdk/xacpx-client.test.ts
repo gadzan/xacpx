@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createWorkbench, createXacpxClient, describeXacpxError, XACPX_OFFICIAL_DOMAIN_IDS, XacpxRpcError } from "../../sdk/xacpx-client";
+import { RPC_OWNERS } from "../../../../../src/kernel/rpc-owners";
+import rpcNames217 from "../../../../../tests/unit/kernel/fixtures/wave4a-rpc-names-217.json";
 
 type Call = { url: string; init?: RequestInit };
 
@@ -271,5 +273,187 @@ describe("createXacpxClient", () => {
     expect(ready).toHaveBeenCalledTimes(1);
     createXacpxClient({ fetch, autoReady: true });
     expect(ready).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("createWorkbench relay sampling and gate coverage (DEV-022 SDK review)", () => {
+  it("samples plugins.list with the strict empty input; the instance travels as routing only (①)", async () => {
+    const { calls, fetch } = harness({
+      "/api/config": () => ({ hostMode: "relay", defaultInstanceId: "A" }),
+      "POST /api/instances/B/rpc": () => ({ ok: true, data: { plugins: [{ id: "plugin-files", enabled: true }] } }),
+    });
+    const wb = createWorkbench({ fetch, instanceId: "B", plugins: ["plugin-files"] });
+    const resolved = await wb.domains();
+    expect(resolved.enabled).toEqual(["plugin-files"]);
+    const body = JSON.parse(String(calls.find((call) => call.url === "/api/instances/B/rpc")?.init?.body)) as { name: string; input: unknown };
+    expect(body.name).toBe("plugins.list");
+    expect(body.input).toEqual({});
+    wb.dispose();
+  });
+
+  it("empty shell blocks core domain RPCs without touching the wire (②)", async () => {
+    const { calls, fetch } = harness({
+      "GET /api/config": () => ({ hostMode: "local" }),
+      "POST /api/rpc": ({ init }) => ({ ok: true, data: { name: (JSON.parse(String(init?.body)) as { name: string }).name } }),
+    });
+    const shell = createWorkbench({ fetch, plugins: [] });
+    for (const name of ["terminal.open", "files.read", "team.members.list", "desktop.open", "workspaces.list", "remote.agents.list"]) {
+      await expect(shell.rpc(name, {})).rejects.toMatchObject({ code: "plugin-disabled" });
+    }
+    expect(calls.filter((call) => call.url.endsWith("/rpc"))).toHaveLength(0);
+    shell.dispose();
+  });
+
+  it("host-disabled domain blocks its core RPCs after sampling (②)", async () => {
+    const wire: string[] = [];
+    const { fetch } = harness({
+      "GET /api/config": () => ({ hostMode: "local" }),
+      "POST /api/rpc": ({ init }) => {
+        const body = JSON.parse(String(init?.body)) as { name: string };
+        wire.push(body.name);
+        if (body.name === "plugins.list") {
+          return {
+            ok: true,
+            data: {
+              plugins: [
+                { id: "plugin-terminal", enabled: false },
+                { id: "plugin-files", enabled: true },
+              ],
+            },
+          };
+        }
+        return { ok: true, data: { echoed: body.name } };
+      },
+    });
+    const wb = createWorkbench({ fetch });
+    await wb.domains();
+    await expect(wb.rpc("terminal.open", {})).rejects.toMatchObject({ code: "plugin-disabled" });
+    expect(wire).not.toContain("terminal.open");
+    await expect(wb.rpc("plugin.files.tree", {})).resolves.toEqual({ echoed: "plugin.files.tree" });
+    wb.dispose();
+  });
+
+  it("a directory sampled from A never authorizes a call routed to B (③)", async () => {
+    const sentToB: string[] = [];
+    const allEnabled = XACPX_OFFICIAL_DOMAIN_IDS.map((id) => ({ id, enabled: true }));
+    const { fetch } = harness({
+      "/api/config": () => ({ hostMode: "relay", defaultInstanceId: "A" }),
+      "POST /api/instances/A/rpc": ({ init }) => {
+        const body = JSON.parse(String(init?.body)) as { name: string };
+        if (body.name === "plugins.list") return { ok: true, data: { plugins: allEnabled } };
+        return { ok: true, data: { echoed: body.name } };
+      },
+      "POST /api/instances/B/rpc": ({ init }) => {
+        const body = JSON.parse(String(init?.body)) as { name: string };
+        sentToB.push(body.name);
+        if (body.name === "plugins.list") {
+          return {
+            ok: true,
+            data: { plugins: XACPX_OFFICIAL_DOMAIN_IDS.map((id) => ({ id, enabled: id !== "plugin-terminal" })) },
+          };
+        }
+        return { ok: true, data: { echoed: body.name } };
+      },
+    });
+    const wb = createWorkbench({ fetch, plugins: [...XACPX_OFFICIAL_DOMAIN_IDS] });
+    const resolvedA = await wb.domains();
+    expect(resolvedA.enabled).toContain("plugin-terminal");
+    await expect(wb.rpc("terminal.open", { instanceId: "B" })).rejects.toMatchObject({ code: "plugin-disabled" });
+    expect(sentToB).not.toContain("terminal.open");
+    wb.dispose();
+  });
+
+  it("locks gate coverage to RPC_OWNERS plus the official 217 snapshot (②)", async () => {
+    // Extension prefix -> owning domain, from domains.ts fragment rpcPrefixes.
+    // plugin.market / plugin.mcp / plugin.web_shell / plugin.commands are
+    // kernel-integrated plugins, not capability domains: transparent here.
+    const EXTENSION_DOMAIN: Readonly<Record<string, string>> = {
+      "plugin.admin.": "plugin-workspaces",
+      "plugin.agent_lifecycle.": "plugin-bots",
+      "plugin.agent_net.": "plugin-agent-net",
+      "plugin.attachments.": "plugin-files",
+      "plugin.bot_caps.": "plugin-bots",
+      "plugin.bots.": "plugin-bots",
+      "plugin.collab.": "plugin-team",
+      "plugin.desktop_stream.": "plugin-desktop",
+      "plugin.files.": "plugin-files",
+      "plugin.git.": "plugin-files",
+      "plugin.group.": "plugin-bots",
+      "plugin.groups.": "plugin-bots",
+      "plugin.memory.": "plugin-bots",
+      "plugin.native_sessions.": "plugin-bots",
+      "plugin.persona_bot.": "plugin-bots",
+      "plugin.remote_ctrl.": "plugin-remote-control",
+      "plugin.run-receipts.": "plugin-usage",
+      "plugin.scheduler.": "plugin-scheduler",
+      "plugin.seamless_switch.": "plugin-agent-net",
+      "plugin.terminal.": "plugin-terminal",
+      "plugin.topic.": "plugin-bots",
+      "plugin.topics.": "plugin-bots",
+      "plugin.trace.": "plugin-usage",
+      "plugin.usage.": "plugin-usage",
+      "plugin.worktree.": "plugin-workspaces",
+    };
+    const NON_DOMAIN_PREFIXES = ["plugin.market.", "plugin.mcp.", "plugin.web_shell.", "plugin.commands."];
+    const expectedDomainFor = (name: string): string | null => {
+      const owner = (RPC_OWNERS as Readonly<Record<string, string>>)[name];
+      if (owner) return owner.startsWith("plugin:") ? owner.slice("plugin:".length) : null;
+      const segment = Object.keys(EXTENSION_DOMAIN).find((prefix) => name.startsWith(prefix));
+      if (segment) return EXTENSION_DOMAIN[segment]!;
+      expect(NON_DOMAIN_PREFIXES.some((prefix) => name.startsWith(prefix)), `unclassified RPC ${name}`).toBe(true);
+      return null;
+    };
+    const { calls, fetch } = harness({
+      "GET /api/config": () => ({ hostMode: "local" }),
+      "POST /api/rpc": ({ init }) => ({ ok: true, data: { name: (JSON.parse(String(init?.body)) as { name: string }).name } }),
+    });
+    const shell = createWorkbench({ fetch, plugins: [] });
+    const names = rpcNames217 as string[];
+    expect(names).toHaveLength(217);
+    const blocked: string[] = [];
+    for (const name of names) {
+      try {
+        await shell.rpc(name, {});
+      } catch {
+        blocked.push(name);
+      }
+    }
+    expect([...blocked].sort()).toEqual(names.filter((name) => expectedDomainFor(name) !== null).sort());
+    const wireNames = calls
+      .filter((call) => call.url === "/api/rpc")
+      .map((call) => (JSON.parse(String(call.init?.body)) as { name: string }).name);
+    expect(wireNames.filter((name) => blocked.includes(name))).toEqual([]);
+    shell.dispose();
+  });
+
+  it("renders the sampled selection into the DOM (custom shell example shape)", async () => {
+    const { fetch } = harness({
+      "GET /api/config": () => ({ hostMode: "local" }),
+      "POST /api/rpc": ({ init }) => {
+        const body = JSON.parse(String(init?.body)) as { name: string };
+        if (body.name === "plugins.list") {
+          return {
+            ok: true,
+            data: {
+              plugins: [
+                { id: "plugin-files", enabled: true },
+                { id: "plugin-terminal", enabled: false },
+              ],
+            },
+          };
+        }
+        return { ok: true, data: {} };
+      },
+    });
+    const wb = createWorkbench({ fetch, plugins: ["plugin-files", "plugin-terminal", "plugin-bots"] });
+    const resolved = await wb.domains();
+    const list = document.createElement("ul");
+    list.innerHTML = resolved.enabled.map((id) => `<li data-domain="${id}">${id}</li>`).join("");
+    document.body.appendChild(list);
+    expect(list.querySelectorAll("li[data-domain]")).toHaveLength(1);
+    expect(list.textContent).toContain("plugin-files");
+    expect(list.textContent).not.toContain("plugin-terminal");
+    list.remove();
+    wb.dispose();
   });
 });

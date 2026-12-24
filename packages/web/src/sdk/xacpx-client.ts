@@ -383,7 +383,8 @@ export interface XacpxWorkbench {
   /** The validated selection this consumer assembled with. */
   selectedPlugins: readonly string[];
   /**
-   * Sample the host's real `plugins.list` ONCE and resolve the effective
+   * Sample this workbench target's real `plugins.list` (strict empty
+   * input — the instance is routing only) and resolve the effective
    * domain set: selected ∩ listed-and-enabled. A domain the host never
    * booted is reported in `missing`, never silently promised.
    */
@@ -397,35 +398,50 @@ export interface XacpxWorkbench {
   isEnabled(domainId: string): boolean;
   /**
    * Probe/RPC gate for domain-owned calls: rejects WITHOUT touching the
-   * wire when the domain is not effectively enabled, so a consumer can
-   * never probe a disabled domain. Non-domain RPC names pass through.
+   * wire when the domain is not effectively enabled on the call's own
+   * target instance (an unsampled target is sampled first, routing
+   * only — another machine's directory never authorizes this call).
+   * Non-domain RPC names pass through unchanged.
    */
   rpc<T = unknown>(name: string, input?: unknown, opts?: { instanceId?: string }): Promise<T>;
   /** Release the underlying client (one connection, disposed once). */
   dispose(): void;
 }
 
-/** Domain id owning an RPC name prefix, for the gate above. Historical
- * fragment prefixes (plugin.collab.*, plugin.git.*) map to their Wave 4A
- * domains; anything else is not domain-owned. */
+/** Domain id owning an RPC name prefix, for the gate above. Core prefixes
+ * follow kernel RPC_OWNERS (terminal.*, files.*, team.*, desktop.*,
+ * workspaces.*, remote.*); extension prefixes follow each domain's
+ * fragment rpcPrefixes (plugin.collab.*, plugin.git.*, plugin.admin.*,
+ * plugin.bot_caps.*, ...). Kernel-integrated plugins (plugin.market.*,
+ * plugin.mcp.*, plugin.web_shell.*, plugin.commands.*) are NOT capability
+ * domains and stay transparent. Coverage is locked by test against
+ * RPC_OWNERS + the official 217-name snapshot. */
 const DOMAIN_RPC_PREFIXES: ReadonlyArray<readonly [string, string]> = [
+  ["terminal.", "plugin-terminal"],
+  ["files.", "plugin-files"],
+  ["team.", "plugin-team"],
+  ["desktop.", "plugin-desktop"],
+  ["workspaces.", "plugin-workspaces"],
+  ["remote.", "plugin-remote"],
   ["plugin.collab.", "plugin-team"],
-  ["plugin.team.", "plugin-team"],
   ["plugin.agent_net.", "plugin-agent-net"],
   ["plugin.seamless_switch.", "plugin-agent-net"],
   ["plugin.remote_ctrl.", "plugin-remote-control"],
   ["plugin.files.", "plugin-files"],
   ["plugin.git.", "plugin-files"],
   ["plugin.attachments.", "plugin-files"],
-  ["plugin.terminal_session.", "plugin-terminal"],
+  ["plugin.terminal.", "plugin-terminal"],
   ["plugin.desktop_stream.", "plugin-desktop"],
   ["plugin.worktree.", "plugin-workspaces"],
-  ["plugin.instance_admin.", "plugin-workspaces"],
+  ["plugin.admin.", "plugin-workspaces"],
   ["plugin.bots.", "plugin-bots"],
+  ["plugin.bot_caps.", "plugin-bots"],
   ["plugin.groups.", "plugin-bots"],
+  ["plugin.group.", "plugin-bots"],
   ["plugin.topics.", "plugin-bots"],
+  ["plugin.topic.", "plugin-bots"],
   ["plugin.memory.", "plugin-bots"],
-  ["plugin.persona.", "plugin-bots"],
+  ["plugin.persona_bot.", "plugin-bots"],
   ["plugin.trace.", "plugin-usage"],
   ["plugin.run-receipts.", "plugin-usage"],
   ["plugin.usage.", "plugin-usage"],
@@ -450,30 +466,53 @@ export function createWorkbench(options: XacpxWorkbenchOptions = {}): XacpxWorkb
     selectedPlugins = [...new Set(plugins)];
   }
   const client = createXacpxClient({ ...clientOptions, ...(instanceId ? { instanceId } : {}) });
-  let effective: Set<string> | null = null;
-  async function domains() {
-    const input = instanceId ? { instanceId } : {};
-    const result = await client.rpc<{ plugins?: XacpxPluginManifestRow[] }>("plugins.list", input,
-      instanceId ? { instanceId } : {});
+  // One workbench, one directory per target machine. `plugins.list` is a
+  // strict empty-input RPC, so the instance travels ONLY as routing
+  // (opts.instanceId / the client's pinned instance), never in the input.
+  // A directory sampled from machine A must never authorize a call to
+  // machine B: an unsampled target is sampled first (routing only), and
+  // the gate always decides against the call's own target.
+  const samples = new Map<string, ReadonlySet<string>>();
+  let primary: ReadonlySet<string> | null = null;
+  const targetKey = (target?: string): string => target ?? "";
+  async function sampleDirectory(target?: string) {
+    const result = await client.rpc<{ plugins?: XacpxPluginManifestRow[] }>("plugins.list", {},
+      target ? { instanceId: target } : {});
     const listed = (result.plugins ?? []).map((row) => row.id);
     const enabledRows = new Set((result.plugins ?? []).filter((row) => row.enabled === true).map((row) => row.id));
-    const selected = new Set(selectedPlugins);
-    effective = new Set(selectedPlugins.filter((id) => enabledRows.has(id)));
+    const effective = new Set(selectedPlugins.filter((id) => enabledRows.has(id)));
+    samples.set(targetKey(target), effective);
+    if (targetKey(target) === targetKey(instanceId)) primary = effective;
+    return { listed, enabledRows, effective };
+  }
+  async function domains() {
+    const { listed, enabledRows, effective } = await sampleDirectory(instanceId);
     return {
-      enabled: selectedPlugins.filter((id) => enabledRows.has(id)),
+      enabled: selectedPlugins.filter((id) => effective.has(id)),
       disabled: selectedPlugins.filter((id) => listed.includes(id) && !enabledRows.has(id)),
       missing: selectedPlugins.filter((id) => !listed.includes(id)),
       listed: [...listed],
     };
   }
   function isEnabled(domainId: string): boolean {
-    if (effective) return effective.has(domainId);
+    if (primary) return primary.has(domainId);
     return selectedPlugins.includes(domainId);
   }
   async function workbenchRpc<T = unknown>(name: string, input?: unknown, opts: { instanceId?: string } = {}): Promise<T> {
     const owned = DOMAIN_RPC_PREFIXES.find(([prefix]) => name.startsWith(prefix))?.[1];
-    if (owned && !isEnabled(owned)) {
-      throw new XacpxRpcError("plugin-disabled", 403, `plugin domain ${owned} is not enabled for this workbench`);
+    if (owned) {
+      if (!selectedPlugins.includes(owned)) {
+        throw new XacpxRpcError("plugin-disabled", 403, `plugin domain ${owned} is not enabled for this workbench`);
+      }
+      // Same target precedence the client itself uses (routing opt, then
+      // input instance, then this workbench's pin): gate against THAT
+      // machine's directory, sampling it first when needed.
+      const target = opts.instanceId ?? instanceIn(input) ?? instanceId;
+      let effective = samples.get(targetKey(target));
+      if (!effective) effective = (await sampleDirectory(target)).effective;
+      if (!effective.has(owned)) {
+        throw new XacpxRpcError("plugin-disabled", 403, `plugin domain ${owned} is not enabled on the target instance`);
+      }
     }
     return client.rpc<T>(name, input, opts);
   }

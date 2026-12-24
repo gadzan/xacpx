@@ -44,6 +44,17 @@ const workbench = createWorkbench();
 const shell = createWorkbench({ plugins: [] });
 // 子集 = 仅所列域；未知 ID 直接抛错，不悄悄消失：
 const custom = createWorkbench({ plugins: ["plugin-team", "plugin-files"] });
+// 渲染或探活前务必 await domains()：它采样目标机的真实 plugins.list
+//（严格空输入——Relay 的 instanceId 只走路由，不进输入体），并按目标
+// 解析「所选 ∩ 已启用」。A 机采到的目录绝不给 B 机的调用授权。
+const resolved = await custom.domains();
+const list = document.querySelector("#domains");
+for (const id of resolved.enabled) {
+  const item = document.createElement("li");
+  item.dataset.domain = id;
+  item.textContent = id;
+  list?.appendChild(item);
+}
 ```
 
 11 个域 ID 是 `plugin-files`、`plugin-terminal`、`plugin-desktop`、`plugin-workspaces`、`plugin-remote`、`plugin-team`、`plugin-agent-net`、`plugin-remote-control`、`plugin-usage`、`plugin-scheduler`、`plugin-bots`。33 个 Wave 4A 之前的碎片 ID 不再注册；升级前被禁用的碎片会让其所属域保持禁用（清单上的 `inheritedDisabled`，插件列表里有一行继承提示），直到整域被启用。

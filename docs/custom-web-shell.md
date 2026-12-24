@@ -383,8 +383,20 @@ const entered = await workbench.domains();
 // rejected locally with plugin-disabled before it reaches the wire.
 const shell = createWorkbench({ plugins: [] });
 // Subset = only those domains; unknown ids (including pre-Wave-4A
-// fragment ids like plugin-git) throw instead of vanishing.
+// fragment ids like plugin-git) throw instead of vanishing:
 const custom = createWorkbench({ plugins: ["plugin-team", "plugin-files"] });
+// Always await domains() before rendering or probing: it samples the
+// target's real plugins.list (strict empty input — a relay instanceId
+// travels as routing only) and resolves selected ∩ enabled per target.
+// A directory sampled from machine A never authorizes a call to B.
+const resolved = await custom.domains();
+const list = document.querySelector("#domains");
+for (const id of resolved.enabled) {
+  const item = document.createElement("li");
+  item.dataset.domain = id;
+  item.textContent = id;
+  list?.appendChild(item);
+}
 const filesOn = custom.isEnabled("plugin-files"); // after domains()
 ```
 

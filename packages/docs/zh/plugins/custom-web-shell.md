@@ -231,7 +231,7 @@ Relay 可以只替换一个已登录账号的工作台，不影响其他账号�
 
 ## 从零装配官方工作台（Wave 4A）
 
-官方预设是 11 个能力域（`officialWorkbenchPreset`）：`plugin-files`、`plugin-terminal`、`plugin-desktop`、`plugin-workspaces`、`plugin-remote`、`plugin-team`、`plugin-agent-net`、`plugin-remote-control`、`plugin-usage`、`plugin-scheduler`、`plugin-bots`。在守护进程用 `bootXacpxKernel({ officialPlugins })` 按需启动恰好想要的域。浏览器侧的 `createWorkbench({ plugins })` 来自守护进程提供的 SDK 模块 `/sdk/xacpx-client.js`（`@ganglion/xacpx-web` 包仅导出 `.`，没有子路径入口）：省略即完整预设，`[]` 即极简内核空壳，子集仅在本地选择所列域，未知 ID 直接抛错、不悄悄消失。浏览器选择只门控消费端自身的视图与探针（经 `domains()` / `isEnabled()`），不会启用服务端能力——实际运行什么由守护进程的启动选择决定。33 个旧碎片 ID 不再注册；升级前被禁用的碎片让其所属域保持禁用（`inheritedDisabled`），直到整域启用。完整示例见源文档（`docs/custom-web-shell.md`）。
+官方预设是 11 个能力域（`officialWorkbenchPreset`）：`plugin-files`、`plugin-terminal`、`plugin-desktop`、`plugin-workspaces`、`plugin-remote`、`plugin-team`、`plugin-agent-net`、`plugin-remote-control`、`plugin-usage`、`plugin-scheduler`、`plugin-bots`。在守护进程用 `bootXacpxKernel({ officialPlugins })` 按需启动恰好想要的域。浏览器侧的 `createWorkbench({ plugins })` 来自守护进程提供的 SDK 模块 `/sdk/xacpx-client.js`（`@ganglion/xacpx-web` 包仅导出 `.`，没有子路径入口）：省略即完整预设，`[]` 即极简内核空壳，子集仅在本地选择所列域，未知 ID 直接抛错、不悄悄消失。浏览器选择只门控消费端自身的视图与探针（经 `domains()` / `isEnabled()`）。自定义外壳应先 `await custom.domains()`，再按解析出的 `enabled` 集合渲染；采样时 `plugins.list` 只发严格空输入、实例仅走路由，且每台目标机都按它自己的目录门控。浏览器选择不会启用服务端能力——实际运行什么由守护进程的启动选择决定。33 个旧碎片 ID 不再注册；升级前被禁用的碎片让其所属域保持禁用（`inheritedDisabled`），直到整域启用。完整示例见源文档（`docs/custom-web-shell.md`）。
 
 ## 跨 Wave 4A 升级回滚（A18）
 
