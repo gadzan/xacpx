@@ -199,7 +199,12 @@ const FOLDABLE_MACHINE_SECTION_PLUGINS: Record<string, string> = {
 function machinePluginOn(id: string): boolean {
   const pluginId = FOLDABLE_MACHINE_SECTION_PLUGINS[id];
   if (!pluginId) return true;
-  return isPluginCapabilityEnabled(threadStore.pluginRegistryFor(), pluginId);
+  const registry = threadStore.pluginRegistryFor();
+  // Until this instance's directory has answered (first frame, or right after
+  // a machine switch) we do not know whether the block is on: defer the probe
+  // instead of firing one for a block that is about to turn out to be off.
+  if (!registry.loaded) return false;
+  return isPluginCapabilityEnabled(registry, pluginId);
 }
 const openMachineSection = ref<string | null>(null);
 type MachineProbe = { state: "loading" | "ready" | "unavailable" | "error"; text?: string };
@@ -317,6 +322,31 @@ async function probeMachineSections(ids: string[]): Promise<void> {
   if (allowed.length === 0) return;
   await Promise.all(allowed.map((id) => probeOneMachineSection(id, epoch)));
 }
+let catalogueRequested = false;
+/**
+ * The card gate can only answer once this instance's catalogue has landed, and
+ * a fresh load of `/settings` has no workbench to fetch it: without this the
+ * deferred cards would wait behind "Loading device status…" forever. Ask once
+ * on a local host (exactly the route whose probes run unscoped). A relay host
+ * is left alone — its settings route must not call plugins until the reader
+ * picks a machine.
+ */
+function requestCatalogueOnce(): void {
+  if (catalogueRequested) return;
+  catalogueRequested = true;
+  void (async () => {
+    await threadStore.ensureHostMode();
+    // Relay: this route deliberately makes no plugin call until the reader picks
+    // a machine, so the cards keep deferring here.
+    if (threadStore.isConfirmedRelay() || threadStore.pluginRegistryFor().loaded) return;
+    await threadStore.listPlugins().catch(() => undefined);
+  })();
+}
+watch(
+  () => threadStore.pluginRegistryFor().loaded,
+  (loaded) => { if (!loaded) requestCatalogueOnce(); },
+  { immediate: true },
+);
 const foldableMachineSectionIds = computed(() =>
   [...pluginSections.value.machines, ...pluginSections.value.usage]
     .map((section) => section.id)

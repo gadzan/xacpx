@@ -955,18 +955,6 @@ watch(isMobile, (mobile) => {
   }
 });
 
-const rsbActiveTabId = computed(() => {
-  const active = rsbSession.value.activeTabId;
-  // A gated tab is not rendered, so it can never be the active one: falling
-  // through to the next visible tab is what puts the reader on a real surface.
-  if (active && rsbVisibleTabs.value.some((tab) => tab.id === active)) return active;
-  return rsbVisibleTabs.value[0]?.id ?? null;
-});
-const activeRsbTab = computed(() => rsbVisibleTabs.value.find((tab) => tab.id === rsbActiveTabId.value) ?? null);
-const rsbOpen = computed(() => !isMobile.value && rsbSession.value.open);
-const rsbMaximized = computed(() => rsbOpen.value && rsbSession.value.maximized);
-const rsbWidth = computed(() => clampRightSidebarWidth(rsbSession.value.width, rightSidebarViewport.value));
-
 /* -------------------------------------------------------------------------
  * Plugin gate. Every plugin-bound surface asks `pluginOn`; the registry stays
  * permissive until this instance has answered `plugins.list` once, so the first
@@ -1004,6 +992,22 @@ const rsbVisibleTabs = computed(() => (gatedRsbKinds.value.length === 0
   ? rsbTabs.value
   : rsbTabs.value.filter((tab) => !gatedRsbKinds.value.includes(tab.kind))));
 const rsbHasUsableKind = computed(() => listAllTabKinds().some((meta) => pluginOn(meta.pluginId)));
+/** Live terminal views that may render right now. A disabled `plugin-terminal`
+ *  leaves no DOM: dropping the entries unmounts each `ThreadTerminal` (its PTY
+ *  subscription and ResizeObserver go with it) instead of v-show hiding it. */
+const visibleLiveTerminals = computed(() => (terminalPluginOn.value ? liveTerminals.value : []));
+
+const rsbActiveTabId = computed(() => {
+  const active = rsbSession.value.activeTabId;
+  // A gated tab is not rendered, so it can never be the active one: falling
+  // through to the next visible tab is what puts the reader on a real surface.
+  if (active && rsbVisibleTabs.value.some((tab) => tab.id === active)) return active;
+  return rsbVisibleTabs.value[0]?.id ?? null;
+});
+const activeRsbTab = computed(() => rsbVisibleTabs.value.find((tab) => tab.id === rsbActiveTabId.value) ?? null);
+const rsbOpen = computed(() => !isMobile.value && rsbSession.value.open);
+const rsbMaximized = computed(() => rsbOpen.value && rsbSession.value.maximized);
+const rsbWidth = computed(() => clampRightSidebarWidth(rsbSession.value.width, rightSidebarViewport.value));
 
 /** A collapsed panel no longer contains a focusable control; keep focus on its topbar trigger. */
 function focusRightSidebarToggleAfterCollapse(): void {
@@ -1076,7 +1080,7 @@ function openTerminalFor(scope: ThreadScope): void {
  *  gets a mounted `ThreadTerminal`; restored conversations do not open PTYs. */
 watch(
   () => {
-    if (isMobile.value || !rsbOpen.value) return null;
+    if (isMobile.value || !rsbOpen.value || !terminalPluginOn.value) return null;
     const tab = activeRsbTab.value;
     if (!tab) return null;
     const owner = terminalTabOwner(tab);
@@ -2669,10 +2673,17 @@ watch(
   { immediate: true },
 );
 // Plugin UI is per instance: switching conversations on another machine must
-// reload its plugins and never keep the previous instance's registrations.
-watch(() => activeScope.value?.instanceId, () => {
+// reload its plugins and never keep the previous instance's registrations. The
+// confirmed instance is recorded before the refresh so a no-arg gate read (the
+// built-in activation filter, settings cards) follows the switch immediately
+// instead of gating by the machine we just left.
+watch(() => activeScope.value?.instanceId ?? null, (instanceId) => {
+  store.setPluginGateConfirmedInstance(instanceId);
   if (!safeMode && !authGate.value) void pluginHost.refresh();
 });
+// Record the initial confirmed instance without a second refresh: onMounted
+// above already refreshes once.
+store.setPluginGateConfirmedInstance(activeScope.value?.instanceId ?? null);
 /* -------------------------------------------------------------------------
  * Gate reactions. Turning a plugin off must not leave a surface stranded: an
  * open tool panel closes back to the conversation, a stranded mobile team layer
@@ -2696,8 +2707,12 @@ watch(desktopPluginOn, (on) => {
 });
 watch(terminalPluginOn, (on) => {
   if (on) return;
-  // The mobile drawer renders this conversation's terminal; the desktop tab is
-  // handled by `gatedRsbKinds`, which unmounts the tab body itself.
+  // Every live terminal belongs to this one block. Dropping the entries unmounts
+  // their `ThreadTerminal`, which is what releases the PTY subscription and the
+  // ResizeObserver: a `v-show`-hidden terminal keeps both and can still emit
+  // `terminal.resize` for a zero-size host.
+  dropLiveTerminals(() => true);
+  // The mobile drawer renders this conversation's terminal.
   if (tool.value !== "terminal") return;
   tool.value = null;
   focusConversationAfterGate();
@@ -2734,9 +2749,21 @@ watch([() => gatedRsbKinds.value.join("|"), rsbKey], () => {
   const stored = rsbSession.value.activeTabId;
   if (!stored) return;
   if (rsbVisibleTabs.value.some((tab) => tab.id === stored)) return;
+  // The nearest surviving tab to the right of the gated one's slot, else the
+  // nearest to the left. Indexing the filtered list with the full-list index
+  // could skip a neighbour when more than one kind is gated at once.
   const index = rsbTabs.value.findIndex((tab) => tab.id === stored);
-  const fallback = (index >= 0 ? (rsbVisibleTabs.value[index] ?? rsbVisibleTabs.value[index - 1]) : undefined)
-    ?? rsbVisibleTabs.value[0];
+  const visibleIds = new Set(rsbVisibleTabs.value.map((tab) => tab.id));
+  let fallback: RightSidebarTabState | undefined;
+  if (index >= 0) {
+    for (let cursor = index + 1; cursor < rsbTabs.value.length && !fallback; cursor += 1) {
+      if (visibleIds.has(rsbTabs.value[cursor]!.id)) fallback = rsbTabs.value[cursor];
+    }
+    for (let cursor = index - 1; cursor >= 0 && !fallback; cursor -= 1) {
+      if (visibleIds.has(rsbTabs.value[cursor]!.id)) fallback = rsbTabs.value[cursor];
+    }
+  }
+  fallback ??= rsbVisibleTabs.value[0];
   if (fallback) {
     // Same ordering rule the close path uses (next slot, then previous), but
     // without deleting the gated row: this is a view change, not a close.
@@ -4447,7 +4474,7 @@ onBeforeUnmount(() => {
           </template>
           </div>
           <RightSidebarShell
-            v-if="!isMobile && (rsbOpen || rsbTabs.length > 0 || liveTerminals.length > 0)"
+            v-if="!isMobile && (rsbOpen || rsbTabs.length > 0 || visibleLiveTerminals.length > 0)"
             v-show="rsbOpen"
             :tabs="rsbVisibleTabs"
             :gated-kinds="gatedRsbKinds"
@@ -4600,9 +4627,9 @@ onBeforeUnmount(() => {
               </div>
             </template>
             <template #terminals>
-              <div v-if="liveTerminals.length" class="rsb-live-terminals" data-test="live-terminals">
+              <div v-if="visibleLiveTerminals.length" class="rsb-live-terminals" data-test="live-terminals">
                 <div
-                  v-for="entry in liveTerminals"
+                  v-for="entry in visibleLiveTerminals"
                   :key="`${entry.ownerKey}:${entry.tabId}`"
                   v-show="rsbOpen && entry.ownerKey === rsbKey && entry.tabId === rsbActiveTabId"
                   class="rsb-live-terminal"

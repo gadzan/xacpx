@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
+import { nextTick } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import SettingsView from "../../views/SettingsView.vue";
 import { ensureSharedPluginUIHost, PLUGIN_UI_HOST_KEY, resetSharedPluginUIHostForTests } from "../../thread/plugin-ui";
@@ -24,17 +25,21 @@ vi.mock("../../thread/store", async () => {
 });
 
 /** A daemon whose three machine-card blocks can each be on or off. */
-function setup(enabled: Record<string, boolean>) {
+function setup(enabled: Record<string, boolean>, listGate?: Promise<void>) {
   const probed: string[] = [];
   const enabledByPlugin: Record<string, boolean> = {};
+  const rows = () => ({
+    plugins: [
+      { id: PLUGIN_ID.agentNet, name: "Agent Net", version: "1.0.0", enabled: enabledByPlugin[PLUGIN_ID.agentNet] ?? enabled.agentNet !== false, revision: 1, rpcs: [] },
+      { id: PLUGIN_ID.remoteControl, name: "Remote control", version: "1.0.0", enabled: enabledByPlugin[PLUGIN_ID.remoteControl] ?? enabled.remoteControl !== false, revision: 1, rpcs: [] },
+      { id: PLUGIN_ID.usage, name: "Usage", version: "1.0.0", enabled: enabledByPlugin[PLUGIN_ID.usage] ?? enabled.usage !== false, revision: 1, rpcs: [] },
+    ],
+  });
   const fake = fakeClient({
-    "plugins.list": () => ({
-      plugins: [
-        { id: PLUGIN_ID.agentNet, name: "Agent Net", version: "1.0.0", enabled: enabledByPlugin[PLUGIN_ID.agentNet] ?? enabled.agentNet !== false, revision: 1, rpcs: [] },
-        { id: PLUGIN_ID.remoteControl, name: "Remote control", version: "1.0.0", enabled: enabledByPlugin[PLUGIN_ID.remoteControl] ?? enabled.remoteControl !== false, revision: 1, rpcs: [] },
-        { id: PLUGIN_ID.usage, name: "Usage", version: "1.0.0", enabled: enabledByPlugin[PLUGIN_ID.usage] ?? enabled.usage !== false, revision: 1, rpcs: [] },
-      ],
-    }),
+    "plugins.list": async () => {
+      if (listGate) await listGate;
+      return rows();
+    },
     "plugins.set": (input) => {
       const { pluginId, enabled } = input as { pluginId: string; enabled: boolean };
       enabledByPlugin[pluginId] = enabled;
@@ -56,11 +61,11 @@ function setup(enabled: Record<string, boolean>) {
   return { fake, store, probed };
 }
 
-async function mountSettings(enabled: Record<string, boolean>) {
-  const { fake, store, probed } = setup(enabled);
+async function mountSettings(enabled: Record<string, boolean>, options: { listFirst?: boolean; listGate?: Promise<void> } = {}) {
+  const { fake, store, probed } = setup(enabled, options.listGate);
   const host = ensureSharedPluginUIHost({ store, local: true });
   host.setBuiltInActivations(machineSettingsActivations());
-  await store.listPlugins();
+  if (options.listFirst !== false) await store.listPlugins();
   await host.resyncBuiltInPlugins((pluginId) => isPluginCapabilityEnabled(store.pluginRegistryFor(), pluginId));
   await flushPromises();
   const wrapper = mount(SettingsView, {
@@ -96,6 +101,32 @@ describe("W7/W10: a disabled machine block is never probed", () => {
     wrapper.unmount();
   });
 
+
+  it("probes nothing on the first frame, before the catalogue has answered", async () => {
+    // The directory has not landed, so which blocks run is unknown: firing now
+    // would be a probe for a disabled block on every frame. The page asks for
+    // the catalogue itself (a fresh /settings load has no workbench to fetch
+    // it), then probes only what the answer says is on.
+    let release = (): void => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const { fake, wrapper, store, probed, host } = await mountSettings({ agentNet: false }, { listFirst: false, listGate: gate });
+    expect(probed).toEqual([]);
+    expect(fake.calls.filter((call) => call.name === "plugins.list")).toHaveLength(1);
+
+    release();
+    await flushPromises();
+    await flushPromises();
+    await nextTick();
+    await flushPromises();
+
+    // Only the enabled cards probed; the disabled one never touched its domain.
+    expect(probed.some((name) => name.startsWith("plugin.agent_net."))).toBe(false);
+    expect(probed).toContain("plugin.remote_ctrl.capabilities");
+    expect(probed).toContain("plugin.usage.history");
+    expect(host).toBeTruthy();
+    expect(store).toBeTruthy();
+    wrapper.unmount();
+  });
 
   it("stops probing a card the moment its plugin is disabled", async () => {
     const { wrapper, store, probed } = await mountSettings({});

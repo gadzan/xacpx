@@ -295,8 +295,17 @@ export interface ThreadStoreData {
   pluginsByInstance: Record<string, PluginManifest[]>;
   /** Instance whose plugin catalogue the UI last loaded, so app-level built-in
    *  activations (settings cards, composer chips) gate on the same instance the
-   *  workbench is showing instead of guessing one. `null` = direct-local global. */
+   *  workbench is showing instead of guessing one. `null` = direct-local global.
+   *  This is the *last loaded* answer: after a machine switch it still names the
+   *  previous machine until the new directory lands, which is why the no-arg
+   *  gate read prefers `pluginGateConfirmedInstance` when it is known. */
   pluginGateInstance: string | null;
+  /** The machine the workbench is confirmed on right now (its active scope's
+   *  instance). The no-arg gate read uses this cell first, so the window
+   *  between switching machines and the new directory landing reads the new
+   *  machine's not-yet-loaded cell (permissive) instead of gating by the
+   *  previous machine's answer. `null` = no confirmed instance yet. */
+  pluginGateConfirmedInstance: string | null;
   /** Per-instance "this directory has answered `plugins.list` at least once".
    *  Gating stays permissive until then so the first frame never flashes the
    *  built-in UI away, and a failed refresh keeps the previous frame. The empty
@@ -493,6 +502,7 @@ export function createThreadEngine(client: ThreadClient) {
     plugins: [],
     pluginsByInstance: shallowReactive<Record<string, PluginManifest[]>>({}),
     pluginGateInstance: null,
+    pluginGateConfirmedInstance: null,
     pluginRegistryLoaded: shallowReactive<Record<string, boolean>>({}),
     pluginStates: shallowReactive<Record<string, ThreadStoreData["pluginStates"][string]>>({}),
     terminals: shallowReactive<Record<string, ThreadStoreData["terminals"][string]>>({}),
@@ -2690,7 +2700,9 @@ export function createThreadEngine(client: ThreadClient) {
    * `loaded: false`, which the gate treats as "show everything".
    */
   function pluginRegistryFor(instanceId?: string | null): PluginRegistrySnapshot {
-    const requested = instanceId === undefined ? data.pluginGateInstance : instanceId;
+    const requested = instanceId === undefined
+      ? (data.pluginGateConfirmedInstance ?? data.pluginGateInstance)
+      : instanceId;
     const scoped = typeof requested === "string" && requested.trim() ? requested.trim() : "";
     const useCell = Boolean(scoped) && confirmedHostMode.value === "relay";
     const key = useCell ? scoped : "";
@@ -2712,6 +2724,19 @@ export function createThreadEngine(client: ThreadClient) {
   function deviceInstances(leadInstanceId?: string | null): RuntimeStatus[] {
     if (!isPluginCapabilityEnabled(pluginRegistryFor(leadInstanceId ?? null), PLUGIN_ID.remote)) return [];
     return data.remoteInstances;
+  }
+
+  /**
+   * Record the machine the workbench is confirmed on.
+   *
+   * The shell calls this as the active scope changes (and at mount), before the
+   * new instance's `plugins.list` lands. Without it, a no-arg gate read in that
+   * window would keep gating by the previous machine's catalogue.
+   */
+  function setPluginGateConfirmedInstance(instanceId: string | null): void {
+    const next = typeof instanceId === "string" && instanceId.trim() ? instanceId.trim() : null;
+    if (data.pluginGateConfirmedInstance === next) return;
+    data.pluginGateConfirmedInstance = next;
   }
 
   /** This instance's confirmed plugin directory on a relay host (empty
@@ -2836,6 +2861,7 @@ export function createThreadEngine(client: ThreadClient) {
     data.pluginsByInstance = {};
     data.pluginRegistryLoaded = {};
     data.pluginGateInstance = null;
+    data.pluginGateConfirmedInstance = null;
     data.pluginStates = {};
     data.terminals = {};
     data.authRequired = false;
@@ -2938,6 +2964,7 @@ export function createThreadEngine(client: ThreadClient) {
     setPlugin,
     pluginsForInstance,
     pluginRegistryFor,
+    setPluginGateConfirmedInstance,
     deviceInstances,
     isConfirmedRelay,
     ensureHostMode,

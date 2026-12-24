@@ -16,6 +16,7 @@ import {
 import { fakeClient, deferred } from "./thread/helpers";
 import { createThreadEngine } from "../thread/store";
 import PluginsPanel from "../thread/PluginsPanel.vue";
+import { officialPluginManifests } from "./thread/helpers";
 
 vi.mock("../lib/use-confirm", () => ({ confirm: vi.fn(async () => true) }));
 vi.mock("../lib/session-tail-cache", async (importOriginal) => ({
@@ -521,6 +522,12 @@ describe("SettingsView refactor", () => {
 
 describe("machine settings folding", () => {
   async function mountMachineSettings() {
+    // A session reaches /settings with the catalogue already answered — the
+    // workbench loaded it. Seed that, so the card gate has an answer to read
+    // instead of deferring every probe until a directory that never comes.
+    pluginsAnswer = officialPluginManifests();
+    await useThreadStore().listPlugins();
+    await flushPromises();
     const host = makeHost((ui) => {
       ui.registerSettingsSection({
         id: "agent-net",

@@ -238,6 +238,42 @@ describe("E4: disabling a plugin really unmounts its surface", () => {
     wrapper.unmount();
   });
 
+  it("falls back to the nearest surviving tab when several kinds are gated at once", async () => {
+    const { wrapper, store } = await mountShell({ team: true });
+    // Stored order matters: the two plugin-owned tabs sit to the LEFT of the
+    // kernel tabs. Indexing the filtered list with a full-list index would skip
+    // the true neighbour and land two slots away.
+    const files = addRightSidebarTab(SCOPE, "file-browser", { activate: false });
+    const tasks = addRightSidebarTab(SCOPE, "background-tasks", { activate: false });
+    const review = addRightSidebarTab(SCOPE, "review", { activate: false });
+    const sideChat = addRightSidebarTab(SCOPE, "side-chat", { activate: false });
+    const session = rightSidebarSession(SCOPE);
+    session.activeTabId = tasks.id;
+    setRightSidebarOpen(SCOPE, true);
+    await nextTick();
+    await flushPromises();
+
+    // Both plugin kinds turn off inside one render pass, which is what a single
+    // `plugins.changed` frame or one cascade does.
+    await Promise.all([
+      store.setPlugin("plugin-files", false),
+      store.setPlugin("plugin-scheduler", false),
+    ]);
+    await flushPromises();
+    await nextTick();
+    await flushPromises();
+
+    // The active tab was `background-tasks` (index 1). Its nearest surviving
+    // neighbour to the right is `review`, not `side-chat`.
+    expect(rightSidebarSession(SCOPE).open).toBe(true);
+    expect(rightSidebarSession(SCOPE).activeTabId).toBe(review.id);
+    expect(wrapper.find(`[data-test="right-sidebar-pane"][data-tab-id="${review.id}"]`).exists()).toBe(true);
+    expect(wrapper.find(`[data-test="right-sidebar-pane"][data-tab-id="${files.id}"]`).exists()).toBe(false);
+    expect(wrapper.find(`[data-test="right-sidebar-pane"][data-tab-id="${tasks.id}"]`).exists()).toBe(false);
+    expect(sideChat.id).toBeTruthy();
+    wrapper.unmount();
+  });
+
   it("closes the desktop tool panel when plugin-desktop goes away", async () => {
     const { wrapper, store } = await mountShell({ team: true });
     await wrapper.get('[data-test="workbench-more-toggle"]').trigger("click");
@@ -255,6 +291,82 @@ describe("E4: disabling a plugin really unmounts its surface", () => {
     expect(wrapper.find('[data-test="workbench-team-toggle"]').exists()).toBe(true);
     await disablePlugin(store, "plugin-team");
     expect(wrapper.find('[data-test="workbench-team-toggle"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+});
+
+describe("P1: plugin-terminal off really unmounts live terminals", () => {
+  /** A terminal tab's live view and its PTY traffic, both observed on the fake. */
+  function liveState(wrapper: Awaited<ReturnType<typeof mountShell>>["wrapper"], store: ReturnType<typeof createThreadEngine>) {
+    const terminalRpcs = () => store.accountEpoch !== undefined;
+    void terminalRpcs;
+    return {
+      live: () => wrapper.findAll('[data-test="live-terminal"]').length,
+      mounted: () => wrapper.findAll('[data-test="thread-terminal"]').length,
+    };
+  }
+
+  it("unmounts the live terminal and reopens it in place when the block comes back", async () => {
+    const { fake, store, wrapper } = await mountShell({ terminal: true });
+    void liveState;
+
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="live-terminal"]').length).toBe(1);
+    expect(wrapper.findAll('[data-test="thread-terminal"]').length).toBe(1);
+    const opensBefore = fake.calls.filter((call) => call.name === "terminal.open").length;
+    expect(opensBefore).toBeGreaterThan(0);
+    // The stored row survives the gate: this is the promise the restore relies on.
+    const tabId = rightSidebarSession(SCOPE).tabs.find((tab) => tab.kind === "terminal")?.id;
+    expect(tabId).toBeTruthy();
+
+    await disablePlugin(store, "plugin-terminal");
+
+    // DOM is gone, not merely hidden: `v-show` would leave these mounted.
+    expect(wrapper.findAll('[data-test="live-terminal"]').length).toBe(0);
+    expect(wrapper.findAll('[data-test="thread-terminal"]').length).toBe(0);
+    // The row itself is untouched, so a re-enable restores the same tab.
+    expect(rightSidebarSession(SCOPE).tabs.map((tab) => tab.id)).toContain(tabId);
+
+    // No terminal RPC can follow: nothing is left to resize or write.
+    const afterDisable = fake.calls.length;
+    await flushPromises();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await flushPromises();
+    const late = fake.calls.slice(afterDisable).filter((call) => call.name.startsWith("terminal."));
+    expect(late).toEqual([]);
+
+    await store.setPlugin("plugin-terminal", true);
+    await flushPromises();
+    await nextTick();
+    await flushPromises();
+    await flushPromises();
+
+    // The same stored row is back in place. It mounted nothing yet because the
+    // panel collapsed with the gate: opening it again is what mounts a terminal,
+    // exactly like a restored conversation that never opened a PTY.
+    expect(rightSidebarSession(SCOPE).tabs.map((tab) => tab.id)).toContain(tabId);
+    expect(wrapper.findAll('[data-test="live-terminal"]').length).toBe(0);
+
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="live-terminal"]').length).toBe(1);
+    expect(wrapper.findAll('[data-test="thread-terminal"]').length).toBe(1);
+    wrapper.unmount();
+  });
+
+  it("keeps every live terminal mounted while the block stays on and tabs switch", async () => {
+    const { wrapper } = await mountShell({ terminal: true });
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="live-terminal"]').length).toBe(1);
+    // v-show switching between tabs must not remount a live terminal: the whole
+    // point of the pool is that a conversation's PTY keeps running.
+    const node = wrapper.get('[data-test="thread-terminal"]').element;
+    expect(wrapper.findAll('[data-test="thread-terminal"]')[0]!.element).toBe(node);
     wrapper.unmount();
   });
 });

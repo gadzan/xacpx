@@ -44,10 +44,34 @@ describe("plugin capability gate", () => {
     expect(isPluginCapabilityEnabled(registry, undefined)).toBe(true);
   });
 
-  it("keeps a block the backend does not know yet, so an older daemon is unchanged", () => {
+  it("treats an absent row as absent, so a subset boot cannot mount a block it does not run", () => {
+    // `officialPlugins: ["plugin-files"]` lists exactly one block. Every other
+    // bound id must be off: mounting plugin-terminal or plugin-agent-net there
+    // would call RPCs the kernel does not own.
+    const registry = registryFromManifests([manifest(PLUGIN_ID.files, true)], true);
+    expect(isPluginCapabilityEnabled(registry, PLUGIN_ID.files)).toBe(true);
+    for (const id of [
+      PLUGIN_ID.terminal,
+      PLUGIN_ID.desktop,
+      PLUGIN_ID.remote,
+      PLUGIN_ID.scheduler,
+      PLUGIN_ID.agentNet,
+      PLUGIN_ID.remoteControl,
+      PLUGIN_ID.usage,
+    ]) {
+      expect(isPluginCapabilityEnabled(registry, id), `${id} must be off on a subset boot`).toBe(false);
+    }
+    // The one forward-compatibility exception stays scoped to the pre-Wave-2B
+    // daemon: it names other blocks and simply has no `plugin-team` row.
+    expect(isPluginCapabilityEnabled(registry, TEAM_PLUGIN_ID)).toBe(true);
+  });
+
+  it("does not extend that exception to any other id", () => {
+    // Non-empty catalogue, no `plugin-agent-net` row: still off. Only
+    // `plugin-team` gets the pre-Wave-2B pass.
     const registry = registryFromManifests([manifest(PLUGIN_ID.files, true), manifest(PLUGIN_ID.terminal, true)], true);
-    expect(isPluginCapabilityEnabled(registry, PLUGIN_ID.usage)).toBe(true);
-    expect(isPluginCapabilityEnabled(registry, PLUGIN_ID.team)).toBe(true);
+    expect(isPluginCapabilityEnabled(registry, PLUGIN_ID.usage)).toBe(false);
+    expect(isPluginCapabilityEnabled(registry, PLUGIN_ID.agentNet)).toBe(false);
   });
 });
 
@@ -76,6 +100,8 @@ describe("plugin-team four-state forward compatibility (W26)", () => {
     ], true);
     expect(registry.known.has(TEAM_PLUGIN_ID)).toBe(false);
     expect(isPluginCapabilityEnabled(registry, TEAM_PLUGIN_ID)).toBe(true);
+    // The pass is scoped to that one id: an absent *other* block stays off.
+    expect(isPluginCapabilityEnabled(registry, PLUGIN_ID.agentNet)).toBe(false);
   });
 
   it("4. an E0 empty shell hides the team surface entirely", () => {
@@ -156,6 +182,37 @@ describe("per-instance registry derivation", () => {
     await store.setPlugin(PLUGIN_ID.usage, false);
     expect(store.pluginRegistryFor().loaded).toBe(true);
     expect(isPluginCapabilityEnabled(store.pluginRegistryFor(), PLUGIN_ID.usage)).toBe(false);
+  });
+
+  it("reads the confirmed instance, not the last loaded one, after a machine switch", async () => {
+    // A relay host with two machines that answer different catalogues.
+    const fake = fakeClient({
+      "plugins.list": (_input, routing) => ({
+        plugins: routing?.instanceId === "i2"
+          ? [manifest(PLUGIN_ID.files, false)]
+          : [manifest(PLUGIN_ID.files, true)],
+      }),
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1"), makeRuntimeStatus("i2")] }),
+    }, { config: async () => ({ hostMode: "relay", defaultInstanceId: "i1" }) });
+    const store = createThreadEngine(fake.client);
+    await store.ensureHostMode();
+    await store.listPlugins({ instanceId: "i1" });
+    expect(isPluginCapabilityEnabled(store.pluginRegistryFor(), PLUGIN_ID.files)).toBe(true);
+
+    // The workbench moves to i2 but its directory has not landed yet. The no-arg
+    // read must follow the switch and report i2's unanswered cell (permissive),
+    // never i1's now-stale `enabled: true`.
+    store.setPluginGateConfirmedInstance("i2");
+    expect(store.pluginRegistryFor().loaded).toBe(false);
+
+    await store.listPlugins({ instanceId: "i2" });
+    // Now i2's real answer decides, and i1's does not leak in.
+    expect(store.pluginRegistryFor().loaded).toBe(true);
+    expect(isPluginCapabilityEnabled(store.pluginRegistryFor(), PLUGIN_ID.files)).toBe(false);
+
+    // Switching back reads i1's own cell again, which never changed.
+    store.setPluginGateConfirmedInstance("i1");
+    expect(isPluginCapabilityEnabled(store.pluginRegistryFor(), PLUGIN_ID.files)).toBe(true);
   });
 
   it("gates device surfaces on plugin-remote in one place", async () => {

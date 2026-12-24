@@ -62,14 +62,19 @@ export function registryFromManifests(
  * UI; the caller keeps the previous snapshot on a failed refresh, so a failure
  * is never read as "nothing is installed".
  *
- * **A backend that predates a block keeps today's behaviour.** When the
- * catalogue is non-empty but does not mention this id, the surface stays on:
- * that is the Wave 2B+ front end meeting a daemon that simply has not grown the
- * block yet, and hiding real UI because a manifest row is absent would be a
- * behaviour change for every existing deployment. `plugin-team` is the live
- * example: Wave 2B has not promoted team to a plugin, so a backend listing its
- * official blocks without a `plugin-team` row must keep the existing team UI.
- * Wave 4 removes this branch once every backend ships `plugin-team`.
+ * **Once the directory has answered, an absent row means absent.** A daemon
+ * started with a subset of the official preset (`officialPlugins: [...]`) lists
+ * only the blocks it actually runs. Treating every unknown id as "probably on"
+ * would then mount `plugin-terminal` or `plugin-agent-net` against a kernel
+ * that has no such RPC, so every bound id is read strictly from `enabled`.
+ *
+ * **The one exception is the pre-Wave-2B daemon.** Releases built before
+ * `plugin-team` existed list their official blocks and simply have no
+ * `plugin-team` row; hiding the team UI there would be a regression for every
+ * deployment that has not upgraded. The forward-compatibility pass is scoped to
+ * that single id, and only while the catalogue names other blocks (an E0 `[]`
+ * shell still hides everything). Wave 4 removes it once every backend ships
+ * `plugin-team`.
  *
  * **An empty catalogue is the E0 empty shell.** `officialPlugins: "minimal"`
  * boots a kernel with no official blocks at all, so `plugins.list` answers `[]`
@@ -83,5 +88,5 @@ export function isPluginCapabilityEnabled(
   if (pluginId === undefined) return true;
   if (!registry.loaded) return true;
   if (registry.known.has(pluginId)) return registry.enabled.has(pluginId);
-  return registry.known.size > 0;
+  return pluginId === TEAM_PLUGIN_ID && registry.known.size > 0;
 }

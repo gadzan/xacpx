@@ -2,7 +2,7 @@ import { describe, expect, it, afterEach } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import WorkbenchShell from "../thread/WorkbenchShell.vue";
 import { createThreadEngine } from "../thread/store";
-import { fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./thread/helpers";
+import { fakeClient, makeRuntimeStatus, makeThread, makeWorkspace, officialPluginManifests } from "./thread/helpers";
 import { clearAllCenterTabs } from "../lib/center-tabs";
 import { resetRightSidebarStore } from "../thread/right-sidebar";
 
@@ -23,7 +23,7 @@ function setup() {
     "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1")] }),
     "threads.list": () => ({ items: [makeThread({ id: "t1", title: "Ship", workspaceId: "w1", executionInstanceId: "i1" })] }),
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
-    "plugins.list": () => ({ plugins: [manifest("plugin-files-explorer", "Files"), manifest("plugin-git", "Git")] }),
+    "plugins.list": () => ({ plugins: officialPluginManifests() }),
     "plugin.files.tree": () => ({
       workspaceId: "repo",
       root: "/repo",

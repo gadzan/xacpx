@@ -17,7 +17,7 @@ import {
   saveFilesPanelState,
   saveGitChangesPanelState,
 } from "../../lib/files-panel-state";
-import { deferred, fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
+import { deferred, fakeClient, makeRuntimeStatus, makeThread, makeWorkspace, officialPluginManifests } from "./helpers";
 
 const scope = { instanceId: "i1", threadId: "t1" };
 const secondScope = { instanceId: "i1", threadId: "t2" };
@@ -63,7 +63,7 @@ function setupStore(options: {
 } = {}) {
   const threads = options.threads ?? ["t1", "t2"];
   const fake = fakeClient({
-    "plugins.list": options.plugins ?? (() => ({ plugins: [manifest(), manifest("plugin-git")] })),
+    "plugins.list": options.plugins ?? (() => ({ plugins: officialPluginManifests() })),
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
     "plugin.files.tree": options.tree ?? ((input) => treeFor((input as { path?: string }).path ?? "")),
     "plugin.files.search": options.search ?? (() => ({
@@ -452,7 +452,7 @@ describe("FilesPanel per-conversation state", () => {
   it("reloads instead of restoring when the conversation switched workspace", async () => {
     const workspaces = [makeWorkspace("w1"), makeWorkspace("w2", { name: "other", cwd: "/other" })];
     const fake = fakeClient({
-      "plugins.list": () => ({ plugins: [manifest(), manifest("plugin-git")] }),
+      "plugins.list": () => ({ plugins: officialPluginManifests() }),
       "workspaces.list": () => ({ workspaces }),
       "plugin.files.tree": (input) => {
         const request = input as { workspaceId?: string; path?: string };
@@ -493,7 +493,7 @@ describe("FilesPanel per-conversation state", () => {
     let aRootCalls = 0;
     const { fake, store, wrapper } = await (async () => {
       const fake = fakeClient({
-        "plugins.list": () => ({ plugins: [manifest(), manifest("plugin-git")] }),
+        "plugins.list": () => ({ plugins: officialPluginManifests() }),
         "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
         "plugin.files.tree": (input) => {
           const request = input as { path?: string };
@@ -768,7 +768,7 @@ describe("FilesPanel per-conversation state", () => {
 describe("GitChangesPanel per-conversation state", () => {
   it("keeps the filter text and folded groups when returning to a conversation", async () => {
     const fake = fakeClient({
-      "plugins.list": () => ({ plugins: [manifest(), manifest("plugin-git")] }),
+      "plugins.list": () => ({ plugins: officialPluginManifests() }),
       "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
       "plugin.git.status": () => ({
         workspaceId: "repo",
@@ -852,7 +852,7 @@ async function mountWorkbench() {
     "threads.timeline": () => ({ events: [], hasMore: false }),
     "interactions.list": () => ({ interactions: [] }),
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
-    "plugins.list": () => ({ plugins: [manifest(), manifest("plugin-git")] }),
+    "plugins.list": () => ({ plugins: officialPluginManifests() }),
     "plugin.files.tree": (input) => treeFor((input as { path?: string }).path ?? ""),
     "plugin.files.search": () => ({
       workspaceId: "repo",
@@ -979,7 +979,7 @@ describe("WorkbenchShell right-sidebar file-browser state", () => {
     await flushPromises();
     await nextTick();
     expect(w2.find('[data-test="files-tree"]').exists()).toBe(false);
-    treeGate.resolve({ plugins: [manifest(), manifest("plugin-git")] });
+    treeGate.resolve({ plugins: officialPluginManifests() });
     await flushPromises();
     await flushPromises();
     await nextTick();
@@ -1002,7 +1002,7 @@ describe("WorkbenchShell right-sidebar file-browser state", () => {
     await flushPromises();
     await nextTick();
     expect(w3.find('[data-test="files-results"]').exists()).toBe(false);
-    resultsGate.resolve({ plugins: [manifest(), manifest("plugin-git")] });
+    resultsGate.resolve({ plugins: officialPluginManifests() });
     await flushPromises();
     await flushPromises();
     await nextTick();
