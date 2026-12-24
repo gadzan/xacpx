@@ -413,6 +413,13 @@ export class YuanbaoChannel implements MessageChannelRuntime {
     const messageId = raw.msg_id || raw.msg_key || (raw.msg_seq !== undefined ? String(raw.msg_seq) : undefined);
 
     if (input.chatType === "group" && !addressed) {
+      // Gateway redelivery can repeat an unmentioned group message under the
+      // same id; record it in group history only on first sight (IM-003).
+      // Scope matches the addressed-path dedup below (per chatKey).
+      if (messageId && !this.dedup.tryRecord(messageId, chatKey)) {
+        await this.logger.info("yuanbao.message.duplicate", "skipping duplicate yuanbao message", { messageId, chatKey });
+        return;
+      }
       if (account.historyLimit > 0) {
         const ts = typeof raw.msg_time === "number" && raw.msg_time > 0
           ? raw.msg_time * 1000
