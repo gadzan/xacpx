@@ -23,7 +23,7 @@ const scope = { instanceId: "i1", threadId: "t1" };
 const secondScope = { instanceId: "i1", threadId: "t2" };
 const WORKSPACE_KEY = "i1::repo::/repo";
 
-function manifest(id = "plugin-files-explorer") {
+function manifest(id = "plugin-files") {
   return { id, name: id, version: "1.0.0", enabled: true, revision: 1, rpcs: [] };
 }
 

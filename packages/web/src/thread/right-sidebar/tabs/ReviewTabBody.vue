@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-vue-next";
 import type { ThreadEngine, ThreadScope } from "../../store";
+import { PLUGIN_ID } from "../../plugin-gate";
 import {
   rpcCode,
   rpcMessage,
@@ -76,10 +77,13 @@ const diffLoading = ref(false);
 const diffError = ref("");
 
 const target = computed<WorkspaceTarget | null>(() => workspaceTargetFor(props.store, props.scope));
-const scopedPlugins = computed(() => props.scope && props.store.isConfirmedRelay()
-  ? props.store.pluginsForInstance(props.scope.instanceId)
-  : props.store.data.plugins);
-const gitEnabled = computed(() => scopedPlugins.value.find((plugin) => plugin.id === "plugin-git")?.enabled !== false);
+// DEV-022 B: git review belongs to the plugin-files domain; gate on the
+// domain id through the unified store read (the plugin-git fragment id
+// no longer registers, so the old check always read enabled).
+const gitEnabled = computed(() => props.store.pluginCapabilityEnabled(
+  PLUGIN_ID.files,
+  props.scope && props.store.isConfirmedRelay() ? props.scope.instanceId : null,
+));
 const notGitRepo = computed(() => errorCode.value === "not-a-git-repo");
 /** The machine (or its plugin build) has no git review RPC at all. */
 const gitUnavailable = computed(() => errorCode.value === "unknown-rpc");

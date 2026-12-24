@@ -34,7 +34,9 @@ await bootXacpxKernel({
 前端（浏览器侧）—— `createWorkbench({ plugins })`：
 
 ```ts
-import { createWorkbench } from "@ganglion/xacpx-web/thread/client";
+// SDK 由守护进程自身提供（/sdk/xacpx-client.js，零包导入的单个 ESM 模块）。
+// @ganglion/xacpx-web 的包 exports 仅 "."（根解析器），没有子路径入口——请加载该服务模块：
+import { createWorkbench } from "/sdk/xacpx-client.js";
 
 // 省略 plugins = 完整官方预设（今日默认工作台）：
 const workbench = createWorkbench();

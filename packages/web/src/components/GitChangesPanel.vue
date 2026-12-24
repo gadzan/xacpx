@@ -14,6 +14,7 @@ import {
 } from "lucide-vue-next";
 import type { ThreadEngine, ThreadScope } from "../thread/store";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../thread/plugin-ui";
+import { PLUGIN_ID } from "../thread/plugin-gate";
 import PluginSlot from "../thread/PluginSlot.vue";
 import { confirm } from "../lib/use-confirm";
 import { basename, dirname } from "../lib/file-icons";
@@ -102,16 +103,13 @@ function onSearchEscape(event: KeyboardEvent): void {
 }
 const loadFailed = ref(false);
 
-// Single routing rule: confirmed relay reads only its own cell
-// (cold/empty included); direct-local always reads global.
-const scopedPlugins = computed(() => {
-  if (props.scope && props.store.isConfirmedRelay()) {
-    return props.store.pluginsForInstance(props.scope.instanceId);
-  }
-  return props.store.data.plugins;
-});
-const pluginManifest = computed(() => scopedPlugins.value.find((plugin) => plugin.id === "plugin-git"));
-const gitEnabled = computed(() => props.enabled !== false && pluginManifest.value?.enabled !== false);
+// DEV-022 B: git surfaces belong to the plugin-files domain; gate on the
+// domain id through the unified store read (a missing fragment row used
+// to read as enabled and kept commit/stage actions live with the domain
+// off, while the enable button targeted a dead fragment id).
+const paneInstanceId = computed(() => (props.scope && props.store.isConfirmedRelay() ? props.scope.instanceId : null));
+const gitEnabled = computed(() => props.enabled !== false
+  && props.store.pluginCapabilityEnabled(PLUGIN_ID.files, paneInstanceId.value));
 const target = computed<WorkspaceTarget | null>(() => props.scope ? workspaceTargetFor(props.store, props.scope) : null);
 const currentBranch = computed(() => status.value?.branch ?? (status.value?.detached ? t("files.detached") : ""));
 const isDetached = computed(() => status.value?.detached === true);
@@ -407,7 +405,7 @@ async function createBranchFrom(name: string, base = ""): Promise<void> {
 async function enableGit(): Promise<void> {
   try {
     await props.store.setPlugin(
-      "plugin-git",
+      PLUGIN_ID.files,
       true,
       undefined,
       props.scope && props.store.isConfirmedRelay()

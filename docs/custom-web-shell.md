@@ -364,18 +364,34 @@ await bootXacpxKernel({
 });
 ```
 
-Frontend (browser side) — `createWorkbench({ plugins })`:
+Frontend (browser side) — `createWorkbench({ plugins })` from the published browser SDK:
 
 ```ts
-import { createWorkbench } from "@ganglion/xacpx-web/thread/client";
+// The SDK is served by the daemon itself at /sdk/xacpx-client.js (zero
+// package imports, one ESM module). @ganglion/xacpx-web's package exports
+// only "." (the root resolver), so there is no subpath import — load the
+// served module:
+import { createWorkbench } from "/sdk/xacpx-client.js";
 
 // Omitted plugins = the full official preset (today's default workbench):
 const workbench = createWorkbench();
-// [] = the minimal shell: no plugin-bound surfaces render at all.
+// Sample the host's real directory once; only selected ∩ listed-and-
+// enabled domains are effective. The host never booted a domain you
+// selected? It shows up in `missing`, never silently promised:
+const entered = await workbench.domains();
+// [] = the minimal shell: nothing selected, so every domain probe is
+// rejected locally with plugin-disabled before it reaches the wire.
 const shell = createWorkbench({ plugins: [] });
-// Subset = only those domains; unknown ids throw instead of vanishing.
+// Subset = only those domains; unknown ids (including pre-Wave-4A
+// fragment ids like plugin-git) throw instead of vanishing.
 const custom = createWorkbench({ plugins: ["plugin-team", "plugin-files"] });
+const filesOn = custom.isEnabled("plugin-files"); // after domains()
 ```
+
+Browser selection is a local view choice only: it hides this consumer's
+own surfaces and probes, and can never enable server capability — the
+daemon's `officialPlugins` boot selection decides what actually runs,
+and the workbench UI gates on the real `plugins.list` manifest.
 
 The 11 domain ids are `plugin-files`, `plugin-terminal`, `plugin-desktop`,
 `plugin-workspaces`, `plugin-remote`, `plugin-team`, `plugin-agent-net`,

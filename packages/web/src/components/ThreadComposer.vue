@@ -25,6 +25,7 @@ import type { UsageSnapshot } from "../lib/turn-parts";
 import { ThreadRpcError } from "../thread/client";
 import type { UsageSource } from "./usage-state";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../thread/plugin-ui";
+import { PLUGIN_ID } from "../thread/plugin-gate";
 import {
   applyCompletion,
   completionQueryAt,
@@ -746,15 +747,17 @@ const attachmentsPluginEnabled = computed(() => {
   // Single routing rule: confirmed relay reads only its own cell
   // (cold/empty included, sourceless events never decide); direct-
   // local keeps the live event-first behaviour below.
+  // DEV-022 B: attachments belong to the plugin-files domain. Relay panes
+  // keep the cell-only read above; direct-local keeps the live
+  // pluginStates fast path but now keyed by the DOMAIN id (the
+  // plugin-attachments fragment no longer registers, and plugin.changed
+  // frames carry the domain id).
   if (props.scope && props.store?.isConfirmedRelay()) {
-    const plugin = props.store.pluginsForInstance(props.scope.instanceId)
-      .find((entry) => entry.id === "plugin-attachments");
-    return plugin ? plugin.enabled !== false : true;
+    return props.store.pluginCapabilityEnabled(PLUGIN_ID.files, props.scope.instanceId);
   }
-  const state = props.store?.data.pluginStates["plugin-attachments"];
+  const state = props.store?.data.pluginStates[PLUGIN_ID.files];
   if (state) return state.enabled;
-  const plugin = props.store?.data.plugins.find((entry) => entry.id === "plugin-attachments");
-  return plugin ? plugin.enabled !== false : true;
+  return props.store?.pluginCapabilityEnabled(PLUGIN_ID.files, null) ?? true;
 });
 const attachmentsAvailable = computed(() =>
   props.adapter.composer.showAttachments

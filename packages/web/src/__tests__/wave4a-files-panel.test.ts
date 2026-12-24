@@ -12,7 +12,7 @@ beforeEach(() => { resetFilesPanelState(); });
 
 function manifest(enabled = true) {
   return {
-    id: "plugin-files-explorer",
+    id: "plugin-files",
     name: "Files",
     version: "1.0.0",
     enabled,
@@ -118,6 +118,28 @@ describe("FilesPanel", () => {
     expect(fake.calls.some((call) => call.name === "plugins.set")).toBe(true);
   });
 
+  it("domain off: no gated files RPC fires, and enabling targets the domain id (DEV-022 B)", async () => {
+    // Production sequence: the workbench lands the plugin directory
+    // (plugins.list) before any pane asks the gate; only then does the
+    // strict missing/disabled reading apply. Land it before mounting.
+    const { fake, store } = setup({ enabled: false });
+    await store.listPlugins();
+    await flushPromises();
+    const wrapper = mount(FilesPanel, { props: { store, scope } });
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.find('[data-test="files-disabled"]').exists()).toBe(true);
+    const gated = fake.calls.filter((call) => call.name.startsWith("plugin.files.") || call.name.startsWith("plugin.git."));
+    expect(gated).toEqual([]);
+    await wrapper.get('[data-test="files-enable"]').trigger("click");
+    await flushPromises();
+    const set = fake.calls.find((call) => call.name === "plugins.set");
+    expect(set).toBeTruthy();
+    // The dead fragment ids could never re-enable anything in the real
+    // 11-domain catalogue; the write must name the domain.
+    expect((set!.input as { pluginId: string }).pluginId).toBe("plugin-files");
+  });
+
   it("creates a folder at the workspace root", async () => {
     const { fake, wrapper } = await mountPanel();
     await wrapper.get('[data-test="files-root-new"]').trigger("click");
@@ -156,7 +178,7 @@ describe("FilesPanel", () => {
 
   it("switches to the Git tab and asks the dialog-free panel to open a diff", async () => {
     const fake = fakeClient({
-      "plugins.list": () => ({ plugins: [manifest(true), { id: "plugin-git", name: "Git", version: "1.0.0", enabled: true, revision: 1, rpcs: [] }] }),
+      "plugins.list": () => ({ plugins: [manifest(true), { id: "plugin-files", name: "Git", version: "1.0.0", enabled: true, revision: 1, rpcs: [] }] }),
       "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
       "plugin.files.tree": () => ({ workspaceId: "repo", root: "/repo", path: "", depth: 1, entries: [], skipped: [], truncated: false }),
       "plugin.git.status": () => ({

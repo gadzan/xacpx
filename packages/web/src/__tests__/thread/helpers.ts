@@ -125,7 +125,7 @@ export const OFFICIAL_PLUGIN_IDS_FOR_TESTS = [
   "plugin-team",
   "plugin-team-remote",
   "plugin-scheduler",
-  "plugin-attachments",
+  "plugin-files",
   "plugin-native-sessions",
   "plugin-usage",
   "plugin-agent-net",

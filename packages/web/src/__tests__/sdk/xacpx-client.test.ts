@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createXacpxClient, describeXacpxError, XacpxRpcError } from "../../sdk/xacpx-client";
+import { createWorkbench, createXacpxClient, describeXacpxError, XACPX_OFFICIAL_DOMAIN_IDS, XacpxRpcError } from "../../sdk/xacpx-client";
 
 type Call = { url: string; init?: RequestInit };
 
@@ -197,6 +197,70 @@ describe("createXacpxClient", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(FakeSocket.instances).toHaveLength(before);
     expect(FakeSocket.instances[2]?.closed).toBe(true);
+  });
+
+  it("createWorkbench rejects unknown domain ids at assembly (DEV-022 A)", () => {
+    expect(() => createWorkbench({ plugins: ["plugin-nope"] })).toThrow(/unknown official plugin domain/);
+    // Historical fragment ids are not domains either.
+    expect(() => createWorkbench({ plugins: ["plugin-git"] })).toThrow(/unknown official plugin domain/);
+  });
+
+  it("createWorkbench resolves the effective set from the host directory and gates probes locally", async () => {
+    const { calls, fetch } = harness({
+      "GET /api/config": () => ({ hostMode: "local" }),
+      "POST /api/rpc": (call) => {
+        const body = JSON.parse(String(call.init?.body ?? "{}")) as { name: string };
+        if (body.name === "plugins.list") {
+          return {
+            ok: true,
+            data: {
+              plugins: [
+                { id: "plugin-files", enabled: true },
+                { id: "plugin-team", enabled: false },
+                { id: "plugin-scheduler", enabled: true },
+              ],
+            },
+          };
+        }
+        return { ok: true, data: { echoed: body.name } };
+      },
+    });
+    const wb = createWorkbench({ fetch, plugins: ["plugin-files", "plugin-team", "plugin-bots"] });
+    const resolved = await wb.domains();
+    expect(resolved.enabled).toEqual(["plugin-files"]);
+    expect(resolved.disabled).toEqual(["plugin-team"]);
+    expect(resolved.missing).toEqual(["plugin-bots"]);
+    expect(wb.isEnabled("plugin-files")).toBe(true);
+    expect(wb.isEnabled("plugin-team")).toBe(false);
+    expect(wb.isEnabled("plugin-bots")).toBe(false);
+    // Disabled/missing domain probes never reach the wire.
+    const before = calls.length;
+    await expect(wb.rpc("plugin.collab.list")).rejects.toMatchObject({ code: "plugin-disabled" });
+    await expect(wb.rpc("plugin.bots.list")).rejects.toMatchObject({ code: "plugin-disabled" });
+    expect(calls).toHaveLength(before);
+    // Enabled domain + non-domain names pass through on the same client.
+    await expect(wb.rpc("plugin.files.tree", { path: "" })).resolves.toEqual({ echoed: "plugin.files.tree" });
+    await expect(wb.rpc("threads.list", {})).resolves.toEqual({ echoed: "threads.list" });
+    wb.dispose();
+  });
+
+  it("createWorkbench defaults to the full preset and [] to the kernel-only shell", async () => {
+    const { fetch } = harness({
+      "GET /api/config": () => ({ hostMode: "local" }),
+      "POST /api/rpc": () => ({ ok: true, data: { plugins: [] } }),
+    });
+    const full = createWorkbench({ fetch });
+    expect(full.selectedPlugins).toEqual([...XACPX_OFFICIAL_DOMAIN_IDS]);
+    const resolved = await full.domains();
+    expect(resolved.enabled).toEqual([]);
+    expect(resolved.missing).toEqual([...XACPX_OFFICIAL_DOMAIN_IDS]);
+    const shell = createWorkbench({ fetch, plugins: [] });
+    expect(shell.selectedPlugins).toEqual([]);
+    const shellResolved = await shell.domains();
+    expect(shellResolved).toEqual({ enabled: [], disabled: [], missing: [], listed: [] });
+    await expect(shell.rpc("plugin.scheduler.list")).rejects.toMatchObject({ code: "plugin-disabled" });
+    full.dispose();
+    shell.dispose();
   });
 
   it("sends the ready heartbeat only when asked or after mount", async () => {

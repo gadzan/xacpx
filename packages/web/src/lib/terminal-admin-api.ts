@@ -7,8 +7,11 @@ import { isPluginUnavailable, type PluginApiResult, type PluginRpcCaller } from 
  * real failure so the workbench can fall back to the core terminal RPCs or hide
  * an admin affordance instead of pretending a failed write succeeded.
  */
-export const TERMINAL_SESSION_PLUGIN_ID = "plugin-terminal-session";
-export const INSTANCE_ADMIN_PLUGIN_ID = "plugin-instance-admin";
+// DEV-022 B: both historical fragments now register inside their domains
+// (terminal-session inside plugin-terminal, instance-admin inside
+// plugin-workspaces); aliases keep the exported names meaningful.
+export const TERMINAL_SESSION_PLUGIN_ID = "plugin-terminal";
+export const INSTANCE_ADMIN_PLUGIN_ID = "plugin-workspaces";
 
 export interface TerminalSessionInfo {
   id: string;

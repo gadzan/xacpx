@@ -9,8 +9,10 @@ import { threadSettings } from "./bot-avatar-state";
  * without them: every call reports "unavailable" separately from a real
  * failure so callers can fall back to the core RPC instead of hiding an error.
  */
-export const BOT_LIFECYCLE_PLUGIN_ID = "plugin-bot-lifecycle";
-export const GROUP_ORCHESTRATOR_PLUGIN_ID = "plugin-group-orchestrator";
+// DEV-022 B: both historical fragments now register inside the
+// plugin-bots domain; these aliases keep the exported names meaningful.
+export const BOT_LIFECYCLE_PLUGIN_ID = "plugin-bots";
+export const GROUP_ORCHESTRATOR_PLUGIN_ID = "plugin-bots";
 
 export interface PluginRpcCaller {
   rpc<T = unknown>(name: string, input: unknown, routing?: { instanceId?: string }): Promise<T>;

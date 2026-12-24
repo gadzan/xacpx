@@ -77,19 +77,22 @@ describe("official workbench preset", () => {
     // Without the five capability blocks and the team domain inputs, the
     // domains assembled from the preset families are the ten below
     // (plugin-files/plugin-workspaces already appear via absorbed fragments).
-    // Baseline-relative domain order (DOMAIN_SPECS): turn.before hook
-    // registration order is observable in composed prompts, keep it.
+    // DOMAIN_SPECS order: turn.before hook registration order is observable
+    // in composed prompts. plugin-team mounts before plugin-agent-net so
+    // the collab hook registers before seamless (baseline wave17 < wave20);
+    // see the order note in domains.ts and the DEV-022 C regression in
+    // seamless-switch-plugin.test.ts.
     expect(definitions.map((definition) => definition.id)).toEqual([
       "plugin-scheduler",
       "plugin-bots",
       "plugin-usage",
+      "plugin-team",
       "plugin-agent-net",
       "plugin-remote-control",
       "plugin-desktop",
       "plugin-files",
       "plugin-terminal",
       "plugin-workspaces",
-      "plugin-team",
     ]);
     expect(enableOrder).not.toContain("plugin-scheduler");
     expect(enableOrder).toContain("plugin-bots");

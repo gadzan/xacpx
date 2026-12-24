@@ -76,16 +76,24 @@ export function createBrowserThreadClient(
 }
 
 /**
- * Wave 4A (ARCH-004 section 4.2): the public workbench entry. `plugins`
- * selects which official capability domains the host instance should run:
- * omitted boots the full official preset (today's default), `[]` boots the
- * minimal shell (kernel primitives only), and a list registers exactly
- * those domain ids. Unknown ids fail loudly here instead of silently
- * vanishing (CR-016 P3-2) -- check `OFFICIAL_DOMAIN_IDS` for the vocabulary.
- * Selection is a boot-time, host-side assembly choice: the running
- * instance still answers `plugins.list` with its real manifest, and the
- * UI gates purely on that manifest (`plugin-gate.ts`), so this entry only
- * forwards the selection to transports that honour it.
+ * Wave 4A (ARCH-004 section 4.2): selection-validating workbench entry for
+ * in-repo consumers. `plugins` names the official capability domains this
+ * client wants to use: omitted = full preset, `[]` = kernel-only shell,
+ * a list = exactly those domain ids. Unknown ids fail loudly here instead
+ * of silently vanishing (CR-016 P3-2) -- check `OFFICIAL_DOMAIN_IDS` for
+ * the vocabulary.
+ *
+ * Honest wiring (DEV-022 A): this module is NOT reachable from the
+ * published package (`@ganglion/xacpx-web` exports only `.`, which points
+ * at the root resolver), so it cannot be the public entry the docs show.
+ * The real public assembly entry is `createWorkbench` in the browser SDK
+ * (`src/sdk/xacpx-client.ts`, served at `/sdk/xacpx-client.js`): it wraps
+ * the one SDK client, samples the host's real `plugins.list`, and gates
+ * domain probes locally. Browser-side selection never enables server
+ * capability — the host instance's boot selection (`officialPlugins`)
+ * decides what runs, and the UI gates on that manifest (`plugin-gate.ts`).
+ * This internal entry therefore only validates + echoes the selection
+ * alongside the transport; nothing reads it to enable anything.
  */
 export interface CreateWorkbenchOptions extends BrowserThreadTransportOptions {
   plugins?: readonly string[];

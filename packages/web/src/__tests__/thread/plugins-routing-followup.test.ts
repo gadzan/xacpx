@@ -48,8 +48,8 @@ describe("enable buttons route to the confirmed instance", () => {
     const setCalls: Array<{ pluginId: string; routing?: { instanceId?: string } }> = [];
     const { store } = makeStore({
       "plugins.list": (_i, r) => r?.instanceId === "B"
-        ? { plugins: [manifest("plugin-files-explorer", false), manifest("plugin-git", false)] }
-        : { plugins: [manifest("plugin-files-explorer", true), manifest("plugin-git", true)] },
+        ? { plugins: [manifest("plugin-files", false), manifest("plugin-files", false)] }
+        : { plugins: [manifest("plugin-files", true), manifest("plugin-files", true)] },
       "plugins.set": (input, r) => {
         setCalls.push({ pluginId: (input as { pluginId: string }).pluginId, routing: r });
         return { plugin: manifest((input as { pluginId: string }).pluginId, (input as { enabled: boolean }).enabled) };
@@ -63,10 +63,10 @@ describe("enable buttons route to the confirmed instance", () => {
     expect(btn).not.toBeNull();
     btn!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await flushPromises(); await flushPromises();
-    console.log("① setCalls=", JSON.stringify(setCalls), "B=", store.pluginsForInstance("B").find((p) => p.id === "plugin-files-explorer")?.enabled, "A=", store.pluginsForInstance("A").length);
+    console.log("① setCalls=", JSON.stringify(setCalls), "B=", store.pluginsForInstance("B").find((p) => p.id === "plugin-files")?.enabled, "A=", store.pluginsForInstance("A").length);
     expect(setCalls).toHaveLength(1);
     expect(setCalls[0]?.routing?.instanceId).toBe("B");
-    expect(store.pluginsForInstance("B").find((p) => p.id === "plugin-files-explorer")?.enabled).toBe(true);
+    expect(store.pluginsForInstance("B").find((p) => p.id === "plugin-files")?.enabled).toBe(true);
     expect(store.pluginsForInstance("A")).toEqual([]);
     wrapper.unmount();
   });
@@ -75,8 +75,8 @@ describe("enable buttons route to the confirmed instance", () => {
     const setCalls: Array<{ pluginId: string; routing?: { instanceId?: string } }> = [];
     const { store } = makeStore({
       "plugins.list": (_i, r) => r?.instanceId === "B"
-        ? { plugins: [manifest("plugin-git", false), manifest("plugin-files-explorer", false)] }
-        : { plugins: [manifest("plugin-git", true)] },
+        ? { plugins: [manifest("plugin-files", false), manifest("plugin-files", false)] }
+        : { plugins: [manifest("plugin-files", true)] },
       "plugins.set": (input, r) => {
         setCalls.push({ pluginId: (input as { pluginId: string }).pluginId, routing: r });
         return { plugin: manifest((input as { pluginId: string }).pluginId, (input as { enabled: boolean }).enabled) };
@@ -90,26 +90,26 @@ describe("enable buttons route to the confirmed instance", () => {
     expect(btn).not.toBeNull();
     btn!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await flushPromises(); await flushPromises();
-    console.log("① git setCalls=", JSON.stringify(setCalls), "B=", store.pluginsForInstance("B").find((p) => p.id === "plugin-git")?.enabled);
+    console.log("① git setCalls=", JSON.stringify(setCalls), "B=", store.pluginsForInstance("B").find((p) => p.id === "plugin-files")?.enabled);
     expect(setCalls).toHaveLength(1);
     expect(setCalls[0]?.routing?.instanceId).toBe("B");
-    expect(store.pluginsForInstance("B").find((p) => p.id === "plugin-git")?.enabled).toBe(true);
+    expect(store.pluginsForInstance("B").find((p) => p.id === "plugin-files")?.enabled).toBe(true);
     wrapper.unmount();
   });
 
   it("② cold relay B (no cell yet): sourceless global event must not gate the panel", async () => {
     const { store } = makeStore({
-      "plugins.list": () => ({ plugins: [manifest("plugin-files-explorer", true)] }),
+      "plugins.list": () => ({ plugins: [manifest("plugin-files", true)] }),
     }, "relay");
     // Global dir says files enabled; a sourceless event disables it.
     await store.listPlugins();
-    store.ingest({ type: "plugin.changed", pluginId: "plugin-files-explorer", enabled: false, revision: 9 } as never);
+    store.ingest({ type: "plugin.changed", pluginId: "plugin-files", enabled: false, revision: 9 } as never);
     const wrapper = mount(FilesPanel, { props: { store, scope: scopeB }, attachTo: document.body });
     await flushPromises(); await flushPromises();
     const enableBtn = document.querySelector('[data-test="files-enable"]');
     console.log("② cold relay B enableBtn=", !!enableBtn, "Bcell=", store.pluginsForInstance("B").length);
     // Cold relay: B's own list loads (scoped) and decides; global event ignored.
-    expect(store.pluginsForInstance("B").find((p) => p.id === "plugin-files-explorer")?.enabled).toBe(true);
+    expect(store.pluginsForInstance("B").find((p) => p.id === "plugin-files")?.enabled).toBe(true);
     wrapper.unmount();
   });
 

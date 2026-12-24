@@ -19,6 +19,7 @@ import {
   Square,
 } from "lucide-vue-next";
 import type { ThreadEngine, ThreadScope } from "../../store";
+import { PLUGIN_ID } from "../../plugin-gate";
 import { rpcCode, rpcMessage } from "../../../lib/workspace-files";
 import {
   collabRows,
@@ -68,11 +69,12 @@ let disposed = false;
 
 const hasScope = computed(() => Boolean(props.scope));
 const instanceId = computed(() => props.scope?.instanceId ?? "");
-const scopedPlugins = computed(() => instanceId.value && props.store.isConfirmedRelay()
-  ? props.store.pluginsForInstance(instanceId.value)
-  : props.store.data.plugins);
-function pluginEnabled(id: string): boolean {
-  return scopedPlugins.value.find((plugin) => plugin.id === id)?.enabled !== false;
+// DEV-022 B: collab rows belong to the plugin-team domain (the
+// plugin-collab-bus fragment no longer registers); scheduled rows to
+// plugin-scheduler. Both go through the unified scoped gate read.
+function pluginEnabled(domainId: string): boolean {
+  return props.store.pluginCapabilityEnabled(domainId,
+    instanceId.value && props.store.isConfirmedRelay() ? instanceId.value : null);
 }
 
 const titles = computed<Record<string, string>>(() => {
@@ -167,7 +169,7 @@ function now(): number {
 }
 
 async function loadCollab(epoch: number): Promise<void> {
-  if (!instanceId.value || !pluginEnabled("plugin-collab-bus")) {
+  if (!instanceId.value || !pluginEnabled(PLUGIN_ID.team)) {
     collabAvailable.value = false;
     collabEnvelopes.value = [];
     return;
@@ -197,7 +199,7 @@ async function loadCollab(epoch: number): Promise<void> {
 }
 
 async function loadSchedules(epoch: number): Promise<void> {
-  if (!instanceId.value || !pluginEnabled("plugin-scheduler")) {
+  if (!instanceId.value || !pluginEnabled(PLUGIN_ID.scheduler)) {
     scheduleAvailable.value = false;
     scheduledJobs.value = [];
     return;

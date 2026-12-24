@@ -8,8 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { EnginePromptInput } from "../../../src/bridge/engine/runtime-engine-contract.js";
 import { bootXacpxKernel } from "../../../src/kernel/bootstrap.js";
 import type { RuntimeEngineLike } from "../../../src/kernel/runtime-service.js";
-import { TEAM_PLUGIN_ID_ALT } from "../../../src/kernel/plugins/wave17/ids.js";
-import { OFFICIAL_PLUGIN_IDS } from "../../../src/kernel/plugins/official-ids.js";
+import { OFFICIAL_PLUGIN_IDS, TEAM_PLUGIN_ID } from "../../../src/kernel/plugins/official-ids.js";
 
 const INSTANCE = "local-uuid";
 
@@ -163,7 +162,8 @@ afterEach(async () => {
 
 describe("wave17 collab bus", () => {
   test("is registered as an official plugin whose disabled state persists", () => {
-    expect(OFFICIAL_PLUGIN_IDS.has(TEAM_PLUGIN_ID_ALT)).toBe(true);
+    // Wave 4A: the collab fragment registers inside the plugin-team domain.
+    expect(OFFICIAL_PLUGIN_IDS.has(TEAM_PLUGIN_ID)).toBe(true);
   });
 
   test("sends a Session to Session message and lists it in both directions", async () => {

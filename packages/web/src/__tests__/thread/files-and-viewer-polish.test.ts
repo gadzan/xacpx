@@ -28,7 +28,7 @@ const tree = {
 
 function manifest() {
   return {
-    id: "plugin-files-explorer",
+    id: "plugin-files",
     name: "Files",
     version: "1.0.0",
     enabled: true,

@@ -49,12 +49,25 @@ interface DomainSpec {
 
 /**
  * Domain enable order matters beyond cosmetics: thread/turn.before hook
- * chains run in registration order, and the pre-Wave-4A stage order had
- * the bot fragments (now plugin-bots) listening before seamless-switch
- * (now inside plugin-agent-net). Reordering them changes which prefix
- * lands first in composed prompts, so this list keeps the baseline
- * relative order: scheduler, bots, usage-absorbing families, agent-net,
- * remote-control, desktop-stream, wave4 families, capability blocks, team.
+ * chains run in registration order, and hooks prepend blocks, so the LAST
+ * registered hook lands outermost in the composed prompt. Baseline
+ * (pre-Wave-4A) registration order for the four text-prepending hooks was:
+ * bot fragments (persona/memory/caps/group-orchestrator, stage 1) < collab
+ * (wave17, stage 1) < seamless handoff (wave20, stage 1) < team role
+ * (stage-2 service). The collab hook also wins/loses the 200k budget
+ * differently by position: running first it slices only the live user
+ * text, and seamless then sizes its handoff block into the remaining
+ * room; running last it slices the tail of the already-composed
+ * handoff+user text. This list therefore mounts plugin-team (collab
+ * fragment first, then the team service) BEFORE plugin-agent-net
+ * (seamless), restoring collab < seamless. The one unavoidable residual:
+ * the team-role hook now registers before seamless instead of after it
+ * (a domain mounts contiguously; splitting the team domain would invert
+ * collab instead). Role-outermost vs handoff-outermost changes only
+ * nesting — the role prompt still slices only itself to the remaining
+ * budget and seamless still sizes its block around everything before it,
+ * so no user text is amputated either way (regression:
+ * seamless-switch-plugin.test.ts "collab block nests inside...").
  */
 const DOMAIN_SPECS: readonly DomainSpec[] = [
   {
@@ -77,6 +90,14 @@ const DOMAIN_SPECS: readonly DomainSpec[] = [
     id: "plugin-usage",
     name: "Usage",
     fragments: ["plugin-usage", "plugin-trace", "plugin-run-receipts"],
+  },
+  {
+    id: TEAM_PLUGIN_ID,
+    name: "Team",
+    // Collab fragment first: its turn.before hook must register before the
+    // team service's role hook and before seamless (see order note above).
+    fragments: ["plugin-collab-bus", "plugin-team", "plugin-team-remote"],
+    deferUntilTeam: true,
   },
   {
     id: "plugin-agent-net",
@@ -115,12 +136,6 @@ const DOMAIN_SPECS: readonly DomainSpec[] = [
     id: REMOTE_PLUGIN_ID,
     name: "Remote",
     fragments: ["plugin-remote"],
-  },
-  {
-    id: TEAM_PLUGIN_ID,
-    name: "Team",
-    fragments: ["plugin-team", "plugin-collab-bus", "plugin-team-remote"],
-    deferUntilTeam: true,
   },
 ];
 
