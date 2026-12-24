@@ -1,6 +1,8 @@
 import { getChannelIdFromChatKey } from "./channel-scope";
 import type { Agent } from "./chat-agent.js";
+import { classifyChannelError } from "./channel-status";
 import type {
+  ChannelRuntimeStatusFact,
   ChannelStartInput,
   CoordinatorMessageInput,
   MessageChannelRuntime,
@@ -30,6 +32,10 @@ export class MessageChannelRegistry {
    * bind is excluded until it starts successfully.
    */
   private readonly failedStartupChannels: Set<string> = new Set();
+  /** Desensitized last-start-failure per channel (IM-008): code + time only, never the raw message. */
+  private readonly failedStarts: Map<string, { code: string; at: number }> = new Map();
+  /** Channel types whose plugin package failed to load at boot (recorded by the host composition root). */
+  private readonly loadFailedTypes: Set<string> = new Set();
   private onElicitationReadiness: ((readiness: ElicitationReadiness) => void) | null = null;
   private rpcGateway: NonNullable<ChannelStartInput["rpcGateway"]> | undefined;
 
@@ -58,6 +64,47 @@ export class MessageChannelRegistry {
   /** Channel ids that failed their most recent `startAll()` attempt. */
   failedStartupChannelIds(): string[] {
     return [...this.failedStartupChannels];
+  }
+
+  /** Desensitized last start failures by channel id (IM-008 status surface). */
+  failedStartByChannel(): ReadonlyMap<string, { code: string; at: number }> {
+    return this.failedStarts;
+  }
+
+  /** Channel types recorded as load failures by the host (IM-008 status surface). */
+  loadFailedChannelTypes(): ReadonlySet<string> {
+    return this.loadFailedTypes;
+  }
+
+  noteLoadFailedChannels(types: Iterable<string>): void {
+    for (const type of types) this.loadFailedTypes.add(type);
+  }
+
+  /**
+   * Sample each live runtime's optional status fact exactly once (IM-008).
+   * A runtime without the hook — or one that throws — contributes no fact,
+   * which downstream surfaces render as unknown, never as a guess.
+   */
+  sampleStatusFacts(accountsFor?: (channelId: string) => Array<string | null>): Map<string, ChannelRuntimeStatusFact> {
+    const facts = new Map<string, ChannelRuntimeStatusFact>();
+    for (const channel of this.channels.values()) {
+      if (typeof channel.getStatusFact !== "function") continue;
+      // Exactly one sample per (channel, account) pair per call; the default
+      // account probe (null) is the legacy single-sample path. A throwing
+      // hook contributes no fact for that key — absence renders unknown.
+      const accountIds = accountsFor?.(channel.id) ?? [null];
+      for (const accountId of accountIds) {
+        try {
+          const fact = channel.getStatusFact(accountId);
+          // Keyed `type` (single/default account) or `type:accountId` — never
+          // copied across accounts.
+          if (fact) facts.set(accountId === null ? channel.id : `${channel.id}:${accountId}`, fact);
+        } catch {
+          // Status reads must never take the caller down; absence = unknown.
+        }
+      }
+    }
+    return facts;
   }
 
   /**
@@ -140,6 +187,7 @@ export class MessageChannelRegistry {
           failed = true;
           const message =
             error instanceof Error ? error.message : String(error);
+          this.failedStarts.set(id, { code: classifyChannelError(message), at: Date.now() });
           await input.logger.error(
             `channel.${id}.start_failed`,
             `channel ${id} failed to start: ${message}`,
@@ -156,6 +204,7 @@ export class MessageChannelRegistry {
             this.failedStartupChannels.add(id);
           } else {
             this.failedStartupChannels.delete(id);
+            this.failedStarts.delete(id);
           }
           await this.settleElicitationReadiness();
         }

@@ -992,9 +992,11 @@ export async function runDefaultRuntime(options: { firstRunOnboarding?: FirstRun
   const loadedConfig = await loadConfig(runtimePaths.configPath);
   const { config, web } = applyLocalWebDefault(loadedConfig);
   const { loadConfiguredPlugins } = await import("./plugins/plugin-loader.js");
+  const failedPluginNames: string[] = [];
   await loadConfiguredPlugins({
     plugins: config.plugins,
     onPluginError: ({ name, error }) => {
+      failedPluginNames.push(name);
       console.error(
         `[xacpx] skipping plugin ${name}: ${error instanceof Error ? error.message : String(error)}`,
       );
@@ -1023,6 +1025,13 @@ export async function runDefaultRuntime(options: { firstRunOnboarding?: FirstRun
   let ownsRuntime = false;
   const { channelDeps } = await prepareChannelMedia(runtimePaths.configPath, config);
   const channelRegistry = new MessageChannelRegistry(createMessageChannels(config.channels, channelDeps));
+  if (failedPluginNames.length > 0) {
+    const { listKnownPlugins } = await import("./plugins/known-plugins.js");
+    const knownByPackage = new Map(listKnownPlugins().map((known) => [known.packageName, known.channels]));
+    channelRegistry.noteLoadFailedChannels(
+      failedPluginNames.flatMap((name) => knownByPackage.get(name) ?? []),
+    );
+  }
   const lockCreators = channelRegistry.createConsumerLocks();
   if (web) printLocalWebAccess(web.channel, print);
 

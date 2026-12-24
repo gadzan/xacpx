@@ -2,11 +2,15 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
+import { buildChannelStatusSnapshot, expandChannelAccounts, resolveInstalledChannelTypes } from "./channels/channel-status.js";
+import { listChannelCliProviders } from "./channels/cli/registry.js";
+import type { ChannelRuntimeStatusFact } from "./channels/types.js";
 import { ConfigStore } from "./config/config-store.js";
 import { ensureConfigExists } from "./config/ensure-config.js";
 import { loadConfig } from "./config/load-config.js";
 import type { AppConfig } from "./config/types.js";
 import { turnIdleTimeoutSeconds } from "./config/types.js";
+import { listKnownPlugins } from "./plugins/known-plugins.js";
 import { RuntimeEngine } from "./bridge/engine/runtime-engine.js";
 import { RuntimeTransport } from "./transport/runtime-transport.js";
 import type { SessionTransport } from "./transport/types.js";
@@ -75,6 +79,9 @@ interface ChannelRegistryPort {
   hasPermissionInteractionCapability?(): boolean;
   hasElicitationFormCapability?(): boolean;
   getByChatKey?(chatKey: string): MessageChannelRuntime | null;
+  sampleStatusFacts?(accountsFor?: (channelId: string) => Array<string | null>): Map<string, ChannelRuntimeStatusFact>;
+  failedStartByChannel?(): ReadonlyMap<string, { code: string; at: number }>;
+  loadFailedChannelTypes?(): ReadonlySet<string>;
 }
 
 export interface RuntimeDeps {
@@ -229,6 +236,26 @@ export async function buildApp(
         configStore,
         ...(engine ? { runtime: { createEngine: () => engine } } : {}),
         channels: (channel?.ids?.() ?? []).map((id) => ({ id })),
+        // IM-008 B1: one live sample per call from this instance's own
+        // registry/config — reading it never starts a channel or probes one.
+        channelStatus: async () => buildChannelStatusSnapshot({
+          channels: config.channels ?? [],
+          registeredTypes: new Set([
+            ...(channel?.ids?.() ?? []),
+            ...listChannelCliProviders().map((provider) => provider.type),
+          ]),
+          // Package-directory evidence only — a config.plugins declaration
+          // (present even when disabled or the files were removed) is not
+          // proof of installation.
+          installedTypes: await resolveInstalledChannelTypes({ home: dirname(paths.configPath) }),
+          loadFailedTypes: channel?.loadFailedChannelTypes?.(),
+          providers: new Map(listChannelCliProviders().map((provider) => [provider.type, provider])),
+          runtimeFacts: channel?.sampleStatusFacts?.((channelId) => {
+            const entry = (config.channels ?? []).find((candidate) => candidate.type === channelId);
+            return entry ? expandChannelAccounts(entry).map((account) => account.accountId) : [null];
+          }),
+          failedStarts: channel?.failedStartByChannel?.(),
+        }),
         getRemoteTransport: () => remoteExecutionState.transport,
       })
     : undefined;

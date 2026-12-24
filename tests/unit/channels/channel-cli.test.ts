@@ -640,7 +640,11 @@ test("channel list shows empty message when no channels", async () => {
 
   await expect(handleChannelCli(["list"], harness.deps)).resolves.toBe(0);
 
-  expect(harness.lines).toEqual([t().channelCli.noChannels]);
+  // Legacy first line is unchanged; the IM-008 status block follows it so
+  // uninstalled known types stay visible instead of an implicit empty list.
+  expect(harness.lines[0]).toBe(t().channelCli.noChannels);
+  expect(harness.lines[1]).toBe(t().channelCli.channelStatusHeader);
+  expect(harness.lines.join("\n")).toContain("discord installed=not_installed");
 });
 
 import { registerChannelPlugin, unregisterChannelPlugin } from "../../../src/channels/plugin";
