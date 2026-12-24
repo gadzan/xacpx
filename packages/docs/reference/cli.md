@@ -85,7 +85,7 @@ xacpx auto-update disable                       # always available, including on
 | `xacpx channel list` | List configured channels |
 | `xacpx channel show <name>` | Show one channel's resolved configuration |
 | `xacpx channel add <name>` | Add a channel; prompts for the required credentials |
-| `xacpx channel login weixin` | Pair the optional WeChat channel by QR code |
+| `xacpx channel login weixin` | Pair the optional WeChat channel by QR code. An unpaired WeChat channel fails fast at daemon start (the daemon never launches its own QR pairing); run this first, then restart |
 | `xacpx channel logout weixin` | Clear the saved WeChat login |
 | `xacpx channel rm <name>` | Remove a channel |
 | `xacpx channel enable <name>` | Enable a configured channel |

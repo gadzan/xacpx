@@ -85,7 +85,7 @@ xacpx auto-update disable                       # 始终可用，包括不支持
 | `xacpx channel list` | 列出已配置的频道 |
 | `xacpx channel show <name>` | 查看某个频道解析后的配置 |
 | `xacpx channel add <name>` | 添加频道；会提示输入所需凭据 |
-| `xacpx channel login weixin` | 通过二维码配对可选的微信频道 |
+| `xacpx channel login weixin` | 通过二维码配对可选的微信频道。未配对的微信频道在 daemon 启动时快速失败（daemon 不自行发起扫码配对）；请先执行本命令再重启 |
 | `xacpx channel logout weixin` | 清除已保存的微信登录 |
 | `xacpx channel rm <name>` | 删除频道 |
 | `xacpx channel enable <name>` | 启用一个已配置的频道 |

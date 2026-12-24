@@ -133,8 +133,13 @@ export class WeixinChannel implements MessageChannelRuntime {
     );
 
     if (!this.isLoggedIn()) {
-      console.log(t().misc.weixinNoCredentials);
-      await this.login();
+      // IM-012 (B3a): start() must never launch interactive QR pairing — in a
+      // non-interactive daemon it blocks forever waiting for a scan. Fail
+      // this channel fast with the explicit CLI remedy; the registry records
+      // the start failure per channel and sibling channels keep running.
+      // Pairing stays available only through `xacpx channel login weixin`
+      // (login() below), never implicitly from daemon startup.
+      throw new Error(t().misc.weixinNoCredentials);
     }
     if (abortSignal.aborted) return;
 
