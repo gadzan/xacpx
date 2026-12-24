@@ -264,6 +264,70 @@ test("a cold local /settings hot-syncs an external plugin toggle without a refre
   await expect(page.getByTestId("settings-section-agent-net-toggle")).toHaveCount(0);
 });
 
+test("external plugin off moves focus out of the removed card instead of dropping it to the body", async ({ page, hub }) => {
+  test.skip(isMobile(), "desktop settings");
+  const agentNetProbes = () => hub.calls.filter((call) => call.name.startsWith("plugin.agent_net.")).length;
+  const focusedTestId = () => page.evaluate(() => {
+    const el = document.activeElement as HTMLElement | null;
+    return el?.getAttribute?.("data-test") ?? el?.tagName ?? "none";
+  });
+  const machineToggles = () => page.evaluate(() => [...document.querySelectorAll('[data-test^="settings-section-"][data-test$="-toggle"]')].filter((el) => {
+    const panel = el.closest('[data-test="settings-panel-machines"]');
+    const r = (el as HTMLElement).getBoundingClientRect();
+    return Boolean(panel) && !panel.hasAttribute("hidden") && r.width > 0 && r.height > 0;
+  }).map((el) => el.getAttribute("data-test")));
+
+  await page.goto("/settings", { waitUntil: "domcontentloaded" });
+  await page.getByTestId("settings-nav-machines").click();
+  await expect(page.getByTestId("settings-section-agent-net-toggle")).toBeVisible();
+  await expect.poll(() => agentNetProbes()).toBeGreaterThan(0);
+
+  // Focus rests on the card's own toggle, then the block goes off elsewhere.
+  await page.getByTestId("settings-section-agent-net-toggle").focus();
+  await expect.poll(async () => (await focusedTestId()) === "settings-section-agent-net-toggle").toBe(true);
+  hub.setPluginEnabled("plugin-agent-net", false);
+  await expect(page.getByTestId("settings-section-agent-net-toggle")).toHaveCount(0);
+  const probesAfterOff = agentNetProbes();
+  await page.waitForTimeout(300);
+  // Focus must land on a surviving card's toggle in the same group — never BODY.
+  expect(await focusedTestId()).not.toBe("BODY");
+  expect(await focusedTestId()).toBe("settings-section-remote-control-toggle");
+  await page.waitForTimeout(1200);
+  expect(agentNetProbes()).toBe(probesAfterOff);
+
+  // Re-enabling must not steal focus back.
+  hub.setPluginEnabled("plugin-agent-net", true);
+  await expect(page.getByTestId("settings-section-agent-net-toggle")).toBeVisible();
+  await page.waitForTimeout(300);
+  expect(await focusedTestId()).toBe("settings-section-remote-control-toggle");
+
+  // Focus inside the expanded body is rescued the same way.
+  await page.getByTestId("settings-section-agent-net-toggle").click();
+  await expect(page.getByTestId("agent-net-section")).toBeVisible();
+  // The refresh button is always rendered inside the expanded body (the
+  // create-invite button only exists once peers have loaded).
+  await page.getByTestId("agent-net-refresh").focus();
+  await expect.poll(async () => (await focusedTestId()) === "agent-net-refresh").toBe(true);
+  hub.setPluginEnabled("plugin-agent-net", false);
+  await expect(page.getByTestId("settings-section-agent-net-toggle")).toHaveCount(0);
+  await page.waitForTimeout(300);
+  expect(await focusedTestId()).not.toBe("BODY");
+  expect(await focusedTestId()).toBe("settings-section-remote-control-toggle");
+  expect(await machineToggles()).toEqual(["settings-section-remote-control-toggle"]);
+
+  // Focus on the group nav (outside every card) is left exactly where it was.
+  await page.getByTestId("settings-nav-machines").focus();
+  await expect.poll(async () => (await focusedTestId()) === "settings-nav-machines").toBe(true);
+  hub.setPluginEnabled("plugin-agent-net", true);
+  await expect(page.getByTestId("settings-section-agent-net-toggle")).toBeVisible();
+  await page.waitForTimeout(300);
+  expect(await focusedTestId()).toBe("settings-nav-machines");
+  hub.setPluginEnabled("plugin-agent-net", false);
+  await expect(page.getByTestId("settings-section-agent-net-toggle")).toHaveCount(0);
+  await page.waitForTimeout(300);
+  expect(await focusedTestId()).toBe("settings-nav-machines");
+});
+
 test("a local /settings waits for the directory before probing", async ({ page }) => {
   test.skip(isMobile(), "desktop settings");
   const events: string[] = [];

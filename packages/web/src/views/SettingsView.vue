@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ArrowLeft, Info, LogOut, RefreshCw } from "lucide-vue-next";
 import { useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
@@ -269,6 +269,81 @@ function machineSectionVisible(id: string): boolean {
 function visibleSections(sections: typeof pluginSections.value.machines) {
   return sections.filter((section) => machineSectionVisible(section.id));
 }
+/**
+ * Focus rescue for a gate-driven card removal. When a card holding keyboard
+ * focus unmounts (its block went off, here or on another client), the browser
+ * drops focus to <body> and the reader loses their place. Before the removal
+ * lands we remember which visible foldable card held focus; after the DOM
+ * settles we move focus to the nearest surviving card toggle in the same
+ * group — only when focus was inside the removed card. Focus elsewhere is
+ * never touched, and reappearing cards never steal it back.
+ */
+let focusRescuePending: { group: SettingsGroup; index: number; id: string } | null = null;
+/**
+ * Locate the foldable card (if any) that currently holds `el`, by DOM
+ * containment rather than by the live visible list: on the very change that
+ * removes a card, the visible list already excludes it while its DOM node
+ * (and its focused toggle/body control) is still mounted.
+ */
+function cardHolding(el: Element | null): { group: SettingsGroup; id: string; index: number } | null {
+  if (!el || el === document.body) return null;
+  for (const group of ["machines", "usage"] as const) {
+    const panel = document.querySelector(`[data-test="settings-panel-${group}"]`);
+    if (!panel || panel.hasAttribute("hidden")) continue;
+    const cards = [...panel.querySelectorAll<HTMLElement>("[data-test^=settings-section-]:not([data-test$=-toggle]):not([data-test$=-summary])")];
+    const card = cards.find((candidate) => candidate.contains(el));
+    if (card) {
+      const id = card.getAttribute("data-test")?.replace("settings-section-", "") ?? "";
+      if (id) return { group, id, index: cards.indexOf(card) };
+    }
+  }
+  return null;
+}
+function captureCardFocus(): void {
+  const held = cardHolding(document.activeElement);
+  focusRescuePending = held && activeGroup.value === held.group ? held : null;
+}
+// Focus movement itself is the capture signal: by the time a directory flip
+// lands, the card may already be gone from the DOM, so remember where focus
+// lives on every focusin (and clear it when focus leaves the cards).
+function onCardFocusIn(event: FocusEvent): void {
+  const held = cardHolding(event.target as HTMLElement | null);
+  focusRescuePending = held && activeGroup.value === held.group ? held : null;
+}
+async function restoreCardFocus(): Promise<void> {
+  const pending = focusRescuePending;
+  focusRescuePending = null;
+  if (!pending || pending.group !== activeGroup.value) return;
+  const active = document.activeElement as HTMLElement | null;
+  // Something else already holds focus (or it never left the body because the
+  // removal kept it): only rescue a focus that fell to <body>.
+  if (active && active !== document.body) return;
+  await nextTick();
+  // The removed card is gone by now; pick the surviving card that took its
+  // former position (nearest following, else nearest preceding), still by
+  // DOM order inside the active panel.
+  const panel = document.querySelector(`[data-test="settings-panel-${pending.group}"]`);
+  const toggles = panel
+    ? [...panel.querySelectorAll<HTMLElement>("[data-test^=settings-section-][data-test$=-toggle]")]
+    : [];
+  const target = toggles[Math.min(pending.index, toggles.length - 1)];
+  (target ?? document.querySelector<HTMLElement>(`[data-test="settings-nav-${pending.group}"]`))?.focus();
+}
+// Keep the snapshot fresh on every gate-relevant change as well, so a flip
+// that arrives without a preceding focusin (programmatic focus) is covered.
+watch(
+  () => [threadStore.data.plugins, threadStore.data.pluginsByInstance, machineProbes.value] as const,
+  () => captureCardFocus(),
+  { flush: "sync" },
+);
+// The restore half keys off the same directory inputs (plus the probe map):
+// a card can leave because its plugin flipped (directory) or because a probe
+// answered unavailable (probe map), and both must rescue focus.
+watch(
+  () => [threadStore.data.plugins, threadStore.data.pluginsByInstance, machineProbes.value] as const,
+  () => { void restoreCardFocus(); },
+  { flush: "post" },
+);
 function onMachineSectionToggle(id: string, open: boolean): void {
   openMachineSection.value = open ? id : (openMachineSection.value === id ? null : openMachineSection.value);
 }
@@ -704,6 +779,7 @@ onMounted(async () => {
   // above until a refresh. Open the one existing subscription (idempotent;
   // the workbench subscribes through its own pane/list paths as before).
   threadStore.ensureRealtime();
+  document.addEventListener("focusin", onCardFocusIn, true);
   await runtime.ensure().catch(() => undefined);
   void loadInstances();
   void loadVersion();
@@ -716,6 +792,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  document.removeEventListener("focusin", onCardFocusIn, true);
   threadStore.releaseRealtimeIfIdle();
   disposed = true;
   relayEpoch += 1;
