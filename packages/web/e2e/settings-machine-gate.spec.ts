@@ -78,7 +78,9 @@ async function relaySetup(page: Page, byInstance: Record<string, Record<string, 
     }
     if (name === "plugin.agent_net.status") return route.fulfill(rpc({ instanceId: scope, peers: [] }));
     if (name === "plugin.agent_net.peers.list") return route.fulfill(rpc({ peers: [] }));
+    if (name === "plugin.agent_net.invitations.list") return route.fulfill(rpc({ invitations: [] }));
     if (name === "plugin.remote_ctrl.capabilities") return route.fulfill(rpc({ webrtcSignalingReady: true, rfbAvailable: false }));
+    if (name === "plugin.remote_ctrl.policy.get") return route.fulfill(rpc({ policy: {} }));
     if (name === "plugin.usage.history") return route.fulfill(rpc({ entries: [], totals: {} }));
     return route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ ok: false, error: `unexpected ${name}`, code: "unexpected" }) });
   });
@@ -167,6 +169,65 @@ test("relay /settings gates and probes only the machine the reader picked", asyn
     .toBeGreaterThan(probesAfterOff);
 
   // Never an unscoped plugin call on the relay, at any point.
+  expect(pluginCalls(calls).filter((call) => call.scope === "hub")).toEqual([]);
+});
+
+test("relay expanded card bodies follow the picked machine, including a switch while open", async ({ page }) => {
+  test.skip(isMobile(), "desktop settings");
+  const { calls } = await relaySetup(page);
+
+  const pickMachine = async (value: string) => {
+    const select = page.getByTestId("plugins-machine-select");
+    await expect(select).toBeEnabled();
+    await select.click();
+    await page.locator(`[data-value="${value}"]`).click();
+  };
+  const bodyCalls = (scope: string, name: string) => calls.filter((call) => call.name === name && call.scope === scope);
+
+  await page.goto("/settings", { waitUntil: "domcontentloaded" });
+  await page.getByTestId("settings-nav-plugins").click();
+  await pickMachine("i2");
+  await expect.poll(() => calls.some((call) => call.name === "plugins.list" && call.scope === "i2")).toBe(true);
+
+  // Summary probes speak to i2; the expanded bodies must speak to i2 as well,
+  // never to the hub-local fallback and never unscoped on the hub route.
+  await page.getByTestId("settings-nav-machines").click();
+  await expect(page.getByTestId("settings-section-agent-net-summary")).toBeVisible();
+  await page.getByTestId("settings-section-agent-net-toggle").click();
+  await expect(page.getByTestId("agent-net-section")).toBeVisible();
+  await expect.poll(() => bodyCalls("i2", "plugin.agent_net.status").length).toBeGreaterThan(0);
+  expect(bodyCalls("i2", "plugin.agent_net.status").every((call) => call.input.instanceId === "i2")).toBe(true);
+  expect(bodyCalls("i2", "plugin.agent_net.peers.list").every((call) => call.input.instanceId === "i2")).toBe(true);
+  expect(bodyCalls("i2", "plugin.agent_net.invitations.list").every((call) => call.input.instanceId === "i2")).toBe(true);
+
+  await page.getByTestId("settings-section-remote-control-toggle").click();
+  await expect.poll(() => bodyCalls("i2", "plugin.remote_ctrl.capabilities").length).toBeGreaterThan(1);
+  expect(bodyCalls("i2", "plugin.remote_ctrl.capabilities").every((call) => call.input.instanceId === "i2")).toBe(true);
+  expect(bodyCalls("i2", "plugin.remote_ctrl.policy.get").every((call) => call.input.instanceId === "i2")).toBe(true);
+  expect(bodyCalls("i2", "plugin.remote_ctrl.policy.get").length).toBeGreaterThan(0);
+
+  await page.getByTestId("settings-nav-usage").click();
+  await page.getByTestId("settings-section-usage-dashboard-toggle").click();
+  await expect.poll(() => bodyCalls("i2", "plugin.usage.history").length).toBeGreaterThan(1);
+  expect(bodyCalls("i2", "plugin.usage.history").every((call) => call.input.instanceId === "i2")).toBe(true);
+
+  // Switching machines while a body is open re-targets it: new reads name the
+  // new machine, and the previous machine's busy/loaded state does not bleed.
+  await page.getByTestId("settings-nav-machines").click();
+  await page.getByTestId("settings-section-agent-net-toggle").click();
+  await expect(page.getByTestId("agent-net-section")).toBeVisible();
+  const i2StatusBefore = bodyCalls("i2", "plugin.agent_net.status").length;
+  await page.getByTestId("settings-nav-plugins").click();
+  await pickMachine("i1");
+  await expect.poll(() => bodyCalls("i1", "plugin.agent_net.status").length).toBeGreaterThan(0);
+  expect(bodyCalls("i1", "plugin.agent_net.status").every((call) => call.input.instanceId === "i1")).toBe(true);
+  expect(bodyCalls("i1", "plugin.agent_net.peers.list").every((call) => call.input.instanceId === "i1")).toBe(true);
+  expect(bodyCalls("i1", "plugin.agent_net.invitations.list").every((call) => call.input.instanceId === "i1")).toBe(true);
+  // After the switch, no fresh body read for the old machine is issued.
+  await page.waitForTimeout(600);
+  expect(bodyCalls("i2", "plugin.agent_net.status").length).toBe(i2StatusBefore);
+
+  // Still never an unscoped plugin call on the hub route.
   expect(pluginCalls(calls).filter((call) => call.scope === "hub")).toEqual([]);
 });
 

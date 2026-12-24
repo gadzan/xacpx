@@ -146,9 +146,36 @@ const visibleGroups = computed<Array<{ id: SettingsGroup; label: string }>>(() =
   { id: "storage", label: copy.value.storage },
   ...(pluginSections.value.extensions.length ? [{ id: "extensions" as const, label: copy.value.extensions }] : []),
 ]);
+/** The machine the reader picked with the settings picker (Plugins tab). Shared
+ *  by the machine cards so both surfaces speak about the same machine. Declared
+ *  before every computed that reads it (pluginWorkbenchState evaluates eagerly
+ *  through pluginSections, so referencing it later in the file would hit the
+ *  temporal dead zone). */
+const pluginMachineId = ref("");
+/**
+ * The machine the three cards speak to.
+ *
+ * Direct-local has exactly one daemon, so the cards stay on today's unscoped
+ * route. A relay host only has a target once the reader picked one with the
+ * page's existing machine picker: probing "local" there would silently ask the
+ * hub's own machine, and guessing from pane caches or directory order would be
+ * a machine the reader never chose. `null` = no explicit machine yet, so the
+ * cards hold no space and nothing is asked.
+ */
+const machineCardInstanceId = computed<string | null>(() => {
+  if (!threadStore.isConfirmedRelay()) return "local";
+  const picked = pluginMachineId.value.trim();
+  return picked ? picked : null;
+});
 const pluginWorkbenchState = computed(() => ({
   safeMode: false,
-  activeScope: null,
+  // The machine cards scope their body reads by this instance. Settings has
+  // no workbench pane, so the picked machine is the only honest scope: on a
+  // relay with nothing picked the cards are gated away entirely (null), and
+  // direct-local keeps "local" exactly as before. No thread is invented.
+  activeScope: machineCardInstanceId.value
+    ? { instanceId: machineCardInstanceId.value, threadId: "" }
+    : null,
   activeView: null,
   locale: locale.locale,
   theme: theme.mode,
@@ -178,7 +205,11 @@ watch(visibleGroups, (groups) => {
   if (!groups.some((group) => group.id === activeGroup.value)) activeGroup.value = "general";
 });
 function settingsContextKey(group: SettingsGroup): string {
-  return pluginSections.value[group].map((section) => `${section.pluginId}:${section.id}`).join("|");
+  // The picked machine is part of the key: a machine switch must remount an
+  // already-mounted card body against the new instance, not keep serving the
+  // previous machine's state under the new name.
+  const machine = machineCardInstanceId.value ?? "";
+  return [machine, ...pluginSections.value[group].map((section) => `${section.pluginId}:${section.id}`)].join("|");
 }
 
 // --- Machine cards fold: Agent Net / Remote control / Usage each start as one
@@ -196,24 +227,6 @@ const FOLDABLE_MACHINE_SECTION_PLUGINS: Record<string, string> = {
   "remote-control": PLUGIN_ID.remoteControl,
   "usage-dashboard": PLUGIN_ID.usage,
 };
-/** The machine the reader picked with the settings picker (Plugins tab). Shared
- *  by the machine cards so both surfaces speak about the same machine. */
-const pluginMachineId = ref("");
-/**
- * The machine the three cards speak to.
- *
- * Direct-local has exactly one daemon, so the cards stay on today's unscoped
- * route. A relay host only has a target once the reader picked one with the
- * page's existing machine picker: probing "local" there would silently ask the
- * hub's own machine, and guessing from pane caches or directory order would be
- * a machine the reader never chose. `null` = no explicit machine yet, so the
- * cards hold no space and nothing is asked.
- */
-const machineCardInstanceId = computed<string | null>(() => {
-  if (!threadStore.isConfirmedRelay()) return "local";
-  const picked = pluginMachineId.value.trim();
-  return picked ? picked : null;
-});
 // Settings is its own route/frame: the machine the reader picked here is the
 // confirmed instance for the app-level gate, so main.ts's built-in activation
 // filter and these cards read the same cell (a late reply for a machine we
