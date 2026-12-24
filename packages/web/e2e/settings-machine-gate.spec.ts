@@ -328,6 +328,58 @@ test("external plugin off moves focus out of the removed card instead of droppin
   expect(await focusedTestId()).toBe("settings-nav-machines");
 });
 
+test("expanded card toggle focus is rescued when the block goes off (F1)", async ({ page, hub }) => {
+  test.skip(isMobile(), "desktop settings");
+  const focusedTestId = () => page.evaluate(() => {
+    const el = document.activeElement as HTMLElement | null;
+    return el?.getAttribute?.("data-test") ?? el?.tagName ?? "none";
+  });
+  await page.goto("/settings", { waitUntil: "domcontentloaded" });
+  await page.getByTestId("settings-nav-machines").click();
+  await expect(page.getByTestId("settings-section-agent-net-toggle")).toBeVisible();
+  // Expand the Agent Net card (real click) and put focus back on its own
+  // toggle — distinct from a collapsed-card toggle and from body focus.
+  await page.getByTestId("settings-section-agent-net-toggle").click();
+  await expect(page.getByTestId("agent-net-section")).toBeVisible();
+  await page.getByTestId("settings-section-agent-net-toggle").focus();
+  await expect.poll(async () => (await focusedTestId()) === "settings-section-agent-net-toggle").toBe(true);
+  hub.setPluginEnabled("plugin-agent-net", false);
+  await expect(page.getByTestId("settings-section-agent-net-toggle")).toHaveCount(0);
+  await page.waitForTimeout(300);
+  expect(await focusedTestId()).not.toBe("BODY");
+  expect(await focusedTestId()).toBe("settings-section-remote-control-toggle");
+});
+
+test("focus returns to the general nav when the whole machines group disappears (F2)", async ({ page, hub }) => {
+  test.skip(isMobile(), "desktop settings");
+  const focusedTestId = () => page.evaluate(() => {
+    const el = document.activeElement as HTMLElement | null;
+    return el?.getAttribute?.("data-test") ?? el?.tagName ?? "none";
+  });
+  await page.goto("/settings", { waitUntil: "domcontentloaded" });
+  await page.getByTestId("settings-nav-machines").click();
+  await expect(page.getByTestId("settings-section-agent-net-toggle")).toBeVisible();
+  await expect(page.getByTestId("settings-section-remote-control-toggle")).toBeVisible();
+  // Empty the group from the top: remote-control off first, then focus the
+  // last remaining card and stop Agent Net too. Without pairing capability
+  // the machines group and its nav vanish with the last card.
+  hub.setPluginEnabled("plugin-remote-control", false);
+  await expect(page.getByTestId("settings-section-remote-control-toggle")).toHaveCount(0);
+  await page.getByTestId("settings-section-agent-net-toggle").focus();
+  await expect.poll(async () => (await focusedTestId()) === "settings-section-agent-net-toggle").toBe(true);
+  hub.setPluginEnabled("plugin-agent-net", false);
+  await expect(page.getByTestId("settings-section-agent-net-toggle")).toHaveCount(0);
+  await page.waitForTimeout(300);
+  // No empty-group nav is retained, nothing crosses to the usage card, and
+  // focus is not dropped: it lands on the surviving general nav (the group
+  // fallback the page applies when a group disappears).
+  await expect(page.getByTestId("settings-nav-machines")).toHaveCount(0);
+  expect(await focusedTestId()).not.toBe("BODY");
+  expect(await focusedTestId()).toBe("settings-nav-general");
+  // Usage group nav still exists untouched (the fallback did not stop there).
+  await expect(page.getByTestId("settings-nav-usage")).toBeVisible();
+});
+
 test("a local /settings waits for the directory before probing", async ({ page }) => {
   test.skip(isMobile(), "desktop settings");
   const events: string[] = [];

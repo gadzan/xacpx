@@ -311,23 +311,35 @@ function onCardFocusIn(event: FocusEvent): void {
   focusRescuePending = held && activeGroup.value === held.group ? held : null;
 }
 async function restoreCardFocus(): Promise<void> {
+  if (!focusRescuePending) return;
+  // Wait for the removal to land first: on the very change that removes the
+  // card the post-flush watcher can run while focus is still on the toggle
+  // (the browser drops it to <body> only when the node actually unmounts),
+  // so deciding here would abandon the rescue. After the DOM has settled,
+  // rescue only if focus really fell to <body>.
+  await nextTick();
   const pending = focusRescuePending;
   focusRescuePending = null;
-  if (!pending || pending.group !== activeGroup.value) return;
+  if (!pending) return;
   const active = document.activeElement as HTMLElement | null;
   // Something else already holds focus (or it never left the body because the
-  // removal kept it): only rescue a focus that fell to <body>.
+  // removal kept it): only rescue a focus that fell to <body>. A group the
+  // reader switched to by hand holds their focus on its nav, so the body
+  // check alone keeps this from rescuing into a group they left.
   if (active && active !== document.body) return;
-  await nextTick();
   // The removed card is gone by now; pick the surviving card that took its
   // former position (nearest following, else nearest preceding), still by
-  // DOM order inside the active panel.
+  // DOM order inside the active panel. When the whole group disappeared
+  // with its last card, its nav is gone too: fall back to the group the page
+  // itself fell back to (visibleGroups already moved activeGroup there).
   const panel = document.querySelector(`[data-test="settings-panel-${pending.group}"]`);
-  const toggles = panel
+  const toggles = panel && !panel.hasAttribute("hidden")
     ? [...panel.querySelectorAll<HTMLElement>("[data-test^=settings-section-][data-test$=-toggle]")]
     : [];
   const target = toggles[Math.min(pending.index, toggles.length - 1)];
-  (target ?? document.querySelector<HTMLElement>(`[data-test="settings-nav-${pending.group}"]`))?.focus();
+  (target
+    ?? document.querySelector<HTMLElement>(`[data-test="settings-nav-${pending.group}"]`)
+    ?? document.querySelector<HTMLElement>(`[data-test="settings-nav-${activeGroup.value}"]`))?.focus();
 }
 // Keep the snapshot fresh on every gate-relevant change as well, so a flip
 // that arrives without a preceding focusin (programmatic focus) is covered.
