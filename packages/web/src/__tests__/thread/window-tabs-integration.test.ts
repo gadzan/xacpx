@@ -53,7 +53,14 @@ import { readWindowTabs, windowTabButtonId, windowTabPanelId } from "../../lib/w
 import { resetRightSidebarStore, rightSidebarSession } from "../../thread/right-sidebar";
 import { settleConfirm } from "../../lib/use-confirm";
 import { i18n } from "../../i18n";
-import { deferred, fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
+import {
+  deferred,
+  fakeClient,
+  makeRuntimeStatus,
+  makeThread,
+  makeWorkspace,
+  officialPluginManifests,
+} from "./helpers";
 
 const WINDOW_STORAGE_PREFIX = "xacpx.windowTabs.v1.";
 const sidebarStorageKey = "xacpx.rightSidebar.v1.v2.local";
@@ -124,7 +131,7 @@ function setup(overrides: Record<string, (input: unknown) => unknown> = {}) {
       };
     },
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1", { name: "repo" })] }),
-    "plugins.list": () => ({ plugins: [] }),
+    "plugins.list": () => ({ plugins: officialPluginManifests() }),
     ...overrides,
   });
   return { fake, store: createThreadEngine(fake.client) };

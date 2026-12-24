@@ -15,12 +15,22 @@ export interface TeamMachineChoice {
   reason: TeamMachineDisabledReason;
 }
 
+/** A store double may expose the machine list directly instead of the gate. */
 interface StoreWithRemoteList extends ThreadEngine {
   remoteInstances?: (() => RuntimeStatus[]) | RuntimeStatus[];
 }
 
-export function teamRemoteInstances(store: ThreadEngine): RuntimeStatus[] {
-  const source = (store as StoreWithRemoteList).remoteInstances;
+/**
+ * The machine list every device surface reads.
+ *
+ * On a real store this is already gated by `plugin-remote`, so turning that
+ * block off collapses the switcher, the pickers and the per-member machine
+ * labels in one place. A test double without the helper keeps the raw list.
+ */
+export function teamRemoteInstances(store: ThreadEngine, leadInstanceId?: string | null): RuntimeStatus[] {
+  if (typeof store.deviceInstances === "function") return store.deviceInstances(leadInstanceId) ?? [];
+  const scoped = (store as StoreWithRemoteList);
+  const source = scoped.remoteInstances;
   if (typeof source === "function") return source() ?? [];
   if (Array.isArray(source)) return source;
   return store.data?.remoteInstances ?? [];
@@ -43,7 +53,7 @@ export function isTeamMultiMachine(store: ThreadEngine, leadInstanceId: string):
   if (!leadInstanceId) return false;
   if (store.isConfirmedRelay?.() !== true) return false;
   const online = new Set<string>([leadInstanceId]);
-  for (const instance of teamRemoteInstances(store)) {
+  for (const instance of teamRemoteInstances(store, leadInstanceId)) {
     if (!instance || typeof instance.instanceId !== "string" || !instance.instanceId.trim()) continue;
     if (instance.online === true) online.add(instance.instanceId);
   }
@@ -55,7 +65,7 @@ export function teamMachineChoices(
   leadInstanceId: string,
   locale: string | undefined,
 ): TeamMachineChoice[] {
-  const instances = teamRemoteInstances(store);
+  const instances = teamRemoteInstances(store, leadInstanceId);
   const seen = new Set<string>();
   if (leadInstanceId) seen.add(leadInstanceId);
   const localEntry = instances.find((entry) => entry.instanceId === leadInstanceId);

@@ -32,7 +32,14 @@ import { modalLayers, pushModal } from "../../lib/mobile-back";
 import { buildWorkbenchPaletteCommands } from "../../lib/workbench-palette-commands";
 import type { WorkbenchPaletteActions, WorkbenchPaletteState } from "../../lib/workbench-palette-commands";
 import { i18n } from "../../i18n";
-import { fakeClient, makeEvent, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
+import {
+  fakeClient,
+  makeEvent,
+  makeRuntimeStatus,
+  makeThread,
+  makeWorkspace,
+  officialPluginManifests,
+} from "./helpers";
 
 const wrappers: VueWrapper[] = [];
 function track<T extends VueWrapper>(wrapper: T): T { wrappers.push(wrapper); return wrapper; }
@@ -59,7 +66,7 @@ function shellStore(extraHandlers: Record<string, (input: unknown) => unknown> =
     "threads.get": () => ({ thread: makeThread({ id: "t1", title: "Ship" }) }),
     "threads.timeline.get": () => ({ events: [], hasMore: false, clearEpoch: 0, revision: 1 }),
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
-    "plugins.list": () => ({ plugins: [] }),
+    "plugins.list": () => ({ plugins: officialPluginManifests() }),
     "runtime.capabilities.get": () => ({ models: [], efforts: {}, commands: {} }),
     "runtime.models.get": () => ({ models: [], efforts: {}, commands: {} }),
     ...extraHandlers,
@@ -216,7 +223,7 @@ describe("WorkbenchShell Cmd/Ctrl+Shift+O new thread", () => {
       "instances.manage.get": () => ({ instance: null }),
       "instances.manage.update": () => ({ ok: true }),
       "instances.manage.remove": () => ({ ok: true }),
-      "plugins.list": () => ({ plugins: [] }),
+      "plugins.list": () => ({ plugins: officialPluginManifests() }),
     });
     const remove = pushModal({ id: "manage-instance", close: () => undefined });
     press({ key: "b", ctrlKey: true });

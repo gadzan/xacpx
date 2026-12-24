@@ -11,7 +11,15 @@ import PluginSlot from "../../thread/PluginSlot.vue";
 import { adapterFor, KIND_ADAPTERS } from "../../thread/kind-adapters";
 import { PluginUIHost, PLUGIN_UI_HOST_KEY, type WebPluginManifest, type WorkbenchUI } from "../../thread/plugin-ui";
 import { createThreadEngine } from "../../thread/store";
-import { fakeClient, makeEvent, makeRuntimeStatus, makeThread, makeTurn, makeWorkspace } from "./helpers";
+import {
+  fakeClient,
+  makeEvent,
+  makeRuntimeStatus,
+  makeThread,
+  makeTurn,
+  makeWorkspace,
+  officialPluginManifests,
+} from "./helpers";
 
 beforeEach(() => setActivePinia(createPinia()));
 
@@ -196,7 +204,7 @@ describe("Thread kind component wiring", () => {
       "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1")] }),
       "threads.list": () => ({ items: [] }),
       "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
-      "plugins.list": () => ({ plugins: [] }),
+      "plugins.list": () => ({ plugins: officialPluginManifests() }),
     });
     const store = createThreadEngine(fake.client);
     const wrapper = mount(WorkbenchShell, { props: { store, autoLoad: false } });

@@ -44,6 +44,7 @@ import {
   teamMachineChoices,
   teamRemoteReasonText,
 } from "../../team-remote";
+import { isPluginCapabilityEnabled, PLUGIN_ID } from "../../plugin-gate";
 import {
   TEAM_ROLE_TEMPLATE_LIMIT,
   builtinRoleTemplates,
@@ -1106,9 +1107,62 @@ async function loadHydratedDraftTarget(): Promise<void> {
   await Promise.allSettled([loadWorkspaces(), loadAgents()]);
 }
 
+const remotePluginOn = computed(() => isPluginCapabilityEnabled(
+  props.store.pluginRegistryFor(leadInstanceId.value),
+  PLUGIN_ID.remote,
+));
+
+// Turning the remote block off is a decision, not a network blip: the machine
+// picker is gone for good until the block comes back, so a draft that pointed
+// at another machine returns to the machine you are looking at. The task, label
+// and role survive, because silently dropping typed text would be the worse
+// surprise. An *offline* machine is a different story and keeps its target: the
+// person still means to run there, so creation stays blocked until it returns.
+watch(remotePluginOn, (enabled) => {
+  if (enabled || !props.scope || !isRemoteTarget.value) return;
+  const preservedAgent = agent.value;
+  const preservedModel = model.value;
+  const preservedEffort = effort.value;
+  hydratingDraftTarget = "";
+  pendingDraftWorkspaceId = "";
+  restoredWorkspaceMissing.value = false;
+  targetSwitchApplying = false;
+  roleMemoryEpoch += 1;
+  modelEpoch += 1;
+  agentEpoch += 1;
+  workspaceEpoch += 1;
+  clearTargetLists();
+  loadingWorkspaces.value = false;
+  targetInstanceId.value = leadInstanceId.value;
+  skipTargetResetFor = leadInstanceId.value;
+  agentInitSuppress = true;
+  agent.value = preservedAgent;
+  model.value = "";
+  effort.value = "";
+  persistDraft();
+  void nextTick(() => {
+    agentInitSuppress = false;
+    if (!props.scope) return;
+    skipTargetResetFor = "";
+    void (async () => {
+      await Promise.allSettled([loadWorkspaces(), loadAgents()]);
+      if (disposed) return;
+      // Model and effort memory only survive with the agent they were chosen
+      // for; a stale pick from the other machine would be a lie, not a favour.
+      if (agent.value === preservedAgent) {
+        if (!model.value && preservedModel) model.value = preservedModel;
+        if (!effort.value && preservedEffort) effort.value = preservedEffort;
+      }
+    })();
+  });
+});
+
 watch(multiMachineEnabled, (enabled, previous) => {
   if (!props.scope) return;
   if (!enabled) {
+    // Disabling the block is handled above; only a shrinking machine list
+    // reaches this branch, and it deliberately keeps the remote target.
+    if (!remotePluginOn.value) return;
     if (isRemoteTarget.value) {
       const hydratingSelectedTarget = Boolean(hydratingDraftTarget && hydratingDraftTarget === targetInstanceId.value);
       const preservedDraftWorkspace = hydratingSelectedTarget ? remoteWorkspaceId.value : "";

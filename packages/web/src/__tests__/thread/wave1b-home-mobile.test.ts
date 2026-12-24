@@ -17,6 +17,7 @@ import {
   makeRuntimeStatus,
   makeThread,
   makeWorkspace,
+  officialPluginManifests,
 } from "./helpers";
 
 function shellFake() {
@@ -37,7 +38,7 @@ function shellFake() {
       return { thread: makeThread({ id: threadId, title: threadId === "deep-9" ? "Deep dive" : threadId }) };
     },
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
-    "plugins.list": () => ({ plugins: [] }),
+    "plugins.list": () => ({ plugins: officialPluginManifests() }),
     "plugin.terminal.sessions": () => { throw new Error("unknown-rpc"); },
   });
 }
@@ -166,7 +167,7 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
       "threads.list": () => ({ items: [] }),
       "threads.get": () => slow.promise,
       "workspaces.list": () => ({ workspaces: [] }),
-      "plugins.list": () => ({ plugins: [] }),
+      "plugins.list": () => ({ plugins: officialPluginManifests() }),
     });
     localStorage.setItem(RECENT_THREADS_KEY, JSON.stringify([{
       instanceId: "i1", threadId: "a1", title: "A local account", kind: "session", openedAt: 1,
@@ -247,7 +248,7 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
         return { items: [] };
       },
       "workspaces.list": () => ({ workspaces: [] }),
-      "plugins.list": () => ({ plugins: [] }),
+      "plugins.list": () => ({ plugins: officialPluginManifests() }),
     });
     const store = createThreadEngine(fake.client);
     const wrapper = mount(WorkbenchShell, { props: { store, autoLoad: false } });
@@ -275,7 +276,7 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
         ? Promise.reject(new Error("threads unavailable"))
         : Promise.resolve({ items: [] }),
       "workspaces.list": () => ({ workspaces: [] }),
-      "plugins.list": () => ({ plugins: [] }),
+      "plugins.list": () => ({ plugins: officialPluginManifests() }),
     });
     const store = createThreadEngine(fake.client);
     const wrapper = mount(WorkbenchShell, { props: { store, autoLoad: false } });
@@ -310,7 +311,7 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
         return { items: [] };
       },
       "workspaces.list": () => ({ workspaces: [] }),
-      "plugins.list": () => ({ plugins: [] }),
+      "plugins.list": () => ({ plugins: officialPluginManifests() }),
     });
     const store = createThreadEngine(fake.client);
     const wrapper = mount(WorkbenchShell, { props: { store, autoLoad: false } });
@@ -386,7 +387,7 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
       "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1", { name: "Gadzan-LEGION" })] }),
       "threads.list": () => ({ items: [] }),
       "workspaces.list": () => ({ workspaces: [] }),
-      "plugins.list": () => ({ plugins: [] }),
+      "plugins.list": () => ({ plugins: officialPluginManifests() }),
     });
     const store = createThreadEngine(fake.client);
     const wrapper = mount(WorkbenchShell, { props: { store, autoLoad: false } });
@@ -411,7 +412,7 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
       "threads.timeline.get": () => ({ events: [], hasMore: false, clearEpoch: 0, revision: 1 }),
       "interactions.list": () => ({ interactions: [] }),
       "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
-      "plugins.list": () => ({ plugins: [] }),
+      "plugins.list": () => ({ plugins: officialPluginManifests() }),
     });
     const store = createThreadEngine(fake.client);
     const scope = { instanceId: "i1", threadId: "t1" };
@@ -621,7 +622,7 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
       "threads.list": () => ({ items: [aliased, makeThread({ id: "alias-2", title: "Other" })] }),
       "threads.get": () => ({ thread: aliased }),
       "workspaces.list": () => ({ workspaces: [] }),
-      "plugins.list": () => ({ plugins: [] }),
+      "plugins.list": () => ({ plugins: officialPluginManifests() }),
     });
     const store = createThreadEngine(fake.client);
     const wrapper = mount(WorkbenchShell, { props: { store, autoLoad: false }, global: { plugins: [router] } });
@@ -656,7 +657,7 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
       }),
       "threads.get": () => { throw new Error("must not guess by title"); },
       "workspaces.list": () => ({ workspaces: [] }),
-      "plugins.list": () => ({ plugins: [] }),
+      "plugins.list": () => ({ plugins: officialPluginManifests() }),
     });
     const store = createThreadEngine(fake.client);
     const wrapper = mount(WorkbenchShell, { props: { store, autoLoad: false }, global: { plugins: [router] } });

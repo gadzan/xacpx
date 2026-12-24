@@ -18,6 +18,7 @@ import {
   makeThread,
   makeTurn,
   makeWorkspace,
+  officialPluginManifests,
 } from "./helpers";
 
 const scopeA = { instanceId: "i1", threadId: "t1" };
@@ -453,7 +454,7 @@ describe("thread store sidebar indexes", () => {
       }),
       "interactions.list": () => ({ interactions: [] }),
       "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1")] }),
-      "plugins.list": () => ({ plugins: [] }),
+      "plugins.list": () => ({ plugins: officialPluginManifests() }),
     });
     const store = createThreadEngine(fake.client);
     await store.loadThreads({ instanceId: "i1", kind: "session" });
@@ -483,7 +484,7 @@ describe("thread store sidebar indexes", () => {
       "threads.timeline.get": () => ({ events: [], hasMore: false, clearEpoch: 0, revision: 1 }),
       "interactions.list": () => ({ interactions: [] }),
       "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1")] }),
-      "plugins.list": () => ({ plugins: [] }),
+      "plugins.list": () => ({ plugins: officialPluginManifests() }),
     });
     const store = createThreadEngine(fake.client);
     await store.loadThreads({ instanceId: "i1", kind: "session" });
@@ -1124,7 +1125,7 @@ describe("thread store actions", () => {
       }),
       "interactions.list": () => ({ interactions: [] }),
       "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1")] }),
-      "plugins.list": () => ({ plugins: [] }),
+      "plugins.list": () => ({ plugins: officialPluginManifests() }),
     });
     const store = createThreadEngine(fake.client);
     store.openPane(scopeA);
@@ -1259,7 +1260,7 @@ describe("thread store slash commands", () => {
         { instanceId: "i1", name: "one", online: true },
         { instanceId: "i2", name: "two", online: false },
       ] }),
-      "plugins.list": () => ({ plugins: [] }),
+      "plugins.list": () => ({ plugins: officialPluginManifests() }),
       "interactions.list": () => ({ interactions: [] }),
       "threads.list": () => ({ threads: [], nextCursor: null }),
     });

@@ -14,6 +14,7 @@ import {
   makeRuntimeStatus,
   makeThread,
   makeWorkspace,
+  officialPluginManifests,
 } from "./helpers";
 
 const wrappers: VueWrapper[] = [];
@@ -51,7 +52,7 @@ function shellClient() {
     "turns.queue.list": () => ({ items: [] }),
     "interactions.list": () => ({ interactions: [] }),
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
-    "plugins.list": () => ({ plugins: [] }),
+    "plugins.list": () => ({ plugins: officialPluginManifests() }),
   });
 }
 

@@ -143,7 +143,9 @@ describe("ThreadTimeline scheduler-origin badge", () => {
     expect(pane).toContain("@open-scheduled=\"emit('open-scheduled')\"");
     const shell = readThread("WorkbenchShell.vue");
     expect(shell).toContain("@open-scheduled=\"tasksOpen = true\"");
-    expect(shell).toContain("<ScheduledTasksPanel v-if=\"tasksOpen\"");
+    // Wave 3: the panel is only reachable while its owning plugin is enabled,
+    // so the click handler and the render gate are asserted together.
+    expect(shell).toContain("<ScheduledTasksPanel v-if=\"tasksOpen && schedulerPluginOn\"");
     expect(shell).toContain("@open-thread=\"openScope($event); tasksOpen = false\"");
   });
 });

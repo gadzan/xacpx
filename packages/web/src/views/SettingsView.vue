@@ -34,6 +34,7 @@ import {
   type SettingsSectionGroup,
 } from "../thread/plugin-ui";
 import { useThreadStore } from "../thread/store";
+import { isPluginCapabilityEnabled, PLUGIN_ID } from "../thread/plugin-gate";
 import { isPluginUnavailable } from "../lib/bot-group-api";
 import { clearTailCache, configureTailCache, readTailCacheConfig } from "../lib/session-tail-cache";
 
@@ -185,6 +186,21 @@ function settingsContextKey(group: SettingsGroup): string {
 // --- section) renders only while open. A card whose backend plugin answers
 // --- "unavailable" is hidden entirely instead of leaving an empty shell.
 const FOLDABLE_MACHINE_SECTION_IDS = new Set(["agent-net", "remote-control", "usage-dashboard"]);
+/**
+ * Which backend block each foldable card probes. A card whose block is off is
+ * not rendered at all, so its summary probe must not fire either: the probe map
+ * below is intersected with this table before every round.
+ */
+const FOLDABLE_MACHINE_SECTION_PLUGINS: Record<string, string> = {
+  "agent-net": PLUGIN_ID.agentNet,
+  "remote-control": PLUGIN_ID.remoteControl,
+  "usage-dashboard": PLUGIN_ID.usage,
+};
+function machinePluginOn(id: string): boolean {
+  const pluginId = FOLDABLE_MACHINE_SECTION_PLUGINS[id];
+  if (!pluginId) return true;
+  return isPluginCapabilityEnabled(threadStore.pluginRegistryFor(), pluginId);
+}
 const openMachineSection = ref<string | null>(null);
 type MachineProbe = { state: "loading" | "ready" | "unavailable" | "error"; text?: string };
 const machineProbes = ref<Record<string, MachineProbe>>({});
@@ -295,12 +311,19 @@ async function probeOneMachineSection(id: string, epoch: number): Promise<void> 
 }
 async function probeMachineSections(ids: string[]): Promise<void> {
   const epoch = ++machineProbeEpoch;
-  await Promise.all(ids.map((id) => probeOneMachineSection(id, epoch)));
+  // Second gate at the call site: a list built before the catalogue landed (or
+  // before a toggle reached this tab) must still not probe a disabled block.
+  const allowed = ids.filter((id) => machinePluginOn(id));
+  if (allowed.length === 0) return;
+  await Promise.all(allowed.map((id) => probeOneMachineSection(id, epoch)));
 }
 const foldableMachineSectionIds = computed(() =>
   [...pluginSections.value.machines, ...pluginSections.value.usage]
     .map((section) => section.id)
     .filter((id) => FOLDABLE_MACHINE_SECTION_IDS.has(id))
+    // A card whose plugin is disabled leaves the page entirely, so it must not
+    // be probed either — that would be a zero-value RPC against a dead domain.
+    .filter((id) => machinePluginOn(id))
     .join("|"));
 watch(foldableMachineSectionIds, (key) => {
   if (!key) return;

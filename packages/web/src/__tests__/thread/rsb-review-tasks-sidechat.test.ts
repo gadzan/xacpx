@@ -7,7 +7,15 @@ import BackgroundTasksTabBody from "../../thread/right-sidebar/tabs/BackgroundTa
 import SideChatTabBody from "../../thread/right-sidebar/tabs/SideChatTabBody.vue";
 import { createThreadEngine, type ThreadEngine, type ThreadScope } from "../../thread/store";
 import { sideChatForkRequest, sideChatRows } from "../../thread/right-sidebar/tabs/side-chat-rows";
-import { fakeClient, makeEvent, makeThread, makeTurn, makeWorkspace, type FakeThreadClient } from "./helpers";
+import {
+  fakeClient,
+  makeEvent,
+  makeThread,
+  makeTurn,
+  makeWorkspace,
+  officialPluginManifests,
+  type FakeThreadClient,
+} from "./helpers";
 
 const scope: ThreadScope = { instanceId: "i1", threadId: "t1" };
 const wrappers: VueWrapper[] = [];
@@ -450,7 +458,7 @@ describe("background tasks tab", () => {
     const { wrapper, store } = mountWith(BackgroundTasksTabBody, {
       handlers: {
         ...baseHandlers,
-        "plugins.list": () => ({ plugins: [] }),
+        "plugins.list": () => ({ plugins: officialPluginManifests() }),
         "plugin.collab.list": () => {
           throw Object.assign(new Error("no such rpc"), { code: "unknown-rpc" });
         },

@@ -1,5 +1,12 @@
 import { FileDiff, Files, Home, ListChecks, MessagesSquare, TerminalSquare, UsersRound } from "lucide-vue-next";
 import type { RightSidebarTabKind, RightSidebarTabKindMeta } from "./types";
+import { PLUGIN_ID } from "../plugin-gate";
+
+/** Backend plugin ids that own sidebar surfaces, aliased from the one gate table. */
+export const RSB_PLUGIN_FILES = PLUGIN_ID.files;
+export const RSB_PLUGIN_TERMINAL = PLUGIN_ID.terminal;
+export const RSB_PLUGIN_SCHEDULER = PLUGIN_ID.scheduler;
+export const RSB_PLUGIN_TEAM = PLUGIN_ID.team;
 
 const kinds = new Map<RightSidebarTabKind, RightSidebarTabKindMeta>();
 
@@ -22,6 +29,13 @@ export function listTabKinds(): RightSidebarTabKindMeta[] {
   return [...kinds.values()].filter((meta) => meta.enabled).sort((a, b) => a.order - b.order);
 }
 
+/** Every registered kind, including the ones the add menu never offers. Gating
+ *  has to see those too: an already-open member tab still has to be released
+ *  when `plugin-team` goes away. */
+export function listAllTabKinds(): RightSidebarTabKindMeta[] {
+  return [...kinds.values()].sort((a, b) => a.order - b.order);
+}
+
 registerTabKind({
   kind: "file-browser",
   labelZh: "文件",
@@ -31,6 +45,7 @@ registerTabKind({
   singleton: true,
   enabled: true,
   category: "tool",
+  pluginId: RSB_PLUGIN_FILES,
   defaultState: () => ({}),
 });
 
@@ -44,6 +59,9 @@ registerTabKind({
   enabled: true,
   category: "tool",
   requiresScope: true,
+  // Kernel-resident: a review reads the conversation itself, so the microkernel
+  // keeps it in the E0 empty shell. Declared explicitly rather than omitted.
+  pluginId: undefined,
   defaultState: () => ({}),
 });
 
@@ -57,6 +75,7 @@ registerTabKind({
   singleton: false,
   enabled: true,
   category: "tool",
+  pluginId: RSB_PLUGIN_TERMINAL,
   defaultState: () => ({}),
 });
 
@@ -70,6 +89,7 @@ registerTabKind({
   enabled: true,
   category: "tool",
   requiresScope: true,
+  pluginId: RSB_PLUGIN_SCHEDULER,
   defaultState: () => ({}),
 });
 
@@ -83,6 +103,8 @@ registerTabKind({
   enabled: true,
   category: "tool",
   requiresScope: true,
+  // Kernel-resident: side chat forks the conversation, no plugin owns it.
+  pluginId: undefined,
   defaultState: () => ({}),
 });
 
@@ -99,6 +121,7 @@ registerTabKind({
   enabled: false,
   category: "member",
   requiresScope: true,
+  pluginId: RSB_PLUGIN_TEAM,
   defaultState: () => ({}),
 });
 
@@ -112,5 +135,6 @@ registerTabKind({
   enabled: false,
   category: "member",
   requiresScope: true,
+  pluginId: RSB_PLUGIN_TEAM,
   defaultState: () => ({}),
 });

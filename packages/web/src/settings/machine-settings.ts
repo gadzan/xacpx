@@ -1,4 +1,5 @@
 import type { BuiltInPluginActivation } from "../thread/plugin-ui";
+import { PLUGIN_ID } from "../thread/plugin-gate";
 import { useThreadStore } from "../thread/store";
 import AgentNetSection from "./AgentNetSection.vue";
 import RemoteControlSection from "./RemoteControlSection.vue";
@@ -16,6 +17,8 @@ export function machineSettingsActivations(): BuiltInPluginActivation[] {
     {
       id: "xacpx.agent-net-ui",
       name: "Agent Net",
+      // Gated by the backend block that actually serves these RPCs.
+      pluginId: PLUGIN_ID.agentNet,
       activate: (ui) => {
         ui.registerSettingsSection({
           id: "agent-net",
@@ -30,6 +33,7 @@ export function machineSettingsActivations(): BuiltInPluginActivation[] {
     {
       id: "xacpx.remote-control-ui",
       name: "Remote control",
+      pluginId: PLUGIN_ID.remoteControl,
       activate: (ui) => {
         ui.registerSettingsSection({
           id: "remote-control",
@@ -44,6 +48,7 @@ export function machineSettingsActivations(): BuiltInPluginActivation[] {
     {
       id: "xacpx.usage-dashboard-ui",
       name: "Usage dashboard",
+      pluginId: PLUGIN_ID.usage,
       activate: (ui) => {
         ui.registerSettingsSection({
           id: "usage-dashboard",

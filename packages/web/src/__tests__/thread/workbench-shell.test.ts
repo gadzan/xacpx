@@ -35,7 +35,14 @@ import { centerTabsFor, closeCenterTab, openCenterFile, setCenterTabDirty } from
 import { resetRightSidebarStore } from "../../thread/right-sidebar";
 import { settleConfirm } from "../../lib/use-confirm";
 import { i18n } from "../../i18n";
-import { fakeClient, makeRuntimeStatus, makeThread, makeWorkspace, deferred } from "./helpers";
+import {
+  deferred,
+  fakeClient,
+  makeRuntimeStatus,
+  makeThread,
+  makeWorkspace,
+  officialPluginManifests,
+} from "./helpers";
 import { applyPwaUpdate, pwaUpdateReady } from "../../lib/pwa-update";
 
 function setup() {
@@ -60,7 +67,7 @@ function setup() {
       };
     },
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
-    "plugins.list": () => ({ plugins: [] }),
+    "plugins.list": () => ({ plugins: officialPluginManifests() }),
     // The desktop entry is gated on the shared stream probe; answer available
     // here so the built-in desktop panel tests keep their surface.
     "plugin.desktop_stream.status": () => ({
@@ -168,7 +175,7 @@ describe("WorkbenchShell", () => {
       "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
       "runtime.models.get": () => ({ models: [] }),
       "runtime.capabilities.get": () => ({ models: [], efforts: {}, commands: {} }),
-      "plugins.list": () => ({ plugins: [] }),
+      "plugins.list": () => ({ plugins: officialPluginManifests() }),
     }, { config: async () => ({ hostMode: "local", defaultInstanceId: "local" }) });
     const store = createThreadEngine(fake.client);
     const wrapper = mount(WorkbenchShell, { props: { store, autoLoad: false } });
@@ -741,7 +748,7 @@ describe("WorkbenchShell", () => {
       "threads.timeline.get": () => ({ events: [], hasMore: false, clearEpoch: 0, revision: 1 }),
       "interactions.list": () => ({ interactions: [] }),
       "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
-      "plugins.list": () => ({ plugins: [] }),
+      "plugins.list": () => ({ plugins: officialPluginManifests() }),
       "plugin.market.catalog": () => ({ plugins: [] }),
     });
     const store = createThreadEngine(fake.client);
@@ -823,7 +830,7 @@ describe("WorkbenchShell", () => {
         return { items: [makeThread({ id: "t1", title: "Ship" })] };
       },
       "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
-      "plugins.list": () => ({ plugins: [] }),
+      "plugins.list": () => ({ plugins: officialPluginManifests() }),
     });
     const store = createThreadEngine(fake.client);
     const wrapper = mount(WorkbenchShell, {

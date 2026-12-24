@@ -34,7 +34,13 @@ import { KIND_ADAPTERS } from "../../thread/kind-adapters";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../../thread/plugin-ui";
 import { createThreadEngine } from "../../thread/store";
 import { i18n } from "../../i18n";
-import { fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
+import {
+  fakeClient,
+  makeRuntimeStatus,
+  makeThread,
+  makeWorkspace,
+  officialPluginManifests,
+} from "./helpers";
 
 const scope = { instanceId: "i1", threadId: "t1" };
 
@@ -60,7 +66,7 @@ function shellSetup() {
         : [makeThread({ id: "r1", title: "Remote" })],
     }),
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
-    "plugins.list": () => ({ plugins: [] }),
+    "plugins.list": () => ({ plugins: officialPluginManifests() }),
   });
   return { fake, store: createThreadEngine(fake.client) };
 }

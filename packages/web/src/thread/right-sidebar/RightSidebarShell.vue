@@ -14,28 +14,53 @@ const props = withDefaults(defineProps<{
   /** False while no conversation is open: scope-bound kinds leave the add entries. */
   hasScope?: boolean;
   /** Kinds whose plugin gate is closed: they leave the add entries, while an
-   *  already-restored tab still renders its own unavailable body. */
+   *  already-restored tab still renders its own unavailable body. This is the
+   *  older, softer gate and is kept byte-compatible. */
   hiddenKinds?: RightSidebarTabKind[];
+  /** Kinds whose plugin is disabled on this instance: they leave the add entries
+   *  AND their already-open tabs are truly unmounted, so every subscription
+   *  inside them is released. The tab rows themselves stay in storage, which is
+   *  what lets a re-enable restore them in place. */
+  gatedKinds?: RightSidebarTabKind[];
   /** Live team members (with state/avatar) for member tabs and reopen actions. */
   teamMembers?: TeamMemberTabInfo[];
   /** False when no agent is available to create a Worker. */
   canCreateMember?: boolean;
   createMemberReason?: string;
   canSavePreset?: boolean;
+  /** False when the plugin that owns team surfaces is disabled: member rows,
+   *  hidden-member reopen entries and the "create a Worker" entry all leave,
+   *  while scope-bound kernel kinds keep working exactly as before. */
+  teamActions?: boolean;
 }>(), {
   hasScope: true,
   hiddenKinds: () => [],
+  gatedKinds: () => [],
   teamMembers: () => [],
   canCreateMember: true,
   createMemberReason: "",
   canSavePreset: false,
+  teamActions: true,
 });
 
 /** Kinds the add entries may offer right now. Global kinds (files, terminals)
- *  always stay; the rest need a host conversation to act on. */
+ *  always stay; the rest need a host conversation to act on. A gated kind also
+ *  leaves the add entries — offering to open a surface whose plugin is off
+ *  would only produce an empty body. */
 const availableKinds = computed(() => listTabKinds().filter((meta) => (
-  (!meta.requiresScope || props.hasScope) && !props.hiddenKinds.includes(meta.kind)
+  (!meta.requiresScope || props.hasScope)
+  && !props.hiddenKinds.includes(meta.kind)
+  && !props.gatedKinds.includes(meta.kind)
 )));
+
+/** Tabs that may render: a gated kind's open tab is filtered out of the loop,
+ *  which is what actually unmounts it. The stored row is untouched, so
+ *  clearing the gate brings the same tab back at the same position. */
+const renderedTabs = computed(() => (
+  props.gatedKinds.length === 0
+    ? props.tabs
+    : props.tabs.filter((tab) => !props.gatedKinds.includes(tab.kind))
+));
 
 const emit = defineEmits<{
   activate: [tabId: string];
@@ -129,7 +154,7 @@ function changeTitleFor(tabId: string, title: string): void {
       :members="teamMembers"
       :can-create-member="canCreateMember"
       :create-member-reason="createMemberReason"
-      :has-scope="hasScope"
+      :has-scope="hasScope && teamActions"
       :can-save-preset="canSavePreset"
       :maximized="maximized"
       @activate="emit('activate', $event)"
@@ -149,12 +174,12 @@ function changeTitleFor(tabId: string, title: string): void {
     />
     <div class="rsb-body">
       <EmptyState
-        v-if="!tabs.length"
+        v-if="!renderedTabs.length"
         :kinds="availableKinds"
         :locale="locale"
         :can-create-member="canCreateMember"
         :create-member-reason="createMemberReason"
-        :has-scope="hasScope"
+        :has-scope="hasScope && teamActions"
         :can-save-preset="canSavePreset"
         @pick="emit('add', $event)"
         @create-worker="emit('create-worker')"
@@ -168,7 +193,7 @@ function changeTitleFor(tabId: string, title: string): void {
              live terminal, a scroll position or a file tree keeps its state.
              Closing a tab removes it here and unmounts its body. -->
         <div
-          v-for="tab in tabs"
+          v-for="tab in renderedTabs"
           v-show="tab.id === activeTabId"
           :key="tab.id"
           class="rsb-pane"

@@ -5,13 +5,17 @@ import FileViewer from "../components/FileViewer.vue";
 import PluginSlot from "../thread/PluginSlot.vue";
 import { PluginUIHost, PLUGIN_UI_HOST_KEY, type WebPluginManifest } from "../thread/plugin-ui";
 import { createThreadEngine } from "../thread/store";
-import { fakeClient, makeWorkspace } from "./thread/helpers";
+import {
+  fakeClient,
+  makeWorkspace,
+  officialPluginManifests,
+} from "./thread/helpers";
 
 const scope = { instanceId: "i1", threadId: "t1" };
 
 function setup() {
   const fake = fakeClient({
-    "plugins.list": () => ({ plugins: [] }),
+    "plugins.list": () => ({ plugins: officialPluginManifests() }),
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
     "plugin.files.tree": () => ({
       workspaceId: "repo", root: "/repo", path: "", depth: 1,

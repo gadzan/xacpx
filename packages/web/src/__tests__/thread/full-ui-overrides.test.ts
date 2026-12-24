@@ -19,7 +19,12 @@ import { PluginUIHost, PLUGIN_UI_HOST_KEY, type PluginRenderContext, type WebPlu
 import { createThreadEngine, type ThreadEngine } from "../../thread/store";
 import { KIND_ADAPTERS } from "../../thread/kind-adapters";
 import { ThreadRpcError } from "../../thread/client";
-import { fakeClient, makeThread, makeWorkspace } from "./helpers";
+import {
+  fakeClient,
+  makeThread,
+  makeWorkspace,
+  officialPluginManifests,
+} from "./helpers";
 
 const scope = { instanceId: "i1", threadId: "t1" };
 const renderedContexts = new Map<string, PluginRenderContext>();
@@ -44,7 +49,7 @@ async function engine(): Promise<ThreadEngine> {
     "threads.list": () => ({ items: [makeThread({ id: "t1", title: "Thread", workspaceId: "w1" })] }),
     "remote.agents.list": () => ({ agents: [{ name: "codex", driver: "codex" }] }),
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
-    "plugins.list": () => ({ plugins: [] }),
+    "plugins.list": () => ({ plugins: officialPluginManifests() }),
     "runtime.models.get": () => ({ models: [], efforts: {}, commands: {} }),
     "runtime.capabilities.get": () => ({ models: [], efforts: {}, commands: {} }),
     "participants.list": () => ({ members: [] }),
