@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-import { RpcError, type ChannelStatusSnapshot, type RuntimeStatus, type TeamRemoteHost as TeamRemoteHostContract } from "@ganglion/xacpx-relay-protocol";
+import { RpcError, type ChannelStatusSnapshot, type ChannelVerifyResult, type RuntimeStatus, type TeamRemoteHost as TeamRemoteHostContract } from "@ganglion/xacpx-relay-protocol";
 
 import type { AppConfig } from "../config/types";
 import { listAgentCatalog } from "../config/agent-catalog";
@@ -45,7 +45,7 @@ import {
   type OfficialPluginsSelection,
 } from "./presets.js";
 import { McpPlugin } from "./plugins/mcp-plugin";
-import { channelStatusPlugin } from "./plugins/channel-status-plugin";
+import { channelStatusPlugin, type ChannelVerifyRequestInput } from "./plugins/channel-status-plugin";
 import { pluginMarket, type PluginMarketApi, type PluginMarketPluginOptions } from "./plugins/market-plugin";
 import { webShellPlugin, type WebShellPluginOptions } from "./plugins/web-shell-plugin";
 import type { WebShellService } from "../web-shell/web-shell.js";
@@ -142,6 +142,16 @@ export interface BootXacpxKernelOptions {
    * this instance; omitted = no channel-status RPC (tests/isolated boots).
    */
   channelStatus?: () => ChannelStatusSnapshot | Promise<ChannelStatusSnapshot>;
+  /**
+   * IM-018 B2: host-supplied explicit auth-verification service, bound to
+   * this instance. When present alongside `channelStatus`, bootstrap also
+   * registers `plugin.channel_status.verify` (plugin namespace, never a
+   * CORE_RPC); omitted = no verify RPC, even if `channelStatus` is set.
+   */
+  channelVerify?: (
+    request: ChannelVerifyRequestInput,
+    opts: { signal?: AbortSignal },
+  ) => Promise<ChannelVerifyResult>;
   /** Wave 29 idle auto-update seams; pass false to disable the poll loop + RPC. */
   autoUpdate?: false | true | {
     applyUpdate?: AutoUpdateServiceDeps["applyUpdate"];
@@ -926,6 +936,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       if (options.channelStatus) {
         await ctx.plugin(channelStatusPlugin, {
           snapshot: options.channelStatus,
+          ...(options.channelVerify ? { verify: options.channelVerify } : {}),
           getInstanceId: () => currentInstanceId,
         });
       }

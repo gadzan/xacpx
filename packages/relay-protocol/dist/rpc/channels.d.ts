@@ -93,3 +93,41 @@ export declare const channelStatusListRpc: import("./definitions.js").RpcDefinit
         code: string;
     } & {}>;
 } & {}>>;
+/**
+ * Explicit per-account auth verification (IM-018 / IM-007 B2 first batch).
+ *
+ * Same plugin-namespace family as the read above — deliberately NOT a
+ * CORE_RPC. The request names only a channel type and an account; it
+ * carries NO credential material. The strict input schema rejects any
+ * caller-supplied token/secret key, and the handler always verifies with
+ * the credentials already stored on this instance (target-machine +
+ * target-account bound), never with a value from the request body.
+ *
+ * `verified` means only "the stored credentials authenticated when probed";
+ * it never implies a live connection (`connection` stays `unknown` unless a
+ * runtime independently observes one). `cancelled` records nothing: the
+ * account's previous verification verdict is left untouched.
+ */
+export type ChannelVerifyOutcomeKind = "verified" | "auth_rejected" | "timeout" | "network_unreachable" | "cancelled" | "unsupported" | "disabled" | "not_configured" | "account_required";
+export interface ChannelVerifyResult {
+    type: string;
+    accountId: string | null;
+    outcome: ChannelVerifyOutcomeKind;
+    /** Present only for `verified` / `auth_rejected` / `timeout` / `network_unreachable`: when the probe completed. */
+    verifiedAt?: number;
+    /** Desensitized reason code (allowlisted), present only for failure outcomes. */
+    errorCode?: string;
+}
+export declare const channelStatusVerifyRpc: import("./definitions.js").RpcDefinition<import("./schema.js").Schema<{
+    type: string;
+} & {
+    instanceId?: string | undefined;
+    accountId?: string | undefined;
+}>, import("./schema.js").Schema<{
+    type: string;
+    accountId: string | null;
+    outcome: "unsupported" | "disabled" | "cancelled" | "verified" | "auth_rejected" | "timeout" | "network_unreachable" | "not_configured" | "account_required";
+} & {
+    verifiedAt?: number | undefined;
+    errorCode?: string | undefined;
+}>>;

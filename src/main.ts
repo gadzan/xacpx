@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { buildChannelStatusSnapshot, expandChannelAccounts, resolveInstalledChannelTypes } from "./channels/channel-status.js";
+import { verifyChannelAccount } from "./channels/channel-verify.js";
 import { listChannelCliProviders } from "./channels/cli/registry.js";
 import type { ChannelRuntimeStatusFact } from "./channels/types.js";
 import { ConfigStore } from "./config/config-store.js";
@@ -80,6 +81,8 @@ interface ChannelRegistryPort {
   hasElicitationFormCapability?(): boolean;
   getByChatKey?(chatKey: string): MessageChannelRuntime | null;
   sampleStatusFacts?(accountsFor?: (channelId: string) => Array<string | null>): Map<string, ChannelRuntimeStatusFact>;
+  /** IM-018: live runtimes for explicit verification on this instance. */
+  allChannels?(): MessageChannelRuntime[];
   failedStartByChannel?(): ReadonlyMap<string, { code: string; at: number }>;
   loadFailedChannelTypes?(): ReadonlySet<string>;
 }
@@ -256,6 +259,15 @@ export async function buildApp(
           }),
           failedStarts: channel?.failedStartByChannel?.(),
         }),
+        // IM-018 B2: explicit stored-credential verification against this
+        // instance's live registry/config only. Probing starts nothing,
+        // stops nothing, writes no config, and never accepts a credential
+        // from the caller (the request carries type/accountId only).
+        channelVerify: (request, opts) => verifyChannelAccount({
+          channels: config.channels ?? [],
+          runtimes: channel?.allChannels?.() ?? [],
+          providers: new Map(listChannelCliProviders().map((provider) => [provider.type, provider])),
+        }, request, opts),
         getRemoteTransport: () => remoteExecutionState.transport,
       })
     : undefined;

@@ -12,6 +12,8 @@ import type {
   ScheduledChannelMessageInput,
   MessageChannelRuntime,
   OrchestrationDeliveryCallbacks,
+  ChannelRuntimeStatusFact,
+  ChannelVerifyOutcome,
 } from "xacpx/plugin-api";
 import type { FeishuChannelConfig, FeishuResolvedAccountConfig } from "./config.js";
 import { parseFeishuChannelConfig } from "./config.js";
@@ -76,6 +78,9 @@ interface AccountRuntime {
   account: FeishuResolvedAccountConfig;
   client: FeishuLarkClient;
   botOpenId?: string;
+  /** IM-018: last COMPLETED ping verdict for this account (in-memory only).
+   *  Cancelled probes never write here, so a previous verdict survives. */
+  lastVerification?: { result: "verified"; at: number } | { result: "failed"; at: number; errorCode: string };
   /**
    * Card-callback listener, present only when the account configures
    * `cardActions`. Stopped on logout alongside the WS client.
@@ -135,6 +140,23 @@ interface ActiveTask {
  * Returns the accounts that create exactly that gap, so the caller can decide
  * capability truthfully rather than advertising `some()`.
  */
+/**
+ * IM-018: classify a failed bot ping to a desensitized code. A numeric
+ * HTTP status on the error wins (401/403 auth, 429/5xx network);
+ * otherwise fall back to message shape. Raw messages (which may embed
+ * credentials) never leave this function.
+ */
+function classifyFeishuVerifyError(error: unknown): string {
+  const record = error && typeof error === "object" ? (error as Record<string, unknown>) : {};
+  const status = typeof record.status === "number" ? record.status : typeof record.code === "number" ? record.code : undefined;
+  if (status === 401 || status === 403) return "auth_rejected";
+  if (status === 429 || (status !== undefined && status >= 500)) return "network_unreachable";
+  const message = error instanceof Error ? error.message : String(error);
+  if (/timeout|timed out|etimedout/i.test(message)) return "timeout";
+  if (/401|403|unauthor|invalid.*(secret|token|app)|forbidden|access denied/i.test(message)) return "auth_rejected";
+  return "network_unreachable";
+}
+
 function inboundOnlyAccounts(
   accounts: readonly FeishuResolvedAccountConfig[],
 ): readonly FeishuResolvedAccountConfig[] {
@@ -225,6 +247,68 @@ export class FeishuChannel implements MessageChannelRuntime {
 
   isLoggedIn(): boolean {
     return this.config.accounts.some((account) => account.enabled && account.configured);
+  }
+
+  /**
+   * IM-018 observed-status sample: synchronous, per account, no I/O.
+   * Feishu has NO observable WS-ready event in this SDK surface, so
+   * `connection` is deliberately never reported — a successful ping
+   * proves credentials, never a live connection (row stays `unknown`).
+   * After stop/logout the runtime is gone and the row reads unverified.
+   */
+  getStatusFact(accountId: string | null): ChannelRuntimeStatusFact | undefined {
+    const account = this.config.accounts.find((candidate) => candidate.accountId === (accountId ?? this.config.defaultAccount));
+    if (!account) return undefined;
+    const runtime = this.accounts.get(account.accountId);
+    if (!runtime?.lastVerification) return undefined;
+    return { lastVerification: runtime.lastVerification };
+  }
+
+  /**
+   * IM-018 explicit verification: re-run the SAME bot ping the startup
+   * path uses, against this account's stored app credentials (the SDK
+   * exchanges the tenant token itself). Sends no message, opens no new
+   * WS connection, and changes no start/stop state. Completed probes
+   * record a verdict; a caller abort records NOTHING (previous verdict
+   * survives) while our own deadline records failed/timeout. A missing
+   * `cardActions` callback channel never fails verification — it is a
+   * separate capability, honestly degraded elsewhere.
+   */
+  async verifyAccount(accountId: string | null, opts: { signal: AbortSignal; timeoutMs: number }): Promise<ChannelVerifyOutcome> {
+    const account = this.config.accounts.find((candidate) => candidate.accountId === (accountId ?? this.config.defaultAccount));
+    if (!account) return { status: "failed", errorCode: "network_unreachable" };
+    const record = (errorCode: string): ChannelVerifyOutcome => {
+      const runtime = this.accounts.get(account.accountId);
+      if (runtime) runtime.lastVerification = { result: "failed", at: Date.now(), errorCode };
+      return { status: "failed", errorCode };
+    };
+    if (opts.signal.aborted) return { status: "cancelled" };
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), Math.max(1, opts.timeoutMs));
+    if (typeof timer.unref === "function") timer.unref();
+    const onCallerAbort = () => deadline.abort();
+    opts.signal.addEventListener("abort", onCallerAbort, { once: true });
+    try {
+      const runtime = this.accounts.get(account.accountId);
+      const probePromise = runtime
+        ? runtime.client.probeBot()
+        : createFeishuLarkClient({ appId: account.appId, appSecret: account.appSecret, domain: account.domain }).probeBot();
+      const cancelled = new Promise<never>((_resolve, reject) => {
+        deadline.signal.addEventListener("abort", () => reject(new DOMException("verification aborted", "AbortError")), { once: true });
+      });
+      const probe = await Promise.race([probePromise, cancelled]);
+      if (opts.signal.aborted) return { status: "cancelled" };
+      if (!probe.botOpenId) return record("network_unreachable");
+      if (runtime) runtime.lastVerification = { result: "verified", at: Date.now() };
+      return { status: "verified" };
+    } catch (error) {
+      if (opts.signal.aborted) return { status: "cancelled" };
+      if (deadline.signal.aborted) return record("timeout");
+      return record(classifyFeishuVerifyError(error));
+    } finally {
+      clearTimeout(timer);
+      opts.signal.removeEventListener("abort", onCallerAbort);
+    }
   }
 
   async login(): Promise<string> {
@@ -606,7 +690,13 @@ export class FeishuChannel implements MessageChannelRuntime {
           appSecret: account.appSecret,
           domain: account.domain,
         });
+        // IM-018: the startup ping's verdict is recorded per account
+        // (success -> verified, classified failure -> failed/<code>).
+        // Failure still degrades to an empty identity exactly as before —
+        // it must never block the account from starting.
+        let probeError: unknown = null;
         const probe = await client.probeBot().catch((error) => {
+          probeError = error;
           void input.logger.error("feishu.probe_failed", "failed to probe feishu bot identity", {
             accountId: account.accountId,
             message: error instanceof Error ? error.message : String(error),
@@ -614,7 +704,16 @@ export class FeishuChannel implements MessageChannelRuntime {
           return {} as { botOpenId?: string; botName?: string };
         });
         if (attemptGeneration !== generation || attempt.signal.aborted) return;
-        const runtime: AccountRuntime = { account, client, ...(probe.botOpenId ? { botOpenId: probe.botOpenId } : {}) };
+        const runtime: AccountRuntime = {
+          account,
+          client,
+          ...(probe.botOpenId ? { botOpenId: probe.botOpenId } : {}),
+          lastVerification: probeError !== null
+            ? { result: "failed", at: Date.now(), errorCode: classifyFeishuVerifyError(probeError) }
+            : probe.botOpenId
+              ? { result: "verified", at: Date.now() }
+              : { result: "failed", at: Date.now(), errorCode: "network_unreachable" },
+        };
         this.accounts.set(account.accountId, runtime);
         installedByThisStart.add(account.accountId);
         // Card-callback listener, only when the account opted in. Without

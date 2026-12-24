@@ -418,6 +418,8 @@ xacpx plugin doctor @ganglion/xacpx-channel-feishu
 
 Run `xacpx plugin doctor` after every install or upgrade before restarting the daemon. It validates API version compatibility, detects type conflicts between plugins, and flags missing or broken packages.
 
+**Stored-token verification (IM-018):** the daemon exposes `plugin.channel_status.verify`, an explicit per-account auth check answering "do the credentials stored on this machine still authenticate?" — Discord via the REST bot-identity read, Feishu via its bot ping. It sends nothing, opens no extra Gateway session, and changes no start/stop state; outcomes are `verified` / `auth_rejected` / `timeout` / `network_unreachable` / `cancelled`, and a cancelled check never overwrites the previous verdict. `verified` proves credentials only: Discord shows `connected` solely from its live client's readiness, and Feishu stays `unknown` (no observable ready event).
+
 **Secret storage note:** `appSecret` values are stored in `~/.xacpx/config.json`. Prefer the interactive `xacpx channel add` prompt, avoid passing `--app-secret` on shared terminals or in CI logs, and never commit a real `config.json` to git.
 
 For the full configuration schema, see [Configuration](/reference/configuration).

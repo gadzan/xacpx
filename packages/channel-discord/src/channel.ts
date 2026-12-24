@@ -12,6 +12,8 @@ import type {
   ScheduledChannelMessageInput,
   MessageChannelRuntime,
   OrchestrationDeliveryCallbacks,
+  ChannelRuntimeStatusFact,
+  ChannelVerifyOutcome,
   ConsumerLock,
   ConsumerLockOptions,
   ConsumerLockMetadata,
@@ -107,6 +109,9 @@ interface AccountRuntime {
   client: DiscordClientLike;
   botUserId: string;
   botTag?: string;
+  /** IM-018: last COMPLETED auth verdict for this account (in-memory only).
+   *  Cancelled probes never write here, so a previous verdict survives. */
+  lastVerification?: { result: "verified"; at: number } | { result: "failed"; at: number; errorCode: string };
 }
 
 interface ActiveTask {
@@ -277,6 +282,82 @@ export class DiscordChannel implements MessageChannelRuntime {
   async login(): Promise<string> {
     if (this.isLoggedIn()) return "discord credentials configured";
     throw new Error("Discord uses channel.options.token; configure it via xacpx channel add discord --token <bot-token>");
+  }
+
+  /**
+   * IM-018 observed-status sample: synchronous, per account, no I/O.
+   * `connection` lights ONLY from the live client's `isReady()` — a
+   * verified credential alone never reads as connected. After stop/logout
+   * the runtime is gone, so the row falls back to unknown/unverified.
+   */
+  getStatusFact(accountId: string | null): ChannelRuntimeStatusFact | undefined {
+    const account = this.config.accounts.find((candidate) => candidate.accountId === (accountId ?? this.config.defaultAccount));
+    if (!account) return undefined;
+    const runtime = this.accounts.get(account.accountId);
+    if (!runtime) return undefined;
+    let ready = false;
+    try {
+      ready = typeof runtime.client.isReady === "function" ? runtime.client.isReady() === true : false;
+    } catch {
+      ready = false;
+    }
+    return {
+      connection: ready ? { state: "connected" } : { state: "disconnected" },
+      ...(runtime.lastVerification ? { lastVerification: runtime.lastVerification } : {}),
+    };
+  }
+
+  /**
+   * IM-018 explicit verification with the account's STORED token (REST
+   * identity read; no Gateway session, no message, no start/stop change).
+   * Completed probes record a verdict; a caller abort records NOTHING so
+   * the previous verdict survives, while our own deadline records
+   * failed/timeout. Failures are classified to desensitized codes only.
+   */
+  async verifyAccount(accountId: string | null, opts: { signal: AbortSignal; timeoutMs: number }): Promise<ChannelVerifyOutcome> {
+    const account = this.config.accounts.find((candidate) => candidate.accountId === (accountId ?? this.config.defaultAccount));
+    if (!account) return { status: "failed", errorCode: "network_unreachable" };
+    const callVerify = async (signal: AbortSignal) => {
+      const runtime = this.accounts.get(account.accountId);
+      if (runtime && typeof runtime.client.verifyWithToken === "function") {
+        return await runtime.client.verifyWithToken(account.token, { signal });
+      }
+      if (runtime) return { botUserId: runtime.botUserId };
+      const probe = createDiscordClient({
+        token: account.token,
+        applicationId: account.applicationId || undefined,
+        intentsMessageContent: account.intents.messageContent,
+        intentsGuildMembers: account.intents.guildMembers,
+      });
+      if (typeof probe.verifyWithToken !== "function") return { botUserId: "" };
+      return await probe.verifyWithToken(account.token, { signal });
+    };
+    const record = (errorCode: string) => {
+      const runtime = this.accounts.get(account.accountId);
+      if (runtime) runtime.lastVerification = { result: "failed", at: Date.now(), errorCode };
+      return { status: "failed" as const, errorCode };
+    };
+    if (opts.signal.aborted) return { status: "cancelled" };
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), Math.max(1, opts.timeoutMs));
+    if (typeof timer.unref === "function") timer.unref();
+    const onCallerAbort = () => deadline.abort();
+    opts.signal.addEventListener("abort", onCallerAbort, { once: true });
+    try {
+      const identity = await callVerify(deadline.signal);
+      if (opts.signal.aborted) return { status: "cancelled" };
+      if (!identity.botUserId) return record("network_unreachable");
+      const runtime = this.accounts.get(account.accountId);
+      if (runtime) runtime.lastVerification = { result: "verified", at: Date.now() };
+      return { status: "verified" };
+    } catch (error) {
+      if (opts.signal.aborted) return { status: "cancelled" };
+      if (deadline.signal.aborted) return record("timeout");
+      return record(classifyDiscordVerifyError(error));
+    } finally {
+      clearTimeout(timer);
+      opts.signal.removeEventListener("abort", onCallerAbort);
+    }
   }
 
   async logout(): Promise<void> {
@@ -530,11 +611,14 @@ export class DiscordChannel implements MessageChannelRuntime {
       });
     }
 
+    // IM-018: a resolved login with a non-empty identity IS the observed
+    // auth fact for this account — record it like a completed probe.
     this.accounts.set(account.accountId, {
       account,
       client,
       botUserId: identity.botUserId,
       ...(identity.botTag ? { botTag: identity.botTag } : {}),
+      lastVerification: { result: "verified", at: Date.now() },
     });
   }
 
@@ -2745,6 +2829,24 @@ export class DiscordChannel implements MessageChannelRuntime {
 // (named by sha256(token), never the token or accountId) and composes them.
 // Each lock is lockId-gated and PID-reuse hardened, so a live holder is never
 // mistaken for a stale one.
+/**
+ * IM-018: classify a failed REST identity probe to a desensitized code.
+ * A numeric HTTP status on the error wins (401/403 auth, 429/5xx network);
+ * otherwise fall back to message shape — timeout/abort-shaped failures are
+ * `timeout`, everything else `network_unreachable`. Raw messages (which
+ * may embed the token) never leave this function.
+ */
+function classifyDiscordVerifyError(error: unknown): string {
+  const record = error && typeof error === "object" ? (error as Record<string, unknown>) : {};
+  const status = typeof record.status === "number" ? record.status : typeof record.code === "number" ? record.code : undefined;
+  if (status === 401 || status === 403) return "auth_rejected";
+  if (status === 429 || (status !== undefined && status >= 500)) return "network_unreachable";
+  const message = error instanceof Error ? error.message : String(error);
+  if (/timeout|timed out|aborterror|etimedout/i.test(message) || record.name === "AbortError") return "timeout";
+  if (/401|403|unauthor|invalid.token|forbidden/i.test(message)) return "auth_rejected";
+  return "network_unreachable";
+}
+
 function discordTokenLockFingerprint(token: string): string {
   return createHash("sha256").update(token).digest("hex").slice(0, 16);
 }

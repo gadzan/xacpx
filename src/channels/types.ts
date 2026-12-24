@@ -393,6 +393,19 @@ export interface ChannelRuntimeStatusFact {
     | { result: "failed"; at: number; errorCode: string };
 }
 
+/**
+ * Outcome of ONE explicit auth probe against the account's STORED
+ * credentials (IM-018 / B2). Implementations authenticate with the
+ * credentials already on this instance — a credential value from the
+ * caller is never accepted. `cancelled` must record nothing: the stored
+ * previous verdict (if any) stays exactly as it was. `failed` carries a
+ * desensitized code only; raw provider messages/tokens never cross here.
+ */
+export type ChannelVerifyOutcome =
+  | { status: "verified" }
+  | { status: "failed"; errorCode: string }
+  | { status: "cancelled" };
+
 export interface MessageChannelRuntime {
   id: string;
   /** Channel-owned outbound budget for chat keys served by this runtime. */
@@ -403,6 +416,19 @@ export interface MessageChannelRuntime {
   isLoggedIn(): boolean;
   /** Optional observed-status entry point; see {@link ChannelRuntimeStatusFact}. */
   getStatusFact?(accountId: string | null): ChannelRuntimeStatusFact | undefined;
+  /**
+   * Optional explicit auth probe for ONE configured account (IM-018 / B2).
+   * Uses only the account's stored credentials; sends no messages, opens no
+   * extra Gateway session, and changes no start/stop state. A probe the
+   * provider cannot perform non-destructively is simply not implemented
+   * here (the core service reports `unsupported`). `accountId` is null for
+   * the single/default account. Honour `signal` abort (cancel: record
+   * nothing) and `timeoutMs` (timeout: record failed/timeout).
+   */
+  verifyAccount?(
+    accountId: string | null,
+    opts: { signal: AbortSignal; timeoutMs: number },
+  ): Promise<ChannelVerifyOutcome>;
   login(): Promise<string>;
   /**
    * Destructive credential removal. Reached only via the explicit

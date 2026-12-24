@@ -24,6 +24,21 @@ export interface DiscordClientLike {
   start(input: { handlers: { onMessage(m: DiscordInboundMessage): void; onSelect?(i: DiscordSelectInteraction): void; onButton?(i: DiscordButtonInteraction): void; onModalSubmit?(i: DiscordModalSubmitInteraction): void }; abortSignal: AbortSignal }): Promise<DiscordBotIdentity>;
   /** Diagnostic-only REST probe. Never used to derive startup identity. */
   probeBot(): Promise<DiscordBotIdentity>;
+  /**
+   * IM-018 explicit auth verification: REST `GET /users/@me` with this
+   * client's STORED token. Unlike `probeBot`, failures are NOT swallowed:
+   * a 401/403 or a network throws so the channel can classify
+   * auth-vs-network-vs-timeout. Read-only: opens no Gateway session and
+   * sends nothing. Optional on the interface because published plugin
+   * builds may predate it; the channel reports `unsupported` when absent?
+   * No — the in-tree implementation always provides it; the optional
+   * marker only keeps third-party test doubles compiling.
+   */
+  verifyWithToken?(token: string, opts?: { signal?: AbortSignal }): Promise<{ botUserId: string }>;
+  /** Synchronous live-readiness read (IM-018): true only while the Gateway
+   *  session has reached READY and not since disconnected. Optional for
+   *  the same compatibility reason as above. */
+  isReady?(): boolean;
   sendMessage(target: DeliveryTarget, body: OutboundBody): Promise<{ messageId: string }>;
   editMessage(target: DeliveryTarget, messageId: string, body: OutboundBody): Promise<void>;
   deleteMessage(target: DeliveryTarget, messageId: string): Promise<void>;
@@ -403,6 +418,45 @@ class DiscordJsClient implements DiscordClientLike {
     } catch {
       return { botUserId: "" };
     }
+  }
+
+  isReady(): boolean {
+    const c = this.client as { isReady?: () => boolean } | null;
+    try {
+      return c?.isReady?.() === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * IM-018 explicit verification with THIS client's stored token. When a
+   * Gateway session is live its identity is already an observed fact and
+   * reading `client.user` performs no network I/O at all; otherwise one
+   * REST `GET /users/@me` runs. Failures THROW (401/403, network, or a
+   * caller abort) — classification is the channel's job, and nothing here
+   * touches the Gateway or sends a message.
+   */
+  async verifyWithToken(token: string, opts?: { signal?: AbortSignal }): Promise<{ botUserId: string }> {
+    if (opts?.signal?.aborted) throw new DOMException("verification cancelled", "AbortError");
+    const c = this.client as { user?: { id: string } | null; isReady?: () => boolean } | null;
+    if (c?.user?.id && c.isReady?.() === true) return { botUserId: c.user.id };
+    const restFetch = (async () => {
+      const discord = await import("discord.js") as unknown as Record<string, unknown>;
+      const REST = discord.REST as new (opts: unknown) => { setToken: (t: string) => unknown; get: (path: string) => Promise<unknown> };
+      const rest = new REST({ version: "10" }).setToken(token) as { get: (path: string) => Promise<unknown> };
+      const me = (await rest.get("/users/@me")) as { id?: string };
+      if (!me?.id) throw new Error("Discord identity probe returned no bot id");
+      return { botUserId: me.id };
+    })();
+    const signal = opts?.signal;
+    if (!signal) return await restFetch;
+    return await Promise.race([
+      restFetch,
+      new Promise<never>((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new DOMException("verification cancelled", "AbortError")), { once: true });
+      }),
+    ]);
   }
 
   async sendMessage(target: DeliveryTarget, body: OutboundBody): Promise<{ messageId: string }> {

@@ -1574,6 +1574,18 @@ var channelStatusListRpc = defineRpc("plugin.channel_status.list", "channel-stat
   channels: s.array(channelStatusRowSchema).max(1000),
   channelErrors: s.record(channelErrorSchema)
 }));
+var channelVerifyOutcomeSchema = s.enum("verified", "auth_rejected", "timeout", "network_unreachable", "cancelled", "unsupported", "disabled", "not_configured", "account_required");
+var channelStatusVerifyRpc = defineRpc("plugin.channel_status.verify", "channel-status", s.object({
+  instanceId: s.string().max(200).optional(),
+  type: s.string().min(1).max(100),
+  accountId: s.string().min(1).max(200).optional()
+}), s.object({
+  type: s.string().min(1).max(100),
+  accountId: s.string().min(1).max(200).nullable(),
+  outcome: channelVerifyOutcomeSchema,
+  verifiedAt: s.number().int().min(0).optional(),
+  errorCode: s.string().min(1).max(100).optional()
+}));
 // packages/relay-protocol/src/rpc/registry.ts
 class RpcError extends Error {
   code;
@@ -1719,6 +1731,7 @@ export {
   WEB_SHELL_ASSET_REQUEST_TYPE,
   attemptSchema,
   channelStatusListRpc,
+  channelStatusVerifyRpc,
   coreRpcDefinitions,
   createRpcClient,
   cursorSchema,
