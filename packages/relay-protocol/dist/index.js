@@ -1548,6 +1548,32 @@ var CORE_RPCS = {
   }).refine((value) => value.scope !== "instance" || value.instanceId !== undefined, "instance scope requires instanceId"), s.object({ revision: revisionSchema }))
 };
 var CORE_RPC_NAMES = Object.keys(CORE_RPCS);
+// packages/relay-protocol/src/rpc/channels.ts
+var verificationSchema = s.union(s.object({ state: s.literal("unverified") }), s.object({ state: s.literal("verified"), verifiedAt: s.number().int().min(0) }), s.object({
+  state: s.literal("failed"),
+  verifiedAt: s.number().int().min(0),
+  errorCode: s.string().min(1).max(100)
+}));
+var connectionSchema = s.union(s.object({ state: s.literal("unknown") }), s.object({
+  state: s.enum("connected", "reconnecting", "disconnected", "conflict"),
+  errorCode: s.string().min(1).max(100).optional(),
+  retryAt: s.number().int().min(0).optional()
+}));
+var channelStatusRowSchema = s.object({
+  type: s.string().min(1).max(100),
+  accountId: s.string().min(1).max(200).nullable(),
+  installed: s.enum("installed", "not_installed", "load_failed"),
+  enabled: s.boolean(),
+  configured: s.boolean().nullable(),
+  verification: verificationSchema,
+  connection: connectionSchema
+});
+var channelErrorSchema = s.object({ code: s.string().min(1).max(100), at: s.number().int().min(0) });
+var channelStatusListRpc = defineRpc("plugin.channel_status.list", "channel-status", s.object({ instanceId: s.string().max(200).optional() }), s.object({
+  generatedAt: s.number().int().min(0),
+  channels: s.array(channelStatusRowSchema).max(1000),
+  channelErrors: s.record(channelErrorSchema)
+}));
 // packages/relay-protocol/src/rpc/registry.ts
 class RpcError extends Error {
   code;
@@ -1692,6 +1718,7 @@ export {
   TERMINAL_REBASE_CHUNK_BYTES,
   WEB_SHELL_ASSET_REQUEST_TYPE,
   attemptSchema,
+  channelStatusListRpc,
   coreRpcDefinitions,
   createRpcClient,
   cursorSchema,
