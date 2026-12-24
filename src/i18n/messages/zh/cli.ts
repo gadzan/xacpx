@@ -185,6 +185,7 @@ export const channelCli = {
   // listChannels
   noChannels: "还没有配置消息频道。",
   channelListHeader: "消息频道：",
+  channelStatusHeader: "频道状态：",
 
   // showChannel / showChannelAccount
   channelNotFound: (type: string) => `没有找到频道：${type}`,

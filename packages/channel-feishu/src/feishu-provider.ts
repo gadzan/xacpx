@@ -100,6 +100,20 @@ export const feishuCliProvider: ChannelCliProvider = {
     return issues;
   },
 
+  isAccountConfigured(config: ChannelRuntimeConfig, accountId: string | null): boolean {
+    const options = config.options as Record<string, any> | undefined;
+    if (!options || typeof options !== "object") return false;
+    const complete = (appId: unknown, appSecret: unknown) =>
+      typeof appId === "string" && appId.trim().length > 0 && typeof appSecret === "string" && appSecret.length > 0;
+    if (accountId !== null) {
+      const acc = (options.accounts as Record<string, Record<string, any>> | undefined)?.[accountId];
+      return complete(acc?.appId ?? options.appId, acc?.appSecret ?? options.appSecret);
+    }
+    if (complete(options.appId, options.appSecret)) return true;
+    const accounts = options.accounts as Record<string, Record<string, any>> | undefined;
+    return accounts ? Object.values(accounts).some((acc) => complete(acc?.appId ?? options.appId, acc?.appSecret ?? options.appSecret)) : false;
+  },
+
   renderSummary(config: ChannelRuntimeConfig): string[] {
     const options = config.options as Record<string, any> | undefined;
     const accounts = options && typeof options.accounts === "object" && options.accounts !== null

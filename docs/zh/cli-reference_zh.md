@@ -53,6 +53,8 @@ xacpx start
 | `xacpx later list` / `xacpx lt list` | 在终端查看本机待执行定时任务 |
 | `xacpx later cancel <id>` / `xacpx lt cancel <id>` | 在终端取消本机待执行定时任务 |
 
+频道状态（只读）：`xacpx channel list` 保留原有 `- <id> (enabled|disabled)` 行，其后追加 `频道状态：` 块；`xacpx channel show <type> [--account <id>]` 在掩码摘要后追加同样的行。每行从 `channels[]`、已加载 provider 与插件家目录的包目录一次采样得出（安装状态以包目录为据，从不以配置声明为据）——与 `plugin.channel_status.list` RPC 返回的是同一快照；渠道级启动失败走快照级 `channelErrors`，不落在任何账号行上：`type [account=<id>] installed=<installed|not_installed|load_failed> enabled=<true|false> configured=<true|false|unknown> verified=<unverified|verified@<时间戳>|failed@<时间戳>:<错误码>> connection=<unknown|connected|reconnecting|disconnected|conflict>`。`configured=unknown` 表示该 provider 没有派生逻辑；`connection=unknown`、`verified=unverified` 表示尚未观察到任何运行时事实——读取状态不会启动频道或插件、不会建连、不会触发鉴权。
+
 首次运行 `xacpx start` 或 `xacpx run` 时，如果没有 workspace 或插件，CLI 会询问是否把当前目录创建为 workspace，并选择一个内置 agent 模板。随后通过正常的 `threads.create` 路径创建初始 Direct Thread。
 
 `workspace` 也可以简写为 `ws`：

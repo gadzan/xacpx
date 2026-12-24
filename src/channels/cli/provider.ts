@@ -49,6 +49,17 @@ export interface ChannelCliProvider {
   diagnose?(config: ChannelRuntimeConfig): Promise<ChannelDoctorFinding[]> | ChannelDoctorFinding[];
 
   /**
+   * Optional per-account "configured" derivation owned by the provider
+   * package (credential shapes stay package-side; core never inspects
+   * secrets). `accountId` is null for the single/default account. Must be a
+   * pure read of `config`: no I/O beyond what the package already does for
+   * its own summary, and never throws on malformed config — return false.
+   * When absent, core falls back to whole-channel `validateConfig` for the
+   * single-account row and reports unknown (null) per account otherwise.
+   */
+  isAccountConfigured?(config: ChannelRuntimeConfig, accountId: string | null): boolean;
+
+  /**
    * Optional: declares this plugin supports the `xacpx channel ... --account <id>`
    * multi-bot CLI surface. Plugins that opt in must also implement
    * {@link buildAccountOverride} and {@link channelLevelOptionKeys}.

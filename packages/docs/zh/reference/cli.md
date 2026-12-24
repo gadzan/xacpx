@@ -291,3 +291,7 @@ xacpx channel add relay --url <host> --token <token> [--name <label>]
 | `http://…` / `https://…` | 映射为 `ws://…` / `wss://…` |
 
 完整部署流程见[自托管 Relay Hub](/zh/guide/relay-self-hosting)。
+
+## 频道状态（只读）
+
+`xacpx channel list` 保留原有 `- <id> (enabled|disabled)` 行，其后追加 `频道状态：` 块；`xacpx channel show <type> [--account <id>]` 在掩码摘要后追加同样的行。每行从 `channels[]`、已加载 provider 与插件家目录的包目录一次采样得出（安装状态以包目录为据，从不以配置声明为据）——与 `plugin.channel_status.list` RPC 返回的是同一快照（逐频道/逐账号一行：安装、启用、已配置、验证、连接；渠道级启动失败走快照级 `channelErrors`，不落在任何账号行上）。`configured=unknown` 表示该 provider 没有派生逻辑；`connection=unknown`、`verified=unverified` 表示尚未观察到任何运行时事实——读取状态不会启动频道或插件、不会建连、不会触发鉴权。RPC 契约见控制面模块文档（`plugin.channel_status.list` 是插件命名空间只读面，故意不在 59 条核心 RPC 内）。

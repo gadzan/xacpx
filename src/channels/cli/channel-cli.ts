@@ -3,6 +3,7 @@ import type { AppConfig, ChannelRuntimeConfig } from "../../config/types";
 import { coreHomeDisplayPath } from "../../runtime/core-home";
 import { getChannelCliProvider, listChannelCliProviders } from "./registry";
 import type { ChannelCliIo, ChannelCliProvider, ChannelCliValidationIssue } from "./provider";
+import { buildChannelStatusSnapshot, resolveInstalledChannelTypes } from "../channel-status";
 import { getMovedChannelInstallHint } from "../create-channel";
 import { t } from "../../i18n";
 
@@ -153,15 +154,48 @@ function ensureChannelsArray(config: AppConfig): asserts config is AppConfig & {
 async function listChannels(deps: ChannelCliDeps): Promise<number> {
   const config = await deps.loadConfig();
   ensureChannelsArray(config);
+  // IM-008: one snapshot sampled from the already-loaded config feeds both
+  // the legacy lines below (unchanged for existing scripts) and the status
+  // block — same builder the daemon RPC uses, no second derivation.
+  const snapshot = await channelStatusSnapshot(config);
   if (config.channels.length === 0) {
     deps.print(t().channelCli.noChannels);
-    return 0;
+  } else {
+    deps.print(t().channelCli.channelListHeader);
+    for (const channel of config.channels) {
+      deps.print(`- ${channel.id} (${channel.enabled ? "enabled" : "disabled"})`);
+    }
   }
-  deps.print(t().channelCli.channelListHeader);
-  for (const channel of config.channels) {
-    deps.print(`- ${channel.id} (${channel.enabled ? "enabled" : "disabled"})`);
+  deps.print(t().channelCli.channelStatusHeader);
+  for (const row of snapshot.channels) {
+    deps.print(`  ${formatChannelStatusRow(row)}`);
   }
   return 0;
+}
+
+async function channelStatusSnapshot(config: AppConfig) {
+  const providers = new Map(listChannelCliProviders().map((provider) => [provider.type, provider]));
+  return buildChannelStatusSnapshot({
+    channels: config.channels ?? [],
+    registeredTypes: new Set(providers.keys()),
+    // Directory evidence only: config.plugins declarations (even disabled
+    // ones whose package files were removed) never count as installed.
+    installedTypes: await resolveInstalledChannelTypes({}),
+    providers,
+  });
+}
+
+function formatChannelStatusRow(row: ReturnType<typeof buildChannelStatusSnapshot>["channels"][number]): string {
+  const account = row.accountId ? ` account=${row.accountId}` : "";
+  const verified = row.verification.state === "unverified"
+    ? "unverified"
+    : row.verification.state === "verified"
+      ? `verified@${row.verification.verifiedAt}`
+      : `failed@${row.verification.verifiedAt}:${row.verification.errorCode}`;
+  const connection = row.connection.state === "unknown"
+    ? "unknown"
+    : `${row.connection.state}${row.connection.errorCode ? `:${row.connection.errorCode}` : ""}`;
+  return `${row.type}${account} installed=${row.installed} enabled=${row.enabled} configured=${row.configured ?? "unknown"} verified=${verified} connection=${connection}`;
 }
 
 async function loginChannel(type: string, deps: ChannelCliDeps): Promise<number> {
@@ -227,6 +261,9 @@ async function showChannel(type: string, deps: ChannelCliDeps): Promise<number> 
   deps.print(t().channelCli.channelHeader(channel.id));
   const lines = provider?.renderSummary(channel) ?? renderGenericSummary(channel);
   for (const line of lines) deps.print(line);
+  for (const row of (await channelStatusSnapshot(config)).channels) {
+    if (row.type === channel.type) deps.print(`  ${formatChannelStatusRow(row)}`);
+  }
   return 0;
 }
 
@@ -250,6 +287,9 @@ async function showChannelAccount(type: string, accountId: string, deps: Channel
   }
   deps.print(t().channelCli.channelAccountHeader(channel.id, accountId));
   for (const line of lines) deps.print(line);
+  for (const row of (await channelStatusSnapshot(config)).channels) {
+    if (row.type === channel.type && row.accountId === accountId) deps.print(`  ${formatChannelStatusRow(row)}`);
+  }
   return 0;
 }
 

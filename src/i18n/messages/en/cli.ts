@@ -183,6 +183,7 @@ export const channelCli = {
   // listChannels
   noChannels: "No message channels configured yet.",
   channelListHeader: "Message channels:",
+  channelStatusHeader: "Channel status:",
 
   // showChannel / showChannelAccount
   channelNotFound: (type: string) => `Channel not found: ${type}`,
