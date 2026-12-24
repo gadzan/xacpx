@@ -291,3 +291,7 @@ xacpx channel add relay --url <host> --token <token> [--name <label>]
 | `http://…` / `https://…` | mapped to `ws://…` / `wss://…` |
 
 Full deployment walkthrough: [Self-Hosting the Relay Hub](/guide/relay-self-hosting).
+
+## Channel status (read-only)
+
+`xacpx channel list` keeps its legacy `- <id> (enabled|disabled)` lines and then prints a `Channel status:` block; `xacpx channel show <type> [--account <id>]` appends the same rows after the masked summary. Each row is sampled once from `channels[]` plus the loaded providers — the same snapshot the `plugin.channel_status.list` RPC returns (one row per channel/account: installed, enabled, configured, verification, connection, last desensitized error code). `configured=unknown` means the provider has no derivation; `connection=unknown` and `verified=unverified` mean nothing has been observed yet — reading status never starts a channel or plugin, opens a connection, or triggers authentication. See the RPC contract in the control-module doc (`plugin.channel_status.list` is a plugin-namespace read, deliberately outside the 59 core RPCs).

@@ -176,6 +176,16 @@ export const discordCliProvider: ChannelCliProvider = {
     return issues;
   },
 
+  isAccountConfigured(config: ChannelRuntimeConfig, accountId: string | null): boolean {
+    const options = config.options;
+    if (!isRecord(options)) return false;
+    if (accountId === null) return hasAnyCredential(options);
+    const accounts = options.accounts;
+    const account = isRecord(accounts) && isRecord(accounts[accountId]) ? accounts[accountId] : undefined;
+    const token = account?.token ?? options.token;
+    return typeof token === "string" && token.trim().length > 0;
+  },
+
   renderSummary(config: ChannelRuntimeConfig): string[] {
     const options = config.options as Record<string, unknown> | undefined;
     const accounts = options && typeof options.accounts === "object" && options.accounts !== null

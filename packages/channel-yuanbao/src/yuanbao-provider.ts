@@ -179,6 +179,21 @@ export const yuanbaoCliProvider: ChannelCliProvider = {
     return issues;
   },
 
+  isAccountConfigured(config: ChannelRuntimeConfig, accountId: string | null): boolean {
+    const options = config.options as Record<string, unknown> | undefined;
+    if (!options) return false;
+    const acc = accountId
+      ? (options.accounts as Record<string, Record<string, unknown>> | undefined)?.[accountId]
+      : undefined;
+    const appKey = acc?.appKey ?? options.appKey;
+    const appSecret = acc?.appSecret ?? options.appSecret;
+    const token = acc?.token ?? options.token;
+    const botId = acc?.botId ?? options.botId;
+    if (appKey && appSecret) return true;
+    if (!token) return false;
+    return !isAppKeySecretToken(token) ? Boolean(botId) : true;
+  },
+
   renderSummary(config: ChannelRuntimeConfig): string[] {
     const options = config.options as Record<string, unknown> | undefined;
     return [

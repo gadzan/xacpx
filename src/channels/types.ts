@@ -368,6 +368,24 @@ export interface ConsumerLockOptions {
 
 export type ChannelStopReason = "shutdown" | "disabled" | "removed" | "logout";
 
+/**
+ * Optional runtime-reported status facts (IM-008 B1 entry point). Channels
+ * report only what they have actually observed; absence means "unknown" and
+ * must never be inferred from configuration or registration. Implementations
+ * must be cheap, synchronous reads of already-tracked state — never a probe,
+ * never a network call.
+ */
+export interface ChannelRuntimeStatusFact {
+  connection?: {
+    state: "connected" | "reconnecting" | "disconnected" | "conflict";
+    errorCode?: string;
+    retryAt?: number;
+  };
+  lastVerification?:
+    | { result: "verified"; at: number }
+    | { result: "failed"; at: number; errorCode: string };
+}
+
 export interface MessageChannelRuntime {
   id: string;
   /** Channel-owned outbound budget for chat keys served by this runtime. */
@@ -376,6 +394,8 @@ export interface MessageChannelRuntime {
   isLocalSlashCommand?(text: string): boolean;
 
   isLoggedIn(): boolean;
+  /** Optional observed-status entry point; see {@link ChannelRuntimeStatusFact}. */
+  getStatusFact?(): ChannelRuntimeStatusFact | undefined;
   login(): Promise<string>;
   /**
    * Destructive credential removal. Reached only via the explicit

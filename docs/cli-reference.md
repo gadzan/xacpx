@@ -55,6 +55,8 @@ Use `XACPX_DEFAULT_WEB_PORT=<port>` for a one-process port override. Set `XACPX_
 | `xacpx later list` / `xacpx lt list` | List this machine's pending scheduled tasks in the terminal |
 | `xacpx later cancel <id>` / `xacpx lt cancel <id>` | Cancel a pending scheduled task in the terminal |
 
+Channel status (read-only): `xacpx channel list` keeps its legacy `- <id> (enabled|disabled)` lines and then prints a `Channel status:` block; `xacpx channel show <type> [--account <id>]` appends the same rows after the masked summary. Each row is sampled once from `channels[]` plus the loaded providers — the same snapshot the `plugin.channel_status.list` RPC returns: `type [account=<id>] installed=<installed|not_installed|load_failed> enabled=<true|false> configured=<true|false|unknown> verified=<unverified|verified@<ts>|failed@<ts>:<code>> connection=<unknown|connected|reconnecting|disconnected|conflict>`. `configured=unknown` means the provider has no derivation; `connection=unknown` and `verified=unverified` mean nothing has been observed yet — reading status never starts a channel or plugin, opens a connection, or triggers authentication.
+
 The first time you run `xacpx start` or `xacpx run`, if there are no workspaces or plugins, the CLI asks whether to register the current directory as a workspace and lets you choose a built-in agent template. It then creates the initial Direct Thread through the normal `threads.create` path.
 
 `workspace` can also be abbreviated as `ws`:
