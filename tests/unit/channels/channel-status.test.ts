@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { CORE_RPC_NAMES, channelStatusListRpc } from "@ganglion/xacpx-relay-protocol";
 
-import { buildChannelStatusSnapshot, classifyChannelError } from "../../../src/channels/channel-status";
+import { buildChannelStatusSnapshot, classifyChannelError, resolveInstalledChannelTypes } from "../../../src/channels/channel-status";
 import { MessageChannelRegistry } from "../../../src/channels/channel-registry";
 import type { ChannelCliProvider } from "../../../src/channels/cli/provider";
 import { handleChannelCli, type ChannelCliDeps } from "../../../src/channels/cli/channel-cli";
@@ -21,6 +21,7 @@ import { feishuCliProvider } from "../../../packages/channel-feishu/src/feishu-p
 import { yuanbaoCliProvider } from "../../../packages/channel-yuanbao/src/yuanbao-provider";
 import { weixinCliProvider } from "../../../packages/channel-weixin/src/weixin-provider";
 import { registerWeixinAccountId, saveWeixinAccount } from "../../../packages/channel-weixin/src/weixin/auth/accounts";
+import { resolvePluginHome } from "../../../src/plugins/plugin-home";
 
 function fakeRuntime(id: string, overrides: Partial<MessageChannelRuntime> = {}): MessageChannelRuntime {
   return {
@@ -61,7 +62,8 @@ test("classifyChannelError maps messages to desensitized codes only", () => {
     now: 100,
   });
   expect(JSON.stringify(snapshot)).not.toContain("TOPSECRETVALUE");
-  expect(rowFor(snapshot, "discord").lastError).toEqual({ code: "auth_rejected", at: 42 });
+  expect(snapshot.channelErrors).toEqual({ discord: { code: "auth_rejected", at: 42 } });
+  expect(rowFor(snapshot, "discord").verification).toEqual({ state: "unverified" });
 });
 
 test("builder reports uninstalled known types and never infers connection", () => {
@@ -165,7 +167,33 @@ test("builder expands accounts, honors account enabled, falls back to validateCo
   expect(rowFor(noHook, "acme2", "a").configured).toBeNull();
 });
 
-test("builder passes through runtime-reported connection/verification facts verbatim", () => {
+test("R-rework: per-account facts land only on their own row; channel failure stays channel-level", () => {
+  const snapshot = buildChannelStatusSnapshot({
+    channels: [{
+      id: "feishu", type: "feishu", enabled: true,
+      options: { accounts: { a: { appId: "cli_a", appSecret: "s" }, b: { appId: "cli_b", appSecret: "s", enabled: false } } },
+    }],
+    registeredTypes: new Set(["feishu"]),
+    runtimeFacts: new Map([["feishu:a", {
+      connection: { state: "connected" },
+      lastVerification: { result: "verified", at: 77 },
+    }]]),
+    failedStarts: new Map([["feishu", { code: "network_unreachable", at: 55 }]]),
+    now: 5,
+  });
+  const a = rowFor(snapshot, "feishu", "a");
+  expect(a.connection).toEqual({ state: "connected" });
+  expect(a.verification).toEqual({ state: "verified", verifiedAt: 77 });
+  const b = rowFor(snapshot, "feishu", "b");
+  expect(b.connection).toEqual({ state: "unknown" }); // B observed nothing: never inherits A's facts
+  expect(b.verification).toEqual({ state: "unverified" });
+  expect(b.enabled).toBe(false);
+  // Channel-level start failure is channel-level info, not an account verdict.
+  expect(snapshot.channelErrors).toEqual({ feishu: { code: "network_unreachable", at: 55 } });
+  expect(a.verification.state).not.toBe("failed");
+});
+
+test("R-rework: single-account facts key on the null account", () => {
   const snapshot = buildChannelStatusSnapshot({
     channels: [{ id: "acme", type: "acme", enabled: true, options: { token: "tok" } }],
     registeredTypes: new Set(["acme"]),
@@ -178,6 +206,40 @@ test("builder passes through runtime-reported connection/verification facts verb
   const row = rowFor(snapshot, "acme");
   expect(row.connection).toEqual({ state: "reconnecting", errorCode: "network_unreachable", retryAt: 999 });
   expect(row.verification).toEqual({ state: "failed", verifiedAt: 123, errorCode: "auth_rejected" });
+});
+
+test("R-rework: provider-supplied error codes are allowlisted, never echoed raw", () => {
+  const snapshot = buildChannelStatusSnapshot({
+    channels: [{ id: "acme", type: "acme", enabled: true, options: { token: "tok" } }],
+    runtimeFacts: new Map([["acme", {
+      connection: { state: "disconnected", errorCode: "token=TOPSECRETVALUE url=https://x/?k=v" },
+      lastVerification: { result: "failed", at: 9, errorCode: "weird raw message with token=TOPSECRETVALUE" },
+    }]]),
+    now: 5,
+  });
+  const row = rowFor(snapshot, "acme");
+  expect(row.connection).toEqual({ state: "disconnected", errorCode: "disconnected" });
+  expect(row.verification).toEqual({ state: "failed", verifiedAt: 9, errorCode: "auth_failed" });
+  expect(JSON.stringify(snapshot)).not.toContain("TOPSECRETVALUE");
+});
+
+test("R-rework: resolveInstalledChannelTypes reads package dirs only, never config declarations", async () => {
+  const pluginHome = await mkdtemp(path.join(tmpdir(), "im008-pluginhome-"));
+  const previous = process.env.XACPX_PLUGIN_HOME;
+  try {
+    // Package physically present on disk (disabled in config): still installed.
+    const pkgDir = path.join(pluginHome, "node_modules", "@ganglion", "xacpx-channel-feishu");
+    await mkdir(pkgDir, { recursive: true });
+    await writeFile(path.join(pkgDir, "package.json"), JSON.stringify({ name: "@ganglion/xacpx-channel-feishu" }));
+    const types = await resolveInstalledChannelTypes({ pluginHome });
+    expect(types.has("feishu")).toBe(true);
+    expect(types.has("discord")).toBe(false); // declared-but-absent packages do not count
+  } finally {
+    if (previous === undefined) delete process.env.XACPX_PLUGIN_HOME;
+    else process.env.XACPX_PLUGIN_HOME = previous;
+    await rm(pluginHome, { recursive: true, force: true });
+  }
+  expect(resolvePluginHome({ pluginHome })).toBe(pluginHome);
 });
 
 test("registry samples status facts exactly once per call and records desensitized start failures", async () => {

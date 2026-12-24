@@ -1,7 +1,11 @@
+import { stat } from "node:fs/promises";
+import { join } from "node:path";
+
 import type { ChannelStatusRow, ChannelStatusSnapshot } from "@ganglion/xacpx-relay-protocol";
 
 import type { ChannelRuntimeConfig } from "../config/types";
 import { listKnownPlugins } from "../plugins/known-plugins";
+import { resolvePluginHome } from "../plugins/plugin-home";
 import type { ChannelCliProvider } from "./cli/provider";
 import type { ChannelRuntimeStatusFact } from "./types";
 
@@ -24,9 +28,63 @@ export interface ChannelStatusBuildInput {
   installedTypes?: ReadonlySet<string>;
   loadFailedTypes?: ReadonlySet<string>;
   providers?: ReadonlyMap<string, ChannelCliProvider | null | undefined>;
+  /**
+   * Runtime facts keyed `type` (single/default account) or `type:accountId`.
+   * Lookup is exact per row key and falls back single→multi only for the
+   * null row, never multi→channel or account→account. Channel-level start
+   * failures travel separately in `failedStarts` (snapshot.channelErrors),
+   * never as an account's verification verdict.
+   */
   runtimeFacts?: ReadonlyMap<string, ChannelRuntimeStatusFact>;
   failedStarts?: ReadonlyMap<string, { code: string; at: number }>;
   now?: number;
+}
+
+/** Agreed desensitized reason codes; anything outside this set is never echoed to clients. */
+export const CHANNEL_ERROR_CODES = new Set([
+  "auth_rejected",
+  "auth_failed",
+  "conflict_duplicate",
+  "network_unreachable",
+  "timeout",
+  "start_failed",
+  "disconnected",
+]);
+
+export function sanitizeChannelErrorCode(code: string | undefined, fallback: string): string {
+  return code && CHANNEL_ERROR_CODES.has(code) ? code : fallback;
+}
+
+/**
+ * Resolve installed channel types from the plugin home's package directories
+ * ONLY (never from config declarations): a disabled-but-present package is
+ * installed; a declared-but-absent one is not. This stats the directory the
+ * loader would resolve from — no plugin is imported, started, or probed.
+ */
+export async function resolveInstalledChannelTypes(input: {
+  home?: string;
+  pluginHome?: string;
+}): Promise<Set<string>> {
+  const pluginHome = resolvePluginHome(input);
+  const installed = new Set<string>();
+  const seen = new Set<string>();
+  for (const known of listKnownPlugins()) {
+    if (seen.has(known.packageName)) continue;
+    seen.add(known.packageName);
+    const parts = known.packageName.split("/");
+    const dir = parts.length === 2
+      ? join(pluginHome, "node_modules", parts[0]!, parts[1]!)
+      : join(pluginHome, "node_modules", known.packageName);
+    try {
+      if ((await stat(dir)).isDirectory()) {
+        for (const type of known.channels) installed.add(type);
+      }
+    } catch {
+      // Absent: simply not installed. Load failures are recorded separately
+      // by the host composition root.
+    }
+  }
+  return installed;
 }
 
 /**
@@ -125,13 +183,22 @@ export function buildChannelStatusSnapshot(input: ChannelStatusBuildInput): Chan
       : input.registeredTypes?.has(type) || input.installedTypes?.has(type)
         ? "installed"
         : "not_installed";
-    const fact = input.runtimeFacts?.get(type);
-    const lastError = input.failedStarts?.get(type) ?? null;
     const accounts = channel
       ? expandChannelAccounts(channel)
       : [{ accountId: null, enabled: false }];
+    // Per-row exact fact lookup — never a channel-scoped copy. The bare-type
+    // key matches ONLY the single/null row (or the sole row of a channel
+    // whose runtime sampled the default); named accounts hit `type:id`.
+    const factFor = (accountId: string | null) => {
+      if (!input.runtimeFacts) return undefined;
+      if (accountId !== null) return input.runtimeFacts.get(`${type}:${accountId}`);
+      const direct = input.runtimeFacts.get(type);
+      if (direct) return direct;
+      return accounts.length === 1 ? input.runtimeFacts.get(`${type}:${accounts[0]!.accountId}`) : undefined;
+    };
 
     for (const account of accounts) {
+      const fact = factFor(account.accountId);
       rows.push({
         type,
         accountId: account.accountId,
@@ -143,19 +210,22 @@ export function buildChannelStatusSnapshot(input: ChannelStatusBuildInput): Chan
         verification: fact?.lastVerification?.result === "verified"
           ? { state: "verified", verifiedAt: fact.lastVerification.at }
           : fact?.lastVerification?.result === "failed"
-            ? { state: "failed", verifiedAt: fact.lastVerification.at, errorCode: fact.lastVerification.errorCode }
+            ? { state: "failed", verifiedAt: fact.lastVerification.at, errorCode: sanitizeChannelErrorCode(fact.lastVerification.errorCode, "auth_failed") }
             : { state: "unverified" },
         connection: fact?.connection
           ? {
               state: fact.connection.state,
-              ...(fact.connection.errorCode ? { errorCode: fact.connection.errorCode } : {}),
+              ...(fact.connection.errorCode ? { errorCode: sanitizeChannelErrorCode(fact.connection.errorCode, "disconnected") } : {}),
               ...(fact.connection.retryAt ? { retryAt: fact.connection.retryAt } : {}),
             }
           : { state: "unknown" },
-        lastError,
       });
     }
   }
 
-  return { generatedAt: now, channels: rows };
+  const channelErrors: Record<string, { code: string; at: number }> = {};
+  for (const [type, failure] of input.failedStarts ?? []) {
+    channelErrors[type] = { code: sanitizeChannelErrorCode(failure.code, "start_failed"), at: failure.at };
+  }
+  return { generatedAt: now, channels: rows, channelErrors };
 }

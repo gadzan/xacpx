@@ -1566,12 +1566,13 @@ var channelStatusRowSchema = s.object({
   enabled: s.boolean(),
   configured: s.boolean().nullable(),
   verification: verificationSchema,
-  connection: connectionSchema,
-  lastError: s.object({ code: s.string().min(1).max(100), at: s.number().int().min(0) }).nullable()
+  connection: connectionSchema
 });
+var channelErrorSchema = s.object({ code: s.string().min(1).max(100), at: s.number().int().min(0) });
 var channelStatusListRpc = defineRpc("plugin.channel_status.list", "channel-status", s.object({ instanceId: s.string().max(200).optional() }), s.object({
   generatedAt: s.number().int().min(0),
-  channels: s.array(channelStatusRowSchema).max(1000)
+  channels: s.array(channelStatusRowSchema).max(1000),
+  channelErrors: s.record(channelErrorSchema)
 }));
 // packages/relay-protocol/src/rpc/registry.ts
 class RpcError extends Error {

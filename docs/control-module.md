@@ -165,16 +165,16 @@ Team state belongs to the core `team` Cordis service (`src/kernel/team/team-serv
 `plugin.channel_status.list` is an extensible plugin-namespace read: declared in `packages/relay-protocol/src/rpc/channels.ts`, implemented in `src/kernel/plugins/channel-status-plugin.ts`, and mounted only when the daemon host supplies a snapshot provider (`BootXacpxKernelOptions.channelStatus`). It is deliberately outside the 59 `CORE_RPCS` and outside the official-plugin RPC snapshot.
 
 - Input: `{ instanceId? }`. When present it must name the serving instance (`instance-mismatch` otherwise); under Hub routing the connection already selects the target instance under account ownership, and unknown/unauthorized targets are never probed.
-- Output: `{ generatedAt, channels }` — one row per (channel type, account):
+- Output: `{ generatedAt, channels, channelErrors }` — one row per (channel type, account):
 
 | Field | Meaning |
 |---|---|
-| `installed` | `installed` / `not_installed` / `load_failed` (package present or factory registered; recorded load failure) |
+| `installed` | `installed` / `not_installed` / `load_failed`. Installation is proven by the package directory in the plugin home (never by a `config.plugins` declaration, and never by importing the plugin); a recorded load failure outranks directory presence |
 | `enabled` | Config switch: channel level, then account level when present |
 | `configured` | Provider-owned completeness derivation; `null` = unknown. Never inspectable credentials — booleans only |
-| `verification` | `unverified` / `verified` / `failed` + time. B1 has no probe: stays `unverified` until a runtime reports an explicit verification |
-| `connection` | `unknown` unless the runtime reported observed facts (`connected` / `reconnecting` / `disconnected` / `conflict`). Configured or registered never implies connected |
-| `lastError` | Desensitized `{ code, at }` (e.g. `auth_rejected`, `network_unreachable`, `timeout`, `conflict_duplicate`, `start_failed`) or `null`; raw error text never crosses this surface |
+| `verification` | `unverified` / `verified` / `failed` + time, per account. B1 has no probe: stays `unverified` until that account's runtime reports an explicit verification; facts are never copied across accounts |
+| `connection` | `unknown` unless that account's runtime reported observed facts (`connected` / `reconnecting` / `disconnected` / `conflict`). Configured or registered never implies connected |
+| `channelErrors` (snapshot level) | Channel-level last start failures by type: desensitized `{ code, at }` (`auth_rejected`, `network_unreachable`, `timeout`, `conflict_duplicate`, `start_failed`). Channel-level info only — never dressed up as an account's verification verdict; raw error text never crosses this surface and provider-supplied codes outside the agreed set are replaced, never echoed |
 
 Reading status never starts a plugin or channel, never opens a connection, never triggers authentication, and writes nothing. The same snapshot builder (`src/channels/channel-status.ts`) feeds `xacpx channel list/show`, so CLI and RPC agree by construction.
 

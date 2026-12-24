@@ -85,15 +85,23 @@ export class MessageChannelRegistry {
    * A runtime without the hook — or one that throws — contributes no fact,
    * which downstream surfaces render as unknown, never as a guess.
    */
-  sampleStatusFacts(): Map<string, ChannelRuntimeStatusFact> {
+  sampleStatusFacts(accountsFor?: (channelId: string) => Array<string | null>): Map<string, ChannelRuntimeStatusFact> {
     const facts = new Map<string, ChannelRuntimeStatusFact>();
     for (const channel of this.channels.values()) {
       if (typeof channel.getStatusFact !== "function") continue;
-      try {
-        const fact = channel.getStatusFact();
-        if (fact) facts.set(channel.id, fact);
-      } catch {
-        // Status reads must never take the caller down; absence = unknown.
+      // Exactly one sample per (channel, account) pair per call; the default
+      // account probe (null) is the legacy single-sample path. A throwing
+      // hook contributes no fact for that key — absence renders unknown.
+      const accountIds = accountsFor?.(channel.id) ?? [null];
+      for (const accountId of accountIds) {
+        try {
+          const fact = channel.getStatusFact(accountId);
+          // Keyed `type` (single/default account) or `type:accountId` — never
+          // copied across accounts.
+          if (fact) facts.set(accountId === null ? channel.id : `${channel.id}:${accountId}`, fact);
+        } catch {
+          // Status reads must never take the caller down; absence = unknown.
+        }
       }
     }
     return facts;

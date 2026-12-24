@@ -374,6 +374,13 @@ export type ChannelStopReason = "shutdown" | "disabled" | "removed" | "logout";
  * must never be inferred from configuration or registration. Implementations
  * must be cheap, synchronous reads of already-tracked state — never a probe,
  * never a network call.
+ *
+ * Facts are PER-ACCOUNT: `getStatusFact(accountId)` is sampled once per call
+ * for the account being asked about (null = the single/default account).
+ * A fact observed for account A must never be reported for account B.
+ * Implementations that cannot attribute a fact to a specific account
+ * return undefined for every account (rows stay unknown) rather than
+ * guessing an attribution.
  */
 export interface ChannelRuntimeStatusFact {
   connection?: {
@@ -395,7 +402,7 @@ export interface MessageChannelRuntime {
 
   isLoggedIn(): boolean;
   /** Optional observed-status entry point; see {@link ChannelRuntimeStatusFact}. */
-  getStatusFact?(): ChannelRuntimeStatusFact | undefined;
+  getStatusFact?(accountId: string | null): ChannelRuntimeStatusFact | undefined;
   login(): Promise<string>;
   /**
    * Destructive credential removal. Reached only via the explicit
