@@ -1,4 +1,5 @@
 import { test as base, expect, type Page } from "@playwright/test";
+import { officialPluginManifests } from "../src/__tests__/thread/helpers";
 
 export { expect };
 
@@ -226,7 +227,11 @@ export const test = base.extend<{ hub: MockHub }>({
       jev: { available: false, configured: false, config: "unavailable", probe: "unavailable", status: "unavailable", detail: "JEV probe is not configured on this host." },
     };
     sockets.length = 0;
-    const plugins: MockPlugin[] = [{
+    // The official catalogue a normal daemon reports, so the Wave 3 gate sees the
+    // blocks the shell actually renders. `plugin-scheduler` stays off: that is
+    // `OFFICIAL_DEFAULT_DISABLED_PLUGINS` on the real backend, and the fixture
+    // has no background-task RPC to drive it anyway.
+    const plugins: MockPlugin[] = [...officialPluginManifests({ "plugin-scheduler": false }), {
       id: "echo",
       name: "Echo",
       version: "1.0.0",

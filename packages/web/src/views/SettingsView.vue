@@ -196,13 +196,41 @@ const FOLDABLE_MACHINE_SECTION_PLUGINS: Record<string, string> = {
   "remote-control": PLUGIN_ID.remoteControl,
   "usage-dashboard": PLUGIN_ID.usage,
 };
+/** The machine the reader picked with the settings picker (Plugins tab). Shared
+ *  by the machine cards so both surfaces speak about the same machine. */
+const pluginMachineId = ref("");
+/**
+ * The machine the three cards speak to.
+ *
+ * Direct-local has exactly one daemon, so the cards stay on today's unscoped
+ * route. A relay host only has a target once the reader picked one with the
+ * page's existing machine picker: probing "local" there would silently ask the
+ * hub's own machine, and guessing from pane caches or directory order would be
+ * a machine the reader never chose. `null` = no explicit machine yet, so the
+ * cards hold no space and nothing is asked.
+ */
+const machineCardInstanceId = computed<string | null>(() => {
+  if (!threadStore.isConfirmedRelay()) return "local";
+  const picked = pluginMachineId.value.trim();
+  return picked ? picked : null;
+});
+// Settings is its own route/frame: the machine the reader picked here is the
+// confirmed instance for the app-level gate, so main.ts's built-in activation
+// filter and these cards read the same cell (a late reply for a machine we
+// already left lands in its own cell and cannot flip this gate). The workbench
+// re-asserts its own scope when it mounts again.
+watch(machineCardInstanceId, (instanceId) => {
+  threadStore.setPluginGateConfirmedInstance(instanceId);
+}, { immediate: true });
 function machinePluginOn(id: string): boolean {
   const pluginId = FOLDABLE_MACHINE_SECTION_PLUGINS[id];
   if (!pluginId) return true;
-  const registry = threadStore.pluginRegistryFor();
-  // Until this instance's directory has answered (first frame, or right after
-  // a machine switch) we do not know whether the block is on: defer the probe
-  // instead of firing one for a block that is about to turn out to be off.
+  const instanceId = machineCardInstanceId.value;
+  if (!instanceId) return false;
+  // Relay reads only the picked machine's own cell; local keeps the unscoped
+  // table. Either way an unanswered directory defers: we do not know whether
+  // the block is on, so we must not probe a block that is about to be off.
+  const registry = threadStore.pluginRegistryFor(threadStore.isConfirmedRelay() ? instanceId : undefined);
   if (!registry.loaded) return false;
   return isPluginCapabilityEnabled(registry, pluginId);
 }
@@ -215,7 +243,18 @@ function isFoldableMachineSection(id: string): boolean {
   return FOLDABLE_MACHINE_SECTION_IDS.has(id);
 }
 function machineSectionVisible(id: string): boolean {
+  // One gate for drawing and probing: when the block is off (or the machine is
+  // not known yet) the card leaves the page at once, whether or not an earlier
+  // probe for it answered; when it comes back, the probe map decides whether
+  // the block is actually there.
+  if (isFoldableMachineSection(id) && !machinePluginOn(id)) return false;
   return machineProbes.value[id]?.state !== "unavailable";
+}
+/** Sections that actually have a card to draw right now: the wrapper and the
+ *  usage panel's empty state follow these, not the raw host list, so a card
+ *  held back by its machine gate never leaves an empty slot behind. */
+function visibleSections(sections: typeof pluginSections.value.machines) {
+  return sections.filter((section) => machineSectionVisible(section.id));
 }
 function onMachineSectionToggle(id: string, open: boolean): void {
   openMachineSection.value = open ? id : (openMachineSection.value === id ? null : openMachineSection.value);
@@ -270,15 +309,17 @@ function machineProbeText(id: string, result: unknown): string {
   return t("remoteControl.summaryNotReady");
 }
 async function probeOneMachineSection(id: string, epoch: number): Promise<void> {
+  const instanceId = machineCardInstanceId.value;
+  if (!instanceId) return;
   machineProbes.value = { ...machineProbes.value, [id]: { state: "loading" } };
   try {
     let result: unknown;
     if (id === "usage-dashboard") {
-      result = await threadStore.rpc("plugin.usage.history", { instanceId: "local", limit: 200, range: "all" });
+      result = await threadStore.rpc("plugin.usage.history", { instanceId, limit: 200, range: "all" });
     } else if (id === "agent-net") {
       const [status, peers] = await Promise.all([
-        threadStore.rpc("plugin.agent_net.status", { instanceId: "local" }).catch(() => null),
-        threadStore.rpc("plugin.agent_net.peers.list", { instanceId: "local", includeOffline: true }),
+        threadStore.rpc("plugin.agent_net.status", { instanceId }).catch(() => null),
+        threadStore.rpc("plugin.agent_net.peers.list", { instanceId, includeOffline: true }),
       ]);
       result = { status, peers: (peers as { peers?: unknown } | null)?.peers };
       // Surface the peers list's own shape to machineProbeText via a merged record.
@@ -300,7 +341,7 @@ async function probeOneMachineSection(id: string, epoch: number): Promise<void> 
       machineProbes.value = { ...machineProbes.value, [id]: { state: "ready", text } };
       return;
     } else if (id === "remote-control") {
-      result = await threadStore.rpc("plugin.remote_ctrl.capabilities", { instanceId: "local" });
+      result = await threadStore.rpc("plugin.remote_ctrl.capabilities", { instanceId });
     } else {
       return;
     }
@@ -355,10 +396,22 @@ const foldableMachineSectionIds = computed(() =>
     // be probed either — that would be a zero-value RPC against a dead domain.
     .filter((id) => machinePluginOn(id))
     .join("|"));
-watch(foldableMachineSectionIds, (key) => {
-  if (!key) return;
-  void probeMachineSections(key.split("|"));
-}, { immediate: true });
+let probedMachine: string | null = null;
+watch(
+  () => [machineCardInstanceId.value, foldableMachineSectionIds.value] as const,
+  ([instanceId, key]) => {
+    // A new machine has its own answers: the previous machine's rows are not
+    // this machine's status, so drop them before asking again.
+    if (instanceId !== probedMachine) {
+      probedMachine = instanceId;
+      machineProbeEpoch += 1;
+      machineProbes.value = {};
+    }
+    if (!key) return;
+    void probeMachineSections(key.split("|"));
+  },
+  { immediate: true },
+);
 async function openAgentsManager(): Promise<void> { await router.push("/"); }
 
 async function loadVersion(): Promise<void> {
@@ -630,7 +683,6 @@ watch(() => auth.account?.username, () => {
 // unpicked; clicking a machine is what issues the scoped values. Local
 // mode has exactly one daemon, so the section stays unscoped there.
 const pluginsRelay = computed(() => runtime.config.hostMode === "relay");
-const pluginMachineId = ref("");
 
 onMounted(async () => {
   await runtime.ensure().catch(() => undefined);
@@ -847,8 +899,8 @@ function navItemClass(group: SettingsGroup): string {
         </div>
       </section>
           </div>
-          <div v-if="pluginSections.machines.length" class="mt-3 grid gap-3">
-            <template v-for="section in pluginSections.machines" :key="`${section.pluginId}:${section.id}`">
+          <div v-if="visibleSections(pluginSections.machines).length" class="mt-3 grid gap-3">
+            <template v-for="section in visibleSections(pluginSections.machines)" :key="`${section.pluginId}:${section.id}`">
               <PluginSettingsCard
                 v-if="machineSectionVisible(section.id)"
                 :section="section"
@@ -879,8 +931,8 @@ function navItemClass(group: SettingsGroup): string {
         </main>
 
         <main :class="panelClass('usage')" :hidden="activeGroup !== 'usage'" data-test="settings-panel-usage">
-          <div v-if="pluginSections.usage.length" class="grid gap-3">
-            <template v-for="section in pluginSections.usage" :key="`${section.pluginId}:${section.id}`">
+          <div v-if="visibleSections(pluginSections.usage).length" class="grid gap-3">
+            <template v-for="section in visibleSections(pluginSections.usage)" :key="`${section.pluginId}:${section.id}`">
               <PluginSettingsCard
                 v-if="machineSectionVisible(section.id)"
                 :section="section"

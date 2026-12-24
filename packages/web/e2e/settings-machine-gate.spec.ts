@@ -1,0 +1,205 @@
+import { test, expect, type Page } from "./fixtures";
+
+/**
+ * `/settings` is its own route: the machine cards have no workbench scope to
+ * inherit. This spec runs the page against a relay host description and checks
+ * the gate the cards share with their probes — no machine picked means no card
+ * and no plugin call, and once the reader picks one with the page's own picker
+ * the cards read only that machine's directory.
+ */
+
+const RELAY_CONFIG = {
+  hostMode: "relay",
+  auth: { required: false, mode: "none" },
+  capabilities: {
+    multiInstance: true,
+    pairing: true,
+    invites: false,
+    webPush: false,
+    relayUpdate: false,
+    agentDirectory: true,
+    terminal: true,
+    desktop: false,
+    webShell: false,
+  },
+  defaultInstanceId: "i1",
+  historyRetention: { mode: "server-side", days: 30, maxPerSession: 2000 },
+};
+
+const INSTANCES = [
+  { instanceId: "i1", name: "Machine 1", online: true, capabilities: [] },
+  { instanceId: "i2", name: "Machine 2", online: true, capabilities: [] },
+];
+
+const AGENT_NET = "plugin-agent-net";
+const REMOTE_CONTROL = "plugin-remote-control";
+const USAGE = "plugin-usage";
+
+type Call = { scope: string; name: string; input: Record<string, unknown> };
+
+function isMobile(): boolean {
+  return test.info().project.name.includes("mobile");
+}
+
+function rpc(data: unknown) {
+  return { status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, data }) };
+}
+
+/**
+ * A relay host whose machines each answer their own plugin directory. The
+ * fixture's own `/api/rpc` handler stays in place for everything else.
+ */
+async function relaySetup(page: Page, byInstance: Record<string, Record<string, boolean>> = {}) {
+  const calls: Call[] = [];
+  const enabled: Record<string, Record<string, boolean>> = {};
+  const row = (id: string, scope: string, on: boolean) => ({ id, name: id, version: "1.0.0", enabled: on, revision: 1, rpcs: [] });
+  const rows = (scope: string) => [AGENT_NET, REMOTE_CONTROL, USAGE].map((id) => row(
+    id,
+    scope,
+    enabled[scope]?.[id] ?? byInstance[scope]?.[id] !== false,
+  ));
+
+  await page.route("**/api/config", (route) => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify(RELAY_CONFIG),
+  }));
+  await page.route("**/api/instances/*/rpc", async (route, request) => {
+    const path = new URL(request.url()).pathname;
+    const scope = decodeURIComponent(/\/api\/instances\/([^/]+)\/rpc$/.exec(path)?.[1] ?? "");
+    const body = JSON.parse(request.postData() ?? "{}") as { name?: string; input?: Record<string, unknown> };
+    const name = body.name ?? "";
+    calls.push({ scope, name, input: body.input ?? {} });
+    if (name === "plugins.list") return route.fulfill(rpc({ plugins: rows(scope) }));
+    if (name === "plugins.set") {
+      const input = body.input as { pluginId: string; enabled: boolean };
+      (enabled[scope] ??= {})[input.pluginId] = input.enabled;
+      return route.fulfill(rpc({ plugin: row(input.pluginId, scope, input.enabled) }));
+    }
+    if (name === "plugin.agent_net.status") return route.fulfill(rpc({ instanceId: scope, peers: [] }));
+    if (name === "plugin.agent_net.peers.list") return route.fulfill(rpc({ peers: [] }));
+    if (name === "plugin.remote_ctrl.capabilities") return route.fulfill(rpc({ webrtcSignalingReady: true, rfbAvailable: false }));
+    if (name === "plugin.usage.history") return route.fulfill(rpc({ entries: [], totals: {} }));
+    return route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ ok: false, error: `unexpected ${name}`, code: "unexpected" }) });
+  });
+  await page.route("**/api/rpc", async (route, request) => {
+    const body = JSON.parse(request.postData() ?? "{}") as { name?: string; input?: Record<string, unknown> };
+    const name = body.name ?? "";
+    if (name === "remote.instances.list") {
+      calls.push({ scope: "hub", name, input: body.input ?? {} });
+      return route.fulfill(rpc({ instances: INSTANCES }));
+    }
+    // Anything plugin-shaped on the hub's own route is the unscoped probe or
+    // list this page must never send: record it and answer like a real hub.
+    if (name === "plugins.list") {
+      calls.push({ scope: "hub", name, input: body.input ?? {} });
+      return route.fulfill(rpc({ plugins: rows("i1") }));
+    }
+    if (name.startsWith("plugin.")) {
+      calls.push({ scope: "hub", name, input: body.input ?? {} });
+      return route.fulfill(rpc({}));
+    }
+    return route.fallback();
+  });
+  return { calls };
+}
+
+function pluginCalls(calls: Call[]): Call[] {
+  return calls.filter((call) => call.name === "plugins.list" || call.name === "plugins.set" || call.name.startsWith("plugin."));
+}
+
+test("relay /settings leaves the machine cards out until a machine is picked", async ({ page }) => {
+  test.skip(isMobile(), "desktop settings");
+  const { calls } = await relaySetup(page);
+
+  await page.goto("/settings", { waitUntil: "domcontentloaded" });
+  await page.getByTestId("settings-nav-machines").click();
+  // Relay/machine global settings stay usable in the same tab.
+  await expect(page.getByTestId("instance-settings")).toBeVisible();
+  await expect(page.getByTestId("settings-manage-instance-i2")).toBeVisible();
+
+  // The three cards hold no space and nothing is probed.
+  await expect(page.getByTestId("settings-section-agent-net")).toHaveCount(0);
+  await expect(page.getByTestId("settings-section-remote-control")).toHaveCount(0);
+  await page.getByTestId("settings-nav-usage").click();
+  await expect(page.getByTestId("settings-section-usage-dashboard")).toHaveCount(0);
+
+  await page.waitForTimeout(3000);
+  expect(pluginCalls(calls)).toEqual([]);
+});
+
+test("relay /settings gates and probes only the machine the reader picked", async ({ page }) => {
+  test.skip(isMobile(), "desktop settings");
+  // Machine 1 has agent-net off; the other two blocks are on.
+  const { calls } = await relaySetup(page, { i1: { "plugin-agent-net": false } });
+
+  await page.goto("/settings", { waitUntil: "domcontentloaded" });
+  await page.getByTestId("settings-nav-plugins").click();
+  const select = page.getByTestId("plugins-machine-select");
+  await expect(select).toBeEnabled();
+  await select.click();
+  await page.locator('[data-value="i1"]').click();
+  await expect.poll(() => calls.some((call) => call.name === "plugins.list" && call.scope === "i1")).toBe(true);
+
+  await page.getByTestId("settings-nav-machines").click();
+  await expect(page.getByTestId("settings-section-remote-control")).toBeVisible();
+  await expect(page.getByTestId("settings-section-agent-net")).toHaveCount(0);
+  await expect.poll(() => calls.filter((call) => call.name === "plugin.remote_ctrl.capabilities").map((call) => call.scope))
+    .toEqual(["i1"]);
+  expect(calls.some((call) => call.name.startsWith("plugin.agent_net."))).toBe(false);
+
+  // Turning the block off in the same page drops the card at once and stops
+  // its probes; turning it back on restores both.
+  await page.getByTestId("settings-nav-plugins").click();
+  await page.getByTestId(`plugin-toggle-${REMOTE_CONTROL}`).click();
+  await expect.poll(() => calls.some((call) => call.name === "plugins.set" && call.scope === "i1")).toBe(true);
+  await page.getByTestId("settings-nav-machines").click();
+  await expect(page.getByTestId("settings-section-remote-control")).toHaveCount(0);
+  const probesAfterOff = calls.filter((call) => call.name === "plugin.remote_ctrl.capabilities").length;
+  await page.waitForTimeout(1500);
+  expect(calls.filter((call) => call.name === "plugin.remote_ctrl.capabilities").length).toBe(probesAfterOff);
+
+  await page.getByTestId("settings-nav-plugins").click();
+  await page.getByTestId(`plugin-toggle-${REMOTE_CONTROL}`).click();
+  await page.getByTestId("settings-nav-machines").click();
+  await expect(page.getByTestId("settings-section-remote-control")).toBeVisible();
+  await expect.poll(() => calls.filter((call) => call.name === "plugin.remote_ctrl.capabilities").length)
+    .toBeGreaterThan(probesAfterOff);
+
+  // Never an unscoped plugin call on the relay, at any point.
+  expect(pluginCalls(calls).filter((call) => call.scope === "hub")).toEqual([]);
+});
+
+test("a local /settings waits for the directory before probing", async ({ page }) => {
+  test.skip(isMobile(), "desktop settings");
+  const events: string[] = [];
+  let release = (): void => {};
+  let released = false;
+  const gate = new Promise<void>((resolve) => { release = () => { released = true; resolve(); }; });
+  await page.route("**/api/rpc", async (route, request) => {
+    const body = JSON.parse(request.postData() ?? "{}") as { name?: string };
+    const name = body.name ?? "";
+    if (name === "plugins.list") {
+      events.push(name);
+      await gate;
+    } else if (name.startsWith("plugin.agent_net.") || name.startsWith("plugin.remote_ctrl.") || name.startsWith("plugin.usage.")) {
+      events.push(name);
+    }
+    return route.fallback();
+  });
+
+  await page.goto("/settings", { waitUntil: "domcontentloaded" });
+  await page.getByTestId("settings-nav-machines").click();
+  // The page asks for the catalogue itself (a fresh load has no workbench to
+  // fetch it), and asks for no status before that answer lands.
+  await expect.poll(() => events.includes("plugins.list")).toBe(true);
+  await expect(page.getByTestId("settings-section-remote-control")).toHaveCount(0);
+  expect(events.filter((name) => name.startsWith("plugin.agent_net.") || name.startsWith("plugin.remote_ctrl.") || name.startsWith("plugin.usage."))).toEqual([]);
+  expect(released).toBe(false);
+
+  release();
+  await expect(page.getByTestId("settings-section-remote-control")).toBeVisible();
+  await expect.poll(() => events.some((name) => name === "plugin.remote_ctrl.capabilities")).toBe(true);
+  // Nothing was probed before the directory answered.
+  expect(events.indexOf("plugins.list")).toBeLessThan(events.findIndex((name) => name.startsWith("plugin.")));
+});

@@ -522,12 +522,7 @@ describe("SettingsView refactor", () => {
 
 describe("machine settings folding", () => {
   async function mountMachineSettings() {
-    // A session reaches /settings with the catalogue already answered — the
-    // workbench loaded it. Seed that, so the card gate has an answer to read
-    // instead of deferring every probe until a directory that never comes.
     pluginsAnswer = officialPluginManifests();
-    await useThreadStore().listPlugins();
-    await flushPromises();
     const host = makeHost((ui) => {
       ui.registerSettingsSection({
         id: "agent-net",
@@ -558,6 +553,17 @@ describe("machine settings folding", () => {
     });
     await host.refresh();
     const { wrapper } = await mountSettings(host);
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    await flushPromises();
+    // This suite's host is a relay: the cards follow the machine the reader
+    // picks with the page's own picker, never a guessed one.
+    await wrapper.get('[data-test="settings-nav-plugins"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="plugins-machine-select"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-value="studio"]').trigger("mousedown");
+    await flushPromises();
     await flushPromises();
     await wrapper.vm.$nextTick();
     await flushPromises();
