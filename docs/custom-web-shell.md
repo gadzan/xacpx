@@ -384,3 +384,34 @@ The 11 domain ids are `plugin-files`, `plugin-terminal`, `plugin-desktop`,
 fragment that was disabled before the upgrade keeps its domain disabled
 (`inheritedDisabled` on the manifest, with a one-line hint in the plugin
 list) until the domain is enabled as a whole.
+
+### Rolling back across the Wave 4A upgrade (A18)
+
+Official enable/disable state lives in
+`<xacpxHome>/plugins/builtin-plugins.json`. Since Wave 4A the file is
+v2 (`{ "version": 2, "disabled": [domainIds], "legacyDisabled"?: [fragmentIds] }`);
+pre-Wave-4A builds wrote v1 (`{ "version": 1, "disabled": [fragmentIds] }`).
+
+A pre-Wave-4A binary reads **only** version 1: started against a v2
+file it sees an empty disable set and enables every official plugin.
+Never start an older build against a v2 file.
+
+Before upgrading, stop the daemon and keep a copy of the v1 file
+(e.g. `builtin-plugins.json.v1.bak` next to it). To roll back:
+
+1. Stop the Wave 4A daemon.
+2. Restore the backed-up v1 file over `builtin-plugins.json`. If no
+   backup survives, rewrite the effective disables as v1 instead: map
+   each disabled domain back to its pre-merge fragment ids using
+   `LEGACY_OFFICIAL_PLUGIN_ALIASES` in
+   `src/kernel/plugins/official-ids.ts` inverted (for example
+   `plugin-files` was `plugin-attachments`, `plugin-files-explorer`,
+   and `plugin-git`; `plugin-bots` was the eleven bot fragments) and
+   write `{ "version": 1, "disabled": [...fragmentIds] }`.
+3. Start the older build and confirm in the plugin list that the
+   intended disables still hold.
+
+Rolling forward again is safe: the Wave 4A reader accepts the restored
+v1 file, folds each fragment disable into its domain, and reports it
+as inherited until the domain is enabled as a whole — nothing is
+silently re-enabled in either direction.

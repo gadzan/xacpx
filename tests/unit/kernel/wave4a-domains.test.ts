@@ -182,21 +182,39 @@ describe("legacy plugin data copy", () => {
   });
 });
 
-test("A18 rollback: pre-Wave-4A v1 reader sees no disables in a v2 file (documented, isolated)", async () => {
+test("A18 rollback: v1 disable inherits on upgrade, old reader opens all on v2, restoring v1 keeps the disable", async () => {
   const root = mkdtempSync(join(tmpdir(), "xacpx-wave4a-a18-"));
   roots.push(root);
   const path = join(root, "builtin-plugins.json");
-  await persistBuiltinPluginEnabled(path, "plugin-files", false);
-  await persistBuiltinPluginEnabled(path, "plugin-git", false);
-  const written = JSON.parse(readFileSync(path, "utf8"));
+  // Step 0: the pre-upgrade v1 file (operator had disabled plugin-git),
+  // backed up before the upgrade per the documented rollback procedure.
+  const v1Bytes = `${JSON.stringify({ version: 1, disabled: ["plugin-git"] }, null, 2)}\n`;
+  writeFileSync(path, v1Bytes);
+  // Step 1: the Wave 4A reader folds the fragment disable into its domain,
+  // flagged inherited (no own-id disable), legacy marker retained.
+  const upgraded = await loadBuiltinPluginStateSnapshot(path);
+  expect([...upgraded.disabled]).toEqual(["plugin-files"]);
+  expect([...upgraded.inheritedDisabled]).toEqual(["plugin-files"]);
+  expect([...upgraded.legacyDisabled]).toEqual(["plugin-git"]);
+  // Step 2: the new binary persists one v2 file (domain ids + legacy marker).
+  await persistBuiltinPluginEnabled(path, "plugin-terminal", false);
+  const written = JSON.parse(readFileSync(path, "utf8")) as { version: number; disabled: string[]; legacyDisabled?: string[] };
   expect(written.version).toBe(2);
-  // Simulate the old reader: version must be exactly 1, else empty set.
+  expect(written.disabled).toEqual(["plugin-files", "plugin-terminal"]);
+  expect(written.legacyDisabled).toEqual(["plugin-git"]);
+  // Step 3: the pre-Wave-4A reader (baseline loadBuiltinPluginState: any
+  // version other than exactly 1 reads as an empty disable set) direct-reads
+  // the v2 file as no disables at all -- the documented all-open risk.
   const oldReaderDisabled = (file: { version: number; disabled: string[] }) =>
     file.version === 1 ? file.disabled : [];
   expect(oldReaderDisabled(written)).toEqual([]);
-  // The documented rollback: rewrite effective disables as v1 fragment ids.
-  const v1 = { version: 1, disabled: ["plugin-files"] };
-  writeFileSync(path, JSON.stringify(v1));
-  const snapshot = await loadBuiltinPluginStateSnapshot(path);
-  expect(snapshot.disabled.has("plugin-files")).toBe(true);
+  // Step 4: documented rollback while stopped -- restore the original v1
+  // backup. Its ids are pre-merge fragments, valid for the old reader, so
+  // the original disable survives; the new reader re-folds it afterwards.
+  writeFileSync(path, v1Bytes);
+  const restored = JSON.parse(readFileSync(path, "utf8")) as { version: number; disabled: string[] };
+  expect(oldReaderDisabled(restored)).toEqual(["plugin-git"]);
+  const roundTrip = await loadBuiltinPluginStateSnapshot(path);
+  expect([...roundTrip.disabled]).toEqual(["plugin-files"]);
+  expect([...roundTrip.inheritedDisabled]).toEqual(["plugin-files"]);
 });
