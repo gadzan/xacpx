@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { EnginePromptInput } from "../../../src/bridge/engine/runtime-engine-contract.js";
 import { bootXacpxKernel } from "../../../src/kernel/bootstrap.js";
 import type { RuntimeEngineLike } from "../../../src/kernel/runtime-service.js";
-import { COLLAB_BUS_PLUGIN_ID } from "../../../src/kernel/plugins/wave17/ids.js";
+import { TEAM_PLUGIN_ID_ALT } from "../../../src/kernel/plugins/wave17/ids.js";
 import { OFFICIAL_PLUGIN_IDS } from "../../../src/kernel/plugins/official-ids.js";
 
 const INSTANCE = "local-uuid";
@@ -163,7 +163,7 @@ afterEach(async () => {
 
 describe("wave17 collab bus", () => {
   test("is registered as an official plugin whose disabled state persists", () => {
-    expect(OFFICIAL_PLUGIN_IDS.has(COLLAB_BUS_PLUGIN_ID)).toBe(true);
+    expect(OFFICIAL_PLUGIN_IDS.has(TEAM_PLUGIN_ID_ALT)).toBe(true);
   });
 
   test("sends a Session to Session message and lists it in both directions", async () => {
@@ -196,7 +196,7 @@ describe("wave17 collab bus", () => {
     const outgoing = (await collab("plugin.collab.list", { threadId: a, direction: "out" })).envelopes as Envelope[];
     expect(incoming.map((e) => e.id)).toEqual([settled.id]);
     expect(outgoing.map((e) => e.id)).toEqual([settled.id]);
-    expect(existsSync(join(root, "plugin-data", "plugin-collab-bus", "collab.sqlite"))).toBe(true);
+    expect(existsSync(join(root, "plugin-data", "plugin-team", "collab.sqlite"))).toBe(true);
   });
 
   test("broadcasts to multiple targets with one correlation id", async () => {
@@ -652,7 +652,7 @@ describe("wave17 collab bus mcp and lifecycle", () => {
         .tools.map((tool) => tool.name);
       expect(toolsBefore).toContain("collab.send");
 
-      await instance.rpc.dispatch("plugins.set", { pluginId: "plugin-collab-bus", enabled: false });
+      await instance.rpc.dispatch("plugins.set", { pluginId: "plugin-team", enabled: false });
       const toolsAfter = ((await instance.rpc.dispatch("plugin.mcp.list", {})) as { tools: Array<{ name: string }> })
         .tools.map((tool) => tool.name);
       expect(toolsAfter).not.toContain("collab.send");
@@ -660,7 +660,7 @@ describe("wave17 collab bus mcp and lifecycle", () => {
         instanceId: INSTANCE,
       })).rejects.toBeDefined();
 
-      await instance.rpc.dispatch("plugins.set", { pluginId: "plugin-collab-bus", enabled: true });
+      await instance.rpc.dispatch("plugins.set", { pluginId: "plugin-team", enabled: true });
       const toolsAgain = ((await instance.rpc.dispatch("plugin.mcp.list", {})) as { tools: Array<{ name: string }> })
         .tools.map((tool) => tool.name);
       expect(toolsAgain).toContain("collab.send");

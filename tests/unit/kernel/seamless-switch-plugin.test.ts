@@ -11,7 +11,7 @@ import { stripAgentHandoff } from "../../../src/acp/strip-agent-handoff.js";
 import { buildHandoff } from "../../../src/kernel/plugins/wave20-seamless-switch/handoff-builder.js";
 import { DEFAULT_SEAMLESS_SWITCH_POLICY, sanitizeAgentKey } from "../../../src/kernel/plugins/wave20-seamless-switch/ids.js";
 import { OFFICIAL_PLUGIN_IDS } from "../../../src/kernel/plugins/official-ids.js";
-import { SEAMLESS_SWITCH_PLUGIN_ID } from "../../../src/kernel/plugins/wave20-seamless-switch/ids.js";
+import { AGENT_NET_PLUGIN_ID_ALT } from "../../../src/kernel/plugins/wave20-seamless-switch/ids.js";
 
 const INSTANCE = "local-uuid";
 let prompts: string[] = [];
@@ -151,7 +151,7 @@ afterEach(async () => {
 
 describe("wave20 seamless switch", () => {
   test("is an official plugin whose disabled state persists", () => {
-    expect(OFFICIAL_PLUGIN_IDS.has(SEAMLESS_SWITCH_PLUGIN_ID)).toBe(true);
+    expect(OFFICIAL_PLUGIN_IDS.has(AGENT_NET_PLUGIN_ID_ALT)).toBe(true);
   });
 
   test("A→B is a full handoff and B→A returns to delta scope, with per-engine sessions", async () => {
@@ -169,7 +169,7 @@ describe("wave20 seamless switch", () => {
     const statusB = await rpc("plugin.seamless_switch.status", { threadId });
     expect(statusB.threadId).toBe(threadId);
     expect(statusB.policy.contextWindowRatio).toBe(0.3);
-    expect(existsSync(join(root, "plugin-data", "plugin-seamless-switch", "seamless-switch.sqlite"))).toBe(true);
+    expect(existsSync(join(root, "plugin-data", "plugin-agent-net", "seamless-switch.sqlite"))).toBe(true);
 
     const parkedAfterB = statusB.parkedSessions as Parked[];
     expect(parkedAfterB.length).toBeGreaterThan(0);
@@ -399,13 +399,13 @@ describe("wave20 seamless switch mcp and lifecycle", () => {
     instance = await bootFresh(true);
     try {
       const threadId = await createThread();
-      await instance.rpc.dispatch("plugins.set", { pluginId: "plugin-seamless-switch", enabled: false });
+      await instance.rpc.dispatch("plugins.set", { pluginId: "plugin-agent-net", enabled: false });
       const toolsAfter = ((await instance.rpc.dispatch("plugin.mcp.list", {})) as { tools: Array<{ name: string }> })
         .tools.map((tool) => tool.name);
       expect(toolsAfter).not.toContain("switch.status");
       await expect(rpc("plugin.seamless_switch.status", { threadId })).rejects.toBeDefined();
 
-      await instance.rpc.dispatch("plugins.set", { pluginId: "plugin-seamless-switch", enabled: true });
+      await instance.rpc.dispatch("plugins.set", { pluginId: "plugin-agent-net", enabled: true });
       const status = await rpc("plugin.seamless_switch.status", { threadId });
       expect(status.threadId).toBe(threadId);
     } finally {

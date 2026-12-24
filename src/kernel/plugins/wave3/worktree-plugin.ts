@@ -181,7 +181,7 @@ function samePath(left: string, right: string): boolean {
 }
 
 function managedRoot(options: WorktreePluginOptions): string {
-  return join(pluginStorageDir(options, "plugin-worktree"), "worktrees");
+  return join(pluginStorageDir(options, "plugin-workspaces"), "worktrees");
 }
 
 function workspaceOf(db: DbService, workspaceId: string) {

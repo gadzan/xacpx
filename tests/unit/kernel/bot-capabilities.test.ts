@@ -14,7 +14,7 @@ import {
 import { pluginBotCapabilities } from "../../../src/kernel/plugins/bot-lego/bot-capabilities.js";
 import { pluginMemory } from "../../../src/kernel/plugins/bot-lego/memory.js";
 import { BotMemoryStore } from "../../../src/kernel/plugins/bot-lego/bot-memory-store.js";
-import { BOT_CAPABILITIES_PLUGIN_ID } from "../../../src/kernel/plugins/bot-lego/index.js";
+import { BOTS_PLUGIN_ID } from "../../../src/kernel/plugins/bot-lego/index.js";
 
 interface FakeThread { id: string; kind: string; parentThreadId?: string; policy: Record<string, unknown> }
 
@@ -54,9 +54,9 @@ function setup(mountScheduler = false): void {
   const root = mkdtempSync(join(tmpdir(), "xacpx-bot-caps-"));
   roots.push(root);
   const manager = new PluginStorageManager({ rootDir: root });
-  storage = manager.create("official-bot-capabilities");
+  storage = manager.create("plugin-bots");
   capsStorage = storage;
-  memoryStorage = manager.create("plugin-memory");
+  memoryStorage = manager.create("plugin-bots");
   store = new BotCapabilitiesStore(capsStorage.openSqlite("bot-caps"));
   registry = new RpcRegistry();
   before = undefined;
@@ -322,7 +322,7 @@ describe("Bot capability MCP tools", () => {
 
 describe("disabled plugin unload", () => {
   it("exposes the official plugin id for the host registry", () => {
-    expect(BOT_CAPABILITIES_PLUGIN_ID).toBe("official-bot-capabilities");
+    expect(BOTS_PLUGIN_ID).toBe("plugin-bots");
     expect(typeof pluginBotCapabilities).toBe("function");
     expect(pluginMemory).toBeDefined();
   });

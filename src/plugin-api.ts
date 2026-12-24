@@ -283,6 +283,7 @@ export {
   OFFICIAL_DEFAULT_DISABLED_PLUGINS,
   buildOfficialPluginDefinitions,
   officialDefaultEnableOrder,
+  officialWorkbenchPreset,
 } from "./kernel/presets.js";
 export type { OfficialPluginFamilies, OfficialPluginsSelection } from "./kernel/presets.js";
 export { TEAM_PLUGIN_ID, TEAM_REMOTE_PLUGIN_ID, OFFICIAL_TEAM_PLUGIN_IDS } from "./kernel/plugins/official-ids.js";

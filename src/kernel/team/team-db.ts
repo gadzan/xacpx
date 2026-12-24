@@ -368,6 +368,15 @@ export function migrateLegacyTeamTables(core: DbService, teamDb: PluginSqliteDb)
           if (!snapshot.threadIds.has(leadThreadId)) continue;
           if ((memberInstanceId === "" || memberInstanceId === "local") && !snapshot.threadIds.has(memberThreadId)) continue;
         }
+        // CR-017 P3-1: dispatch ledgers whose Lead thread is gone from the
+        // core DB are orphans; never carry them into the plugin file.
+        if (
+          (table === "team_dispatches" || table === "team_remote_dispatches"
+            || table === "team_remote_outbox" || table === "team_remote_cleanup"
+            || table === "team_remote_links")
+          && typeof row.lead_thread_id === "string"
+          && !snapshot.threadIds.has(row.lead_thread_id)
+        ) continue;
         teamDb.run(insertSql, columns.map((column) => (row[column] ?? null)) as never);
       }
     }

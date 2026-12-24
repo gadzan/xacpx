@@ -164,15 +164,15 @@ describe("PluginsPanel", () => {
 
   it("marks official built-ins and hides their destructive actions", async () => {
     const { store } = setup([
-      manifest({ id: "plugin-router", name: "Router" }),
+      manifest({ id: "plugin-bots", name: "Bots" }),
       manifest({ id: "acme", name: "Acme Review" }),
     ]);
     const wrapper = mount(PluginsPanel, { props: { store, instanceId: "i1" } });
     await flushPromises();
 
-    expect(wrapper.get('[data-test="plugin-card-plugin-router"] [data-test="plugin-builtin-badge"]').text()).toBe("Built-in");
-    expect(wrapper.find('[data-test="plugin-reload-plugin-router"]').exists()).toBe(false);
-    expect(wrapper.find('[data-test="plugin-uninstall-plugin-router"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="plugin-card-plugin-bots"] [data-test="plugin-builtin-badge"]').text()).toBe("Built-in");
+    expect(wrapper.find('[data-test="plugin-reload-plugin-bots"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="plugin-uninstall-plugin-bots"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="plugin-builtin-badge"]').text()).toBe("Built-in");
     expect(wrapper.find('[data-test="plugin-reload-acme"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="plugin-uninstall-acme"]').exists()).toBe(true);

@@ -24,7 +24,7 @@ import {
   BUILTIN_PLUGIN_STATE_FILE,
   persistBuiltinPluginEnabled,
 } from "./bot-lego/index.js";
-import { OFFICIAL_PLUGIN_IDS } from "./official-ids.js";
+import { LEGACY_OFFICIAL_PLUGIN_IDS, OFFICIAL_PLUGIN_IDS } from "./official-ids.js";
 
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const ASSET_EXTENSIONS = new Set([
@@ -575,7 +575,7 @@ export const pluginMarket: KernelPlugin<PluginMarketPluginOptions> = async (ctx,
   };
 
   const assertNotBuiltin = (pluginId: string): void => {
-    if (OFFICIAL_PLUGIN_IDS.has(pluginId)) {
+    if (OFFICIAL_PLUGIN_IDS.has(pluginId) || LEGACY_OFFICIAL_PLUGIN_IDS.has(pluginId)) {
       throw new RpcError("builtin-plugin-protected", `plugin ${pluginId} is a reserved official plugin id and cannot be installed or uninstalled through the market`);
     }
   };

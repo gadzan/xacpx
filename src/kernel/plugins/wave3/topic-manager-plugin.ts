@@ -85,7 +85,7 @@ function pendingApprovalCounts(db: DbService, instanceId: string): Map<string, n
 }
 
 async function attachmentCount(options: TopicManagerPluginOptions, threadId: string): Promise<number> {
-  const root = join(pluginStorageDir(options, "plugin-attachments"), "threads", threadId);
+  const root = join(pluginStorageDir(options, "plugin-files"), "threads", threadId);
   try {
     return (await readdir(root)).filter((entry) => entry.endsWith(".json")).length;
   } catch {

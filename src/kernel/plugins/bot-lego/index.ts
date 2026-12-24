@@ -9,7 +9,7 @@ import { pluginRouter } from "./router.js";
 import { pluginTopic } from "./topic.js";
 import { SCHEDULER_PLUGIN_ID } from "../scheduler-plugin.js";
 
-export { BUILTIN_PLUGIN_STATE_FILE, loadBuiltinPluginState, persistBuiltinPluginEnabled } from "./state.js";
+export { BUILTIN_PLUGIN_STATE_FILE, loadBuiltinPluginState, loadBuiltinPluginStateSnapshot, persistBuiltinPluginEnabled } from "./state.js";
 export {
   BOT_CAPABILITIES_PLUGIN_ID,
   GROUP_PLUGIN_ID,

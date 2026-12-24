@@ -44,7 +44,7 @@ test("attachments upload and read bytes inside one thread with traversal and siz
       sizeBytes: png.byteLength,
       kind: "image",
     });
-    expect(uploaded.filePath.startsWith(join(root, "plugin-data", "plugin-attachments", "threads", threadId))).toBe(true);
+    expect(uploaded.filePath.startsWith(join(root, "plugin-data", "plugin-files", "threads", threadId))).toBe(true);
     expect(existsSync(uploaded.filePath)).toBe(true);
 
     const read = await boot.rpc.dispatch("plugin.attachments.read", {
@@ -53,7 +53,7 @@ test("attachments upload and read bytes inside one thread with traversal and siz
     expect(Buffer.from(read.contentBase64, "base64")).toEqual(png);
     expect(read).toMatchObject({ size: png.byteLength, filename: "photo.png" });
 
-    const storageRoot = join(root, "plugin-data", "plugin-attachments");
+    const storageRoot = join(root, "plugin-data", "plugin-files");
     const traversalName = await boot.rpc.dispatch("plugin.attachments.upload", {
       instanceId: INSTANCE,
       threadId,

@@ -344,3 +344,43 @@ The rollback banner offers two actions: restore the built-in Web Shell permanent
 - For Relay, verify the selected instance belongs to the current account and is online.
 - Treat uploaded bundles and local shell directories as application source; back them up separately from xacpx state.
 - If a shell is unusable, use the CLI reset path before editing state files by hand.
+
+## Assemble an official workbench from scratch (Wave 4A)
+
+The official preset is 11 capability domains (`officialWorkbenchPreset`). A
+host boots exactly the domains it wants; RPC names and `plugins.set`
+semantics are unchanged by the selection.
+
+Backend (daemon side) — `bootXacpxKernel({ officialPlugins })`:
+
+```ts
+// Full official preset (default when omitted):
+await bootXacpxKernel({ officialPlugins: "official" });
+// Minimal empty shell: kernel primitives only (threads/turns/chat):
+await bootXacpxKernel({ officialPlugins: "minimal" });
+// A subset of the 11 domains:
+await bootXacpxKernel({
+  officialPlugins: ["plugin-files", "plugin-team", "plugin-bots"],
+});
+```
+
+Frontend (browser side) — `createWorkbench({ plugins })`:
+
+```ts
+import { createWorkbench } from "@ganglion/xacpx-web/thread/client";
+
+// Omitted plugins = the full official preset (today's default workbench):
+const workbench = createWorkbench();
+// [] = the minimal shell: no plugin-bound surfaces render at all.
+const shell = createWorkbench({ plugins: [] });
+// Subset = only those domains; unknown ids throw instead of vanishing.
+const custom = createWorkbench({ plugins: ["plugin-team", "plugin-files"] });
+```
+
+The 11 domain ids are `plugin-files`, `plugin-terminal`, `plugin-desktop`,
+`plugin-workspaces`, `plugin-remote`, `plugin-team`, `plugin-agent-net`,
+`plugin-remote-control`, `plugin-usage`, `plugin-scheduler`, and
+`plugin-bots`. The 33 pre-Wave-4A fragment ids no longer register; a
+fragment that was disabled before the upgrade keeps its domain disabled
+(`inheritedDisabled` on the manifest, with a one-line hint in the plugin
+list) until the domain is enabled as a whole.

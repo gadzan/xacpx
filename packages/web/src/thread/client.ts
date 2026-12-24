@@ -74,3 +74,58 @@ export function createBrowserThreadClient(
 ): ThreadClient {
   return createThreadClient(createBrowserThreadTransport(options));
 }
+
+/**
+ * Wave 4A (ARCH-004 section 4.2): the public workbench entry. `plugins`
+ * selects which official capability domains the host instance should run:
+ * omitted boots the full official preset (today's default), `[]` boots the
+ * minimal shell (kernel primitives only), and a list registers exactly
+ * those domain ids. Unknown ids fail loudly here instead of silently
+ * vanishing (CR-016 P3-2) -- check `OFFICIAL_DOMAIN_IDS` for the vocabulary.
+ * Selection is a boot-time, host-side assembly choice: the running
+ * instance still answers `plugins.list` with its real manifest, and the
+ * UI gates purely on that manifest (`plugin-gate.ts`), so this entry only
+ * forwards the selection to transports that honour it.
+ */
+export interface CreateWorkbenchOptions extends BrowserThreadTransportOptions {
+  plugins?: readonly string[];
+}
+
+export const OFFICIAL_DOMAIN_IDS_FRONTEND: readonly string[] = [
+  "plugin-files",
+  "plugin-terminal",
+  "plugin-desktop",
+  "plugin-workspaces",
+  "plugin-remote",
+  "plugin-team",
+  "plugin-agent-net",
+  "plugin-remote-control",
+  "plugin-usage",
+  "plugin-scheduler",
+  "plugin-bots",
+];
+
+export function createWorkbench(options: CreateWorkbenchOptions = {}): ThreadClient & {
+  readonly transport: ThreadTransport;
+  readonly selectedPlugins: readonly string[];
+} {
+  const { plugins, ...transportOptions } = options;
+  let selectedPlugins: readonly string[];
+  if (plugins === undefined) {
+    selectedPlugins = OFFICIAL_DOMAIN_IDS_FRONTEND;
+  } else {
+    const known = new Set(OFFICIAL_DOMAIN_IDS_FRONTEND);
+    const unknown = plugins.filter((id) => !known.has(id));
+    if (unknown.length > 0) {
+      throw new Error(
+        `createWorkbench: unknown official plugin domain(s): ${unknown.join(", ")} (expected one of: ${OFFICIAL_DOMAIN_IDS_FRONTEND.join(", ")})`,
+      );
+    }
+    selectedPlugins = [...plugins];
+  }
+  const transport = createBrowserThreadTransport(transportOptions);
+  return Object.assign(createThreadClient(transport), {
+    transport,
+    selectedPlugins,
+  });
+}

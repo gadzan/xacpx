@@ -81,7 +81,7 @@ describe("PluginsPanel Cindy-grade overview", () => {
       manifest({ id: "acme", name: "Acme Review" }),
       manifest({ id: "beta", name: "Beta Notes", enabled: false }),
       manifest({ id: "gamma", name: "Gamma Broken", loadError: "Cannot load entry point" }),
-      manifest({ id: "plugin-router", name: "Router" }),
+      manifest({ id: "plugin-bots", name: "Bots" }),
     ]);
 
     expect(wrapper.get(select("plugin-filter-all")).text()).toContain("4");
@@ -89,7 +89,7 @@ describe("PluginsPanel Cindy-grade overview", () => {
     expect(wrapper.get(select("plugin-filter-disabled")).text()).toContain("1");
     expect(wrapper.get(select("plugin-filter-error")).text()).toContain("1");
     expect(wrapper.get(select("plugin-group-error")).text()).toContain("Gamma Broken");
-    expect(wrapper.get(select("plugin-group-enabled")).text()).toContain("Router");
+    expect(wrapper.get(select("plugin-group-enabled")).text()).toContain("Bots");
 
     await wrapper.get(select("plugin-filter-error")).trigger("click");
     expect(wrapper.find(select("plugin-card-acme")).exists()).toBe(false);

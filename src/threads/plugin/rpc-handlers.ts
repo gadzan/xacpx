@@ -671,7 +671,7 @@ export class ThreadRpcHandlers {
       })),
       threadId: thread.id,
       workspaceCwd: ws.path,
-      managedRoot: (this.deps.ctx.get("plugins", false) as { storageDir(id: string): string } | undefined)?.storageDir("plugin-attachments"),
+      managedRoot: (this.deps.ctx.get("plugins", false) as { storageDir(id: string): string } | undefined)?.storageDir("plugin-files"),
     });
   }
   private async cancelTurn(input: CoreRpcInput<"turns.cancel">): Promise<CoreRpcOutput<"turns.cancel">> {
