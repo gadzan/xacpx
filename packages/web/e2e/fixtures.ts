@@ -120,6 +120,8 @@ export interface MockHub {
   assetRequests: string[];
   handle(name: string, input: Record<string, unknown>): unknown;
   enablePlugin(id: string): void;
+  /** Flip a plugin's backend state like another client would, then broadcast it. */
+  setPluginEnabled(id: string, enabled: boolean): void;
   emitPluginChanged(id: string): void;
   emitThread(threadId: string, kind: string, payload: unknown, extra?: { turnId?: string; createdAt?: string }): void;
   emitInteraction(threadId: string, kind?: Interaction["kind"]): void;
@@ -765,6 +767,8 @@ export const test = base.extend<{ hub: MockHub }>({
           if (!plugin) throw new Error("plugin not found");
           plugin.enabled = input.enabled === true;
           plugin.revision += 1;
+          const frame = { type: "plugin.changed", pluginId: plugin.id, enabled: plugin.enabled, revision: plugin.revision };
+          for (const socket of sockets) socket.send(JSON.stringify(frame));
           return { plugin };
         }
         case "plugin.market.catalog":
@@ -1088,6 +1092,14 @@ export const test = base.extend<{ hub: MockHub }>({
         if (!plugin) throw new Error(`unknown plugin ${id}`);
         plugin.enabled = true;
         plugin.revision += 1;
+      },
+      setPluginEnabled(id, enabled) {
+        const plugin = plugins.find((entry) => entry.id === id);
+        if (!plugin) throw new Error(`unknown plugin ${id}`);
+        plugin.enabled = enabled;
+        plugin.revision += 1;
+        const frame = { type: "plugin.changed", pluginId: id, enabled: plugin.enabled, revision: plugin.revision };
+        for (const socket of sockets) socket.send(JSON.stringify(frame));
       },
       emitPluginChanged(id) {
         const plugin = plugins.find((entry) => entry.id === id);

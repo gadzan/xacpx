@@ -698,6 +698,12 @@ watch(() => auth.account?.username, () => {
 const pluginsRelay = computed(() => runtime.config.hostMode === "relay");
 
 onMounted(async () => {
+  // A cold direct-local settings page has no mounted workbench to subscribe
+  // the realtime socket, so an external `plugin.changed` frame would land
+  // nowhere and the machine cards would keep serving the catalogue loaded
+  // above until a refresh. Open the one existing subscription (idempotent;
+  // the workbench subscribes through its own pane/list paths as before).
+  threadStore.ensureRealtime();
   await runtime.ensure().catch(() => undefined);
   void loadInstances();
   void loadVersion();
@@ -710,6 +716,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  threadStore.releaseRealtimeIfIdle();
   disposed = true;
   relayEpoch += 1;
   relayAutoEpoch += 1;

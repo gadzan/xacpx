@@ -231,6 +231,39 @@ test("relay expanded card bodies follow the picked machine, including a switch w
   expect(pluginCalls(calls).filter((call) => call.scope === "hub")).toEqual([]);
 });
 
+test("a cold local /settings hot-syncs an external plugin toggle without a refresh", async ({ page, hub }) => {
+  test.skip(isMobile(), "desktop settings");
+  const agentNetProbes = () => hub.calls.filter((call) => call.name.startsWith("plugin.agent_net.")).length;
+
+  // Cold direct entry: no workbench was ever mounted on this page, so nothing
+  // has subscribed the realtime socket yet. The catalogue still lands first
+  // and the three cards appear.
+  await page.goto("/settings", { waitUntil: "domcontentloaded" });
+  await page.getByTestId("settings-nav-machines").click();
+  await expect(page.getByTestId("settings-section-agent-net-toggle")).toBeVisible();
+  await expect.poll(() => agentNetProbes()).toBeGreaterThan(0);
+
+  // Another client turns the block off: the card leaves at once on this page
+  // (no refresh) and the summary probes go quiet with it.
+  hub.setPluginEnabled("plugin-agent-net", false);
+  await expect(page.getByTestId("settings-section-agent-net-toggle")).toHaveCount(0);
+  const probesAfterOff = agentNetProbes();
+  await page.waitForTimeout(1500);
+  expect(agentNetProbes()).toBe(probesAfterOff);
+
+  // Turning it back on restores the card and its probes on the same page.
+  hub.setPluginEnabled("plugin-agent-net", true);
+  await expect(page.getByTestId("settings-section-agent-net-toggle")).toBeVisible();
+  await expect.poll(() => agentNetProbes()).toBeGreaterThan(probesAfterOff);
+
+  // The same-page toggle still works after the external round-trip.
+  await page.getByTestId("settings-nav-plugins").click();
+  await page.getByTestId("plugin-toggle-plugin-agent-net").click();
+  await expect.poll(() => hub.calls.some((call) => call.name === "plugins.set" && call.input.pluginId === "plugin-agent-net" && call.input.enabled === false)).toBe(true);
+  await page.getByTestId("settings-nav-machines").click();
+  await expect(page.getByTestId("settings-section-agent-net-toggle")).toHaveCount(0);
+});
+
 test("a local /settings waits for the directory before probing", async ({ page }) => {
   test.skip(isMobile(), "desktop settings");
   const events: string[] = [];

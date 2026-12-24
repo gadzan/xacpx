@@ -643,6 +643,33 @@ export function createThreadEngine(client: ThreadClient) {
     unsubscribeUnauthorized = client.onUnauthorized(() => { data.authRequired = true; });
   }
 
+  /**
+   * Start the one realtime subscription without a pane. A cold direct-local
+   * `/settings` page lands here through its catalogue request: panes are what
+   * normally open the socket, and without them a `plugin.changed` frame from
+   * another client has nowhere to land, so the machine cards keep serving the
+   * catalogue they loaded with until a refresh. Idempotent via ensureSubscription.
+   */
+  function ensureRealtime(): void {
+    ensureSubscription();
+  }
+
+  /**
+   * Release the shared subscription when nobody else is listening. A cold
+   * settings page opens it on mount (above); on unmount it must not leave a
+   * reconnect timer (or a socket) behind. With a workbench mounted, panes
+   * and hosts hold `eventListeners`, so this is a no-op there.
+   */
+  function releaseRealtimeIfIdle(): void {
+    if (eventListeners.size > 0) return;
+    unsubscribe?.();
+    unsubscribe = null;
+    unsubscribeReconnect?.();
+    unsubscribeReconnect = null;
+    unsubscribeUnauthorized?.();
+    unsubscribeUnauthorized = null;
+  }
+
   function pane(scope: ThreadScope): ThreadPaneState | undefined {
     return data.panes[scopeKey(scope)];
   }
@@ -1506,14 +1533,14 @@ export function createThreadEngine(client: ThreadClient) {
         enabled: event.enabled,
         revision: event.revision,
       };
-      const pluginIndex = data.plugins.findIndex((plugin) => plugin.id === event.pluginId);
-      if (pluginIndex >= 0) {
-        data.plugins[pluginIndex] = {
-          ...data.plugins[pluginIndex]!,
-          enabled: event.enabled,
-          revision: event.revision,
-        };
-      }
+      // `data` is shallowReactive: replacing the array (not mutating an
+      // element in place) is what re-runs consumers reading `data.plugins`
+      // (machine cards, the app-level built-in gate) — a cold settings page
+      // with no workbench pane mounted depends on this to drop or restore
+      // the card without a refresh.
+      data.plugins = data.plugins.map((plugin) => plugin.id === event.pluginId
+        ? { ...plugin, enabled: event.enabled, revision: event.revision }
+        : plugin);
       // Direct-local: refresh the hot catalogs of the instances this
       // browser serves (normally the one local instance), including an
       // instance whose first catalog fetch is still in flight (its
@@ -2666,6 +2693,11 @@ export function createThreadEngine(client: ThreadClient) {
    * schema rejects it.
    */
   async function listPlugins(routing?: RpcRouting): Promise<PluginManifest[]> {
+    // The catalogue only stays true on the existing connection: subscribe
+    // here so a directory fetched without any pane (cold /settings) still
+    // receives the `plugin.changed` frames that keep it current. Relay
+    // attribution and scoping in `ingest` are untouched.
+    ensureSubscription();
     const account = accountEpoch;
     const result = routing
       ? await pluginRpc<{ plugins: PluginManifest[] }>(client, "plugins.list", {}, routing)
@@ -2961,6 +2993,8 @@ export function createThreadEngine(client: ThreadClient) {
     mutateInstanceWorkspace,
     mutateWorkspace,
     listPlugins,
+    ensureRealtime,
+    releaseRealtimeIfIdle,
     setPlugin,
     pluginsForInstance,
     pluginRegistryFor,
