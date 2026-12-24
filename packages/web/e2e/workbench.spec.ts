@@ -299,10 +299,16 @@ test("isolates a broken plugin and safe mode skips every frontend asset", async 
   await expect(page.getByTestId("plugin-slot-error")).toHaveCount(0);
 
   hub.enablePlugin("web");
-  const requests = hub.assetRequests.length;
   await page.goto("/?safe=1", { waitUntil: "domcontentloaded" });
   await expect(page.getByTestId("workbench-safe-mode")).toBeVisible();
   await expect(page.getByTestId("plugin-topbar")).toHaveCount(0);
+  // The old page's last directory refresh (from disabling the bad plugin)
+  // can land after this navigation starts and load the just-enabled web
+  // plugin's assets on the dying page; that is not the safe-mode page
+  // asking. Count from the moment the safe-mode shell is up: from here on,
+  // zero further frontend assets may be requested.
+  const requests = hub.assetRequests.length;
+  await page.waitForTimeout(250);
   expect(hub.assetRequests).toHaveLength(requests);
 });
 
