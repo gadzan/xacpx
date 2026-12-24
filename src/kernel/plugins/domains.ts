@@ -226,4 +226,3 @@ export function buildOfficialDomainDefinitions(
   }
   return definitions;
 }
-
