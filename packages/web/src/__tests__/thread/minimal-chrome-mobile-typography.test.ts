@@ -12,7 +12,14 @@ import { adapterFor } from "../../thread/kind-adapters";
 import { PLUGIN_UI_HOST_KEY, PluginUIHost, type WorkbenchState } from "../../thread/plugin-ui";
 import { quickActionActivations } from "../../thread/workbench-quick-actions";
 import { createThreadEngine } from "../../thread/store";
-import { makeEvent, makeRuntimeStatus, makeThread, makeWorkspace, fakeClient } from "./helpers";
+import {
+  fakeClient,
+  makeEvent,
+  makeRuntimeStatus,
+  makeThread,
+  makeWorkspace,
+  officialPluginManifests,
+} from "./helpers";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const rootSource = (path: string) => readFileSync(join(HERE, "../..", path), "utf8");
@@ -430,7 +437,7 @@ function mobileStore() {
     "threads.get": () => ({ thread }),
     "threads.timeline.get": () => ({ events: [], hasMore: false, clearEpoch: 0, revision: 1 }),
     "workspaces.list": () => ({ workspaces: [makeWorkspace()] }),
-    "plugins.list": () => ({ plugins: [] }),
+    "plugins.list": () => ({ plugins: officialPluginManifests() }),
   });
   return createThreadEngine(fake.client);
 }

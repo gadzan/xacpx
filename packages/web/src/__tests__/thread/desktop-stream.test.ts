@@ -52,7 +52,13 @@ import {
 } from "../../lib/desktop-stream";
 import { desktopEntryDecision } from "../../lib/desktop-entry";
 import { loadDesktopEntry, resetDesktopEntryCache } from "../../lib/desktop-stream-capability";
-import { fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
+import {
+  fakeClient,
+  makeRuntimeStatus,
+  makeThread,
+  makeWorkspace,
+  officialPluginManifests,
+} from "./helpers";
 
 const scope = { instanceId: "i1", threadId: "t1" };
 
@@ -636,7 +642,7 @@ describe("desktop entry gating", () => {
       "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1")] }),
       "threads.list": () => ({ items: [makeThread({ id: "t1", title: "Ship" })] }),
       "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
-      "plugins.list": () => ({ plugins: [] }),
+      "plugins.list": () => ({ plugins: officialPluginManifests() }),
       ...handlers,
     });
     const store = createThreadEngine(fake.client);

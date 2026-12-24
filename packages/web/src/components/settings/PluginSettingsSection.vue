@@ -120,27 +120,19 @@ const machineGroups = computed<SelectGroup[]>(() => [{
 let shownFor = "";
 // Settings is on its own route, separate from the Workbench tool surface:
 // a late A reply landing after the reader returned to a B workbench must
-// never become a writer of B's surface. The scoped path below therefore
-// takes results through the store's plain routed rpc() (same RPC names,
-// same envelope) and keeps only this section's own rows — it deliberately
-// does not rely on where the store keeps routed replies internally; the
-// unscoped local path keeps the store helpers, single-daemon behaviour
-// included. Workbench's own multi-instance sharing is a
-// pre-existing separate issue and is not touched here.
+// never become a writer of B's surface. A routed reply therefore lands in its
+// own instance's directory cell (the store keeps one per machine, keyed by the
+// routing envelope) and this section keeps only its own rows — a late A reply
+// cannot touch B's rows or B's cell. Going through the store helpers is also
+// what tells the machine cards' gate that this machine has answered.
 const localPlugins = ref<PluginManifest[]>([]);
 
-async function scopedList(routing: RpcRouting): Promise<PluginManifest[]> {
-  const result = await props.store.rpc<{ plugins: PluginManifest[] }>("plugins.list", {}, routing);
-  return result.plugins as PluginManifest[];
+function scopedList(routing: RpcRouting): Promise<PluginManifest[]> {
+  return props.store.listPlugins(routing);
 }
 
-async function scopedSet(pluginId: string, enabled: boolean, routing: RpcRouting): Promise<PluginManifest> {
-  const result = await props.store.rpc<{ plugin: PluginManifest }>(
-    "plugins.set",
-    { pluginId, enabled },
-    routing,
-  );
-  return result.plugin;
+function scopedSet(pluginId: string, enabled: boolean, routing: RpcRouting): Promise<PluginManifest> {
+  return props.store.setPlugin(pluginId, enabled, undefined, routing);
 }
 // The picker lives inside this section so the choice and the list/toggles can
 // never disagree: changing it clears the old machine's rows immediately and

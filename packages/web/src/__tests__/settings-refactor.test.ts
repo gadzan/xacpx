@@ -16,6 +16,7 @@ import {
 import { fakeClient, deferred } from "./thread/helpers";
 import { createThreadEngine } from "../thread/store";
 import PluginsPanel from "../thread/PluginsPanel.vue";
+import { officialPluginManifests } from "./thread/helpers";
 
 vi.mock("../lib/use-confirm", () => ({ confirm: vi.fn(async () => true) }));
 vi.mock("../lib/session-tail-cache", async (importOriginal) => ({
@@ -521,6 +522,7 @@ describe("SettingsView refactor", () => {
 
 describe("machine settings folding", () => {
   async function mountMachineSettings() {
+    pluginsAnswer = officialPluginManifests();
     const host = makeHost((ui) => {
       ui.registerSettingsSection({
         id: "agent-net",
@@ -551,6 +553,17 @@ describe("machine settings folding", () => {
     });
     await host.refresh();
     const { wrapper } = await mountSettings(host);
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    await flushPromises();
+    // This suite's host is a relay: the cards follow the machine the reader
+    // picks with the page's own picker, never a guessed one.
+    await wrapper.get('[data-test="settings-nav-plugins"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="plugins-machine-select"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-value="studio"]').trigger("mousedown");
+    await flushPromises();
     await flushPromises();
     await wrapper.vm.$nextTick();
     await flushPromises();

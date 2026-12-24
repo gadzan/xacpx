@@ -18,11 +18,8 @@ import { PluginUIHost, PLUGIN_UI_HOST_KEY, ensureSharedPluginUIHost, type Workbe
 import { applyHostMetadata } from "./host-metadata";
 import ThreadTerminal from "./ThreadTerminal.vue";
 import ThreadDesktop from "./ThreadDesktop.vue";
-import FilesPanel from "../components/FilesPanel.vue";
 import ReviewTabBody from "./right-sidebar/tabs/ReviewTabBody.vue";
-import BackgroundTasksTabBody from "./right-sidebar/tabs/BackgroundTasksTabBody.vue";
 import SideChatTabBody from "./right-sidebar/tabs/SideChatTabBody.vue";
-import TeamMemberTabBody from "./right-sidebar/tabs/TeamMemberTabBody.vue";
 import TeamMemberStatusIcon from "./right-sidebar/TeamMemberStatusIcon.vue";
 import BotAvatar from "../components/BotAvatar.vue";
 import TeamPartnerPicker from "./right-sidebar/tabs/TeamPartnerPicker.vue";
@@ -43,6 +40,8 @@ import {
   closeRightSidebarTab,
   deleteRightSidebarSession,
   getTabKind,
+  listAllTabKinds,
+  rightSidebarBodyFor,
   patchRightSidebarTabState,
   reorderRightSidebarTabs,
   rightSidebarSession,
@@ -123,6 +122,7 @@ import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 import { createXacpxClient } from "../sdk/xacpx-client";
 import { applyPwaUpdate, pwaUpdateReady } from "../lib/pwa-update";
 import { loadDesktopEntry, desktopEntryVisible } from "../lib/desktop-stream-capability";
+import { isPluginCapabilityEnabled, PLUGIN_ID, type PluginRegistrySnapshot } from "./plugin-gate";
 import type { DesktopEntryDecision } from "../lib/desktop-entry";
 import ConnectionBadge from "../components/ConnectionBadge.vue";
 import MobileConnStrip from "../components/MobileConnStrip.vue";
@@ -955,21 +955,59 @@ watch(isMobile, (mobile) => {
   }
 });
 
-const rsbActiveTabId = computed(() => {
-  const active = rsbSession.value.activeTabId;
-  if (active && scopeTabs.value.some((tab) => tab.id === active)) return active;
-  return scopeTabs.value[0]?.id ?? null;
-});
-const activeRsbTab = computed(() => rsbTabs.value.find((tab) => tab.id === rsbActiveTabId.value) ?? null);
-const rsbOpen = computed(() => !isMobile.value && rsbSession.value.open);
-const rsbMaximized = computed(() => rsbOpen.value && rsbSession.value.maximized);
-const rsbWidth = computed(() => clampRightSidebarWidth(rsbSession.value.width, rightSidebarViewport.value));
+/* -------------------------------------------------------------------------
+ * Plugin gate. Every plugin-bound surface asks `pluginOn`; the registry stays
+ * permissive until this instance has answered `plugins.list` once, so the first
+ * frame never flashes built-in UI away and a failed refresh keeps the previous
+ * frame instead of unmounting everything.
+ * ---------------------------------------------------------------------- */
+const pluginRegistry = computed<PluginRegistrySnapshot>(() => (
+  store.pluginRegistryFor(activeScope.value?.instanceId ?? null)
+));
+/** True when this surface's owning plugin is usable; `undefined` means a kernel surface. */
+function pluginOn(pluginId: string | undefined): boolean {
+  return isPluginCapabilityEnabled(pluginRegistry.value, pluginId);
+}
+/** Kinds whose plugin is off: they leave the add menu and their open tabs are
+ *  truly unmounted (not merely hidden), so their subscriptions are released. */
+const gatedRsbKinds = computed<RightSidebarTabKind[]>(() => listAllTabKinds()
+  .filter((meta) => !pluginOn(meta.pluginId))
+  .map((meta) => meta.kind));
+const teamPluginOn = computed(() => pluginOn(PLUGIN_ID.team));
+const filesPluginOn = computed(() => pluginOn(PLUGIN_ID.files));
+const terminalPluginOn = computed(() => pluginOn(PLUGIN_ID.terminal));
+const desktopPluginOn = computed(() => pluginOn(PLUGIN_ID.desktop));
+const remotePluginOn = computed(() => pluginOn(PLUGIN_ID.remote));
+const schedulerPluginOn = computed(() => pluginOn(PLUGIN_ID.scheduler));
 function openRightSidebarPanel(): void {
   setRightSidebarOpen(rsbKey.value, true);
 }
 function collapseRightSidebarPanel(): void {
   setRightSidebarOpen(rsbKey.value, false);
 }
+
+/** Kinds that may actually render right now: a gated kind's tab is unmounted
+ *  but its stored row survives, so re-enabling the plugin restores it in place. */
+const rsbVisibleTabs = computed(() => (gatedRsbKinds.value.length === 0
+  ? rsbTabs.value
+  : rsbTabs.value.filter((tab) => !gatedRsbKinds.value.includes(tab.kind))));
+const rsbHasUsableKind = computed(() => listAllTabKinds().some((meta) => pluginOn(meta.pluginId)));
+/** Live terminal views that may render right now. A disabled `plugin-terminal`
+ *  leaves no DOM: dropping the entries unmounts each `ThreadTerminal` (its PTY
+ *  subscription and ResizeObserver go with it) instead of v-show hiding it. */
+const visibleLiveTerminals = computed(() => (terminalPluginOn.value ? liveTerminals.value : []));
+
+const rsbActiveTabId = computed(() => {
+  const active = rsbSession.value.activeTabId;
+  // A gated tab is not rendered, so it can never be the active one: falling
+  // through to the next visible tab is what puts the reader on a real surface.
+  if (active && rsbVisibleTabs.value.some((tab) => tab.id === active)) return active;
+  return rsbVisibleTabs.value[0]?.id ?? null;
+});
+const activeRsbTab = computed(() => rsbVisibleTabs.value.find((tab) => tab.id === rsbActiveTabId.value) ?? null);
+const rsbOpen = computed(() => !isMobile.value && rsbSession.value.open);
+const rsbMaximized = computed(() => rsbOpen.value && rsbSession.value.maximized);
+const rsbWidth = computed(() => clampRightSidebarWidth(rsbSession.value.width, rightSidebarViewport.value));
 
 /** A collapsed panel no longer contains a focusable control; keep focus on its topbar trigger. */
 function focusRightSidebarToggleAfterCollapse(): void {
@@ -997,7 +1035,8 @@ function focusRightSidebarAfterMemberRemoval(): void {
     document.querySelector<HTMLElement>('[data-test="right-sidebar-add"]')?.focus({ preventScroll: true });
   });
 }
-const filesTabOpen = computed(() => rsbOpen.value && scopeTabs.value.some((tab) => tab.kind === "file-browser"));
+const filesTabOpen = computed(() => filesPluginOn.value && rsbOpen.value
+  && scopeTabs.value.some((tab) => tab.kind === "file-browser"));
 
 /** A terminal tab is owned only when its state names a consistent conversation. */
 function terminalTabOwner(tab: RightSidebarTabState): { key: string; scope: ThreadScope } | null {
@@ -1041,7 +1080,7 @@ function openTerminalFor(scope: ThreadScope): void {
  *  gets a mounted `ThreadTerminal`; restored conversations do not open PTYs. */
 watch(
   () => {
-    if (isMobile.value || !rsbOpen.value) return null;
+    if (isMobile.value || !rsbOpen.value || !terminalPluginOn.value) return null;
     const tab = activeRsbTab.value;
     if (!tab) return null;
     const owner = terminalTabOwner(tab);
@@ -1111,17 +1150,19 @@ function toggleRightSidebar(): void {
     return;
   }
   const activeScopeId = rsbSession.value.activeTabId;
-  if (activeScopeId && scopeTabs.value.some((tab) => tab.id === activeScopeId)) {
+  if (activeScopeId && rsbVisibleTabs.value.some((tab) => tab.id === activeScopeId)) {
     openRightSidebarPanel();
     return;
   }
-  const firstScopeTab = scopeTabs.value[0];
+  const firstScopeTab = rsbVisibleTabs.value[0];
   if (firstScopeTab) {
     activateRightSidebarTab(rsbKey.value, firstScopeTab.id);
     openRightSidebarPanel();
     return;
   }
-  addOrFocusSingletonTab(rsbKey.value, "file-browser");
+  // A gated kind must not be opened just because its plugin is off: only a
+  // kind that can render is a valid empty-sidebar entry point.
+  if (filesPluginOn.value) addOrFocusSingletonTab(rsbKey.value, "file-browser");
   openRightSidebarPanel();
 }
 
@@ -1316,36 +1357,43 @@ const teamMemberStatus = computed<Record<string, TeamMemberState>>(() => {
   for (const entry of teamDerived.value.members) map[memberKey(entry.member)] = entry.state;
   return map;
 });
-const teamMemberTabsInfo = computed<TeamMemberTabInfo[]>(() => teamMembers.value.map((member) => {
-  const executionInstanceId = teamMemberInstanceId(member);
-  const scope = { instanceId: executionInstanceId, threadId: member.memberThreadId };
-  const pane = store.pane(scope);
-  const thread = pane?.thread ?? null;
-  const driver = thread
-    ? (thread.switchTarget?.agent ?? thread.executionDriver ?? store.driverForThread(thread, executionInstanceId))
-    : null;
-  const multi = isTeamMultiMachine(store, teamLeadScope.value?.instanceId ?? member.instanceId);
-  const choice = multi && executionInstanceId !== member.instanceId
-    ? teamMachineChoice(store, teamLeadScope.value?.instanceId ?? member.instanceId, executionInstanceId, activeLocale.value)
-    : undefined;
-  return {
-    instanceId: executionInstanceId,
-    teamInstanceId: member.instanceId,
-    leadThreadId: member.leadThreadId,
-    memberThreadId: member.memberThreadId,
-    kind: member.kind,
-    label: member.label,
-    status: teamMemberStatus.value[memberKey(member)] ?? "idle",
-    ...(thread ? { avatar: teamAvatarForThread(thread, pane?.events ?? []) } : {}),
-    ...(driver ? { driver } : {}),
-    ...(multi && executionInstanceId !== member.instanceId
-      ? {
-          machineName: machineDisplayName(choice, executionInstanceId, activeLocale.value),
-          machineOnline: choice?.online === true,
-        }
-      : {}),
-  };
-}));
+const teamMemberTabsInfo = computed<TeamMemberTabInfo[]>(() => {
+  // With plugin-team off there are no member tabs, so the tab bar must not
+  // offer member rows, hidden-member reopen entries or a "save team" action:
+  // an entry that cannot do anything is worse than no entry.
+  if (!teamPluginOn.value) return [];
+  return teamMembers.value.map((member) => {
+    const executionInstanceId = teamMemberInstanceId(member);
+    const scope = { instanceId: executionInstanceId, threadId: member.memberThreadId };
+    const pane = store.pane(scope);
+    const thread = pane?.thread ?? null;
+    const driver = thread
+      ? (thread.switchTarget?.agent ?? thread.executionDriver ?? store.driverForThread(thread, executionInstanceId))
+      : null;
+    const multi = isTeamMultiMachine(store, teamLeadScope.value?.instanceId ?? member.instanceId);
+    const choice = multi && executionInstanceId !== member.instanceId
+      ? teamMachineChoice(store, teamLeadScope.value?.instanceId ?? member.instanceId, executionInstanceId, activeLocale.value)
+      : undefined;
+    return {
+      instanceId: executionInstanceId,
+      teamInstanceId: member.instanceId,
+      leadThreadId: member.leadThreadId,
+      memberThreadId: member.memberThreadId,
+      kind: member.kind,
+      label: member.label,
+      status: teamMemberStatus.value[memberKey(member)] ?? "idle",
+      ...(thread ? { avatar: teamAvatarForThread(thread, pane?.events ?? []) } : {}),
+      ...(driver ? { driver } : {}),
+      ...(multi && executionInstanceId !== member.instanceId
+        ? {
+            machineName: machineDisplayName(choice, executionInstanceId, activeLocale.value),
+            machineOnline: choice?.online === true,
+          }
+        : {}),
+    };
+  });
+});
+
 const teamAggregate = computed<TeamMemberState>(() => teamDerived.value.aggregate);
 const teamAttentionCount = computed(() => teamMembers.value.filter((member) => {
   const state = teamMemberStatus.value[memberKey(member)];
@@ -1374,7 +1422,8 @@ const savePresetPanelOpen = ref(false);
 const mobileRoleMemberId = ref("");
 const mobileRoleReturnFocus = ref<HTMLElement | null>(null);
 let panelReturnFocus: HTMLElement | null = null;
-const teamMemberTabsVisible = computed(() => rsbTabs.value.some((tab) => tab.kind === "team-member" || tab.kind === "team-host"));
+const teamMemberTabsVisible = computed(() => teamPluginOn.value
+  && rsbTabs.value.some((tab) => tab.kind === "team-member" || tab.kind === "team-host"));
 const mobileTeamLayerOpen = ref(false);
 const mobileTeamView = ref<"member" | "list" | "picker">("list");
 const mobileTeamActiveId = ref("");
@@ -2604,7 +2653,9 @@ const slots = useSlots();
 const desktopStreamDecision = ref<DesktopEntryDecision | null>(null);
 /** A desktop panel is only offered when this conversation (or a host slot) can
  *  actually show one — the menu never lists a control that would do nothing. */
-const desktopAvailable = computed(() => (Boolean(activeScope.value) || Boolean(slots.desktop)) && desktopEntryVisible(desktopStreamDecision.value));
+const desktopAvailable = computed(() => desktopPluginOn.value
+  && (Boolean(activeScope.value) || Boolean(slots.desktop))
+  && desktopEntryVisible(desktopStreamDecision.value));
 
 // One shared probe decides for the menu and the mobile sheet alike: `none`
 // hides the entry on both, `legacy` keeps it (and goes straight to the tunnel).
@@ -2622,10 +2673,108 @@ watch(
   { immediate: true },
 );
 // Plugin UI is per instance: switching conversations on another machine must
-// reload its plugins and never keep the previous instance's registrations.
-watch(() => activeScope.value?.instanceId, () => {
+// reload its plugins and never keep the previous instance's registrations. The
+// confirmed instance is recorded before the refresh so a no-arg gate read (the
+// built-in activation filter, settings cards) follows the switch immediately
+// instead of gating by the machine we just left.
+watch(() => activeScope.value?.instanceId ?? null, (instanceId) => {
+  store.setPluginGateConfirmedInstance(instanceId);
   if (!safeMode && !authGate.value) void pluginHost.refresh();
 });
+// Record the initial confirmed instance without a second refresh: onMounted
+// above already refreshes once.
+store.setPluginGateConfirmedInstance(activeScope.value?.instanceId ?? null);
+/* -------------------------------------------------------------------------
+ * Gate reactions. Turning a plugin off must not leave a surface stranded: an
+ * open tool panel closes back to the conversation, a stranded mobile team layer
+ * closes, and a member tab's main-pane swap returns to the Lead. Nothing here
+ * deletes data: stored tabs and member conversations stay exactly where they
+ * are, so re-enabling the plugin restores the same view in place.
+ * ---------------------------------------------------------------------- */
+function focusConversationAfterGate(): void {
+  void nextTick(() => {
+    const active = document.activeElement;
+    if (active && active !== document.body && !active.closest("#right-sidebar")) return;
+    document.querySelector<HTMLElement>('[data-test="composer-input"], [data-test="thread-composer-input"]')
+      ?.focus({ preventScroll: true });
+  });
+}
+watch(desktopPluginOn, (on) => {
+  if (on) return;
+  if (tool.value !== "desktop") return;
+  tool.value = null;
+  focusConversationAfterGate();
+});
+watch(terminalPluginOn, (on) => {
+  if (on) return;
+  // Every live terminal belongs to this one block. Dropping the entries unmounts
+  // their `ThreadTerminal`, which is what releases the PTY subscription and the
+  // ResizeObserver: a `v-show`-hidden terminal keeps both and can still emit
+  // `terminal.resize` for a zero-size host.
+  dropLiveTerminals(() => true);
+  // The mobile drawer renders this conversation's terminal.
+  if (tool.value !== "terminal") return;
+  tool.value = null;
+  focusConversationAfterGate();
+});
+watch(schedulerPluginOn, (on) => {
+  if (on || !tasksOpen.value) return;
+  tasksOpen.value = false;
+  focusConversationAfterGate();
+});
+watch(filesPluginOn, (on) => {
+  if (on) return;
+  if (filesOpen.value) filesOpen.value = false;
+  // The desktop file tab is unmounted by the gate; mobile's full-screen drawer
+  // is the one thing that has to close explicitly.
+  if (!isMobile.value) return;
+  focusConversationAfterGate();
+});
+watch(teamPluginOn, (on) => {
+  if (on) return;
+  if (newWorkerPanelOpen.value) newWorkerPanelOpen.value = false;
+  if (presetPanelOpen.value) presetPanelOpen.value = false;
+  if (savePresetPanelOpen.value) savePresetPanelOpen.value = false;
+  if (mobileTeamLayerOpen.value) mobileTeamLayerOpen.value = false;
+  // A member occupying the main pane hands it back to the Lead conversation.
+  if (mainSwap.value) swapBackToLead();
+});
+/** A gated tab can only be unmounted while it was the active one: keep the
+ *  reader on a surface that still exists, or collapse to the conversation when
+ *  nothing is left. The stored tab row is never touched, so a re-enable puts the
+ *  same tab back in the same slot. */
+watch([() => gatedRsbKinds.value.join("|"), rsbKey], () => {
+  if (isMobile.value) return;
+  if (!rsbOpen.value) return;
+  const stored = rsbSession.value.activeTabId;
+  if (!stored) return;
+  if (rsbVisibleTabs.value.some((tab) => tab.id === stored)) return;
+  // The nearest surviving tab to the right of the gated one's slot, else the
+  // nearest to the left. Indexing the filtered list with the full-list index
+  // could skip a neighbour when more than one kind is gated at once.
+  const index = rsbTabs.value.findIndex((tab) => tab.id === stored);
+  const visibleIds = new Set(rsbVisibleTabs.value.map((tab) => tab.id));
+  let fallback: RightSidebarTabState | undefined;
+  if (index >= 0) {
+    for (let cursor = index + 1; cursor < rsbTabs.value.length && !fallback; cursor += 1) {
+      if (visibleIds.has(rsbTabs.value[cursor]!.id)) fallback = rsbTabs.value[cursor];
+    }
+    for (let cursor = index - 1; cursor >= 0 && !fallback; cursor -= 1) {
+      if (visibleIds.has(rsbTabs.value[cursor]!.id)) fallback = rsbTabs.value[cursor];
+    }
+  }
+  fallback ??= rsbVisibleTabs.value[0];
+  if (fallback) {
+    // Same ordering rule the close path uses (next slot, then previous), but
+    // without deleting the gated row: this is a view change, not a close.
+    setRightSidebarOpen(rsbKey.value, true);
+    rsbSession.value.activeTabId = fallback.id;
+    return;
+  }
+  collapseRightSidebarPanel();
+  focusRightSidebarToggleAfterCollapse();
+});
+
 const activeTitle = computed(() => {
   const scope = activeScope.value;
   return scope ? store.pane(scope)?.thread?.title ?? scope.threadId : "Workbench";
@@ -3775,7 +3924,9 @@ onBeforeUnmount(() => {
     </Transition>
     <Transition name="ui-drawer-left">
       <aside v-if="filesOpen && isMobile" class="workbench-files" :tabindex="isMobile ? -1 : undefined" data-test="workbench-files">
-        <FilesPanel
+        <component
+          :is="rightSidebarBodyFor('file-browser')"
+          v-if="rightSidebarBodyFor('file-browser')"
           :store="store"
           :scope="activeScope"
           :locale="activeLocale"
@@ -3864,7 +4015,7 @@ onBeforeUnmount(() => {
 
           <!-- The tools this conversation needs right now, each one naming itself on hover. -->
           <button
-            v-if="activeScope"
+            v-if="activeScope && filesPluginOn"
             type="button"
             class="workbench-capsule"
             :class="{ active: isMobile ? filesOpen : filesTabOpen }"
@@ -3875,7 +4026,7 @@ onBeforeUnmount(() => {
             @click="toggleFiles"
           ><FolderTree :size="16" aria-hidden="true" /></button>
           <button
-            v-if="activeScope || $slots.terminal"
+            v-if="(activeScope || $slots.terminal) && terminalPluginOn"
             type="button"
             class="workbench-capsule"
             :class="{ active: isMobile ? tool === 'terminal' : terminalTabOpen }"
@@ -3900,7 +4051,7 @@ onBeforeUnmount(() => {
           <!-- One control for the docked panel that holds files, terminals and
                (later waves) reviews beside the conversation. -->
           <button
-            v-if="!isMobile"
+            v-if="!isMobile && rsbHasUsableKind"
             type="button"
             class="workbench-capsule"
             :class="{ active: rsbOpen }"
@@ -3915,7 +4066,7 @@ onBeforeUnmount(() => {
           </button>
 
           <button
-            v-if="activeScope"
+            v-if="activeScope && teamPluginOn"
             type="button"
             class="workbench-capsule workbench-team-toggle"
             :class="{ active: isMobile ? mobileTeamLayerOpen : (rsbOpen && teamMemberTabsVisible) }"
@@ -3981,6 +4132,7 @@ onBeforeUnmount(() => {
                   <span class="workbench-more-label">{{ inboxTitle }}</span>
                 </button>
                 <button
+                  v-if="schedulerPluginOn"
                   type="button"
                   role="menuitem"
                   class="workbench-more-item"
@@ -4322,9 +4474,10 @@ onBeforeUnmount(() => {
           </template>
           </div>
           <RightSidebarShell
-            v-if="!isMobile && (rsbOpen || rsbTabs.length > 0 || liveTerminals.length > 0)"
+            v-if="!isMobile && (rsbOpen || rsbTabs.length > 0 || visibleLiveTerminals.length > 0)"
             v-show="rsbOpen"
-            :tabs="rsbTabs"
+            :tabs="rsbVisibleTabs"
+            :gated-kinds="gatedRsbKinds"
             :active-tab-id="rsbActiveTabId"
             :width="rsbWidth"
             :maximized="rsbMaximized"
@@ -4332,6 +4485,7 @@ onBeforeUnmount(() => {
             id="right-sidebar"
             :has-scope="Boolean(activeScope)"
             :team-members="teamMemberTabsInfo"
+            :team-actions="teamPluginOn"
             :can-create-member="canCreateTeamMember"
             :create-member-reason="teamAgentUnavailable || teamError"
             :can-save-preset="teamCanSavePreset"
@@ -4356,7 +4510,9 @@ onBeforeUnmount(() => {
           >
             <template #body="{ tab, patchState, changeTitle }">
               <div v-if="tab.kind === 'file-browser'" class="workbench-files is-docked" data-test="workbench-files">
-                <FilesPanel
+                <component
+                  :is="rightSidebarBodyFor('file-browser')"
+                  v-if="rightSidebarBodyFor('file-browser')"
                   :store="store"
                   :scope="activeScope"
                   :locale="activeLocale"
@@ -4386,7 +4542,9 @@ onBeforeUnmount(() => {
                 />
               </div>
               <div v-else-if="tab.kind === 'background-tasks'" class="rsb-tab-body" data-test="right-sidebar-background-tasks">
-                <BackgroundTasksTabBody
+                <component
+                  :is="rightSidebarBodyFor('background-tasks')"
+                  v-if="rightSidebarBodyFor('background-tasks')"
                   :store="store"
                   :scope="activeScope"
                   :tab-id="tab.id"
@@ -4414,7 +4572,9 @@ onBeforeUnmount(() => {
                 />
               </div>
               <div v-else-if="tab.kind === 'team-member'" class="rsb-tab-body" data-test="right-sidebar-team-member">
-                <TeamMemberTabBody
+                <component
+                  :is="rightSidebarBodyFor('team-member')"
+                  v-if="rightSidebarBodyFor('team-member')"
                   :store="store"
                   :scope="teamLeadScope"
                   :tab-id="tab.id"
@@ -4467,9 +4627,9 @@ onBeforeUnmount(() => {
               </div>
             </template>
             <template #terminals>
-              <div v-if="liveTerminals.length" class="rsb-live-terminals" data-test="live-terminals">
+              <div v-if="visibleLiveTerminals.length" class="rsb-live-terminals" data-test="live-terminals">
                 <div
-                  v-for="entry in liveTerminals"
+                  v-for="entry in visibleLiveTerminals"
                   :key="`${entry.ownerKey}:${entry.tabId}`"
                   v-show="rsbOpen && entry.ownerKey === rsbKey && entry.tabId === rsbActiveTabId"
                   class="rsb-live-terminal"
@@ -4563,7 +4723,7 @@ onBeforeUnmount(() => {
       @close="inboxOpen = false"
       @open-scope="openScope($event)"
     />
-    <ScheduledTasksPanel v-if="tasksOpen" :store="store" :locale="activeLocale" :instance-id="activeScope?.instanceId" @close="tasksOpen = false" @open-thread="openScope($event); tasksOpen = false" />
+    <ScheduledTasksPanel v-if="tasksOpen && schedulerPluginOn" :store="store" :locale="activeLocale" :instance-id="activeScope?.instanceId" @close="tasksOpen = false" @open-thread="openScope($event); tasksOpen = false" />
     <ManageInstanceDialog v-if="manageInstanceId" :store="store" :instance-id="manageInstanceId" :locale="activeLocale" :initial-tab="manageInitialTab" :relay-managed="canManageInstances" @close="manageInstanceId = null" @changed="instanceChanged" @removed="instanceRemoved" />
     <QuickSwitchSheet v-if="quickSwitchOpen" :store="store" :locale="activeLocale" :active-scope="activeScope" @close="quickSwitchOpen = false" @select-scope="openScope($event); quickSwitchOpen = false" />
     <NewWorkerPanel
@@ -4643,7 +4803,7 @@ onBeforeUnmount(() => {
         <button type="button" data-test="mobile-refresh" @click="runMobileAction(() => { void sidebarRef?.refresh(); })">
           <RefreshCw :size="18" /><span>{{ activeLocale === 'zh' ? '刷新列表' : 'Refresh list' }}</span>
         </button>
-        <button type="button" data-test="workbench-tasks-open" @click="runMobileAction(() => { tasksOpen = !tasksOpen; })">
+        <button v-if="schedulerPluginOn" type="button" data-test="workbench-tasks-open" @click="runMobileAction(() => { tasksOpen = !tasksOpen; })">
           <CalendarClock :size="18" /><span>{{ activeLocale === 'zh' ? '定时任务' : 'Scheduled tasks' }}</span>
         </button>
         <button type="button" data-test="workbench-manage-instance" @click="runMobileAction(openManageInstance)">

@@ -49,7 +49,14 @@ import { teamRoleErrorText } from "../../thread/team-role-templates";
 import { resetRightSidebarStore, rightSidebarSession } from "../../thread/right-sidebar";
 import { clearAllCenterTabs } from "../../lib/center-tabs";
 import { modalLayers } from "../../lib/mobile-back";
-import { deferred, fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
+import {
+  deferred,
+  fakeClient,
+  makeRuntimeStatus,
+  makeThread,
+  makeWorkspace,
+  officialPluginManifests,
+} from "./helpers";
 import { i18n } from "../../i18n";
 
 const NOW = "2026-12-04T00:00:00.000Z";
@@ -162,7 +169,7 @@ function baseHandlers(overrides: Record<string, (input: unknown, routing?: unkno
         createdAt: NOW,
       },
     }),
-    "plugins.list": () => ({ plugins: [] }),
+    "plugins.list": () => ({ plugins: officialPluginManifests() }),
     ...overrides,
   };
 }

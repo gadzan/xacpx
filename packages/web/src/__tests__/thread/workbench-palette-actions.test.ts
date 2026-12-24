@@ -30,7 +30,13 @@ import CommandPalette from "../../components/CommandPalette.vue";
 import WorkbenchShell from "../../thread/WorkbenchShell.vue";
 import { buildWorkbenchPaletteCommands } from "../../lib/workbench-palette-commands";
 import type { WorkbenchPaletteActions, WorkbenchPaletteState } from "../../lib/workbench-palette-commands";
-import { fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
+import {
+  fakeClient,
+  makeRuntimeStatus,
+  makeThread,
+  makeWorkspace,
+  officialPluginManifests,
+} from "./helpers";
 import { createThreadEngine } from "../../thread/store";
 import { i18n } from "../../i18n";
 
@@ -280,7 +286,7 @@ function setupShell() {
     "plugin.terminal.sessions": () => ({ sessions: [] }),
     "threads.list": () => ({ items: [makeThread({ id: "t1", title: "Ship" })] }),
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
-    "plugins.list": () => ({ plugins: [] }),
+    "plugins.list": () => ({ plugins: officialPluginManifests() }),
     "interactions.list": () => ({ interactions: [] }),
   });
   return { fake, store: createThreadEngine(fake.client) };
@@ -365,7 +371,7 @@ describe("WorkbenchShell command palette actions wiring", () => {
       "plugin.terminal.sessions": () => ({ sessions: [] }),
       "threads.list": () => ({ items: [] }),
       "workspaces.list": () => ({ workspaces: [] }),
-      "plugins.list": () => ({ plugins: [] }),
+      "plugins.list": () => ({ plugins: officialPluginManifests() }),
       "interactions.list": () => ({ interactions: [] }),
     });
     const store = createThreadEngine(fake.client);

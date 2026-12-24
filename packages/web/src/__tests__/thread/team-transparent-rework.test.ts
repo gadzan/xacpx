@@ -24,7 +24,15 @@ import { clearAllTeamWorkerDrafts } from "../../thread/team-role-storage";
 import type { ThreadEvent } from "@ganglion/xacpx-relay-protocol";
 import { createPinia, setActivePinia } from "pinia";
 import { i18n } from "../../i18n";
-import { deferred, fakeClient, makeEvent, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
+import {
+  deferred,
+  fakeClient,
+  makeEvent,
+  makeRuntimeStatus,
+  makeThread,
+  makeWorkspace,
+  officialPluginManifests,
+} from "./helpers";
 
 const STORAGE_KEY = "xacpx.rightSidebar.v1";
 const NOW = "2026-12-04T00:00:00.000Z";
@@ -85,7 +93,7 @@ function baseHandlers(overrides: Record<string, (input: unknown) => unknown> = {
     "team.members.dispatch": () => ({ dispatches: [makeDispatch()] }),
     "team.members.detach": () => ({ detached: true }),
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
-    "plugins.list": () => ({ plugins: [] }),
+    "plugins.list": () => ({ plugins: officialPluginManifests() }),
     "runtime.models.get": () => ({ models: [], efforts: { available: ["low"], current: "low", known: true }, commands: {} }),
     "runtime.capabilities.get": () => ({ models: [], efforts: { available: ["low"], current: "low", known: true }, commands: {} }),
     "turns.queue.list": () => ({ items: [] }),

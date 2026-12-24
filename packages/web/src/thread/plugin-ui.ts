@@ -22,7 +22,27 @@ export interface WebPluginManifest extends PluginManifest {
 export interface BuiltInPluginActivation {
   id: string;
   name?: string;
+  /**
+   * Backend plugin this built-in UI belongs to. When set, the activation only
+   * stays registered while that plugin is enabled on the confirmed instance;
+   * an activation without one is kernel-resident and always stays.
+   */
+  pluginId?: string;
   activate: (ui: WorkbenchUI) => void;
+}
+
+/**
+ * Drop the activations whose owning plugin is off.
+ *
+ * `isEnabled` must be the permissive gate: it answers `true` until the instance
+ * has answered `plugins.list` once, so the first frame cannot unmount the
+ * built-in cards and a failed refresh keeps the previous frame.
+ */
+export function filterBuiltInActivations(
+  activations: readonly BuiltInPluginActivation[],
+  isEnabled: (pluginId: string | undefined) => boolean,
+): BuiltInPluginActivation[] {
+  return activations.filter((activation) => isEnabled(activation.pluginId));
 }
 
 export interface WorkbenchState {
@@ -330,6 +350,8 @@ export class PluginUIHost {
   private refreshing: Promise<void> | null = null;
   private refreshAgain = false;
   private disposed = false;
+  /** Every built-in activation this app declared, kept for gate re-runs. */
+  private builtInActivations: BuiltInPluginActivation[] = [];
   /**
    * `undefined` means "not yet resolved". A failed `config()` never downgrades
    * a previously confirmed relay host (mirrors the transport's own mode rule);
@@ -532,6 +554,24 @@ export class PluginUIHost {
       if (record.manifest.builtinUi) continue;
       this.deactivate(id);
     }
+  }
+
+  /**
+   * Remember every built-in activation this app has, then apply the gate.
+   *
+   * The full list is kept on the host so `plugins.list` landing, a
+   * `plugin.changed` frame, a local toggle and an instance switch can all
+   * re-run the same filter without the caller having to remember the list.
+   */
+  setBuiltInActivations(activations: readonly BuiltInPluginActivation[]): void {
+    this.builtInActivations = [...activations];
+  }
+
+  /** Re-apply the gate to the remembered activations. Cheap when nothing
+   *  changed: `syncBuiltInPlugins` is a diff, not a remount. */
+  async resyncBuiltInPlugins(isEnabled: (pluginId: string | undefined) => boolean): Promise<void> {
+    if (this.builtInActivations.length === 0) return;
+    await this.syncBuiltInPlugins(filterBuiltInActivations(this.builtInActivations, isEnabled));
   }
 
   async syncBuiltInPlugins(activations: BuiltInPluginActivation[]): Promise<void> {

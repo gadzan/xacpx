@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ArrowLeft, Info, LogOut, RefreshCw } from "lucide-vue-next";
 import { useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
@@ -34,6 +34,7 @@ import {
   type SettingsSectionGroup,
 } from "../thread/plugin-ui";
 import { useThreadStore } from "../thread/store";
+import { isPluginCapabilityEnabled, PLUGIN_ID } from "../thread/plugin-gate";
 import { isPluginUnavailable } from "../lib/bot-group-api";
 import { clearTailCache, configureTailCache, readTailCacheConfig } from "../lib/session-tail-cache";
 
@@ -145,9 +146,36 @@ const visibleGroups = computed<Array<{ id: SettingsGroup; label: string }>>(() =
   { id: "storage", label: copy.value.storage },
   ...(pluginSections.value.extensions.length ? [{ id: "extensions" as const, label: copy.value.extensions }] : []),
 ]);
+/** The machine the reader picked with the settings picker (Plugins tab). Shared
+ *  by the machine cards so both surfaces speak about the same machine. Declared
+ *  before every computed that reads it (pluginWorkbenchState evaluates eagerly
+ *  through pluginSections, so referencing it later in the file would hit the
+ *  temporal dead zone). */
+const pluginMachineId = ref("");
+/**
+ * The machine the three cards speak to.
+ *
+ * Direct-local has exactly one daemon, so the cards stay on today's unscoped
+ * route. A relay host only has a target once the reader picked one with the
+ * page's existing machine picker: probing "local" there would silently ask the
+ * hub's own machine, and guessing from pane caches or directory order would be
+ * a machine the reader never chose. `null` = no explicit machine yet, so the
+ * cards hold no space and nothing is asked.
+ */
+const machineCardInstanceId = computed<string | null>(() => {
+  if (!threadStore.isConfirmedRelay()) return "local";
+  const picked = pluginMachineId.value.trim();
+  return picked ? picked : null;
+});
 const pluginWorkbenchState = computed(() => ({
   safeMode: false,
-  activeScope: null,
+  // The machine cards scope their body reads by this instance. Settings has
+  // no workbench pane, so the picked machine is the only honest scope: on a
+  // relay with nothing picked the cards are gated away entirely (null), and
+  // direct-local keeps "local" exactly as before. No thread is invented.
+  activeScope: machineCardInstanceId.value
+    ? { instanceId: machineCardInstanceId.value, threadId: "" }
+    : null,
   activeView: null,
   locale: locale.locale,
   theme: theme.mode,
@@ -177,7 +205,11 @@ watch(visibleGroups, (groups) => {
   if (!groups.some((group) => group.id === activeGroup.value)) activeGroup.value = "general";
 });
 function settingsContextKey(group: SettingsGroup): string {
-  return pluginSections.value[group].map((section) => `${section.pluginId}:${section.id}`).join("|");
+  // The picked machine is part of the key: a machine switch must remount an
+  // already-mounted card body against the new instance, not keep serving the
+  // previous machine's state under the new name.
+  const machine = machineCardInstanceId.value ?? "";
+  return [machine, ...pluginSections.value[group].map((section) => `${section.pluginId}:${section.id}`)].join("|");
 }
 
 // --- Machine cards fold: Agent Net / Remote control / Usage each start as one
@@ -185,6 +217,36 @@ function settingsContextKey(group: SettingsGroup): string {
 // --- section) renders only while open. A card whose backend plugin answers
 // --- "unavailable" is hidden entirely instead of leaving an empty shell.
 const FOLDABLE_MACHINE_SECTION_IDS = new Set(["agent-net", "remote-control", "usage-dashboard"]);
+/**
+ * Which backend block each foldable card probes. A card whose block is off is
+ * not rendered at all, so its summary probe must not fire either: the probe map
+ * below is intersected with this table before every round.
+ */
+const FOLDABLE_MACHINE_SECTION_PLUGINS: Record<string, string> = {
+  "agent-net": PLUGIN_ID.agentNet,
+  "remote-control": PLUGIN_ID.remoteControl,
+  "usage-dashboard": PLUGIN_ID.usage,
+};
+// Settings is its own route/frame: the machine the reader picked here is the
+// confirmed instance for the app-level gate, so main.ts's built-in activation
+// filter and these cards read the same cell (a late reply for a machine we
+// already left lands in its own cell and cannot flip this gate). The workbench
+// re-asserts its own scope when it mounts again.
+watch(machineCardInstanceId, (instanceId) => {
+  threadStore.setPluginGateConfirmedInstance(instanceId);
+}, { immediate: true });
+function machinePluginOn(id: string): boolean {
+  const pluginId = FOLDABLE_MACHINE_SECTION_PLUGINS[id];
+  if (!pluginId) return true;
+  const instanceId = machineCardInstanceId.value;
+  if (!instanceId) return false;
+  // Relay reads only the picked machine's own cell; local keeps the unscoped
+  // table. Either way an unanswered directory defers: we do not know whether
+  // the block is on, so we must not probe a block that is about to be off.
+  const registry = threadStore.pluginRegistryFor(threadStore.isConfirmedRelay() ? instanceId : undefined);
+  if (!registry.loaded) return false;
+  return isPluginCapabilityEnabled(registry, pluginId);
+}
 const openMachineSection = ref<string | null>(null);
 type MachineProbe = { state: "loading" | "ready" | "unavailable" | "error"; text?: string };
 const machineProbes = ref<Record<string, MachineProbe>>({});
@@ -194,8 +256,106 @@ function isFoldableMachineSection(id: string): boolean {
   return FOLDABLE_MACHINE_SECTION_IDS.has(id);
 }
 function machineSectionVisible(id: string): boolean {
+  // One gate for drawing and probing: when the block is off (or the machine is
+  // not known yet) the card leaves the page at once, whether or not an earlier
+  // probe for it answered; when it comes back, the probe map decides whether
+  // the block is actually there.
+  if (isFoldableMachineSection(id) && !machinePluginOn(id)) return false;
   return machineProbes.value[id]?.state !== "unavailable";
 }
+/** Sections that actually have a card to draw right now: the wrapper and the
+ *  usage panel's empty state follow these, not the raw host list, so a card
+ *  held back by its machine gate never leaves an empty slot behind. */
+function visibleSections(sections: typeof pluginSections.value.machines) {
+  return sections.filter((section) => machineSectionVisible(section.id));
+}
+/**
+ * Focus rescue for a gate-driven card removal. When a card holding keyboard
+ * focus unmounts (its block went off, here or on another client), the browser
+ * drops focus to <body> and the reader loses their place. Before the removal
+ * lands we remember which visible foldable card held focus; after the DOM
+ * settles we move focus to the nearest surviving card toggle in the same
+ * group — only when focus was inside the removed card. Focus elsewhere is
+ * never touched, and reappearing cards never steal it back.
+ */
+let focusRescuePending: { group: SettingsGroup; index: number; id: string } | null = null;
+/**
+ * Locate the foldable card (if any) that currently holds `el`, by DOM
+ * containment rather than by the live visible list: on the very change that
+ * removes a card, the visible list already excludes it while its DOM node
+ * (and its focused toggle/body control) is still mounted.
+ */
+function cardHolding(el: Element | null): { group: SettingsGroup; id: string; index: number } | null {
+  if (!el || el === document.body) return null;
+  for (const group of ["machines", "usage"] as const) {
+    const panel = document.querySelector(`[data-test="settings-panel-${group}"]`);
+    if (!panel || panel.hasAttribute("hidden")) continue;
+    const cards = [...panel.querySelectorAll<HTMLElement>("[data-test^=settings-section-]:not([data-test$=-toggle]):not([data-test$=-summary])")];
+    const card = cards.find((candidate) => candidate.contains(el));
+    if (card) {
+      const id = card.getAttribute("data-test")?.replace("settings-section-", "") ?? "";
+      if (id) return { group, id, index: cards.indexOf(card) };
+    }
+  }
+  return null;
+}
+function captureCardFocus(): void {
+  const held = cardHolding(document.activeElement);
+  focusRescuePending = held && activeGroup.value === held.group ? held : null;
+}
+// Focus movement itself is the capture signal: by the time a directory flip
+// lands, the card may already be gone from the DOM, so remember where focus
+// lives on every focusin (and clear it when focus leaves the cards).
+function onCardFocusIn(event: FocusEvent): void {
+  const held = cardHolding(event.target as HTMLElement | null);
+  focusRescuePending = held && activeGroup.value === held.group ? held : null;
+}
+async function restoreCardFocus(): Promise<void> {
+  if (!focusRescuePending) return;
+  // Wait for the removal to land first: on the very change that removes the
+  // card the post-flush watcher can run while focus is still on the toggle
+  // (the browser drops it to <body> only when the node actually unmounts),
+  // so deciding here would abandon the rescue. After the DOM has settled,
+  // rescue only if focus really fell to <body>.
+  await nextTick();
+  const pending = focusRescuePending;
+  focusRescuePending = null;
+  if (!pending) return;
+  const active = document.activeElement as HTMLElement | null;
+  // Something else already holds focus (or it never left the body because the
+  // removal kept it): only rescue a focus that fell to <body>. A group the
+  // reader switched to by hand holds their focus on its nav, so the body
+  // check alone keeps this from rescuing into a group they left.
+  if (active && active !== document.body) return;
+  // The removed card is gone by now; pick the surviving card that took its
+  // former position (nearest following, else nearest preceding), still by
+  // DOM order inside the active panel. When the whole group disappeared
+  // with its last card, its nav is gone too: fall back to the group the page
+  // itself fell back to (visibleGroups already moved activeGroup there).
+  const panel = document.querySelector(`[data-test="settings-panel-${pending.group}"]`);
+  const toggles = panel && !panel.hasAttribute("hidden")
+    ? [...panel.querySelectorAll<HTMLElement>("[data-test^=settings-section-][data-test$=-toggle]")]
+    : [];
+  const target = toggles[Math.min(pending.index, toggles.length - 1)];
+  (target
+    ?? document.querySelector<HTMLElement>(`[data-test="settings-nav-${pending.group}"]`)
+    ?? document.querySelector<HTMLElement>(`[data-test="settings-nav-${activeGroup.value}"]`))?.focus();
+}
+// Keep the snapshot fresh on every gate-relevant change as well, so a flip
+// that arrives without a preceding focusin (programmatic focus) is covered.
+watch(
+  () => [threadStore.data.plugins, threadStore.data.pluginsByInstance, machineProbes.value] as const,
+  () => captureCardFocus(),
+  { flush: "sync" },
+);
+// The restore half keys off the same directory inputs (plus the probe map):
+// a card can leave because its plugin flipped (directory) or because a probe
+// answered unavailable (probe map), and both must rescue focus.
+watch(
+  () => [threadStore.data.plugins, threadStore.data.pluginsByInstance, machineProbes.value] as const,
+  () => { void restoreCardFocus(); },
+  { flush: "post" },
+);
 function onMachineSectionToggle(id: string, open: boolean): void {
   openMachineSection.value = open ? id : (openMachineSection.value === id ? null : openMachineSection.value);
 }
@@ -249,15 +409,17 @@ function machineProbeText(id: string, result: unknown): string {
   return t("remoteControl.summaryNotReady");
 }
 async function probeOneMachineSection(id: string, epoch: number): Promise<void> {
+  const instanceId = machineCardInstanceId.value;
+  if (!instanceId) return;
   machineProbes.value = { ...machineProbes.value, [id]: { state: "loading" } };
   try {
     let result: unknown;
     if (id === "usage-dashboard") {
-      result = await threadStore.rpc("plugin.usage.history", { instanceId: "local", limit: 200, range: "all" });
+      result = await threadStore.rpc("plugin.usage.history", { instanceId, limit: 200, range: "all" });
     } else if (id === "agent-net") {
       const [status, peers] = await Promise.all([
-        threadStore.rpc("plugin.agent_net.status", { instanceId: "local" }).catch(() => null),
-        threadStore.rpc("plugin.agent_net.peers.list", { instanceId: "local", includeOffline: true }),
+        threadStore.rpc("plugin.agent_net.status", { instanceId }).catch(() => null),
+        threadStore.rpc("plugin.agent_net.peers.list", { instanceId, includeOffline: true }),
       ]);
       result = { status, peers: (peers as { peers?: unknown } | null)?.peers };
       // Surface the peers list's own shape to machineProbeText via a merged record.
@@ -279,7 +441,7 @@ async function probeOneMachineSection(id: string, epoch: number): Promise<void> 
       machineProbes.value = { ...machineProbes.value, [id]: { state: "ready", text } };
       return;
     } else if (id === "remote-control") {
-      result = await threadStore.rpc("plugin.remote_ctrl.capabilities", { instanceId: "local" });
+      result = await threadStore.rpc("plugin.remote_ctrl.capabilities", { instanceId });
     } else {
       return;
     }
@@ -295,17 +457,61 @@ async function probeOneMachineSection(id: string, epoch: number): Promise<void> 
 }
 async function probeMachineSections(ids: string[]): Promise<void> {
   const epoch = ++machineProbeEpoch;
-  await Promise.all(ids.map((id) => probeOneMachineSection(id, epoch)));
+  // Second gate at the call site: a list built before the catalogue landed (or
+  // before a toggle reached this tab) must still not probe a disabled block.
+  const allowed = ids.filter((id) => machinePluginOn(id));
+  if (allowed.length === 0) return;
+  await Promise.all(allowed.map((id) => probeOneMachineSection(id, epoch)));
 }
+let catalogueRequested = false;
+/**
+ * The card gate can only answer once this instance's catalogue has landed, and
+ * a fresh load of `/settings` has no workbench to fetch it: without this the
+ * deferred cards would wait behind "Loading device status…" forever. Ask once
+ * on a local host (exactly the route whose probes run unscoped). A relay host
+ * is left alone — its settings route must not call plugins until the reader
+ * picks a machine.
+ */
+function requestCatalogueOnce(): void {
+  if (catalogueRequested) return;
+  catalogueRequested = true;
+  void (async () => {
+    await threadStore.ensureHostMode();
+    // Relay: this route deliberately makes no plugin call until the reader picks
+    // a machine, so the cards keep deferring here.
+    if (threadStore.isConfirmedRelay() || threadStore.pluginRegistryFor().loaded) return;
+    await threadStore.listPlugins().catch(() => undefined);
+  })();
+}
+watch(
+  () => threadStore.pluginRegistryFor().loaded,
+  (loaded) => { if (!loaded) requestCatalogueOnce(); },
+  { immediate: true },
+);
 const foldableMachineSectionIds = computed(() =>
   [...pluginSections.value.machines, ...pluginSections.value.usage]
     .map((section) => section.id)
     .filter((id) => FOLDABLE_MACHINE_SECTION_IDS.has(id))
+    // A card whose plugin is disabled leaves the page entirely, so it must not
+    // be probed either — that would be a zero-value RPC against a dead domain.
+    .filter((id) => machinePluginOn(id))
     .join("|"));
-watch(foldableMachineSectionIds, (key) => {
-  if (!key) return;
-  void probeMachineSections(key.split("|"));
-}, { immediate: true });
+let probedMachine: string | null = null;
+watch(
+  () => [machineCardInstanceId.value, foldableMachineSectionIds.value] as const,
+  ([instanceId, key]) => {
+    // A new machine has its own answers: the previous machine's rows are not
+    // this machine's status, so drop them before asking again.
+    if (instanceId !== probedMachine) {
+      probedMachine = instanceId;
+      machineProbeEpoch += 1;
+      machineProbes.value = {};
+    }
+    if (!key) return;
+    void probeMachineSections(key.split("|"));
+  },
+  { immediate: true },
+);
 async function openAgentsManager(): Promise<void> { await router.push("/"); }
 
 async function loadVersion(): Promise<void> {
@@ -577,9 +783,15 @@ watch(() => auth.account?.username, () => {
 // unpicked; clicking a machine is what issues the scoped values. Local
 // mode has exactly one daemon, so the section stays unscoped there.
 const pluginsRelay = computed(() => runtime.config.hostMode === "relay");
-const pluginMachineId = ref("");
 
 onMounted(async () => {
+  // A cold direct-local settings page has no mounted workbench to subscribe
+  // the realtime socket, so an external `plugin.changed` frame would land
+  // nowhere and the machine cards would keep serving the catalogue loaded
+  // above until a refresh. Open the one existing subscription (idempotent;
+  // the workbench subscribes through its own pane/list paths as before).
+  threadStore.ensureRealtime();
+  document.addEventListener("focusin", onCardFocusIn, true);
   await runtime.ensure().catch(() => undefined);
   void loadInstances();
   void loadVersion();
@@ -592,6 +804,8 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  document.removeEventListener("focusin", onCardFocusIn, true);
+  threadStore.releaseRealtimeIfIdle();
   disposed = true;
   relayEpoch += 1;
   relayAutoEpoch += 1;
@@ -794,8 +1008,8 @@ function navItemClass(group: SettingsGroup): string {
         </div>
       </section>
           </div>
-          <div v-if="pluginSections.machines.length" class="mt-3 grid gap-3">
-            <template v-for="section in pluginSections.machines" :key="`${section.pluginId}:${section.id}`">
+          <div v-if="visibleSections(pluginSections.machines).length" class="mt-3 grid gap-3">
+            <template v-for="section in visibleSections(pluginSections.machines)" :key="`${section.pluginId}:${section.id}`">
               <PluginSettingsCard
                 v-if="machineSectionVisible(section.id)"
                 :section="section"
@@ -826,8 +1040,8 @@ function navItemClass(group: SettingsGroup): string {
         </main>
 
         <main :class="panelClass('usage')" :hidden="activeGroup !== 'usage'" data-test="settings-panel-usage">
-          <div v-if="pluginSections.usage.length" class="grid gap-3">
-            <template v-for="section in pluginSections.usage" :key="`${section.pluginId}:${section.id}`">
+          <div v-if="visibleSections(pluginSections.usage).length" class="grid gap-3">
+            <template v-for="section in visibleSections(pluginSections.usage)" :key="`${section.pluginId}:${section.id}`">
               <PluginSettingsCard
                 v-if="machineSectionVisible(section.id)"
                 :section="section"

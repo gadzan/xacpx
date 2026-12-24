@@ -108,6 +108,45 @@ export function makeWorkspace(id = "w1", overrides: Partial<Workspace> = {}): Wo
   };
 }
 
+/**
+ * The official plugin catalogue a normal daemon reports.
+ *
+ * `plugins.list: () => []` used to mean "no marketplace plugins"; with the
+ * Wave 3 gate it means the E0 empty shell, where every plugin-bound surface is
+ * unmounted on purpose. Any test that wants today's full workbench must hand
+ * the shell this list (or a subset), not an empty one.
+ */
+export const OFFICIAL_PLUGIN_IDS_FOR_TESTS = [
+  "plugin-files",
+  "plugin-terminal",
+  "plugin-desktop",
+  "plugin-workspaces",
+  "plugin-remote",
+  "plugin-team",
+  "plugin-team-remote",
+  "plugin-scheduler",
+  "plugin-attachments",
+  "plugin-native-sessions",
+  "plugin-usage",
+  "plugin-agent-net",
+  "plugin-remote-control",
+] as const;
+
+/** Official manifests for `plugins.list`, with optional per-id overrides. */
+export function officialPluginManifests(
+  overrides: Record<string, boolean> = {},
+): Array<{ id: string; name: string; version: string; enabled: boolean; revision: number; rpcs: never[] }> {
+  return OFFICIAL_PLUGIN_IDS_FOR_TESTS
+    .map((id) => ({
+      id,
+      name: id,
+      version: "1.0.0",
+      enabled: overrides[id] !== false,
+      revision: 1,
+      rpcs: [],
+    }));
+}
+
 export function makeRuntimeStatus(instanceId: string, overrides: Partial<RuntimeStatus> & { name?: string } = {}): RuntimeStatus {
   return {
     instanceId,

@@ -4,7 +4,12 @@ import { PluginUIHost, PLUGIN_UI_HOST_KEY, ensureSharedPluginUIHost, resetShared
 import PluginSlot from "../../thread/PluginSlot.vue";
 import ThreadPane from "../../thread/ThreadPane.vue";
 import { createThreadEngine } from "../../thread/store";
-import { fakeClient, makeThread, deferred } from "./helpers";
+import {
+  deferred,
+  fakeClient,
+  makeThread,
+  officialPluginManifests,
+} from "./helpers";
 
 function manifest(overrides: Partial<WebPluginManifest> = {}): WebPluginManifest {
   return {
@@ -92,7 +97,7 @@ describe("PluginUIHost", () => {
   it("keeps builtin machine cards across refresh() and sync([])", async () => {
     const { host } = setup(async () => ({ activate() {} }));
     const shared = ensureSharedPluginUIHost({ store: createThreadEngine(fakeClient({
-      "plugins.list": () => ({ plugins: [] }),
+      "plugins.list": () => ({ plugins: officialPluginManifests() }),
       "plugin.market.catalog": () => ({ plugins: [] }),
     }).client) });
     await shared.syncBuiltInPlugins([

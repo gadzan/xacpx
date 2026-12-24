@@ -3,7 +3,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import ConversationWorktreePanel from "../../components/ConversationWorktreePanel.vue";
 import GitChangesPanel from "../../components/GitChangesPanel.vue";
 import { createThreadEngine } from "../../thread/store";
-import { deferred, fakeClient, makeThread, makeWorkspace } from "./helpers";
+import {
+  deferred,
+  fakeClient,
+  makeThread,
+  makeWorkspace,
+  officialPluginManifests,
+} from "./helpers";
 
 const scope = { instanceId: "i1", threadId: "t1" };
 const nextScope = { ...scope, threadId: "t2" };
@@ -24,7 +30,7 @@ const worktree = {
 
 async function mountGit(handlers: Parameters<typeof fakeClient>[0] = {}) {
   const fake = fakeClient({
-    "plugins.list": () => ({ plugins: [] }),
+    "plugins.list": () => ({ plugins: officialPluginManifests() }),
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
     "plugin.git.status": () => gitStatus,
     "plugin.git.branches": () => ({ branches: ["main"] }),

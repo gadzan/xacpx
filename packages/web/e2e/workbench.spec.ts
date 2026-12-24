@@ -298,6 +298,14 @@ test("isolates a broken plugin and safe mode skips every frontend asset", async 
   await page.getByTestId("plugin-error-disable").click();
   await expect(page.getByTestId("plugin-slot-error")).toHaveCount(0);
 
+  // Leave the old page FIRST, on the same Playwright page (and therefore
+  // the same fixture route): its last directory refresh, triggered by
+  // disabling the bad plugin, can land after a baseline was recorded and
+  // load the just-enabled web plugin on the dying page. Once the old
+  // document is gone it cannot ask for anything; enable web with no page
+  // alive, then take the baseline before the safe-mode navigation starts
+  // so the zero-request assertion covers the whole safe-mode boot.
+  await page.goto("about:blank");
   hub.enablePlugin("web");
   const requests = hub.assetRequests.length;
   await page.goto("/?safe=1", { waitUntil: "domcontentloaded" });

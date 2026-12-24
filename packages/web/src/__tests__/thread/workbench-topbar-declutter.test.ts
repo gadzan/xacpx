@@ -7,7 +7,14 @@ import WorkbenchShell from "../../thread/WorkbenchShell.vue";
 import { createThreadEngine } from "../../thread/store";
 import { modalLayers } from "../../lib/mobile-back";
 import { i18n } from "../../i18n";
-import { fakeClient, makeInteraction, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
+import {
+  fakeClient,
+  makeInteraction,
+  makeRuntimeStatus,
+  makeThread,
+  makeWorkspace,
+  officialPluginManifests,
+} from "./helpers";
 
 vi.mock("../../lib/terminal-adapter", () => ({
   createTerminalAdapter: () => ({
@@ -39,7 +46,7 @@ function setup(interactions: unknown[] = []) {
     "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1"), makeRuntimeStatus("i2")] }),
     "threads.list": () => ({ items: [makeThread({ id: "t1", title: "Ship" })] }),
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
-    "plugins.list": () => ({ plugins: [] }),
+    "plugins.list": () => ({ plugins: officialPluginManifests() }),
     // Desktop entry is gated on the shared stream probe; answer available.
     "plugin.desktop_stream.status": () => ({
       available: true,

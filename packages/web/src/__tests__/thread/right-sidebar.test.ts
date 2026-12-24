@@ -33,7 +33,7 @@ import type { RightSidebarTabState } from "../../thread/right-sidebar";
 import { createThreadEngine } from "../../thread/store";
 import { clearAllCenterTabs } from "../../lib/center-tabs";
 import { i18n } from "../../i18n";
-import { fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
+import { fakeClient, makeRuntimeStatus, makeThread, makeWorkspace, officialPluginManifests } from "./helpers";
 
 vi.mock("../../lib/terminal-adapter", () => ({
   createTerminalAdapter: () => ({
@@ -593,7 +593,7 @@ describe("WorkbenchShell right sidebar integration", () => {
       "plugin.terminal.sessions": () => { throw new Error("unknown-rpc"); },
       "threads.list": () => ({ items: [makeThread({ id: "t1", title: "Ship" }), makeThread({ id: "t2", title: "Review" })] }),
       "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
-      "plugins.list": () => ({ plugins: [{ id: "plugin-files-explorer", name: "Files", version: "1.0.0", enabled: true, revision: 1, rpcs: [] }] }),
+      "plugins.list": () => ({ plugins: officialPluginManifests() }),
       "plugin.files.tree": () => ({ workspaceId: "repo", root: "/repo", path: "", depth: 1, entries: [], skipped: [], truncated: false }),
       "plugin.git.status": () => ({ workspaceId: "repo", branch: "main", detached: false, ahead: 0, behind: 0, staged: [], unstaged: [], untracked: [], conflicted: [], files: [], truncated: false }),
       "plugin.git.branches": () => ({ current: "main", branches: ["main"] }),

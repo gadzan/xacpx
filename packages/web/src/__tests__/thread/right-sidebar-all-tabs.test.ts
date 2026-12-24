@@ -9,7 +9,7 @@ import { addRightSidebarTab, getTabKind, listTabKinds, resetRightSidebarStore, r
 import { createThreadEngine } from "../../thread/store";
 import { clearAllCenterTabs, centerTabsFor } from "../../lib/center-tabs";
 import { i18n } from "../../i18n";
-import { fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
+import { fakeClient, makeRuntimeStatus, makeThread, makeWorkspace, officialPluginManifests } from "./helpers";
 
 vi.mock("../../lib/terminal-adapter", () => ({
   createTerminalAdapter: () => ({
@@ -66,12 +66,7 @@ function setup() {
     }),
     "team.dispatches.list": () => ({ dispatches: [] }),
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
-    "plugins.list": () => ({
-      plugins: [
-        { id: "plugin-files-explorer", name: "Files", version: "1.0.0", enabled: true, revision: 1, rpcs: [] },
-        { id: "plugin-team-mode", name: "Team", version: "1.0.0", enabled: true, revision: 1, rpcs: [] },
-      ],
-    }),
+    "plugins.list": () => ({ plugins: officialPluginManifests() }),
     "plugin.files.tree": () => ({ workspaceId: "repo", root: "/repo", path: "", depth: 1, entries: [], skipped: [], truncated: false }),
     "files.read": (input) => ({ path: (input as { path: string }).path, content: "# hi\n", revision: 4 }),
     "plugin.git.status": () => ({

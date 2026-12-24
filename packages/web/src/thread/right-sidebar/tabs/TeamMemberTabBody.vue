@@ -142,7 +142,7 @@ const memberMachineOffline = computed(() => (
 ));
 const targetInstanceOnline = computed(() => {
   if (!memberIsRemote.value) return true;
-  const instance = teamRemoteInstances(props.store).find((entry) => entry.instanceId === instanceId.value);
+  const instance = teamRemoteInstances(props.store, teamScopeInstanceId.value).find((entry) => entry.instanceId === instanceId.value);
   return instance?.online === true;
 });
 const pane = computed(() => (memberScope.value ? props.store.pane(memberScope.value) : undefined));

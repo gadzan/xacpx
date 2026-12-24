@@ -92,4 +92,10 @@ export interface RightSidebarTabKindMeta {
   /** Needs a host conversation (`scope`): hidden from add entries while none is open. */
   requiresScope?: boolean;
   defaultState: () => Record<string, unknown>;
+  /**
+   * Backend plugin that owns this tab kind. `undefined` marks a kernel-resident
+   * kind (review, side chat) that is never gated: the microkernel keeps it even
+   * in the E0 empty shell.
+   */
+  pluginId?: string;
 }

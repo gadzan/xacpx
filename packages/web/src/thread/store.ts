@@ -20,6 +20,13 @@ import type {
 } from "@ganglion/xacpx-relay-protocol";
 import { randomUuid } from "../lib/random-id";
 import {
+  EMPTY_PLUGIN_REGISTRY,
+  isPluginCapabilityEnabled,
+  PLUGIN_ID,
+  registryFromManifests,
+  type PluginRegistrySnapshot,
+} from "./plugin-gate";
+import {
   createBrowserThreadClient,
   ThreadRpcError,
   type ThreadClient,
@@ -286,6 +293,24 @@ export interface ThreadStoreData {
    *  instance A can never overwrite instance B's rows. Unscoped calls
    *  keep using the legacy global `plugins` table above. */
   pluginsByInstance: Record<string, PluginManifest[]>;
+  /** Instance whose plugin catalogue the UI last loaded, so app-level built-in
+   *  activations (settings cards, composer chips) gate on the same instance the
+   *  workbench is showing instead of guessing one. `null` = direct-local global.
+   *  This is the *last loaded* answer: after a machine switch it still names the
+   *  previous machine until the new directory lands, which is why the no-arg
+   *  gate read prefers `pluginGateConfirmedInstance` when it is known. */
+  pluginGateInstance: string | null;
+  /** The machine the workbench is confirmed on right now (its active scope's
+   *  instance). The no-arg gate read uses this cell first, so the window
+   *  between switching machines and the new directory landing reads the new
+   *  machine's not-yet-loaded cell (permissive) instead of gating by the
+   *  previous machine's answer. `null` = no confirmed instance yet. */
+  pluginGateConfirmedInstance: string | null;
+  /** Per-instance "this directory has answered `plugins.list` at least once".
+   *  Gating stays permissive until then so the first frame never flashes the
+   *  built-in UI away, and a failed refresh keeps the previous frame. The empty
+   *  key `""` is the unscoped/global table used in direct-local mode. */
+  pluginRegistryLoaded: Record<string, boolean>;
   pluginStates: Record<string, { pluginId: string; enabled: boolean; revision: number }>;
   terminals: Record<string, { generation: string; epoch: number; sequence: number; dataBase64: string }>;
   /** Set when the gateway rejects a call as unauthenticated. */
@@ -476,6 +501,9 @@ export function createThreadEngine(client: ThreadClient) {
     commands: shallowReactive<Record<string, ThreadCommandSummary[]>>({}),
     plugins: [],
     pluginsByInstance: shallowReactive<Record<string, PluginManifest[]>>({}),
+    pluginGateInstance: null,
+    pluginGateConfirmedInstance: null,
+    pluginRegistryLoaded: shallowReactive<Record<string, boolean>>({}),
     pluginStates: shallowReactive<Record<string, ThreadStoreData["pluginStates"][string]>>({}),
     terminals: shallowReactive<Record<string, ThreadStoreData["terminals"][string]>>({}),
     authRequired: false,
@@ -613,6 +641,33 @@ export function createThreadEngine(client: ThreadClient) {
     unsubscribe = client.subscribe(ingest);
     unsubscribeReconnect = client.onReconnect(() => { void resync(); });
     unsubscribeUnauthorized = client.onUnauthorized(() => { data.authRequired = true; });
+  }
+
+  /**
+   * Start the one realtime subscription without a pane. A cold direct-local
+   * `/settings` page lands here through its catalogue request: panes are what
+   * normally open the socket, and without them a `plugin.changed` frame from
+   * another client has nowhere to land, so the machine cards keep serving the
+   * catalogue they loaded with until a refresh. Idempotent via ensureSubscription.
+   */
+  function ensureRealtime(): void {
+    ensureSubscription();
+  }
+
+  /**
+   * Release the shared subscription when nobody else is listening. A cold
+   * settings page opens it on mount (above); on unmount it must not leave a
+   * reconnect timer (or a socket) behind. With a workbench mounted, panes
+   * and hosts hold `eventListeners`, so this is a no-op there.
+   */
+  function releaseRealtimeIfIdle(): void {
+    if (eventListeners.size > 0) return;
+    unsubscribe?.();
+    unsubscribe = null;
+    unsubscribeReconnect?.();
+    unsubscribeReconnect = null;
+    unsubscribeUnauthorized?.();
+    unsubscribeUnauthorized = null;
   }
 
   function pane(scope: ThreadScope): ThreadPaneState | undefined {
@@ -1120,6 +1175,7 @@ export function createThreadEngine(client: ThreadClient) {
     // record with a plain {} would stop later cell writes from
     // triggering renders in mounted panels.
     for (const key of Object.keys(data.pluginsByInstance)) delete data.pluginsByInstance[key];
+    for (const key of Object.keys(data.pluginRegistryLoaded)) delete data.pluginRegistryLoaded[key];
     for (const runtime of Object.values(data.runtimes)) {
       // Commands/skills are projected from the authenticated runtime target.
       runtime.capabilities = undefined;
@@ -1477,14 +1533,14 @@ export function createThreadEngine(client: ThreadClient) {
         enabled: event.enabled,
         revision: event.revision,
       };
-      const pluginIndex = data.plugins.findIndex((plugin) => plugin.id === event.pluginId);
-      if (pluginIndex >= 0) {
-        data.plugins[pluginIndex] = {
-          ...data.plugins[pluginIndex]!,
-          enabled: event.enabled,
-          revision: event.revision,
-        };
-      }
+      // `data` is shallowReactive: replacing the array (not mutating an
+      // element in place) is what re-runs consumers reading `data.plugins`
+      // (machine cards, the app-level built-in gate) — a cold settings page
+      // with no workbench pane mounted depends on this to drop or restore
+      // the card without a refresh.
+      data.plugins = data.plugins.map((plugin) => plugin.id === event.pluginId
+        ? { ...plugin, enabled: event.enabled, revision: event.revision }
+        : plugin);
       // Direct-local: refresh the hot catalogs of the instances this
       // browser serves (normally the one local instance), including an
       // instance whose first catalog fetch is still in flight (its
@@ -2637,6 +2693,11 @@ export function createThreadEngine(client: ThreadClient) {
    * schema rejects it.
    */
   async function listPlugins(routing?: RpcRouting): Promise<PluginManifest[]> {
+    // The catalogue only stays true on the existing connection: subscribe
+    // here so a directory fetched without any pane (cold /settings) still
+    // receives the `plugin.changed` frames that keep it current. Relay
+    // attribution and scoping in `ingest` are untouched.
+    ensureSubscription();
     const account = accountEpoch;
     const result = routing
       ? await pluginRpc<{ plugins: PluginManifest[] }>(client, "plugins.list", {}, routing)
@@ -2651,10 +2712,63 @@ export function createThreadEngine(client: ThreadClient) {
     // the legacy global table (direct-local semantics unchanged).
     if (routing?.instanceId) {
       data.pluginsByInstance[routing.instanceId] = plugins;
+      data.pluginRegistryLoaded[routing.instanceId] = true;
+      data.pluginGateInstance = routing.instanceId;
     } else {
       data.plugins = plugins;
+      data.pluginRegistryLoaded[""] = true;
+      data.pluginGateInstance = null;
     }
     return plugins;
+  }
+
+  /**
+   * One instance's plugin registry, as the UI gate reads it.
+   *
+   * Relay hosts keep a cell per confirmed instance: reading another machine's
+   * cell would gate this view by a different machine's plugins. Direct-local
+   * mode has exactly one daemon, so the unscoped global table is authoritative.
+   * A cell that has never answered (or whose last refresh failed) reports
+   * `loaded: false`, which the gate treats as "show everything".
+   */
+  function pluginRegistryFor(instanceId?: string | null): PluginRegistrySnapshot {
+    const requested = instanceId === undefined
+      ? (data.pluginGateConfirmedInstance ?? data.pluginGateInstance)
+      : instanceId;
+    const scoped = typeof requested === "string" && requested.trim() ? requested.trim() : "";
+    const useCell = Boolean(scoped) && confirmedHostMode.value === "relay";
+    const key = useCell ? scoped : "";
+    const loaded = data.pluginRegistryLoaded[key] === true;
+    if (!loaded) return EMPTY_PLUGIN_REGISTRY;
+    return registryFromManifests(useCell ? data.pluginsByInstance[scoped] : data.plugins, true);
+  }
+
+  /**
+   * Device surfaces (instance switcher, machine pickers, per-member machine
+   * labels) read the machine list through this one function, so turning the
+   * `plugin-remote` block off collapses every multi-machine surface at once into
+   * plain single-machine behaviour. Plugin data itself is not deleted: the raw
+   * list stays on `data.remoteInstances` and comes back with the block.
+   *
+   * `leadInstanceId` names the instance whose registry decides — the same
+   * confirmed instance the device UI is drawn for, never another machine's cell.
+   */
+  function deviceInstances(leadInstanceId?: string | null): RuntimeStatus[] {
+    if (!isPluginCapabilityEnabled(pluginRegistryFor(leadInstanceId ?? null), PLUGIN_ID.remote)) return [];
+    return data.remoteInstances;
+  }
+
+  /**
+   * Record the machine the workbench is confirmed on.
+   *
+   * The shell calls this as the active scope changes (and at mount), before the
+   * new instance's `plugins.list` lands. Without it, a no-arg gate read in that
+   * window would keep gating by the previous machine's catalogue.
+   */
+  function setPluginGateConfirmedInstance(instanceId: string | null): void {
+    const next = typeof instanceId === "string" && instanceId.trim() ? instanceId.trim() : null;
+    if (data.pluginGateConfirmedInstance === next) return;
+    data.pluginGateConfirmedInstance = next;
   }
 
   /** This instance's confirmed plugin directory on a relay host (empty
@@ -2679,8 +2793,14 @@ export function createThreadEngine(client: ThreadClient) {
       if (cell) {
         data.pluginsByInstance[routing.instanceId] = cell.map((plugin) => plugin.id === pluginId ? result.plugin : plugin);
       }
+      // A successful toggle is a confirmed answer from this instance, even if
+      // its first list is still in flight: the gate may rely on it from here on.
+      data.pluginRegistryLoaded[routing.instanceId] = true;
+      data.pluginGateInstance = routing.instanceId;
     } else {
       data.plugins = data.plugins.map((plugin) => plugin.id === pluginId ? result.plugin : plugin);
+      data.pluginRegistryLoaded[""] = true;
+      data.pluginGateInstance = null;
     }
     return result.plugin;
   }
@@ -2771,6 +2891,9 @@ export function createThreadEngine(client: ThreadClient) {
     for (const key of Object.keys(data.commands)) delete data.commands[key];
     data.plugins = [];
     data.pluginsByInstance = {};
+    data.pluginRegistryLoaded = {};
+    data.pluginGateInstance = null;
+    data.pluginGateConfirmedInstance = null;
     data.pluginStates = {};
     data.terminals = {};
     data.authRequired = false;
@@ -2870,8 +2993,13 @@ export function createThreadEngine(client: ThreadClient) {
     mutateInstanceWorkspace,
     mutateWorkspace,
     listPlugins,
+    ensureRealtime,
+    releaseRealtimeIfIdle,
     setPlugin,
     pluginsForInstance,
+    pluginRegistryFor,
+    setPluginGateConfirmedInstance,
+    deviceInstances,
     isConfirmedRelay,
     ensureHostMode,
     executionInstanceIdFor,

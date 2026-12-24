@@ -31,7 +31,13 @@ import WorkbenchShell from "../../thread/WorkbenchShell.vue";
 import { createThreadEngine } from "../../thread/store";
 import { modalLayers, pushModal } from "../../lib/mobile-back";
 import { i18n } from "../../i18n";
-import { fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
+import {
+  fakeClient,
+  makeRuntimeStatus,
+  makeThread,
+  makeWorkspace,
+  officialPluginManifests,
+} from "./helpers";
 
 function dialogRows(wrapper: ReturnType<typeof mount>): string[] {
   return wrapper.findAll('[data-test="shortcut-cheatsheet-row"]').map((row) => row.text());
@@ -42,7 +48,7 @@ function shellStore() {
     "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1")] }),
     "threads.list": () => ({ items: [makeThread({ id: "t1", title: "Ship" })] }),
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
-    "plugins.list": () => ({ plugins: [] }),
+    "plugins.list": () => ({ plugins: officialPluginManifests() }),
   });
   return createThreadEngine(fake.client);
 }

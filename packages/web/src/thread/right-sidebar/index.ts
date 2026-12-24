@@ -1,5 +1,8 @@
 export * from "./types";
 export * from "./registry";
+export * from "./bodies";
+import "./official-bodies";
+export * from "./official-bodies";
 export * from "./store";
 export { default as RightSidebarShell } from "./RightSidebarShell.vue";
 export { default as RightSidebarTabBar } from "./TabBar.vue";

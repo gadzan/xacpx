@@ -27,7 +27,13 @@ vi.mock("../../lib/pwa-update", async () => {
 import RemoteControlNotice from "../../components/RemoteControlNotice.vue";
 import WorkbenchShell from "../../thread/WorkbenchShell.vue";
 import { createThreadEngine } from "../../thread/store";
-import { fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
+import {
+  fakeClient,
+  makeRuntimeStatus,
+  makeThread,
+  makeWorkspace,
+  officialPluginManifests,
+} from "./helpers";
 import {
   REMOTE_CONTROL_NOTICE_HEIGHT_VAR,
   remoteNoticeDockTopPx,
@@ -366,7 +372,7 @@ describe("workbench host notice placement", () => {
       "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1")] }),
       "threads.list": () => ({ items: [makeThread({ id: "t1", title: "Ship" })] }),
       "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
-      "plugins.list": () => ({ plugins: [] }),
+      "plugins.list": () => ({ plugins: officialPluginManifests() }),
       ...handlers,
     });
     const store = createThreadEngine(fake.client);
