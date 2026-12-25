@@ -103,10 +103,25 @@ export interface YuanbaoGatewayReplyHeartbeatInput {
   sendTime: number;
 }
 
+/**
+ * Observed per-account connection fact (IM-022), structurally matching the
+ * core `ChannelRuntimeStatusFact.connection` contract. Only states the
+ * gateway actually observed are reported; absence means `unknown`.
+ * Connection is kept strictly separate from explicit credential
+ * verification — this type never carries a verification verdict.
+ */
+export type YuanbaoConnectionFact = {
+  state: "connected" | "reconnecting" | "disconnected" | "conflict";
+  errorCode?: string;
+  retryAt?: number;
+};
+
 export interface YuanbaoGateway {
   start(input: YuanbaoGatewayStartInput): Promise<void>;
   sendText(input: YuanbaoGatewaySendTextInput): Promise<{ messageId?: string } | void>;
   sendReplyHeartbeat?(input: YuanbaoGatewayReplyHeartbeatInput): Promise<void>;
+  /** Cheap synchronous read of the last observed connection fact; never probes. */
+  getConnectionFact?(accountId: string): YuanbaoConnectionFact | undefined;
   stop?(): void;
 }
 
