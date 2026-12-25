@@ -121,14 +121,36 @@ export class ConfigStore {
       raw.channels = clonePlain(channels);
     });
   }
+  /**
+   * Runs `mutate` inside the existing config file lock (reusing that lock, never
+   * nesting a second one), reads the latest file contents before calling it,
+   * validates the resulting document, and writes atomically only when
+   * `changed` is true. Callers must not call other ConfigStore write/read
+   * helpers that take the lock from inside `mutate`.
+   */
+  async updateRawConfig<T>(
+    mutate: (raw: Record<string, unknown>) => { changed: boolean; result: T },
+  ): Promise<T> {
+    const { result } = await this.runRawMutation(mutate);
+    return result;
+  }
   private async patchRaw(mutate: (raw: RawConfig) => void): Promise<AppConfig> {
+    const { parsed } = await this.runRawMutation((raw) => {
+      mutate(raw);
+      return { changed: true, result: undefined };
+    });
+    return parsed;
+  }
+  private async runRawMutation<T>(
+    mutate: (raw: RawConfig) => { changed: boolean; result: T },
+  ): Promise<{ parsed: AppConfig; result: T }> {
     return await withPrivateFileLock(this.path, async (writeLocked) => {
       const { raw, existed } = await this.readRaw();
       const doc: RawConfig = existed ? raw : { transport: {}, agents: {}, workspaces: {} };
-      mutate(doc);
+      const { changed, result } = mutate(doc);
       const parsed = parseConfig({ transport: {}, agents: {}, workspaces: {}, ...doc });
-      await writeLocked(serializeRawConfig(doc));
-      return parsed;
+      if (changed) await writeLocked(serializeRawConfig(doc));
+      return { parsed, result };
     });
   }
   private async readRaw(): Promise<{ raw: RawConfig; existed: boolean }> {

@@ -172,6 +172,7 @@ export const feishuCliProvider: ChannelCliProvider = {
 
   supportsMultipleAccounts: true,
   channelLevelOptionKeys: FEISHU_CHANNEL_LEVEL_OPTION_KEYS,
+  credentialFields: ["appId", "appSecret"] as const,
 
   buildAccountOverride(input: ChannelCliInput): Record<string, unknown> {
     const override: Record<string, unknown> = {
