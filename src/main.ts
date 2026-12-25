@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { buildChannelStatusSnapshot, expandChannelAccounts, resolveInstalledChannelTypes } from "./channels/channel-status.js";
+import { createChannelVerifyRegistry, verifyChannelAccount } from "./channels/channel-verify.js";
 import { listChannelCliProviders } from "./channels/cli/registry.js";
 import type { ChannelRuntimeStatusFact } from "./channels/types.js";
 import { ConfigStore } from "./config/config-store.js";
@@ -80,6 +81,8 @@ interface ChannelRegistryPort {
   hasElicitationFormCapability?(): boolean;
   getByChatKey?(chatKey: string): MessageChannelRuntime | null;
   sampleStatusFacts?(accountsFor?: (channelId: string) => Array<string | null>): Map<string, ChannelRuntimeStatusFact>;
+  /** IM-018: live runtimes for explicit verification on this instance. */
+  allChannels?(): MessageChannelRuntime[];
   failedStartByChannel?(): ReadonlyMap<string, { code: string; at: number }>;
   loadFailedChannelTypes?(): ReadonlySet<string>;
 }
@@ -225,6 +228,10 @@ export async function buildApp(
     },
   });
 
+  // IM-018 follow-up: one finite-lifetime registry per daemon instance.
+  // Verify and cancel share it, so an explicit cancel naming
+  // (type, accountId, operationId) aborts exactly that live probe here.
+  const verifyOps = createChannelVerifyRegistry();
   const bootKernel = deps.bootKernel
     ?? (channel && !deps.createRuntimeTransport ? bootXacpxKernel : undefined);
   if (!bootKernel) engine?.start();
@@ -255,6 +262,20 @@ export async function buildApp(
             return entry ? expandChannelAccounts(entry).map((account) => account.accountId) : [null];
           }),
           failedStarts: channel?.failedStartByChannel?.(),
+        }),
+        // IM-018 B2: explicit stored-credential verification against this
+        // instance's live registry/config only. Probing starts nothing,
+        // stops nothing, writes no config, and never accepts a credential
+        // from the caller (the request carries type/accountId only).
+        channelVerify: (request, opts) => verifyChannelAccount({
+          channels: config.channels ?? [],
+          runtimes: channel?.allChannels?.() ?? [],
+          providers: new Map(listChannelCliProviders().map((provider) => [provider.type, provider])),
+        }, request, { ...opts, ops: verifyOps }),
+        channelCancelVerify: (request) => verifyOps.cancel({
+          type: request.type,
+          accountId: request.accountId ?? null,
+          operationId: request.operationId,
         }),
         getRemoteTransport: () => remoteExecutionState.transport,
       })

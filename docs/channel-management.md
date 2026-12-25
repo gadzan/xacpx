@@ -378,6 +378,8 @@ xacpx restart
 
 > `xacpx plugin doctor` runs a shallow Discord config check (missing/short token, local `intents.messageContent`). It is **not** a live token/Gateway probe. Confirm the real connection via the daemon startup log, the bot showing online, and a test message.
 
+> Stored-token verification (IM-018): the daemon exposes `plugin.channel_status.verify`, an explicit per-account auth check that answers "do the credentials stored on this machine still authenticate?" — for Discord via the REST bot-identity read, for Feishu via its bot ping. It sends nothing, opens no extra Gateway session, and changes no start/stop state; outcomes are `verified` / `auth_rejected` / `timeout` / `network_unreachable` / `cancelled`, and a cancelled check never overwrites the previous verdict. Dropping the request does not stop a probe — pass an `operationId` and cancel it explicitly with `plugin.channel_status.cancel` on the same instance. `verified` proves credentials only: Discord shows `connected` solely from its live client's readiness, and Feishu stays `unknown` (no observable ready event); channel startup itself never records a verification verdict. See `docs/control-module.md` §3.11.
+
 In Discord, from the allowlisted account: send `/help`, then `/thread new session my-project`, then plain text and expect an agent reply. DMs don't require a mention; server messages do (by default).
 
 ### Discord Multi-Account (Multiple Bots in One Channel)

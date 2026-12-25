@@ -381,6 +381,8 @@ xacpx restart
 
 > `xacpx plugin doctor` 对 Discord 只做**浅层配置诊断**（token 是否缺失 / 异常短、本地 `intents.messageContent` 是否为 false），**不是** live 的 token / Gateway 探测。真正是否连上，以 daemon 启动日志、机器人在 Discord 显示在线、以及一条测试消息能否往返为准。
 
+> 已存凭据验证（IM-018）：daemon 提供 `plugin.channel_status.verify`，显式逐账号鉴权检查，回答「本机已存凭据现在是否还能通过鉴权」——Discord 走 REST 机器人身份读取，飞书走机器人 ping。不发任何消息、不开额外 Gateway 会话、不改变启停状态；结果为 `verified` / `auth_rejected` / `timeout` / `network_unreachable` / `cancelled`，取消绝不覆盖上次结论。放弃请求本身停不掉探针——传入 `operationId` 后用同实例的 `plugin.channel_status.cancel` 显式取消。`verified` 只证明凭据有效：Discord 仅当其在线客户端真实就绪时才显示 `connected`，飞书恒 `unknown`（无可观测的就绪事件）；频道启动（含登录成功）本身不记录任何验证结论。详见 `docs/control-module.md` §3.11。
+
 在 Discord 里用**已加入白名单的账号**发：`/help` → 有回复；`/thread new session my-project` → 创建 / 绑定会话；再发普通文本 → 进入当前会话并收到 agent 回复。私聊不需要 @，服务器消息默认需要 @ 机器人（除非该频道 `requireMention=false`）。
 
 ### Discord 多账号（同一频道多个机器人）
