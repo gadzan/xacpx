@@ -118,7 +118,7 @@ export interface MockTerminalSession {
 export interface MockHub {
   calls: Array<{ name: string; input: Record<string, unknown> }>;
   assetRequests: string[];
-  handle(name: string, input: Record<string, unknown>): unknown;
+  handle(name: string, input: Record<string, unknown>): unknown | Promise<unknown>;
   enablePlugin(id: string): void;
   /** Flip a plugin's backend state like another client would, then broadcast it. */
   setPluginEnabled(id: string, enabled: boolean): void;
@@ -130,6 +130,21 @@ export interface MockHub {
   setTerminalSessions(sessions: MockTerminalSession[]): void;
   /** Make the next conditional terminal close fail once, to exercise retry feedback. */
   failNextTerminalClose(error?: string): void;
+  /** IM-055: steer the fake channel write RPCs from a spec. Default: save succeeds, set_enabled succeeds (and flips the snapshot row), verify succeeds. Setting a field to an error-code string makes that RPC return {ok:false,errorCode} once per matching call. */
+  setChannelWriteBehavior(behavior: {
+    saveErrorCode?: string;
+    setEnabledErrorCode?: string;
+    verifyOutcome?: string;
+    holdVerify?: boolean;
+    /** IM-063: force the next channel-level set_enabled to fail with this code (after any account-level call already succeeded). */
+    channelSetEnabledErrorCode?: string;
+    /** IM-063: force set_enabled-to-disable on the only enabled account of a group to fail as the real backend does. */
+    lastEnabledAccount?: boolean;
+    /** IM-063: seed the type as a single named account (the real list synthesizes enabled from channelBit && accountBit; a first save lands both bits off). */
+    seededNamedAccount?: { type: string; accountId: string; enabled: boolean };
+  }): void;
+  /** IM-055: release a held verify probe (see setChannelWriteBehavior). */
+  releaseVerify(): void;
   /** Resolve attachments uploads held open by the mock so the test can inspect the busy state. */
   releaseUploads(): void;
   /** Turn id returned by the latest `turns.send` for a thread, for realtime frames. */
@@ -226,6 +241,12 @@ export const test = base.extend<{ hub: MockHub }>({
       { id: "channel-yuanbao", name: "@ganglion/xacpx-channel-yuanbao", description: "Yuanbao", spec: "@ganglion/xacpx-channel-yuanbao@latest", kind: "official", category: "channel", installed: false, enabled: false, hasServer: true, hasWebUi: false },
     ];
     const marketInstalled = new Set<string>();
+    // IM-055: steerable fake channel writes (see MockHub.setChannelWriteBehavior).
+    const channelWrite: { saveErrorCode?: string; setEnabledErrorCode?: string; verifyOutcome?: string; holdVerify?: boolean; channelSetEnabledErrorCode?: string; lastEnabledAccount?: boolean; seededNamedAccount?: { type: string; accountId: string; enabled: boolean } } = {};
+    // IM-063: dual-bit model for the seeded row — synthesized enabled is channelBit && accountBit, exactly like the real list builder.
+    const channelBitByType = new Map<string, boolean>();
+    const accountBitByKey = new Map<string, boolean>();
+    const verifyWaiters: Array<() => void> = [];
     const workItems = new Map<string, MockWorkItem[]>();
     const lastTurnIds = new Map<string, string>();
     // Wave 4B terminal viewer state. Empty by default models the real
@@ -712,7 +733,70 @@ export const test = base.extend<{ hub: MockHub }>({
         case "plugins.list":
           return { plugins };
         case "plugin.channel_status.list":
-          return channelSnapshot;
+          if (channelWrite.seededNamedAccount) {
+            // IM-063: replace the type with a single named-account row
+            // and seed both bits; every later list re-synthesizes
+            // enabled from the bits, exactly like the real builder.
+            const seed = channelWrite.seededNamedAccount;
+            const kept = channelSnapshot.channels.filter((c) => c.type !== seed.type);
+            kept.push({ type: seed.type, accountId: seed.accountId, installed: "installed", enabled: seed.enabled, configured: true, verification: { state: "unverified" }, connection: { state: "unknown" } } as (typeof channelSnapshot.channels)[number]);
+            channelSnapshot.channels = kept;
+            channelBitByType.set(seed.type, seed.enabled);
+            accountBitByKey.set(seed.type + ':' + seed.accountId, seed.enabled);
+            channelWrite.seededNamedAccount = undefined;
+          }
+          for (const c of channelSnapshot.channels) {
+            const channelBit = channelBitByType.get(c.type);
+            if (channelBit === undefined || !c.accountId) continue;
+            const accountBit = accountBitByKey.get(c.type + ':' + c.accountId);
+            if (accountBit !== undefined) c.enabled = channelBit && accountBit;
+          }
+          return JSON.parse(JSON.stringify(channelSnapshot)) as typeof channelSnapshot;
+        case "plugin.channel_status.save_credentials": {
+          if (channelWrite.saveErrorCode) return { ok: false, errorCode: channelWrite.saveErrorCode };
+          const ch = channelSnapshot.channels.find((c) => c.type === input.type && (!input.accountId || c.accountId === input.accountId));
+          const created = !ch || ch.configured !== true;
+          if (ch) ch.configured = true;
+          return { ok: true, changed: true, channelCreated: false, accountCreated: created };
+        }
+        case "plugin.channel_status.set_enabled": {
+          if (channelWrite.setEnabledErrorCode) return { ok: false, errorCode: channelWrite.setEnabledErrorCode };
+          if (!input.accountId && channelWrite.channelSetEnabledErrorCode) return { ok: false, errorCode: channelWrite.channelSetEnabledErrorCode };
+          if (input.accountId && input.enabled === false && channelWrite.lastEnabledAccount) {
+            const group = channelSnapshot.channels.filter((c) => c.type === input.type);
+            const enabledOthers = group.filter((c) => c.accountId !== input.accountId && c.enabled === true);
+            if (enabledOthers.length === 0) return { ok: false, errorCode: "last-enabled-account" };
+          }
+          if (channelBitByType.has(input.type as string)) {
+            if (input.accountId) accountBitByKey.set((input.type as string) + ':' + input.accountId, input.enabled === true);
+            else channelBitByType.set(input.type as string, input.enabled === true);
+            for (const c of channelSnapshot.channels) {
+              if (c.type !== input.type || !c.accountId) continue;
+              const accountBit = accountBitByKey.get((c.type as string) + ':' + c.accountId);
+              if (accountBit !== undefined) c.enabled = (channelBitByType.get(c.type as string) ?? false) && accountBit;
+            }
+            return { ok: true, changed: true };
+          }
+          const ch = channelSnapshot.channels.find((c) => c.type === input.type && (!input.accountId || c.accountId === input.accountId))
+            ?? channelSnapshot.channels.find((c) => c.type === input.type);
+          if (ch) ch.enabled = input.enabled === true;
+          return { ok: true, changed: true };
+        }
+        case "plugin.channel_status.verify": {
+          const reply = {
+            type: input.type,
+            accountId: input.accountId ?? null,
+            outcome: channelWrite.verifyOutcome ?? "verified",
+            ...(input.operationId ? { operationId: input.operationId } : {}),
+            verifiedAt: NOW,
+          };
+          // IM-067: only the held-verify path stays async; every other branch
+          // returns synchronously so sync hub.handle(...) callers keep working.
+          if (channelWrite.holdVerify) return new Promise<unknown>((resolve) => { verifyWaiters.push(() => resolve(reply)); });
+          return reply;
+        }
+        case "plugin.channel_status.cancel":
+          return { type: input.type, accountId: input.accountId ?? null, operationId: input.operationId, cancelled: true };
         case "plugin.market.catalog":
           return { plugins: [
             { id: "official", name: "Web UI", spec: "@ganglion/xacpx-plugin-web", description: "Official Web UI plugin" },
@@ -1127,6 +1211,12 @@ export const test = base.extend<{ hub: MockHub }>({
       handle: respond,
       releaseUploads() {
         for (const release of uploadWaiters.splice(0)) release();
+      },
+      setChannelWriteBehavior(behavior) {
+        Object.assign(channelWrite, behavior);
+      },
+      releaseVerify() {
+        for (const release of verifyWaiters.splice(0)) release();
       },
       setTerminalSessions(sessions) {
         terminalSessions = sessions;
