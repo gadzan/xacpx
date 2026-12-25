@@ -205,6 +205,27 @@ export const test = base.extend<{ hub: MockHub }>({
     const teamMembers: MockTeamMember[] = [];
     const teamDispatches: MockTeamDispatch[] = [];
     const calls: MockHub["calls"] = [];
+    // IM-031: the fake target machine's channel snapshot + market catalog.
+    // Rows model every IM-013 priority the UI must render distinctly.
+    const channelSnapshot = {
+      generatedAt: NOW,
+      channelErrors: { yuanbao: { code: "start_failed", at: NOW } },
+      channels: [
+        { type: "discord", accountId: "acct-main", installed: "installed", enabled: true, configured: true, verification: { state: "unverified" }, connection: { state: "connected" } },
+        { type: "discord", accountId: "acct-backup", installed: "installed", enabled: false, configured: false, verification: { state: "unverified" }, connection: { state: "unknown" } },
+        { type: "feishu", accountId: null, installed: "installed", enabled: true, configured: null, verification: { state: "unverified" }, connection: { state: "unknown" } },
+        { type: "weixin", accountId: null, installed: "installed", enabled: true, configured: false, verification: { state: "unverified" }, connection: { state: "unknown" } },
+        { type: "yuanbao", accountId: null, installed: "not_installed", enabled: false, configured: false, verification: { state: "unverified" }, connection: { state: "unknown" } },
+        { type: "relay", accountId: null, installed: "installed", enabled: true, configured: true, verification: { state: "unverified" }, connection: { state: "unknown" } },
+        { type: "web", accountId: null, installed: "installed", enabled: true, configured: true, verification: { state: "unverified" }, connection: { state: "unknown" } },
+      ],
+    };
+    const marketCatalog = [
+      { id: "channel-discord", name: "@ganglion/xacpx-channel-discord", description: "Discord", spec: "@ganglion/xacpx-channel-discord@latest", kind: "official", category: "channel", installed: true, enabled: true, version: "1.0.0", hasServer: true, hasWebUi: false },
+      { id: "channel-feishu", name: "@ganglion/xacpx-channel-feishu", description: "Feishu", spec: "@ganglion/xacpx-channel-feishu@latest", kind: "official", category: "channel", installed: false, enabled: false, hasServer: true, hasWebUi: false },
+      { id: "channel-yuanbao", name: "@ganglion/xacpx-channel-yuanbao", description: "Yuanbao", spec: "@ganglion/xacpx-channel-yuanbao@latest", kind: "official", category: "channel", installed: false, enabled: false, hasServer: true, hasWebUi: false },
+    ];
+    const marketInstalled = new Set<string>();
     const workItems = new Map<string, MockWorkItem[]>();
     const lastTurnIds = new Map<string, string>();
     // Wave 4B terminal viewer state. Empty by default models the real
@@ -690,6 +711,36 @@ export const test = base.extend<{ hub: MockHub }>({
         }
         case "plugins.list":
           return { plugins };
+        case "plugin.channel_status.list":
+          return channelSnapshot;
+        case "plugin.market.catalog":
+          return { plugins: [
+            { id: "official", name: "Web UI", spec: "@ganglion/xacpx-plugin-web", description: "Official Web UI plugin" },
+            { id: "echo", name: "Echo", spec: "@ganglion/xacpx-plugin-echo", description: "Official echo plugin" },
+            ...marketCatalog.map((entry) => ({
+              ...entry,
+              installed: entry.installed || marketInstalled.has(entry.spec),
+              enabled: entry.installed || marketInstalled.has(entry.spec) ? entry.enabled : false,
+            })),
+          ] };
+        case "plugin.market.install": {
+          const spec = typeof input.spec === "string" ? input.spec : "";
+          const entry = marketCatalog.find((candidate) => candidate.spec === spec);
+          if (entry) {
+            // IM-031 discover installs land disabled (enable:false).
+            marketInstalled.add(spec);
+            return { plugin: { ...entry, installed: true, enabled: input.enable === true } };
+          }
+          const id = input.kind === "local" ? "local-web" : String(input.spec).includes("echo") ? "echo" : "web";
+          let plugin = plugins.find((candidate) => candidate.id === id);
+          if (!plugin) {
+            plugin = { id, name: "Local Web UI", version: "1.0.0", enabled: true, revision: 1, webRevision: 1, webAssetUrl: `/api/plugins/${id}/web/asset.js`, rpcs: [] };
+            plugins.push(plugin);
+          }
+          plugin.enabled = true;
+          plugin.revision += 1;
+          return { plugin };
+        }
         case "plugin.files.tree":
           return fileTree(typeof input.path === "string" ? input.path : "");
         case "plugin.files.search":

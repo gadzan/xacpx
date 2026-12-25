@@ -9,6 +9,8 @@ import { inject } from "vue";
 import UiButton from "../UiButton.vue";
 import UiSwitch from "../UiSwitch.vue";
 import SelectMenu, { type SelectGroup } from "../SelectMenu.vue";
+import ChannelSettingsSection from "./ChannelSettingsSection.vue";
+import DiscoverSettingsSection from "./DiscoverSettingsSection.vue";
 
 const props = defineProps<{
   store: ThreadEngine;
@@ -48,7 +50,23 @@ const copy = computed(() => ({
   pickMachine: zh.value ? "先选择一台机器，再管理它的插件。" : "Pick a machine first, then manage its plugins.",
   noMachines: zh.value ? "还没有已配对的机器。" : "No paired machines yet.",
   inheritedDisabled: zh.value ? "旧版部分禁用已继承，开启即恢复全部" : "Partly disabled in an older version; enabling restores everything",
+  segmentKernel: zh.value ? "内核插件" : "Kernel plugins",
+  segmentChannels: zh.value ? "消息渠道" : "Message channels",
+  segmentDiscover: zh.value ? "发现与安装" : "Discover & install",
 }));
+
+// IM-031 three segments in one card column: kernel plugins keep their
+// existing management exactly; channels show the target machine's real
+// status snapshot; discover installs official channel packages (disabled).
+// All three share this section's one machine picker above, so the target
+// can never disagree between segments.
+type PluginsSegment = "kernel" | "channels" | "discover";
+const segment = ref<PluginsSegment>("kernel");
+const discoverFocusType = ref("");
+function showSegment(value: PluginsSegment, focusType = ""): void {
+  segment.value = value;
+  discoverFocusType.value = focusType;
+}
 
 // Wave 4A: the 11 official capability domains (fragment ids are retired).
 const BUILTIN_PLUGIN_IDS = new Set([
@@ -266,6 +284,14 @@ onBeforeUnmount(() => {
       </div>
       <span v-if="!machineGroups[0]?.options.length" class="text-xs text-fg-muted" data-test="plugins-no-machines">{{ copy.noMachines }}</span>
     </div>
+    <div class="plugins-segments" role="tablist" :aria-label="copy.title">
+      <button type="button" role="tab" :aria-selected="segment === 'kernel'" :class="{ active: segment === 'kernel' }" data-test="plugins-segment-kernel" @click="showSegment('kernel')">{{ copy.segmentKernel }}</button>
+      <button type="button" role="tab" :aria-selected="segment === 'channels'" :class="{ active: segment === 'channels' }" data-test="plugins-segment-channels" @click="showSegment('channels')">{{ copy.segmentChannels }}</button>
+      <button type="button" role="tab" :aria-selected="segment === 'discover'" :class="{ active: segment === 'discover' }" data-test="plugins-segment-discover" @click="showSegment('discover')">{{ copy.segmentDiscover }}</button>
+    </div>
+    <ChannelSettingsSection v-if="segment === 'channels'" :store="store" :relay="relay" :instance-id="instanceId" @goto-discover="(type: string) => showSegment('discover', type)" />
+    <DiscoverSettingsSection v-if="segment === 'discover'" :store="store" :relay="relay" :instance-id="instanceId" :focus-type="discoverFocusType" @installed="() => showSegment('channels')" />
+    <template v-if="segment === 'kernel'">
     <p v-if="loading && !plugins.length" class="settings-note" data-test="plugins-loading">{{ copy.loading }}</p>
     <!-- One failure block for both shapes: a failed manual refresh keeps
          the rows already on screen and says so in place, so `failed`
@@ -302,5 +328,14 @@ onBeforeUnmount(() => {
       <span>{{ copy.pickMachine }}</span>
     </div>
     <p v-else-if="!plugins.length && !failed && !loading" class="settings-note" data-test="plugins-empty">{{ copy.empty }}</p>
+    </template>
   </section>
 </template>
+
+<style scoped>
+.plugins-segments { display: flex; flex-wrap: wrap; gap: 0.375rem; padding: 0.75rem 1rem 0; }
+.plugins-segments button { min-height: 2rem; padding: 0.25rem 0.625rem; border-radius: 999px; border: 1px solid rgb(var(--hairline)); background: transparent; color: rgb(var(--c-fg-muted)); font-size: 0.75rem; font-weight: 600; cursor: pointer; }
+.plugins-segments button.active { background: rgb(var(--c-accent-soft)); color: rgb(var(--c-accent-text)); border-color: transparent; }
+.plugins-segments button:focus-visible { outline: 2px solid rgb(var(--c-accent)); outline-offset: 2px; }
+@media (pointer: coarse) { .plugins-segments button { min-height: 2.75rem; } }
+</style>
