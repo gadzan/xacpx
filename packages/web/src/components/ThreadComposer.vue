@@ -1277,6 +1277,27 @@ watch(attachmentsAvailable, (available) => {
   if (!available) clearAttachments();
 });
 
+// DEV-022 F1 (UX-020 section 3.7 / UX-023 A10): when the files domain is
+// disabled elsewhere, the attach button unmounts with focus on it and the
+// browser drops focus to <body>. Capture that in this pre-flush watch (the
+// button is still mounted), then after the DOM settles rescue focus to the
+// text field, the nearest surviving control in this composer, only when
+// focus truly fell to <body>. Focus held anywhere else is never stolen,
+// and reopening the domain never moves focus either.
+let attachButtonHeldFocus = false;
+watch(canAttach, async (attachable) => {
+  if (attachable) return;
+  const active = document.activeElement;
+  attachButtonHeldFocus = !!surface.value && !!active && active !== document.body
+    && surface.value.contains(active)
+    && (active as Element).getAttribute("data-test") === "thread-composer-attach";
+  if (!attachButtonHeldFocus) return;
+  await nextTick();
+  attachButtonHeldFocus = false;
+  const settled = document.activeElement;
+  if (!settled || settled === document.body) textarea.value?.focus();
+});
+
 watch(attachmentsPluginEnabled, (enabled) => {
   if (enabled) attachmentUnavailableTargets.value = [];
 });
