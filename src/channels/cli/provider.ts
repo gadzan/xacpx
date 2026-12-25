@@ -86,6 +86,16 @@ export interface ChannelCliProvider {
    * unspecified.
    */
   renderAccountSummary?(config: ChannelRuntimeConfig, accountId: string): string[] | null;
+
+  /**
+   * Optional: config keys this provider accepts from the structured
+   * credential-save service (the provider's own field names, e.g. `appSecret`
+   * or `token`). Providers without this list do not accept credential save
+   * (login-only channels such as weixin/relay/web keep their existing login
+   * boundary). The service stores non-empty values verbatim and never returns
+   * them.
+   */
+  credentialFields?: readonly string[];
 }
 
 export function parseBooleanFlag(value: string, flagName: string): { ok: true; value: boolean } | { ok: false; message: string } {

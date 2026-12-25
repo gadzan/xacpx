@@ -224,6 +224,7 @@ export const yuanbaoCliProvider: ChannelCliProvider = {
 
   supportsMultipleAccounts: true,
   channelLevelOptionKeys: ["defaultAccount", "accounts", "gatewayModule"] as const,
+  credentialFields: ["appKey", "appSecret", "token", "botId"] as const,
 
   buildAccountOverride(input: ChannelCliInput): Record<string, unknown> {
     const override: Record<string, unknown> = {};

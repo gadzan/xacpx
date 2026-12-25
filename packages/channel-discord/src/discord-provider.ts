@@ -305,6 +305,7 @@ export const discordCliProvider: ChannelCliProvider = {
 
   supportsMultipleAccounts: true,
   channelLevelOptionKeys: DISCORD_CHANNEL_LEVEL_OPTION_KEYS,
+  credentialFields: ["token", "applicationId"] as const,
 
   buildAccountOverride(input: ChannelCliInput): Record<string, unknown> {
     const override: Record<string, unknown> = {};
