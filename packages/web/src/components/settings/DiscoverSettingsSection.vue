@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { useLocaleStore } from "../../stores/locale";
 import type { ThreadEngine } from "../../thread/store";
 import type { RpcRouting } from "../../thread/transport";
@@ -66,6 +66,7 @@ function channelName(type: string): string {
   return names ? (zh.value ? names.zh : names.en) : type;
 }
 
+const root = ref<HTMLElement | null>(null);
 let disposed = false;
 let epoch = 0;
 const loading = ref(false);
@@ -99,6 +100,7 @@ async function load(): Promise<void> {
     const result = await props.store.rpc<DiscoverResult | MarketCatalogEntry[]>("plugin.market.catalog", {}, route);
     if (!disposed && current === epoch && target === (routing()?.instanceId ?? "")) {
       catalog.value = Array.isArray(result) ? result : result.plugins ?? result.catalog ?? [];
+      void consumePendingFocus();
     }
   } catch {
     if (!disposed && current === epoch) failed.value = true;
@@ -106,8 +108,51 @@ async function load(): Promise<void> {
     if (!disposed && current === epoch) loading.value = false;
   }
 }
-watch(() => [props.relay === true, props.instanceId?.trim() ?? ""] as const, () => { void load(); }, { immediate: true });
-onBeforeUnmount(() => { disposed = true; epoch += 1; });
+/**
+ * A jump intent from the channels segment. The rows only exist once this
+ * machine's catalog has answered and rendered, so the intent is registered on
+ * arrival (including segment mount) and consumed after the commit — bound to
+ * the machine it was made for so a slow answer for a machine already left can
+ * never take focus.
+ */
+let pendingFocus: { type: string; target: string } | null = null;
+function currentTarget(): string {
+  return routing()?.instanceId ?? "";
+}
+/** The reader has not moved focus onto a control of their own since the jump. */
+function focusStillFree(): boolean {
+  const active = document.activeElement;
+  if (!active || active === document.body || active === document.documentElement) return true;
+  if (!active.isConnected) return true;
+  return active === root.value;
+}
+function dropPendingFocusForOtherTarget(): void {
+  if (pendingFocus && pendingFocus.target !== currentTarget()) pendingFocus = null;
+}
+async function consumePendingFocus(): Promise<void> {
+  const pending = pendingFocus;
+  if (!pending) return;
+  if (disposed || pending.target !== currentTarget()) { pendingFocus = null; return; }
+  if (!catalog.value.length) return;
+  await nextTick();
+  if (disposed || pendingFocus !== pending) return;
+  if (pending.target !== currentTarget() || !focusStillFree()) { pendingFocus = null; return; }
+  const scope = root.value;
+  const install = scope?.querySelector<HTMLElement>(`[data-test="discover-install-${pending.type}"]`) ?? null;
+  const row = scope?.querySelector<HTMLElement>(`[data-test="discover-row-${pending.type}"]`) ?? null;
+  // A package the catalog does not carry (or a busy button) has no install
+  // button to land on: the row itself takes focus instead of leaving BODY.
+  const target = install && !(install as HTMLButtonElement).disabled ? install : row;
+  pendingFocus = null;
+  if (!target) return;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView?.({ block: "nearest" });
+}
+watch(() => [props.relay === true, props.instanceId?.trim() ?? ""] as const, () => {
+  dropPendingFocusForOtherTarget();
+  void load();
+}, { immediate: true });
+onBeforeUnmount(() => { disposed = true; epoch += 1; pendingFocus = null; });
 
 function specFor(type: string): string | null { return officialChannelSpec(catalog.value, type); }
 function installedFor(type: string): boolean { return officialChannelInstalled(catalog.value, type); }
@@ -137,20 +182,19 @@ async function install(type: string): Promise<void> {
   }
 }
 
-watch(() => props.focusType, async (type) => {
-  if (!type) return;
-  // The jump target renders as soon as the segment mounts; wait one tick
-  // for it, then move focus to that row's heading control without a jump
-  // stealing the reader's place elsewhere.
-  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-  const el = document.querySelector<HTMLElement>(`[data-test="discover-install-${type}"]`);
-  el?.focus({ preventScroll: true });
-  el?.scrollIntoView({ block: "nearest" });
-});
+// The segment mounts on the jump (v-if), so the first focusType already set at
+// mount must register too — there is no later prop change to rely on.
+watch(() => props.focusType, (type) => {
+  const value = type?.trim() ?? "";
+  dropPendingFocusForOtherTarget();
+  if (!value) { pendingFocus = null; return; }
+  pendingFocus = { type: value, target: currentTarget() };
+  void consumePendingFocus();
+}, { immediate: true });
 </script>
 
 <template>
-  <section class="settings-card" data-test="discover-setting">
+  <section ref="root" class="settings-card" data-test="discover-setting">
     <div class="settings-card-head">
       <div class="min-w-0">
         <h2>{{ copy.title }}</h2>
@@ -165,7 +209,7 @@ watch(() => props.focusType, async (type) => {
       <UiButton variant="secondary" size="sm" data-test="discover-retry" :disabled="loading" :busy="loading" @click="load">{{ copy.retry }}</UiButton>
     </div>
     <ul v-if="catalog.length" class="settings-list">
-      <li v-for="type in CHANNEL_TYPES" :key="type" class="settings-row" :data-test="`discover-row-${type}`">
+      <li v-for="type in CHANNEL_TYPES" :key="type" class="settings-row" tabindex="-1" :data-test="`discover-row-${type}`">
         <span class="min-w-0">
           <span class="block truncate text-sm text-fg" :title="OFFICIAL_CHANNEL_PACKAGES[type]">{{ channelName(type) }}</span>
           <span class="block truncate text-[11px] text-fg-muted" :title="OFFICIAL_CHANNEL_PACKAGES[type]">{{ OFFICIAL_CHANNEL_PACKAGES[type] }}</span>

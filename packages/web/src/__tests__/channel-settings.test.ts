@@ -1,4 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { nextTick } from "vue";
+import { createPinia, setActivePinia } from "pinia";
+import { flushPromises, mount } from "@vue/test-utils";
+import type { RpcRouting } from "../thread/transport";
+import PluginSettingsSection from "../components/settings/PluginSettingsSection.vue";
+import { createThreadEngine } from "../thread/store";
+import { fakeClient } from "./thread/helpers";
 import type { ChannelStatusRow } from "@ganglion/xacpx-relay-protocol";
 import {
   channelRowView,
@@ -157,5 +164,146 @@ describe("official channel install specs come only from the catalog", () => {
     Object.values(OFFICIAL_CHANNEL_PACKAGES).forEach((pkg) => {
       expect(pkg.startsWith("@ganglion/xacpx-channel-")).toBe(true);
     });
+  });
+});
+
+// --- F1 (IM-044): the channels-segment "去发现与安装" jump must land focus on
+// --- the target channel's install button once its catalog has rendered.
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => { resolve = res; });
+  return { promise, resolve };
+}
+
+const YUANBAO_ROW = row({ type: "yuanbao", accountId: null, installed: "not_installed", enabled: false, configured: false });
+const WEIXIN_ROW = row({ type: "weixin", accountId: null, installed: "not_installed", enabled: false, configured: false });
+const CHANNELS = { channels: [YUANBAO_ROW] };
+
+const CATALOG = {
+  plugins: [
+    { id: "channel-yuanbao", name: "@ganglion/xacpx-channel-yuanbao", spec: "@ganglion/xacpx-channel-yuanbao@latest", kind: "official", category: "channel", installed: false, enabled: false },
+    { id: "channel-discord", name: "@ganglion/xacpx-channel-discord", spec: "@ganglion/xacpx-channel-discord@latest", kind: "official", category: "channel", installed: true, enabled: true },
+  ],
+};
+
+interface HarnessOptions {
+  channels?: unknown;
+  catalog?: (input: unknown, routing?: RpcRouting) => unknown;
+}
+
+function harness(options: HarnessOptions = {}) {
+  const fake = fakeClient({
+    "plugins.list": () => ({ plugins: [] }),
+    "plugin.channel_status.list": () => options.channels ?? CHANNELS,
+    "plugin.market.catalog": options.catalog ?? (() => CATALOG),
+  });
+  return createThreadEngine(fake.client);
+}
+
+async function mountPlugins(store: ReturnType<typeof harness>, props: Record<string, unknown> = {}) {
+  const wrapper = mount(PluginSettingsSection, {
+    props: { store, ...props },
+    attachTo: document.body,
+  });
+  await flushPromises();
+  return wrapper;
+}
+
+/** A real click focuses the button before the handler swaps segments. */
+async function jumpToDiscover(wrapper: Awaited<ReturnType<typeof mountPlugins>>, type: string) {
+  await wrapper.get('[data-test="plugins-segment-channels"]').trigger("click");
+  await flushPromises();
+  const jump = wrapper.get(`[data-test="channel-goto-discover-${type}-default"]`);
+  (jump.element as HTMLElement).focus();
+  await jump.trigger("click");
+  await flushPromises();
+}
+
+describe("F1: the discover jump lands focus on the target install button", () => {
+  beforeEach(() => { setActivePinia(createPinia()); });
+  afterEach(() => { document.body.innerHTML = ""; });
+
+  it("focuses the install button once a late catalog has rendered", async () => {
+    const catalog = deferred<unknown>();
+    const store = harness({ catalog: () => catalog.promise });
+    const wrapper = await mountPlugins(store);
+    await jumpToDiscover(wrapper, "yuanbao");
+
+    // The catalog has not answered yet: nothing is rendered to focus.
+    expect(wrapper.find('[data-test="discover-install-yuanbao"]').exists()).toBe(false);
+
+    catalog.resolve(CATALOG);
+    await flushPromises();
+    await nextTick();
+    await flushPromises();
+
+    const install = wrapper.get('[data-test="discover-install-yuanbao"]').element;
+    expect(document.activeElement).toBe(install);
+    wrapper.unmount();
+  });
+
+  it("falls back to the target row when the channel has no install button", async () => {
+    // The catalog answers, but without a weixin package: the row renders
+    // read-only with no install button.
+    const store = harness({
+      channels: { channels: [WEIXIN_ROW] },
+      catalog: () => ({ plugins: [CATALOG.plugins[1]] }),
+    });
+    const wrapper = await mountPlugins(store);
+    await jumpToDiscover(wrapper, "weixin");
+    await flushPromises();
+    await nextTick();
+    await flushPromises();
+
+    // No install button in the catalog: the row itself takes focus instead of BODY.
+    expect(wrapper.find('[data-test="discover-install-weixin"]').exists()).toBe(false);
+    expect(document.activeElement).toBe(wrapper.get('[data-test="discover-row-weixin"]').element);
+    wrapper.unmount();
+  });
+
+  it("drops a pending jump when the reader moves focus elsewhere first", async () => {
+    const catalog = deferred<unknown>();
+    const store = harness({ catalog: () => catalog.promise });
+    const wrapper = await mountPlugins(store);
+    await jumpToDiscover(wrapper, "yuanbao");
+
+    const elsewhere = wrapper.get('[data-test="plugins-segment-discover"]').element as HTMLElement;
+    elsewhere.focus();
+    catalog.resolve(CATALOG);
+    await flushPromises();
+    await nextTick();
+    await flushPromises();
+
+    expect(document.activeElement).toBe(elsewhere);
+    wrapper.unmount();
+  });
+
+  it("drops a pending jump when the machine changes before the catalog answers", async () => {
+    const machineOne = deferred<unknown>();
+    const store = harness({
+      catalog: (_input, routing) => routing?.instanceId === "i1" ? machineOne.promise : CATALOG,
+    });
+    store.data.remoteInstances = [
+      { instanceId: "i1", online: true, capabilities: [] },
+      { instanceId: "i2", online: true, capabilities: [] },
+    ];
+    const wrapper = await mountPlugins(store, { relay: true, instanceId: "i1" });
+    await jumpToDiscover(wrapper, "yuanbao");
+
+    // Switch machines while machine 1's catalog is still in flight.
+    await wrapper.setProps({ instanceId: "i2" });
+    await flushPromises();
+    await nextTick();
+    await flushPromises();
+    expect(document.activeElement).not.toBe(wrapper.get('[data-test="discover-install-yuanbao"]').element);
+
+    // Machine 1's late answer must not steal focus back.
+    machineOne.resolve(CATALOG);
+    await flushPromises();
+    await nextTick();
+    await flushPromises();
+    expect(document.activeElement).not.toBe(wrapper.get('[data-test="discover-install-yuanbao"]').element);
+    expect(document.activeElement).toBe(document.body);
+    wrapper.unmount();
   });
 });

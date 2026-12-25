@@ -169,6 +169,23 @@ test("relay: no machine picked means zero channel probes; picking scopes every c
   await expect(page.getByTestId("channel-pill-discord-acct-one")).toHaveCount(0);
 });
 
+test("channels jump focuses the target install button even when the catalog answers late", async ({ page }) => {
+  // Delay the catalog so the jump lands before the rows exist — the exact
+  // condition a single animation frame cannot survive.
+  await page.route("**/api/rpc", async (route, request) => {
+    const body = JSON.parse(request.postData() ?? "{}") as { name?: string };
+    if (body.name === "plugin.market.catalog") await new Promise((resolve) => setTimeout(resolve, 400));
+    return route.fallback();
+  });
+  await openSettings(page);
+  await page.getByTestId("plugins-segment-channels").click();
+  const jump = page.getByTestId("channel-goto-discover-yuanbao-default");
+  await expect(jump).toBeVisible();
+  await jump.click();
+  await expect(page.getByTestId("discover-install-yuanbao")).toBeVisible();
+  await expect(page.getByTestId("discover-install-yuanbao")).toBeFocused();
+});
+
 test("390px keeps one column with no horizontal overflow in both new segments", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openSettings(page);
