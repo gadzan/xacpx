@@ -11,7 +11,7 @@ import { stripAgentHandoff } from "../../../src/acp/strip-agent-handoff.js";
 import { buildHandoff } from "../../../src/kernel/plugins/wave20-seamless-switch/handoff-builder.js";
 import { DEFAULT_SEAMLESS_SWITCH_POLICY, sanitizeAgentKey } from "../../../src/kernel/plugins/wave20-seamless-switch/ids.js";
 import { OFFICIAL_PLUGIN_IDS } from "../../../src/kernel/plugins/official-ids.js";
-import { SEAMLESS_SWITCH_PLUGIN_ID } from "../../../src/kernel/plugins/wave20-seamless-switch/ids.js";
+
 
 const INSTANCE = "local-uuid";
 let prompts: string[] = [];
@@ -151,7 +151,39 @@ afterEach(async () => {
 
 describe("wave20 seamless switch", () => {
   test("is an official plugin whose disabled state persists", () => {
-    expect(OFFICIAL_PLUGIN_IDS.has(SEAMLESS_SWITCH_PLUGIN_ID)).toBe(true);
+    // Wave 4A: the seamless fragment registers inside the plugin-agent-net domain.
+    expect(OFFICIAL_PLUGIN_IDS.has("plugin-agent-net")).toBe(true);
+  });
+
+  test("collab block nests inside the seamless handoff on the same turn (DEV-022 C)", async () => {
+    // Baseline (pre-Wave-4A) registration order: wave17 collab ran BEFORE
+    // wave20 seamless, so the handoff block ends up outermost and the
+    // [COLLAB CONTEXT] block sits inside it. Wave 4A domain order flipped
+    // this (seamless in plugin-agent-net mounted before collab in
+    // plugin-team): the collab hook then runs LAST and its tail-slice wins
+    // the 200k budget against the already-composed handoff+user text.
+    const source = await createThread("Collab source");
+    const target = await createThread("Collab target");
+    await waitTerminal(target, await send(target, "first message on codex"));
+    await switchAgent(target, "claude");
+    const before = prompts.length;
+    await rpc("plugin.collab.send", {
+      instanceId: INSTANCE,
+      sourceThreadId: source,
+      targetThreadIds: [target],
+      text: "hello beta",
+      mode: "message",
+    });
+    let prompt = "";
+    for (let attempt = 0; attempt < 300 && !prompt; attempt += 1) {
+      prompt = prompts.slice(before).find((text) => text.includes("[COLLAB CONTEXT]")) ?? "";
+      if (!prompt) await Bun.sleep(10);
+    }
+    expect(prompt).not.toBe("");
+    const seamlessIdx = prompt.indexOf("Seamless switch handoff");
+    const collabIdx = prompt.indexOf("[COLLAB CONTEXT]");
+    expect(seamlessIdx).toBeGreaterThanOrEqual(0);
+    expect(collabIdx).toBeGreaterThan(seamlessIdx);
   });
 
   test("A→B is a full handoff and B→A returns to delta scope, with per-engine sessions", async () => {
@@ -169,7 +201,7 @@ describe("wave20 seamless switch", () => {
     const statusB = await rpc("plugin.seamless_switch.status", { threadId });
     expect(statusB.threadId).toBe(threadId);
     expect(statusB.policy.contextWindowRatio).toBe(0.3);
-    expect(existsSync(join(root, "plugin-data", "plugin-seamless-switch", "seamless-switch.sqlite"))).toBe(true);
+    expect(existsSync(join(root, "plugin-data", "plugin-agent-net", "seamless-switch.sqlite"))).toBe(true);
 
     const parkedAfterB = statusB.parkedSessions as Parked[];
     expect(parkedAfterB.length).toBeGreaterThan(0);
@@ -399,13 +431,13 @@ describe("wave20 seamless switch mcp and lifecycle", () => {
     instance = await bootFresh(true);
     try {
       const threadId = await createThread();
-      await instance.rpc.dispatch("plugins.set", { pluginId: "plugin-seamless-switch", enabled: false });
+      await instance.rpc.dispatch("plugins.set", { pluginId: "plugin-agent-net", enabled: false });
       const toolsAfter = ((await instance.rpc.dispatch("plugin.mcp.list", {})) as { tools: Array<{ name: string }> })
         .tools.map((tool) => tool.name);
       expect(toolsAfter).not.toContain("switch.status");
       await expect(rpc("plugin.seamless_switch.status", { threadId })).rejects.toBeDefined();
 
-      await instance.rpc.dispatch("plugins.set", { pluginId: "plugin-seamless-switch", enabled: true });
+      await instance.rpc.dispatch("plugins.set", { pluginId: "plugin-agent-net", enabled: true });
       const status = await rpc("plugin.seamless_switch.status", { threadId });
       expect(status.threadId).toBe(threadId);
     } finally {

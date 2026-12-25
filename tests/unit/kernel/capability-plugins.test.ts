@@ -67,10 +67,10 @@ test("capability blocks are official plugin-host entries with persistent data an
       plugins: Array<{ id: string; enabled: boolean; rpcs: Array<{ name: string }> }>;
     };
     const capability = new Map(listed.plugins.map((plugin) => [plugin.id, plugin]));
-    expect(capability.get("plugin-attachments")).toMatchObject({ enabled: true });
-    expect(capability.get("plugin-attachments")!.rpcs.map((rpc) => rpc.name)).toContain("plugin.attachments.upload");
-    expect(capability.get("plugin-native-sessions")).toMatchObject({ enabled: true });
-    expect(capability.get("plugin-native-sessions")!.rpcs.map((rpc) => rpc.name)).toContain("plugin.native_sessions.list");
+    expect(capability.get("plugin-files")).toMatchObject({ enabled: true });
+    expect(capability.get("plugin-files")!.rpcs.map((rpc) => rpc.name)).toContain("plugin.attachments.upload");
+    expect(capability.get("plugin-bots")).toMatchObject({ enabled: true });
+    expect(capability.get("plugin-bots")!.rpcs.map((rpc) => rpc.name)).toContain("plugin.native_sessions.list");
     expect(capability.get("plugin-usage")).toMatchObject({ enabled: true });
     expect(capability.get("plugin-usage")!.rpcs.map((rpc) => rpc.name)).toContain("plugin.usage.get");
 
@@ -78,17 +78,17 @@ test("capability blocks are official plugin-host entries with persistent data an
     uploaded = await upload(boot, threadId, "persisted.txt");
     expect(existsSync(uploaded.filePath)).toBe(true);
 
-    await boot.plugins.set("plugin-attachments", false);
+    await boot.plugins.set("plugin-files", false);
     await expect(boot.rpc.dispatch("plugin.attachments.upload", {
       instanceId: INSTANCE, threadId, filename: "x.png", mimeType: "image/png", contentBase64: "eA==",
     })).rejects.toMatchObject({ code: "unknown-rpc" });
     expect(existsSync(uploaded.filePath)).toBe(true);
-    await boot.plugins.set("plugin-attachments", true);
+    await boot.plugins.set("plugin-files", true);
     await expect(boot.rpc.dispatch("plugin.attachments.read", {
       instanceId: INSTANCE, threadId, attachmentId: uploaded.id,
     })).resolves.toMatchObject({ id: uploaded.id });
 
-    await boot.plugins.set("plugin-native-sessions", false);
+    await boot.plugins.set("plugin-bots", false);
     await boot.plugins.set("plugin-usage", false);
     await expect(boot.rpc.dispatch("plugin.native_sessions.list", {
       instanceId: INSTANCE, agent: "codex", workspace: "home",
@@ -116,10 +116,10 @@ test("capability blocks are official plugin-host entries with persistent data an
       plugins: Array<{ id: string; enabled: boolean }>;
     };
     const states = new Map(listed.plugins.map((plugin) => [plugin.id, plugin.enabled]));
-    expect(states.get("plugin-attachments")).toBe(true);
-    expect(states.get("plugin-native-sessions")).toBe(false);
+    expect(states.get("plugin-files")).toBe(true);
+    expect(states.get("plugin-bots")).toBe(false);
     expect(states.get("plugin-usage")).toBe(false);
-    await second.plugins.set("plugin-attachments", true);
+    await second.plugins.set("plugin-files", true);
     await expect(second.rpc.dispatch("plugin.attachments.read", {
       instanceId: INSTANCE, threadId, attachmentId: uploaded.id,
     })).resolves.toMatchObject({ id: uploaded.id });

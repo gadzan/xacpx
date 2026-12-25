@@ -9,13 +9,39 @@ export const PLUGIN_ID = {
   files: "plugin-files",
   terminal: "plugin-terminal",
   desktop: "plugin-desktop",
+  workspaces: "plugin-workspaces",
   remote: "plugin-remote",
   scheduler: "plugin-scheduler",
   team: "plugin-team",
   agentNet: "plugin-agent-net",
   remoteControl: "plugin-remote-control",
   usage: "plugin-usage",
+  bots: "plugin-bots",
 } as const;
+
+/**
+ * The 11 Wave 4A domain ids, verbatim (kernel `OFFICIAL_DOMAIN_IDS`).
+ * Front-end gating keys on DOMAIN ids only since Wave 4A: the 33 fragment
+ * ids they absorbed (plugin-git, plugin-collab-bus, …) no longer register,
+ * so a fragment-keyed `.find(...).enabled !== false` check silently reads a
+ * missing row as "on" and keeps firing gated actions against a disabled
+ * domain. RPC names keep their historical fragment prefixes
+ * (`plugin.collab.list`, `plugin.git.*`) — that is transport naming,
+ * unrelated to which domain id gates them.
+ */
+export const OFFICIAL_DOMAIN_PLUGIN_IDS: readonly string[] = [
+  PLUGIN_ID.files,
+  PLUGIN_ID.terminal,
+  PLUGIN_ID.desktop,
+  PLUGIN_ID.workspaces,
+  PLUGIN_ID.remote,
+  PLUGIN_ID.team,
+  PLUGIN_ID.agentNet,
+  PLUGIN_ID.remoteControl,
+  PLUGIN_ID.usage,
+  PLUGIN_ID.scheduler,
+  PLUGIN_ID.bots,
+];
 
 /** Backend plugin id that owns the team surface (member tabs, worker flow, presets). */
 export const TEAM_PLUGIN_ID = PLUGIN_ID.team;

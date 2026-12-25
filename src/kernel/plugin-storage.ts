@@ -1,6 +1,9 @@
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import {
+  cpSync,
+  existsSync,
+  readdirSync,
   lstatSync,
   mkdirSync,
   realpathSync,
@@ -442,4 +445,46 @@ export class PluginStorageManager {
       await removeWithRetry(root, true);
     }
   }
+}
+
+/**
+ * Wave 4A (ARCH-004 section 2.3): one-time copy of a fragment's plugin
+ * data into its consolidated domain directory, before the domain first
+ * mounts. Same guard as the Wave 2B team migration: copy only while the
+ * target directory is empty, never delete or move the legacy directory
+ * (rollback-safe), missing sources pass through. `sources` are storage-
+ * root-relative paths (`<legacyId>` for a whole directory, whose contents
+ * land in the domain root, or `<legacyId>/<rest>` landing at `<rest>`).
+ * SQLite sidecars (`-wal`/`-shm`) travel with their database file.
+ */
+export type LegacyPluginDataCopyResult = "copied" | "target-nonempty" | "nothing-to-copy";
+
+export function ensureLegacyPluginDataCopied(input: {
+  sourceRoot: string;
+  targetRoot: string;
+  domainId: string;
+  sources: readonly string[];
+}): LegacyPluginDataCopyResult {
+  const targetDir = storageTarget(input.targetRoot, input.domainId);
+  if (existsSync(targetDir) && readdirSync(targetDir).length > 0) return "target-nonempty";
+  let copied = false;
+  const copyPath = (from: string, to: string): void => {
+    if (!existsSync(from) || lstatSync(from).isSymbolicLink()) return;
+    mkdirSync(dirname(to), { recursive: true });
+    cpSync(from, to, { recursive: true });
+    copied = true;
+  };
+  for (const source of input.sources) {
+    const segments = source.split("/").filter(Boolean);
+    if (segments.length === 0) continue;
+    const from = join(input.sourceRoot, ...segments);
+    const to = segments.length === 1
+      ? targetDir
+      : join(targetDir, ...segments.slice(1));
+    copyPath(from, to);
+    if (segments.length > 1 && lstatSync(from, { throwIfNoEntry: false })?.isFile()) {
+      for (const suffix of ["-wal", "-shm"]) copyPath(`${from}${suffix}`, `${to}${suffix}`);
+    }
+  }
+  return copied ? "copied" : "nothing-to-copy";
 }

@@ -56,7 +56,7 @@ test("worktree creates, previews conflicts, merges, aborts and cleans up through
     }) as { worktree: { path: string; branch: string; baseBranch: string } };
     expect(created.worktree.branch).toBe("feature/conflict");
     expect(existsSync(created.worktree.path)).toBe(true);
-    expect(created.worktree.path.startsWith(join(root, "plugin-data", "plugin-worktree", "worktrees"))).toBe(true);
+    expect(created.worktree.path.startsWith(join(root, "plugin-data", "plugin-workspaces", "worktrees"))).toBe(true);
     const isolated = await instance.rpc.dispatch("turns.send", {
       instanceId: INSTANCE, threadId, text: "run isolated", requestId: "worktree-isolated-turn",
     }) as { turn: { id: string } };
@@ -174,7 +174,7 @@ test("worktree cleanup refuses a forged binding outside its managed root", async
     instance.threads.db.transaction((session) => {
       const row = session.get<{ policy_json: string }>("SELECT policy_json FROM threads WHERE id = ?", [threadId])!;
       const policy = JSON.parse(row.policy_json) as Record<string, unknown>;
-      policy.worktree = { ...created.worktree, sourceRoot: join(root, "repo"), path: join(root, "plugin-data", "plugin-worktree", "worktrees") };
+      policy.worktree = { ...created.worktree, sourceRoot: join(root, "repo"), path: join(root, "plugin-data", "plugin-workspaces", "worktrees") };
       session.run("UPDATE threads SET policy_json = ?, revision = revision + 1 WHERE id = ?", [JSON.stringify(policy), threadId]);
     }, "immediate");
     await expect(instance.rpc.dispatch("plugin.worktree.cleanup", {
@@ -187,7 +187,7 @@ test("worktree cleanup refuses a forged binding outside its managed root", async
     await expect(instance.rpc.dispatch("plugin.worktree.status", {
       instanceId: INSTANCE, threadId,
     })).resolves.toMatchObject({
-      isGit: false, bound: true, path: join(root, "plugin-data", "plugin-worktree", "worktrees"),
+      isGit: false, bound: true, path: join(root, "plugin-data", "plugin-workspaces", "worktrees"),
     });
   } finally {
     await instance.stop();

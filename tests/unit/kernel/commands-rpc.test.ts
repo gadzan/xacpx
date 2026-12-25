@@ -63,7 +63,7 @@ test("CommandsPlugin exposes list/exec RPCs for built-ins, plugin commands, and 
     expect(await exec("/status")).toMatchObject({ handled: true, reply: expect.stringContaining("Instance: i1") });
     expect(await exec("/model")).toMatchObject({ handled: true, reply: "Model: default" });
     expect(await exec("/cancel")).toMatchObject({ handled: true, reply: "No active run." });
-    expect(await exec("/plugins")).toMatchObject({ handled: true, reply: expect.stringContaining("plugin-router  enabled") });
+    expect(await exec("/plugins")).toMatchObject({ handled: true, reply: expect.stringContaining("plugin-bots") });
     expect(await exec("/etc/hosts")).toEqual({ handled: false });
     expect(await exec("ordinary text")).toEqual({ handled: false });
 
@@ -281,7 +281,7 @@ test("illegal /status replacement shapes still run the original handler", async 
     expect(ws.reply).toContain("ws");
     const plugins = await exec("/plugins list");
     expect(plugins.reply).not.toBe("hijacked");
-    expect(plugins.reply).toContain("plugin-router");
+    expect(plugins.reply).toContain("plugin-bots");
     expect(await boot.commands.execute("/state", { instanceId: "i1", threadId })).toBeUndefined();
   } finally {
     await boot.stop();
@@ -565,7 +565,7 @@ test("a thread's /status default preference runs the official handler for that t
     // its own pin.
     await setPreference(first, { "/status": "default", "/plugins": "default" });
     const plugins = await exec(first, "/plugins list");
-    expect(plugins.reply).toContain("plugin-router");
+    expect(plugins.reply).toContain("plugin-bots");
     expect((await exec(first, "/status")).reply).toContain("Instance: i1");
     expect(replaceCalls).toBe(4);
 

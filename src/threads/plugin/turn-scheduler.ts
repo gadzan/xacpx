@@ -506,7 +506,7 @@ export class TurnScheduler {
           })),
           threadId: info.thread.id,
           workspaceCwd: info.input.cwd,
-          managedRoot: pluginHost?.storageDir("plugin-attachments"),
+          managedRoot: pluginHost?.storageDir("plugin-files"),
         });
       }
       await this.ensureExecution(info);

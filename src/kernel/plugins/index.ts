@@ -87,6 +87,7 @@ export {
   ROUTER_PLUGIN_ID,
   TOPIC_PLUGIN_ID,
   loadBuiltinPluginState,
+  loadBuiltinPluginStateSnapshot,
   officialBotPluginDefinitions,
   persistBuiltinPluginEnabled,
 } from "./bot-lego/index.js";

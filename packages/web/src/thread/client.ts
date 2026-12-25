@@ -74,3 +74,66 @@ export function createBrowserThreadClient(
 ): ThreadClient {
   return createThreadClient(createBrowserThreadTransport(options));
 }
+
+/**
+ * Wave 4A (ARCH-004 section 4.2): selection-validating workbench entry for
+ * in-repo consumers. `plugins` names the official capability domains this
+ * client wants to use: omitted = full preset, `[]` = kernel-only shell,
+ * a list = exactly those domain ids. Unknown ids fail loudly here instead
+ * of silently vanishing (CR-016 P3-2) -- check `OFFICIAL_DOMAIN_IDS` for
+ * the vocabulary.
+ *
+ * Honest wiring (DEV-022 A): this module is NOT reachable from the
+ * published package (`@ganglion/xacpx-web` exports only `.`, which points
+ * at the root resolver), so it cannot be the public entry the docs show.
+ * The real public assembly entry is `createWorkbench` in the browser SDK
+ * (`src/sdk/xacpx-client.ts`, served at `/sdk/xacpx-client.js`): it wraps
+ * the one SDK client, samples the host's real `plugins.list`, and gates
+ * domain probes locally. Browser-side selection never enables server
+ * capability — the host instance's boot selection (`officialPlugins`)
+ * decides what runs, and the UI gates on that manifest (`plugin-gate.ts`).
+ * This internal entry therefore only validates + echoes the selection
+ * alongside the transport; nothing reads it to enable anything.
+ */
+export interface CreateWorkbenchOptions extends BrowserThreadTransportOptions {
+  plugins?: readonly string[];
+}
+
+export const OFFICIAL_DOMAIN_IDS_FRONTEND: readonly string[] = [
+  "plugin-files",
+  "plugin-terminal",
+  "plugin-desktop",
+  "plugin-workspaces",
+  "plugin-remote",
+  "plugin-team",
+  "plugin-agent-net",
+  "plugin-remote-control",
+  "plugin-usage",
+  "plugin-scheduler",
+  "plugin-bots",
+];
+
+export function createWorkbench(options: CreateWorkbenchOptions = {}): ThreadClient & {
+  readonly transport: ThreadTransport;
+  readonly selectedPlugins: readonly string[];
+} {
+  const { plugins, ...transportOptions } = options;
+  let selectedPlugins: readonly string[];
+  if (plugins === undefined) {
+    selectedPlugins = OFFICIAL_DOMAIN_IDS_FRONTEND;
+  } else {
+    const known = new Set(OFFICIAL_DOMAIN_IDS_FRONTEND);
+    const unknown = plugins.filter((id) => !known.has(id));
+    if (unknown.length > 0) {
+      throw new Error(
+        `createWorkbench: unknown official plugin domain(s): ${unknown.join(", ")} (expected one of: ${OFFICIAL_DOMAIN_IDS_FRONTEND.join(", ")})`,
+      );
+    }
+    selectedPlugins = [...plugins];
+  }
+  const transport = createBrowserThreadTransport(transportOptions);
+  return Object.assign(createThreadClient(transport), {
+    transport,
+    selectedPlugins,
+  });
+}

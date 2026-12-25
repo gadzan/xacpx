@@ -40,8 +40,8 @@ describe("product entries: relay vs direct-local", () => {
     const setRoutings: Array<{ instanceId?: string }> = [];
     const { fake, store } = makeStore({
       "plugins.list": (_i, r) => r?.instanceId === "B"
-        ? { plugins: [manifest("plugin-files-explorer", false), manifest("plugin-git", false)] }
-        : { plugins: [manifest("plugin-files-explorer", true), manifest("plugin-git", true)] },
+        ? { plugins: [manifest("plugin-files", false), manifest("plugin-files", false)] }
+        : { plugins: [manifest("plugin-files", true), manifest("plugin-files", true)] },
       "plugins.set": (input, r) => { setRoutings.push(r ?? {}); return { plugin: manifest((input as { pluginId: string }).pluginId, (input as { enabled: boolean }).enabled) }; },
     }, "relay");
     await store.listPlugins({ instanceId: "A" });
@@ -51,19 +51,19 @@ describe("product entries: relay vs direct-local", () => {
       attachTo: document.body,
     });
     await flushPromises();
-    expect(store.pluginsForInstance("B").find((p) => p.id === "plugin-files-explorer")?.enabled).toBe(false);
+    expect(store.pluginsForInstance("B").find((p) => p.id === "plugin-files")?.enabled).toBe(false);
     // Enabling from this panel's scope must route to B only.
-    await store.setPlugin("plugin-files-explorer", true, undefined, { instanceId: "B" });
+    await store.setPlugin("plugin-files", true, undefined, { instanceId: "B" });
     expect(setRoutings.at(-1)?.instanceId).toBe("B");
-    expect(store.pluginsForInstance("B").find((p) => p.id === "plugin-files-explorer")?.enabled).toBe(true);
-    expect(store.pluginsForInstance("A").find((p) => p.id === "plugin-files-explorer")?.enabled).toBe(true);
+    expect(store.pluginsForInstance("B").find((p) => p.id === "plugin-files")?.enabled).toBe(true);
+    expect(store.pluginsForInstance("A").find((p) => p.id === "plugin-files")?.enabled).toBe(true);
     void fake;
     wrapper.unmount();
   });
 
   it("① direct-local: scope present but host local -> global table + live event still drive the row", async () => {
     const { store } = makeStore({
-      "plugins.list": () => ({ plugins: [manifest("plugin-files-explorer", true)] }),
+      "plugins.list": () => ({ plugins: [manifest("plugin-files", true)] }),
     }, "local");
     await store.listPlugins();
     const wrapper = mount(FilesPanel, {
@@ -72,15 +72,15 @@ describe("product entries: relay vs direct-local", () => {
     });
     await flushPromises();
     // Live sourceless event flips the global row; direct-local panel follows.
-    store.ingest({ type: "plugin.changed", pluginId: "plugin-files-explorer", enabled: false, revision: 9 } as never);
+    store.ingest({ type: "plugin.changed", pluginId: "plugin-files", enabled: false, revision: 9 } as never);
     await flushPromises();
-    expect(store.data.plugins.find((p) => p.id === "plugin-files-explorer")?.enabled).toBe(false);
+    expect(store.data.plugins.find((p) => p.id === "plugin-files")?.enabled).toBe(false);
     wrapper.unmount();
   });
 
   it("② relay attachments: sourceless event for another instance does not disable this pane", async () => {
     const { store } = makeStore({
-      "plugins.list": (_i, r) => ({ plugins: [manifest("plugin-attachments", r?.instanceId === "B")] }),
+      "plugins.list": (_i, r) => ({ plugins: [manifest("plugin-files", r?.instanceId === "B")] }),
       "runtime.capabilities.get": () => ({ models: [], efforts: {}, commands: {} }),
     }, "relay");
     await store.listPlugins({ instanceId: "B" });
@@ -93,7 +93,7 @@ describe("product entries: relay vs direct-local", () => {
     const attachBtn = () => document.querySelector('[data-test="thread-composer-attach"]');
     const before = attachBtn() !== null;
     // Sourceless event (as broadcast by another instance) disables globally today.
-    store.ingest({ type: "plugin.changed", pluginId: "plugin-attachments", enabled: false, revision: 5 } as never);
+    store.ingest({ type: "plugin.changed", pluginId: "plugin-files", enabled: false, revision: 5 } as never);
     await flushPromises();
     const afterEvent = attachBtn() !== null;
     console.log("ATTACH relay B cell enabled=true; beforeEvent=", before, "afterSourcelessEvent=", afterEvent);

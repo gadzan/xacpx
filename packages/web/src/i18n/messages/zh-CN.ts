@@ -703,7 +703,7 @@ export default {
   agents: {
     title: "Agent",
     managerHint: "管理此实例的 Agent 配置与内置模板。",
-    managementUnavailable: "实例管理插件不可用。现有 Agent 为只读；安装或启用 plugin-instance-admin 后才能编辑。",
+    managementUnavailable: "实例管理功能不可用。现有 Agent 为只读；启用工作区域（plugin-workspaces）后才能编辑。",
     templates: "内置模板",
     edit: "编辑 {name}",
     removeConfirmHint: "再点一次确认移除",

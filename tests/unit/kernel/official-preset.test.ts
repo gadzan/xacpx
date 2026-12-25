@@ -9,6 +9,7 @@ import {
   OFFICIAL_DEFAULT_DISABLED_PLUGINS,
   buildOfficialPluginDefinitions,
   officialDefaultEnableOrder,
+  officialWorkbenchPreset,
 } from "../../../src/kernel/presets.js";
 import { assertCoreRpcOwnershipComplete } from "../../../src/kernel/rpc-owners.js";
 import { officialBotPluginDefinitions } from "../../../src/kernel/plugins/bot-lego/index.js";
@@ -49,11 +50,52 @@ function officialDefinitions() {
 }
 
 describe("official workbench preset", () => {
-  test("assembles all 26 official blocks with no duplicate ids", () => {
+  test("assembles all 26 official fragments with no duplicate ids", () => {
     const definitions = officialDefinitions();
     expect(definitions).toHaveLength(26);
     expect(new Set(definitions.map((definition) => definition.id)).size).toBe(26);
-    for (const definition of definitions) expect(OFFICIAL_PLUGIN_IDS.has(definition.id)).toBe(true);
+  });
+
+  test("Wave 4A domains: 11 capability domains cover every fragment exactly once", () => {
+    const { definitions, enableOrder } = officialWorkbenchPreset({
+      scheduler: [officialSchedulerPluginDefinition({})],
+      bot: officialBotPluginDefinitions({}),
+      capabilities: officialCapabilityPluginDefinitions({ runtimeRoot: "/tmp/xacpx-preset-test" }),
+      wave3: officialWave3PluginDefinitions({ stateDir: "/tmp/xacpx-preset-test" }),
+      wave4: officialWave4PluginDefinitions({
+        stateDir: "/tmp/xacpx-preset-test",
+        workspaces: () => [],
+      }),
+      wave17: officialWave17PluginDefinitions({ stateDir: "/tmp/xacpx-preset-test" }),
+      runReceipts: officialRunReceiptsPluginDefinitions({}),
+      agentNet: officialWave19AgentNetPluginDefinitions({ stateDir: "/tmp/xacpx-preset-test" }),
+      remoteControl: officialWave19RemoteControlPluginDefinitions({ stateDir: "/tmp/xacpx-preset-test" }),
+      seamlessSwitch: officialWave20SeamlessSwitchPluginDefinitions({ stateDir: "/tmp/xacpx-preset-test" }),
+      agentLifecycle: officialWave21AgentLifecyclePluginDefinitions({}),
+      desktopStream: officialWave27DesktopStreamPluginDefinitions({}),
+    });
+    // Without the five capability blocks and the team domain inputs, the
+    // domains assembled from the preset families are the ten below
+    // (plugin-files/plugin-workspaces already appear via absorbed fragments).
+    // DOMAIN_SPECS order: turn.before hook registration order is observable
+    // in composed prompts. plugin-team mounts before plugin-agent-net so
+    // the collab hook registers before seamless (baseline wave17 < wave20);
+    // see the order note in domains.ts and the DEV-022 C regression in
+    // seamless-switch-plugin.test.ts.
+    expect(definitions.map((definition) => definition.id)).toEqual([
+      "plugin-scheduler",
+      "plugin-bots",
+      "plugin-usage",
+      "plugin-team",
+      "plugin-agent-net",
+      "plugin-remote-control",
+      "plugin-desktop",
+      "plugin-files",
+      "plugin-terminal",
+      "plugin-workspaces",
+    ]);
+    expect(enableOrder).not.toContain("plugin-scheduler");
+    expect(enableOrder).toContain("plugin-bots");
   });
 
   test("the G-S1 ownership gate passes against the real official prefixes", () => {
@@ -71,6 +113,13 @@ describe("official workbench preset", () => {
     const order = officialDefaultEnableOrder(officialDefinitions(), new Set(["plugin-trace"]));
     expect(order).not.toContain("plugin-trace");
     expect(order).toContain("plugin-usage");
+    // Wave 4A domains persist domain ids: disabling plugin-usage itself
+    // filters the whole domain.
+    const domainOrder = officialDefaultEnableOrder(
+      officialWorkbenchPreset({ scheduler: [officialSchedulerPluginDefinition({})] }).definitions,
+      new Set(["plugin-usage"]),
+    );
+    expect(domainOrder).toEqual([SCHEDULER_PLUGIN_ID]);
   });
 
   test("enable order places every declared hard dependency first", () => {
@@ -126,9 +175,9 @@ describe("bootXacpxKernel default assembly", () => {
         plugins: Array<{ id: string; enabled: boolean }>;
       };
       const official = listed.plugins.filter((plugin) => OFFICIAL_PLUGIN_IDS.has(plugin.id));
-      // schedulerPlugin:false means the scheduler block never registers at all:
-      // 25 preset blocks + 5 Wave 2A capability blocks + 2 Wave 2B team plugins.
-      expect(official).toHaveLength(32);
+      // schedulerPlugin:false means the scheduler domain never registers at
+      // all: the Wave 4A preset assembles the remaining 10 domains.
+      expect(official).toHaveLength(10);
       expect(official.some((plugin) => plugin.id === SCHEDULER_PLUGIN_ID)).toBe(false);
       expect(official.every((plugin) => plugin.enabled)).toBe(true);
     } finally {

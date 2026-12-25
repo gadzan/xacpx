@@ -142,7 +142,7 @@ test("D-M1 + lossless migration: legacy core team rows copy into plugin-team sql
   teamDb2.close();
 });
 
-test("E3.1 local team works without plugin-team-remote; E3.2 team.* unknown-rpc when plugin-team absent", async () => {
+test("E3.1 local team works with only the plugin-team domain selected; E3.2 team.* unknown-rpc when plugin-team absent", async () => {
   const root = mkdtempSync(join(tmpdir(), "xacpx-wave2b-e3-"));
   const kernel = await boot(root, { officialPlugins: [TEAM_PLUGIN_ID] }, true);
   const listed = await kernel.rpc.dispatch("plugins.list", {}) as { plugins: Array<{ id: string; enabled: boolean }> };
@@ -171,7 +171,7 @@ test("E3.1 local team works without plugin-team-remote; E3.2 team.* unknown-rpc 
   expect(existsSync(join(root2, "plugin-data", "plugin-team", "team.sqlite"))).toBe(false);
 });
 
-test("E4 runtime disable/enable: hard-dependency refusal, cascade unknown-rpc, data intact on re-enable", async () => {
+test("E4 runtime disable/enable: whole team domain toggles together, data intact on re-enable", async () => {
   const root = mkdtempSync(join(tmpdir(), "xacpx-wave2b-e4-"));
   const kernel = await boot(root, {}, true);
   const lead = await kernel.rpc.dispatch("threads.create", { instanceId: INSTANCE, kind: "group", agent: "mock", workspace: "home", title: "E4 Lead" }) as { thread: { id: string } };
@@ -179,15 +179,14 @@ test("E4 runtime disable/enable: hard-dependency refusal, cascade unknown-rpc, d
   const listed = await kernel.rpc.dispatch("plugins.list", {}) as { plugins: Array<{ id: string; enabled: boolean; rpcs: Array<{ name: string }> }> };
   const byId = new Map(listed.plugins.map((plugin) => [plugin.id, plugin]));
   expect(byId.get(TEAM_PLUGIN_ID)?.enabled).toBe(true);
-  expect(byId.get(TEAM_REMOTE_PLUGIN_ID)?.enabled).toBe(true);
-  expect(byId.get(TEAM_REMOTE_PLUGIN_ID)?.rpcs.map((rpc) => rpc.name)).toEqual([]);
+  // Wave 4A: team-remote folded into the team domain (no separate entry).
+  expect(byId.has(TEAM_REMOTE_PLUGIN_ID)).toBe(false);
   expect(OFFICIAL_PLUGIN_IDS.has(TEAM_PLUGIN_ID)).toBe(true);
-  expect(OFFICIAL_PLUGIN_IDS.has(TEAM_REMOTE_PLUGIN_ID)).toBe(true);
+  expect(OFFICIAL_PLUGIN_IDS.has(TEAM_REMOTE_PLUGIN_ID)).toBe(false);
 
-  // Hard dependency: disabling plugin-team while plugin-team-remote is up is refused.
-  await expect(kernel.plugins.set(TEAM_PLUGIN_ID, false)).rejects.toMatchObject({ code: "plugin-dependency-active" });
-  // Cascade: reverse-topology stop releases both; team.* becomes unknown-rpc.
-  await kernel.plugins.set(TEAM_PLUGIN_ID, false, undefined, { cascade: true });
+  // Wave 4A: the old plugin-team-remote hard edge is internal to the
+  // domain, so disabling plugin-team is a plain whole-domain disable.
+  await kernel.plugins.set(TEAM_PLUGIN_ID, false);
   await expect(kernel.rpc.dispatch("team.members.list", { instanceId: INSTANCE, leadThreadId: lead.thread.id }))
     .rejects.toMatchObject({ code: "unknown-rpc" });
   // Plain threads still settle without team tables (no `no such table`).
@@ -195,7 +194,6 @@ test("E4 runtime disable/enable: hard-dependency refusal, cascade unknown-rpc, d
   expect(plain.thread.id).toBeTruthy();
   // Re-enable restores the RPC surface and the previously stored member.
   await kernel.plugins.set(TEAM_PLUGIN_ID, true);
-  await kernel.plugins.set(TEAM_REMOTE_PLUGIN_ID, true);
   const members = await kernel.rpc.dispatch("team.members.list", { instanceId: INSTANCE, leadThreadId: lead.thread.id }) as { members: Array<{ id: string }> };
   expect(members.members.map((member) => member.id)).toContain(created.member.id);
 });
@@ -216,11 +214,13 @@ test("transport binding: pending A-side transport applies on enable, plugin stop
   // off/on: the pending binding must apply on enable without throwing, and
   // stopping must leave local team RPCs usable.
   kernel.setTeamRemoteTransport(transport as never);
-  await kernel.plugins.set(TEAM_REMOTE_PLUGIN_ID, false);
+  // Wave 4A: the remote half lives inside the plugin-team domain now;
+  // toggling the whole domain exercises the same unbind/re-apply path.
+  await kernel.plugins.set(TEAM_PLUGIN_ID, false);
   kernel.setTeamRemoteTransport(transport as never);
-  await kernel.plugins.set(TEAM_REMOTE_PLUGIN_ID, true);
+  await kernel.plugins.set(TEAM_PLUGIN_ID, true);
   const listed = await kernel.rpc.dispatch("plugins.list", {}) as { plugins: Array<{ id: string; enabled: boolean }> };
-  expect(listed.plugins.find((plugin) => plugin.id === TEAM_REMOTE_PLUGIN_ID)?.enabled).toBe(true);
+  expect(listed.plugins.find((plugin) => plugin.id === TEAM_PLUGIN_ID)?.enabled).toBe(true);
 });
 
 describe("schema parity", () => {

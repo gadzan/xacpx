@@ -57,7 +57,7 @@ function dispatch(name: string, payload: unknown): Promise<any> {
 beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), "xacpx-bot-memory-"));
   const { PluginStorageManager } = await import("../../../src/kernel/plugin-storage.js");
-  storage = new PluginStorageManager({ rootDir: root }).create("plugin-memory");
+  storage = new PluginStorageManager({ rootDir: root }).create("plugin-bots");
   store = new BotMemoryStore(storage);
   registry = new RpcRegistry();
   const ctx = {

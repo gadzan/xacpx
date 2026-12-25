@@ -181,7 +181,7 @@ function harness(options: {
   const now = { value: 1_700_000_000_000 };
   const stills = { count: 0 };
   const ctx = {
-    storage: manager.create("plugin-desktop-stream"),
+    storage: manager.create("plugin-desktop"),
     threads: { core: { getThread: (id: string) => ({ id, kind: "direct" }) } },
     rpc: {
       register: (def: never, handler: never) => registry.register(def, handler as never),
@@ -678,7 +678,7 @@ describe("desktop stream plugin", () => {
     const status = await boot.rpc.dispatch("plugin.desktop_stream.status", { instanceId: boot.instanceId }) as { available: boolean };
     expect(status.available).toBe(true);
 
-    await boot.plugins.set("plugin-desktop-stream", false);
+    await boot.plugins.set("plugin-desktop", false);
     await expect(boot.rpc.dispatch("plugin.desktop_stream.status", { instanceId: boot.instanceId }))
       .rejects.toMatchObject({ code: "unknown-rpc" });
   });

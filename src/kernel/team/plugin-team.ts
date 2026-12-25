@@ -44,6 +44,9 @@ const ContextRoot = symbols.root;
  *  plugin-team-remote fiber. Created once per kernel boot. */
 export interface TeamRemoteBinding {
   bind(transport: TeamRemoteTransport): void;
+  /** Drop the pending transport (CR-017 P3-3): stale announcements must
+   *  not resurrect on the next enable; the relay channel re-binds live. */
+  unbind(): void;
   peek(): TeamRemoteTransport | undefined;
   subscribe(listener: (transport: TeamRemoteTransport) => void): () => void;
 }
@@ -52,6 +55,9 @@ export function createTeamRemoteBinding(): TeamRemoteBinding {
   let current: TeamRemoteTransport | undefined;
   const listeners = new Set<(transport: TeamRemoteTransport) => void>();
   return {
+    unbind() {
+      current = undefined;
+    },
     bind(transport) {
       current = transport;
       for (const listener of [...listeners]) listener(transport);
@@ -189,6 +195,11 @@ function teamPluginComponent(ctx: Context, options: OfficialTeamPluginsOptions):
     const service = subCtx.get("team") as TeamService;
     options.holders.teamService = service;
     service.alignInstanceId(options.getInstanceId());
+    try {
+      service.sweepOrphanMembers();
+    } catch (error) {
+      subCtx.logger.warn(`team orphan-member sweep failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
     const threads = subCtx.threads as unknown as ThreadsPlugin;
     const removeProvider = threads.registerTeamProvider({
       isMemberThread: (threadId) => service.isTeamMemberThread(threadId),
@@ -239,6 +250,7 @@ function teamRemotePluginComponent(ctx: Context, options: OfficialTeamPluginsOpt
     if (pending) applyTransport(pending);
     ctx.effect(() => () => {
       unsubscribe();
+      options.binding.unbind();
       options.holders.teamService?.clearRemoteTransport();
       if (options.holders.remoteHost === host) options.holders.remoteHost = undefined;
       void host.dispose();

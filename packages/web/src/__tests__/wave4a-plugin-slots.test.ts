@@ -47,7 +47,7 @@ async function hostWithSlots(store: ReturnType<typeof createThreadEngine>) {
         });
         ui.slot("git.toolbar", (el) => {
           const button = document.createElement("button");
-          button.dataset.test = "plugin-git-toolbar";
+          button.dataset.test = "plugin-files-toolbar";
           button.textContent = "Custom git action";
           el.append(button);
         });
@@ -102,7 +102,7 @@ describe("Wave 4A plugin extension points", () => {
 
     await wrapper.get('[data-test="changes-tab"]').trigger("click");
     await flushPromises();
-    expect(wrapper.find('[data-test="plugin-git-toolbar"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="plugin-files-toolbar"]').exists()).toBe(true);
   });
 
   it("appends editor.toolbar controls and lets editor.preview replace the editor", async () => {

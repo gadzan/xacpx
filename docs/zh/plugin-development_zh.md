@@ -323,7 +323,7 @@ await client.rpc("plugins.set", { pluginId: "plugin-memory", enabled: false });
 
 #### 透明团队内核服务
 
-团队协作是内核服务，不是插件。注册在 `src/kernel/team/team-service.ts` 的 Cordis 服务负责本地 Lead 线程的团队成员关系与任务派发；不再有 `plugin-team-mode` 条目、团队目标/计划/流程存储或隐藏的内部执行会话：worker 成员是真实可见的 `session` 线程，附加的伙伴是现有的本地 `session` 或 `direct` 会话，各自拥有自己的时间线、agent 与工作区。
+团队协作是一等官方插件 `plugin-team`（Wave 2B 提升，Wave 4A 并入跨端半边）。`src/kernel/team/team-service.ts` 中的 Cordis 服务负责本地 Lead 线程的团队成员关系与任务派发；不再有 `plugin-team-mode` 条目、团队目标/计划/流程存储或隐藏的内部执行会话：worker 成员是真实可见的 `session` 线程，附加的伙伴是现有的本地 `session` 或 `direct` 会话，各自拥有自己的时间线、agent 与工作区。
 
 公开契约是 9 个 Schema 类型化核心 RPC（类别 `team`，属于 59 个核心 RPC）：
 

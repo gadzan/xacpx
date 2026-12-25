@@ -253,7 +253,7 @@ describe("review tab", () => {
     const off = mountWith(ReviewTabBody, {
       handlers: {
         ...baseHandlers,
-        "plugins.list": () => ({ plugins: [{ id: "plugin-git", name: "Git", version: "1", enabled: false, revision: 1, rpcs: [] }] }),
+        "plugins.list": () => ({ plugins: [{ id: "plugin-files", name: "Git", version: "1", enabled: false, revision: 1, rpcs: [] }] }),
         "plugin.git.status": () => gitStatus(),
       },
     });
@@ -313,7 +313,7 @@ function pluginHandlers(extra: Record<string, (input: unknown, routing?: unknown
     ...baseHandlers,
     "plugins.list": () => ({
       plugins: [
-        { id: "plugin-collab-bus", name: "Collab", version: "1", enabled: true, revision: 1, rpcs: [] },
+        { id: "plugin-team", name: "Collab", version: "1", enabled: true, revision: 1, rpcs: [] },
         { id: "plugin-scheduler", name: "Scheduler", version: "1", enabled: true, revision: 1, rpcs: [] },
       ],
     }),

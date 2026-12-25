@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { bootXacpxKernel } from "../../../src/kernel/bootstrap.js";
 import type { RuntimeEngineLike } from "../../../src/kernel/runtime-service.js";
 import { OFFICIAL_PLUGIN_IDS } from "../../../src/kernel/plugins/official-ids.js";
+import { BOTS_PLUGIN_ID } from "../../../src/kernel/plugins/official-ids.js";
 import { AGENT_LIFECYCLE_PLUGIN_ID } from "../../../src/kernel/plugins/wave21-agent-lifecycle/ids.js";
 import { parseVersionOutput, compareVersions } from "../../../src/kernel/plugins/wave21-agent-lifecycle/detector.js";
 import type { AppConfig } from "../../../src/config/types.js";
@@ -119,7 +120,9 @@ afterEach(async () => {
 
 describe("wave21 agent lifecycle", () => {
   test("is an official plugin whose disabled state persists", () => {
-    expect(OFFICIAL_PLUGIN_IDS.has(AGENT_LIFECYCLE_PLUGIN_ID)).toBe(true);
+    // Wave 4A: the lifecycle fragment folded into the plugin-bots domain.
+    expect(OFFICIAL_PLUGIN_IDS.has(AGENT_LIFECYCLE_PLUGIN_ID)).toBe(false);
+    expect(OFFICIAL_PLUGIN_IDS.has(BOTS_PLUGIN_ID)).toBe(true);
   });
 
   test("parses semver from common --version shapes", () => {
@@ -140,7 +143,7 @@ describe("wave21 agent lifecycle", () => {
     expect(item.source).toBe("unknown");
     expect(item.updateAvailable).toBe(false);
     expect(item.diagnostics.some((d: any) => d.code === "binary-missing")).toBe(true);
-    expect(existsSync(join(root, "plugin-data", "plugin-agent-lifecycle", "agent-lifecycle.sqlite"))).toBe(true);
+    expect(existsSync(join(root, "plugin-data", "plugin-bots", "agent-lifecycle.sqlite"))).toBe(true);
   });
 
   test("scan finds a fake agent via configured command and probes its version", async () => {
@@ -438,13 +441,13 @@ describe("wave21 agent lifecycle mcp and lifecycle", () => {
     await stop();
     await bootFresh({ withMcp: true, env: cleanEnv() });
     try {
-      await instance.rpc.dispatch("plugins.set", { pluginId: "plugin-agent-lifecycle", enabled: false });
+      await instance.rpc.dispatch("plugins.set", { pluginId: "plugin-bots", enabled: false });
       const listed = await instance.rpc.dispatch("plugin.mcp.list", {});
       const tools = (listed as { tools: Array<{ name: string }> }).tools.map((tool) => tool.name);
       expect(tools).not.toContain("agents.lifecycle.scan");
       await expect(rpc("plugin.agent_lifecycle.scan", { drivers: ["codex"] })).rejects.toBeDefined();
 
-      await instance.rpc.dispatch("plugins.set", { pluginId: "plugin-agent-lifecycle", enabled: true });
+      await instance.rpc.dispatch("plugins.set", { pluginId: "plugin-bots", enabled: true });
       const status = await rpc("plugin.agent_lifecycle.status", {});
       expect(status.items).toBeDefined();
     } finally {

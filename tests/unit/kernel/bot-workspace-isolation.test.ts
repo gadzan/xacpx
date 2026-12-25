@@ -19,7 +19,7 @@ function root() {
 }
 
 function managedRoot(base: string): string {
-  return join(base, "plugin-data", "plugin-bot-lifecycle", "workspaces");
+  return join(base, "plugin-data", "plugin-bots", "workspaces");
 }
 
 function workspaceRows(instance: Awaited<ReturnType<typeof bootXacpxKernel>>) {

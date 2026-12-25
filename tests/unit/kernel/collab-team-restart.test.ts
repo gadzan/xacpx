@@ -375,7 +375,7 @@ describe("collab delegate restart association", () => {
 
     // Seed decoys that share the target turn id but must never be picked:
     // another instance, another target thread, and an already-terminal record.
-    const db = new Database(join(root, "plugin-data", "plugin-collab-bus", "collab.sqlite"));
+    const db = new Database(join(root, "plugin-data", "plugin-team", "collab.sqlite"));
     try {
       const insertClone = (id: string, overrides: { instanceId: string; targetThreadId: string; status: string; summary: string; correlationId: string; createdAt: string }) => {
         db.run(
@@ -521,7 +521,7 @@ describe("collab delegate restart association", () => {
     });
 
     await instance.stop();
-    const verifyDb = new Database(join(root, "plugin-data", "plugin-collab-bus", "collab.sqlite"), { readonly: true });
+    const verifyDb = new Database(join(root, "plugin-data", "plugin-team", "collab.sqlite"), { readonly: true });
     try {
       const otherInstance = verifyDb.query(
         "SELECT status, reply_text, settled_at FROM collab_envelopes WHERE id = 'decoy-other-instance'",

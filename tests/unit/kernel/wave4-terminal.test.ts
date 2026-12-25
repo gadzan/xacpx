@@ -606,22 +606,31 @@ describe("Wave 4 terminal sessions", () => {
     }
   });
 
-  test("disabling the block removes its RPCs without touching live PTYs", async () => {
+  test("disabling the domain removes its RPCs without touching live PTYs", async () => {
     const { terminal, instance, sessionId } = await bootTerminal();
     try {
-      await instance.plugins.set("plugin-terminal-session", false);
+      // Wave 4A: plugin-terminal is the whole domain (core terminal.* plus
+      // plugin.terminal.* sessions), so one disable drops both surfaces.
+      await instance.plugins.set("plugin-terminal", false);
       await expect(instance.rpc.dispatch("plugin.terminal.sessions", {
         instanceId: INSTANCE,
+      })).rejects.toMatchObject({ code: "unknown-rpc" });
+      await expect(instance.rpc.dispatch("terminal.open", {
+        instanceId: INSTANCE, threadId: "thread-1",
       })).rejects.toMatchObject({ code: "unknown-rpc" });
       await expect(instance.rpc.dispatch("plugin.terminal.closeIfUnwatched", {
         instanceId: INSTANCE, sessionId,
       })).rejects.toMatchObject({ code: "unknown-rpc" });
-      expect(terminal.sessions.has(sessionId)).toBe(true);
-      await instance.plugins.set("plugin-terminal-session", true);
+      // Wave 4A domain ownership: the core block's dispose closes the PTYs
+      // it opened (sessionId came from terminal.open), so the fake service
+      // no longer holds it. Disabling only the session fragment previously
+      // left it alive; the domain disable is intentionally broader.
+      expect(terminal.sessions.has(sessionId)).toBe(false);
+      await instance.plugins.set("plugin-terminal", true);
       const list = await instance.rpc.dispatch("plugin.terminal.sessions", {
         instanceId: INSTANCE,
       }) as { sessions: unknown[] };
-      expect(list.sessions).toHaveLength(1);
+      expect(list.sessions).toHaveLength(0);
     } finally {
       await instance.stop();
     }

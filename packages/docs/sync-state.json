@@ -28,8 +28,8 @@
     "reconciledAt": "2026-12-22T21:30:51.976Z"
   },
   "docs/custom-web-shell.md": {
-    "hash": "619a2c8574686308edaefd370bb2e576ac6b12992e161e4538ef68f336defaf5",
-    "reconciledAt": "2026-12-22T09:34:51.868Z"
+    "hash": "3161725e47d61c9902ce39a2c2bec29a2372f65cc1a5365da1e90acb0f9607a7",
+    "reconciledAt": "2026-12-24T21:14:46.170Z"
   },
   "docs/daemon-module.md": {
     "hash": "675470438ef06063c0d88e4cd85925e0b3f38435de0efe174537b4315398a305",
@@ -52,8 +52,8 @@
     "reconciledAt": "2026-12-05T00:11:59.647Z"
   },
   "docs/plugin-development.md": {
-    "hash": "4df1ca8bcccb4c8831854af0b1951ba95efbc64b955ee8b3e2026a8c1aad9524",
-    "reconciledAt": "2026-12-22T09:34:51.868Z"
+    "hash": "9ad34274f713b4c6de11365d683e86d588d59ac3fc55ed72d4015fe430fcbb81",
+    "reconciledAt": "2026-12-24T18:05:43.315Z"
   },
   "docs/testing.md": {
     "hash": "ebb9bb544c0434542a26dc4f2c4813ae8526badf823e6e47506f25632a901d79",

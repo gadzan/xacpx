@@ -263,7 +263,7 @@ Both registrations bind to the caller's Cordis fiber and unload with that plugin
 
 #### Transparent team kernel service
 
-Team collaboration is a core kernel service, not a plugin. The Cordis service registered in `src/kernel/team/team-service.ts` owns team membership and task dispatch for local Lead threads, and there is no `plugin-team-mode` entry, no team plan/goal/flow storage, and no hidden internal execution sessions: worker members are real visible `session` threads, and attached partners are existing local `session` or `direct` conversations, each with its own timeline, agent, and workspace.
+Team collaboration is the first-class official plugin `plugin-team` (Wave 2B; Wave 4A folded the cross-device half in). The Cordis service in `src/kernel/team/team-service.ts` owns team membership and task dispatch for local Lead threads, and there is no `plugin-team-mode` entry, no team plan/goal/flow storage, and no hidden internal execution sessions: worker members are real visible `session` threads, and attached partners are existing local `session` or `direct` conversations, each with its own timeline, agent, and workspace.
 
 The public contract is nine schema-typed core RPCs (category `team`, part of the 59 core RPCs):
 

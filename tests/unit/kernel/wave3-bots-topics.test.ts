@@ -42,7 +42,7 @@ test("bot lifecycle isolates shared profiles, blocks disabled dispatch and remov
     const allocated = await instance.rpc.dispatch("plugin.bots.allocateWorkspace", {
       instanceId: INSTANCE, threadId: first,
     }) as { workspace: { id: string; name: string; cwd: string } };
-    expect(allocated.workspace.cwd.startsWith(join(root, "plugin-data", "plugin-bot-lifecycle", "workspaces"))).toBe(true);
+    expect(allocated.workspace.cwd.startsWith(join(root, "plugin-data", "plugin-bots", "workspaces"))).toBe(true);
     expect(existsSync(allocated.workspace.cwd)).toBe(true);
 
     const topic = await createThread(instance, {
@@ -116,7 +116,7 @@ test("bot workspace allocation clones shared profiles and refuses to delete anot
     expect(workspaces.map((entry) => entry.id)).not.toContain(firstWorkspace.workspace.id);
     expect(workspaces.map((entry) => entry.id)).not.toContain(secondWorkspace.workspace.id);
     const home = workspaces.find((entry) => entry.name === "home")!;
-    const managedRoot = join(root, "plugin-data", "plugin-bot-lifecycle", "workspaces");
+    const managedRoot = join(root, "plugin-data", "plugin-bots", "workspaces");
     await instance.rpc.dispatch("threads.update", {
       instanceId: INSTANCE, threadId: first,
       settings: { botWorkspace: { managed: true, path: managedRoot, workspaceId: home.id } },

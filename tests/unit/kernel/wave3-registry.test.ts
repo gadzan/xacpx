@@ -12,11 +12,11 @@ test("the five Wave 3 blocks are official plugin-host entries that can be disabl
     };
     const plugins = new Map(listed.plugins.map((plugin) => [plugin.id, plugin]));
     const expected: Array<[string, string]> = [
-      ["plugin-bot-lifecycle", "plugin.bots.update"],
-      ["plugin-group-orchestrator", "plugin.groups.roundState"],
-      ["plugin-topic-manager", "plugin.topics.list"],
-      ["plugin-worktree", "plugin.worktree.status"],
-      ["plugin-trace", "plugin.trace.runDetail"],
+      ["plugin-bots", "plugin.bots.update"],
+      ["plugin-bots", "plugin.groups.roundState"],
+      ["plugin-bots", "plugin.topics.list"],
+      ["plugin-workspaces", "plugin.worktree.status"],
+      ["plugin-usage", "plugin.trace.runDetail"],
     ];
     for (const [id, rpc] of expected) {
       expect(OFFICIAL_PLUGIN_IDS.has(id)).toBe(true);
@@ -26,11 +26,11 @@ test("the five Wave 3 blocks are official plugin-host entries that can be disabl
 
     const threadId = await createThread(instance, { kind: "direct", title: "Registry bot", botId: "registry-bot" });
     const toggles: Array<[string, string, Record<string, unknown>]> = [
-      ["plugin-trace", "plugin.trace.subagents", { instanceId: INSTANCE, threadId }],
-      ["plugin-worktree", "plugin.worktree.status", { instanceId: INSTANCE, threadId }],
-      ["plugin-bot-lifecycle", "plugin.bots.update", { instanceId: INSTANCE, threadId, name: "Disabled" }],
-      ["plugin-group-orchestrator", "plugin.groups.roundState", { instanceId: INSTANCE, threadId }],
-      ["plugin-topic-manager", "plugin.topics.list", { instanceId: INSTANCE, parentThreadId: threadId }],
+      ["plugin-usage", "plugin.trace.subagents", { instanceId: INSTANCE, threadId }],
+      ["plugin-workspaces", "plugin.worktree.status", { instanceId: INSTANCE, threadId }],
+      ["plugin-bots", "plugin.bots.update", { instanceId: INSTANCE, threadId, name: "Disabled" }],
+      ["plugin-bots", "plugin.groups.roundState", { instanceId: INSTANCE, threadId }],
+      ["plugin-bots", "plugin.topics.list", { instanceId: INSTANCE, parentThreadId: threadId }],
     ];
     for (const [id, rpc, input] of toggles) {
       await instance.plugins.set(id, false);

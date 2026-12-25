@@ -16,12 +16,20 @@ const props = defineProps<{
   hostMode?: "local" | "relay";
   authToken?: string;
 }>();
+// Wave 4A: the 11 official capability domains. The pre-merge bot-lego
+// fragment ids (plugin-router et al.) no longer register and are gone.
 const BUILTIN_PLUGIN_IDS = new Set([
-  "plugin-router",
-  "plugin-persona-bot",
-  "plugin-memory",
-  "plugin-group",
-  "plugin-topic",
+  "plugin-files",
+  "plugin-terminal",
+  "plugin-desktop",
+  "plugin-workspaces",
+  "plugin-remote",
+  "plugin-team",
+  "plugin-agent-net",
+  "plugin-remote-control",
+  "plugin-usage",
+  "plugin-scheduler",
+  "plugin-bots",
 ]);
 function isBuiltinPlugin(pluginId: string): boolean { return BUILTIN_PLUGIN_IDS.has(pluginId); }
 const emit = defineEmits<{ createWithAgent: []; createWebShellWithAgent: [] }>();
@@ -81,7 +89,7 @@ const labels = computed(() => zh.value
       webDescription: "带有自定义 Web UI 的 Cordis 插件。", externalDescription: "通过 Cordis 市场或本地目录安装。",
       capability: "项能力", statusEnabled: "已启用", statusDisabled: "已停用", statusError: "加载失败",
       refresh: "刷新插件", reload: "重新加载插件", uninstall: "卸载插件",
-      saving: "正在保存配置", retrying: "正在重试",
+      saving: "正在保存配置", retrying: "正在重试", inheritedDisabled: "旧版部分禁用已继承，开启整域即恢复全部",
     }
   : {
       searchPlaceholder: "Search plugin name, ID, or capability…", clear: "Clear filters", all: "All", enabled: "Enabled",
@@ -92,7 +100,7 @@ const labels = computed(() => zh.value
       webDescription: "A Cordis plugin with its own Web UI.", externalDescription: "Installed from the market or a local directory.",
       capability: "capabilities", statusEnabled: "Enabled", statusDisabled: "Disabled", statusError: "Load failed",
       refresh: "Refresh plugins", reload: "Reload plugin", uninstall: "Uninstall plugin",
-      saving: "Saving configuration", retrying: "Retrying",
+      saving: "Saving configuration", retrying: "Retrying", inheritedDisabled: "Partly disabled in an older version; enabling the whole domain restores everything",
     });
 
 function stale(token: number): boolean { return disposed || token !== epoch; }
@@ -658,6 +666,9 @@ watch(() => props.authToken, () => {
               </div>
               <p class="plugin-card-meta"><code>{{ plugin.id }}</code><span>·</span><span>v{{ plugin.version }}</span><span v-if="!plugin.webAssetUrl && !isBuiltinPlugin(plugin.id)">·</span><span v-if="!plugin.webAssetUrl && !isBuiltinPlugin(plugin.id)" :data-test="`plugin-source-${plugin.id}`">{{ sourceLabel(plugin) }}</span></p>
               <p class="plugin-card-description">{{ pluginDescription(plugin) }}<template v-if="capabilityCount(plugin)"> · {{ capabilityCount(plugin) }} {{ labels.capability }}</template></p>
+              <p v-if="!plugin.enabled && plugin.inheritedDisabled" class="plugin-inherited-note" data-test="plugin-inherited-note">
+                {{ labels.inheritedDisabled }}
+              </p>
             </div>
             <div class="plugin-card-tools">
               <button v-if="!isBuiltinPlugin(plugin.id)" type="button" class="plugins-panel-icon" :data-test="`plugin-reload-${plugin.id}`" :aria-label="labels.reload" :disabled="busy[plugin.id]" @click="reload(plugin)"><RotateCw :size="15" /></button>
@@ -819,6 +830,7 @@ watch(() => props.authToken, () => {
 .plugin-card-meta { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 0.25rem; margin: 0.1875rem 0 0; color: var(--fg-muted); font-size: 0.6875rem; }
 .plugin-card-meta code, .plugin-card-meta span { overflow-wrap: anywhere; }
 .plugin-card-description { margin: 0.25rem 0 0; overflow-wrap: anywhere; color: var(--fg-muted); font-size: 0.6875rem; line-height: 1.4; }
+.plugin-inherited-note { margin: 0.25rem 0 0; overflow-wrap: anywhere; color: var(--fg-muted); font-size: 0.6875rem; line-height: 1.4; }
 .plugin-status { display: inline-flex; flex: none; align-items: center; gap: 0.1875rem; border-radius: 999px; padding: 0.125rem 0.375rem; font-size: 0.625rem; font-weight: 600; }
 .plugin-status .plugin-status-dot { display: none; }
 .plugin-status.is-enabled { background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--success); }

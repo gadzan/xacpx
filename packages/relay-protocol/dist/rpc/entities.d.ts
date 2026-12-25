@@ -294,5 +294,6 @@ export declare const pluginManifestSchema: import("./schema.js").Schema<{
 } & {
     requires?: string[] | undefined;
     optionalRequires?: string[] | undefined;
+    inheritedDisabled?: boolean | undefined;
 }>;
 export type PluginManifest = Infer<typeof pluginManifestSchema>;

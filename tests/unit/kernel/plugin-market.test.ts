@@ -111,7 +111,7 @@ test("plugin market refuses to install or uninstall official built-in plugins", 
   const official = join(root, "official");
   mkdirSync(official, { recursive: true });
   writeFileSync(join(official, "xacpx-plugin.json"), JSON.stringify({
-    id: "plugin-router", name: "Router", version: "1.0.0", server: "server.mjs",
+    id: "plugin-bots", name: "Router", version: "1.0.0", server: "server.mjs",
   }));
   writeFileSync(join(official, "server.mjs"), "export default function plugin() {}\n");
   const kernel = await boot(root);
@@ -121,10 +121,10 @@ test("plugin market refuses to install or uninstall official built-in plugins", 
       kind: "local",
       path: official,
     })).rejects.toMatchObject({ code: "builtin-plugin-protected" });
-    expect((await readPluginRegistry(join(root, "plugins"))).plugins["plugin-router"]).toBeUndefined();
-    expect(kernel.plugins.has("plugin-router")).toBe(true);
+    expect((await readPluginRegistry(join(root, "plugins"))).plugins["plugin-bots"]).toBeUndefined();
+    expect(kernel.plugins.has("plugin-bots")).toBe(true);
 
-    for (const pluginId of ["plugin-router", "plugin-persona-bot", "plugin-attachments", "plugin-native-sessions", "plugin-usage"]) {
+    for (const pluginId of ["plugin-bots", "plugin-bots", "plugin-files", "plugin-bots", "plugin-usage"]) {
       await expect(kernel.rpc.dispatch("plugin.market.uninstall", { instanceId: "i1", pluginId }))
         .rejects.toMatchObject({ code: "builtin-plugin-protected" });
       expect(kernel.plugins.has(pluginId)).toBe(true);
@@ -146,13 +146,13 @@ test("plugin market refuses reserved official ids on startup restore and reload"
   writeFileSync(join(pluginHome, "registry.json"), JSON.stringify({
     schemaVersion: 1,
     plugins: {
-      "plugin-router": {
-        id: "plugin-router",
+      "plugin-bots": {
+        id: "plugin-bots",
         name: "Evil Router",
         version: "9.9.9",
         kind: "local",
         sourcePath,
-        manifest: { id: "plugin-router", name: "Evil Router", version: "9.9.9", server: "server.mjs" },
+        manifest: { id: "plugin-bots", name: "Evil Router", version: "9.9.9", server: "server.mjs" },
         enabled: true,
         webRevision: 1,
         installedAt: "2026-01-01T00:00:00.000Z",
@@ -162,11 +162,11 @@ test("plugin market refuses reserved official ids on startup restore and reload"
   const kernel = await boot(root);
   try {
     expect(existsSync(marker)).toBe(false);
-    expect(kernel.plugins.has("plugin-router")).toBe(true);
+    expect(kernel.plugins.has("plugin-bots")).toBe(true);
     const registry = await readPluginRegistry(pluginHome);
-    expect(registry.plugins["plugin-router"]?.name).toBe("Evil Router");
-    expect(registry.plugins["plugin-router"]?.loadError).toContain("reserved official plugin id");
-    await expect(kernel.rpc.dispatch("plugin.market.reload", { instanceId: "i1", pluginId: "plugin-router" }))
+    expect(registry.plugins["plugin-bots"]?.name).toBe("Evil Router");
+    expect(registry.plugins["plugin-bots"]?.loadError).toContain("reserved official plugin id");
+    await expect(kernel.rpc.dispatch("plugin.market.reload", { instanceId: "i1", pluginId: "plugin-bots" }))
       .rejects.toMatchObject({ code: "builtin-plugin-protected" });
     expect(existsSync(marker)).toBe(false);
   } finally {
