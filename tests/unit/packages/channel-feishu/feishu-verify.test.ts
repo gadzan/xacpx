@@ -66,18 +66,20 @@ async function startedChannel(probeBot: FeishuLarkClient["probeBot"]) {
   return { channel, abort, startPromise };
 }
 
-test("startup probe success records verified; connection stays unknown", async () => {
+test("startup probe success records no verdict; only explicit verify does", async () => {
   const { channel, abort, startPromise } = await startedChannel(async () => ({ botOpenId: "ou_bot" }));
   try {
-    const deadline = Date.now() + 3000;
-    while (channel.getStatusFact?.("default")?.lastVerification?.result !== "verified") {
-      if (Date.now() > deadline) throw new Error("startup verification not recorded");
-      await new Promise((resolve) => setTimeout(resolve, 2));
-    }
+    // Let the startup ping settle by awaiting the start itself.
+    await startPromise;
     const fact = channel.getStatusFact?.("default");
-    expect(fact?.lastVerification?.result).toBe("verified");
+    // IM-013/IM-018: a startup ping report is not a manual verification —
+    // verification stays absent until an explicit probe completes.
+    expect(fact?.lastVerification).toBeUndefined();
     // WS start has no observable ready event: ping success is never connected.
     expect(fact?.connection).toBeUndefined();
+    expect(await channel.verifyAccount!("default", verifyOpts())).toEqual({ status: "verified" });
+    expect(channel.getStatusFact?.("default")?.lastVerification?.result).toBe("verified");
+    expect(channel.getStatusFact?.("default")?.connection).toBeUndefined();
   } finally {
     abort.abort();
     await channel.stop("shutdown").catch(() => {});
@@ -130,20 +132,21 @@ test("explicit verify reuses ping: verified / auth / network / timeout / cancel"
   }
 });
 
-test("startup probe failure records the desensitized code without blocking start", async () => {
+test("startup probe failure degrades without recording a verdict or blocking start", async () => {
   const { channel, abort, startPromise } = await startedChannel(async () => {
     throw Object.assign(new Error("401 bad credentials token=TOPSECRETVALUE"), { status: 401 });
   });
   try {
-    const deadline = Date.now() + 3000;
-    while (channel.getStatusFact?.("default")?.lastVerification === undefined) {
-      if (Date.now() > deadline) throw new Error("startup failure not recorded");
-      await new Promise((resolve) => setTimeout(resolve, 2));
-    }
+    // Failure still degrades to an empty identity and never blocks start.
+    await startPromise;
     const fact = channel.getStatusFact?.("default");
-    expect(fact?.lastVerification).toMatchObject({ result: "failed", errorCode: "auth_rejected" });
-    expect(JSON.stringify(fact)).not.toContain("TOPSECRETVALUE");
+    expect(fact?.lastVerification).toBeUndefined();
+    expect(JSON.stringify(fact ?? {})).not.toContain("TOPSECRETVALUE");
     expect(fact?.connection).toBeUndefined();
+    // Only the explicit probe records the (desensitized) verdict.
+    expect(await channel.verifyAccount!("default", verifyOpts())).toEqual({ status: "failed", errorCode: "auth_rejected" });
+    expect(channel.getStatusFact?.("default")?.lastVerification).toMatchObject({ result: "failed", errorCode: "auth_rejected" });
+    expect(JSON.stringify(channel.getStatusFact?.("default"))).not.toContain("TOPSECRETVALUE");
   } finally {
     abort.abort();
     await channel.stop("shutdown").catch(() => {});
@@ -169,13 +172,10 @@ test("two accounts verify independently; stop clears facts", async () => {
     logger: createNoopLogger(),
   });
   try {
-    const deadline = Date.now() + 3000;
-    while (channel.getStatusFact?.("a")?.lastVerification === undefined || channel.getStatusFact?.("b")?.lastVerification === undefined) {
-      if (Date.now() > deadline) throw new Error("both startup facts not recorded");
-      await new Promise((resolve) => setTimeout(resolve, 2));
-    }
-    expect(channel.getStatusFact?.("a")?.lastVerification?.result).toBe("verified");
-    expect(channel.getStatusFact?.("b")?.lastVerification).toMatchObject({ result: "failed", errorCode: "network_unreachable" });
+    await startPromise;
+    // Neither startup ping writes a verdict (IM-013): both start unverified.
+    expect(channel.getStatusFact?.("a")?.lastVerification).toBeUndefined();
+    expect(channel.getStatusFact?.("b")?.lastVerification).toBeUndefined();
     expect(await channel.verifyAccount!("a", verifyOpts())).toEqual({ status: "verified" });
     expect(await channel.verifyAccount!("b", verifyOpts())).toEqual({ status: "failed", errorCode: "network_unreachable" });
     expect(channel.getStatusFact?.("a")?.lastVerification?.result).toBe("verified");

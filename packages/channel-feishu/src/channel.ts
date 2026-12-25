@@ -690,13 +690,14 @@ export class FeishuChannel implements MessageChannelRuntime {
           appSecret: account.appSecret,
           domain: account.domain,
         });
-        // IM-018: the startup ping's verdict is recorded per account
-        // (success -> verified, classified failure -> failed/<code>).
-        // Failure still degrades to an empty identity exactly as before —
-        // it must never block the account from starting.
-        let probeError: unknown = null;
+        // Original startup behavior, restored (IM-018 follow-up): the ping
+        // only resolves the bot identity; failure degrades to an empty
+        // identity exactly as before and never blocks the account from
+        // starting. A startup report is NOT a manual verification, so it
+        // writes no lastVerification — only an explicit verifyAccount
+        // probe does, exactly like Discord (IM-013). classifyFeishuVerifyError
+        // now serves explicit probes only.
         const probe = await client.probeBot().catch((error) => {
-          probeError = error;
           void input.logger.error("feishu.probe_failed", "failed to probe feishu bot identity", {
             accountId: account.accountId,
             message: error instanceof Error ? error.message : String(error),
@@ -704,16 +705,7 @@ export class FeishuChannel implements MessageChannelRuntime {
           return {} as { botOpenId?: string; botName?: string };
         });
         if (attemptGeneration !== generation || attempt.signal.aborted) return;
-        const runtime: AccountRuntime = {
-          account,
-          client,
-          ...(probe.botOpenId ? { botOpenId: probe.botOpenId } : {}),
-          lastVerification: probeError !== null
-            ? { result: "failed", at: Date.now(), errorCode: classifyFeishuVerifyError(probeError) }
-            : probe.botOpenId
-              ? { result: "verified", at: Date.now() }
-              : { result: "failed", at: Date.now(), errorCode: "network_unreachable" },
-        };
+        const runtime: AccountRuntime = { account, client, ...(probe.botOpenId ? { botOpenId: probe.botOpenId } : {}) };
         this.accounts.set(account.accountId, runtime);
         installedByThisStart.add(account.accountId);
         // Card-callback listener, only when the account opted in. Without

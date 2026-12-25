@@ -225,7 +225,7 @@ test("machine A verification never touches machine B runtime or rows", async () 
   expect(snapshotRow(discordConfig, [machineB], "discord").verification).toEqual({ state: "unverified" });
 });
 
-test("plugin registers verify only when the host supplies a verify service", async () => {
+test("plugin registers cancel only when the host supplies a cancel service", async () => {
   const registered: string[] = [];
   const ctx = { rpc: { register: (def: { name: string }) => { registered.push(def.name); } } };
   await channelStatusPlugin(ctx as never, {
@@ -236,6 +236,15 @@ test("plugin registers verify only when the host supplies a verify service", asy
   await channelStatusPlugin(ctx as never, {
     snapshot: () => ({ generatedAt: 1, channels: [], channelErrors: {} }),
     verify: async () => ({ type: "discord", accountId: null, outcome: "unsupported" }),
+  });
+  // verify without cancelVerify: cancel must NOT be advertised at all
+  // (the frontend shows only capabilities that really exist).
+  expect(registered).toEqual(["plugin.channel_status.list", "plugin.channel_status.verify"]);
+  registered.length = 0;
+  await channelStatusPlugin(ctx as never, {
+    snapshot: () => ({ generatedAt: 1, channels: [], channelErrors: {} }),
+    verify: async () => ({ type: "discord", accountId: null, outcome: "unsupported" }),
+    cancelVerify: () => true,
   });
   expect(registered).toEqual(["plugin.channel_status.list", "plugin.channel_status.verify", "plugin.channel_status.cancel"]);
 });
@@ -286,11 +295,36 @@ test("booted kernel serves verify bound to the local instance; caller tokens nev
   });
   try {
     await expect(bare.rpc.dispatch("plugin.channel_status.verify", { type: "discord" })).rejects.toThrow();
+    await expect(bare.rpc.dispatch("plugin.channel_status.cancel", { type: "discord", operationId: "op-boot" })).rejects.toThrow();
   } finally {
     await bare.stop();
     removeTempHome(root);
   }
   removeTempHome(root);
+});
+
+test("booted kernel without a cancel service does not register cancel", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "xacpx-im018d-kernel-"));
+  const discord = fakeRuntime("discord");
+  const kernel = await bootXacpxKernel({
+    dbPath: path.join(root, "xacpx.sqlite"),
+    stateDir: root,
+    instanceId: "inst-a",
+    workspaces: [{ name: "ws", cwd: root }],
+    officialPlugins: "minimal",
+    channelStatus: () => ({ generatedAt: 1, channels: [], channelErrors: {} }),
+    // verify present, cancel absent: production dual entry (verify works,
+    // cancel honestly unregistered) even though an operationId is passed.
+    channelVerify: (request, opts) => verifyChannelAccount(depsFor(discordConfig, [discord]), request, opts),
+  });
+  try {
+    const ok = await kernel.rpc.dispatch("plugin.channel_status.verify", { instanceId: "inst-a", type: "discord", operationId: "op-nocancel" });
+    expect(ok).toMatchObject({ outcome: "verified", operationId: "op-nocancel" });
+    await expect(kernel.rpc.dispatch("plugin.channel_status.cancel", { instanceId: "inst-a", type: "discord", operationId: "op-nocancel" })).rejects.toThrow();
+  } finally {
+    await kernel.stop();
+    removeTempHome(root);
+  }
 });
 
 function hangRuntime(id: string): FakeVerifyRuntime & { started: Promise<void>; sawAbort: () => boolean } {

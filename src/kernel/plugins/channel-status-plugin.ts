@@ -28,9 +28,10 @@ export interface ChannelStatusPluginOptions {
    * probe. Cancellation is explicit and module-scoped instead: the host
    * service owns an in-flight registry (see `createChannelVerifyRegistry`)
    * and `cancel` aborts one live probe by (type, accountId, operationId)
-   * on this instance only. A host that supplies `verify` without `cancel`
-   * gets `plugin.channel_status.cancel` registered but honestly inert
-   * (`cancelled: false` for every id) — never a fake cancellation.
+   * on this instance only. `plugin.channel_status.cancel` is registered
+   * ONLY when the host also supplies `cancelVerify` — a verify-only host
+   * advertises no cancel at all, so frontends can show only capabilities
+   * that really exist (never a declared-but-inert cancel).
    */
   verify?: (
     request: ChannelVerifyRequestInput,
@@ -72,22 +73,22 @@ export async function channelStatusPlugin(ctx: Context, options: ChannelStatusPl
       }, {});
     });
     const cancelVerify = options.cancelVerify;
-    ctx.rpc.register(channelStatusCancelRpc, async (input): Promise<ChannelVerifyCancelResult> => {
-      assertLocalInstance(input.instanceId, resolveLocalInstance(options));
-      const cancelled = cancelVerify
-        ? await cancelVerify({
+    if (cancelVerify) {
+      ctx.rpc.register(channelStatusCancelRpc, async (input): Promise<ChannelVerifyCancelResult> => {
+        assertLocalInstance(input.instanceId, resolveLocalInstance(options));
+        const cancelled = await cancelVerify({
           type: input.type,
           ...(input.accountId !== undefined ? { accountId: input.accountId } : {}),
           operationId: input.operationId,
-        })
-        : false;
+        });
       return {
         type: input.type,
         accountId: input.accountId ?? null,
         operationId: input.operationId,
         cancelled,
-      };
-    });
+        };
+      });
+    }
   }
 }
 

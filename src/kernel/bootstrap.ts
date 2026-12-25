@@ -155,8 +155,8 @@ export interface BootXacpxKernelOptions {
   /**
    * IM-018 follow-up: explicit cancellation for in-flight verifies on this
    * instance (same host binding as `channelVerify`). Passed through only
-   * alongside `channelVerify`; omitted = `plugin.channel_status.cancel`
-   * stays registered but honestly inert.
+   * alongside `channelVerify`; omitted = no `plugin.channel_status.cancel`
+   * is registered at all (capability-shaped registration, never inert).
    */
   channelCancelVerify?: (request: {
     type: string;
