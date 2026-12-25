@@ -450,7 +450,7 @@ export async function getUpdates(
         "getUpdates: client-side timeout, returning empty response",
         { timeoutMs: timeout },
       );
-      return { ret: 0, msgs: [], get_updates_buf: params.get_updates_buf };
+      return { ret: 0, msgs: [], get_updates_buf: params.get_updates_buf, client_timeout: true };
     }
     throw err;
   }

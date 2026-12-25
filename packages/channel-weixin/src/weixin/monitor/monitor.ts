@@ -1,7 +1,7 @@
 import type { Agent } from "xacpx/plugin-api";
 import { getUpdates } from "../api/api.js";
 import { WeixinConfigManager } from "../api/config-cache.js";
-import { SESSION_EXPIRED_ERRCODE, pauseSession } from "../api/session-guard.js";
+import { SESSION_EXPIRED_ERRCODE, getRemainingPauseMs, pauseSession } from "../api/session-guard.js";
 import { createConversationExecutor } from "../../conversation-executor.js";
 import {
   buildWeixinChatKey,
@@ -18,6 +18,7 @@ import { getSyncBufFilePath, loadGetUpdatesBuf, saveGetUpdatesBuf } from "../sto
 import { weixinLog } from "../util/weixin-log";
 import { resolveWeixinAccount, listWeixinAccountIds } from "../auth/accounts.js";
 import { resetSessionPause } from "../api/session-guard.js";
+import { activateWeixinAccount, clearWeixinStatus, deactivateWeixinAccount, markWeixinConnected, markWeixinPaused, markWeixinReconnecting } from "../runtime-status.js";
 import { clearContextTokensForAccount, restoreContextTokens, hasWeixinInboundMedia } from "../messaging/inbound.js";
 import { isConversationIngressRejection } from "xacpx/plugin-api";
 
@@ -37,6 +38,10 @@ export type MonitorWeixinOpts = {
   routeConversation?: import("xacpx/plugin-api").ChannelStartInput["routeConversation"];
   abortSignal?: AbortSignal;
   longPollTimeoutMs?: number;
+  /** Test seams only; production defaults keep the original retry/backoff semantics. */
+  retryDelayMs?: number;
+  backoffDelayMs?: number;
+  credentialRecoveryPollIntervalMs?: number;
   log?: (msg: string) => void;
   onInbound?: (chatKey: string) => void;
   reserveFinal?: (chatKey: string) => boolean;
@@ -122,6 +127,18 @@ export async function monitorWeixinProvider(opts: MonitorWeixinOpts): Promise<vo
   log(`[weixin] monitor started (${baseUrl}, account=${accountId})`);
   weixinLog.info("weixin.monitor.started", "monitor started", { accountId, baseUrl });
 
+  const retryDelayMs = opts.retryDelayMs ?? RETRY_DELAY_MS;
+  const backoffDelayMs = opts.backoffDelayMs ?? BACKOFF_DELAY_MS;
+  const touchedAccounts = new Set<string>();
+  const trackAccount = (id: string) => {
+    if (!id.trim()) return;
+    touchedAccounts.add(id);
+    // A new start is not evidence of a connection; only a real getUpdates
+    // response may create a fact for this account.
+    activateWeixinAccount(id);
+  };
+  trackAccount(accountId);
+
   let syncFilePath = getSyncBufFilePath(accountId);
   const previousGetUpdatesBuf = loadGetUpdatesBuf(syncFilePath);
   let getUpdatesBuf = previousGetUpdatesBuf ?? "";
@@ -150,6 +167,7 @@ export async function monitorWeixinProvider(opts: MonitorWeixinOpts): Promise<vo
   let nextTimeoutMs = longPollTimeoutMs ?? DEFAULT_LONG_POLL_TIMEOUT_MS;
   let consecutiveFailures = 0;
 
+  try {
   while (!abortSignal?.aborted) {
     try {
       const resp = await getUpdates({
@@ -181,12 +199,19 @@ export async function monitorWeixinProvider(opts: MonitorWeixinOpts): Promise<vo
           );
           pauseSession(accountId);
           consecutiveFailures = 0;
+          const pauseRemaining = getRemainingPauseMs(accountId);
+          markWeixinPaused(
+            accountId,
+            "auth_rejected",
+            Date.now() + (pauseRemaining > 0 ? pauseRemaining : 60 * 60 * 1000),
+          );
 
           const recovered = await pollForFreshCredentials(
             staleAccountId,
             staleToken,
             log,
             abortSignal,
+            opts.credentialRecoveryPollIntervalMs ?? CREDENTIAL_RECOVERY_POLL_INTERVAL_MS,
           );
 
           if (recovered === null) {
@@ -219,6 +244,8 @@ export async function monitorWeixinProvider(opts: MonitorWeixinOpts): Promise<vo
           nextTimeoutMs = longPollTimeoutMs ?? DEFAULT_LONG_POLL_TIMEOUT_MS;
           resetSessionPause(oldAccountId);
           resetSessionPause(accountId);
+          deactivateWeixinAccount(oldAccountId);
+          trackAccount(accountId);
           if (oldAccountId !== accountId) {
             clearContextTokensForAccount(oldAccountId);
             restoreContextTokens(accountId);
@@ -231,17 +258,20 @@ export async function monitorWeixinProvider(opts: MonitorWeixinOpts): Promise<vo
         errLog(
           `[weixin] getUpdates failed: ret=${resp.ret} errcode=${resp.errcode} errmsg=${resp.errmsg ?? ""} (${consecutiveFailures}/${MAX_CONSECUTIVE_FAILURES})`,
         );
+        const delay = consecutiveFailures >= MAX_CONSECUTIVE_FAILURES ? backoffDelayMs : retryDelayMs;
+        markWeixinReconnecting(accountId, "disconnected", Date.now() + delay);
         if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
           errLog(`[weixin] ${MAX_CONSECUTIVE_FAILURES} consecutive failures, backing off 30s`);
           consecutiveFailures = 0;
-          await sleep(BACKOFF_DELAY_MS, abortSignal);
-        } else {
-          await sleep(RETRY_DELAY_MS, abortSignal);
         }
+        await sleep(delay, abortSignal);
         continue;
       }
 
       consecutiveFailures = 0;
+      if (resp.client_timeout !== true) {
+        markWeixinConnected(accountId);
+      }
 
       const preparations: Promise<void>[] = [];
       const ordinary: Array<() => Promise<void>> = [];
@@ -464,13 +494,16 @@ export async function monitorWeixinProvider(opts: MonitorWeixinOpts): Promise<vo
       errLog(
         `[weixin] getUpdates error (${consecutiveFailures}/${MAX_CONSECUTIVE_FAILURES}): ${String(err)}`,
       );
+      const delay = consecutiveFailures >= MAX_CONSECUTIVE_FAILURES ? backoffDelayMs : retryDelayMs;
+      markWeixinReconnecting(accountId, "network_unreachable", Date.now() + delay);
       if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
         consecutiveFailures = 0;
-        await sleep(BACKOFF_DELAY_MS, abortSignal);
-      } else {
-        await sleep(RETRY_DELAY_MS, abortSignal);
       }
+      await sleep(delay, abortSignal);
     }
+  }
+  } finally {
+    for (const id of touchedAccounts) deactivateWeixinAccount(id);
   }
   weixinLog.info("weixin.monitor.ended", "monitor ended", { accountId });
 }
@@ -508,6 +541,7 @@ async function pollForFreshCredentials(
   staleToken: string | undefined,
   log: (msg: string) => void,
   abortSignal?: AbortSignal,
+  pollIntervalMs = CREDENTIAL_RECOVERY_POLL_INTERVAL_MS,
 ): Promise<FreshCredentials | null> {
   let attempt = 0;
   while (!abortSignal?.aborted) {
@@ -545,7 +579,7 @@ async function pollForFreshCredentials(
       log(`[weixin] credential recovery: still waiting for fresh credentials (checked ${attempt} times)`);
     }
 
-    await sleep(CREDENTIAL_RECOVERY_POLL_INTERVAL_MS, abortSignal);
+    await sleep(pollIntervalMs, abortSignal);
   }
   return null;
 }

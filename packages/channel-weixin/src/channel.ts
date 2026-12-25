@@ -32,6 +32,11 @@ import { deliverCoordinatorMessage } from "./weixin/messaging/deliver-coordinato
 import { executeScheduledTurn } from "./weixin/messaging/scheduled-turn.js";
 import { createWeixinConsumerLock } from "./weixin/monitor/consumer-lock.js";
 import { isLocalWeixinSlashCommand } from "./weixin/messaging/slash-commands.js";
+import {
+  clearAllWeixinStatus,
+  getWeixinStatusFact,
+  type WeixinStatusFact,
+} from "./weixin/runtime-status.js";
 
 export class WeixinChannel implements MessageChannelRuntime {
   readonly id = "weixin";
@@ -56,6 +61,10 @@ export class WeixinChannel implements MessageChannelRuntime {
     return weixinIsLoggedIn();
   }
 
+  getStatusFact(accountId: string | null): WeixinStatusFact | undefined {
+    return getWeixinStatusFact(accountId);
+  }
+
   outboundQuota(_chatKey: string): OutboundQuota | undefined {
     return this.quota ?? undefined;
   }
@@ -70,6 +79,7 @@ export class WeixinChannel implements MessageChannelRuntime {
 
   logout(): void {
     this.stop("logout");
+    clearAllWeixinStatus();
     weixinLogout();
   }
 
@@ -82,6 +92,7 @@ export class WeixinChannel implements MessageChannelRuntime {
    */
   stop(_reason?: ChannelStopReason): void {
     this.lifecycle?.abort();
+    clearAllWeixinStatus();
     this.lifecycle = undefined;
     this.agent = null;
     this.quota = null;
@@ -105,6 +116,7 @@ export class WeixinChannel implements MessageChannelRuntime {
   async start(input: ChannelStartInput): Promise<void> {
     if (input.locale) setChannelLocale(input.locale);
     this.lifecycle?.abort();
+    clearAllWeixinStatus();
     const lifecycle = new AbortController();
     this.lifecycle = lifecycle;
     const abortSignal = AbortSignal.any([lifecycle.signal, input.abortSignal]);
