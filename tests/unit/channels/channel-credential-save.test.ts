@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 import { ConfigStore } from "../../../src/config/config-store";
+import { loadConfig } from "../../../src/config/load-config";
 import { saveChannelAccountCredentials } from "../../../src/channels/channel-credential-save";
 import { hasChannelFactory } from "../../../src/channels/create-channel";
 import { hasChannelCliProvider } from "../../../src/channels/cli/registry";
@@ -479,4 +480,231 @@ test("legacy top-level channel config stays in its legacy shape when updated", a
   });
   const loaded = await store.load();
   expect(loaded.channels[0]?.options?.appSecret).toBe("fake-legacy-secret-602");
+});
+
+test("legacy top-level channel.feishu options survive promoting channels[] for another IM", async () => {
+  const raw = baseConfig({
+    channel: {
+      type: "feishu",
+      feishu: {
+        appId: "cli_legacy_feishu",
+        appSecret: "fake-lmrsmk-wsyub-301",
+        domain: "feishu",
+        requireMention: false,
+        textMessageFormat: "text",
+      },
+      options: {
+        appId: "cli_options_ignored",
+        appSecret: "fake-qkoy-zkkw-302",
+        domain: "lark",
+      },
+    },
+  });
+  const { path, store } = await makeConfig(raw);
+  const before = await loadConfig(path);
+  const beforeFeishu = before.channels.find((channel) => channel.type === "feishu");
+  expect(beforeFeishu?.options).toEqual(raw.channel.feishu);
+
+  const result = await saveChannelAccountCredentials(store, {
+    type: "discord",
+    accountId: "dc-main",
+    credentials: { token: "fake-jmwwix-mtqv-303", applicationId: "1234567890" },
+  });
+  expect(result).toEqual({ ok: true, changed: true, channelCreated: true, accountCreated: true });
+
+  const savedRaw = await readRaw(path);
+  expect(savedRaw.channel).toEqual(raw.channel);
+  expect(savedRaw.channels[0]).toMatchObject({
+    id: "feishu",
+    type: "feishu",
+    enabled: true,
+    options: raw.channel.feishu,
+  });
+  expect(savedRaw.channels[1]).toEqual({
+    id: "discord",
+    type: "discord",
+    enabled: false,
+    options: {
+      defaultAccount: "dc-main",
+      accounts: {
+        "dc-main": { token: "fake-jmwwix-mtqv-303", applicationId: "1234567890", enabled: false },
+      },
+    },
+  });
+
+  const after = await loadConfig(path);
+  expect(after.channels.find((channel) => channel.type === "feishu")).toEqual(beforeFeishu);
+  const discord = after.channels.find((channel) => channel.type === "discord");
+  expect(discord?.enabled).toBe(false);
+  expect((discord?.options as any)?.accounts?.["dc-main"]).toEqual({
+    token: "fake-jmwwix-mtqv-303",
+    applicationId: "1234567890",
+    enabled: false,
+  });
+});
+
+test("legacy top-level channel.options options survive promoting channels[] for another IM", async () => {
+  const raw = baseConfig({
+    channel: {
+      type: "feishu",
+      options: {
+        appId: "cli_legacy_options",
+        appSecret: "fake-vdlq-qnmm-304",
+        domain: "lark",
+        requireMention: true,
+      },
+    },
+  });
+  const { path, store } = await makeConfig(raw);
+  const before = await loadConfig(path);
+  const beforeFeishu = before.channels.find((channel) => channel.type === "feishu");
+  expect(beforeFeishu?.options).toEqual(raw.channel.options);
+
+  const result = await saveChannelAccountCredentials(store, {
+    type: "discord",
+    accountId: "dc-main",
+    credentials: { token: "fake-dbjez-rkvg-305", applicationId: "1234567890" },
+  });
+  expect(result).toEqual({ ok: true, changed: true, channelCreated: true, accountCreated: true });
+  const savedRaw = await readRaw(path);
+  expect(savedRaw.channel).toEqual(raw.channel);
+  const after = await loadConfig(path);
+  expect(after.channels.find((channel) => channel.type === "feishu")).toEqual(beforeFeishu);
+  expect(after.channels.find((channel) => channel.type === "discord")?.enabled).toBe(false);
+});
+
+test("multi-account without a resolvable default rejects omitted accountId instead of creating default", async () => {
+  const raw = baseConfig({
+    channels: [
+      {
+        id: "feishu",
+        type: "feishu",
+        enabled: true,
+        options: {
+          accounts: {
+            main: { appId: "app-main", appSecret: "fake-lhzq-otdt-306", enabled: true },
+            ops: { appId: "app-ops", appSecret: "fake-mvup-bdln-307", enabled: true },
+          },
+        },
+      },
+    ],
+  });
+  const { path, store } = await makeConfig(raw);
+  const original = await readFile(path, "utf8");
+
+  const result = await saveChannelAccountCredentials(store, {
+    type: "feishu",
+    credentials: { appId: "app-new", appSecret: "fake-ndqr-hkru-308" },
+  });
+  expect(result).toEqual({ ok: false, errorCode: "invalid-account" });
+  expect(await readFile(path, "utf8")).toBe(original);
+  const loaded = await loadConfig(path);
+  expect(Object.keys((loaded.channels[0]?.options as any)?.accounts ?? {})).toEqual(["main", "ops"]);
+});
+
+test("multi-account with invalid defaultAccount rejects omitted accountId", async () => {
+  const raw = baseConfig({
+    channels: [
+      {
+        id: "feishu",
+        type: "feishu",
+        enabled: true,
+        options: {
+          defaultAccount: "ghost",
+          accounts: {
+            main: { appId: "app-main", appSecret: "fake-xslw-ntf-309", enabled: true },
+            ops: { appId: "app-ops", appSecret: "fake-vzqp-ymj-310", enabled: true },
+          },
+        },
+      },
+    ],
+  });
+  const { path, store } = await makeConfig(raw);
+  const original = await readFile(path, "utf8");
+  const result = await saveChannelAccountCredentials(store, {
+    type: "feishu",
+    credentials: { appId: "app-new", appSecret: "fake-bbxu-rqe-311" },
+  });
+  expect(result).toEqual({ ok: false, errorCode: "invalid-account" });
+  expect(await readFile(path, "utf8")).toBe(original);
+});
+
+test("multi-account omitted accountId uses an explicit or conventional default when resolvable", async () => {
+  const raw = baseConfig({
+    channels: [
+      {
+        id: "feishu",
+        type: "feishu",
+        enabled: true,
+        options: {
+          defaultAccount: "ops",
+          accounts: {
+            main: { appId: "app-main", appSecret: "fake-gqeo-ksm-312", enabled: true },
+            ops: { appId: "app-ops", appSecret: "fake-uwor-jdk-313", enabled: true },
+          },
+        },
+      },
+      {
+        id: "discord",
+        type: "discord",
+        enabled: true,
+        options: {
+          accounts: {
+            default: { token: "fake-ekkx-vfq-314", enabled: true },
+            backup: { token: "fake-zkhp-zol-315", enabled: true },
+          },
+        },
+      },
+    ],
+  });
+  const { path, store } = await makeConfig(raw);
+
+  const feishu = await saveChannelAccountCredentials(store, {
+    type: "feishu",
+    credentials: { appSecret: "fake-pqjr-gmo-316" },
+  });
+  expect(feishu).toEqual({ ok: true, changed: true, channelCreated: false, accountCreated: false });
+  const discord = await saveChannelAccountCredentials(store, {
+    type: "discord",
+    credentials: { token: "fake-bqhm-lmi-317" },
+  });
+  expect(discord).toEqual({ ok: true, changed: true, channelCreated: false, accountCreated: false });
+
+  const saved = await readRaw(path);
+  expect(saved.channels[0].options.accounts.ops.appSecret).toBe("fake-pqjr-gmo-316");
+  expect(saved.channels[0].options.accounts.main.appSecret).toBe("fake-gqeo-ksm-312");
+  expect(saved.channels[1].options.accounts.default.token).toBe("fake-bqhm-lmi-317");
+  expect(saved.channels[1].options.accounts.backup.token).toBe("fake-zkhp-zol-315");
+  expect(Object.keys(saved.channels[0].options.accounts)).toEqual(["main", "ops"]);
+  expect(Object.keys(saved.channels[1].options.accounts)).toEqual(["default", "backup"]);
+});
+
+test("single-account multi-shape without defaultAccount updates that account when accountId is omitted", async () => {
+  const raw = baseConfig({
+    channels: [
+      {
+        id: "feishu",
+        type: "feishu",
+        enabled: true,
+        options: {
+          accounts: {
+            main: { appId: "app-main", appSecret: "fake-rmyy-ktu-318", enabled: true },
+          },
+        },
+      },
+    ],
+  });
+  const { path, store } = await makeConfig(raw);
+  const result = await saveChannelAccountCredentials(store, {
+    type: "feishu",
+    credentials: { appId: "app-main-2", appSecret: "fake-tdfq-wux-319" },
+  });
+  expect(result).toEqual({ ok: true, changed: true, channelCreated: false, accountCreated: false });
+  const saved = await readRaw(path);
+  expect(Object.keys(saved.channels[0].options.accounts)).toEqual(["main"]);
+  expect(saved.channels[0].options.accounts.main).toEqual({
+    appId: "app-main-2",
+    appSecret: "fake-tdfq-wux-319",
+    enabled: true,
+  });
 });

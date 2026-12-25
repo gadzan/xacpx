@@ -1,6 +1,7 @@
 import type { ConfigStore } from "../config/config-store";
 import { parseConfig } from "../config/load-config";
 import type { ChannelRuntimeConfig } from "../config/types";
+import { buildAccountValidationProbe } from "./cli/account-probe";
 import { getChannelCliProvider } from "./cli/registry";
 import type { ChannelCliProvider } from "./cli/provider";
 
@@ -83,18 +84,16 @@ function providerAccepts(provider: ChannelCliProvider, config: ChannelRuntimeCon
   }
 }
 
-function buildTargetProbe(
+function buildFlatTargetProbe(
   candidate: ChannelRuntimeConfig,
   options: Record<string, unknown>,
   channelLevelKeys: ReadonlySet<string>,
-  targetAccount: Record<string, unknown> | undefined,
 ): ChannelRuntimeConfig {
   const flatOptions: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(options)) {
     if (channelLevelKeys.has(key)) continue;
     flatOptions[key] = value;
   }
-  if (targetAccount) Object.assign(flatOptions, targetAccount);
   delete flatOptions.accounts;
   delete flatOptions.defaultAccount;
   delete flatOptions.enabled;
@@ -138,10 +137,12 @@ function validateCandidate(
   options: Record<string, unknown>,
   hasAccounts: boolean,
   targetId: string,
-  targetAccount: Record<string, unknown> | undefined,
   channelLevelKeys: ReadonlySet<string>,
 ): boolean {
-  if (!providerAccepts(provider, buildTargetProbe(candidate, options, channelLevelKeys, targetAccount))) {
+  const targetProbe = hasAccounts
+    ? buildAccountValidationProbe(candidate, targetId, channelLevelKeys)
+    : buildFlatTargetProbe(candidate, options, channelLevelKeys);
+  if (!targetProbe || !providerAccepts(provider, targetProbe)) {
     return false;
   }
   if (providerAccepts(provider, candidate)) return true;
@@ -156,6 +157,30 @@ function coreConfigValid(raw: Record<string, unknown>): boolean {
   } catch {
     return false;
   }
+}
+
+function resolveMultiAccountTargetId(
+  options: Record<string, unknown>,
+  accounts: Record<string, unknown>,
+  requestedAccountId: string,
+): string {
+  if (requestedAccountId) return requestedAccountId;
+  const rawDefault = options.defaultAccount;
+  const explicitDefault =
+    typeof rawDefault === "string" && rawDefault.trim().length > 0
+      ? rawDefault.trim()
+      : undefined;
+  const hasAccount = (id: string): boolean => Object.prototype.hasOwnProperty.call(accounts, id);
+  if (explicitDefault) {
+    if (hasAccount(explicitDefault)) return explicitDefault;
+    if (Object.keys(accounts).length === 0) return explicitDefault;
+    fail("invalid-account");
+  }
+  if (hasAccount("default")) return "default";
+  const accountIds = Object.keys(accounts);
+  if (accountIds.length === 1) return accountIds[0]!;
+  if (accountIds.length === 0) return "default";
+  fail("invalid-account");
 }
 
 function applyPatch(
@@ -237,13 +262,19 @@ export async function saveChannelAccountCredentials(
             channel = raw.channel;
             legacyTopLevel = true;
           } else {
-            const legacyOptions = isPlainRecord(raw.channel.options) ? raw.channel.options : undefined;
-            channels.push({
-              id: legacyType,
-              type: legacyType,
-              enabled: true,
-              ...(legacyOptions ? { options: legacyOptions } : {}),
-            });
+            let legacyEntry: ChannelRuntimeConfig | undefined;
+            try {
+              legacyEntry = parseConfig({
+                transport: {},
+                agents: {},
+                workspaces: {},
+                ...raw,
+              }).channels[0];
+            } catch {
+              fail("invalid-config");
+            }
+            if (!legacyEntry) fail("invalid-config");
+            channels.push(structuredClone(legacyEntry));
             raw.channels = channels;
           }
         }
@@ -298,7 +329,6 @@ export async function saveChannelAccountCredentials(
       let accountCreated = false;
       let changed = false;
       let targetId: string;
-      let targetAccount: Record<string, unknown> | undefined;
 
       if (!hasAccounts) {
         const flatDefaultId =
@@ -327,31 +357,24 @@ export async function saveChannelAccountCredentials(
           accounts[targetId] = newAccount;
           options.accounts = accounts;
           hasAccounts = true;
-          targetAccount = newAccount;
           accountCreated = true;
           changed = true;
         }
       } else {
         const accounts = accountsRaw as Record<string, unknown>;
-        const defaultAccountId =
-          typeof options.defaultAccount === "string" && options.defaultAccount.trim().length > 0
-            ? options.defaultAccount.trim()
-            : undefined;
         if (requested.value && UNSAFE_KEYS.has(requested.value)) fail("invalid-account");
-        targetId = requested.value || defaultAccountId || "default";
+        targetId = resolveMultiAccountTargetId(options, accounts, requested.value);
         if (UNSAFE_KEYS.has(targetId)) fail("invalid-config");
 
         if (Object.prototype.hasOwnProperty.call(accounts, targetId)) {
           const existing = accounts[targetId];
           if (!isPlainRecord(existing)) fail("invalid-config");
-          targetAccount = existing;
           changed = applyPatch(existing, patch);
         } else {
           const newAccount: Record<string, unknown> = {};
           applyPatch(newAccount, patch);
           newAccount.enabled = false;
           accounts[targetId] = newAccount;
-          targetAccount = newAccount;
           accountCreated = true;
           changed = true;
         }
@@ -364,7 +387,6 @@ export async function saveChannelAccountCredentials(
           options,
           hasAccounts,
           targetId,
-          targetAccount,
           channelLevelKeys,
         )
       ) {

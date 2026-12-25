@@ -3,6 +3,7 @@ import type { AppConfig, ChannelRuntimeConfig } from "../../config/types";
 import { coreHomeDisplayPath } from "../../runtime/core-home";
 import { getChannelCliProvider, listChannelCliProviders } from "./registry";
 import type { ChannelCliIo, ChannelCliProvider, ChannelCliValidationIssue } from "./provider";
+import { buildAccountValidationProbe } from "./account-probe";
 import { buildChannelStatusSnapshot, resolveInstalledChannelTypes } from "../channel-status";
 import { getMovedChannelInstallHint } from "../create-channel";
 import { t } from "../../i18n";
@@ -575,26 +576,6 @@ function readAccounts(options: Record<string, unknown>): Record<string, Record<s
   if (accounts === undefined || accounts === null) return null;
   if (typeof accounts !== "object") return null;
   return accounts as Record<string, Record<string, unknown>>;
-}
-
-function buildAccountValidationProbe(
-  existing: ChannelRuntimeConfig,
-  accountId: string,
-  channelLevelKeys: ReadonlySet<string>,
-): ChannelRuntimeConfig | null {
-  const options = readOptions(existing);
-  const accounts = readAccounts(options);
-  if (!accounts || !(accountId in accounts)) return null;
-  const account = accounts[accountId];
-  const flatOptions: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(options)) {
-    if (channelLevelKeys.has(key)) continue;
-    flatOptions[key] = value;
-  }
-  Object.assign(flatOptions, account);
-  delete flatOptions.enabled;
-  delete flatOptions.name;
-  return { id: existing.id, type: existing.type, enabled: existing.enabled, options: flatOptions };
 }
 
 function countEnabledAccounts(accounts: Record<string, Record<string, unknown>>): number {
