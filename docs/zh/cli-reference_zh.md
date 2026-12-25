@@ -25,7 +25,7 @@ xacpx start
 | `xacpx update [--all\|<name>]` | 检查并更新 xacpx 与已安装插件；安装了插件时会交互式选择更新项 |
 | `xacpx auto-update status\|enable\|disable [--window HH:00+Hh]` | 查看或更改 daemon 的闲时自动更新策略（默认关闭；写入后 daemon 下一轮轮询热生效） |
 | `xacpx channel list\|show\|add\|rm\|enable\|disable\|login\|logout [--account <id>]` | 管理频道；多个 bot 共用一个频道时，用 `--account <id>` 指定其中一个（多 bot） |
-| `xacpx channel login weixin` | 通过二维码配对可选的微信频道 |
+| `xacpx channel login weixin` | 通过二维码配对可选的微信频道。未配对的微信频道在 daemon 启动时快速失败（daemon 不自行发起扫码配对）；请先执行本命令再重启 |
 | `xacpx channel logout weixin` | 清除已保存的微信登录 |
 | `xacpx plugin list\|add\|install\|update\|remove\|uninstall\|enable\|disable\|doctor\|data\|known` | 管理插件：列出/安装/更新/删除、检查私有数据、启用停用、运行 `doctor`，或用 `known` 查看官方包清单 |
 | `xacpx plugin add @ganglion/xacpx-channel-weixin && xacpx channel add weixin && xacpx channel login weixin` | 安装、添加并配对可选的微信频道 |
