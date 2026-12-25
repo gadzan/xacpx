@@ -113,6 +113,120 @@ export function groupChannelRows(snapshot: ChannelStatusSnapshot): ChannelGroupV
   return groups;
 }
 
+/**
+ * IM-055 v2 write surfaces: which channels may show a credential form, a
+ * set_enabled switch, and an explicit verify button. All three are
+ * capability-shaped — a channel the snapshot does not report installed
+ * (or a load failure) never renders a write control, and boundary
+ * channels (relay/web) never enter the IM write surfaces at all.
+ * Weixin keeps its terminal-only boundary: switch yes (it is an IM
+ * channel with a lifecycle service), credential form and verify no.
+ */
+export const CREDENTIAL_SAVE_TYPES = new Set(["feishu", "discord", "yuanbao"]);
+export const SET_ENABLED_TYPES = new Set(["feishu", "discord", "yuanbao", "weixin"]);
+export const VERIFY_TYPES = new Set(["feishu", "discord"]);
+
+export interface CredentialFieldSpec {
+  key: string;
+  secret: boolean;
+  required: boolean;
+}
+
+/** Provider credential fields (IM-030 credentialFields), in form order. */
+export const CREDENTIAL_FIELDS: Record<string, CredentialFieldSpec[]> = {
+  feishu: [
+    { key: "appId", secret: false, required: true },
+    { key: "appSecret", secret: true, required: true },
+  ],
+  discord: [
+    { key: "token", secret: true, required: true },
+    { key: "applicationId", secret: false, required: false },
+  ],
+  yuanbao: [
+    { key: "appKey", secret: true, required: true },
+    { key: "appSecret", secret: true, required: true },
+    { key: "botId", secret: false, required: false },
+    { key: "token", secret: true, required: false },
+  ],
+};
+
+export function credentialFieldsFor(type: string): CredentialFieldSpec[] {
+  return CREDENTIAL_FIELDS[type] ?? [];
+}
+
+/** A row may offer the inline credential form only when it is an
+ *  installed credential-save channel with a known field list. */
+export function canConfigureCredentials(row: ChannelStatusRow): boolean {
+  return row.installed === "installed" && CREDENTIAL_SAVE_TYPES.has(row.type) && credentialFieldsFor(row.type).length > 0;
+}
+
+/** The set_enabled switch renders for installed IM channels only. */
+export function canToggleEnabled(row: ChannelStatusRow): boolean {
+  return row.installed === "installed" && SET_ENABLED_TYPES.has(row.type);
+}
+
+/** Explicit verify renders only for installed, enabled, configured
+ *  feishu/discord accounts — the B2 first batch probes. */
+export function canVerify(row: ChannelStatusRow): boolean {
+  return row.installed === "installed" && row.enabled && row.configured === true && VERIFY_TYPES.has(row.type);
+}
+
+/** Desensitized save error codes (IM-043 contract), as copy keys. */
+export type ChannelSaveErrorKey =
+  | "unsupported" | "invalidAccount" | "invalidCredentials" | "invalidConfig" | "writeFailed" | "unavailable";
+
+export function saveErrorKey(code: string | undefined): ChannelSaveErrorKey {
+  switch (code) {
+    case "unsupported-channel": return "unsupported";
+    case "invalid-account": return "invalidAccount";
+    case "invalid-credentials": return "invalidCredentials";
+    case "invalid-config": return "invalidConfig";
+    case "write-failed": return "writeFailed";
+    default: return "unavailable";
+  }
+}
+
+/** Desensitized set_enabled error codes (IM-051 contract), as copy keys. */
+export type ChannelToggleErrorKey =
+  | "unsupported" | "channelNotFound" | "invalidAccount" | "accountNotFound"
+  | "notConfigured" | "invalidConfig" | "lastEnabledChannel" | "lastEnabledAccount"
+  | "writeFailed" | "unavailable";
+
+export function toggleErrorKey(code: string | undefined): ChannelToggleErrorKey {
+  switch (code) {
+    case "unsupported-channel": return "unsupported";
+    case "channel-not-found": return "channelNotFound";
+    case "invalid-account": return "invalidAccount";
+    case "account-not-found": return "accountNotFound";
+    case "not-configured": return "notConfigured";
+    case "invalid-config": return "invalidConfig";
+    case "last-enabled-channel": return "lastEnabledChannel";
+    case "last-enabled-account": return "lastEnabledAccount";
+    case "write-failed": return "writeFailed";
+    default: return "unavailable";
+  }
+}
+
+/** All nine ChannelVerifyOutcomeKind values mapped to copy keys (IM-055). */
+export type ChannelVerifyOutcomeKey =
+  | "verified" | "authRejected" | "timeout" | "networkUnreachable" | "cancelled"
+  | "unsupported" | "disabled" | "notConfigured" | "accountRequired" | "unavailable";
+
+export function verifyOutcomeKey(outcome: string | undefined): ChannelVerifyOutcomeKey {
+  switch (outcome) {
+    case "verified": return "verified";
+    case "auth_rejected": return "authRejected";
+    case "timeout": return "timeout";
+    case "network_unreachable": return "networkUnreachable";
+    case "cancelled": return "cancelled";
+    case "unsupported": return "unsupported";
+    case "disabled": return "disabled";
+    case "not_configured": return "notConfigured";
+    case "account_required": return "accountRequired";
+    default: return "unavailable";
+  }
+}
+
 /** Official channel packages the Discover surface may install (IM-031).
  *  The catalog is the only source of `spec`; a name the catalog did not
  *  return is never installable from this surface. Channel types map to

@@ -118,7 +118,7 @@ export interface MockTerminalSession {
 export interface MockHub {
   calls: Array<{ name: string; input: Record<string, unknown> }>;
   assetRequests: string[];
-  handle(name: string, input: Record<string, unknown>): unknown;
+  handle(name: string, input: Record<string, unknown>): unknown | Promise<unknown>;
   enablePlugin(id: string): void;
   /** Flip a plugin's backend state like another client would, then broadcast it. */
   setPluginEnabled(id: string, enabled: boolean): void;
@@ -130,6 +130,15 @@ export interface MockHub {
   setTerminalSessions(sessions: MockTerminalSession[]): void;
   /** Make the next conditional terminal close fail once, to exercise retry feedback. */
   failNextTerminalClose(error?: string): void;
+  /** IM-055: steer the fake channel write RPCs from a spec. Default: save succeeds, set_enabled succeeds (and flips the snapshot row), verify succeeds. Setting a field to an error-code string makes that RPC return {ok:false,errorCode} once per matching call. */
+  setChannelWriteBehavior(behavior: {
+    saveErrorCode?: string;
+    setEnabledErrorCode?: string;
+    verifyOutcome?: string;
+    holdVerify?: boolean;
+  }): void;
+  /** IM-055: release a held verify probe (see setChannelWriteBehavior). */
+  releaseVerify(): void;
   /** Resolve attachments uploads held open by the mock so the test can inspect the busy state. */
   releaseUploads(): void;
   /** Turn id returned by the latest `turns.send` for a thread, for realtime frames. */
@@ -226,6 +235,9 @@ export const test = base.extend<{ hub: MockHub }>({
       { id: "channel-yuanbao", name: "@ganglion/xacpx-channel-yuanbao", description: "Yuanbao", spec: "@ganglion/xacpx-channel-yuanbao@latest", kind: "official", category: "channel", installed: false, enabled: false, hasServer: true, hasWebUi: false },
     ];
     const marketInstalled = new Set<string>();
+    // IM-055: steerable fake channel writes (see MockHub.setChannelWriteBehavior).
+    const channelWrite: { saveErrorCode?: string; setEnabledErrorCode?: string; verifyOutcome?: string; holdVerify?: boolean } = {};
+    const verifyWaiters: Array<() => void> = [];
     const workItems = new Map<string, MockWorkItem[]>();
     const lastTurnIds = new Map<string, string>();
     // Wave 4B terminal viewer state. Empty by default models the real
@@ -320,7 +332,7 @@ export const test = base.extend<{ hub: MockHub }>({
       return thread;
     }
 
-    function respond(name: string, input: Record<string, unknown>): unknown {
+    async function respond(name: string, input: Record<string, unknown>): Promise<unknown> {
       switch (name) {
         case "remote.instances.list":
           return { instances: [
@@ -713,6 +725,32 @@ export const test = base.extend<{ hub: MockHub }>({
           return { plugins };
         case "plugin.channel_status.list":
           return channelSnapshot;
+        case "plugin.channel_status.save_credentials": {
+          if (channelWrite.saveErrorCode) return { ok: false, errorCode: channelWrite.saveErrorCode };
+          const ch = channelSnapshot.channels.find((c) => c.type === input.type && (!input.accountId || c.accountId === input.accountId));
+          const created = !ch || ch.configured !== true;
+          if (ch) ch.configured = true;
+          return { ok: true, changed: true, channelCreated: false, accountCreated: created };
+        }
+        case "plugin.channel_status.set_enabled": {
+          if (channelWrite.setEnabledErrorCode) return { ok: false, errorCode: channelWrite.setEnabledErrorCode };
+          const ch = channelSnapshot.channels.find((c) => c.type === input.type && (!input.accountId || c.accountId === input.accountId))
+            ?? channelSnapshot.channels.find((c) => c.type === input.type);
+          if (ch) ch.enabled = input.enabled === true;
+          return { ok: true, changed: true };
+        }
+        case "plugin.channel_status.verify": {
+          if (channelWrite.holdVerify) await new Promise<void>((resolve) => { verifyWaiters.push(resolve); });
+          return {
+            type: input.type,
+            accountId: input.accountId ?? null,
+            outcome: channelWrite.verifyOutcome ?? "verified",
+            ...(input.operationId ? { operationId: input.operationId } : {}),
+            verifiedAt: NOW,
+          };
+        }
+        case "plugin.channel_status.cancel":
+          return { type: input.type, accountId: input.accountId ?? null, operationId: input.operationId, cancelled: true };
         case "plugin.market.catalog":
           return { plugins: [
             { id: "official", name: "Web UI", spec: "@ganglion/xacpx-plugin-web", description: "Official Web UI plugin" },
@@ -1127,6 +1165,12 @@ export const test = base.extend<{ hub: MockHub }>({
       handle: respond,
       releaseUploads() {
         for (const release of uploadWaiters.splice(0)) release();
+      },
+      setChannelWriteBehavior(behavior) {
+        Object.assign(channelWrite, behavior);
+      },
+      releaseVerify() {
+        for (const release of verifyWaiters.splice(0)) release();
       },
       setTerminalSessions(sessions) {
         terminalSessions = sessions;
