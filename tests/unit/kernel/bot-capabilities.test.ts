@@ -14,7 +14,7 @@ import {
 import { pluginBotCapabilities } from "../../../src/kernel/plugins/bot-lego/bot-capabilities.js";
 import { pluginMemory } from "../../../src/kernel/plugins/bot-lego/memory.js";
 import { BotMemoryStore } from "../../../src/kernel/plugins/bot-lego/bot-memory-store.js";
-import { BOTS_PLUGIN_ID } from "../../../src/kernel/plugins/bot-lego/index.js";
+import { BOTS_PLUGIN_ID } from "../../../src/kernel/plugins/official-ids.js";
 
 interface FakeThread { id: string; kind: string; parentThreadId?: string; policy: Record<string, unknown> }
 
