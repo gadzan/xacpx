@@ -211,3 +211,50 @@ export declare const channelStatusSaveCredentialsRpc: import("./definitions.js")
     ok: false;
     errorCode: "unsupported-channel" | "invalid-account" | "invalid-credentials" | "invalid-config" | "write-failed";
 } & {})>>;
+/**
+ * Channel/account enable-disable switch (IM-051 / IM-007 B2).
+ *
+ * Same plugin namespace, still not a CORE_RPC (59 and the official 217
+ * snapshot are untouched). The request names only a channel type, an
+ * optional account, and the target switch — it carries no credential
+ * material, and the output echoes none: only booleans on success and a
+ * desensitized error code on failure. The handler is bound to the local
+ * instance exactly like the reads/probes/writes above; a caller-supplied
+ * `instanceId` naming another machine is rejected before anything is
+ * written. Toggling is a config-only switch: it never restarts the
+ * daemon, never starts or stops a runtime/network session, and never
+ * deletes stored credentials or account files.
+ *
+ * Guards (enforced by the host lifecycle service): the last enabled
+ * channel and the last enabled account cannot be switched off, and an
+ * enable is refused when the channel/account is not configured or its
+ * stored config is invalid. Login-based `weixin` requires a paired
+ * account file; `web`/`relay` are not IM channels here at all.
+ */
+export type ChannelSetEnabledErrorCode = "unsupported-channel" | "channel-not-found" | "invalid-account" | "account-not-found" | "not-configured" | "invalid-config" | "last-enabled-channel" | "last-enabled-account" | "write-failed";
+export interface ChannelSetEnabledInput {
+    instanceId?: string;
+    type: string;
+    enabled: boolean;
+    accountId?: string;
+}
+export type ChannelSetEnabledResult = {
+    ok: true;
+    changed: boolean;
+} | {
+    ok: false;
+    errorCode: ChannelSetEnabledErrorCode;
+};
+export declare const channelStatusSetEnabledRpc: import("./definitions.js").RpcDefinition<import("./schema.js").Schema<{
+    type: string;
+    enabled: boolean;
+} & {
+    instanceId?: string | undefined;
+    accountId?: string | undefined;
+}>, import("./schema.js").Schema<({
+    ok: true;
+    changed: boolean;
+} & {}) | ({
+    ok: false;
+    errorCode: "unsupported-channel" | "invalid-account" | "invalid-config" | "write-failed" | "channel-not-found" | "account-not-found" | "not-configured" | "last-enabled-channel" | "last-enabled-account";
+} & {})>>;

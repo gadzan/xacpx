@@ -2,8 +2,10 @@ import {
   channelStatusCancelRpc,
   channelStatusListRpc,
   channelStatusSaveCredentialsRpc,
+  channelStatusSetEnabledRpc,
   channelStatusVerifyRpc,
   type ChannelSaveCredentialsErrorCode,
+  type ChannelSetEnabledErrorCode,
   type ChannelStatusSnapshot,
   type ChannelVerifyCancelResult,
   type ChannelVerifyResult,
@@ -61,6 +63,23 @@ export interface ChannelStatusPluginOptions {
     | { ok: true; changed: boolean; channelCreated: boolean; accountCreated: boolean }
     | { ok: false; errorCode: ChannelSaveCredentialsErrorCode }
   >;
+  /**
+   * Channel/account enable-disable switch bound to THIS instance (IM-051).
+   * When present, bootstrap also registers
+   * `plugin.channel_status.set_enabled`; omitted = the switch RPC is not
+   * registered at all (capability-shaped, same rule as verify/save). The
+   * host service flips config switches only — it never starts/stops a
+   * runtime or deletes credentials; the result echoes only booleans or a
+   * desensitized error code.
+   */
+  setEnabled?: (request: {
+    type: string;
+    enabled: boolean;
+    accountId?: string;
+  }) => Promise<
+    | { ok: true; changed: boolean }
+    | { ok: false; errorCode: ChannelSetEnabledErrorCode }
+  >;
   localInstanceId?: string;
   getInstanceId?: () => string;
 }
@@ -116,6 +135,17 @@ export async function channelStatusPlugin(ctx: Context, options: ChannelStatusPl
         type: input.type,
         ...(input.accountId !== undefined ? { accountId: input.accountId } : {}),
         credentials: input.credentials,
+      });
+    });
+  }
+  if (options.setEnabled) {
+    const setEnabled = options.setEnabled;
+    ctx.rpc.register(channelStatusSetEnabledRpc, async (input) => {
+      assertLocalInstance(input.instanceId, resolveLocalInstance(options));
+      return await setEnabled({
+        type: input.type,
+        enabled: input.enabled,
+        ...(input.accountId !== undefined ? { accountId: input.accountId } : {}),
       });
     });
   }

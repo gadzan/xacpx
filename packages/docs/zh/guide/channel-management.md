@@ -422,6 +422,8 @@ xacpx plugin doctor @ganglion/xacpx-channel-feishu
 
 **凭据保存（IM-043）：** `plugin.channel_status.save_credentials` 把稀疏凭据补丁（`{ type, accountId?, credentials }`；null/空值保留已存值）通过与 CLI 相同的加锁存储写入本机配置——新频道/新账号默认禁用、既有启用开关保持不变、校验失败不落盘。响应不回显任何凭据值（只有布尔或脱敏错误码），Hub/本地传输及其日志也已验证不携带凭据。保存不会启动或启用频道，也不会联网验证；同运行期内保存立即可见于状态/验证读取。微信（登录型）与 web/relay 边界返回 `unsupported-channel`。
 
+**启停开关（IM-051）：** `plugin.channel_status.set_enabled`（`{ type, enabled, accountId? }`）通过同一加锁存储翻转频道级或单账号的配置开关——原子写入，不重启守护进程、不启停网络连接、不删除已存凭据或微信账号文件。最后一个启用中的频道/账号不可关闭；启用未配置或配置无效的条目会被拒绝且不落盘。开关同运行期内立即可见于状态与验证读取，因此保存 → 启用 → 状态/验证可无重启端到端走通。微信启用要求已配对的账号文件；web/relay 返回 `unsupported-channel`。
+
 **密钥存储说明：** `appSecret` 值存储在 `~/.xacpx/config.json` 中。建议使用交互式 `xacpx channel add` 提示，避免在共享终端或 CI 日志中传入 `--app-secret`，且绝不要将真实的 `config.json` 提交到 git。
 
 完整的配置 schema，请参见[配置说明](/zh/reference/configuration)。
