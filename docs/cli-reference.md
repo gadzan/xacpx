@@ -27,7 +27,7 @@ Use `XACPX_DEFAULT_WEB_PORT=<port>` for a one-process port override. Set `XACPX_
 | `xacpx update [--all\|<name>]` | Check and update xacpx and installed plugins; when plugins are installed, it interactively lets you choose what to update |
 | `xacpx auto-update status\|enable\|disable [--window HH:00+Hh]` | Show or change the daemon's idle auto-update policy (off by default; writes hot-reload on the daemon's next poll) |
 | `xacpx channel list\|show\|add\|rm\|enable\|disable\|login\|logout [--account <id>]` | Manage channels; `--account <id>` targets one bot when several share a channel (multi-bot) |
-| `xacpx channel login weixin` | Pair the optional WeChat channel by QR code |
+| `xacpx channel login weixin` | Pair the optional WeChat channel by QR code. An unpaired WeChat channel fails fast at daemon start (the daemon never launches its own QR pairing); run this first, then restart |
 | `xacpx channel logout weixin` | Clear the saved WeChat login |
 | `xacpx plugin list\|add\|install\|update\|remove\|uninstall\|enable\|disable\|doctor\|data\|known` | Manage plugins: list/install/update/remove, inspect private data, toggle, run `doctor`, or list official packages with `known` |
 | `xacpx plugin add @ganglion/xacpx-channel-weixin && xacpx channel add weixin && xacpx channel login weixin` | Install, add, and pair the optional WeChat channel |

@@ -42,7 +42,7 @@ const en = {
     commandFailed: (detail: string) => `❌ Command failed: ${detail}`,
   },
   misc: {
-    weixinNoCredentials: "[xacpx] No login credentials detected, starting QR code login...",
+    weixinNoCredentials: "[xacpx] WeChat channel is not paired yet; run `xacpx channel login weixin` to pair, then restart",
     weixinMultipleAccounts: (accountId: string) => `[weixin] Multiple accounts detected, using first: ${accountId}`,
     weixinBotStarting: (accountId: string) => `[weixin] Starting bot, account=${accountId}`,
     bgSessionDone: (display: string) => `✅ ${display} finished, /use ${display} to view result`,
@@ -100,7 +100,7 @@ const zh: typeof en = {
     commandFailed: (detail: string) => `❌ 命令执行失败：${detail}`,
   },
   misc: {
-    weixinNoCredentials: "[xacpx] 未检测到登录凭证，正在启动扫码登录...",
+    weixinNoCredentials: "[xacpx] 微信频道尚未配对；请运行 `xacpx channel login weixin` 配对后重启",
     weixinMultipleAccounts: (accountId: string) => `[weixin] 检测到多个账号，使用首个：${accountId}`,
     weixinBotStarting: (accountId: string) => `[weixin] 正在启动机器人，账号=${accountId}`,
     bgSessionDone: (display: string) => `✅ ${display} 已完成，/use ${display} 查看结果`,
