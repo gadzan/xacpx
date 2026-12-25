@@ -189,6 +189,8 @@ export interface GetUpdatesResp {
   get_updates_buf?: string;
   /** Server-suggested timeout (ms) for the next getUpdates long-poll. */
   longpolling_timeout_ms?: number;
+  /** Internal: true when the client aborted locally; not a platform response. */
+  client_timeout?: boolean;
 }
 
 /** SendMessage request: wraps a single WeixinMessage. */
