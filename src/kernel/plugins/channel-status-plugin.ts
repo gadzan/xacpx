@@ -1,7 +1,9 @@
 import {
   channelStatusCancelRpc,
   channelStatusListRpc,
+  channelStatusSaveCredentialsRpc,
   channelStatusVerifyRpc,
+  type ChannelSaveCredentialsErrorCode,
   type ChannelStatusSnapshot,
   type ChannelVerifyCancelResult,
   type ChannelVerifyResult,
@@ -43,6 +45,22 @@ export interface ChannelStatusPluginOptions {
     accountId?: string;
     operationId: string;
   }) => boolean | Promise<boolean>;
+  /**
+   * Sparse credential save bound to THIS instance (IM-043). When present,
+   * bootstrap also registers `plugin.channel_status.save_credentials`;
+   * omitted = the write RPC is not registered at all (capability-shaped,
+   * same rule as verify/cancel). Unlike verify, the request carries
+   * credential values by design; the result echoes none of them — only
+   * booleans or a desensitized error code.
+   */
+  saveCredentials?: (request: {
+    type: string;
+    accountId?: string;
+    credentials: Record<string, string | null>;
+  }) => Promise<
+    | { ok: true; changed: boolean; channelCreated: boolean; accountCreated: boolean }
+    | { ok: false; errorCode: ChannelSaveCredentialsErrorCode }
+  >;
   localInstanceId?: string;
   getInstanceId?: () => string;
 }
@@ -89,6 +107,17 @@ export async function channelStatusPlugin(ctx: Context, options: ChannelStatusPl
         };
       });
     }
+  }
+  if (options.saveCredentials) {
+    const saveCredentials = options.saveCredentials;
+    ctx.rpc.register(channelStatusSaveCredentialsRpc, async (input) => {
+      assertLocalInstance(input.instanceId, resolveLocalInstance(options));
+      return await saveCredentials({
+        type: input.type,
+        ...(input.accountId !== undefined ? { accountId: input.accountId } : {}),
+        credentials: input.credentials,
+      });
+    });
   }
 }
 

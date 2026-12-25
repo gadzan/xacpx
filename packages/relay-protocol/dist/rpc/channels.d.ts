@@ -161,3 +161,53 @@ export declare const channelStatusCancelRpc: import("./definitions.js").RpcDefin
     accountId: string | null;
     operationId: string;
 } & {}>>;
+/**
+ * Sparse credential save for one channel account (IM-043 / IM-007 B2).
+ *
+ * Same plugin namespace, still not a CORE_RPC (59 and the official 217
+ * snapshot are untouched). Unlike verify, this write DOES carry credential
+ * values — that is its whole purpose — but the output echoes none of them:
+ * only booleans on success and a desensitized error code on failure, never
+ * a raw exception text. The handler is bound to the local instance exactly
+ * like the reads/probes above; a caller-supplied `instanceId` naming
+ * another machine is rejected before anything is written.
+ *
+ * `credentials` is a sparse patch: null or empty values keep the stored
+ * value. Bounds are enforced here so an oversized or malformed patch is
+ * rejected by the schema (before the host service runs) rather than after
+ * a partial write attempt — at most 32 entries, keys 1..100 chars, values
+ * at most 4096 chars. Field-level legitimacy (which keys a provider
+ * accepts) stays with the host save service, which validates the whole
+ * candidate before persisting anything.
+ */
+export type ChannelSaveCredentialsErrorCode = "unsupported-channel" | "invalid-account" | "invalid-credentials" | "invalid-config" | "write-failed";
+export interface ChannelSaveCredentialsInput {
+    instanceId?: string;
+    type: string;
+    accountId?: string;
+    credentials: Record<string, string | null>;
+}
+export type ChannelSaveCredentialsResult = {
+    ok: true;
+    changed: boolean;
+    channelCreated: boolean;
+    accountCreated: boolean;
+} | {
+    ok: false;
+    errorCode: ChannelSaveCredentialsErrorCode;
+};
+export declare const channelStatusSaveCredentialsRpc: import("./definitions.js").RpcDefinition<import("./schema.js").Schema<{
+    type: string;
+    credentials: Record<string, string | null>;
+} & {
+    instanceId?: string | undefined;
+    accountId?: string | undefined;
+}>, import("./schema.js").Schema<({
+    ok: true;
+    changed: boolean;
+    channelCreated: boolean;
+    accountCreated: boolean;
+} & {}) | ({
+    ok: false;
+    errorCode: "unsupported-channel" | "invalid-account" | "invalid-credentials" | "invalid-config" | "write-failed";
+} & {})>>;

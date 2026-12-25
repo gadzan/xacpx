@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-import { RpcError, type ChannelStatusSnapshot, type ChannelVerifyResult, type RuntimeStatus, type TeamRemoteHost as TeamRemoteHostContract } from "@ganglion/xacpx-relay-protocol";
+import { RpcError, type ChannelStatusSnapshot, type ChannelVerifyResult, type ChannelSaveCredentialsResult, type RuntimeStatus, type TeamRemoteHost as TeamRemoteHostContract } from "@ganglion/xacpx-relay-protocol";
 
 import type { AppConfig } from "../config/types";
 import { listAgentCatalog } from "../config/agent-catalog";
@@ -166,6 +166,18 @@ export interface BootXacpxKernelOptions {
     accountId?: string;
     operationId: string;
   }) => boolean | Promise<boolean>;
+  /**
+   * IM-043: host-supplied sparse credential save, bound to this instance.
+   * When present alongside `channelStatus`, bootstrap also registers
+   * `plugin.channel_status.save_credentials` (plugin namespace, never a
+   * CORE_RPC); omitted = no save RPC is registered at all
+   * (capability-shaped registration, same rule as verify/cancel).
+   */
+  channelSaveCredentials?: (request: {
+    type: string;
+    accountId?: string;
+    credentials: Record<string, string | null>;
+  }) => Promise<ChannelSaveCredentialsResult>;
   /** Wave 29 idle auto-update seams; pass false to disable the poll loop + RPC. */
   autoUpdate?: false | true | {
     applyUpdate?: AutoUpdateServiceDeps["applyUpdate"];
@@ -991,6 +1003,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           snapshot: options.channelStatus,
           ...(options.channelVerify ? { verify: options.channelVerify } : {}),
           ...(options.channelVerify && options.channelCancelVerify ? { cancelVerify: options.channelCancelVerify } : {}),
+          ...(options.channelSaveCredentials ? { saveCredentials: options.channelSaveCredentials } : {}),
           getInstanceId: () => currentInstanceId,
         });
       }

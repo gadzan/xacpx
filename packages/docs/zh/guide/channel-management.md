@@ -420,6 +420,8 @@ xacpx plugin doctor @ganglion/xacpx-channel-feishu
 
 **已存凭据验证（IM-018）：** daemon 提供 `plugin.channel_status.verify`，显式逐账号鉴权检查，回答「本机已存凭据现在是否还能通过鉴权」——Discord 走 REST 机器人身份读取，飞书走机器人 ping。不发任何消息、不开额外 Gateway 会话、不改变启停状态；结果为 `verified` / `auth_rejected` / `timeout` / `network_unreachable` / `cancelled`，取消绝不覆盖上次结论。放弃请求本身停不掉探针——传入 `operationId` 后用同实例的 `plugin.channel_status.cancel` 显式取消。`verified` 只证明凭据有效：Discord 仅当其在线客户端真实就绪时才显示 `connected`，飞书恒 `unknown`（无可观测的就绪事件）；频道启动（含登录成功）本身不记录任何验证结论。
 
+**凭据保存（IM-043）：** `plugin.channel_status.save_credentials` 把稀疏凭据补丁（`{ type, accountId?, credentials }`；null/空值保留已存值）通过与 CLI 相同的加锁存储写入本机配置——新频道/新账号默认禁用、既有启用开关保持不变、校验失败不落盘。响应不回显任何凭据值（只有布尔或脱敏错误码），Hub/本地传输及其日志也已验证不携带凭据。保存不会启动或启用频道，也不会联网验证；同运行期内保存立即可见于状态/验证读取。微信（登录型）与 web/relay 边界返回 `unsupported-channel`。
+
 **密钥存储说明：** `appSecret` 值存储在 `~/.xacpx/config.json` 中。建议使用交互式 `xacpx channel add` 提示，避免在共享终端或 CI 日志中传入 `--app-secret`，且绝不要将真实的 `config.json` 提交到 git。
 
 完整的配置 schema，请参见[配置说明](/zh/reference/configuration)。
