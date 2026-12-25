@@ -375,8 +375,9 @@ test("IM-063 single-account channel: disabling falls back from account refusal t
   await expect(main).toHaveAttribute("aria-checked", "true");
   await main.click();
   await expect(main).toHaveAttribute("aria-checked", "false");
-  const calls = callsNamed(hub, "plugin.channel_status.set_enabled");
-  expect(calls.map((c) => c.input)).toEqual([
+  // IM-067: aria-checked flips optimistically before the channel-level
+  // second step is issued, so poll the wire calls instead of reading once.
+  await expect.poll(() => callsNamed(hub, "plugin.channel_status.set_enabled").map((c) => c.input)).toEqual([
     { type: "feishu", accountId: "acct-main", enabled: false },
     { type: "feishu", enabled: false },
   ]);

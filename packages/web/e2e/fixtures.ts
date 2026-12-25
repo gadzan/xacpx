@@ -341,7 +341,7 @@ export const test = base.extend<{ hub: MockHub }>({
       return thread;
     }
 
-    async function respond(name: string, input: Record<string, unknown>): Promise<unknown> {
+    function respond(name: string, input: Record<string, unknown>): unknown {
       switch (name) {
         case "remote.instances.list":
           return { instances: [
@@ -783,14 +783,17 @@ export const test = base.extend<{ hub: MockHub }>({
           return { ok: true, changed: true };
         }
         case "plugin.channel_status.verify": {
-          if (channelWrite.holdVerify) await new Promise<void>((resolve) => { verifyWaiters.push(resolve); });
-          return {
+          const reply = {
             type: input.type,
             accountId: input.accountId ?? null,
             outcome: channelWrite.verifyOutcome ?? "verified",
             ...(input.operationId ? { operationId: input.operationId } : {}),
             verifiedAt: NOW,
           };
+          // IM-067: only the held-verify path stays async; every other branch
+          // returns synchronously so sync hub.handle(...) callers keep working.
+          if (channelWrite.holdVerify) return new Promise<unknown>((resolve) => { verifyWaiters.push(() => resolve(reply)); });
+          return reply;
         }
         case "plugin.channel_status.cancel":
           return { type: input.type, accountId: input.accountId ?? null, operationId: input.operationId, cancelled: true };
