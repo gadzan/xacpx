@@ -90,6 +90,30 @@ export class YuanbaoChannel implements MessageChannelRuntime {
     return this.config.accounts.some((account) => account.enabled && account.configured);
   }
 
+  /**
+   * Observed connection fact for exactly the asked account (IM-022):
+   * `null` resolves to the sole/default account, never to a guessed peer.
+   * No gateway observation (never started, custom gateway without a fact
+   * source, disabled/unconfigured account) means no fact — the status row
+   * stays `unknown` rather than inferring from configuration. Connection
+   * only: yuanbao verification is never written here or read here.
+   */
+  getStatusFact(accountId: string | null): { connection: import("./types.js").YuanbaoConnectionFact } | undefined {
+    const targetId = accountId ?? this.resolveDefaultAccountId();
+    if (!targetId) return undefined;
+    const account = this.config.accounts.find((candidate) => candidate.accountId === targetId);
+    if (!account || !account.enabled || !account.configured) return undefined;
+    const fact = this.gateway?.getConnectionFact?.(account.accountId);
+    return fact ? { connection: fact } : undefined;
+  }
+
+  private resolveDefaultAccountId(): string | undefined {
+    if (this.config.accounts.length === 1) return this.config.accounts[0]!.accountId;
+    return this.config.accounts.some((account) => account.accountId === this.config.defaultAccount)
+      ? this.config.defaultAccount
+      : undefined;
+  }
+
   async login(): Promise<string> {
     if (this.isLoggedIn()) return "yuanbao credentials configured";
     throw new Error("Yuanbao uses channel.options.appKey and channel.options.appSecret; configure them instead of QR login.");

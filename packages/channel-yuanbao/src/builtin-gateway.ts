@@ -9,6 +9,7 @@ import type {
   YuanbaoInboundMessage,
   YuanbaoMsgBodyElement,
 } from "./types.js";
+import { YuanbaoConnectionFactTracker } from "./connection-fact.js";
 import { decodeInboundMessage } from "./access/ws/biz-codec.js";
 import { syncCommandsOnReady } from "./command-sync.js";
 import { YuanbaoWsClient } from "./access/ws/client.js";
@@ -115,6 +116,7 @@ async function resolveWsAuth(
 
 export class BuiltinYuanbaoGateway implements YuanbaoGateway {
   private readonly clients = new Map<string, YuanbaoWsClient>();
+  private readonly connectionFacts = new YuanbaoConnectionFactTracker();
   private stopResolve: (() => void) | null = null;
 
   async start(input: YuanbaoGatewayStartInput): Promise<void> {
@@ -149,6 +151,7 @@ export class BuiltinYuanbaoGateway implements YuanbaoGateway {
               void this.handleDispatch(account, push, input.onMessage, input.logger);
             },
             onStateChange: (state) => {
+              this.connectionFacts.onState(account.accountId, state);
               void input.logger.info("yuanbao.ws.state", "yuanbao websocket state changed", {
                 accountId: account.accountId,
                 state,
@@ -161,6 +164,7 @@ export class BuiltinYuanbaoGateway implements YuanbaoGateway {
               });
             },
             onClose: (code, reason) => {
+              this.connectionFacts.onClose(account.accountId, code);
               void input.logger.info("yuanbao.ws.closed", "yuanbao websocket closed", {
                 accountId: account.accountId,
                 code,
@@ -168,6 +172,7 @@ export class BuiltinYuanbaoGateway implements YuanbaoGateway {
               });
             },
             onKickout: (data) => {
+              this.connectionFacts.onKickout(account.accountId);
               void input.logger.error("yuanbao.ws.kickout", "yuanbao websocket kicked out", {
                 accountId: account.accountId,
                 status: data.status,
@@ -262,11 +267,16 @@ export class BuiltinYuanbaoGateway implements YuanbaoGateway {
     if (result.code !== 0) throw new Error(result.msg || result.message || `Yuanbao direct heartbeat failed: code=${result.code}`);
   }
 
+  getConnectionFact(accountId: string) {
+    return this.connectionFacts.get(accountId);
+  }
+
   stop(): void {
     for (const client of this.clients.values()) {
       client.disconnect();
     }
     this.clients.clear();
+    this.connectionFacts.clear();
     this.stopResolve?.();
     this.stopResolve = null;
   }
