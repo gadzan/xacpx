@@ -201,21 +201,23 @@ describe("official Bot Lego plugins", () => {
       plugins: Array<{ id: string; enabled: boolean; rpcs: Array<{ name: string }> }>;
     };
     const botPlugins = listed.plugins.filter((plugin) => OFFICIAL_BOT_PLUGIN_IDS.has(plugin.id));
-    expect(botPlugins).toHaveLength(6);
+    // Wave 4A: the six bot-lego fragments are one plugin-bots domain.
+    expect(botPlugins).toHaveLength(0);
+    expect(listed.plugins.find((plugin) => plugin.id === "plugin-bots")?.enabled).toBe(true);
     expect(listed.plugins.every((plugin) => plugin.enabled)).toBe(true);
     const rpcNames = (pluginId: string) => listed.plugins.find((plugin) => plugin.id === pluginId)
       ?.rpcs.map((rpc) => rpc.name) ?? [];
-    expect(rpcNames("plugin-persona-bot")).toEqual(expect.arrayContaining([
+    expect(rpcNames("plugin-bots")).toEqual(expect.arrayContaining([
       "plugin.persona_bot.presets", "plugin.persona_bot.create",
     ]));
-    expect(rpcNames("official-bot-capabilities")).toEqual(expect.arrayContaining([
+    expect(rpcNames("plugin-bots")).toEqual(expect.arrayContaining([
       "plugin.bot_caps.packs", "plugin.bot_caps.todos.list", "plugin.bot_caps.routines.upsert",
     ]));
-    expect(rpcNames("plugin-memory")).toContain("plugin.memory.status");
-    expect(rpcNames("plugin-group")).toEqual(expect.arrayContaining([
+    expect(rpcNames("plugin-bots")).toContain("plugin.memory.status");
+    expect(rpcNames("plugin-bots")).toEqual(expect.arrayContaining([
       "plugin.group.templates", "plugin.group.create",
     ]));
-    expect(rpcNames("plugin-topic")).toContain("plugin.topic.create");
+    expect(rpcNames("plugin-bots")).toContain("plugin.topic.create");
 
     expect(await port.decide(routeSnapshot({ kind: "direct", target: { agent: "beta" } })))
       .toEqual({ kind: "select", memberIds: ["m-beta"] });
@@ -247,9 +249,9 @@ describe("official Bot Lego plugins", () => {
     expect(await port.decide(routeSnapshot({ text: "@beta" })))
       .toEqual({ kind: "select", memberIds: ["m-beta"] });
 
-    await boot.plugins.set("plugin-router", false);
+    await boot.plugins.set("plugin-bots", false);
     expect(await port.decide(routeSnapshot({ text: "@beta" }))).toEqual({ kind: "pass" });
-    await boot.plugins.set("plugin-router", true);
+    await boot.plugins.set("plugin-bots", true);
     expect(await port.decide(routeSnapshot({ text: "@beta" })))
       .toEqual({ kind: "select", memberIds: ["m-beta"] });
   });
@@ -277,7 +279,7 @@ describe("official Bot Lego plugins", () => {
     }) as { events: Array<{ kind: string; payload: { text?: string } }> };
     expect(timeline.events.find((event) => event.kind === "message")?.payload.text).toBe("hello");
 
-    await boot.plugins.set("plugin-persona-bot", false);
+    await boot.plugins.set("plugin-bots", false);
     await send(boot, created.thread.id, "again", "persona-2");
     expect(prompts.at(-1)?.text).toBe("again");
   });
@@ -415,9 +417,9 @@ describe("official Bot Lego plugins", () => {
     const after = await boot.rpc.dispatch("threads.list", { instanceId: "i1" }) as { items: unknown[] };
     expect(after.items).toHaveLength(before.items.length);
 
-    await boot.plugins.set("plugin-persona-bot", false);
+    await boot.plugins.set("plugin-bots", false);
     await expect(boot.rpc.dispatch("plugin.persona_bot.presets", {})).rejects.toMatchObject({ code: "unknown-rpc" });
-    await boot.plugins.set("plugin-persona-bot", true);
+    await boot.plugins.set("plugin-bots", true);
     await expect(boot.rpc.dispatch("plugin.persona_bot.presets", {})).resolves.toBeDefined();
   });
 
@@ -502,11 +504,11 @@ describe("official Bot Lego plugins", () => {
     const beforeDisable = Number((await listMembers(boot, thread.id))[0]!.memoryCursor);
     expect(beforeDisable).toBeGreaterThan(0);
 
-    await boot.plugins.set("plugin-memory", false);
+    await boot.plugins.set("plugin-bots", false);
     await send(boot, thread.id, "third", "cursor-3");
     expect(prompts.at(-1)?.text).toBe("third");
     expect(Number((await listMembers(boot, thread.id))[0]!.memoryCursor)).toBe(beforeDisable);
-    await boot.plugins.set("plugin-memory", true);
+    await boot.plugins.set("plugin-bots", true);
     const status = await boot.rpc.dispatch("plugin.memory.status", { threadId: thread.id, memberId: member.id }) as { memoryCursor: number };
     expect(status.memoryCursor).toBe(beforeDisable);
   });
@@ -552,8 +554,7 @@ describe("official Bot Lego plugins", () => {
     })).rejects.toThrow();
     expect((await boot.rpc.dispatch("threads.list", { instanceId: "i1" }) as { items: unknown[] }).items.length).toBe(countBefore);
 
-    await boot.plugins.set("plugin-group", false);
-    await boot.plugins.set("plugin-topic", false);
+    await boot.plugins.set("plugin-bots", false);
     await expect(boot.rpc.dispatch("plugin.group.templates", {})).rejects.toMatchObject({ code: "unknown-rpc" });
     await expect(boot.rpc.dispatch("plugin.topic.create", { parentThreadId: group.thread.id }))
       .rejects.toMatchObject({ code: "unknown-rpc" });
@@ -562,8 +563,11 @@ describe("official Bot Lego plugins", () => {
       thread: { id: string; kind: string };
     };
     expect(stored.thread.kind).toBe("group");
+    // Wave 4A: the whole bots domain is off, so group routing degraded to
+    // the kernel default. The thread itself must stay fully usable.
+    const before = prompts.length;
     await send(boot, group.thread.id, "still works", "group-1");
-    expect(prompts.length).toBeGreaterThanOrEqual(2);
+    expect(prompts.length).toBeGreaterThan(before);
   });
 
   test("disabling an official plugin survives a kernel restart and leaves thread data intact", async () => {
@@ -575,18 +579,18 @@ describe("official Bot Lego plugins", () => {
       instructions: "Keep this profile.",
       title: "Persistent bot",
     }) as { thread: { id: string } };
-    await first.boot.plugins.set("plugin-persona-bot", false);
+    await first.boot.plugins.set("plugin-bots", false);
     await stop(first.boot);
 
     const state = JSON.parse(readFileSync(join(root, "plugins", "builtin-plugins.json"), "utf8")) as { disabled: string[] };
-    expect(state.disabled).toContain("plugin-persona-bot");
+    expect(state.disabled).toContain("plugin-bots");
 
     const second = await start(root);
     const listed = await second.boot.rpc.dispatch("plugins.list", {}) as {
       plugins: Array<{ id: string; enabled: boolean }>;
     };
-    expect(listed.plugins.find((plugin) => plugin.id === "plugin-persona-bot")?.enabled).toBe(false);
-    expect(listed.plugins.filter((plugin) => OFFICIAL_BOT_PLUGIN_IDS.has(plugin.id) && plugin.id !== "plugin-persona-bot")
+    expect(listed.plugins.find((plugin) => plugin.id === "plugin-bots")?.enabled).toBe(false);
+    expect(listed.plugins.filter((plugin) => OFFICIAL_BOT_PLUGIN_IDS.has(plugin.id) && plugin.id !== "plugin-bots")
       .every((plugin) => plugin.enabled)).toBe(true);
     await expect(second.boot.rpc.dispatch("plugin.persona_bot.create", { name: "Nope", agent: "alpha" }))
       .rejects.toMatchObject({ code: "unknown-rpc" });
@@ -599,20 +603,20 @@ describe("official Bot Lego plugins", () => {
   test("the market block persists the same official plugin state", async () => {
     const root = rootDir();
     const first = await start(root, { marketPlugin: undefined });
-    await first.boot.plugins.set("plugin-topic", false);
+    await first.boot.plugins.set("plugin-bots", false);
     await stop(first.boot);
 
     const second = await start(root, { marketPlugin: undefined });
     const listed = await second.boot.rpc.dispatch("plugins.list", {}) as {
       plugins: Array<{ id: string; enabled: boolean }>;
     };
-    expect(listed.plugins.find((plugin) => plugin.id === "plugin-topic")?.enabled).toBe(false);
+    expect(listed.plugins.find((plugin) => plugin.id === "plugin-bots")?.enabled).toBe(false);
   });
 
   test("a memory database can keep official plugin state in memory", async () => {
     const root = rootDir();
     const { boot } = await start(root, { dbPath: ":memory:", persistBuiltinPlugins: false });
-    await boot.plugins.set("plugin-router", false);
+    await boot.plugins.set("plugin-bots", false);
     expect(existsSync(join(root, "plugins", "builtin-plugins.json"))).toBe(false);
   });
 
@@ -627,7 +631,7 @@ describe("official Bot Lego plugins", () => {
     const schema = boot.rpcGateway.listRpcSchema();
     expect(schema.rpcs.map((rpc) => rpc.name)).toContain("plugin.persona_bot.presets");
 
-    await boot.plugins.set("plugin-persona-bot", false);
+    await boot.plugins.set("plugin-bots", false);
     const disabledLocal = await boot.rpcGateway.handle({ name: "plugin.persona_bot.presets", input: {} });
     expect(disabledLocal).toMatchObject({ ok: false, code: "unknown-rpc" });
     const disabledRemote = await relay.handle({ name: "plugin.persona_bot.presets", input: {} });
@@ -646,7 +650,7 @@ describe("official Bot Lego plugins", () => {
       "bot.todo_list", "bot.todo_upsert", "bot.todo_complete", "bot.memory_search",
     ]));
 
-    await boot.plugins.set("official-bot-capabilities", false);
+    await boot.plugins.set("plugin-bots", false);
     const after = await toolNames();
     expect(after).not.toContain("bot.todo_list");
     expect(after).not.toContain("bot.todo_upsert");

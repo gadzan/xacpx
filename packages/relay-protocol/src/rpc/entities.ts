@@ -289,5 +289,7 @@ export const pluginManifestSchema = s.object({
   requires: s.array(pluginRefSchema).max(64).optional(),
   /** Soft dependencies: absence degrades this plugin but never blocks it. */
   optionalRequires: s.array(pluginRefSchema).max(64).optional(),
+  /** Wave 4A: this domain is disabled only because a pre-merge fragment was disabled (ARCH-004 §2.4). */
+  inheritedDisabled: s.boolean().optional(),
 });
 export type PluginManifest = Infer<typeof pluginManifestSchema>;

@@ -5,8 +5,8 @@ import { renderMarkdown } from "../lib/render-markdown";
 import { hydrateMermaidBlocks, resetMermaidBlocks } from "../lib/render-mermaid";
 import { createXacpxClient, type XacpxClient } from "./xacpx-client";
 
-export { createXacpxClient } from "./xacpx-client";
-export type { XacpxClient, XacpxClientOptions } from "./xacpx-client";
+export { createXacpxClient, createWorkbench, XACPX_OFFICIAL_DOMAIN_IDS } from "./xacpx-client";
+export type { XacpxClient, XacpxClientOptions, XacpxWorkbench, XacpxWorkbenchOptions } from "./xacpx-client";
 
 const markdownStyles = `
   :host {

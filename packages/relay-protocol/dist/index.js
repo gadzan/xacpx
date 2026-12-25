@@ -1056,7 +1056,8 @@ var pluginManifestSchema = s.object({
   revision: revisionSchema,
   rpcs: s.array(pluginRpcManifestSchema).max(500),
   requires: s.array(pluginRefSchema).max(64).optional(),
-  optionalRequires: s.array(pluginRefSchema).max(64).optional()
+  optionalRequires: s.array(pluginRefSchema).max(64).optional(),
+  inheritedDisabled: s.boolean().optional()
 });
 // packages/relay-protocol/src/rpc/definitions.ts
 function defineRpc(name, domain, input, output) {

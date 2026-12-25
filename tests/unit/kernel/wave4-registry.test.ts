@@ -22,12 +22,12 @@ test("the four Wave 4 blocks are official plugin-host entries that can be disabl
     };
     const plugins = new Map(listed.plugins.map((plugin) => [plugin.id, plugin]));
     const expected = [
-      ["plugin-files-explorer", "plugin.files.tree"],
-      ["plugin-git", "plugin.git.status"],
-      ["plugin-terminal-session", "plugin.terminal.sessions"],
-      ["plugin-instance-admin", "plugin.admin.browseDir"],
-      ["plugin-instance-admin", "plugin.admin.agents.list"],
-      ["plugin-instance-admin", "plugin.admin.features.get"],
+      ["plugin-files", "plugin.files.tree"],
+      ["plugin-files", "plugin.git.status"],
+      ["plugin-terminal", "plugin.terminal.sessions"],
+      ["plugin-workspaces", "plugin.admin.browseDir"],
+      ["plugin-workspaces", "plugin.admin.agents.list"],
+      ["plugin-workspaces", "plugin.admin.features.get"],
     ] as const;
     for (const [id, rpc] of expected) {
       expect(OFFICIAL_PLUGIN_IDS.has(id)).toBe(true);
@@ -36,10 +36,10 @@ test("the four Wave 4 blocks are official plugin-host entries that can be disabl
     }
 
     const toggles: Array<[string, string, Record<string, unknown>]> = [
-      ["plugin-files-explorer", "plugin.files.tree", { instanceId: INSTANCE, workspaceId: "home" }],
-      ["plugin-git", "plugin.git.status", { instanceId: INSTANCE, workspaceId: "home" }],
-      ["plugin-terminal-session", "plugin.terminal.sessions", { instanceId: INSTANCE }],
-      ["plugin-instance-admin", "plugin.admin.browseDir", { instanceId: INSTANCE, path: root }],
+      ["plugin-files", "plugin.files.tree", { instanceId: INSTANCE, workspaceId: "home" }],
+      ["plugin-files", "plugin.git.status", { instanceId: INSTANCE, workspaceId: "home" }],
+      ["plugin-terminal", "plugin.terminal.sessions", { instanceId: INSTANCE }],
+      ["plugin-workspaces", "plugin.admin.browseDir", { instanceId: INSTANCE, path: root }],
     ];
     for (const [id, rpc, input] of toggles) {
       await instance.plugins.set(id, false);

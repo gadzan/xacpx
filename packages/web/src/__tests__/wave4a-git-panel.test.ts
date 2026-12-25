@@ -12,7 +12,7 @@ vi.mock("../lib/use-confirm", () => ({
 }));
 
 function manifest(enabled = true) {
-  return { id: "plugin-git", name: "Git", version: "1.0.0", enabled, revision: 1, rpcs: [] };
+  return { id: "plugin-files", name: "Git", version: "1.0.0", enabled, revision: 1, rpcs: [] };
 }
 
 function setup(options: { enabled?: boolean; notGit?: boolean } = {}) {

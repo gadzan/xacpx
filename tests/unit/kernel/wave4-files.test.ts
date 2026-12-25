@@ -232,11 +232,11 @@ describe("Wave 4 files explorer", () => {
   test("respects the files write switch and plugin lifecycle", async () => {
     const { instance } = await boot();
     try {
-      await instance.plugins.set("plugin-files-explorer", false);
+      await instance.plugins.set("plugin-files", false);
       await expect(instance.rpc.dispatch("plugin.files.tree", {
         instanceId: INSTANCE, workspaceId: "home",
       })).rejects.toMatchObject({ code: "unknown-rpc" });
-      await instance.plugins.set("plugin-files-explorer", true);
+      await instance.plugins.set("plugin-files", true);
       const tree = await instance.rpc.dispatch("plugin.files.tree", {
         instanceId: INSTANCE, workspaceId: "home",
       }) as { entries: unknown[] };

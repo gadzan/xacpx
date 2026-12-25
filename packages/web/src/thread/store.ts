@@ -2753,6 +2753,19 @@ export function createThreadEngine(client: ThreadClient) {
    * `leadInstanceId` names the instance whose registry decides — the same
    * confirmed instance the device UI is drawn for, never another machine's cell.
    */
+  /**
+   * The one scoped capability read every surface should use (DEV-022 B):
+   * asks the unified gate about the instance the pane is actually scoped
+   * to — relay cells by instanceId, direct-local against the global table,
+   * never another machine's directory. Replaces per-component
+   * `scopedPlugins.find(id)?.enabled !== false` checks, which read a
+   * missing fragment row as "on" and fired gated RPCs against disabled
+   * domains. Keys are domain ids; check `plugin-gate.ts`.
+   */
+  function pluginCapabilityEnabled(pluginId: string | undefined, instanceId?: string | null): boolean {
+    return isPluginCapabilityEnabled(pluginRegistryFor(instanceId ?? null), pluginId);
+  }
+
   function deviceInstances(leadInstanceId?: string | null): RuntimeStatus[] {
     if (!isPluginCapabilityEnabled(pluginRegistryFor(leadInstanceId ?? null), PLUGIN_ID.remote)) return [];
     return data.remoteInstances;
@@ -2998,6 +3011,7 @@ export function createThreadEngine(client: ThreadClient) {
     setPlugin,
     pluginsForInstance,
     pluginRegistryFor,
+    pluginCapabilityEnabled,
     setPluginGateConfirmedInstance,
     deviceInstances,
     isConfirmedRelay,

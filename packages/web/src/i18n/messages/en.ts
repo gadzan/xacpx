@@ -708,7 +708,7 @@ export default {
   agents: {
     title: "Agents",
     managerHint: "Configured Agents and built-in templates for this instance.",
-    managementUnavailable: "The instance admin plugin is unavailable. Existing Agents are read-only; install or enable plugin-instance-admin to edit them.",
+    managementUnavailable: "The instance admin surface is unavailable. Existing Agents are read-only; enable the Workspaces domain (plugin-workspaces) to edit them.",
     templates: "Built-in templates",
     edit: "Edit {name}",
     removeConfirmHint: "Click again to confirm removal",

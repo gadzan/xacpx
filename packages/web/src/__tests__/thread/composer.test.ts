@@ -1253,7 +1253,7 @@ describe("ThreadComposer attachments", () => {
 
   it("hides the upload entry when the attachments plugin is disabled", () => {
     const { store } = setupStore();
-    store.data.pluginStates["plugin-attachments"] = { pluginId: "plugin-attachments", enabled: false, revision: 1 };
+    store.data.pluginStates["plugin-files"] = { pluginId: "plugin-files", enabled: false, revision: 1 };
     const wrapper = mount(ThreadComposer, {
       props: { adapter: adapterFor("session"), scope, store },
     });

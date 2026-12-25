@@ -1336,6 +1336,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
     } & {
         requires?: string[] | undefined;
         optionalRequires?: string[] | undefined;
+        inheritedDisabled?: boolean | undefined;
     })[];
 } & {}>> | RpcDefinition<Schema<{
     enabled: boolean;
@@ -1358,6 +1359,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
     } & {
         requires?: string[] | undefined;
         optionalRequires?: string[] | undefined;
+        inheritedDisabled?: boolean | undefined;
     };
 } & {}>> | RpcDefinition<Schema<{
     scope: "user" | "instance";

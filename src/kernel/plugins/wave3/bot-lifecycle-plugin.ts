@@ -218,7 +218,7 @@ function botSummaryOf(db: DbService, thread: Thread) {
 }
 
 function managedWorkspaceRoot(options: BotLifecyclePluginOptions): string {
-  return join(pluginStorageDir(options, "plugin-bot-lifecycle"), "workspaces");
+  return join(pluginStorageDir(options, "plugin-bots"), "workspaces");
 }
 
 function safeBotSegment(threadId: string): string {

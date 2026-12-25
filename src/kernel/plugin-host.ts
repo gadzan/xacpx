@@ -38,6 +38,8 @@ export interface KernelPluginDefinition {
    * never blocks it, and disabling one is not refused.
    */
   optionalRequires?: readonly string[];
+  /** Wave 4A: disabled only through a legacy fragment alias (see builtin state v2). */
+  inheritedDisabled?: boolean;
 }
 
 interface Entry {
@@ -51,6 +53,7 @@ interface Entry {
   rpcPrefixes: readonly string[];
   requires: readonly string[];
   optionalRequires: readonly string[];
+  inheritedDisabled?: boolean;
   enabled: boolean;
   revision: number;
 }
@@ -144,6 +147,7 @@ export class PluginHostService extends Service {
       rpcPrefixes: definition.rpcPrefixes ?? [],
       requires: dependencyList(definition.id, definition.requires, "requires"),
       optionalRequires: dependencyList(definition.id, definition.optionalRequires, "optionalRequires"),
+      ...(definition.inheritedDisabled === true ? { inheritedDisabled: true } : {}),
       enabled: false,
       revision: 0,
     };
@@ -397,6 +401,7 @@ export class PluginHostService extends Service {
       // Omitted when empty so existing manifests keep their exact wire shape.
       ...(entry.requires.length > 0 ? { requires: [...entry.requires] } : {}),
       ...(entry.optionalRequires.length > 0 ? { optionalRequires: [...entry.optionalRequires] } : {}),
+      ...(entry.inheritedDisabled === true && !entry.enabled ? { inheritedDisabled: true } : {}),
     };
   }
 }

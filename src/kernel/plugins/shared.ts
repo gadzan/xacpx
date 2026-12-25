@@ -17,8 +17,9 @@ export function assertLocalInstance(actual: string | undefined, local: string | 
 /**
  * Resolve the instance a block currently serves. Capability blocks accept a
  * live `getInstanceId` so relay pairing re-targets them in place; reinstalling
- * their Fiber would close every active PTY/desktop stream. A static
- * `localInstanceId` still wins for isolated unit mounts that never pair.
+ * their Fiber would close every active PTY/desktop stream. The live getter
+ * wins whenever present; a static `localInstanceId` is only the fallback
+ * for isolated unit mounts that never pair (CR-016 P3-1).
  */
 export function resolveLocalInstance(
   options: { localInstanceId?: string; getInstanceId?: () => string | undefined },

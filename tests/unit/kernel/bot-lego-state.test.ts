@@ -19,9 +19,10 @@ test("concurrent official plugin state writes keep every disabled id", async () 
   try {
     await Promise.all([...OFFICIAL_BOT_PLUGIN_IDS].map((id) => persistBuiltinPluginEnabled(path, id, false)));
     const state = JSON.parse(readFileSync(path, "utf8")) as { disabled: string[] };
-    expect(new Set(state.disabled)).toEqual(new Set(OFFICIAL_BOT_PLUGIN_IDS));
+    // Wave 4A: fragment ids fold into the plugin-bots domain on write.
+    expect(new Set(state.disabled)).toEqual(new Set(["plugin-bots"]));
 
-    await Promise.all([...OFFICIAL_BOT_PLUGIN_IDS].map((id) => persistBuiltinPluginEnabled(path, id, true)));
+    await persistBuiltinPluginEnabled(path, "plugin-bots", true);
     expect((JSON.parse(readFileSync(path, "utf8")) as { disabled: string[] }).disabled).toEqual([]);
   } finally {
     cleanup(root);

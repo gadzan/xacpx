@@ -344,3 +344,182 @@ The rollback banner offers two actions: restore the built-in Web Shell permanent
 - For Relay, verify the selected instance belongs to the current account and is online.
 - Treat uploaded bundles and local shell directories as application source; back them up separately from xacpx state.
 - If a shell is unusable, use the CLI reset path before editing state files by hand.
+
+## Assemble an official workbench from scratch (Wave 4A)
+
+The official preset is 11 capability domains (`officialWorkbenchPreset`). A
+host boots exactly the domains it wants; RPC names and `plugins.set`
+semantics are unchanged by the selection.
+
+Backend (daemon side) — `bootXacpxKernel({ officialPlugins })`:
+
+```ts
+// Full official preset (default when omitted):
+await bootXacpxKernel({ officialPlugins: "official" });
+// Minimal empty shell: kernel primitives only (threads/turns/chat):
+await bootXacpxKernel({ officialPlugins: "minimal" });
+// A subset of the 11 domains:
+await bootXacpxKernel({
+  officialPlugins: ["plugin-files", "plugin-team", "plugin-bots"],
+});
+```
+
+Frontend (browser side) — `createWorkbench({ plugins })` from the published browser SDK:
+
+```ts
+// The SDK is served by the daemon itself at /sdk/xacpx-client.js (zero
+// package imports, one ESM module). @ganglion/xacpx-web's package exports
+// only "." (the root resolver), so there is no subpath import — load the
+// served module:
+import { createWorkbench } from "/sdk/xacpx-client.js";
+
+// Omitted plugins = the full official preset (today's default workbench):
+const workbench = createWorkbench();
+// Sample the host's real directory once; only selected ∩ listed-and-
+// enabled domains are effective. The host never booted a domain you
+// selected? It shows up in `missing`, never silently promised:
+const entered = await workbench.domains();
+// [] = the minimal shell: nothing selected, so every domain probe is
+// rejected locally with plugin-disabled before it reaches the wire.
+const shell = createWorkbench({ plugins: [] });
+// Subset = only those domains; unknown ids (including pre-Wave-4A
+// fragment ids like plugin-git) throw instead of vanishing:
+const custom = createWorkbench({ plugins: ["plugin-team", "plugin-files"] });
+// Always await domains() before rendering or probing: it samples the
+// target's real plugins.list (strict empty input — a relay instanceId
+// travels as routing only) and resolves selected ∩ enabled per target.
+// A directory sampled from machine A never authorizes a call to B.
+const resolved = await custom.domains();
+const list = document.querySelector("#domains");
+for (const id of resolved.enabled) {
+  const item = document.createElement("li");
+  item.dataset.domain = id;
+  item.textContent = id;
+  list?.appendChild(item);
+}
+const filesOn = custom.isEnabled("plugin-files"); // after domains()
+```
+
+Browser selection is a local view choice only: it hides this consumer's
+own surfaces and probes, and can never enable server capability — the
+daemon's `officialPlugins` boot selection decides what actually runs,
+and the workbench UI gates on the real `plugins.list` manifest.
+
+The 11 domain ids are `plugin-files`, `plugin-terminal`, `plugin-desktop`,
+`plugin-workspaces`, `plugin-remote`, `plugin-team`, `plugin-agent-net`,
+`plugin-remote-control`, `plugin-usage`, `plugin-scheduler`, and
+`plugin-bots`. The 33 pre-Wave-4A fragment ids no longer register; a
+fragment that was disabled before the upgrade keeps its domain disabled
+(`inheritedDisabled` on the manifest, with a one-line hint in the plugin
+list) until the domain is enabled as a whole.
+
+### Rolling back across the Wave 4A upgrade (A18)
+
+Official enable/disable state lives in `builtin-plugins.json` inside
+the configured plugin home: `<pluginHome>/builtin-plugins.json`. By
+default that is `<xacpxHome>/plugins/builtin-plugins.json`, where
+`<xacpxHome>` is the daemon state directory (`~/.xacpx` unless
+configured otherwise); an embedder that sets
+`marketPlugin.pluginHome` (or boots with `marketPlugin: false`, which
+falls back to `<xacpxHome>/plugins`) uses that directory instead —
+always resolve the active plugin home first and work there. Since
+Wave 4A the file is v2
+(`{ "version": 2, "disabled": [domainIds], "legacyDisabled"?: [fragmentIds] }`);
+pre-Wave-4A builds wrote v1
+(`{ "version": 1, "disabled": [fragmentIds] }`).
+
+A pre-Wave-4A binary reads **only** version 1: started against a v2
+file it sees an empty disable set and enables every official plugin.
+Never start an older build against a v2 file.
+
+Before upgrading, stop the daemon and keep a copy of the v1 file next
+to it (e.g. `builtin-plugins.json.v1.bak`). That backup records the
+*pre-upgrade* configuration only. If you changed any toggle after the
+upgrade (the file is v2 now), restoring the backup would silently
+revert those post-upgrade changes — including re-enabling a domain
+you disabled after upgrading. So there are two distinct rollbacks;
+pick deliberately:
+
+**Default path — keep the current configuration.**
+
+1. Stop the Wave 4A daemon.
+2. Keep a copy of the current v2 file
+   (`builtin-plugins.json.v2.bak`) before touching anything; you need
+   it to roll forward again.
+3. Project the file's *current effective* disable set down to v1: for
+   each id in the v2 `disabled` list, write every pre-merge id in the
+   mapping table below (a domain's historical same-name id plus its
+   renamed fragments; see "same-id domains"), deduplicate, sort, and
+   write `{ "version": 1, "disabled": [...ids] }` to
+   `builtin-plugins.json`. `legacyDisabled` needs no separate step: it
+   only mirrors disables already folded into `disabled`.
+4. Start the older build and verify conservatively before trusting
+   it: open the plugin list and confirm every domain you expect
+   disabled shows disabled and every other official plugin shows
+   enabled. If the list does not match the projection, stop the
+   daemon, fix the file, and re-check — do not toggle plugins in the
+   old build to compensate, or the two files will disagree about what
+   you meant.
+
+**Intentional path — restore the pre-upgrade configuration.** Only
+when you mean to discard every post-upgrade toggle change (or when
+you have verified the v1 backup and the current v2 effective set are
+equivalent): stop the daemon, keep the v2 backup as above, restore
+`builtin-plugins.json.v1.bak` over `builtin-plugins.json`, then run
+the same conservative verification in step 4.
+
+#### Projection mapping (domain → pre-merge v1 ids)
+
+Each pre-Wave-4A id below maps to exactly one Wave 4A domain, so the
+projection is complete and cannot overlap. The table is derived from
+the pre-merge id sets (`LEGACY_OFFICIAL_PLUGIN_ALIASES` plus the ids
+that kept their name); regenerate it from those two sources instead
+of editing it by hand. Two rules matter:
+
+- **Renamed fragments:** a domain that absorbed renamed fragments
+  projects to *all* of them — `plugin-files`, for example, was the
+  same-name `plugin-files` plus the renamed `plugin-attachments`,
+  `plugin-files-explorer`, and `plugin-git`.
+- **Same-id domains** (`plugin-remote-control`, `plugin-agent-net`,
+  `plugin-usage` also absorbed renamed fragments; `plugin-scheduler`
+  and `plugin-remote` are pure same-id) keep their own id in the
+  projection: `plugin-remote-control` projects to `plugin-remote-control`
+  alone, because the alias table only lists *renamed* fragments.
+
+| Disabled domain (v2) | Pre-merge v1 ids to write |
+| --- | --- |
+| `plugin-files` | `plugin-files`, `plugin-attachments`, `plugin-files-explorer`, `plugin-git` |
+| `plugin-terminal` | `plugin-terminal`, `plugin-terminal-session` |
+| `plugin-desktop` | `plugin-desktop`, `plugin-desktop-stream` |
+| `plugin-workspaces` | `plugin-workspaces`, `plugin-instance-admin`, `plugin-worktree` |
+| `plugin-remote` | `plugin-remote` |
+| `plugin-team` | `plugin-team`, `plugin-collab-bus`, `plugin-team-remote` |
+| `plugin-agent-net` | `plugin-agent-net`, `plugin-seamless-switch` |
+| `plugin-remote-control` | `plugin-remote-control` |
+| `plugin-usage` | `plugin-usage`, `plugin-trace`, `plugin-run-receipts` |
+| `plugin-scheduler` | `plugin-scheduler` |
+| `plugin-bots` | `plugin-router`, `plugin-persona-bot`, `plugin-memory`, `plugin-group`, `plugin-topic`, `official-bot-capabilities`, `plugin-bot-lifecycle`, `plugin-group-orchestrator`, `plugin-topic-manager`, `plugin-native-sessions`, `plugin-agent-lifecycle` |
+
+Worked examples:
+
+- **Newly disabled domain with renamed fragments.** After the upgrade
+  you disable `plugin-files` (v2 `disabled: ["plugin-files"]`).
+  Projection: `plugin-files`, `plugin-attachments`,
+  `plugin-files-explorer`, `plugin-git` — the old build then keeps
+  the whole files surface off.
+- **Newly disabled same-id domain.** After the upgrade you disable
+  `plugin-remote-control` (v2 `disabled: ["plugin-remote-control"]`).
+  Projection: `plugin-remote-control` alone — the alias table has no
+  renamed fragments for it, so its own id is the entire projection.
+- **Restore the pre-upgrade configuration.** Before the upgrade you
+  had `plugin-git` disabled (v1 `disabled: ["plugin-git"]`); after
+  the upgrade `plugin-files` shows inherited-disabled. To return to
+  exactly the pre-upgrade state, restore the v1 backup — the old
+  build keeps `plugin-git` disabled and everything else enabled,
+  exactly as before. Any toggle you changed after upgrading is lost
+  by this choice; that is the point of keeping the two paths distinct.
+
+Rolling forward again is safe from either path: the Wave 4A reader
+accepts a v1 file, folds each fragment disable into its domain, and
+reports it as inherited until the domain is enabled as a whole —
+nothing is silently re-enabled in either direction.

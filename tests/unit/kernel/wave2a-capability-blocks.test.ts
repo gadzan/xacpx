@@ -235,15 +235,12 @@ test("E2/E4 capability blocks reclaim resources on disable and restore on enable
     await expect(boot.rpc.dispatch("workspaces.list", { instanceId: INSTANCE }))
       .resolves.toMatchObject({ workspaces: expect.arrayContaining([expect.objectContaining({ name: "home" })]) });
 
-    // Wave 2B: plugin-team-remote hard-requires plugin-remote, so the
-    // plain disable is refused while it is up; cascade stops it first.
-    await expect(boot.plugins.set("plugin-remote", false))
-      .rejects.toMatchObject({ code: "plugin-dependency-active" });
-    await boot.plugins.set("plugin-remote", false, undefined, { cascade: true });
+    // Wave 4A: plugin-team-remote folded into plugin-team, so disabling
+    // plugin-remote is a plain local-domain disable (no refusal, no cascade).
+    await boot.plugins.set("plugin-remote", false);
     await expect(boot.rpc.dispatch("remote.instances.list", {}))
       .rejects.toMatchObject({ code: "unknown-rpc" });
     await boot.plugins.set("plugin-remote", true);
-    await boot.plugins.set("plugin-team-remote", true);
     await expect(boot.rpc.dispatch("remote.instances.list", { includeOffline: true }))
       .resolves.toMatchObject({ instances: expect.arrayContaining([expect.objectContaining({ instanceId: INSTANCE })]) });
     void closedStreams;

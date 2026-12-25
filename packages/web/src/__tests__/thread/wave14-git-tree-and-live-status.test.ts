@@ -86,7 +86,7 @@ function manifest(id: string) {
 async function mountPanel(status: () => unknown = () => gitStatus()) {
   let statusHandler = status;
   const fake = fakeClient({
-    "plugins.list": () => ({ plugins: [manifest("plugin-files-explorer"), manifest("plugin-git")] }),
+    "plugins.list": () => ({ plugins: [manifest("plugin-files"), manifest("plugin-files")] }),
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
     "plugin.files.tree": (input) => treeFor((input as { path: string }).path),
     "plugin.git.status": () => statusHandler(),

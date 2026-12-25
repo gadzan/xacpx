@@ -1315,6 +1315,7 @@ export declare const CORE_RPCS: {
         } & {
             requires?: string[] | undefined;
             optionalRequires?: string[] | undefined;
+            inheritedDisabled?: boolean | undefined;
         })[];
     } & {}>>;
     readonly "plugins.set": RpcDefinition<Schema<{
@@ -1338,6 +1339,7 @@ export declare const CORE_RPCS: {
         } & {
             requires?: string[] | undefined;
             optionalRequires?: string[] | undefined;
+            inheritedDisabled?: boolean | undefined;
         };
     } & {}>>;
     readonly "settings.get": RpcDefinition<Schema<{

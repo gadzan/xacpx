@@ -47,14 +47,22 @@ const copy = computed(() => ({
   machine: zh.value ? "机器" : "Machine",
   pickMachine: zh.value ? "先选择一台机器，再管理它的插件。" : "Pick a machine first, then manage its plugins.",
   noMachines: zh.value ? "还没有已配对的机器。" : "No paired machines yet.",
+  inheritedDisabled: zh.value ? "旧版部分禁用已继承，开启即恢复全部" : "Partly disabled in an older version; enabling restores everything",
 }));
 
+// Wave 4A: the 11 official capability domains (fragment ids are retired).
 const BUILTIN_PLUGIN_IDS = new Set([
-  "plugin-router",
-  "plugin-persona-bot",
-  "plugin-memory",
-  "plugin-group",
-  "plugin-topic",
+  "plugin-files",
+  "plugin-terminal",
+  "plugin-desktop",
+  "plugin-workspaces",
+  "plugin-remote",
+  "plugin-team",
+  "plugin-agent-net",
+  "plugin-remote-control",
+  "plugin-usage",
+  "plugin-scheduler",
+  "plugin-bots",
 ]);
 
 let disposed = false;
@@ -277,6 +285,7 @@ onBeforeUnmount(() => {
           <span class="block truncate text-[11px] text-fg-muted">
             {{ sourceLabel(plugin) }} · {{ copy.version }} {{ plugin.version }} · {{ plugin.rpcs.length }} {{ copy.rpc }} · {{ statusLabel(plugin) }}
           </span>
+          <span v-if="!plugin.enabled && plugin.inheritedDisabled" class="mt-0.5 block text-xs text-fg-muted" data-test="plugin-inherited-note">{{ copy.inheritedDisabled }}</span>
           <span v-if="errors[currentRowKey(plugin.id)]" role="alert" class="mt-0.5 block text-xs text-danger-text" :data-test="`plugin-error-${plugin.id}`">{{ errors[currentRowKey(plugin.id)] }}</span>
         </span>
         <UiSwitch

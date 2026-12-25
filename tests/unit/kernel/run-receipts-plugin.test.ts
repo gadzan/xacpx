@@ -320,10 +320,12 @@ describe("run-receipts plugin", () => {
     repo = join(root, "repo");
     initRepo(repo);
     await boot();
-    expect(OFFICIAL_PLUGIN_IDS.has(RUN_RECEIPTS_PLUGIN_ID)).toBe(true);
+    // Wave 4A: run-receipts folded into the plugin-usage domain.
+    expect(OFFICIAL_PLUGIN_IDS.has(RUN_RECEIPTS_PLUGIN_ID)).toBe(false);
+    expect(OFFICIAL_PLUGIN_IDS.has("plugin-usage")).toBe(true);
     const listed = await kernel!.rpc.dispatch("plugins.list", {}) as { plugins: Array<{ id: string; enabled: boolean }> };
-    expect(listed.plugins.find((plugin) => plugin.id === RUN_RECEIPTS_PLUGIN_ID)?.enabled).toBe(true);
-    await kernel!.rpc.dispatch("plugins.set", { pluginId: RUN_RECEIPTS_PLUGIN_ID, enabled: false });
+    expect(listed.plugins.find((plugin) => plugin.id === "plugin-usage")?.enabled).toBe(true);
+    await kernel!.rpc.dispatch("plugins.set", { pluginId: "plugin-usage", enabled: false });
     await expect(kernel!.rpc.dispatch("plugin.run-receipts.list", { instanceId: INSTANCE, goalId: "goal-x" })).rejects.toBeDefined();
   });
 });

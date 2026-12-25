@@ -18,6 +18,7 @@ import {
 } from "lucide-vue-next";
 import type { ThreadEngine, ThreadScope } from "../thread/store";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../thread/plugin-ui";
+import { PLUGIN_ID } from "../thread/plugin-gate";
 import PluginSlot from "../thread/PluginSlot.vue";
 import FileTreeNode from "./FileTreeNode.vue";
 import GitChangesPanel from "./GitChangesPanel.vue";
@@ -80,21 +81,18 @@ function writeFlag(key: string, value: boolean): void {
   try { localStorage.setItem(key, value ? "1" : "0"); } catch { /* storage disabled */ }
 }
 
-// Single routing rule: a confirmed relay host reads only its own
-// instance cell (even when cold or legitimately empty); direct-local
-// always reads the legacy global table. Never borrow the global
-// table/events for a relay pane, and never let a relay cell gate a
-// direct-local pane.
-const scopedPlugins = computed(() => {
-  if (props.scope && props.store.isConfirmedRelay()) {
-    return props.store.pluginsForInstance(props.scope.instanceId);
-  }
-  return props.store.data.plugins;
-});
-const pluginManifest = computed(() => scopedPlugins.value.find((plugin) => plugin.id === "plugin-files-explorer"));
-const filesEnabled = computed(() => pluginManifest.value?.enabled !== false);
-const gitManifest = computed(() => scopedPlugins.value.find((plugin) => plugin.id === "plugin-git"));
-const gitEnabled = computed(() => gitManifest.value?.enabled !== false);
+// DEV-022 B: gate on the owning DOMAIN id through the unified store read
+// (relay panes read only their instance cell; direct-local the global
+// table — never borrowed across).
+// The old fragment ids (plugin-files-explorer / plugin-git) no longer
+// register, so a missing row used to read as "enabled" and the panel kept
+// firing gated RPCs with the files domain off — and its enable button
+// (keyed to the same dead id) could never turn the domain back on.
+// (Neither files nor git actions render while the domain is off; the
+// panel's own enable affordance below now targets the domain id.)
+const paneInstanceId = computed(() => (props.scope && props.store.isConfirmedRelay() ? props.scope.instanceId : null));
+const filesEnabled = computed(() => props.store.pluginCapabilityEnabled(PLUGIN_ID.files, paneInstanceId.value));
+const gitEnabled = computed(() => props.store.pluginCapabilityEnabled(PLUGIN_ID.files, paneInstanceId.value));
 
 const workspaces = computed(() => props.scope ? props.store.workspacesFor(props.scope) : []);
 const workspace = computed(() => {
@@ -477,7 +475,7 @@ async function enableFiles(): Promise<void> {
     // Write through this panel's confirmed instance routing; an
     // unscoped write would enable the plugin on the wrong machine.
     await props.store.setPlugin(
-      "plugin-files-explorer",
+      PLUGIN_ID.files,
       true,
       undefined,
       props.scope && props.store.isConfirmedRelay()
@@ -815,7 +813,11 @@ async function activate(epoch: number, instanceId: string, threadId: string): Pr
 watch(showHidden, (value) => writeFlag("xacpx.files.showHidden", value));
 
 watch(
-  () => [props.scope?.instanceId, props.scope?.threadId, workspace.value?.id, workspace.value?.cwd, workspace.value?.name, props.store.recentNamespace(), gitEnabled] as const,
+  // DEV-022 B: filesEnabled rides along so the first-frame permissive
+  // gate (catalogue not yet answered) re-checks once the real domain
+  // state lands — a domain switched off must not keep firing gated RPCs
+  // from a load started before the answer arrived.
+  () => [props.scope?.instanceId, props.scope?.threadId, workspace.value?.id, workspace.value?.cwd, workspace.value?.name, props.store.recentNamespace(), gitEnabled, filesEnabled.value] as const,
   async ([instanceId, threadId]) => {
     const epoch = ++loadEpoch;
     // Drop a pending scroll patch: its payload belongs to the scope being

@@ -923,6 +923,28 @@ export class TeamService extends Service implements TeamToolsHost {
     }
   }
 
+  /**
+   * CR-017 P3-2 centralized fallback: remove member rows whose Lead (or
+   * local member) thread no longer exists in the core DB. The live delete
+   * path is beforeThreadDelete; this startup sweep collects whatever
+   * slipped past it (e.g. a crash mid-delete). Returns rows removed.
+   */
+  sweepOrphanMembers(): number {
+    return this.withDb((db) => {
+      const threadIds = new Set(db.all<{ id: string }>("SELECT id FROM threads").map((row) => row.id));
+      const rows = db.all<TeamMemberRow>("SELECT * FROM team_members");
+      let removed = 0;
+      for (const row of rows) {
+        const leadGone = !threadIds.has(row.lead_thread_id);
+        const localMemberGone = this.isLocalMemberRow(row) && !threadIds.has(row.member_thread_id);
+        if (!leadGone && !localMemberGone) continue;
+        db.run("DELETE FROM team_members WHERE id = ?", [row.id]);
+        removed += 1;
+      }
+      return removed;
+    }, "immediate");
+  }
+
   private beforeThreadDelete(threadId: string, mode: "detach" | "delete"): void {
     if (mode !== "delete") return;
     const removed: TeamMember[] = [];

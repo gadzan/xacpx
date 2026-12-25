@@ -1,5 +1,6 @@
 import type { KernelPluginDefinition } from "./plugin-host.js";
 import { SCHEDULER_PLUGIN_ID } from "./plugins/scheduler-plugin.js";
+import { buildOfficialDomainDefinitions } from "./plugins/domains.js";
 
 /**
  * Official built-in plugins that are registered but NOT enabled during kernel
@@ -111,4 +112,20 @@ export function officialDefaultEnableOrder(
   };
   for (const definition of definitions) visit(definition.id);
   return order;
+}
+
+/**
+ * Wave 4A named preset (ARCH-004 section 4.2): the 11-domain official
+ * workbench assembly over the same family definitions
+ * `buildOfficialPluginDefinitions` flattens -- a thin naming and ordering
+ * wrapper, no behaviour change. The daemon boots through this;
+ * `buildOfficialPluginDefinitions` remains the fragment-level flattening
+ * used by isolated mounts and tests.
+ */
+export function officialWorkbenchPreset(
+  families: OfficialPluginFamilies,
+  disabled: ReadonlySet<string> = OFFICIAL_DEFAULT_DISABLED_PLUGINS,
+): { definitions: KernelPluginDefinition[]; enableOrder: string[] } {
+  const definitions = buildOfficialDomainDefinitions(families);
+  return { definitions, enableOrder: officialDefaultEnableOrder(definitions, disabled) };
 }

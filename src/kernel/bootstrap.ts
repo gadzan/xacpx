@@ -22,7 +22,7 @@ import { createXacpxKernel } from "./index";
 import { installBuiltinBlocks, officialCapabilityBlockDefinitions } from "./plugins/index";
 import {
   BUILTIN_PLUGIN_STATE_FILE,
-  loadBuiltinPluginState,
+  loadBuiltinPluginStateSnapshot,
   officialBotPluginDefinitions,
   persistBuiltinPluginEnabled,
 } from "./plugins/bot-lego/index";
@@ -41,6 +41,8 @@ import {
   OFFICIAL_DEFAULT_DISABLED_PLUGINS,
   buildOfficialPluginDefinitions,
   officialDefaultEnableOrder,
+  officialWorkbenchPreset,
+  type OfficialPluginFamilies,
   resolveOfficialPluginSelection,
   type OfficialPluginsSelection,
 } from "./presets.js";
@@ -52,6 +54,7 @@ import type { WebShellService } from "../web-shell/web-shell.js";
 import { officialSchedulerPluginDefinition, SCHEDULER_PLUGIN_ID, type SchedulerPluginOptions } from "./plugins/scheduler-plugin";
 import type { DbService } from "../threads/db";
 import type { KernelPluginDefinition } from "./plugin-host";
+import { ensureLegacyPluginDataCopied } from "./plugin-storage";
 import { DbPlugin } from "../threads/plugin/db-plugin";
 import { ThreadsPlugin, type ThreadsPluginConfig } from "../threads/plugin/threads-plugin";
 import {
@@ -275,7 +278,7 @@ interface ManagedWorkspaceRef {
 }
 
 function managedBotWorkspaceRoot(stateDir: string): string {
-  return join(stateDir, "plugin-data", "plugin-bot-lifecycle", "workspaces");
+  return join(stateDir, "plugin-data", "plugin-bots", "workspaces");
 }
 
 function inside(root: string, path: string): boolean {
@@ -468,6 +471,21 @@ async function isolateDedicatedWorkspaces(input: {
  * and MCP blocks, third-party plugins, channels, and the gateway consumed by
  * channel-web / channel-relay.
  */
+/** Wave 4A legacy fragment data -> domain directory copies (ARCH-005 section 2). */
+const LEGACY_PLUGIN_DATA_SOURCES: Readonly<Record<string, readonly string[]>> = {
+  "plugin-team": ["plugin-collab-bus/collab.sqlite"],
+  "plugin-agent-net": ["plugin-seamless-switch/seamless-switch.sqlite"],
+  "plugin-files": ["plugin-attachments"],
+  "plugin-workspaces": ["plugin-worktree/worktrees"],
+  "plugin-usage": ["plugin-run-receipts/receipts.sqlite"],
+  "plugin-bots": [
+    "plugin-memory",
+    "official-bot-capabilities/bot-caps.sqlite",
+    "plugin-bot-lifecycle/workspaces",
+    "plugin-agent-lifecycle/agent-lifecycle.sqlite",
+  ],
+};
+
 export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Promise<BootedXacpxKernel> {
   let currentInstanceId = options.instanceId ?? "local";
   const config = options.config ?? (options.configStore ? await options.configStore.load() : undefined);
@@ -479,9 +497,10 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
     : options.marketPlugin?.pluginHome ?? join(stateDir, "plugins");
   const builtinPluginStatePath = join(pluginHome, BUILTIN_PLUGIN_STATE_FILE);
   const persistBuiltinPlugins = options.persistBuiltinPlugins ?? dbPath !== ":memory:";
-  const disabledOfficialPlugins = persistBuiltinPlugins
-    ? await loadBuiltinPluginState(builtinPluginStatePath)
-    : new Set<string>();
+  const builtinPluginState = persistBuiltinPlugins
+    ? await loadBuiltinPluginStateSnapshot(builtinPluginStatePath)
+    : { disabled: new Set<string>(), inheritedDisabled: new Set<string>(), legacyDisabled: new Set<string>() };
+  const disabledOfficialPlugins = builtinPluginState.disabled;
   await loadAgentCommandCache(join(stateDir, "runtime", "agent-commands.json"));
 
   let gateway: KernelRpcGateway | undefined;
@@ -532,7 +551,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
             ...(options.schedulerPlugin ?? {}),
             getInstanceId: () => currentInstanceId,
           };
-      const officialPlugins = buildOfficialPluginDefinitions({
+      const officialFamilies: OfficialPluginFamilies = {
         ...(schedulerOptions ? { scheduler: [officialSchedulerPluginDefinition(schedulerOptions)] } : {}),
         bot: officialBotPluginDefinitions({ getInstanceId: () => currentInstanceId }),
         capabilities: officialCapabilityPluginDefinitions({
@@ -632,30 +651,11 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
             ...(options.desktopStream.now ? { now: options.desktopStream.now } : {}),
           } : {}),
         }),
-      });
-      // Wave 2A selection (see BootXacpxKernelOptions.officialPlugins):
-      // omitted = full preset; minimal/false = microkernel only; a list
-      // registers exactly those ids. The five capability blocks register in
-      // stage 2 below, once their ports exist.
-      const selectedOfficialIds = resolveOfficialPluginSelection(
-        options.officialPlugins,
-        officialPlugins.map((definition) => definition.id),
-      ).register;
-      const selectedOfficial = new Set(selectedOfficialIds);
-      const stageOnePlugins = officialPlugins.filter((definition) => selectedOfficial.has(definition.id));
-      for (const definition of stageOnePlugins) ctx.plugins.register(definition);
-      // Dependency-first enable order; `plugin-scheduler` stays out because it
-      // mounts later (see OFFICIAL_DEFAULT_DISABLED_PLUGINS).
-      const enableLater = new Set([...OFFICIAL_DEFAULT_DISABLED_PLUGINS, ...disabledOfficialPlugins]);
-      await ctx.plugins.enableMany(officialDefaultEnableOrder(stageOnePlugins, enableLater));
-      // Without the market block, persist explicit enable/disable changes here.
-      if (options.marketPlugin === false && persistBuiltinPlugins) {
-        ctx.plugins.onChange(async (plugin) => {
-          if (OFFICIAL_PLUGIN_IDS.has(plugin.id)) {
-            await persistBuiltinPluginEnabled(builtinPluginStatePath, plugin.id, plugin.enabled);
-          }
-        });
-      }
+      };
+      const officialPlugins = buildOfficialPluginDefinitions(officialFamilies);
+      // Wave 4A: selection, registration and the single enableMany happen
+      // after the capability ports exist (stage-2 assembly below); the
+      // fragment definitions above are not registered individually any more.
       const ownerIds = [...new Set([
         ...(config?.channel.ownerIds ?? []),
         ...(config?.channels ?? []).flatMap((channel) => channel.ownerIds ?? []),
@@ -867,21 +867,6 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           },
         },
       });
-      const selectedCapabilityBlocks = resolveOfficialPluginSelection(
-        options.officialPlugins,
-        capabilityBlocks.map((definition) => definition.id),
-      ).register;
-      const capabilityBlockIds = new Set(selectedCapabilityBlocks);
-      const stageTwoPlugins = capabilityBlocks.filter((definition) => capabilityBlockIds.has(definition.id));
-      for (const definition of stageTwoPlugins) ctx.plugins.register(definition);
-      await ctx.plugins.enableMany(officialDefaultEnableOrder(stageTwoPlugins, enableLater));
-
-      // Wave 2B: plugin-team + plugin-team-remote register in stage 2 so
-      // plugin-remote (hard dependency of plugin-team-remote) enables first
-      // in the same batch. A team plugin whose hard dependencies are
-      // unselected or persisted-disabled stays registered-but-disabled
-      // instead of failing the whole boot (previously plugin-remote could
-      // be disabled on its own; the daemon must still start).
       const teamPluginDefinitions = officialTeamPluginDefinitions({
         getInstanceId: () => currentInstanceId,
         ...(config ? { config } : {}),
@@ -890,21 +875,71 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         binding: teamBinding,
         holders: teamHolders,
       });
-      const selectedTeamIds = new Set(
-        resolveOfficialPluginSelection(options.officialPlugins, teamPluginDefinitions.map((d) => d.id)).register,
-      );
-      const teamPlugins = teamPluginDefinitions.filter((definition) => selectedTeamIds.has(definition.id));
-      for (const definition of teamPlugins) ctx.plugins.register(definition);
+      // Wave 4A (ARCH-004 section 2.3): copy legacy fragment data into the
+      // domain directories before any domain mounts. Target-nonempty skips,
+      // missing sources pass through, failures warn (never block the boot);
+      // legacy directories are left intact for rollback.
+      {
+        const pluginHost = ctx.plugins as unknown as { storageDir(id: string): string };
+        const targetRoot = dirname(pluginHost.storageDir("plugin-bots"));
+        const sourceRoot = join(stateDir, "plugin-data");
+        for (const [domainId, sources] of Object.entries(LEGACY_PLUGIN_DATA_SOURCES)) {
+          try {
+            ensureLegacyPluginDataCopied({ sourceRoot, targetRoot, domainId, sources });
+          } catch (error) {
+            ctx.logger.warn(`legacy plugin data copy for "${domainId}" failed: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+      }
+      // Wave 4A: assemble the 11 capability domains and enable them in one
+      // dependency-ordered batch (CR-016 P3-3: the stage-1/stage-2/team
+      // enableMany calls collapse into this one). The pruning loop keeps
+      // the Wave 2B semantics: a domain whose hard dependencies are
+      // unselected or persisted-disabled stays registered-but-disabled
+      // (warned) instead of failing the whole boot.
+      const { definitions: domainDefinitions } = officialWorkbenchPreset({
+        ...officialFamilies,
+        capabilityBlocks,
+        team: teamPluginDefinitions,
+      });
+      {
+        const ownedPrefixes = new Set(domainDefinitions.flatMap((d) => d.rpcPrefixes ?? []));
+        const unconsumed = [...officialPlugins, ...capabilityBlocks, ...teamPluginDefinitions]
+          .map((d) => d.id)
+          .filter((fragmentId) => !ownedPrefixes.has(`plugin.${fragmentId}.`));
+        if (unconsumed.length > 0) {
+          throw new Error(`official fragments not consumed by any Wave 4A domain: ${unconsumed.join(", ")}`);
+        }
+      }
+      const selectedOfficialIds = resolveOfficialPluginSelection(
+        options.officialPlugins,
+        domainDefinitions.map((definition) => definition.id),
+      ).register;
+      if (Array.isArray(options.officialPlugins)) {
+        const available = new Set(domainDefinitions.map((definition) => definition.id));
+        for (const id of options.officialPlugins) {
+          if (!available.has(id)) {
+            ctx.logger.warn(`officialPlugins selection names unknown plugin "${id}"; ignored (Wave 4A selections use domain ids)`);
+          }
+        }
+      }
+      const selectedOfficial = new Set(selectedOfficialIds);
+      const selectedDomains = domainDefinitions.filter((definition) => selectedOfficial.has(definition.id));
+      for (const definition of selectedDomains) {
+        if (builtinPluginState.inheritedDisabled.has(definition.id)) definition.inheritedDisabled = true;
+      }
+      for (const definition of selectedDomains) ctx.plugins.register(definition);
+      const enableLater = new Set([...OFFICIAL_DEFAULT_DISABLED_PLUGINS, ...disabledOfficialPlugins]);
       {
         const alreadyEnabled = new Set(
           (await ctx.plugins.list()).filter((plugin) => plugin.enabled).map((plugin) => plugin.id),
         );
-        const requested = new Set(officialDefaultEnableOrder(teamPlugins, enableLater));
+        const requested = new Set(officialDefaultEnableOrder(selectedDomains, enableLater));
         let pruned = true;
         while (pruned) {
           pruned = false;
           for (const id of [...requested]) {
-            const definition = teamPlugins.find((candidate) => candidate.id === id)!;
+            const definition = selectedDomains.find((candidate) => candidate.id === id)!;
             const missing = (definition.requires ?? []).filter(
               (dependency) => !requested.has(dependency) && !alreadyEnabled.has(dependency),
             );
@@ -917,7 +952,14 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         }
         await ctx.plugins.enableMany([...requested]);
       }
-
+      // Without the market block, persist explicit enable/disable changes here.
+      if (options.marketPlugin === false && persistBuiltinPlugins) {
+        ctx.plugins.onChange(async (plugin) => {
+          if (OFFICIAL_PLUGIN_IDS.has(plugin.id)) {
+            await persistBuiltinPluginEnabled(builtinPluginStatePath, plugin.id, plugin.enabled);
+          }
+        });
+      }
       if (schedulerOptions && selectedOfficial.has(SCHEDULER_PLUGIN_ID) && !disabledOfficialPlugins.has(SCHEDULER_PLUGIN_ID)) {
         await ctx.plugins.set(SCHEDULER_PLUGIN_ID, true);
       }
@@ -983,13 +1025,14 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         ...(options.channelRuntimes ? { runtimes: options.channelRuntimes } : {}),
       };
 
+      // Capability blocks resolve the instance live via getInstanceId, so
+      // no plugin-side double-write remains (CR-016 P3-1/P3-4). The two
+      // port writes below are the ports' own live options objects.
       applyInstanceId = (next: string): void => {
         commandsOptions.instanceId = next;
         runtimeOptions.instanceId = next;
         workspace!.options.localInstanceId = next;
-        filesOptions.localInstanceId = next;
         terminal!.options.localInstanceId = next;
-        desktopOptions.localInstanceId = next;
         settingsOptions.localInstanceId = next;
         if (mcpOptions) mcpOptions.instanceId = next;
         if (marketOptions) marketOptions.localInstanceId = next;

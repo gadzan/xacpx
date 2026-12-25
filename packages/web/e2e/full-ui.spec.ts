@@ -64,6 +64,43 @@ test("keeps focus off the accent halo for search and composer fields", async ({ 
   })).toEqual({ boxShadow: "none", outlineStyle: "none" });
 });
 
+test("returns composer focus to the text field when the files domain unmounts the focused attach button (DEV-022 F1)", async ({ page, hub }) => {
+  await boot(page);
+  await openThread(page);
+  const composer = page.getByTestId("thread-composer-text");
+  await composer.fill("F1 draft keep");
+  const attach = page.getByTestId("thread-composer-attach");
+  await expect(attach).toBeVisible();
+  await attach.focus();
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute("data-test"))).toBe("thread-composer-attach");
+
+  hub.setPluginEnabled("plugin-files", false);
+  await expect(attach).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute("data-test"))).toBe("thread-composer-text");
+  await expect(composer).toHaveValue("F1 draft keep");
+
+  const filesProbes = () => hub.calls.filter((call) =>
+    call.name.startsWith("plugin.files.") || call.name.startsWith("plugin.git.")
+    || call.name.startsWith("plugin.attachments.") || call.name.startsWith("files.")).length;
+  const settled = filesProbes();
+  await page.waitForTimeout(600);
+  expect(filesProbes()).toBe(settled);
+
+  hub.setPluginEnabled("plugin-files", true);
+  await expect(page.getByTestId("thread-composer-attach")).toBeVisible();
+  await expect(composer).toHaveValue("F1 draft keep");
+
+  const send = page.getByTestId("thread-composer-send");
+  await send.focus();
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute("data-test"))).toBe("thread-composer-send");
+  hub.setPluginEnabled("plugin-files", false);
+  await expect(page.getByTestId("thread-composer-attach")).toHaveCount(0);
+  expect(await page.evaluate(() => document.activeElement?.getAttribute("data-test"))).toBe("thread-composer-send");
+  hub.setPluginEnabled("plugin-files", true);
+  await expect(page.getByTestId("thread-composer-attach")).toBeVisible();
+  expect(await page.evaluate(() => document.activeElement?.getAttribute("data-test"))).toBe("thread-composer-send");
+});
+
 test("carries the working glow only on Stop and honours reduced motion", async ({ page }) => {
   await boot(page);
   await openThread(page);
