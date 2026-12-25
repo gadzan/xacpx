@@ -3,13 +3,14 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { buildChannelStatusSnapshot, expandChannelAccounts, resolveInstalledChannelTypes } from "./channels/channel-status.js";
+import { saveChannelAccountCredentials } from "./channels/channel-credential-save.js";
 import { createChannelVerifyRegistry, verifyChannelAccount } from "./channels/channel-verify.js";
 import { listChannelCliProviders } from "./channels/cli/registry.js";
 import type { ChannelRuntimeStatusFact } from "./channels/types.js";
 import { ConfigStore } from "./config/config-store.js";
 import { ensureConfigExists } from "./config/ensure-config.js";
 import { loadConfig } from "./config/load-config.js";
-import type { AppConfig } from "./config/types.js";
+import type { AppConfig, ChannelRuntimeConfig } from "./config/types.js";
 import { turnIdleTimeoutSeconds } from "./config/types.js";
 import { listKnownPlugins } from "./plugins/known-plugins.js";
 import { RuntimeEngine } from "./bridge/engine/runtime-engine.js";
@@ -232,6 +233,19 @@ export async function buildApp(
   // Verify and cancel share it, so an explicit cancel naming
   // (type, accountId, operationId) aborts exactly that live probe here.
   const verifyOps = createChannelVerifyRegistry();
+  // IM-043: status reads and explicit verifies must observe credentials
+  // saved in this same runtime (plugin.channel_status.save_credentials)
+  // without a daemon restart. Prefer the on-disk config through the same
+  // ConfigStore the save writes through; fall back to the startup snapshot
+  // when the file is missing or unreadable. This only changes what the
+  // read/verify paths see — no channel runtime is started or stopped.
+  const liveChannelConfigs = async (): Promise<ChannelRuntimeConfig[]> => {
+    try {
+      return (await configStore.load()).channels ?? [];
+    } catch {
+      return config.channels ?? [];
+    }
+  };
   const bootKernel = deps.bootKernel
     ?? (channel && !deps.createRuntimeTransport ? bootXacpxKernel : undefined);
   if (!bootKernel) engine?.start();
@@ -245,8 +259,10 @@ export async function buildApp(
         channels: (channel?.ids?.() ?? []).map((id) => ({ id })),
         // IM-008 B1: one live sample per call from this instance's own
         // registry/config — reading it never starts a channel or probes one.
-        channelStatus: async () => buildChannelStatusSnapshot({
-          channels: config.channels ?? [],
+        channelStatus: async () => {
+          const channels = await liveChannelConfigs();
+          return buildChannelStatusSnapshot({
+          channels,
           registeredTypes: new Set([
             ...(channel?.ids?.() ?? []),
             ...listChannelCliProviders().map((provider) => provider.type),
@@ -258,17 +274,18 @@ export async function buildApp(
           loadFailedTypes: channel?.loadFailedChannelTypes?.(),
           providers: new Map(listChannelCliProviders().map((provider) => [provider.type, provider])),
           runtimeFacts: channel?.sampleStatusFacts?.((channelId) => {
-            const entry = (config.channels ?? []).find((candidate) => candidate.type === channelId);
+            const entry = channels.find((candidate) => candidate.type === channelId);
             return entry ? expandChannelAccounts(entry).map((account) => account.accountId) : [null];
           }),
           failedStarts: channel?.failedStartByChannel?.(),
-        }),
+          });
+        },
         // IM-018 B2: explicit stored-credential verification against this
         // instance's live registry/config only. Probing starts nothing,
         // stops nothing, writes no config, and never accepts a credential
         // from the caller (the request carries type/accountId only).
-        channelVerify: (request, opts) => verifyChannelAccount({
-          channels: config.channels ?? [],
+        channelVerify: async (request, opts) => verifyChannelAccount({
+          channels: await liveChannelConfigs(),
           runtimes: channel?.allChannels?.() ?? [],
           providers: new Map(listChannelCliProviders().map((provider) => [provider.type, provider])),
         }, request, { ...opts, ops: verifyOps }),
@@ -277,6 +294,10 @@ export async function buildApp(
           accountId: request.accountId ?? null,
           operationId: request.operationId,
         }),
+        // IM-043: atomic sparse credential save through the same locked
+        // ConfigStore. New channels/accounts land disabled; existing
+        // enable flags are preserved; nothing is auto-started or verified.
+        channelSaveCredentials: (request) => saveChannelAccountCredentials(configStore, request),
         getRemoteTransport: () => remoteExecutionState.transport,
       })
     : undefined;

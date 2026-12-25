@@ -1600,6 +1600,26 @@ var channelStatusCancelRpc = defineRpc("plugin.channel_status.cancel", "channel-
   operationId: s.string().min(1).max(200),
   cancelled: s.boolean()
 }));
+var channelSaveCredentialsValueSchema = s.union(s.string().max(4096), s.literal(null));
+var channelSaveCredentialsRecordSchema = s.record(channelSaveCredentialsValueSchema).refine((credentials) => {
+  const entries = Object.entries(credentials);
+  return entries.length <= 32 && entries.every(([key]) => key.length >= 1 && key.length <= 100);
+}, "credentials must have at most 32 entries with 1..100 character keys");
+var channelSaveCredentialsErrorCodeSchema = s.enum("unsupported-channel", "invalid-account", "invalid-credentials", "invalid-config", "write-failed");
+var channelStatusSaveCredentialsRpc = defineRpc("plugin.channel_status.save_credentials", "channel-status", s.object({
+  instanceId: s.string().max(200).optional(),
+  type: s.string().min(1).max(100),
+  accountId: s.string().min(1).max(200).optional(),
+  credentials: channelSaveCredentialsRecordSchema
+}), s.union(s.object({
+  ok: s.literal(true),
+  changed: s.boolean(),
+  channelCreated: s.boolean(),
+  accountCreated: s.boolean()
+}), s.object({
+  ok: s.literal(false),
+  errorCode: channelSaveCredentialsErrorCodeSchema
+})));
 // packages/relay-protocol/src/rpc/registry.ts
 class RpcError extends Error {
   code;
@@ -1746,6 +1766,7 @@ export {
   attemptSchema,
   channelStatusCancelRpc,
   channelStatusListRpc,
+  channelStatusSaveCredentialsRpc,
   channelStatusVerifyRpc,
   coreRpcDefinitions,
   createRpcClient,

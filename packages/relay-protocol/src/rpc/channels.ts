@@ -208,3 +208,89 @@ export const channelStatusCancelRpc = defineRpc(
     cancelled: s.boolean(),
   }),
 );
+
+/**
+ * Sparse credential save for one channel account (IM-043 / IM-007 B2).
+ *
+ * Same plugin namespace, still not a CORE_RPC (59 and the official 217
+ * snapshot are untouched). Unlike verify, this write DOES carry credential
+ * values — that is its whole purpose — but the output echoes none of them:
+ * only booleans on success and a desensitized error code on failure, never
+ * a raw exception text. The handler is bound to the local instance exactly
+ * like the reads/probes above; a caller-supplied `instanceId` naming
+ * another machine is rejected before anything is written.
+ *
+ * `credentials` is a sparse patch: null or empty values keep the stored
+ * value. Bounds are enforced here so an oversized or malformed patch is
+ * rejected by the schema (before the host service runs) rather than after
+ * a partial write attempt — at most 32 entries, keys 1..100 chars, values
+ * at most 4096 chars. Field-level legitimacy (which keys a provider
+ * accepts) stays with the host save service, which validates the whole
+ * candidate before persisting anything.
+ */
+export type ChannelSaveCredentialsErrorCode =
+  | "unsupported-channel"
+  | "invalid-account"
+  | "invalid-credentials"
+  | "invalid-config"
+  | "write-failed";
+
+export interface ChannelSaveCredentialsInput {
+  instanceId?: string;
+  type: string;
+  accountId?: string;
+  credentials: Record<string, string | null>;
+}
+
+export type ChannelSaveCredentialsResult =
+  | { ok: true; changed: boolean; channelCreated: boolean; accountCreated: boolean }
+  | { ok: false; errorCode: ChannelSaveCredentialsErrorCode };
+
+const channelSaveCredentialsValueSchema = s.union(
+  s.string().max(4096),
+  s.literal(null),
+);
+
+const channelSaveCredentialsRecordSchema = s
+  .record(channelSaveCredentialsValueSchema)
+  .refine(
+    (credentials) => {
+      const entries = Object.entries(credentials);
+      return (
+        entries.length <= 32 &&
+        entries.every(([key]) => key.length >= 1 && key.length <= 100)
+      );
+    },
+    "credentials must have at most 32 entries with 1..100 character keys",
+  );
+
+const channelSaveCredentialsErrorCodeSchema = s.enum(
+  "unsupported-channel",
+  "invalid-account",
+  "invalid-credentials",
+  "invalid-config",
+  "write-failed",
+);
+
+export const channelStatusSaveCredentialsRpc = defineRpc(
+  "plugin.channel_status.save_credentials",
+  "channel-status",
+  s.object({
+    instanceId: s.string().max(200).optional(),
+    type: s.string().min(1).max(100),
+    accountId: s.string().min(1).max(200).optional(),
+    credentials: channelSaveCredentialsRecordSchema,
+  }),
+  s.union(
+    s.object({
+      ok: s.literal(true),
+      changed: s.boolean(),
+      channelCreated: s.boolean(),
+      accountCreated: s.boolean(),
+    }),
+    s.object({
+      ok: s.literal(false),
+      errorCode: channelSaveCredentialsErrorCodeSchema,
+    }),
+  ),
+);
