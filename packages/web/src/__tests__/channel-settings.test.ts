@@ -738,3 +738,183 @@ describe("IM-059 busy clears after write success", () => {
     wrapper.unmount();
   });
 });
+
+describe("IM-063 two-bit enable/disable sequence", () => {
+  beforeEach(() => { setActivePinia(createPinia()); useLocaleStore().set("zh-CN"); });
+  afterEach(() => { document.body.innerHTML = ""; });
+  // One stable snapshot object per test: the component treats a new
+  // channels array identity as a machine switch (IM-059 load guard), so
+  // the stub flips the row in place instead of returning fresh objects.
+  const live = (...rows: ChannelStatusRow[]) => ({ channels: rows });
+
+  it("1) newly saved channel: account-level then channel-level enable lights the switch and the verify button", async () => {
+    const seen: any[] = [];
+    const rowOff = row({ type: "feishu", accountId: "acct-main", enabled: false, configured: true });
+    const snap = live(rowOff);
+    const { engine: store } = harness({
+      channels: snap,
+      setEnabled: (input: any) => {
+        seen.push(input);
+        if (!input.accountId && input.enabled === true) rowOff.enabled = true;
+        return { ok: true, changed: true };
+      },
+      verify: () => ({ type: "feishu", accountId: "acct-main", outcome: "verified", verifiedAt: 1 }),
+    });
+    const wrapper = await mountPlugins(store);
+    await openChannels(wrapper);
+    const sw = wrapper.get('[data-test="channel-enabled-feishu-acct-main"]');
+    expect(sw.attributes("aria-checked")).toBe("false");
+    expect(wrapper.find('[data-test="channel-verify-feishu-acct-main"]').exists()).toBe(false);
+    await sw.trigger("click");
+    await flushPromises();
+    expect(seen).toEqual([
+      { type: "feishu", accountId: "acct-main", enabled: true },
+      { type: "feishu", enabled: true },
+    ]);
+    expect(wrapper.get('[data-test="channel-enabled-feishu-acct-main"]').attributes("aria-checked")).toBe("true");
+    expect(wrapper.find('[data-test="channel-verify-feishu-acct-main"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="channel-toggle-success-feishu-acct-main"]').text()).toContain("配置已更新");
+    wrapper.unmount();
+  });
+
+  it("2) single-account named channel: last-enabled-account at account level falls back to channel-level disable and closes", async () => {
+    const seen: any[] = [];
+    const rowOn = row({ type: "feishu", accountId: "acct-main", enabled: true, configured: true });
+    const snap = live(rowOn);
+    const { engine: store } = harness({
+      channels: snap,
+      setEnabled: (input: any) => {
+        seen.push(input);
+        if (input.accountId) return { ok: false, errorCode: "last-enabled-account" };
+        rowOn.enabled = false;
+        return { ok: true, changed: true };
+      },
+    });
+    const wrapper = await mountPlugins(store);
+    await openChannels(wrapper);
+    await wrapper.get('[data-test="channel-enabled-feishu-acct-main"]').trigger("click");
+    await flushPromises();
+    expect(seen).toEqual([
+      { type: "feishu", accountId: "acct-main", enabled: false },
+      { type: "feishu", enabled: false },
+    ]);
+    expect(wrapper.get('[data-test="channel-enabled-feishu-acct-main"]').attributes("aria-checked")).toBe("false");
+    expect(wrapper.get('[data-test="channel-toggle-success-feishu-acct-main"]').text()).toContain("配置已更新");
+    wrapper.unmount();
+  });
+
+  it("2b) single-account disable where channel-level also refuses rolls back with the channel error", async () => {
+    const seen: any[] = [];
+    const { engine: store } = harness({
+      channels: SNAP(row({ type: "feishu", accountId: "acct-main", enabled: true, configured: true })),
+      setEnabled: (input: any) => {
+        seen.push(input);
+        return input.accountId
+          ? { ok: false, errorCode: "last-enabled-account" }
+          : { ok: false, errorCode: "last-enabled-channel" };
+      },
+    });
+    const wrapper = await mountPlugins(store);
+    await openChannels(wrapper);
+    await wrapper.get('[data-test="channel-enabled-feishu-acct-main"]').trigger("click");
+    await flushPromises();
+    expect(seen).toEqual([
+      { type: "feishu", accountId: "acct-main", enabled: false },
+      { type: "feishu", enabled: false },
+    ]);
+    expect(wrapper.get('[data-test="channel-enabled-feishu-acct-main"]').attributes("aria-checked")).toBe("true");
+    expect(wrapper.get('[data-test="channel-toggle-error-feishu-acct-main"]').text()).toContain("必须保留至少一个已启用的渠道或账号");
+    wrapper.unmount();
+  });
+
+  it("3a) multi-account: enabling a second account while one is enabled sends no extra channel-level call", async () => {
+    const seen: any[] = [];
+    const { engine: store } = harness({
+      channels: SNAP(
+        row({ type: "discord", accountId: "acct-main", enabled: true, configured: true }),
+        row({ type: "discord", accountId: "acct-backup", enabled: false, configured: true }),
+      ),
+      setEnabled: (input: any) => { seen.push(input); return { ok: true, changed: true }; },
+    });
+    const wrapper = await mountPlugins(store);
+    await openChannels(wrapper);
+    await wrapper.get('[data-test="channel-enabled-discord-acct-backup"]').trigger("click");
+    await flushPromises();
+    expect(seen).toEqual([{ type: "discord", accountId: "acct-backup", enabled: true }]);
+    expect(wrapper.get('[data-test="channel-toggle-success-discord-acct-backup"]').text()).toContain("配置已更新");
+    wrapper.unmount();
+  });
+
+  it("3b) multi-account: disabling the last enabled account keeps the last-enabled-account refusal (no channel fallback)", async () => {
+    const seen: any[] = [];
+    const { engine: store } = harness({
+      channels: SNAP(
+        row({ type: "discord", accountId: "acct-main", enabled: true, configured: true }),
+        row({ type: "discord", accountId: "acct-backup", enabled: false, configured: true }),
+      ),
+      setEnabled: (input: any) => { seen.push(input); return { ok: false, errorCode: "last-enabled-account" }; },
+    });
+    const wrapper = await mountPlugins(store);
+    await openChannels(wrapper);
+    await wrapper.get('[data-test="channel-enabled-discord-acct-main"]').trigger("click");
+    await flushPromises();
+    expect(seen).toEqual([{ type: "discord", accountId: "acct-main", enabled: false }]);
+    expect(wrapper.get('[data-test="channel-enabled-discord-acct-main"]').attributes("aria-checked")).toBe("true");
+    expect(wrapper.get('[data-test="channel-toggle-error-discord-acct-main"]').text()).toContain("必须保留至少一个已启用的渠道或账号");
+    wrapper.unmount();
+  });
+
+  it("4) second-step channel-level failure rolls back and refreshes the snapshot", async () => {
+    const seen: any[] = [];
+    const { engine: store, calls } = harness({
+      channels: SNAP(row({ type: "feishu", accountId: "acct-main", enabled: false, configured: true })),
+      setEnabled: (input: any) => {
+        seen.push(input);
+        return input.accountId ? { ok: true, changed: true } : { ok: false, errorCode: "invalid-config" };
+      },
+    });
+    const wrapper = await mountPlugins(store);
+    await openChannels(wrapper);
+    const listBefore = calls.filter((c) => c.name === "plugin.channel_status.list").length;
+    await wrapper.get('[data-test="channel-enabled-feishu-acct-main"]').trigger("click");
+    await flushPromises();
+    expect(seen).toEqual([
+      { type: "feishu", accountId: "acct-main", enabled: true },
+      { type: "feishu", enabled: true },
+    ]);
+    expect(wrapper.get('[data-test="channel-enabled-feishu-acct-main"]').attributes("aria-checked")).toBe("false");
+    expect(wrapper.get('[data-test="channel-toggle-error-feishu-acct-main"]').text()).toContain("配置不完整");
+    expect(calls.filter((c) => c.name === "plugin.channel_status.list").length).toBeGreaterThan(listBefore);
+    wrapper.unmount();
+  });
+
+  it("4b) machine switch between the two steps discards the sequence: no step-2 call to the new machine, no stale state write", async () => {
+    const probe = deferred<any>();
+    const seen: any[] = [];
+    const { engine: store } = harness({
+      channels: SNAP(row({ type: "feishu", accountId: "acct-main", enabled: false, configured: true })),
+      setEnabled: (input: any) => {
+        seen.push(input);
+        if (input.accountId) return probe.promise.then(() => ({ ok: true, changed: true }));
+        return { ok: true, changed: true };
+      },
+    });
+    store.data.remoteInstances = [
+      { instanceId: "i1", online: true, capabilities: [] } as any,
+      { instanceId: "i2", online: true, capabilities: [] } as any,
+    ];
+    const wrapper = await mountPlugins(store, { relay: true, instanceId: "i1" });
+    await openChannels(wrapper);
+    await wrapper.get('[data-test="channel-enabled-feishu-acct-main"]').trigger("click");
+    await flushPromises();
+    // Step 1 is still in flight on machine i1. Switching machines must
+    // discard the whole sequence: step 2 never goes to machine i2.
+    await wrapper.setProps({ instanceId: "i2" });
+    await flushPromises();
+    probe.resolve(null);
+    await flushPromises();
+    expect(seen).toEqual([{ type: "feishu", accountId: "acct-main", enabled: true }]);
+    expect(wrapper.text()).not.toContain("配置已更新");
+    wrapper.unmount();
+  });
+});

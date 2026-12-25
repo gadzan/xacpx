@@ -464,27 +464,66 @@ async function toggleEnabled(row: ChannelStatusRow, next: boolean): Promise<void
   switchBusy.add(key);
   switchError.delete(key);
   switchSuccess.delete(key);
+  // IM-063 (IM-057 F1): a row's `enabled` fact is the AND of channel-level
+  // and account-level bits (the daemon synthesizes it that way), so a named
+  // account flip alone can be a dead end: enabling after first save leaves
+  // channel.enabled off (switch stays dark, verify never appears), and
+  // disabling the only account is refused as last-enabled-account with no
+  // channel-level affordance. Snapshot the group before any call, then
+  // chain the channel-level flip only where the AND needs it.
+  const groupRows = groups.value.find((g) => g.type === row.type)?.rows ?? [];
+  const channelHasEnabledRow = groupRows.some((entry) => entry.row.enabled);
+  const isSingleAccountGroup = groupRows.length <= 1;
+  const callSetEnabled = (input: { type: string; accountId?: string; enabled: boolean }) => props.store.rpc<{ ok: boolean; changed?: boolean; errorCode?: string }>(
+    "plugin.channel_status.set_enabled",
+    input,
+    routing(),
+  );
+  const stillCurrent = (): boolean => !disposed && myMachineEpoch === machineEpoch && target === currentTarget();
   try {
-    const result = await props.store.rpc<{ ok: boolean; changed?: boolean; errorCode?: string }>(
-      "plugin.channel_status.set_enabled",
-      {
-        type: row.type,
-        ...(row.accountId ? { accountId: row.accountId } : {}),
-        enabled: next,
-      },
-      routing(),
-    );
-    if (disposed || myMachineEpoch !== machineEpoch || target !== currentTarget()) return;
-    if (result.ok) {
-      switchIntent.delete(key);
-      switchSuccess.set(key, copy.value.configUpdatedRestart);
-      await load();
-    } else {
+    const result = await callSetEnabled({
+      type: row.type,
+      ...(row.accountId ? { accountId: row.accountId } : {}),
+      enabled: next,
+    });
+    if (!stillCurrent()) return;
+    if (!result.ok) {
+      // Single-account disable closure: the account level refuses to drop
+      // the last account, so fall back to the channel-level switch.
+      if (row.accountId && !next && result.errorCode === "last-enabled-account" && isSingleAccountGroup) {
+        const chanRes = await callSetEnabled({ type: row.type, enabled: false });
+        if (!stillCurrent()) return;
+        switchIntent.delete(key);
+        if (chanRes.ok) {
+          switchSuccess.set(key, copy.value.configUpdatedRestart);
+          await load();
+        } else {
+          switchError.set(key, copy.value.toggleErrors[toggleErrorKey(chanRes.errorCode)] ?? copy.value.toggleErrors.unavailable);
+        }
+        return;
+      }
       // Roll back the optimistic intent: the switch returns to the
       // snapshot fact and the refusal explains itself in place.
       switchIntent.delete(key);
       switchError.set(key, copy.value.toggleErrors[toggleErrorKey(result.errorCode)] ?? copy.value.toggleErrors.unavailable);
+      return;
     }
+    // Enable completion: when no row in the group was enabled before this
+    // flip, the channel-level bit must follow or the synthesized row
+    // stays off. A machine switch between the two steps discards first.
+    if (row.accountId && next && !channelHasEnabledRow) {
+      const chanRes = await callSetEnabled({ type: row.type, enabled: true });
+      if (!stillCurrent()) return;
+      if (!chanRes.ok) {
+        switchIntent.delete(key);
+        switchError.set(key, copy.value.toggleErrors[toggleErrorKey(chanRes.errorCode)] ?? copy.value.toggleErrors.unavailable);
+        await load();
+        return;
+      }
+    }
+    switchIntent.delete(key);
+    switchSuccess.set(key, copy.value.configUpdatedRestart);
+    await load();
   } catch {
     if (disposed || myMachineEpoch !== machineEpoch || target !== currentTarget()) return;
     switchIntent.delete(key);

@@ -56,7 +56,7 @@ test("channels segment renders real per-account priorities and boundaries", asyn
   await expect(page.getByTestId("channel-verify-discord-acct-main")).toBeVisible();
   await expect(page.getByTestId("channel-configure-feishu-default")).toBeVisible();
   await expect(page.getByTestId("channel-configure-discord-acct-backup")).toBeVisible();
-  await expect(page.getByTestId("channel-enabled-discord-acct-main")).toBeVisible();
+  await expect(page.getByTestId("channel-enabled-discord-acct-backup")).toBeVisible();
   await expect(page.getByTestId("channel-configure-weixin-default")).toHaveCount(0);
   await expect(page.getByTestId("channel-verify-weixin-default")).toHaveCount(0);
   await expect(page.getByTestId("channel-verify-yuanbao-default")).toHaveCount(0);
@@ -347,4 +347,51 @@ test("IM-058 F1 save failure lands focus on the first field, never BODY", async 
   await page.getByTestId("channel-save-feishu-default").click();
   await expect(page.getByTestId("channel-save-error-feishu-default")).toBeVisible();
   await expect.poll(async () => page.evaluate(() => document.activeElement?.getAttribute("data-test") ?? "")).toBe("credential-appId-feishu-default");
+});
+
+test("IM-063 newly saved channel: one switch click drives account then channel enable and the verify button appears", async ({ page, hub }) => {
+  hub.setChannelWriteBehavior({ seededNamedAccount: { type: "feishu", accountId: "acct-main", enabled: false } });
+  await openSettings(page);
+  await page.getByTestId("plugins-segment-channels").click();
+  const backup = page.getByTestId("channel-enabled-feishu-acct-main");
+  await expect(backup).toHaveAttribute("aria-checked", "false");
+  await expect(page.getByTestId("channel-verify-feishu-acct-main")).toHaveCount(0);
+  await backup.click();
+  await expect.poll(() => callsNamed(hub, "plugin.channel_status.set_enabled"))
+    .toEqual([
+      expect.objectContaining({ input: expect.objectContaining({ type: "feishu", accountId: "acct-main", enabled: true }) }),
+      expect.objectContaining({ input: { type: "feishu", enabled: true } }),
+    ]);
+  await expect(backup).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId("channel-verify-feishu-acct-main")).toBeVisible();
+  await expect(page.getByTestId("channel-toggle-success-feishu-acct-main")).toContainText("Configuration updated");
+});
+
+test("IM-063 single-account channel: disabling falls back from account refusal to channel-level close", async ({ page, hub }) => {
+  hub.setChannelWriteBehavior({ seededNamedAccount: { type: "feishu", accountId: "acct-main", enabled: true }, lastEnabledAccount: true });
+  await openSettings(page);
+  await page.getByTestId("plugins-segment-channels").click();
+  const main = page.getByTestId("channel-enabled-feishu-acct-main");
+  await expect(main).toHaveAttribute("aria-checked", "true");
+  await main.click();
+  await expect(main).toHaveAttribute("aria-checked", "false");
+  const calls = callsNamed(hub, "plugin.channel_status.set_enabled");
+  expect(calls.map((c) => c.input)).toEqual([
+    { type: "feishu", accountId: "acct-main", enabled: false },
+    { type: "feishu", enabled: false },
+  ]);
+  await expect(page.getByTestId("channel-toggle-success-feishu-acct-main")).toBeVisible();
+});
+
+test("IM-063 multi-account channel: enabling a second account while one is enabled sends no channel-level call", async ({ page, hub }) => {
+  await openSettings(page);
+  await page.getByTestId("plugins-segment-channels").click();
+  const backup = page.getByTestId("channel-enabled-discord-acct-backup");
+  await expect(backup).toHaveAttribute("aria-checked", "false");
+  await backup.click();
+  await expect.poll(() => callsNamed(hub, "plugin.channel_status.set_enabled").length).toBe(1);
+  expect(callsNamed(hub, "plugin.channel_status.set_enabled")[0].input).toEqual({
+    type: "discord", accountId: "acct-backup", enabled: true,
+  });
+  await expect(page.getByTestId("channel-toggle-success-discord-acct-backup")).toBeVisible();
 });
