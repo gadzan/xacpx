@@ -148,7 +148,14 @@ const copy = computed(() => ({
 }));
 
 let disposed = false;
-let epoch = 0;
+// IM-059: two clocks, two jobs. loadEpoch bumps on every load() and only
+// guards stale list replies; machineEpoch bumps only when the machine
+// changes (resetMachineScopedState) or on unmount, and guards write
+// continuations. A post-write refresh bumps loadEpoch alone, so it can
+// never strand a settled write's busy flag.
+let loadEpoch = 0;
+let machineEpoch = 0;
+const root = ref<HTMLElement | null>(null);
 const loading = ref(false);
 const failed = ref(false);
 const snapshot = ref<ChannelStatusSnapshot | null>(null);
@@ -197,9 +204,10 @@ function currentTarget(): string { return routing()?.instanceId ?? ""; }
  *  switch/verify feedback and in-flight handle for the OLD machine is
  *  dropped, and in-flight verifies are cancelled on that machine first
  *  (fire-and-forget against the captured old route — their late replies
- *  are discarded by the epoch/target guards below).
+ *  are discarded by the machineEpoch/target guards below).
  */
 function resetMachineScopedState(cancelFlights: boolean): void {
+  machineEpoch += 1;
   const flights = [...verifyFlights.entries()];
   drafts.clear();
   openForms.clear();
@@ -229,8 +237,15 @@ function resetMachineScopedState(cancelFlights: boolean): void {
 let lastTarget = currentTarget();
 let firstLoad = true;
 
-async function load(): Promise<void> {
-  const current = ++epoch;
+async function load(options?: { clearFeedback?: boolean }): Promise<void> {
+  const current = ++loadEpoch;
+  // An explicit user refresh drops stale success/hint copy; the internal
+  // refresh after a write (no options) keeps the feedback just earned.
+  if (options?.clearFeedback) {
+    saveSuccess.clear();
+    switchSuccess.clear();
+    saveHint.clear();
+  }
   const route = routing();
   const target = route?.instanceId ?? "";
   // Machine change: drafts and hints of the previous machine die first,
@@ -251,19 +266,22 @@ async function load(): Promise<void> {
     const result = await props.store.rpc<ChannelStatusSnapshot>("plugin.channel_status.list", {}, route);
     // A late reply for a machine already left is dropped whole: it must
     // never paint the previous machine's rows under the new one's name.
-    if (!disposed && current === epoch && target === currentTarget()) {
+    if (!disposed && current === loadEpoch && target === currentTarget()) {
       snapshot.value = result;
     }
   } catch {
-    if (!disposed && current === epoch && target === currentTarget()) failed.value = true;
+    if (!disposed && current === loadEpoch && target === currentTarget()) failed.value = true;
   } finally {
-    if (!disposed && current === epoch && target === currentTarget()) loading.value = false;
+    if (!disposed && current === loadEpoch && target === currentTarget()) loading.value = false;
   }
+}
+function refresh(): void {
+  void load({ clearFeedback: true });
 }
 watch(() => [props.relay === true, props.instanceId?.trim() ?? ""] as const, () => { void load(); }, { immediate: true });
 onBeforeUnmount(() => {
   disposed = true;
-  epoch += 1;
+  loadEpoch += 1;
   resetMachineScopedState(true);
 });
 
@@ -368,7 +386,7 @@ function clearDraftAll(row: ChannelStatusRow): void {
 async function saveCredentials(row: ChannelStatusRow): Promise<void> {
   const key = opKey(row);
   if (saveBusy.has(key)) return; // double-submit guard
-  const myEpoch = epoch;
+  const myMachineEpoch = machineEpoch;
   const target = currentTarget();
   const draft = draftFor(row);
   const credentials: Record<string, string> = {};
@@ -396,7 +414,7 @@ async function saveCredentials(row: ChannelStatusRow): Promise<void> {
     );
     // Machine changed (or unmounted) while saving: drop the result and any
     // feedback for the old machine whole.
-    if (disposed || myEpoch !== epoch || target !== currentTarget()) return;
+    if (disposed || myMachineEpoch !== machineEpoch || target !== currentTarget()) return;
     if (result.ok) {
       clearDraftAll(row);
       const message = result.changed === false
@@ -413,19 +431,22 @@ async function saveCredentials(row: ChannelStatusRow): Promise<void> {
       focusFirstField(row);
     }
   } catch {
-    if (disposed || myEpoch !== epoch || target !== currentTarget()) return;
+    if (disposed || myMachineEpoch !== machineEpoch || target !== currentTarget()) return;
     clearDraftSecrets(row);
     saveError.set(key, copy.value.saveErrors.unavailable);
     await nextTick();
     focusFirstField(row);
   } finally {
-    if (!disposed && myEpoch === epoch && target === currentTarget()) saveBusy.delete(key);
+    if (!disposed && myMachineEpoch === machineEpoch && target === currentTarget()) saveBusy.delete(key);
   }
 }
 function focusFirstField(row: ChannelStatusRow): void {
   const label = accountLabel(row);
-  const el = document.querySelector<HTMLElement>(`[data-test="credential-${credentialFieldsFor(row.type)[0]?.key}-\${row.type}-\${label}"]`)
-    ?? document.querySelector<HTMLElement>(`[data-test="channel-save-error-\${row.type}-\${label}"]`);
+  // IM-059 P3: scope to this section — a document-wide query could land
+  // on another mount's field with the same test ids.
+  const scope = root.value;
+  const el = scope?.querySelector<HTMLElement>(`[data-test="credential-${credentialFieldsFor(row.type)[0]?.key}-${row.type}-${label}"]`)
+    ?? scope?.querySelector<HTMLElement>(`[data-test="channel-save-error-${row.type}-${label}"]`);
   el?.focus();
 }
 
@@ -437,7 +458,7 @@ function switchChecked(row: ChannelStatusRow): boolean {
 async function toggleEnabled(row: ChannelStatusRow, next: boolean): Promise<void> {
   const key = opKey(row);
   if (switchBusy.has(key)) return;
-  const myEpoch = epoch;
+  const myMachineEpoch = machineEpoch;
   const target = currentTarget();
   switchIntent.set(key, next);
   switchBusy.add(key);
@@ -453,7 +474,7 @@ async function toggleEnabled(row: ChannelStatusRow, next: boolean): Promise<void
       },
       routing(),
     );
-    if (disposed || myEpoch !== epoch || target !== currentTarget()) return;
+    if (disposed || myMachineEpoch !== machineEpoch || target !== currentTarget()) return;
     if (result.ok) {
       switchIntent.delete(key);
       switchSuccess.set(key, copy.value.configUpdatedRestart);
@@ -465,11 +486,11 @@ async function toggleEnabled(row: ChannelStatusRow, next: boolean): Promise<void
       switchError.set(key, copy.value.toggleErrors[toggleErrorKey(result.errorCode)] ?? copy.value.toggleErrors.unavailable);
     }
   } catch {
-    if (disposed || myEpoch !== epoch || target !== currentTarget()) return;
+    if (disposed || myMachineEpoch !== machineEpoch || target !== currentTarget()) return;
     switchIntent.delete(key);
     switchError.set(key, copy.value.toggleErrors.unavailable);
   } finally {
-    if (!disposed && myEpoch === epoch && target === currentTarget()) switchBusy.delete(key);
+    if (!disposed && myMachineEpoch === machineEpoch && target === currentTarget()) switchBusy.delete(key);
   }
 }
 
@@ -485,7 +506,7 @@ function newOperationId(): string {
 async function startVerify(row: ChannelStatusRow): Promise<void> {
   const key = opKey(row);
   if (verifyBusy.has(key)) return;
-  const myEpoch = epoch;
+  const myMachineEpoch = machineEpoch;
   const target = currentTarget();
   const operationId = newOperationId();
   verifyFlights.set(key, { operationId, target });
@@ -502,7 +523,7 @@ async function startVerify(row: ChannelStatusRow): Promise<void> {
       routing(),
     );
     // Late reply from an old machine: discarded, never painted here.
-    if (disposed || myEpoch !== epoch || target !== currentTarget()) return;
+    if (disposed || myMachineEpoch !== machineEpoch || target !== currentTarget()) return;
     const outcomeKey = verifyOutcomeKey(result.outcome);
     verifyResult.set(key, {
       key: outcomeKey,
@@ -510,11 +531,12 @@ async function startVerify(row: ChannelStatusRow): Promise<void> {
     });
     await load();
   } catch {
-    if (disposed || myEpoch !== epoch || target !== currentTarget()) return;
+    if (disposed || myMachineEpoch !== machineEpoch || target !== currentTarget()) return;
     verifyResult.set(key, { key: "unavailable", tone: "err" });
   } finally {
-    verifyFlights.delete(key);
-    if (!disposed && myEpoch === epoch && target === currentTarget()) verifyBusy.delete(key);
+    // Delete only our own flight: A→B→A must not drop the new flight.
+    if (verifyFlights.get(key)?.operationId === operationId) verifyFlights.delete(key);
+    if (!disposed && myMachineEpoch === machineEpoch && target === currentTarget()) verifyBusy.delete(key);
   }
 }
 async function cancelVerify(row: ChannelStatusRow): Promise<void> {
@@ -539,13 +561,13 @@ async function cancelVerify(row: ChannelStatusRow): Promise<void> {
 </script>
 
 <template>
-  <section class="settings-card" data-test="channels-setting">
+  <section ref="root" class="settings-card" data-test="channels-setting">
     <div class="settings-card-head">
       <div class="min-w-0">
         <h2>{{ copy.title }}</h2>
         <p>{{ copy.hint }}</p>
       </div>
-      <UiButton variant="secondary" size="sm" data-test="channels-refresh" :disabled="loading || needsMachine" :busy="loading" @click="load">{{ copy.refresh }}</UiButton>
+      <UiButton variant="secondary" size="sm" data-test="channels-refresh" :disabled="loading || needsMachine" :busy="loading" @click="refresh">{{ copy.refresh }}</UiButton>
     </div>
     <p v-if="needsMachine" class="settings-note" data-test="channels-pick-machine" role="status">{{ copy.pickMachine }}</p>
     <p v-else-if="loading && !snapshot" class="settings-note" data-test="channels-loading">{{ copy.loading }}</p>

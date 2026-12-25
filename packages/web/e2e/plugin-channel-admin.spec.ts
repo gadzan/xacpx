@@ -289,3 +289,62 @@ test("IM-055 explicit verify shows in-flight cancel and maps the outcome", async
   hub.releaseVerify();
   await expect(page.getByTestId("channel-verify-result-discord-acct-main")).toContainText("cancelled");
 });
+
+test("IM-059 save success clears busy: a second consecutive save goes through", async ({ page, hub }) => {
+  await openSettings(page);
+  await page.getByTestId("plugins-segment-channels").click();
+  await page.getByTestId("channel-configure-feishu-default").click();
+  await expect(page.getByTestId("credentials-form-feishu-default")).toBeVisible();
+  await page.getByTestId("credential-appSecret-feishu-default").fill("fake_e2e_secret_1");
+  await page.getByTestId("channel-save-feishu-default").click();
+  await expect.poll(() => callsNamed(hub, "plugin.channel_status.save_credentials").length).toBe(1);
+  await expect(page.getByTestId("channel-save-success-feishu-default")).toBeVisible();
+  // Busy cleared by the post-success refresh: button usable, no stuck copy.
+  await expect(page.getByTestId("channel-save-feishu-default")).toBeEnabled();
+  await expect(page.getByTestId("credentials-form-feishu-default")).not.toContainText("Saving");
+  await page.getByTestId("credential-appSecret-feishu-default").fill("fake_e2e_secret_2");
+  await page.getByTestId("channel-save-feishu-default").click();
+  await expect.poll(() => callsNamed(hub, "plugin.channel_status.save_credentials").length).toBe(2);
+  expect(callsNamed(hub, "plugin.channel_status.save_credentials")[1].input).toMatchObject({
+    type: "feishu",
+    credentials: { appSecret: "fake_e2e_secret_2" },
+  });
+});
+
+test("IM-059 verify completion restores the verify button; explicit refresh clears stale success", async ({ page, hub }) => {
+  await openSettings(page);
+  await page.getByTestId("plugins-segment-channels").click();
+  const verify = page.getByTestId("channel-verify-discord-acct-main");
+  await expect(verify).toBeVisible();
+  await verify.click();
+  await expect.poll(() => callsNamed(hub, "plugin.channel_status.verify").length).toBe(1);
+  const firstOp = String(callsNamed(hub, "plugin.channel_status.verify")[0].input.operationId ?? "");
+  // Mobile reports this span hidden while its text is present (IM-055 note): assert content.
+  await expect(page.getByTestId("channel-verify-result-discord-acct-main")).toContainText("Verified");
+  // Busy cleared: verify button back (not stuck on Verifying…/Cancel).
+  await expect(page.getByTestId("channel-verify-discord-acct-main")).toBeVisible();
+  await expect(page.getByTestId("channel-verify-cancel-discord-acct-main")).toHaveCount(0);
+  await expect(page.getByTestId("channels-setting")).not.toContainText("Verifying");
+  await verify.click();
+  await expect.poll(() => callsNamed(hub, "plugin.channel_status.verify").length).toBe(2);
+  expect(String(callsNamed(hub, "plugin.channel_status.verify")[1].input.operationId ?? "")).not.toBe(firstOp);
+  // A save earns success copy; explicit manual refresh clears the stale copy.
+  await page.getByTestId("channel-configure-feishu-default").click();
+  await page.getByTestId("credential-appSecret-feishu-default").fill("fake_e2e_secret_3");
+  await page.getByTestId("channel-save-feishu-default").click();
+  await expect(page.getByTestId("channel-save-success-feishu-default")).toBeVisible();
+  await page.getByTestId("channels-refresh").click();
+  await expect(page.getByTestId("channel-save-success-feishu-default")).toHaveCount(0);
+});
+
+test("IM-058 F1 save failure lands focus on the first field, never BODY", async ({ page, hub }) => {
+  hub.setChannelWriteBehavior({ saveErrorCode: "invalid-credentials" });
+  await openSettings(page);
+  await page.getByTestId("plugins-segment-channels").click();
+  await page.getByTestId("channel-configure-feishu-default").click();
+  await page.getByTestId("credential-appId-feishu-default").fill("cli_fake_e2e");
+  await page.getByTestId("credential-appSecret-feishu-default").fill("fake_e2e_secret_1");
+  await page.getByTestId("channel-save-feishu-default").click();
+  await expect(page.getByTestId("channel-save-error-feishu-default")).toBeVisible();
+  await expect.poll(async () => page.evaluate(() => document.activeElement?.getAttribute("data-test") ?? "")).toBe("credential-appId-feishu-default");
+});

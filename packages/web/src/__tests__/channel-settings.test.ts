@@ -418,6 +418,9 @@ describe("IM-055 credential form (save_credentials)", () => {
     // Non-secret draft is retained for correction; the secret is cleared.
     expect((wrapper.get('[data-test="credential-appId-feishu-default"]').element as HTMLInputElement).value).toBe("cli_fake_app");
     expect((wrapper.get('[data-test="credential-appSecret-feishu-default"]').element as HTMLInputElement).value).toBe("");
+    // IM-058 F1: focus must land exactly on the first field, never BODY.
+    // (The error node carries tabindex="-1" so the fallback can focus too.)
+    expect(document.activeElement).toBe(wrapper.get('[data-test="credential-appId-feishu-default"]').element);
     wrapper.unmount();
   });
 
@@ -600,6 +603,138 @@ describe("IM-055 machine switch safety", () => {
     expect(wrapper.find('[data-test="channels-setting"]').exists()).toBe(true);
     // P10 row still renders its pill; no crash, no fake success.
     expect(wrapper.get('[data-test="channel-pill-feishu-default"]').text()).toContain("未验证");
+    wrapper.unmount();
+  });
+});
+
+// --- IM-059: a successful save/switch/verify refreshes via load(). That
+// --- refresh must not strand the row busy forever (the old single epoch
+// --- advanced under the write's finally guard), a same-machine manual
+// --- refresh during an in-flight write must not break it either, and an
+// --- explicit manual refresh clears stale success feedback. Internal
+// --- post-write refreshes keep the just-earned feedback.
+describe("IM-059 busy clears after write success", () => {
+  beforeEach(() => { setActivePinia(createPinia()); useLocaleStore().set("zh-CN"); });
+  afterEach(() => { document.body.innerHTML = ""; });
+
+  it("save success clears busy (button usable, no 保存中…) and a second save succeeds", async () => {
+    const saved: any[] = [];
+    const { engine: store } = harness({
+      channels: SNAP(FEISHU_UNCONFIGURED),
+      save: (input: any) => { saved.push(input); return SAVE_OK; },
+    });
+    const wrapper = await mountPlugins(store);
+    await openChannels(wrapper);
+    await wrapper.get('[data-test="channel-configure-feishu-default"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="credential-appId-feishu-default"]').setValue("cli_fake_app");
+    await wrapper.get('[data-test="credential-appSecret-feishu-default"]').setValue("fake_secret_1");
+    await wrapper.get('[data-test="channel-save-feishu-default"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-test="channel-save-success-feishu-default"]').text()).toContain("凭据已保存");
+    // Busy must be gone: no stuck 保存中…, submit button enabled again.
+    expect(wrapper.text()).not.toContain("保存中");
+    expect((wrapper.get('[data-test="channel-save-feishu-default"]').element as HTMLButtonElement).disabled).toBe(false);
+    // Second consecutive save goes through with a fresh sparse patch.
+    await wrapper.get('[data-test="credential-appId-feishu-default"]').setValue("cli_fake_app_2");
+    await wrapper.get('[data-test="credential-appSecret-feishu-default"]').setValue("fake_secret_2");
+    await wrapper.get('[data-test="channel-save-feishu-default"]').trigger("click");
+    await flushPromises();
+    expect(saved.length).toBe(2);
+    expect(saved[1]).toEqual({ type: "feishu", credentials: { appId: "cli_fake_app_2", appSecret: "fake_secret_2" } });
+    expect(wrapper.text()).not.toContain("保存中");
+    wrapper.unmount();
+  });
+
+  it("switch success clears busy (switch enabled) and a second toggle succeeds", async () => {
+    const seen: any[] = [];
+    const { engine: store } = harness({
+      channels: SNAP(FEISHU_CONFIGURED),
+      setEnabled: (input: any) => { seen.push(input); return { ok: true, changed: true }; },
+    });
+    const wrapper = await mountPlugins(store);
+    await openChannels(wrapper);
+    await wrapper.get('[data-test="channel-enabled-feishu-default"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-test="channel-toggle-success-feishu-default"]').text()).toContain("配置已更新");
+    const sw = wrapper.get('[data-test="channel-enabled-feishu-default"]');
+    expect((sw.element as HTMLElement).getAttribute("aria-disabled")).not.toBe("true");
+    expect(sw.attributes("disabled")).toBeUndefined();
+    // Second toggle (snapshot still enabled=true in this static harness) sends again.
+    await wrapper.get('[data-test="channel-enabled-feishu-default"]').trigger("click");
+    await flushPromises();
+    expect(seen.length).toBe(2);
+    wrapper.unmount();
+  });
+
+  it("verify completion restores the verify button (cancel gone, not 验证中…) and a second verify gets a new operationId", async () => {
+    const inputs: any[] = [];
+    const { engine: store } = harness({
+      channels: SNAP(DISCORD_MAIN),
+      verify: (input: any) => { inputs.push(input); return { type: "discord", accountId: "acct-main", outcome: "verified", verifiedAt: 42, operationId: input.operationId }; },
+    });
+    const wrapper = await mountPlugins(store);
+    await openChannels(wrapper);
+    await wrapper.get('[data-test="channel-verify-discord-acct-main"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-test="channel-verify-result-discord-acct-main"]').text()).toContain("验证通过");
+    // Busy cleared: verify button back, cancel + stuck 验证中… gone.
+    expect(wrapper.find('[data-test="channel-verify-discord-acct-main"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="channel-verify-cancel-discord-acct-main"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("验证中");
+    await wrapper.get('[data-test="channel-verify-discord-acct-main"]').trigger("click");
+    await flushPromises();
+    expect(inputs.length).toBe(2);
+    expect(inputs[1].operationId).not.toBe(inputs[0].operationId);
+    expect(wrapper.find('[data-test="channel-verify-discord-acct-main"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("manual refresh during an in-flight verify does not strand it; the probe settles normally", async () => {
+    const probe = deferred<any>();
+    const { engine: store } = harness({
+      channels: SNAP(DISCORD_MAIN),
+      verify: (input: any) => probe.promise.then(() => ({ type: "discord", accountId: "acct-main", outcome: "verified", verifiedAt: 7, operationId: input.operationId })),
+    });
+    const wrapper = await mountPlugins(store);
+    await openChannels(wrapper);
+    await wrapper.get('[data-test="channel-verify-discord-acct-main"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="channel-verify-cancel-discord-acct-main"]').exists()).toBe(true);
+    // Explicit same-machine refresh while the probe is in flight.
+    await wrapper.get('[data-test="channels-refresh"]').trigger("click");
+    await flushPromises();
+    probe.resolve(null);
+    await flushPromises();
+    expect(wrapper.get('[data-test="channel-verify-result-discord-acct-main"]').text()).toContain("验证通过");
+    expect(wrapper.find('[data-test="channel-verify-discord-acct-main"]').exists()).toBe(true);
+    expect(wrapper.text()).not.toContain("验证中");
+    wrapper.unmount();
+  });
+
+  it("explicit refresh clears stale save/switch feedback but the internal post-save refresh keeps it", async () => {
+    const { engine: store } = harness({
+      channels: SNAP(FEISHU_CONFIGURED),
+      save: () => SAVE_OK,
+      setEnabled: () => ({ ok: true, changed: true }),
+    });
+    const wrapper = await mountPlugins(store);
+    await openChannels(wrapper);
+    await wrapper.get('[data-test="channel-configure-feishu-default"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="credential-appId-feishu-default"]').setValue("cli_fake_app");
+    await wrapper.get('[data-test="channel-save-feishu-default"]').trigger("click");
+    await flushPromises();
+    // Internal post-save load must NOT wipe the success just earned.
+    expect(wrapper.find('[data-test="channel-save-success-feishu-default"]').exists()).toBe(true);
+    await wrapper.get('[data-test="channel-enabled-feishu-default"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="channel-toggle-success-feishu-default"]').exists()).toBe(true);
+    // Explicit manual refresh: stale success copy clears.
+    await wrapper.get('[data-test="channels-refresh"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="channel-save-success-feishu-default"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="channel-toggle-success-feishu-default"]').exists()).toBe(false);
     wrapper.unmount();
   });
 });
