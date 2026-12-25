@@ -1620,6 +1620,16 @@ var channelStatusSaveCredentialsRpc = defineRpc("plugin.channel_status.save_cred
   ok: s.literal(false),
   errorCode: channelSaveCredentialsErrorCodeSchema
 })));
+var channelSetEnabledErrorCodeSchema = s.enum("unsupported-channel", "channel-not-found", "invalid-account", "account-not-found", "not-configured", "invalid-config", "last-enabled-channel", "last-enabled-account", "write-failed");
+var channelStatusSetEnabledRpc = defineRpc("plugin.channel_status.set_enabled", "channel-status", s.object({
+  instanceId: s.string().max(200).optional(),
+  type: s.string().min(1).max(100),
+  enabled: s.boolean(),
+  accountId: s.string().min(1).max(200).optional()
+}), s.union(s.object({ ok: s.literal(true), changed: s.boolean() }), s.object({
+  ok: s.literal(false),
+  errorCode: channelSetEnabledErrorCodeSchema
+})));
 // packages/relay-protocol/src/rpc/registry.ts
 class RpcError extends Error {
   code;
@@ -1767,6 +1777,7 @@ export {
   channelStatusCancelRpc,
   channelStatusListRpc,
   channelStatusSaveCredentialsRpc,
+  channelStatusSetEnabledRpc,
   channelStatusVerifyRpc,
   coreRpcDefinitions,
   createRpcClient,

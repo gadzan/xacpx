@@ -384,6 +384,8 @@ xacpx restart
 > 已存凭据验证（IM-018）：daemon 提供 `plugin.channel_status.verify`，显式逐账号鉴权检查，回答「本机已存凭据现在是否还能通过鉴权」——Discord 走 REST 机器人身份读取，飞书走机器人 ping。不发任何消息、不开额外 Gateway 会话、不改变启停状态；结果为 `verified` / `auth_rejected` / `timeout` / `network_unreachable` / `cancelled`，取消绝不覆盖上次结论。放弃请求本身停不掉探针——传入 `operationId` 后用同实例的 `plugin.channel_status.cancel` 显式取消。`verified` 只证明凭据有效：Discord 仅当其在线客户端真实就绪时才显示 `connected`，飞书恒 `unknown`（无可观测的就绪事件）；频道启动（含登录成功）本身不记录任何验证结论。详见 `docs/control-module.md` §3.11。
 
 > 凭据保存（IM-043）：`plugin.channel_status.save_credentials` 把稀疏凭据补丁（`{ type, accountId?, credentials }`；null/空值保留已存值）通过与 CLI 相同的加锁存储写入本机配置——新频道/新账号默认禁用、既有启用开关保持不变、校验失败不落盘。响应不回显任何凭据值（只有布尔或脱敏错误码），Hub/本地传输及其日志也已验证不携带凭据。保存不会启动或启用频道，也不会联网验证；同运行期内保存立即可见于状态/验证读取。微信（登录型）与 web/relay 边界返回 `unsupported-channel`。
+>
+> 启停开关（IM-051）：`plugin.channel_status.set_enabled`（`{ type, enabled, accountId? }`）通过同一加锁存储翻转频道级或单账号的配置开关——原子写入，不重启守护进程、不启停网络连接、不删除已存凭据或微信账号文件。最后一个启用中的频道/账号不可关闭；启用未配置或配置无效的条目会被拒绝且不落盘。开关同运行期内立即可见于状态与验证读取，因此保存 → 启用 → 状态/验证可无重启端到端走通。微信启用要求已配对的账号文件；web/relay 返回 `unsupported-channel`。
 
 在 Discord 里用**已加入白名单的账号**发：`/help` → 有回复；`/thread new session my-project` → 创建 / 绑定会话；再发普通文本 → 进入当前会话并收到 agent 回复。私聊不需要 @，服务器消息默认需要 @ 机器人（除非该频道 `requireMention=false`）。
 

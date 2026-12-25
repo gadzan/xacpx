@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-import { RpcError, type ChannelStatusSnapshot, type ChannelVerifyResult, type ChannelSaveCredentialsResult, type RuntimeStatus, type TeamRemoteHost as TeamRemoteHostContract } from "@ganglion/xacpx-relay-protocol";
+import { RpcError, type ChannelStatusSnapshot, type ChannelVerifyResult, type ChannelSaveCredentialsResult, type ChannelSetEnabledResult, type RuntimeStatus, type TeamRemoteHost as TeamRemoteHostContract } from "@ganglion/xacpx-relay-protocol";
 
 import type { AppConfig } from "../config/types";
 import { listAgentCatalog } from "../config/agent-catalog";
@@ -178,6 +178,18 @@ export interface BootXacpxKernelOptions {
     accountId?: string;
     credentials: Record<string, string | null>;
   }) => Promise<ChannelSaveCredentialsResult>;
+  /**
+   * IM-051: host-supplied channel/account enable-disable switch, bound to
+   * this instance. When present alongside `channelStatus`, bootstrap also
+   * registers `plugin.channel_status.set_enabled` (plugin namespace, never
+   * a CORE_RPC); omitted = no set_enabled RPC is registered at all
+   * (capability-shaped registration, same rule as verify/save).
+   */
+  channelSetEnabled?: (request: {
+    type: string;
+    enabled: boolean;
+    accountId?: string;
+  }) => Promise<ChannelSetEnabledResult>;
   /** Wave 29 idle auto-update seams; pass false to disable the poll loop + RPC. */
   autoUpdate?: false | true | {
     applyUpdate?: AutoUpdateServiceDeps["applyUpdate"];
@@ -1004,6 +1016,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           ...(options.channelVerify ? { verify: options.channelVerify } : {}),
           ...(options.channelVerify && options.channelCancelVerify ? { cancelVerify: options.channelCancelVerify } : {}),
           ...(options.channelSaveCredentials ? { saveCredentials: options.channelSaveCredentials } : {}),
+          ...(options.channelSetEnabled ? { setEnabled: options.channelSetEnabled } : {}),
           getInstanceId: () => currentInstanceId,
         });
       }

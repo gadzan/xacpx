@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 
 import { buildChannelStatusSnapshot, expandChannelAccounts, resolveInstalledChannelTypes } from "./channels/channel-status.js";
 import { saveChannelAccountCredentials } from "./channels/channel-credential-save.js";
+import { setChannelLifecycle } from "./channels/channel-lifecycle-service.js";
 import { createChannelVerifyRegistry, verifyChannelAccount } from "./channels/channel-verify.js";
 import { listChannelCliProviders } from "./channels/cli/registry.js";
 import type { ChannelRuntimeStatusFact } from "./channels/types.js";
@@ -298,6 +299,12 @@ export async function buildApp(
         // ConfigStore. New channels/accounts land disabled; existing
         // enable flags are preserved; nothing is auto-started or verified.
         channelSaveCredentials: (request) => saveChannelAccountCredentials(configStore, request),
+        // IM-051: atomic enable/disable switch through the same locked
+        // ConfigStore (IM-039 lifecycle service). Config-only: no daemon
+        // restart, no runtime start/stop, no credential deletion — and
+        // list/verify see the new switch in this same runtime via
+        // liveChannelConfigs() above.
+        channelSetEnabled: (request) => setChannelLifecycle(configStore, request),
         getRemoteTransport: () => remoteExecutionState.transport,
       })
     : undefined;
