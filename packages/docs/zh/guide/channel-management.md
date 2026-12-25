@@ -418,7 +418,7 @@ xacpx plugin doctor @ganglion/xacpx-channel-feishu
 
 每次安装或升级后，在重启守护进程前请先运行 `xacpx plugin doctor`。它会验证 API 版本兼容性、检测插件间的类型冲突，并标记缺失或损坏的包。
 
-**已存凭据验证（IM-018）：** daemon 提供 `plugin.channel_status.verify`，显式逐账号鉴权检查，回答「本机已存凭据现在是否还能通过鉴权」——Discord 走 REST 机器人身份读取，飞书走机器人 ping。不发任何消息、不开额外 Gateway 会话、不改变启停状态；结果为 `verified` / `auth_rejected` / `timeout` / `network_unreachable` / `cancelled`，取消绝不覆盖上次结论。`verified` 只证明凭据有效：Discord 仅当其在线客户端真实就绪时才显示 `connected`，飞书恒 `unknown`（无可观测的就绪事件）。
+**已存凭据验证（IM-018）：** daemon 提供 `plugin.channel_status.verify`，显式逐账号鉴权检查，回答「本机已存凭据现在是否还能通过鉴权」——Discord 走 REST 机器人身份读取，飞书走机器人 ping。不发任何消息、不开额外 Gateway 会话、不改变启停状态；结果为 `verified` / `auth_rejected` / `timeout` / `network_unreachable` / `cancelled`，取消绝不覆盖上次结论。放弃请求本身停不掉探针——传入 `operationId` 后用同实例的 `plugin.channel_status.cancel` 显式取消。`verified` 只证明凭据有效：Discord 仅当其在线客户端真实就绪时才显示 `connected`，飞书恒 `unknown`（无可观测的就绪事件）；频道启动（含登录成功）本身不记录任何验证结论。
 
 **密钥存储说明：** `appSecret` 值存储在 `~/.xacpx/config.json` 中。建议使用交互式 `xacpx channel add` 提示，避免在共享终端或 CI 日志中传入 `--app-secret`，且绝不要将真实的 `config.json` 提交到 git。
 

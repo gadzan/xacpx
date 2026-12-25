@@ -611,14 +611,16 @@ export class DiscordChannel implements MessageChannelRuntime {
       });
     }
 
-    // IM-018: a resolved login with a non-empty identity IS the observed
-    // auth fact for this account — record it like a completed probe.
+    // IM-018 follow-up: a resolved login is a CONNECTION fact (read back
+    // live via isReady()), never a verification verdict. Only an explicit
+    // verifyAccount probe may set lastVerification — startup records none,
+    // so `verification` stays unverified until the user actually verifies
+    // (IM-013: explicit verification is independent of connection).
     this.accounts.set(account.accountId, {
       account,
       client,
       botUserId: identity.botUserId,
       ...(identity.botTag ? { botTag: identity.botTag } : {}),
-      lastVerification: { result: "verified", at: Date.now() },
     });
   }
 

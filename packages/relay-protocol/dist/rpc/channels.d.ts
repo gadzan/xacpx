@@ -113,6 +113,8 @@ export interface ChannelVerifyResult {
     type: string;
     accountId: string | null;
     outcome: ChannelVerifyOutcomeKind;
+    /** Echoed when the caller supplied one: the module-scoped handle to cancel this probe via `plugin.channel_status.cancel`. */
+    operationId?: string;
     /** Present only for `verified` / `auth_rejected` / `timeout` / `network_unreachable`: when the probe completed. */
     verifiedAt?: number;
     /** Desensitized reason code (allowlisted), present only for failure outcomes. */
@@ -123,6 +125,7 @@ export declare const channelStatusVerifyRpc: import("./definitions.js").RpcDefin
 } & {
     instanceId?: string | undefined;
     accountId?: string | undefined;
+    operationId?: string | undefined;
 }>, import("./schema.js").Schema<{
     type: string;
     accountId: string | null;
@@ -130,4 +133,31 @@ export declare const channelStatusVerifyRpc: import("./definitions.js").RpcDefin
 } & {
     verifiedAt?: number | undefined;
     errorCode?: string | undefined;
+    operationId?: string | undefined;
 }>>;
+/**
+ * Explicit cancellation for one in-flight `plugin.channel_status.verify`
+ * probe (IM-018 follow-up). Same plugin namespace, same local-instance
+ * binding: `cancelled: true` only when a live probe with this exact
+ * type/account/operationId existed on this instance and was aborted;
+ * anything else reports `false` (already settled, unknown id, or another
+ * account) and changes nothing. The cancelled probe records no verdict.
+ */
+export interface ChannelVerifyCancelResult {
+    type: string;
+    accountId: string | null;
+    operationId: string;
+    cancelled: boolean;
+}
+export declare const channelStatusCancelRpc: import("./definitions.js").RpcDefinition<import("./schema.js").Schema<{
+    type: string;
+    operationId: string;
+} & {
+    instanceId?: string | undefined;
+    accountId?: string | undefined;
+}>, import("./schema.js").Schema<{
+    type: string;
+    cancelled: boolean;
+    accountId: string | null;
+    operationId: string;
+} & {}>>;

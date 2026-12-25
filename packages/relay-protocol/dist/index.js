@@ -173,11 +173,11 @@ function decodeCanonicalBase64(encoded) {
     const binary = globalThis.atob(encoded);
     if (globalThis.btoa(binary) !== encoded)
       return null;
-    const decoded2 = new Uint8Array(binary.length);
+    const decoded = new Uint8Array(binary.length);
     for (let i = 0;i < binary.length; i++) {
-      decoded2[i] = binary.charCodeAt(i) & 255;
+      decoded[i] = binary.charCodeAt(i) & 255;
     }
-    return decoded2;
+    return decoded;
   }
   const BufferCtor = globalThis.Buffer;
   if (!BufferCtor)
@@ -1578,13 +1578,26 @@ var channelVerifyOutcomeSchema = s.enum("verified", "auth_rejected", "timeout", 
 var channelStatusVerifyRpc = defineRpc("plugin.channel_status.verify", "channel-status", s.object({
   instanceId: s.string().max(200).optional(),
   type: s.string().min(1).max(100),
-  accountId: s.string().min(1).max(200).optional()
+  accountId: s.string().min(1).max(200).optional(),
+  operationId: s.string().min(1).max(200).optional()
 }), s.object({
   type: s.string().min(1).max(100),
   accountId: s.string().min(1).max(200).nullable(),
   outcome: channelVerifyOutcomeSchema,
+  operationId: s.string().min(1).max(200).optional(),
   verifiedAt: s.number().int().min(0).optional(),
   errorCode: s.string().min(1).max(100).optional()
+}));
+var channelStatusCancelRpc = defineRpc("plugin.channel_status.cancel", "channel-status", s.object({
+  instanceId: s.string().max(200).optional(),
+  type: s.string().min(1).max(100),
+  accountId: s.string().min(1).max(200).optional(),
+  operationId: s.string().min(1).max(200)
+}), s.object({
+  type: s.string().min(1).max(100),
+  accountId: s.string().min(1).max(200).nullable(),
+  operationId: s.string().min(1).max(200),
+  cancelled: s.boolean()
 }));
 // packages/relay-protocol/src/rpc/registry.ts
 class RpcError extends Error {
@@ -1730,6 +1743,7 @@ export {
   TERMINAL_REBASE_CHUNK_BYTES,
   WEB_SHELL_ASSET_REQUEST_TYPE,
   attemptSchema,
+  channelStatusCancelRpc,
   channelStatusListRpc,
   channelStatusVerifyRpc,
   coreRpcDefinitions,

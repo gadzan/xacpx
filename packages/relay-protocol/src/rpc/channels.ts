@@ -130,6 +130,8 @@ export interface ChannelVerifyResult {
   type: string;
   accountId: string | null;
   outcome: ChannelVerifyOutcomeKind;
+  /** Echoed when the caller supplied one: the module-scoped handle to cancel this probe via `plugin.channel_status.cancel`. */
+  operationId?: string;
   /** Present only for `verified` / `auth_rejected` / `timeout` / `network_unreachable`: when the probe completed. */
   verifiedAt?: number;
   /** Desensitized reason code (allowlisted), present only for failure outcomes. */
@@ -155,12 +157,54 @@ export const channelStatusVerifyRpc = defineRpc(
     instanceId: s.string().max(200).optional(),
     type: s.string().min(1).max(100),
     accountId: s.string().min(1).max(200).optional(),
+    /**
+     * Caller-chosen handle for explicit cancellation through
+     * `plugin.channel_status.cancel`. The kernel RPC dispatch carries no
+     * AbortSignal, so dropping the request cannot stop a probe — only an
+     * explicit cancel naming this id (plus the same type/account, on the
+     * same instance) does. Optional: without it the probe still runs to
+     * completion or its bounded timeout.
+     */
+    operationId: s.string().min(1).max(200).optional(),
   }),
   s.object({
     type: s.string().min(1).max(100),
     accountId: s.string().min(1).max(200).nullable(),
     outcome: channelVerifyOutcomeSchema,
+    operationId: s.string().min(1).max(200).optional(),
     verifiedAt: s.number().int().min(0).optional(),
     errorCode: s.string().min(1).max(100).optional(),
+  }),
+);
+
+/**
+ * Explicit cancellation for one in-flight `plugin.channel_status.verify`
+ * probe (IM-018 follow-up). Same plugin namespace, same local-instance
+ * binding: `cancelled: true` only when a live probe with this exact
+ * type/account/operationId existed on this instance and was aborted;
+ * anything else reports `false` (already settled, unknown id, or another
+ * account) and changes nothing. The cancelled probe records no verdict.
+ */
+export interface ChannelVerifyCancelResult {
+  type: string;
+  accountId: string | null;
+  operationId: string;
+  cancelled: boolean;
+}
+
+export const channelStatusCancelRpc = defineRpc(
+  "plugin.channel_status.cancel",
+  "channel-status",
+  s.object({
+    instanceId: s.string().max(200).optional(),
+    type: s.string().min(1).max(100),
+    accountId: s.string().min(1).max(200).optional(),
+    operationId: s.string().min(1).max(200),
+  }),
+  s.object({
+    type: s.string().min(1).max(100),
+    accountId: s.string().min(1).max(200).nullable(),
+    operationId: s.string().min(1).max(200),
+    cancelled: s.boolean(),
   }),
 );

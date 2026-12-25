@@ -152,6 +152,17 @@ export interface BootXacpxKernelOptions {
     request: ChannelVerifyRequestInput,
     opts: { signal?: AbortSignal },
   ) => Promise<ChannelVerifyResult>;
+  /**
+   * IM-018 follow-up: explicit cancellation for in-flight verifies on this
+   * instance (same host binding as `channelVerify`). Passed through only
+   * alongside `channelVerify`; omitted = `plugin.channel_status.cancel`
+   * stays registered but honestly inert.
+   */
+  channelCancelVerify?: (request: {
+    type: string;
+    accountId?: string;
+    operationId: string;
+  }) => boolean | Promise<boolean>;
   /** Wave 29 idle auto-update seams; pass false to disable the poll loop + RPC. */
   autoUpdate?: false | true | {
     applyUpdate?: AutoUpdateServiceDeps["applyUpdate"];
@@ -937,6 +948,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         await ctx.plugin(channelStatusPlugin, {
           snapshot: options.channelStatus,
           ...(options.channelVerify ? { verify: options.channelVerify } : {}),
+          ...(options.channelVerify && options.channelCancelVerify ? { cancelVerify: options.channelCancelVerify } : {}),
           getInstanceId: () => currentInstanceId,
         });
       }

@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { buildChannelStatusSnapshot, expandChannelAccounts, resolveInstalledChannelTypes } from "./channels/channel-status.js";
-import { verifyChannelAccount } from "./channels/channel-verify.js";
+import { createChannelVerifyRegistry, verifyChannelAccount } from "./channels/channel-verify.js";
 import { listChannelCliProviders } from "./channels/cli/registry.js";
 import type { ChannelRuntimeStatusFact } from "./channels/types.js";
 import { ConfigStore } from "./config/config-store.js";
@@ -228,6 +228,10 @@ export async function buildApp(
     },
   });
 
+  // IM-018 follow-up: one finite-lifetime registry per daemon instance.
+  // Verify and cancel share it, so an explicit cancel naming
+  // (type, accountId, operationId) aborts exactly that live probe here.
+  const verifyOps = createChannelVerifyRegistry();
   const bootKernel = deps.bootKernel
     ?? (channel && !deps.createRuntimeTransport ? bootXacpxKernel : undefined);
   if (!bootKernel) engine?.start();
@@ -267,7 +271,12 @@ export async function buildApp(
           channels: config.channels ?? [],
           runtimes: channel?.allChannels?.() ?? [],
           providers: new Map(listChannelCliProviders().map((provider) => [provider.type, provider])),
-        }, request, opts),
+        }, request, { ...opts, ops: verifyOps }),
+        channelCancelVerify: (request) => verifyOps.cancel({
+          type: request.type,
+          accountId: request.accountId ?? null,
+          operationId: request.operationId,
+        }),
         getRemoteTransport: () => remoteExecutionState.transport,
       })
     : undefined;

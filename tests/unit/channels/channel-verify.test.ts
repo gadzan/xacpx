@@ -7,7 +7,7 @@ import path from "node:path";
 import { CORE_RPC_NAMES, channelStatusListRpc, channelStatusVerifyRpc } from "@ganglion/xacpx-relay-protocol";
 
 import { buildChannelStatusSnapshot } from "../../../src/channels/channel-status";
-import { verifyChannelAccount, type ChannelVerifyDeps } from "../../../src/channels/channel-verify";
+import { createChannelVerifyRegistry, verifyChannelAccount, type ChannelVerifyDeps, type ChannelVerifyOps } from "../../../src/channels/channel-verify";
 import type { ChannelCliProvider } from "../../../src/channels/cli/provider";
 import type { ChannelRuntimeStatusFact, ChannelVerifyOutcome, MessageChannelRuntime } from "../../../src/channels/types";
 import type { ChannelRuntimeConfig } from "../../../src/config/types";
@@ -237,7 +237,7 @@ test("plugin registers verify only when the host supplies a verify service", asy
     snapshot: () => ({ generatedAt: 1, channels: [], channelErrors: {} }),
     verify: async () => ({ type: "discord", accountId: null, outcome: "unsupported" }),
   });
-  expect(registered).toEqual(["plugin.channel_status.list", "plugin.channel_status.verify"]);
+  expect(registered).toEqual(["plugin.channel_status.list", "plugin.channel_status.verify", "plugin.channel_status.cancel"]);
 });
 
 function removeTempHome(path: string): void {
@@ -291,6 +291,108 @@ test("booted kernel serves verify bound to the local instance; caller tokens nev
     removeTempHome(root);
   }
   removeTempHome(root);
+});
+
+function hangRuntime(id: string): FakeVerifyRuntime & { started: Promise<void>; sawAbort: () => boolean } {
+  let sawAbort = false;
+  let releaseStart: () => void = () => {};
+  const started = new Promise<void>((resolve) => { releaseStart = resolve; });
+  const runtime = fakeRuntime(id) as FakeVerifyRuntime & { started: Promise<void>; sawAbort: () => boolean };
+  runtime.verifyAccount = async (accountId: string | null, opts: { signal: AbortSignal; timeoutMs: number }) => {
+    runtime.verifyCalls.push({ accountId, timeoutMs: opts.timeoutMs });
+    releaseStart();
+    return await new Promise<ChannelVerifyOutcome>((resolve) => {
+      const timer = setTimeout(() => resolve({ status: "verified" }), 60_000);
+      if (typeof timer.unref === "function") timer.unref();
+      opts.signal.addEventListener("abort", () => { sawAbort = true; resolve({ status: "cancelled" }); }, { once: true });
+    });
+  };
+  (runtime as unknown as { started: Promise<void> }).started = started;
+  runtime.sawAbort = () => sawAbort;
+  return runtime;
+}
+
+test("explicit cancel by operation id stops the in-flight probe and records nothing", async () => {
+  const ops: ChannelVerifyOps = createChannelVerifyRegistry();
+  const discord = hangRuntime("discord");
+  // Seed a completed verdict that the cancel must not overwrite.
+  discord.facts.set("discord", { lastVerification: { result: "verified", at: 1111 } });
+  const pending = verifyChannelAccount(depsFor(discordConfig, [discord]), { type: "discord", operationId: "op-1" }, { ops });
+  await discord.started;
+  expect(ops.cancel({ type: "discord", accountId: null, operationId: "op-1" })).toBe(true);
+  const result = await pending;
+  expect(result).toEqual({ type: "discord", accountId: null, outcome: "cancelled", operationId: "op-1" });
+  expect(discord.sawAbort()).toBe(true);
+  expect(discord.facts.get("discord")?.lastVerification).toEqual({ result: "verified", at: 1111 });
+  // The operation is forgotten once settled: a late duplicate cancel is a no-op.
+  expect(ops.cancel({ type: "discord", accountId: null, operationId: "op-1" })).toBe(false);
+});
+
+test("cancel is bound to the same type/account/operation and never crosses accounts", async () => {
+  const ops: ChannelVerifyOps = createChannelVerifyRegistry();
+  const channels: ChannelRuntimeConfig[] = [{
+    id: "discord", type: "discord", enabled: true,
+    options: { accounts: { a: { token: "tok-a" }, b: { token: "tok-b" } } },
+  }];
+  const discord = hangRuntime("discord");
+  const pending = verifyChannelAccount(depsFor(channels, [discord]), { type: "discord", accountId: "a", operationId: "op-a" }, { ops });
+  await discord.started;
+  expect(ops.cancel({ type: "discord", accountId: "b", operationId: "op-a" })).toBe(false);
+  expect(ops.cancel({ type: "discord", accountId: "a", operationId: "op-other" })).toBe(false);
+  expect(ops.cancel({ type: "feishu", accountId: "a", operationId: "op-a" })).toBe(false);
+  expect(discord.sawAbort()).toBe(false);
+  expect(ops.cancel({ type: "discord", accountId: "a", operationId: "op-a" })).toBe(true);
+  expect(await pending).toMatchObject({ outcome: "cancelled", accountId: "a" });
+});
+
+test("a duplicate live operation id for the same account is rejected, not silently replaced", async () => {
+  const ops: ChannelVerifyOps = createChannelVerifyRegistry();
+  const discord = hangRuntime("discord");
+  const first = verifyChannelAccount(depsFor(discordConfig, [discord]), { type: "discord", operationId: "op-x" }, { ops });
+  await discord.started;
+  const dup = await verifyChannelAccount(depsFor(discordConfig, [discord]), { type: "discord", operationId: "op-x" }, { ops });
+  expect(dup.outcome).toBe("cancelled");
+  expect(discord.verifyCalls).toHaveLength(1);
+  expect(ops.cancel({ type: "discord", accountId: null, operationId: "op-x" })).toBe(true);
+  expect((await first).outcome).toBe("cancelled");
+});
+
+test("booted kernel: verify returns operationId and cancel stops the real probe", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "xacpx-im018c-kernel-"));
+  const discord = hangRuntime("discord");
+  // Same wiring as src/main.ts: one registry shared by verify and cancel.
+  const ops: ChannelVerifyOps = createChannelVerifyRegistry();
+  const kernel = await bootXacpxKernel({
+    dbPath: path.join(root, "xacpx.sqlite"),
+    stateDir: root,
+    instanceId: "inst-a",
+    workspaces: [{ name: "ws", cwd: root }],
+    officialPlugins: "minimal",
+    channelStatus: () => ({ generatedAt: 1, channels: [], channelErrors: {} }),
+    channelVerify: (request, opts) => verifyChannelAccount(depsFor(discordConfig, [discord]), request, { ...opts, ops }),
+    channelCancelVerify: (request) => ops.cancel({
+      type: request.type,
+      accountId: request.accountId ?? null,
+      operationId: request.operationId,
+    }),
+  });
+  try {
+    const pending = kernel.rpc.dispatch("plugin.channel_status.verify", { instanceId: "inst-a", type: "discord", operationId: "op-boot" });
+    await discord.started;
+    // A foreign instance can never cancel this instance's probe.
+    await expect(kernel.rpc.dispatch("plugin.channel_status.cancel", { instanceId: "inst-other", type: "discord", operationId: "op-boot" })).rejects.toThrow();
+    expect(discord.sawAbort()).toBe(false);
+    const cancelled = await kernel.rpc.dispatch("plugin.channel_status.cancel", { instanceId: "inst-a", type: "discord", operationId: "op-boot" });
+    expect(cancelled).toMatchObject({ type: "discord", accountId: null, operationId: "op-boot", cancelled: true });
+    expect(discord.sawAbort()).toBe(true);
+    expect(await pending).toMatchObject({ type: "discord", outcome: "cancelled", operationId: "op-boot" });
+    expect(discord.sawAbort()).toBe(true);
+    const again = await kernel.rpc.dispatch("plugin.channel_status.cancel", { instanceId: "inst-a", type: "discord", operationId: "op-boot" });
+    expect(again).toMatchObject({ cancelled: false });
+  } finally {
+    await kernel.stop();
+    removeTempHome(root);
+  }
 });
 
 test("feishu verified probe still reports connection unknown in the snapshot", async () => {

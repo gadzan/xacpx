@@ -26,6 +26,53 @@ import type { ChannelVerifyOutcome, MessageChannelRuntime } from "./types";
 export interface ChannelVerifyRequest {
   type: string;
   accountId?: string;
+  /** Caller-chosen cancellation handle; see {@link ChannelVerifyOps}. */
+  operationId?: string;
+}
+
+/**
+ * Bounded-lifetime registry of in-flight verifications for ONE instance
+ * (IM-018 follow-up). The kernel RPC dispatch (`dispatch(name, input)`)
+ * carries no AbortSignal and Relay forwards no client-disconnect either,
+ * so dropping a request can never stop a probe. Explicit cancellation is
+ * therefore module-scoped: a verify started with an `operationId`
+ * registers its AbortController here under (type, accountId, operationId);
+ * `cancel` aborts only an exact live match on the same instance. Entries
+ * are forgotten the moment the probe settles (or its bounded timeout
+ * passes), so the map holds only genuinely in-flight probes — no global
+ * cancellation framework, no cross-instance reach.
+ */
+export interface ChannelVerifyOps {
+  /** Returns false when the same (type, account, operationId) is already live. */
+  begin(key: { type: string; accountId: string | null; operationId: string }): AbortController | false;
+  end(key: { type: string; accountId: string | null; operationId: string }): void;
+  cancel(key: { type: string; accountId: string | null; operationId: string }): boolean;
+}
+
+function opsKey(key: { type: string; accountId: string | null; operationId: string }): string {
+  return `${key.type}\u0000${key.accountId ?? ""}\u0000${key.operationId}`;
+}
+
+export function createChannelVerifyRegistry(): ChannelVerifyOps {
+  const live = new Map<string, AbortController>();
+  return {
+    begin(key) {
+      const id = opsKey(key);
+      if (live.has(id)) return false;
+      const controller = new AbortController();
+      live.set(id, controller);
+      return controller;
+    },
+    end(key) {
+      live.delete(opsKey(key));
+    },
+    cancel(key) {
+      const controller = live.get(opsKey(key));
+      if (!controller) return false;
+      controller.abort();
+      return true;
+    },
+  };
 }
 
 export interface ChannelVerifyDeps {
@@ -67,11 +114,13 @@ function failure(
   outcome: ChannelVerifyResult["outcome"],
   errorCode?: string,
   verifiedAt?: number,
+  operationId?: string,
 ): ChannelVerifyResult {
   return {
     type,
     accountId,
     outcome,
+    ...(operationId !== undefined ? { operationId } : {}),
     ...(verifiedAt !== undefined ? { verifiedAt } : {}),
     ...(errorCode ? { errorCode } : {}),
   };
@@ -80,12 +129,13 @@ function failure(
 export async function verifyChannelAccount(
   deps: ChannelVerifyDeps,
   request: ChannelVerifyRequest,
-  opts?: { signal?: AbortSignal },
+  opts?: { signal?: AbortSignal; ops?: ChannelVerifyOps },
 ): Promise<ChannelVerifyResult> {
   const type = request.type;
   const requestedAccountId = request.accountId ?? null;
+  const operationId = request.operationId;
   const signal = opts?.signal;
-  if (signal?.aborted) return failure(type, requestedAccountId, "cancelled");
+  if (signal?.aborted) return failure(type, requestedAccountId, "cancelled", undefined, undefined, operationId);
 
   if (!VERIFY_SUPPORTED_TYPES.has(type)) {
     return failure(type, requestedAccountId, "unsupported");
@@ -116,24 +166,44 @@ export async function verifyChannelAccount(
     return failure(type, account.accountId, "not_configured");
   }
 
+  // Explicit operation-scoped cancellation (IM-018 follow-up). A duplicate
+  // live operationId for the same account is refused as cancelled rather
+  // than silently replacing the in-flight probe; a fresh id owns its own
+  // probe and never touches another account's.
+  const ops = opts?.ops;
+  const opKey = operationId !== undefined && ops
+    ? { type, accountId: account.accountId, operationId }
+    : undefined;
+  const opController = opKey ? ops!.begin(opKey) : undefined;
+  if (opController === false) {
+    return failure(type, account.accountId, "cancelled", undefined, undefined, operationId);
+  }
+  const probeSignal = opController && signal
+    ? AbortSignal.any([opController.signal, signal])
+    : opController?.signal ?? signal ?? new AbortController().signal;
+
   const timeoutMs = Math.max(1, Math.floor(deps.timeoutMs ?? DEFAULT_VERIFY_TIMEOUT_MS));
   let outcome;
   try {
-    outcome = await runtime.verifyAccount(account.accountId, { signal: signal ?? new AbortController().signal, timeoutMs });
+    outcome = await runtime.verifyAccount(account.accountId, { signal: probeSignal, timeoutMs });
   } catch (error) {
     // A probe that throws instead of returning a classified outcome is a
     // transport-level failure; the raw message (which may embed a
     // credential) is classified into a code here and never echoed.
     const code = classifyChannelError(error instanceof Error ? error.message : String(error));
-    return failure(type, account.accountId, code === "timeout" ? "timeout" : "network_unreachable", sanitizeChannelErrorCode(code === "timeout" ? code : "network_unreachable", "network_unreachable"), (deps.now ?? Date.now)());
+    return failure(type, account.accountId, code === "timeout" ? "timeout" : "network_unreachable", sanitizeChannelErrorCode(code === "timeout" ? code : "network_unreachable", "network_unreachable"), (deps.now ?? Date.now)(), operationId);
+  } finally {
+    // Finite lifetime: settled probes (completed, cancelled or thrown)
+    // leave no registry entry behind.
+    if (opKey) ops!.end(opKey);
   }
 
   if (outcome.status === "cancelled") {
-    return failure(type, account.accountId, "cancelled");
+    return failure(type, account.accountId, "cancelled", undefined, undefined, operationId);
   }
   const verifiedAt = (deps.now ?? Date.now)();
   if (outcome.status === "verified") {
-    return failure(type, account.accountId, "verified", undefined, verifiedAt);
+    return failure(type, account.accountId, "verified", undefined, verifiedAt, operationId);
   }
   const code = sanitizeChannelErrorCode(outcome.errorCode, "network_unreachable");
   const kind: ChannelVerifyResult["outcome"] = code === "auth_rejected" || code === "auth_failed"
@@ -141,5 +211,5 @@ export async function verifyChannelAccount(
     : code === "timeout"
       ? "timeout"
       : "network_unreachable";
-  return failure(type, account.accountId, kind, code, verifiedAt);
+  return failure(type, account.accountId, kind, code, verifiedAt, operationId);
 }

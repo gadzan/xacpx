@@ -1,7 +1,9 @@
 import {
+  channelStatusCancelRpc,
   channelStatusListRpc,
   channelStatusVerifyRpc,
   type ChannelStatusSnapshot,
+  type ChannelVerifyCancelResult,
   type ChannelVerifyResult,
 } from "@ganglion/xacpx-relay-protocol";
 
@@ -11,6 +13,7 @@ import { assertLocalInstance, resolveLocalInstance } from "./shared.js";
 export interface ChannelVerifyRequestInput {
   type: string;
   accountId?: string;
+  operationId?: string;
 }
 
 export interface ChannelStatusPluginOptions {
@@ -20,15 +23,25 @@ export interface ChannelStatusPluginOptions {
    * Explicit auth-verification service bound to THIS instance (IM-018).
    * When present, bootstrap also registers `plugin.channel_status.verify`;
    * omitted = verify stays unregistered (same host-gating as the read).
-   * The handler owns no AbortSignal of its own — cancellation arrives as
-   * the caller dropping the request, which the host service surfaces as a
-   * bounded probe timeout; `signal` is accepted for future transports
-   * that propagate client cancellation into dispatch.
+   * The kernel dispatch carries no AbortSignal and Relay forwards no
+   * client-disconnect, so dropping the verify request cannot stop the
+   * probe. Cancellation is explicit and module-scoped instead: the host
+   * service owns an in-flight registry (see `createChannelVerifyRegistry`)
+   * and `cancel` aborts one live probe by (type, accountId, operationId)
+   * on this instance only. A host that supplies `verify` without `cancel`
+   * gets `plugin.channel_status.cancel` registered but honestly inert
+   * (`cancelled: false` for every id) — never a fake cancellation.
    */
   verify?: (
     request: ChannelVerifyRequestInput,
     opts: { signal?: AbortSignal },
   ) => Promise<ChannelVerifyResult>;
+  /** Explicit probe cancellation bound to THIS instance; see `verify`. */
+  cancelVerify?: (request: {
+    type: string;
+    accountId?: string;
+    operationId: string;
+  }) => boolean | Promise<boolean>;
   localInstanceId?: string;
   getInstanceId?: () => string;
 }
@@ -52,7 +65,28 @@ export async function channelStatusPlugin(ctx: Context, options: ChannelStatusPl
     const verify = options.verify;
     ctx.rpc.register(channelStatusVerifyRpc, async (input) => {
       assertLocalInstance(input.instanceId, resolveLocalInstance(options));
-      return await verify({ type: input.type, ...(input.accountId !== undefined ? { accountId: input.accountId } : {}) }, {});
+      return await verify({
+        type: input.type,
+        ...(input.accountId !== undefined ? { accountId: input.accountId } : {}),
+        ...(input.operationId !== undefined ? { operationId: input.operationId } : {}),
+      }, {});
+    });
+    const cancelVerify = options.cancelVerify;
+    ctx.rpc.register(channelStatusCancelRpc, async (input): Promise<ChannelVerifyCancelResult> => {
+      assertLocalInstance(input.instanceId, resolveLocalInstance(options));
+      const cancelled = cancelVerify
+        ? await cancelVerify({
+          type: input.type,
+          ...(input.accountId !== undefined ? { accountId: input.accountId } : {}),
+          operationId: input.operationId,
+        })
+        : false;
+      return {
+        type: input.type,
+        accountId: input.accountId ?? null,
+        operationId: input.operationId,
+        cancelled,
+      };
     });
   }
 }

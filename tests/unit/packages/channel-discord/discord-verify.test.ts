@@ -77,7 +77,9 @@ test("explicit verify uses the stored token REST identity and records verified",
   const ch = new DiscordChannel({ token: "fake-token" }, { createClient: () => client });
   const startPromise = ch.start(makeStartInput(abort));
   try {
-    await waitFor(() => ch.getStatusFact?.("default")?.lastVerification?.result === "verified");
+    await waitFor(() => ch.getStatusFact?.("default")?.connection?.state === "connected");
+    // Startup alone records no verdict (IM-013): only explicit verifies do.
+    expect(ch.getStatusFact?.("default")?.lastVerification).toBeUndefined();
     const outcome = await ch.verifyAccount!(null, verifyOpts());
     expect(outcome).toEqual({ status: "verified" });
     expect(client.verifyWithTokenCalls).toContain("fake-token");
@@ -89,13 +91,17 @@ test("explicit verify uses the stored token REST identity and records verified",
   }
 });
 
-test("startup login success records verified; isReady alone lights connection", async () => {
+test("startup login records no verdict; isReady alone lights connection", async () => {
   const client = makeClient();
   const abort = new AbortController();
   const ch = new DiscordChannel({ token: "fake-token" }, { createClient: () => client });
   const startPromise = ch.start(makeStartInput(abort));
   try {
     await waitFor(() => ch.getStatusFact?.("default")?.connection?.state === "connected");
+    // IM-013: connecting is not verifying — startup leaves verification
+    // untouched until an explicit probe completes.
+    expect(ch.getStatusFact?.("default")?.lastVerification).toBeUndefined();
+    expect(await ch.verifyAccount!(null, verifyOpts())).toEqual({ status: "verified" });
     expect(ch.getStatusFact?.("default")?.lastVerification?.result).toBe("verified");
     client.ready = false;
     expect(ch.getStatusFact?.("default")?.connection).toEqual({ state: "disconnected" });
@@ -108,7 +114,7 @@ test("startup login success records verified; isReady alone lights connection", 
   }
 });
 
-test("401 probe records auth_rejected and leaves the login-verified fact replaced only by completion", async () => {
+test("401 probe records auth_rejected; startup alone recorded none", async () => {
   const err = Object.assign(new Error("401 Unauthorized"), { status: 401 });
   const client = makeClient({
     verifyWithToken: async () => { throw err; },
@@ -117,7 +123,8 @@ test("401 probe records auth_rejected and leaves the login-verified fact replace
   const ch = new DiscordChannel({ token: "bad-token" }, { createClient: () => client });
   const startPromise = ch.start(makeStartInput(abort));
   try {
-    await waitFor(() => ch.getStatusFact?.("default")?.lastVerification?.result === "verified");
+    await waitFor(() => ch.getStatusFact?.("default")?.connection?.state === "connected");
+    expect(ch.getStatusFact?.("default")?.lastVerification).toBeUndefined();
     const outcome = await ch.verifyAccount!(null, verifyOpts());
     expect(outcome).toEqual({ status: "failed", errorCode: "auth_rejected" });
     expect(ch.getStatusFact?.("default")?.lastVerification).toMatchObject({ result: "failed", errorCode: "auth_rejected" });
@@ -147,7 +154,8 @@ test("network failure and timeout stay distinct; cancel records nothing", async 
   const ch = new DiscordChannel({ token: "fake-token" }, { createClient: () => client });
   const startPromise = ch.start(makeStartInput(abort));
   try {
-    await waitFor(() => ch.getStatusFact?.("default")?.lastVerification?.result === "verified");
+    await waitFor(() => ch.getStatusFact?.("default")?.connection?.state === "connected");
+    expect(ch.getStatusFact?.("default")?.lastVerification).toBeUndefined();
     expect(await ch.verifyAccount!(null, verifyOpts())).toEqual({ status: "failed", errorCode: "network_unreachable" });
     mode = "timeout";
     expect(await ch.verifyAccount!(null, verifyOpts())).toEqual({ status: "failed", errorCode: "timeout" });
@@ -196,7 +204,9 @@ test("two configured accounts verify independently and never cross facts", async
   const abort = new AbortController();
   const startPromise = ch.start(makeStartInput(abort));
   try {
-    await waitFor(() => ch.getStatusFact?.("a")?.lastVerification?.result === "verified" && ch.getStatusFact?.("b")?.lastVerification?.result === "verified");
+    await waitFor(() => ch.getStatusFact?.("a")?.connection?.state === "connected" && ch.getStatusFact?.("b")?.connection?.state === "connected");
+    expect(ch.getStatusFact?.("a")?.lastVerification).toBeUndefined();
+    expect(ch.getStatusFact?.("b")?.lastVerification).toBeUndefined();
     expect(await ch.verifyAccount!("a", verifyOpts())).toEqual({ status: "verified" });
     expect(await ch.verifyAccount!("b", verifyOpts())).toEqual({ status: "failed", errorCode: "auth_rejected" });
     expect(ch.getStatusFact?.("a")?.lastVerification?.result).toBe("verified");
@@ -216,7 +226,8 @@ test("stop and logout clear connection and verification facts", async () => {
   const ch = new DiscordChannel({ token: "fake-token" }, { createClient: () => client });
   const startPromise = ch.start(makeStartInput(abort));
   try {
-    await waitFor(() => ch.getStatusFact?.("default")?.lastVerification?.result === "verified");
+    await waitFor(() => ch.getStatusFact?.("default")?.connection?.state === "connected");
+    expect(await ch.verifyAccount!(null, verifyOpts())).toEqual({ status: "verified" });
     await ch.stop("shutdown");
     expect(ch.getStatusFact?.("default")?.connection).toBeUndefined();
     expect(ch.getStatusFact?.("default")?.lastVerification).toBeUndefined();
