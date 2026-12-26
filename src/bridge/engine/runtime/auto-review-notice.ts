@@ -65,13 +65,14 @@ export function autoReviewImReceiptText(
   outcome: "allow_once" | "allow_always" | "reject_once" | "reject_always" | "cancel" | "expired",
   locale: "zh" | "en" = "zh",
 ): string {
+  const copy = copyFor(locale);
   if (outcome === "allow_once" || outcome === "allow_always") {
-    return locale === "en" ? "✅ Allowed once" : "✅ 已允许（仅本次）";
+    return copy.autoReviewImReceiptAllowOnce;
   }
   if (outcome === "reject_once" || outcome === "reject_always") {
-    return locale === "en" ? "❌ Rejected" : "❌ 已拒绝";
+    return copy.autoReviewImReceiptReject;
   }
-  return locale === "en" ? "⌛ This confirmation has expired" : "⌛ 本次确认已失效";
+  return copy.autoReviewImReceiptExpired;
 }
 
 /** IM ask line prefix (AUTO-002 §6): localized prefix + optional reason suffix. */

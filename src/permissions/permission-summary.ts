@@ -6,6 +6,8 @@
  * cannot produce a bounded string.
  */
 
+import { permission as zhPermission } from "../i18n/messages/zh/common";
+
 export interface PermissionSummary {
   title?: string;
   kind?: string;
@@ -17,9 +19,9 @@ const MAX_SUMMARY_CHARS = 800;
 const MAX_INPUT_SCAN_CHARS = 4000;
 
 /** AUTO-017 §6.3 pinned truncation marker (IM preview surface). */
-export const PERMISSION_TRUNCATION_MARKER = "…（已截断）";
+export const PERMISSION_TRUNCATION_MARKER = zhPermission.permissionTruncationMarker;
 /** AUTO-017 §6.3: placeholder when tool input cannot be summarized. */
-export const PERMISSION_UNSERIALIZABLE_PLACEHOLDER = "<无法序列化>";
+export const PERMISSION_UNSERIALIZABLE_PLACEHOLDER = zhPermission.permissionUnserializablePlaceholder;
 
 function truncate(value: string, max: number): string {
   if (value.length <= max) return value;

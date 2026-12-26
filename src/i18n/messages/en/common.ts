@@ -75,6 +75,11 @@ export const permission = {
   autoReviewUnavailableWeixin: "Auto-review is currently unavailable, so actions that need review now need your confirmation. Personal WeChat sessions may not support Full access. Confirm this action directly only if a request is pending and you want to allow it.",
   autoReviewFullAccessHint: "Switch to Full access to skip these prompts, but that mode is higher risk.",
   autoReviewImAskPrefix: "Auto-review needs your decision",
+  autoReviewImReceiptAllowOnce: "✅ Allowed once",
+  autoReviewImReceiptReject: "❌ Rejected",
+  autoReviewImReceiptExpired: "⌛ This confirmation has expired",
+  permissionTruncationMarker: "… (truncated)",
+  permissionUnserializablePlaceholder: "<unserializable>",
 };
 
 export const router = {
