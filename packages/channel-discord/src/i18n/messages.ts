@@ -20,6 +20,8 @@ export interface DiscordMessages {
   permissionAutoReviewUnavailableNoModel: string;
   permissionAutoReviewUnavailableGeneric: string;
   permissionAutoReviewFullAccessHint: string;
+  /** AUTO-017 §6.3 pinned truncation marker (per-locale). */
+  permissionTruncationMarker: string;
   elicitationTitle: string;
   elicitationFromAgent: (agent: string) => string;
   elicitationStart: string;

@@ -78,12 +78,12 @@ export function outcomeForAction(action: PermissionAction): PermissionOutcome {
 }
 
 const MAX_CONTENT_CHARS = 1800;
-/** AUTO-017 §6.3 pinned truncation marker (same as core summary). */
-const TRUNCATION_MARKER = "…（已截断）";
+/** AUTO-017 §6.3 pinned truncation marker (per-locale, same value as core summary zh marker). */
 function truncate(value: string, max: number): string {
   if (value.length <= max) return value;
-  const keep = Math.max(0, max - TRUNCATION_MARKER.length);
-  return `${value.slice(0, keep)}${TRUNCATION_MARKER}`;
+  const marker = getMessages().permissionTruncationMarker;
+  const keep = Math.max(0, max - marker.length);
+  return `${value.slice(0, keep)}${marker}`;
 }
 
 /**

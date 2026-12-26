@@ -20,6 +20,7 @@ export const zh: DiscordMessages = {
   permissionAutoReviewUnavailableNoModel: "没有可用的自动审批模型。请在运行 Agent 的电脑上启用可用模型，或在设置中自定义「辅助模型」。需要审批的操作仍需由你确认。",
   permissionAutoReviewUnavailableGeneric: "自动审批没完成，请确认要不要允许这次操作。",
   permissionAutoReviewFullAccessHint: "想少被打断，可把任务切到「完全访问」，但风险更高。",
+  permissionTruncationMarker: "…（已截断）",
   elicitationTitle: "需要补充信息",
   elicitationFromAgent: (agent) => `来自智能体：${agent}`,
   elicitationStart: "开始填写",

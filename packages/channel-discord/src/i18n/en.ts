@@ -20,6 +20,7 @@ export const en: DiscordMessages = {
   permissionAutoReviewUnavailableNoModel: "No automatic review model is available. Enable an available model on the computer running the Agent, or customize an auxiliary model in Settings. Actions that need review still require your confirmation.",
   permissionAutoReviewUnavailableGeneric: "Auto-review didn't finish. Confirm whether to allow this action.",
   permissionAutoReviewFullAccessHint: "Switch to Full access to skip these prompts, but that mode is higher risk.",
+  permissionTruncationMarker: "… (truncated)",
   elicitationTitle: "Information requested",
   elicitationFromAgent: (agent) => `Agent: ${agent}`,
   elicitationStart: "Start",
