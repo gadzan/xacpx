@@ -110,4 +110,53 @@ describe("AUTO-008 createThread direct-insert parity", () => {
       services.threads.close();
     }
   });
+
+  it("a direct-inserted group thread does not receive the auto default (AUTO-012 R2)", async () => {
+    const { openThreadServices } = await import("../../../src/threads");
+    const services = openThreadServices(":memory:");
+    try {
+      services.threads.createWorkspace({ id: "ws2", name: "ws2", path: "C:/Users/gadzan/AppData/Local/Temp/ws2" });
+      const thread = services.threads.createThread({ kind: "group", title: "Lead", workspaceId: "ws2" });
+      expect((thread.policy as { settings?: Record<string, unknown> }).settings?.permissionMode).toBeUndefined();
+    } finally {
+      services.threads.close();
+    }
+  });
+
+  it("a direct-inserted session thread does not receive the auto default (AUTO-012 R2)", async () => {
+    const { openThreadServices } = await import("../../../src/threads");
+    const services = openThreadServices(":memory:");
+    try {
+      services.threads.createWorkspace({ id: "ws2", name: "ws2", path: "C:/Users/gadzan/AppData/Local/Temp/ws2" });
+      const thread = services.threads.createThread({ kind: "session", title: "Worker", workspaceId: "ws2" });
+      expect((thread.policy as { settings?: Record<string, unknown> }).settings?.permissionMode).toBeUndefined();
+    } finally {
+      services.threads.close();
+    }
+  });
+
+  it("a direct-inserted topic thread does not receive the auto default (AUTO-012 R2)", async () => {
+    const { openThreadServices } = await import("../../../src/threads");
+    const services = openThreadServices(":memory:");
+    try {
+      services.threads.createWorkspace({ id: "ws2", name: "ws2", path: "C:/Users/gadzan/AppData/Local/Temp/ws2" });
+      const parent = services.threads.createThread({ kind: "direct", title: "Parent", workspaceId: "ws2" });
+      const thread = services.threads.createThread({ kind: "topic", title: "Topic", workspaceId: "ws2", parentThreadId: parent.id });
+      expect((thread.policy as { settings?: Record<string, unknown> }).settings?.permissionMode).toBeUndefined();
+    } finally {
+      services.threads.close();
+    }
+  });
+
+  it("a direct-inserted team-internal thread does not receive the auto default (AUTO-012 R2)", async () => {
+    const { openThreadServices } = await import("../../../src/threads");
+    const services = openThreadServices(":memory:");
+    try {
+      services.threads.createWorkspace({ id: "ws2", name: "ws2", path: "C:/Users/gadzan/AppData/Local/Temp/ws2" });
+      const thread = services.threads.createThread({ kind: "direct", title: "Internal", workspaceId: "ws2", usage: "team-internal" });
+      expect((thread.policy as { settings?: Record<string, unknown> }).settings?.permissionMode).toBeUndefined();
+    } finally {
+      services.threads.close();
+    }
+  });
 });

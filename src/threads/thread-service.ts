@@ -307,10 +307,12 @@ export class SqliteThreadService implements ThreadService {
       const timestamp = now();
       const threadId = input.id ?? id("th");
       const policy: ThreadPolicy = { ...(input.policy ?? {}) };
-      // Parity with createBundle (AUTO-008): a directly-inserted chat
-      // thread receives the same `auto` gear default; team-internal
-      // threads and explicit gears are untouched.
-      if ((input.usage ?? "chat") === "chat") {
+      // Parity with createBundle (AUTO-008/AUTO-012 R2): only a
+      // directly-inserted direct-kind interactive user thread receives
+      // the `auto` gear default. Group/session/topic kinds and
+      // team-internal threads inherit the host tuple instead, and
+      // explicit gears are untouched.
+      if ((input.usage ?? "chat") === "chat" && input.kind === "direct") {
         const settings = objectValue(policy.settings);
         if (typeof settings.permissionMode !== "string" || settings.permissionMode.length === 0) {
           policy.settings = { ...settings, permissionMode: "auto" };
