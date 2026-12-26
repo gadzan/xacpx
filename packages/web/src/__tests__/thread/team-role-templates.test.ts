@@ -621,14 +621,14 @@ describe("New Worker panel role templates", () => {
     expect(el('[data-test="new-worker-template-chip-developer"]').getAttribute("aria-checked")).toBe("true");
     expect(el<HTMLInputElement>('[data-test="new-worker-model"]').value).toBe("");
     expect(el('[data-test="new-worker-effort"]').textContent).not.toContain("high");
-    expect(el('[data-test="composer-permission-trigger"]').getAttribute("data-permission-mode")).toBe("default");
+    expect(el('[data-test="composer-permission-trigger"]').getAttribute("data-permission-mode")).toBe("auto");
     agentsGate.resolve({ agents: [{ name: "codex", driver: "codex", configured: true, installed: true }] });
     await flushPromises();
     await flushPromises();
     expect(el('[data-test="new-worker-template-chip-developer"]').getAttribute("aria-checked")).toBe("true");
     expect(el<HTMLInputElement>('[data-test="new-worker-model"]').value).toBe("");
     expect(el('[data-test="new-worker-effort"]').textContent).not.toContain("high");
-    expect(el('[data-test="composer-permission-trigger"]').getAttribute("data-permission-mode")).toBe("default");
+    expect(el('[data-test="composer-permission-trigger"]').getAttribute("data-permission-mode")).toBe("auto");
     wrapper.unmount();
   });
 
@@ -777,7 +777,7 @@ describe("New Worker panel role templates", () => {
     await click('[data-test="new-worker-template-chip-developer"]');
     expect(el<HTMLInputElement>('[data-test="new-worker-model"]').value).toBe("");
     expect(el('[data-test="new-worker-effort"]').textContent).not.toContain("high");
-    expect(el('[data-test="composer-permission-trigger"]').getAttribute("data-permission-mode")).toBe("default");
+    expect(el('[data-test="composer-permission-trigger"]').getAttribute("data-permission-mode")).toBe("auto");
     expect(maybe('[data-test="new-worker-permission-reset"]')).toBeNull();
     await setInput('[data-test="new-worker-model"]', "gpt-4o");
     await chooseAcceptEdits();
@@ -794,7 +794,7 @@ describe("New Worker panel role templates", () => {
     expect(el('[data-test="new-worker-effort"]').textContent).toContain("high");
     expect(el('[data-test="composer-permission-trigger"]').getAttribute("data-permission-mode")).toBe("acceptEdits");
     await click('[data-test="new-worker-permission-reset"]');
-    expect(el('[data-test="composer-permission-trigger"]').getAttribute("data-permission-mode")).toBe("default");
+    expect(el('[data-test="composer-permission-trigger"]').getAttribute("data-permission-mode")).toBe("auto");
     expect(maybe('[data-test="new-worker-permission-reset"]')).toBeNull();
     expect(readTeamRolePrefs("tester").permissionMode).toBeUndefined();
     expect(readTeamRolePrefs("tester")).toMatchObject({ model: "gpt-5", effort: "high" });

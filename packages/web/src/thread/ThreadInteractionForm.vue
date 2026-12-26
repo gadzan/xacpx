@@ -1,8 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import type { Interaction, JsonValue } from "@ganglion/xacpx-relay-protocol";
-import { ChevronDown, CircleHelp, ShieldAlert, X } from "lucide-vue-next";
+import { ChevronDown, CircleHelp, ShieldAlert, Sparkles, X } from "lucide-vue-next";
 import { modalLayers } from "../lib/mobile-back";
+import {
+  autoReviewCardCopy,
+  autoReviewNeedsDecisionText,
+  autoReviewUnavailableText,
+  isAutoReviewUnavailableReason,
+  type AutoReviewUnavailableReason,
+} from "./auto-review-copy";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 import type { InteractionOfferState } from "./store";
 
@@ -19,6 +26,14 @@ const props = defineProps<{
   /** Confirmation state of the offered set when it is not on the wire frame.
    *  Absent means the scoped list has confirmed no offer set is reported. */
   offerState?: InteractionOfferState;
+  /** AUTO-017 §4: Tier-2 is still reviewing this permission (open + no verdict yet).
+   *  While true the card shows the pulsing Reviewing state and every action
+   *  stays disabled; the 120px code area never deforms. */
+  reviewing?: boolean;
+  /** AUTO-017 §4.3: jump to Settings → Agent engine → Auto-review card.
+   *  Emitted by the unavailable-degradation recovery row; the pane owns
+   *  navigation + machine routing, this card only renders outcomes. */
+  goToAutoReviewSettings?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -28,6 +43,11 @@ const emit = defineEmits<{
   retryOffer: [];
   /** Every keystroke, so leaving the pane cannot lose an unsubmitted answer. */
   draft: [text: string];
+  /** AUTO-017 §4.3 recovery: open the Auto-review settings card. */
+  gotoSettings: [];
+  /** AUTO-017 §4.3 recovery: switch this thread to Full access (the pane
+   *  reuses its §3.6 confirmation before any gear change is applied). */
+  switchFullAccess: [];
 }>();
 
 const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
@@ -86,6 +106,25 @@ const heading = computed(() => isPermission.value
   ? (zh.value ? "权限请求" : "Permission request")
   : (zh.value ? "需要你的回答" : "Your answer needed"));
 const prompt = computed(() => props.interaction.prompt || (isPermission.value ? t("permissionRequired") : ""));
+// AUTO-017 §4 (PR-2 three keys on the wire): reason / unavailable sub-code.
+// Reason text is rendered as a plain-text node (never v-html), 13px --fg.
+const threadLocale = computed(() => resolveThreadLocale(props.locale));
+const cardCopy = computed(() => autoReviewCardCopy(threadLocale.value));
+const autoReason = computed(() => {
+  const reason = props.interaction.autoReviewReason;
+  return isPermission.value && typeof reason === "string" && reason.trim() ? reason.trim() : null;
+});
+const autoReasonLine = computed(() => autoReason.value ? autoReviewNeedsDecisionText(threadLocale.value, autoReason.value) : null);
+const autoUnavailable = computed(() => isPermission.value && props.interaction.autoReviewUnavailable === true);
+const autoUnavailableReason = computed<AutoReviewUnavailableReason | undefined>(() =>
+  isAutoReviewUnavailableReason(props.interaction.autoReviewUnavailableReason) ? props.interaction.autoReviewUnavailableReason : undefined);
+const autoUnavailableLine = computed(() => autoUnavailable.value ? autoReviewUnavailableText(threadLocale.value, autoUnavailableReason.value) : null);
+/** Reviewing holds every action disabled but never implies a verdict. */
+const isReviewing = computed(() => Boolean(props.reviewing) && !settled.value);
+/** Red-line (`prompt-each-time`) cards carry no always-allow affordance:
+ *  the kernel already strips `allow_always` from offered outcomes, and the
+ *  unavailable row repeats that no-shortcut guarantee (C-5). */
+const offersAllowOnce = computed(() => permissionOutcomes.value.some((option) => option.value === "allow_once"));
 /**
  * The confirmation state that decides whether any choice may be shown.
  * A set on the wire is confirmed; otherwise the store's scoped-list check
@@ -240,6 +279,18 @@ onBeforeUnmount(() => {
   document.removeEventListener("keydown", onOverlayKeydown, true);
   answerObserver?.disconnect();
   answerObserver = null;
+  // AUTO-017 §4 (C-3): when the card disappears while focused (hot-switch
+  // withdrawal, expiry), hand focus to a surviving control in this pane —
+  // the composer — instead of stranding it on <body>. Only when focus is
+  // actually inside this card; settled receipts leave focus untouched.
+  const active = document.activeElement;
+  if (active instanceof Element && rootEl.value?.contains(active) && !settled.value) {
+    const pane = rootEl.value?.closest<HTMLElement>(".thread-pane");
+    const composer = pane?.querySelector<HTMLTextAreaElement>('[data-test="thread-composer-text"]');
+    if (composer && !composer.disabled && composer.isConnected) {
+      composer.focus({ preventScroll: true });
+    }
+  }
 });
 
 watch(
@@ -281,7 +332,7 @@ function onAnswerKeydown(event: KeyboardEvent): void {
 }
 
 function choosePermission(value: string): void {
-  if (submitting.value) return;
+  if (submitting.value || isReviewing.value) return;
   submitting.value = true;
   errorCode.value = null;
   emit("submit", value);
@@ -383,12 +434,28 @@ defineExpose({ finish, fail });
         <span class="thread-interaction-accent" aria-hidden="true" />
         <ShieldAlert :size="16" class="thread-interaction-icon" aria-hidden="true" />
         <span class="thread-interaction-heading">{{ heading }}</span>
-        <span v-if="submitting" class="thread-interaction-status" data-test="thread-interaction-submitting">
+        <span v-if="isReviewing" class="thread-interaction-reviewing" data-test="thread-permission-reviewing" role="status">
+          <span class="thread-interaction-review-dot" aria-hidden="true" />
+          {{ cardCopy.reviewing }}
+        </span>
+        <span v-else-if="submitting" class="thread-interaction-status" data-test="thread-interaction-submitting">
           <span class="thread-interaction-dot" aria-hidden="true" />
           {{ zh ? "提交中" : "Sending" }}
         </span>
       </header>
       <p class="thread-interaction-prompt">{{ prompt }}</p>
+      <p v-if="autoReasonLine && !isReviewing" class="thread-permission-auto-reason" data-test="thread-permission-auto-reason">{{ autoReasonLine }}</p>
+      <div v-if="autoUnavailableLine && !isReviewing" class="thread-permission-auto-unavailable" data-test="thread-permission-auto-unavailable">
+        <p class="thread-permission-auto-unavailable-text">{{ autoUnavailableLine }}</p>
+        <div class="thread-permission-auto-recovery">
+          <button type="button" class="thread-interaction-secondary" data-test="thread-permission-auto-goto-settings" :disabled="submitting" @click="emit('gotoSettings')">{{ cardCopy.goToSettings }}</button>
+          <button type="button" class="thread-interaction-secondary" data-test="thread-permission-auto-full-access" :disabled="submitting" @click="emit('switchFullAccess')">
+            {{ cardCopy.switchToFullAccess }}
+            <span class="thread-permission-auto-risk">{{ cardCopy.fullAccessRiskHint }}</span>
+          </button>
+          <span v-if="offersAllowOnce" class="thread-permission-auto-once-hint" data-test="thread-permission-auto-allow-once-hint">{{ cardCopy.allowOnceHint }}</span>
+        </div>
+      </div>
       <div v-if="!settled && permissionOutcomes.length > 0" class="thread-permission-actions">
         <button
           v-for="option in permissionOutcomes"
@@ -397,7 +464,7 @@ defineExpose({ finish, fail });
           class="thread-permission-action"
           :class="{ allow: option.value.startsWith('allow'), reject: option.value.startsWith('reject') }"
           :data-test="`thread-permission-${option.value}`"
-          :disabled="submitting || settled !== null"
+          :disabled="submitting || isReviewing || settled !== null"
           @click="choosePermission(option.value)"
         >{{ option.label }}</button>
       </div>
@@ -414,7 +481,7 @@ defineExpose({ finish, fail });
           type="button"
           class="thread-interaction-secondary"
           data-test="thread-permission-cancel"
-          :disabled="submitting"
+          :disabled="submitting || isReviewing"
           @click="requestCancel"
         >{{ t("permissionDismiss") }}</button>
       </div>
@@ -660,6 +727,67 @@ defineExpose({ finish, fail });
   border-radius: 999px;
   background: var(--accent);
 }
+/* AUTO-017 §4 reviewing state: pulsing dot, plain --fg text, all actions
+   disabled; never a spinner that could read as progress toward allow. */
+.thread-interaction-reviewing {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.375rem;
+  margin-left: auto;
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+}
+.thread-interaction-review-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 999px;
+  background: var(--accent);
+  animation: auto-review-pulse 1.2s ease-in-out infinite;
+}
+@keyframes auto-review-pulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1); }
+}
+/* §4: ask reason — next line under the prompt, 13px --fg plain text,
+   explicitly not warning-colored. Rendered as a text node (no HTML). */
+.thread-permission-auto-reason {
+  margin: 0;
+  color: var(--fg);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.thread-permission-auto-unavailable {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  border: 1px solid var(--hairline);
+  border-radius: 0.5rem;
+  padding: 0.625rem 0.75rem;
+  background: color-mix(in srgb, var(--warning) 6%, var(--surface));
+}
+.thread-permission-auto-unavailable-text {
+  margin: 0;
+  color: var(--fg);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.thread-permission-auto-recovery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+.thread-permission-auto-risk {
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+}
+.thread-permission-auto-once-hint {
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+}
 .thread-interaction-prompt {
   margin: 0;
   overflow-wrap: anywhere;
@@ -809,5 +937,7 @@ defineExpose({ finish, fail });
   }
   .thread-interaction-receipt-close { transition: none; }
   .thread-interaction-toggle-chevron { transition: none; }
+  /* AUTO-017 §4: reduced motion disables the reviewing pulse entirely. */
+  .thread-interaction-review-dot { animation: none; }
 }
 </style>

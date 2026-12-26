@@ -138,20 +138,20 @@ describe("Wave 13 shell wiring", () => {
   it("the permission trigger names an inherited default honestly instead of claiming full access", async () => {
     const wrapper = mountTracked(PermissionSelector, {
       attachTo: document.body,
-      props: { modelValue: "default", inherited: true, locale: "zh" },
+      props: { modelValue: "auto", inherited: true, locale: "zh" },
     });
     const trigger = wrapper.get('[data-test="composer-permission-trigger"]');
-    expect(trigger.attributes("data-permission-mode")).toBe("default");
+    expect(trigger.attributes("data-permission-mode")).toBe("auto");
     expect(trigger.attributes("data-inherited")).toBe("true");
-    expect(trigger.attributes("aria-label")).toContain("跟随本机策略");
-    expect(trigger.attributes("title")).toContain("跟随本机策略");
+    expect(trigger.attributes("aria-label")).toContain("跟随默认");
+    expect(trigger.attributes("title")).toContain("跟随默认");
 
     await trigger.trigger("click");
     const options = wrapper.findAll('[data-test="permission-option"]');
-    expect(options).toHaveLength(4);
-    const defaultOption = options[0]!;
-    expect(defaultOption.text()).toContain("默认权限（跟随本机策略）");
-    expect(defaultOption.text()).not.toContain("完全访问");
+    expect(options).toHaveLength(5);
+    const autoOption = options[3]!;
+    expect(autoOption.text()).toContain("自动审批（跟随默认）");
+    expect(autoOption.text()).not.toContain("完全访问");
 
     await options[1]!.trigger("click");
     expect(wrapper.emitted("update:modelValue")?.at(-1)).toEqual(["acceptEdits"]);
@@ -174,9 +174,9 @@ describe("Wave 13 shell wiring", () => {
     await settle();
 
     const trigger = wrapper.get('[data-test="composer-permission-trigger"]');
-    expect(trigger.attributes("data-permission-mode")).toBe("default");
+    expect(trigger.attributes("data-permission-mode")).toBe("auto");
     expect(trigger.attributes("data-inherited")).toBe("true");
-    expect(trigger.attributes("aria-label")).toContain("跟随本机策略");
+    expect(trigger.attributes("aria-label")).toContain("跟随默认");
 
     await trigger.trigger("click");
     const plan = wrapper.get('[data-test="permission-option"][data-permission-mode="plan"]');

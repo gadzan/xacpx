@@ -139,6 +139,13 @@ export interface ChannelPermissionRequest {
   title?: string;
   kind?: string;
   summary?: string;
+  /** AUTO-017 §6 (PR-2 fields, forwarded by the broker): Tier-2 ask reason
+   *  (<=240 chars, redacted) for the transferred-to-human line. */
+  autoReviewReason?: string;
+  /** AUTO-017 §6: Tier-2 unavailable escalation marker. */
+  autoReviewUnavailable?: boolean;
+  /** AUTO-017 §6: unavailable sub-code for per-channel fallback copy. */
+  autoReviewUnavailableReason?: "no_available_model" | "quota_exhausted" | "timeout" | "configuration_unavailable";
   availableOutcomes: PermissionOutcome[];
   expiresAt: number;
   signal: AbortSignal;

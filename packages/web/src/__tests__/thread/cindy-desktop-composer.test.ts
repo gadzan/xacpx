@@ -22,7 +22,7 @@ async function settle(): Promise<void> {
 }
 
 describe("PermissionSelector (Cindy desktop parity)", () => {
-  it("opens upward with all 4 modes, Chinese descriptions, keyboard nav, and emits selection", async () => {
+  it("opens upward with all 5 modes, Chinese descriptions, keyboard nav, and emits selection", async () => {
     const wrapper = mount(PermissionSelector, {
       attachTo: document.body,
       props: { modelValue: "bypassPermissions", locale: "zh" },
@@ -36,19 +36,20 @@ describe("PermissionSelector (Cindy desktop parity)", () => {
 
     const menu = wrapper.get('[data-test="composer-permission-menu"]');
     const options = menu.findAll('[data-test="permission-option"]');
-    expect(options).toHaveLength(4);
+    expect(options).toHaveLength(5);
     expect(options.map((o) => o.attributes("data-permission-mode"))).toEqual([
       "default",
       "acceptEdits",
       "plan",
+      "auto",
       "bypassPermissions",
     ]);
     expect(menu.text()).toContain("默认权限");
     expect(menu.text()).toContain("允许编辑");
     expect(menu.text()).toContain("计划模式");
     expect(menu.text()).toContain("完全访问");
-    expect(options[3]!.attributes("aria-selected")).toBe("true");
-    expect(document.activeElement).toBe(options[3]!.element);
+    expect(options[4]!.attributes("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(options[4]!.element);
 
     // ArrowDown wraps back to first option ("default").
     await menu.get('[role="listbox"]').trigger("keydown", { key: "ArrowDown" });

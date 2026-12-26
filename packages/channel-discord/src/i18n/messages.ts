@@ -13,6 +13,13 @@ export interface DiscordMessages {
   permissionCancelled: string;
   permissionUnauthorized: string;
   permissionAlreadyResolved: string;
+  /** AUTO-017 §6 ask line prefix (transferred-to-human reason). */
+  permissionAutoReviewAskPrefix: string;
+  /** AUTO-017 §6 unavailable lines (per sub-code) + Full-access hint suffix. */
+  permissionAutoReviewUnavailableQuota: string;
+  permissionAutoReviewUnavailableNoModel: string;
+  permissionAutoReviewUnavailableGeneric: string;
+  permissionAutoReviewFullAccessHint: string;
   elicitationTitle: string;
   elicitationFromAgent: (agent: string) => string;
   elicitationStart: string;

@@ -68,12 +68,12 @@ describe("ToolDetail danger color fix", () => {
 describe("PermissionSelector inherited vs default clarity", () => {
   it("distinguishes inherited trigger wording from the explicit default option description", async () => {
     const wrapper = mount(PermissionSelector, {
-      props: { modelValue: "default", inherited: true, locale: "en" },
+      props: { modelValue: "auto", inherited: true, locale: "en" },
       attachTo: document.body,
     });
     const trigger = wrapper.get('[data-test="composer-permission-trigger"]');
     expect(trigger.classes()).toContain("is-inherited");
-    expect(trigger.attributes("title")).toContain("No override for this session; the machine policy applies.");
+    expect(trigger.attributes("title")).toContain("No override for this session; the new-session default applies.");
     expect(trigger.attributes("title")).not.toContain("asks when needed");
     expect(permissionSource).toContain(".perm-trigger.is-inherited");
     expect(permissionSource).toContain("border-style: dashed");
@@ -88,11 +88,11 @@ describe("PermissionSelector inherited vs default clarity", () => {
 
   it("uses truthful Chinese wording for both inherited trigger and default option", async () => {
     const wrapper = mount(PermissionSelector, {
-      props: { modelValue: "default", inherited: true, locale: "zh" },
+      props: { modelValue: "auto", inherited: true, locale: "zh" },
       attachTo: document.body,
     });
     const trigger = wrapper.get('[data-test="composer-permission-trigger"]');
-    expect(trigger.attributes("title")).toContain("本会话未单独设置，按这台机器的策略执行。");
+    expect(trigger.attributes("title")).toContain("本会话未单独设置，按新会话默认权限执行。");
     expect(trigger.attributes("title")).not.toContain("需要时会请求确认");
 
     await trigger.trigger("click");

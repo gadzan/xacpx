@@ -78,8 +78,12 @@ export function outcomeForAction(action: PermissionAction): PermissionOutcome {
 }
 
 const MAX_CONTENT_CHARS = 1800;
+/** AUTO-017 §6.3 pinned truncation marker (same as core summary). */
+const TRUNCATION_MARKER = "…（已截断）";
 function truncate(value: string, max: number): string {
-  return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
+  if (value.length <= max) return value;
+  const keep = Math.max(0, max - TRUNCATION_MARKER.length);
+  return `${value.slice(0, keep)}${TRUNCATION_MARKER}`;
 }
 
 /**
@@ -111,6 +115,21 @@ export function buildPermissionContent(request: ChannelPermissionRequest): strin
   if (request.title) lines.push(escapeDiscordLiteralText(truncate(request.title, 200)));
   if (request.kind) lines.push(`\`${escapeDiscordLiteralText(truncate(request.kind, 80))}\``);
   if (request.summary) lines.push(escapeDiscordLiteralText(truncate(request.summary, 800)));
+  // AUTO-017 §6/I-1: Tier-2 transferred-to-human reason line (escaped,
+  // bounded upstream at 240 chars). Discord is in the
+  // Feishu/Discord/Yuanbao group for the unavailable fallback (I-3):
+  // Full-access hint only together with its mandatory risk wording.
+  if (typeof request.autoReviewReason === "string" && request.autoReviewReason.trim()) {
+    lines.push(escapeDiscordLiteralText(`${messages.permissionAutoReviewAskPrefix}：${request.autoReviewReason.trim()}`));
+  }
+  if (request.autoReviewUnavailable === true) {
+    const base = request.autoReviewUnavailableReason === "quota_exhausted"
+      ? messages.permissionAutoReviewUnavailableQuota
+      : request.autoReviewUnavailableReason === "no_available_model"
+        ? messages.permissionAutoReviewUnavailableNoModel
+        : messages.permissionAutoReviewUnavailableGeneric;
+    lines.push(escapeDiscordLiteralText(`${base} ${messages.permissionAutoReviewFullAccessHint}`));
+  }
   const body = lines.join("\n");
   return truncate(body, MAX_CONTENT_CHARS);
 }

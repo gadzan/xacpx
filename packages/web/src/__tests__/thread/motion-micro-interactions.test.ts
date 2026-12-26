@@ -323,6 +323,11 @@ describe("PermissionSelector and TopicSwitcher menus still behave", () => {
     const option = wrapper.findAll('[data-test="permission-option"]').find((node) => node.attributes("data-permission-mode") === "bypassPermissions");
     await option!.trigger("click");
     await flushPromises();
+    // §3.6: bypass now opens the guard dialog; confirming emits the gear.
+    const confirmBtn = document.querySelector('[data-test="permission-full-access-confirm"]');
+    expect(confirmBtn).not.toBeNull();
+    (confirmBtn as HTMLButtonElement).click();
+    await flushPromises();
     expect(wrapper.emitted("update:modelValue")?.at(-1)).toEqual(["bypassPermissions"]);
     wrapper.unmount();
   });

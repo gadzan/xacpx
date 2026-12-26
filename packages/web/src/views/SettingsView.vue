@@ -26,6 +26,7 @@ import AddInstanceDialog from "../components/AddInstanceDialog.vue";
 import ManageInstanceDialog from "../components/ManageInstanceDialog.vue";
 import PluginSlot from "../thread/PluginSlot.vue";
 import EngineSettingsSection from "../components/settings/EngineSettingsSection.vue";
+import AutoReviewSettingsSection from "../components/settings/AutoReviewSettingsSection.vue";
 import PluginSettingsSection from "../components/settings/PluginSettingsSection.vue";
 import PluginSettingsCard from "../components/settings/PluginSettingsSectionCard.vue";
 import {
@@ -1027,6 +1028,7 @@ function navItemClass(group: SettingsGroup): string {
         <main :class="panelClass('engines')" :hidden="activeGroup !== 'engines'" data-test="settings-panel-engines">
           <div class="grid gap-3">
             <EngineSettingsSection :store="threadStore" @open-agents="openAgentsManager" />
+            <AutoReviewSettingsSection :store="threadStore" />
           </div>
           <div v-if="pluginSections.engines.length" class="mt-3 grid gap-3">
             <PluginSettingsCard
