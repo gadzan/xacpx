@@ -80,3 +80,17 @@ Duplicate open frames for one instance coalesce onto a single in-flight list req
 - [Thread runtime](./conversation-runtime.md)
 - [RPC surface](./control-module.md)
 - [Code Wiki](./code-wiki.md)
+
+## Thread permission gears and the `auto` gear (PR-1)
+
+Each thread carries a UI permission gear (`default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions`). `resolveThreadPermissionOverride` in `turn-scheduler.ts` is the single mapping point onto the engine tuple; every existing gear keeps its exact previous mapping, and `acceptEdits` remains the synchronous fast-approve gear. New chat threads persist `permissionMode: "auto"` at creation; already-persisted threads are never rewritten, and the host `transport.permissionMode` default stays `approve-all` (it now only baselines sessions that carry no thread gear — headless, smoke, and direct tool surfaces).
+
+Under the `auto` gear the resolver inserts Tier-1 static classification between `defaultAction` and `permissionMode` (`autoDeny → autoApprove → escalate → defaultAction → Tier-1 → mode`); levels 1-4 always win, and `auto` never overrides `autoDeny` or `escalate`. The classifier (`runtime-permission-classifier.ts`) is a pure, zero-IO function over a normalized `ReviewableAction` produced by layer 0 (`src/acp/auto-review-normalize.ts`, which owns realpath resolution; remote execution is marked `destructivePathResolution: "unavailable"`):
+
+- `auto-approve` — workspace reads/searches, realpath-verified in-workspace edits, and safe read-only shell. Approved silently (`allow_once`), no model call, median well under 1ms.
+- `prompt-each-time` — red lines: credential paths (including `~/.xacpx/config.json` and `acp-sessions/`), symlink escapes, protected system paths, catastrophic deletes, secret exfiltration. Always a human confirmation (`needs_interaction`); the prompt card never offers an `allow_always` shortcut for these, and no reviewer may override them.
+- `prompt` — gray zone. The resolver returns a `needs_auto_review` marker; PR-1 has no Tier-2 delegate yet, so the session layer fails closed into the human channel (or structured rejection with no interactive route). Never a silent allow, never an automatic retry.
+
+Freshness is guarded by three generation counters beside the existing `permissionGeneration`: `reviewContextGeneration` (new prompt, mode hot-switch), `workspaceGeneration` (cwd change at ensure), and `stopGeneration` (shutdown). A stale classification is re-normalized once; a second move escalates to a human instead of letting an expired allow take effect — the skeleton PR-2's asynchronous reviewer plugs into.
+
+Remote (B-side) execution keeps A as the sole authority: the `threadPermissionMode` rides the permission config envelope, normalizes lexically with unavailable resolution on A, and gray/red verdicts escalate to the human broker. B never self-approves.

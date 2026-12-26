@@ -679,9 +679,9 @@ export class TeamService extends Service implements TeamToolsHost {
 
   applyTeamRolePermission(
     threadId: string,
-    permissionOverride: { permissionMode?: string; permissionPolicy?: unknown } | undefined,
+    permissionOverride: { permissionMode?: string; permissionPolicy?: unknown; threadPermissionMode?: string } | undefined,
     runtimeConfig?: { permissionMode?: string } | string,
-  ): { permissionMode?: string; permissionPolicy?: unknown } | undefined {
+  ): { permissionMode?: string; permissionPolicy?: unknown; threadPermissionMode?: string } | undefined {
     const db = this.teamDb ? new DirectTeamSession(this.teamDb) : undefined;
     const result = db
       ? applyTeamRolePermission(db, threadId, permissionOverride as never, runtimeConfig)

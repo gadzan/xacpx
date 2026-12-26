@@ -1,4 +1,6 @@
 import { parseXacpxPermissionPolicy, type XacpxPermissionPolicy } from "./runtime-permission-policy";
+import { THREAD_PERMISSION_MODE_IDS, type ThreadPermissionModeId } from "../runtime-engine-contract";
+import { reviewAction, type ReviewableAction, type ReviewVerdict } from "./runtime-permission-classifier";
 
 export interface RuntimePermissionRequest {
   sessionId: string;
@@ -6,13 +8,18 @@ export interface RuntimePermissionRequest {
   inferredKind?: string;
 }
 export type RuntimePermissionDecision = { outcome: "allow_once" | "allow_always" | "reject_once" | "reject_always" | "cancel" };
-export type EvaluatedPermissionDecision = { outcome: "allow_once" | "reject_once" | "needs_interaction" };
+export type EvaluatedPermissionDecision =
+  | { outcome: "allow_once" }
+  | { outcome: "reject_once" }
+  | { outcome: "needs_interaction"; autoReviewVerdict?: "prompt-each-time" }
+  | { outcome: "needs_auto_review"; action: ReviewableAction };
 
 export interface RuntimePermissionConfig {
   generation: number;
   permissionMode: "approve-all" | "approve-reads" | "deny-all";
   nonInteractivePermissions: "deny" | "fail";
   permissionPolicy?: XacpxPermissionPolicy;
+  threadPermissionMode?: ThreadPermissionModeId;
 }
 
 function normalizeMatcher(value: string): string {
@@ -189,7 +196,7 @@ export class RuntimePermissionResolver {
   evaluate(
     config: RuntimePermissionConfig,
     req: RuntimePermissionRequest,
-    options: { signal?: AbortSignal; interactiveAvailable?: boolean } = {},
+    options: { signal?: AbortSignal; interactiveAvailable?: boolean; autoReviewAction?: ReviewableAction; workspaceRoots?: string[] } = {},
   ): EvaluatedPermissionDecision {
     if (options.signal?.aborted) return { outcome: "reject_once" };
     try {
@@ -226,6 +233,21 @@ export class RuntimePermissionResolver {
       }
     }
 
+    // 4.5. Tier-1 static auto-review — only the `auto` thread gear reaches
+    // here, and levels 1-4 above always win over it. A `prompt` verdict is
+    // returned as a marker: the session layer owns the async Tier-2
+    // delegate (PR-2); this evaluator stays synchronous and pure.
+    if (config.threadPermissionMode === "auto" && options.autoReviewAction) {
+      const verdict: ReviewVerdict = reviewAction(options.autoReviewAction, options.workspaceRoots ?? []);
+      if (verdict === "auto-approve") return { outcome: "allow_once" };
+      if (verdict === "prompt-each-time") {
+        return options.interactiveAvailable
+          ? { outcome: "needs_interaction", autoReviewVerdict: "prompt-each-time" }
+          : { outcome: "reject_once" };
+      }
+      return { outcome: "needs_auto_review", action: options.autoReviewAction };
+    }
+
     // 5. permissionMode
     if (config.permissionMode === "approve-all") return { outcome: "allow_once" };
     if (config.permissionMode === "deny-all") return { outcome: "reject_once" };
@@ -255,12 +277,16 @@ export class RuntimePermissionResolver {
   }
 }
 
-export function configFromRaw(generation: number, raw: { permissionMode: string; nonInteractivePermissions?: string; permissionPolicy?: unknown }): RuntimePermissionConfig {
+export function configFromRaw(generation: number, raw: { permissionMode: string; nonInteractivePermissions?: string; permissionPolicy?: unknown; threadPermissionMode?: unknown }): RuntimePermissionConfig {
   let policy: XacpxPermissionPolicy | undefined;
   if (raw.permissionPolicy !== undefined) {
     policy = parseXacpxPermissionPolicy(raw.permissionPolicy);
   }
   const mode = (raw.permissionMode === "approve-all" || raw.permissionMode === "approve-reads" || raw.permissionMode === "deny-all") ? raw.permissionMode : "deny-all";
   const nonInt = raw.nonInteractivePermissions === "fail" ? "fail" : "deny";
-  return { generation, permissionMode: mode as RuntimePermissionConfig["permissionMode"], nonInteractivePermissions: nonInt as RuntimePermissionConfig["nonInteractivePermissions"], ...(policy ? { permissionPolicy: policy } : {}) };
+  const threadPermissionMode: ThreadPermissionModeId | undefined =
+    typeof raw.threadPermissionMode === "string" && (THREAD_PERMISSION_MODE_IDS as readonly string[]).includes(raw.threadPermissionMode)
+      ? (raw.threadPermissionMode as ThreadPermissionModeId)
+      : undefined;
+  return { generation, permissionMode: mode as RuntimePermissionConfig["permissionMode"], nonInteractivePermissions: nonInt as RuntimePermissionConfig["nonInteractivePermissions"], ...(policy ? { permissionPolicy: policy } : {}), ...(threadPermissionMode ? { threadPermissionMode } : {}) };
 }

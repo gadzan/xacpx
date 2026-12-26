@@ -7,6 +7,8 @@ import {
   configFromRaw,
   readToolInputFromReq,
 } from "../bridge/engine/runtime/runtime-permission-resolver";
+import { normalizeToolCallForAutoReview } from "../acp/auto-review-normalize";
+import type { ThreadPermissionModeId } from "../bridge/engine/runtime-engine-contract";
 import {
   buildInteractionElicitationRequest,
   isAgentInteractionQuestion,
@@ -21,6 +23,7 @@ export interface RemotePermissionPolicyConfig {
   permissionMode: "approve-all" | "approve-reads" | "deny-all";
   nonInteractivePermissions: "deny" | "fail";
   permissionPolicy?: unknown;
+  threadPermissionMode?: ThreadPermissionModeId;
 }
 
 /** A tool decision, or the exact answer chosen for an interaction question. */
@@ -69,11 +72,25 @@ export function evaluateRemotePermission(
   config: RemotePermissionPolicyConfig,
   request: RuntimePermissionInteractionRequest,
 ): EvaluatedPermissionDecision {
-  return new RuntimePermissionResolver().evaluate(
-    configFromRaw(0, config),
-    runtimePermissionRequest(request),
-    { interactiveAvailable: Boolean(request.interactionId) },
-  );
+  const cfg = configFromRaw(0, config);
+  const req = runtimePermissionRequest(request);
+  const interactiveAvailable = Boolean(request.interactionId);
+  if (cfg.threadPermissionMode === "auto") {
+    // A-side authority for remote execution: normalize lexically only.
+    // B-side paths are never resolved against A's filesystem, so exec
+    // actions carry `destructivePathResolution: "unavailable"` and any
+    // gray-zone verdict escalates to a human — B never self-approves.
+    const action = normalizeToolCallForAutoReview(
+      { raw: req.raw, inferredKind: req.inferredKind },
+      { cwd: "", workspaceRoots: [], writableRoots: [], deviceHosted: true },
+    );
+    return new RuntimePermissionResolver().evaluate(cfg, req, {
+      interactiveAvailable,
+      autoReviewAction: action,
+      workspaceRoots: [],
+    });
+  }
+  return new RuntimePermissionResolver().evaluate(cfg, req, { interactiveAvailable });
 }
 
 /**
@@ -119,8 +136,16 @@ export async function resolveRemotePermissionRequest(input: {
   }
   if (decision.outcome === "allow_once") return { outcome: "allow_once" };
   if (decision.outcome === "reject_once") return { outcome: "reject_once" };
+  // Red-line verdicts are confirmed every time: strip `allow_always`
+  // from the offered set before the human card is minted.
+  const brokerRequest =
+    decision.outcome === "needs_interaction" &&
+    decision.autoReviewVerdict === "prompt-each-time" &&
+    request.availableOutcomes
+      ? { ...request, availableOutcomes: request.availableOutcomes.filter((o) => o !== "allow_always") }
+      : request;
   try {
-    return { outcome: (await input.broker.requestPermission(request)).outcome };
+    return { outcome: (await input.broker.requestPermission(brokerRequest)).outcome };
   } catch {
     return { outcome: "reject_once" };
   }

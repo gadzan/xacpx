@@ -251,6 +251,16 @@ export class SqliteThreadService implements ThreadService {
       const workspaceId = workspace.id;
       const threadId = input.thread.id ?? id("th");
       const policy: ThreadPolicy = { instanceId: input.ownerInstanceId, ...(input.thread.policy ?? {}) };
+      // New interactive (chat) threads default to the `auto` permission
+      // gear (AUTO-004 PR-1). Threads persisted before this default keep
+      // their stored settings untouched; team-internal threads inherit
+      // the host tuple plus role clamps instead.
+      if ((input.thread.usage ?? "chat") === "chat") {
+        const settings = objectValue(policy.settings);
+        if (typeof settings.permissionMode !== "string" || settings.permissionMode.length === 0) {
+          policy.settings = { ...settings, permissionMode: "auto" };
+        }
+      }
       db.run(`INSERT INTO threads(
         id, kind, usage, parent_thread_id, title, workspace_id, policy_json, switch_target_json, execution_instance_id, execution_driver, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [

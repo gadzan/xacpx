@@ -3,6 +3,10 @@ import type { NonInteractivePermissions, PermissionMode } from "../../config/typ
 import type { AgentCommand, AgentSessionListResult, PromptMediaInput, SessionEffortState, SessionModelState, ToolEventMode, UsageBreakdown, UsageCost } from "../../transport/types";
 import type { PlanEntry, ToolUseEvent } from "../../channels/types.js";
 
+/** Per-thread UI permission gear (five gears). `auto` routes through Tier-1 static auto-review with fail-closed human fallback (PR-1); `acceptEdits` remains the synchronous policy gear. */
+export type ThreadPermissionModeId = "default" | "acceptEdits" | "plan" | "auto" | "bypassPermissions";
+export const THREAD_PERMISSION_MODE_IDS: readonly ThreadPermissionModeId[] = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"];
+
 /**
  * The single engine seam between BridgeServer and whatever executes sessions
  * (plan §7). Method shapes mirror the BridgeRuntime surface BridgeServer
@@ -107,6 +111,8 @@ export interface EngineSessionInput {
   permissionMode?: PermissionMode;
   /** Optional per-session permission policy paired with `permissionMode`. */
   permissionPolicy?: unknown;
+  /** Per-thread permission gear; when `"auto"`, `permissionMode` is only the baseline tuple and Tier-1 classification arbitrates. */
+  threadPermissionMode?: ThreadPermissionModeId;
   /** Daemon-declared persisted engine for this session (plan §48). */
   transportEngine?: "cli" | "runtime";
   /** Non-local execution target; local RuntimeEngine refuses it instead of spawning locally. */

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isAbsolute, resolve as resolvePath } from "node:path";
-import type { EngineCompactOptions, EngineCompactResult, EnginePromptInput, EngineSessionInput } from "../../bridge/engine/runtime-engine-contract";
+import type { EngineCompactOptions, EngineCompactResult, EnginePromptInput, EngineSessionInput, ThreadPermissionModeId } from "../../bridge/engine/runtime-engine-contract";
 import { rememberAgentCommands } from "../../kernel/agent-command-cache";
 import { validateTurnAttachmentPaths } from "../attachment-guard";
 import { getAgentTemplate } from "../../config/agent-templates";
@@ -33,12 +33,12 @@ function offeredPermissionKinds(value: unknown): OfferedPermissionOutcome[] | un
   if (!Array.isArray(value)) return undefined;
   return OFFERED_PERMISSION_KINDS.filter((kind) => value.includes(kind));
 }
-export type ThreadPermissionModeId = "default" | "acceptEdits" | "plan" | "bypassPermissions";
+export type { ThreadPermissionModeId } from "../../bridge/engine/runtime-engine-contract";
 
 /** Map a per-thread UI permission mode onto xacpx's native permission resolver tuple. */
 export function resolveThreadPermissionOverride(
   settings: Record<string, unknown> | undefined,
-): Pick<EngineSessionInput, "permissionMode" | "permissionPolicy"> | undefined {
+): Pick<EngineSessionInput, "permissionMode" | "permissionPolicy" | "threadPermissionMode"> | undefined {
   const mode = settings?.permissionMode;
   if (mode === "default") return { permissionMode: "approve-reads" };
   if (mode === "acceptEdits") {
@@ -48,6 +48,7 @@ export function resolveThreadPermissionOverride(
     };
   }
   if (mode === "plan") return READ_ONLY_PERMISSION;
+  if (mode === "auto") return { permissionMode: "approve-reads", threadPermissionMode: "auto" };
   if (mode === "bypassPermissions") return { permissionMode: "approve-all" };
   return undefined;
 }
@@ -645,6 +646,7 @@ export class TurnScheduler {
       permissionMode,
       nonInteractivePermissions: options.nonInteractivePermissions === "fail" ? "fail" : "deny",
       ...(permissionPolicy !== undefined ? { permissionPolicy } : {}),
+      ...(info.input.threadPermissionMode ? { threadPermissionMode: info.input.threadPermissionMode } : {}),
     };
   }
   private remoteContextForLease(

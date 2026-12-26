@@ -333,9 +333,9 @@ export interface TeamProvider {
   isMemberThread(threadId: string): boolean;
   applyRolePermission(
     threadId: string,
-    permissionOverride: { permissionMode?: string; permissionPolicy?: unknown } | undefined,
+    permissionOverride: { permissionMode?: string; permissionPolicy?: unknown; threadPermissionMode?: string } | undefined,
     runtimeConfig?: { permissionMode?: string } | string,
-  ): { permissionMode?: string; permissionPolicy?: unknown } | undefined;
+  ): { permissionMode?: string; permissionPolicy?: unknown; threadPermissionMode?: string } | undefined;
 }
 
 export interface ThreadHooks {

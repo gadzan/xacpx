@@ -1845,6 +1845,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
         await client.request<{ generation: number; accepted: boolean }>("permission.update", {
           generation: nextGen,
           permissionMode: effectiveMode,
+          threadPermissionMode: input.threadPermissionMode ?? null,
           nonInteractivePermissions: this.options.nonInteractivePermissions,
           ...(effectivePolicy !== undefined
             ? { permissionPolicy: effectivePolicy }

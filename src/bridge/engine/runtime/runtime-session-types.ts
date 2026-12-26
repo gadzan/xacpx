@@ -1,4 +1,5 @@
 import type { XacpxPermissionMode } from "./runtime-contract";
+import type { ThreadPermissionModeId } from "../runtime-engine-contract";
 
 /** In-process Runtime session payloads. No wire encoding belongs here. */
 export interface RuntimeSessionEnsureParams {
@@ -10,6 +11,7 @@ export interface RuntimeSessionEnsureParams {
   permissionMode: XacpxPermissionMode;
   nonInteractivePermissions?: "deny" | "fail";
   permissionPolicy?: unknown;
+  threadPermissionMode?: ThreadPermissionModeId;
   agentOverrides?: Record<string, string | string[]>;
   resumeSessionId?: string;
   model?: string;
@@ -54,6 +56,7 @@ export interface RuntimeSessionPermissionUpdate {
   permissionMode?: XacpxPermissionMode;
   nonInteractivePermissions?: "deny" | "fail";
   permissionPolicy?: unknown | null;
+  threadPermissionMode?: ThreadPermissionModeId | null;
   clearPermissionPolicy?: boolean;
 }
 
