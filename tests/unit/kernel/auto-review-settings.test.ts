@@ -11,6 +11,10 @@ import {
 } from "../../../src/kernel/plugins/auto-review-settings";
 import { probeDirect, type DirectAutoReviewConfig } from "../../../src/bridge/engine/runtime/auto-review-direct";
 import { buildAutoPermissionReviewPrompt } from "../../../src/bridge/engine/runtime/auto-review-reviewer";
+import { bootXacpxKernel } from "../../../src/kernel/bootstrap";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 // AUTO-013 PR-2 settings contract + V12 sentinel (AUTO-003 §5D K1-K7):
 // the stored SQLite value DOES carry the key on this host (Lead decision),
@@ -197,6 +201,43 @@ describe("plugin.auto_review.probe (four-state outcome, zero key leakage)", () =
     expect((seen[1] as { apiKey: string }).apiKey).toBe(KEY);
     await probe({ instanceId: "i1", apiKey: "sk-REPLACED" } as never);
     expect((seen[2] as { apiKey: string }).apiKey).toBe("sk-REPLACED");
+  });
+
+  it("capability gate (AUTO-013 R2): probe RPC registers only when the host supplies autoReviewProbe", async () => {
+    // Isolated bootXacpxKernel() without the capability must keep the
+    // official 217 snapshot exact: plugin.auto_review.probe absent.
+    // (IM-043/IM-051 precedent: capability-shaped registration.)
+    const fakeRuntime = {
+      createEngine: () => ({
+        start: () => {},
+        dispose: async () => {},
+        prompt: async () => ({ text: "ok" }),
+        cancel: async () => ({ cancelled: true, message: "x" }),
+      }),
+    };
+    const bootNames = async (extra: Record<string, unknown>) => {
+      const root = mkdtempSync(join(tmpdir(), "auto013-gate-"));
+      const kernel = await bootXacpxKernel({
+        instanceId: "gate-local",
+        stateDir: root,
+        dbPath: ":memory:",
+        workspaces: [{ name: "home", cwd: root }],
+        runtime: fakeRuntime as never,
+        scheduler: false,
+        autoUpdate: false,
+        ...extra,
+      });
+      try {
+        return kernel.rpc.listManifest().map((entry) => entry.name);
+      } finally {
+        await kernel.stop().catch(() => {});
+        rmSync(root, { recursive: true, force: true });
+      }
+    };
+    const without = await bootNames({});
+    expect(without).not.toContain("plugin.auto_review.probe");
+    const withTrue = await bootNames({ autoReviewProbe: true });
+    expect(withTrue).toContain("plugin.auto_review.probe");
   });
 
   it("non-runnable stored config -> model_unavailable without probing", async () => {

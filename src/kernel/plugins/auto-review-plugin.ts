@@ -19,17 +19,24 @@ import {
 } from "./auto-review-settings.js";
 import type { SettingsStore } from "./settings-plugin.js";
 
+/**
+ * Wire-probe executor signature (AUTO-013 R2): the host capability carried
+ * by `BootXacpxKernelOptions.autoReviewProbe`. Bootstrap registers the
+ * probe RPC only when the host supplies this capability (or `true`).
+ */
+export type AutoReviewProbeFn = (config: {
+  transport: "openai-chat" | "anthropic";
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  timeoutMs?: number;
+}) => Promise<AutoReviewProbeOutcome>;
+
 export interface AutoReviewProbePluginOptions {
   /** Settings store used to resolve stored config when the probe omits fields. */
   store: SettingsStore;
   /** Executes the wire probe; returns only the enum outcome. */
-  probe: (config: {
-    transport: "openai-chat" | "anthropic";
-    baseUrl: string;
-    model: string;
-    apiKey: string;
-    timeoutMs?: number;
-  }) => Promise<AutoReviewProbeOutcome>;
+  probe: AutoReviewProbeFn;
   localInstanceId?: string;
   getInstanceId?: () => string;
   /** Explicit test switch forwarded to settings validation. */

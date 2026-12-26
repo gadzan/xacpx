@@ -48,7 +48,7 @@ import {
 } from "./presets.js";
 import { McpPlugin } from "./plugins/mcp-plugin";
 import { channelStatusPlugin, type ChannelVerifyRequestInput } from "./plugins/channel-status-plugin";
-import { autoReviewPlugin } from "./plugins/auto-review-plugin";
+import { autoReviewPlugin, type AutoReviewProbeFn } from "./plugins/auto-review-plugin";
 import { AUTO_REVIEW_DIRECT_SETTINGS_KEY, toDirectAutoReviewConfig } from "./plugins/auto-review-settings";
 import { AcpAutoReviewer } from "../bridge/engine/runtime/auto-review-acp-reviewer";
 import { probeDirect } from "../bridge/engine/runtime/auto-review-direct";
@@ -194,6 +194,17 @@ export interface BootXacpxKernelOptions {
     enabled: boolean;
     accountId?: string;
   }) => Promise<ChannelSetEnabledResult>;
+  /**
+   * AUTO-013 R2: host-supplied Tier-2 auto-review probe capability, bound to
+   * this instance. Only when truthy does bootstrap register
+   * `plugin.auto_review.probe` (plugin namespace, never a CORE_RPC), so an
+   * isolated `bootXacpxKernel()` keeps the official 217 RPC snapshot exact
+   * (AUTO-001 §6.1; capability-shaped registration like IM-043/IM-051).
+   * `true` uses the built-in direct-HTTP probe; a function is the host's
+   * own wire probe. Omitted/false = no probe RPC is registered at all.
+   * The engine's Tier-2 delegate (`setAutoReviewHost`) is wired regardless.
+   */
+  autoReviewProbe?: boolean | AutoReviewProbeFn;
   /** Wave 29 idle auto-update seams; pass false to disable the poll loop + RPC. */
   autoUpdate?: false | true | {
     applyUpdate?: AutoUpdateServiceDeps["applyUpdate"];
@@ -1037,18 +1048,28 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           ...delegate,
           db: ctx.db as unknown as DbService,
         } as never);
-        await ctx.plugin(autoReviewPlugin, {
-          store: settings,
-          probe: async (config) => probeDirect({
-            enabled: true,
-            transport: config.transport,
-            baseUrl: config.baseUrl,
-            model: config.model,
-            apiKey: config.apiKey,
-            ...(config.timeoutMs !== undefined ? { timeoutMs: config.timeoutMs } : {}),
-          }),
-          getInstanceId: () => currentInstanceId,
-        });
+        // AUTO-013 R2: capability-shaped registration — the probe RPC is
+        // mounted only when the host explicitly supplies the capability
+        // (mirrors the adjacent `if (options.channelStatus)` gate), so
+        // default/isolated boots keep the official 217 RPC snapshot.
+        // The real daemon passes `autoReviewProbe: true` (src/main.ts).
+        if (options.autoReviewProbe) {
+          const probeFn: AutoReviewProbeFn = typeof options.autoReviewProbe === "function"
+            ? options.autoReviewProbe
+            : async (config) => probeDirect({
+                enabled: true,
+                transport: config.transport,
+                baseUrl: config.baseUrl,
+                model: config.model,
+                apiKey: config.apiKey,
+                ...(config.timeoutMs !== undefined ? { timeoutMs: config.timeoutMs } : {}),
+              });
+          await ctx.plugin(autoReviewPlugin, {
+            store: settings,
+            probe: probeFn,
+            getInstanceId: () => currentInstanceId,
+          });
+        }
       }
 
       if (options.channelStatus) {
