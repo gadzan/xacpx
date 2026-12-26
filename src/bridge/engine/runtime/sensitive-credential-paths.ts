@@ -106,7 +106,7 @@ export const SENSITIVE_CREDENTIAL_GLOB_PATTERNS = [
   "**/id_ecdsa",
   "**/id_dsa",
   "**/.xacpx/config.json",
-  "**/.xacpx/acp-sessions", 
+  "**/.xacpx/acp-sessions",
   "**/.xacpx/acp-sessions/**",
 ] as const;
 
