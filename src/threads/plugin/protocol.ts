@@ -99,6 +99,12 @@ export interface InteractionPayload {
    *  opened before this field existed), which is not the same as an explicit
    *  empty array. `cancel` is the client's own dismissal and is never here. */
   availableOutcomes?: OfferedPermissionOutcome[];
+  /** PR-2 Tier-2 review reason (<=240 chars, redacted); absent on non-auto cards. */
+  autoReviewReason?: string;
+  /** PR-2: Tier-2 unavailable and escalated to a human. */
+  autoReviewUnavailable?: true;
+  /** PR-2 unavailable sub-code for card/IM copy. */
+  autoReviewUnavailableReason?: "no_available_model" | "quota_exhausted" | "timeout" | "configuration_unavailable";
   /** Host-authoritative team member marker; suppresses ordinary member toasts. */
   teamMember?: boolean;
 }
@@ -112,6 +118,9 @@ export function toRpcInteraction(value: InteractionPayload): RpcInteraction {
     ...(value.turnId ? { turnId: value.turnId } : {}), ...(value.workItemId ? { workItemId: value.workItemId } : {}),
     kind: value.kind, status: value.status, prompt: value.prompt,
     ...(value.availableOutcomes ? { availableOutcomes: value.availableOutcomes } : {}),
+    ...(value.autoReviewReason ? { autoReviewReason: value.autoReviewReason } : {}),
+    ...(value.autoReviewUnavailable ? { autoReviewUnavailable: true as const } : {}),
+    ...(value.autoReviewUnavailableReason ? { autoReviewUnavailableReason: value.autoReviewUnavailableReason } : {}),
     ...(value.teamMember ? { teamMember: true } : {}),
     ...(value.answer !== undefined ? { answer: value.answer as never } : {}), createdAt: value.createdAt,
     ...(value.expiresAt ? { expiresAt: value.expiresAt } : {}),

@@ -22,6 +22,7 @@ import type { RemoteSessionTransport } from "../../remote-agent/remote-agent-con
 import { evaluateRemotePermission, type RemotePermissionPolicyConfig } from "../../remote-agent/remote-interaction-authority";
 import { buildInteractionElicitationRequest, isAgentInteractionQuestion, readInteractionOfferedOptions, readInteractionQuestionText } from "../../bridge/engine/runtime/agent-interaction-question";
 import type { RuntimePermissionInteractionRequest } from "../../permissions/permission-types";
+import { deriveRequesterAuthority } from "../../bridge/engine/runtime/auto-review-intent";
 import type { ResolvedSession, SessionTransport } from "../../transport/types";
 const PERMISSION_OUTCOMES = ["allow_once", "allow_always", "reject_once", "reject_always", "cancel"] as const;
 const OFFERED_PERMISSION_KINDS = ["allow_once", "allow_always", "reject_once", "reject_always"] as const;
@@ -818,6 +819,11 @@ export class TurnScheduler {
       String(permissionRequest.requestId ?? interactionId),
       permissionTimeout,
       redLine && offered ? offered.filter((kind) => kind !== "allow_always") : offered,
+      {
+        ...(permissionRequest.autoReviewReason ? { autoReviewReason: permissionRequest.autoReviewReason } : {}),
+        ...(permissionRequest.autoReviewUnavailable ? { autoReviewUnavailable: true as const } : {}),
+        ...(permissionRequest.autoReviewUnavailableReason ? { autoReviewUnavailableReason: permissionRequest.autoReviewUnavailableReason } : {}),
+      },
     );
     return { outcome: permissionOutcome(answer) };
   }
@@ -1003,6 +1009,15 @@ export class TurnScheduler {
           ...(media.length > 0 ? { media } : {}),
           ...(remoteExecution && normalizedTargetInstanceId ? { executionInstanceId: normalizedTargetInstanceId } : {}),
           interactionId: `${thread.id}:${foundTurn.id}:${work.id}`,
+          // PR-2: intent-projection identity + authority for Tier-2 review.
+          threadId: thread.id,
+          turnId: foundTurn.id,
+          requesterAuthority: deriveRequesterAuthority({
+            ...(typeof metadata.isOwner === "boolean" ? { isOwner: metadata.isOwner } : {}),
+            ...(typeof metadata.origin === "string" ? { origin: metadata.origin } : {}),
+            threadKind: thread.kind,
+          }),
+          requesterSource: thread.kind === "group" ? "group" : "direct",
           toolEventMode: "structured",
           toolEvents: true,
           text: typeof annotations.text === "string" ? annotations.text : typeof payload.text === "string" ? payload.text : "",
@@ -1030,7 +1045,11 @@ export class TurnScheduler {
       const info = this.contextFor(String(payload.logicalSessionId), typeof payload.interactionId === "string" ? payload.interactionId : undefined);
       if (!info) return typeof permission === "function" ? permission(payload) : { outcome: "reject_once" };
       const offered = offeredPermissionKinds(payload.availableOutcomes);
-      const answer = await this.openInteraction(info, "permission", String(payload.title ?? payload.kind ?? "Permission required"), String(payload.requestId ?? payload.interactionId ?? ""), permissionTimeout, offered);
+      const answer = await this.openInteraction(info, "permission", String(payload.title ?? payload.kind ?? "Permission required"), String(payload.requestId ?? payload.interactionId ?? ""), permissionTimeout, offered, {
+        ...(typeof payload.autoReviewReason === "string" ? { autoReviewReason: payload.autoReviewReason } : {}),
+        ...(payload.autoReviewUnavailable === true ? { autoReviewUnavailable: true as const } : {}),
+        ...(typeof payload.autoReviewUnavailableReason === "string" ? { autoReviewUnavailableReason: payload.autoReviewUnavailableReason as "no_available_model" | "quota_exhausted" | "timeout" | "configuration_unavailable" } : {}),
+      });
       return { outcome: permissionOutcome(answer) };
     };
     options.onElicitationRequest = async (payload: Record<string, unknown>) => {
@@ -1040,10 +1059,14 @@ export class TurnScheduler {
       return elicitationDecision(answer);
     };
   }
-  private openInteraction(info: ExecutionContext, kind: InteractionPayload["kind"], prompt: string, id: string, timeoutMs: number, availableOutcomes?: OfferedPermissionOutcome[]): Promise<unknown> {
+  private openInteraction(info: ExecutionContext, kind: InteractionPayload["kind"], prompt: string, id: string, timeoutMs: number, availableOutcomes?: OfferedPermissionOutcome[], autoReview?: { autoReviewReason?: string; autoReviewUnavailable?: true; autoReviewUnavailableReason?: "no_available_model" | "quota_exhausted" | "timeout" | "configuration_unavailable" }): Promise<unknown> {
     const payload = this.interactionPayload(info, {
       id: id && !this.pending.has(id) ? id : `${id || "in"}:${randomUUID()}`, kind, prompt,
       ...(availableOutcomes !== undefined ? { availableOutcomes } : {}),
+      // PR-2: Tier-2 metadata rides the interaction event (forward-only).
+      ...(autoReview?.autoReviewReason ? { autoReviewReason: autoReview.autoReviewReason } : {}),
+      ...(autoReview?.autoReviewUnavailable ? { autoReviewUnavailable: true as const } : {}),
+      ...(autoReview?.autoReviewUnavailableReason ? { autoReviewUnavailableReason: autoReview.autoReviewUnavailableReason } : {}),
     });
     this.options.db.transaction((db) => appendEvent(db, info.thread.id, {
       turnId: info.turn.id, workItemId: info.workItem.id, kind: "interaction", actor: "runtime", payload,

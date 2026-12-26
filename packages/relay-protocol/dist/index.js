@@ -353,7 +353,10 @@ var REMOTE_PERMISSION_PARAM_KEYS = {
   policyGeneration: true,
   workerGeneration: true,
   interactionId: true,
-  availableOutcomes: true
+  availableOutcomes: true,
+  autoReviewReason: true,
+  autoReviewUnavailable: true,
+  autoReviewUnavailableReason: true
 };
 var EVENT_KEYS = {
   type: true,
@@ -1030,6 +1033,9 @@ var interactionSchema = s.object({
   status: s.enum("open", "answered", "cancelled", "expired"),
   prompt: s.string().max(20000),
   availableOutcomes: s.array(offeredPermissionOutcomeSchema).max(4).optional(),
+  autoReviewReason: s.string().max(240).optional(),
+  autoReviewUnavailable: s.literal(true).optional(),
+  autoReviewUnavailableReason: s.enum("no_available_model", "quota_exhausted", "timeout", "configuration_unavailable").optional(),
   answer: s.json().optional(),
   teamMember: s.boolean().optional(),
   createdAt: timestampSchema,
@@ -1621,6 +1627,17 @@ var channelStatusSaveCredentialsRpc = defineRpc("plugin.channel_status.save_cred
   errorCode: channelSaveCredentialsErrorCodeSchema
 })));
 var channelSetEnabledErrorCodeSchema = s.enum("unsupported-channel", "channel-not-found", "invalid-account", "account-not-found", "not-configured", "invalid-config", "last-enabled-channel", "last-enabled-account", "write-failed");
+var autoReviewProbeRpc = defineRpc("plugin.auto_review.probe", "auto-review", s.object({
+  instanceId: s.string().max(200).optional(),
+  transport: s.enum("openai-chat", "anthropic").optional(),
+  baseUrl: s.string().max(2000).optional(),
+  model: s.string().max(500).optional(),
+  apiKey: s.string().max(2000).optional(),
+  timeoutMs: s.number().int().min(1000).max(30000).optional(),
+  allowLoopbackHttp: s.literal(true).optional()
+}), s.object({
+  outcome: s.enum("ok", "auth_failed", "network_error", "model_unavailable")
+}));
 var channelStatusSetEnabledRpc = defineRpc("plugin.channel_status.set_enabled", "channel-status", s.object({
   instanceId: s.string().max(200).optional(),
   type: s.string().min(1).max(100),
@@ -1774,6 +1791,7 @@ export {
   TERMINAL_REBASE_CHUNK_BYTES,
   WEB_SHELL_ASSET_REQUEST_TYPE,
   attemptSchema,
+  autoReviewProbeRpc,
   channelStatusCancelRpc,
   channelStatusListRpc,
   channelStatusSaveCredentialsRpc,

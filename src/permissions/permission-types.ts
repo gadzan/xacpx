@@ -72,4 +72,10 @@ export interface RuntimePermissionInteractionRequest {
   inferredKind?: string;
   /** Agent driving the remote turn, required by the elicitation broker. */
   agentName?: string;
+  /** PR-2 Tier-2 review reason (<=240 chars, redacted); shown on the human card. */
+  autoReviewReason?: string;
+  /** PR-2: Tier-2 was unavailable and this request escalated to a human. */
+  autoReviewUnavailable?: boolean;
+  /** PR-2 unavailable sub-code for card/IM copy (no_available_model etc.). */
+  autoReviewUnavailableReason?: "no_available_model" | "quota_exhausted" | "timeout" | "configuration_unavailable";
 }

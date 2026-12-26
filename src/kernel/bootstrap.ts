@@ -48,6 +48,10 @@ import {
 } from "./presets.js";
 import { McpPlugin } from "./plugins/mcp-plugin";
 import { channelStatusPlugin, type ChannelVerifyRequestInput } from "./plugins/channel-status-plugin";
+import { autoReviewPlugin, type AutoReviewProbeFn } from "./plugins/auto-review-plugin";
+import { AUTO_REVIEW_DIRECT_SETTINGS_KEY, toDirectAutoReviewConfig } from "./plugins/auto-review-settings";
+import { AcpAutoReviewer } from "../bridge/engine/runtime/auto-review-acp-reviewer";
+import { probeDirect } from "../bridge/engine/runtime/auto-review-direct";
 import { pluginMarket, type PluginMarketApi, type PluginMarketPluginOptions } from "./plugins/market-plugin";
 import { webShellPlugin, type WebShellPluginOptions } from "./plugins/web-shell-plugin";
 import type { WebShellService } from "../web-shell/web-shell.js";
@@ -190,6 +194,17 @@ export interface BootXacpxKernelOptions {
     enabled: boolean;
     accountId?: string;
   }) => Promise<ChannelSetEnabledResult>;
+  /**
+   * AUTO-013 R2: host-supplied Tier-2 auto-review probe capability, bound to
+   * this instance. Only when truthy does bootstrap register
+   * `plugin.auto_review.probe` (plugin namespace, never a CORE_RPC), so an
+   * isolated `bootXacpxKernel()` keeps the official 217 RPC snapshot exact
+   * (AUTO-001 §6.1; capability-shaped registration like IM-043/IM-051).
+   * `true` uses the built-in direct-HTTP probe; a function is the host's
+   * own wire probe. Omitted/false = no probe RPC is registered at all.
+   * The engine's Tier-2 delegate (`setAutoReviewHost`) is wired regardless.
+   */
+  autoReviewProbe?: boolean | AutoReviewProbeFn;
   /** Wave 29 idle auto-update seams; pass false to disable the poll loop + RPC. */
   autoUpdate?: false | true | {
     applyUpdate?: AutoUpdateServiceDeps["applyUpdate"];
@@ -1008,6 +1023,53 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           };
       if (marketOptions) {
         await ctx.plugin(pluginMarket, marketOptions);
+      }
+
+      // PR-2: wire the Tier-2 auto-review delegate into the engine when a
+      // direct config exists or the pooled ACP reviewer can be borrowed.
+      // The engine instance here is host-built (main.ts createEngine seam);
+      // attach via the optional setter when present, mirroring team tools.
+      {
+        const engine = ctx.runtimeEngine?.engine as unknown as {
+          setAutoReviewHost?: (host: NonNullable<import("../bridge/engine/runtime-engine").RuntimeEngineOptions["autoReview"]> & { db?: unknown }) => void;
+          options?: Record<string, unknown>;
+        } | undefined;
+        const acpReviewer = new AcpAutoReviewer({
+          engine: engine as never,
+        });
+        const delegate = {
+          getDirectConfig: async () => {
+            const stored = await settings.get("instance", currentInstanceId, AUTO_REVIEW_DIRECT_SETTINGS_KEY);
+            return toDirectAutoReviewConfig(stored);
+          },
+          acpReviewer,
+        };
+        if (engine) engine.setAutoReviewHost?.({
+          ...delegate,
+          db: ctx.db as unknown as DbService,
+        } as never);
+        // AUTO-013 R2: capability-shaped registration — the probe RPC is
+        // mounted only when the host explicitly supplies the capability
+        // (mirrors the adjacent `if (options.channelStatus)` gate), so
+        // default/isolated boots keep the official 217 RPC snapshot.
+        // The real daemon passes `autoReviewProbe: true` (src/main.ts).
+        if (options.autoReviewProbe) {
+          const probeFn: AutoReviewProbeFn = typeof options.autoReviewProbe === "function"
+            ? options.autoReviewProbe
+            : async (config) => probeDirect({
+                enabled: true,
+                transport: config.transport,
+                baseUrl: config.baseUrl,
+                model: config.model,
+                apiKey: config.apiKey,
+                ...(config.timeoutMs !== undefined ? { timeoutMs: config.timeoutMs } : {}),
+              });
+          await ctx.plugin(autoReviewPlugin, {
+            store: settings,
+            probe: probeFn,
+            getInstanceId: () => currentInstanceId,
+          });
+        }
       }
 
       if (options.channelStatus) {

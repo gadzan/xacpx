@@ -461,6 +461,14 @@ xacpx restart
 }
 ```
 
+### 自动审批直连评审器（`autoReview.direct`）
+
+`auto` 线程档位的 Tier-2 评审器可通过 HTTPS 直连用户配置的模型。经作用域设置存储（非 `config.json`）以实例作用域键 `autoReview.direct` 配置，通过 `settings.update` / `settings.get` 读写：
+
+- 存储形状：`{enabled, transport, baseUrl?, model?, apiKey?, timeoutMs?}`（`transport`：`"openai-chat"` | `"anthropic"`）。`baseUrl` 按传输方式给默认值且必须为 `https://`（明文 `http://` 仅限环回主机且开启显式主机测试开关）。`timeoutMs` 钳制到 `[1000, 30000]`（默认 `12000`）。未知键会被拒绝。
+- 读取视图：`settings.get` 永不返回 `apiKey`——该字段物理缺席，以 `hasApiKey: boolean` 代替。稀疏更新：空字符串/省略 `apiKey` 保留旧值，`null` / `clearApiKey: true` 清除，整体 `null` 恢复默认。错误永不回显密钥材料。
+- 插件命名空间 RPC `plugin.auto_review.probe` 仅返回连通性测试结果四态：`"ok"` | `"auth_failed"` | `"network_error"` | `"model_unavailable"`，永不返回上游响应体或凭据材料。
+
 ### Thread 策略
 
 群组路由与协作是 Thread 状态，不是全局配置：

@@ -113,6 +113,12 @@ export interface EngineSessionInput {
   permissionPolicy?: unknown;
   /** Per-thread permission gear; when `"auto"`, `permissionMode` is only the baseline tuple and Tier-1 classification arbitrates. */
   threadPermissionMode?: ThreadPermissionModeId;
+  /**
+   * PR-2: marks a pooled local ACP auto-review session. Such sessions are
+   * read-only reviewers only: forced `plan` gear, deny-all tool surface,
+   * no MCP, and never a Tier-2 recursion source.
+   */
+  autoReviewSession?: boolean;
   /** Daemon-declared persisted engine for this session (plan §48). */
   transportEngine?: "cli" | "runtime";
   /** Non-local execution target; local RuntimeEngine refuses it instead of spawning locally. */
@@ -142,6 +148,12 @@ export interface EnginePromptInput extends EngineSessionInput {
   toolEventMode?: ToolEventMode;
   media?: PromptMediaInput;
   interactionId?: string;
+  /** PR-2: daemon thread/turn identity for SQLite intent projection. */
+  threadId?: string;
+  turnId?: string;
+  /** PR-2 requester authority for Tier-2 (owner/guest/unknown). */
+  requesterAuthority?: "owner" | "guest" | "unknown";
+  requesterSource?: "direct" | "group";
 }
 
 export interface EngineCompactUsage {

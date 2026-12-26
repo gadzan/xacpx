@@ -260,6 +260,9 @@ export declare const interactionSchema: import("./schema.js").Schema<{
 } & {
     expiresAt?: string | undefined;
     availableOutcomes?: ("allow_once" | "allow_always" | "reject_once" | "reject_always")[] | undefined;
+    autoReviewReason?: string | undefined;
+    autoReviewUnavailable?: true | undefined;
+    autoReviewUnavailableReason?: "no_available_model" | "quota_exhausted" | "timeout" | "configuration_unavailable" | undefined;
     turnId?: string | undefined;
     workItemId?: string | undefined;
     answer?: import("./schema.js").JsonValue | undefined;

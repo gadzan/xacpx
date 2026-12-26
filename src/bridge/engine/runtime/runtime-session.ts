@@ -32,6 +32,15 @@ import {
 } from "./runtime-permission-decision";
 import { normalizeToolCallForAutoReview } from "../../../acp/auto-review-normalize";
 import { parseXacpxPermissionPolicy } from "./runtime-permission-policy";
+import {
+  buildAutoPermissionReviewPrompt,
+  preReviewGate,
+  type AutoReviewDecision,
+} from "./auto-review-reviewer";
+import { routeAutoReview } from "./auto-review-router";
+import { redactAndTruncate } from "./auto-review-redact";
+import { buildAutoReviewUserIntent } from "./auto-review-intent";
+import { AutoReviewUnavailableNotifier } from "./auto-review-notice";
 import type {
   RuntimeElicitationDecision,
   RuntimeSessionEnsureParams,
@@ -70,6 +79,12 @@ export interface RuntimeSessionHost {
   onSessionUpdate?(logicalSessionId: string, event: AcpRuntimeEvent): void;
   /** Host-owned Lead team-tools binding; read once when the ACP adapter is created. */
   getTeamToolsHost?(): TeamToolsHost | undefined;
+  /** PR-2: Tier-2 auto-review host (direct config + pooled ACP reviewer). */
+  getAutoReviewHost?(): import("../runtime-engine").RuntimeEngineOptions["autoReview"];
+  /** PR-2: hard-reject guard for pooled reviewer sessions (zero tools). */
+  guardAutoReviewerPermission?(logicalSessionId: string | undefined): "reject" | undefined;
+  /** PR-2: SQLite thread store for intent projection (daemon-wired). */
+  db?: import("../../../threads/db").DbService;
 }
 
 export class RuntimeSessionError extends RuntimeSessionRpcError {
@@ -113,6 +128,11 @@ interface RuntimeSessionState {
   ensureInFlight?: { identityKey: string; promise: Promise<void> };
   initFailed?: boolean;
   agentLeases?: RuntimeAgentLeaseStore;
+  /** PR-2: current prompt's intent-projection identity + authority. */
+  activeThreadId?: string;
+  activeTurnId?: string;
+  activeRequesterAuthority?: "owner" | "guest" | "unknown";
+  activeRequesterSource?: "direct" | "group";
 }
 
 function ensureIdentityKey(p: RuntimeSessionEnsureParams): string {
@@ -384,7 +404,9 @@ export class RuntimeSession {
       generation: () => this.state.workerGeneration,
       store: this.state.agentLeases,
     });
-    const teamToolsHost = this.host.getTeamToolsHost?.();
+    // PR-2: pooled reviewer sessions never receive team tools (zero-tool
+    // admission surface), regardless of the host binding.
+    const teamToolsHost = params.autoReviewSession ? undefined : this.host.getTeamToolsHost?.();
     this.state.adapter = createXacpxRuntimeAdapter({
       stateDir: params.stateDir,
       permissionMode: params.permissionMode,
@@ -441,6 +463,12 @@ export class RuntimeSession {
     const offered = readOfferedPermissionOptions(req.raw);
     const snapshot = this.state.permissionSnapshot;
     if (!snapshot) return toUpstreamPermissionDecision("reject_once", offered);
+    // PR-2 recursion/zero-tool guard: a pooled reviewer session's own
+    // permission requests are always rejected before any resolver logic.
+    if (this.state.ensureParams?.autoReviewSession) {
+      this.host.guardAutoReviewerPermission?.(this.state.ensureParams.logicalSessionId);
+      return toUpstreamPermissionDecision("reject_once", offered);
+    }
 
     const generationsAtEntry = {
       reviewContext: this.state.reviewContextGeneration,
@@ -456,8 +484,14 @@ export class RuntimeSession {
       return undefined;
     };
     let evaluated: EvaluatedPermissionDecision;
+    // PR-2 Tier-2 outcome carried into the human-card payload below.
+    let tier2: { reason?: string; unavailableReason?: AutoReviewDecision["unavailableReason"] } | undefined;
     try {
-      if (snapshot.threadPermissionMode === "auto") {
+      // AUTO-009 P3 closed: normalization (realpath IO) runs only inside
+      // the double gate (gear auto + approve-reads baseline), exactly the
+      // condition the resolver checks before consulting Tier-1.
+      const autoGate = snapshot.threadPermissionMode === "auto" && snapshot.permissionMode === "approve-reads";
+      if (autoGate) {
         const cwd = this.state.ensureParams?.cwd ?? "";
         const roots = cwd ? [cwd] : [];
         const normalize = () => normalizeToolCallForAutoReview(
@@ -493,10 +527,48 @@ export class RuntimeSession {
     }
     if (evaluated.outcome === "allow_once") return toUpstreamPermissionDecision("allow_once", offered);
     if (evaluated.outcome === "reject_once") return toUpstreamPermissionDecision("reject_once", offered);
-    // `needs_auto_review` (gray zone under `auto`): the Tier-2 delegate
-    // arrives in PR-2. Until then it fails closed into the human channel
-    // below — or rejects when no interactive route exists. Never a
-    // silent allow, never an auto-retry of the same request.
+    // PR-2 Tier-2: gray-zone (`needs_auto_review`) actions run the dual-route
+    // reviewer with four freshness checks (AUTO-001 §7). An expired allow
+    // NEVER takes effect; a semantic move triggers exactly one re-review,
+    // a second move or a stop escalates/rejects fail-closed.
+    if (evaluated.outcome === "needs_auto_review") {
+      const cwd = this.state.ensureParams?.cwd ?? "";
+      const roots = cwd ? [cwd] : [];
+      let action = evaluated.action;
+      let decision = await this.runTier2Review(action, roots, ctx.signal);
+      // Checkpoints 1-2 (pre-send recheck happened inside runTier2Review
+      // via generation captures) and 3 (post-return stale check):
+      if (decision && staleKindAfter() === "context") {
+        // Semantic move during review: discard and re-review exactly once
+        // against a re-normalized action (checkpoint 2 retry bound).
+        action = normalizeToolCallForAutoReview(
+          { raw: (req as { raw?: unknown }).raw, inferredKind: (req as { inferredKind?: unknown }).inferredKind as string | undefined },
+          { cwd, workspaceRoots: roots, writableRoots: roots, deviceHosted: false },
+        );
+        decision = await this.runTier2Review(action, roots, ctx.signal);
+        if (decision && staleKindAfter() !== undefined) decision = null;
+      }
+      if (staleKindAfter() === "stop" || ctx.signal.aborted) {
+        return toUpstreamPermissionDecision("reject_once", offered);
+      }
+      if (decision) {
+        if (decision.verdict === "allow") return toUpstreamPermissionDecision("allow_once", offered);
+        if (decision.verdict === "block") {
+          // Checkpoint 4: the reason still belongs to the current context
+          // (generations verified above); feed it back, never escalate.
+          return this.blockWithReason(decision.reason, offered);
+        }
+        // ask (incl. unavailable): fall through to the human card with
+        // the three metadata keys attached below.
+        tier2 = {
+          ...(decision.reason ? { reason: redactAndTruncate(decision.reason, 240) } : {}),
+          ...(decision.unavailableReason ? { unavailableReason: decision.unavailableReason } : {}),
+        };
+        if (decision.unavailable) this.noteAutoReviewUnavailable(decision.unavailableReason);
+      }
+      // decision === null (no delegate / intent unavailable / second move):
+      // fail closed into the human channel below (or reject when absent).
+    }
     if (ctx.signal.aborted) return toUpstreamPermissionDecision("reject_once", offered);
 
     const activeInteractionId = this.state.activeInteractionId;
@@ -544,6 +616,8 @@ export class RuntimeSession {
       workerGeneration: this.state.workerGeneration,
       interactionId: activeInteractionId,
       availableOutcomes,
+      ...(tier2?.reason ? { autoReviewReason: tier2.reason } : {}),
+      ...(tier2?.unavailableReason ? { autoReviewUnavailable: true, autoReviewUnavailableReason: tier2.unavailableReason } : {}),
     };
     const controller = new AbortController();
     const merged = AbortSignal.any([ctx.signal, controller.signal]);
@@ -572,6 +646,100 @@ export class RuntimeSession {
     } finally {
       this.state.pendingPermissions.delete(requestId);
     }
+  }
+
+  /**
+   * PR-2 Tier-2 execution: evidence gate -> intent projection -> prompt ->
+   * dual-route. Returns null when no delegate is wired or no trustworthy
+   * intent exists (caller then fails closed to a human / reject). The
+   * review runs on the caller's signal; stale-abort is checked by the
+   * caller at each checkpoint, so a late allow can never take effect.
+   */
+  private async runTier2Review(
+    action: import("./runtime-permission-classifier").ReviewableAction,
+    roots: readonly string[],
+    signal: AbortSignal,
+  ): Promise<AutoReviewDecision | null> {
+    const host = this.host.getAutoReviewHost?.();
+    if (!host) return null;
+    // Evidence/size gate first: never sent to a model (block/ask directly).
+    const gated = preReviewGate(action);
+    if (gated) return gated;
+    const threadId = this.state.activeThreadId;
+    const turnId = this.state.activeTurnId;
+    if (!threadId || !turnId) return null;
+    const db = (this.host as { db?: import("../../../threads/db").DbService }).db;
+    if (!db) return null;
+    let intent: Awaited<ReturnType<typeof buildAutoReviewUserIntent>>;
+    try {
+      intent = buildAutoReviewUserIntent(db, { threadId, turnId });
+    } catch {
+      return null;
+    }
+    if (!intent) return null;
+    const cwd = this.state.ensureParams?.cwd ?? "";
+    const prompt = buildAutoPermissionReviewPrompt({
+      userIntent: intent,
+      action,
+      workspaceRoots: roots,
+      writableRoots: roots,
+      platform: process.platform,
+      authorizationContext: {
+        requesterAuthority: this.state.activeRequesterAuthority ?? "unknown",
+        source: this.state.activeRequesterSource ?? "direct",
+      },
+    });
+    let directConfig: import("./auto-review-direct").DirectAutoReviewConfig | undefined;
+    try {
+      directConfig = await host.getDirectConfig();
+    } catch {
+      directConfig = undefined;
+    }
+    const agent = this.state.ensureParams?.agent ?? "codex";
+    const acpReviewer = host.acpReviewer?.portFor(agent, cwd);
+    const outcome = await routeAutoReview(prompt, signal, {
+      ...(directConfig ? { directConfig } : {}),
+      ...(acpReviewer ? { acpReviewer } : {}),
+      ...(host.deps ?? {}),
+    });
+    return outcome.decision;
+  }
+
+  /**
+   * Feed a Tier-2 block back to the agent as reject_once. The ACP wire
+   * carries only the outcome kind; the (redacted, <=240 char) reason rides
+   * the session-update observer so hosts/logs can surface it without ever
+   * widening the decision itself.
+   */
+  private blockWithReason(
+    reason: string | undefined,
+    offered: readonly import("./runtime-permission-decision").OfferedPermissionOption[],
+  ): XacpxPermissionDecision {
+    const safe = reason ? redactAndTruncate(reason, 240) : undefined;
+    if (safe) {
+      try {
+        this.host.onSessionUpdate?.(this.ref.logicalSessionId, {
+          type: "status",
+          tag: "auto-review-blocked",
+          text: safe,
+        } as never);
+      } catch { /* observability never changes the decision */ }
+    }
+    return toUpstreamPermissionDecision("reject_once", offered);
+  }
+
+  /** PR-2: sent-once-per-thread+turn unavailability notifier (host-observed). */
+  private readonly autoReviewNotifier = new AutoReviewUnavailableNotifier((_scope, reason) => {
+    this.host.onSessionUpdate?.(this.ref.logicalSessionId, {
+      type: "status",
+      tag: "auto-review-unavailable",
+      text: reason,
+    } as never);
+  });
+
+  private noteAutoReviewUnavailable(reason: AutoReviewDecision["unavailableReason"]): void {
+    const scope = `${this.state.activeThreadId ?? "unknown"}:${this.state.activeTurnId ?? "unknown"}`;
+    this.autoReviewNotifier.notify(scope, reason ?? "no_available_model");
   }
 
   private async answerInteractionQuestion(
@@ -674,6 +842,11 @@ export class RuntimeSession {
     const requestingAgentName = params.requestingAgentName;
     if (interactionId) this.state.activeInteractionId = interactionId;
     if (requestingAgentName) this.state.activeRequestingAgentName = requestingAgentName;
+    // PR-2: remember this prompt's intent identity for Tier-2 projection.
+    this.state.activeThreadId = params.threadId;
+    this.state.activeTurnId = params.turnId;
+    this.state.activeRequesterAuthority = params.requesterAuthority;
+    this.state.activeRequesterSource = params.requesterSource;
     try {
       await turn.promptStarted;
       let finalText = "";
@@ -685,7 +858,13 @@ export class RuntimeSession {
       return { result: result as XacpxTurnResult, finalText };
     } finally {
       if (this.state.activeTurn === turn) this.state.activeTurn = undefined;
-      if (this.state.activePromptRequestId === requestId) this.state.activePromptRequestId = undefined;
+      if (this.state.activePromptRequestId === requestId) {
+        this.state.activePromptRequestId = undefined;
+        this.state.activeThreadId = undefined;
+        this.state.activeTurnId = undefined;
+        this.state.activeRequesterAuthority = undefined;
+        this.state.activeRequesterSource = undefined;
+      }
       if (interactionId && this.state.activeInteractionId === interactionId) this.state.activeInteractionId = undefined;
       if (requestingAgentName && this.state.activeRequestingAgentName === requestingAgentName) {
         this.state.activeRequestingAgentName = undefined;

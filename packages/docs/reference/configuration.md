@@ -459,6 +459,14 @@ The old `/later` configuration and the `orchestration` limits are gone from the 
 }
 ```
 
+### Automatic-approval direct reviewer (`autoReview.direct`)
+
+The `auto` thread gear's Tier-2 reviewer can call a user-configured model directly over HTTPS. Configure it through the scoped settings store (not `config.json`) under the instance-scoped key `autoReview.direct` via `settings.update` / `settings.get`:
+
+- Stored shape: `{enabled, transport, baseUrl?, model?, apiKey?, timeoutMs?}` (`transport`: `"openai-chat"` | `"anthropic"`). `baseUrl` defaults per transport and must be `https://` (plain `http://` only for loopback with an explicit host test switch). `timeoutMs` clamps to `[1000, 30000]` (default `12000`). Unknown keys are rejected.
+- Read view: `settings.get` never returns `apiKey` — it is physically absent, replaced by `hasApiKey: boolean`. Sparse updates: empty/omitted `apiKey` keeps the previous key, `null` / `clearApiKey: true` clears it, a `null` overall value restores defaults. Errors never echo key material.
+- The plugin-namespace RPC `plugin.auto_review.probe` returns exactly `"ok"` | `"auth_failed"` | `"network_error"` | `"model_unavailable"` for a connectivity test; it never returns upstream bodies or credentials.
+
 ### Thread policy
 
 Group routing and collaboration are Thread state, not global config:
