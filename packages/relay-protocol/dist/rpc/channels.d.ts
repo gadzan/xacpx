@@ -129,7 +129,7 @@ export declare const channelStatusVerifyRpc: import("./definitions.js").RpcDefin
 }>, import("./schema.js").Schema<{
     type: string;
     accountId: string | null;
-    outcome: "unsupported" | "disabled" | "cancelled" | "verified" | "auth_rejected" | "timeout" | "network_unreachable" | "not_configured" | "account_required";
+    outcome: "unsupported" | "disabled" | "cancelled" | "timeout" | "verified" | "auth_rejected" | "network_unreachable" | "not_configured" | "account_required";
 } & {
     verifiedAt?: number | undefined;
     errorCode?: string | undefined;
@@ -245,6 +245,26 @@ export type ChannelSetEnabledResult = {
     ok: false;
     errorCode: ChannelSetEnabledErrorCode;
 };
+/**
+ * PR-2 connectivity self-check for the direct auto-review model
+ * (`plugin.auto_review.probe`). Plugin namespace — deliberately NOT a
+ * CORE_RPC. The request may carry unsaved form values (baseUrl/model and,
+ * for a first-save test, an apiKey) so what the settings page tests is
+ * what it would save; the response is only the four-state outcome, never
+ * any credential material or upstream body text.
+ */
+export type AutoReviewProbeOutcome = "ok" | "auth_failed" | "network_error" | "model_unavailable";
+export declare const autoReviewProbeRpc: import("./definitions.js").RpcDefinition<import("./schema.js").Schema<{} & {
+    model?: string | undefined;
+    instanceId?: string | undefined;
+    transport?: "openai-chat" | "anthropic" | undefined;
+    baseUrl?: string | undefined;
+    apiKey?: string | undefined;
+    timeoutMs?: number | undefined;
+    allowLoopbackHttp?: true | undefined;
+}>, import("./schema.js").Schema<{
+    outcome: "ok" | "auth_failed" | "network_error" | "model_unavailable";
+} & {}>>;
 export declare const channelStatusSetEnabledRpc: import("./definitions.js").RpcDefinition<import("./schema.js").Schema<{
     type: string;
     enabled: boolean;

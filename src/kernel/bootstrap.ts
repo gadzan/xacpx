@@ -48,6 +48,10 @@ import {
 } from "./presets.js";
 import { McpPlugin } from "./plugins/mcp-plugin";
 import { channelStatusPlugin, type ChannelVerifyRequestInput } from "./plugins/channel-status-plugin";
+import { autoReviewPlugin } from "./plugins/auto-review-plugin";
+import { AUTO_REVIEW_DIRECT_SETTINGS_KEY, toDirectAutoReviewConfig } from "./plugins/auto-review-settings";
+import { AcpAutoReviewer } from "../bridge/engine/runtime/auto-review-acp-reviewer";
+import { probeDirect } from "../bridge/engine/runtime/auto-review-direct";
 import { pluginMarket, type PluginMarketApi, type PluginMarketPluginOptions } from "./plugins/market-plugin";
 import { webShellPlugin, type WebShellPluginOptions } from "./plugins/web-shell-plugin";
 import type { WebShellService } from "../web-shell/web-shell.js";
@@ -1008,6 +1012,43 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           };
       if (marketOptions) {
         await ctx.plugin(pluginMarket, marketOptions);
+      }
+
+      // PR-2: wire the Tier-2 auto-review delegate into the engine when a
+      // direct config exists or the pooled ACP reviewer can be borrowed.
+      // The engine instance here is host-built (main.ts createEngine seam);
+      // attach via the optional setter when present, mirroring team tools.
+      {
+        const engine = ctx.runtimeEngine?.engine as unknown as {
+          setAutoReviewHost?: (host: NonNullable<import("../bridge/engine/runtime-engine").RuntimeEngineOptions["autoReview"]> & { db?: unknown }) => void;
+          options?: Record<string, unknown>;
+        } | undefined;
+        const acpReviewer = new AcpAutoReviewer({
+          engine: engine as never,
+        });
+        const delegate = {
+          getDirectConfig: async () => {
+            const stored = await settings.get("instance", currentInstanceId, AUTO_REVIEW_DIRECT_SETTINGS_KEY);
+            return toDirectAutoReviewConfig(stored);
+          },
+          acpReviewer,
+        };
+        if (engine) engine.setAutoReviewHost?.({
+          ...delegate,
+          db: ctx.db as unknown as DbService,
+        } as never);
+        await ctx.plugin(autoReviewPlugin, {
+          store: settings,
+          probe: async (config) => probeDirect({
+            enabled: true,
+            transport: config.transport,
+            baseUrl: config.baseUrl,
+            model: config.model,
+            apiKey: config.apiKey,
+            ...(config.timeoutMs !== undefined ? { timeoutMs: config.timeoutMs } : {}),
+          }),
+          getInstanceId: () => currentInstanceId,
+        });
       }
 
       if (options.channelStatus) {

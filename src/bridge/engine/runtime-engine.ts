@@ -410,6 +410,20 @@ export interface RuntimeEngineOptions {
   elicitationInteractionCapable?: boolean;
   /** Host-side elicitation watchdog in ms. Defaults to 305_000. */
   elicitationRequestTimeoutMs?: number;
+  /**
+   * PR-2 Tier-2 auto-review delegate host. Supplied by bootstrap when a
+   * direct config exists or the pooled ACP reviewer can be borrowed;
+   * absent keeps PR-1 behavior (gray zone fails closed to a human).
+   * `getDirectConfig` is read per review so settings edits apply live.
+   */
+  autoReview?: {
+    getDirectConfig: () => Promise<import("./runtime/auto-review-direct").DirectAutoReviewConfig | undefined>;
+    acpReviewer?: import("./runtime/auto-review-acp-reviewer").AcpAutoReviewer;
+    /** Test seams forwarded to the router (fetch/sleep/now). */
+    deps?: Partial<import("./runtime/auto-review-router").AutoReviewRouteDeps>;
+  };
+  /** PR-2: SQLite thread store for intent projection (daemon-wired). */
+  autoReviewDb?: import("../../threads/db").DbService;
 }
 
 /**
@@ -723,12 +737,24 @@ export class RuntimeEngine implements RuntimeEngineContract {
   private readonly setupCommandsRead = new WeakSet<RuntimeSession>();
 
   constructor(private readonly options: RuntimeEngineOptions) {
+    const engineClosure = this;
     this.idleTtlMs = options.idleTtlMs ?? (options.queueOwnerTtlSeconds !== undefined ? options.queueOwnerTtlSeconds * 1000 : 60_000);
     this.teamToolsHost = options.teamToolsHost;
     this.manager = new RuntimeSessionPool({
       resolvePermissionRequest: (payload) => this.handlePermissionRequest(payload),
       resolveElicitationRequest: (payload, signal) => this.handleElicitationRequest(payload, signal),
       getTeamToolsHost: () => this.teamToolsHost,
+      // PR-2: reviewer sessions never receive team tools; the session host
+      // can also hard-reject their permission requests (zero-tool surface).
+      guardAutoReviewerPermission: (logicalSessionId) =>
+        this.options.autoReview?.acpReviewer?.guardPermission(logicalSessionId),
+      getAutoReviewHost: () => this.options.autoReview,
+      // The store may be attached after construction (bootstrap
+      // `setAutoReviewHost`): resolve it through the engine closure at
+      // session-creation time, never a stale copy. `instanceof` keeps the
+      // fake engines in unit tests (which never mount the real pool)
+      // untouched, and a missing store simply disables intent projection.
+      get db() { return engineClosure.options.autoReviewDb; },
       onSessionUpdate: (logicalSessionId, event) => {
         if (event.type !== "status" || !("availableCommands" in event) || !event.availableCommands) return;
         const input = this.sessionCatalog.get(logicalSessionId);
@@ -761,6 +787,18 @@ export class RuntimeEngine implements RuntimeEngineContract {
   setOnAgentCommands(handler: RuntimeEngineOptions["onAgentCommands"]): void {
     if (!handler || this.options.onAgentCommands) return;
     this.options.onAgentCommands = handler;
+  }
+
+  /** PR-2: attach the Tier-2 delegate after construction (bootstrap wiring
+   *  seam for engines built before the kernel exists). A construction-time
+   *  delegate always wins; this setter only fills an absent slot. The
+   *  SQLite store arrives separately and may be refreshed freely. */
+  setAutoReviewHost(host: NonNullable<RuntimeEngineOptions["autoReview"]> & { db?: import("../../threads/db").DbService }): void {
+    if (!this.options.autoReview) {
+      const { db: _db, ...delegate } = host;
+      this.options.autoReview = delegate;
+    }
+    if (host.db) this.options.autoReviewDb = host.db;
   }
 
   /** Explicit service lifecycle: construction is inert until start(). */
@@ -921,6 +959,11 @@ export class RuntimeEngine implements RuntimeEngineContract {
           ...(attachments.length > 0 ? { attachments } : {}),
           ...(options.interactionId ? { interactionId: options.interactionId } : {}),
           ...(requestingAgentName ? { requestingAgentName } : {}),
+          ...((input as import("./runtime-engine-contract").EnginePromptInput).threadId ? { threadId: (input as import("./runtime-engine-contract").EnginePromptInput).threadId } : {}),
+          ...((input as import("./runtime-engine-contract").EnginePromptInput).turnId ? { turnId: (input as import("./runtime-engine-contract").EnginePromptInput).turnId } : {}),
+          ...((input as import("./runtime-engine-contract").EnginePromptInput).requesterAuthority ? { requesterAuthority: (input as import("./runtime-engine-contract").EnginePromptInput).requesterAuthority } : {}),
+          ...((input as import("./runtime-engine-contract").EnginePromptInput).requesterSource ? { requesterSource: (input as import("./runtime-engine-contract").EnginePromptInput).requesterSource } : {}),
+          ...(input.autoReviewSession ? { autoReviewSession: true } : {}),
         },
         {
           onEvent: (payload) => {
@@ -1750,6 +1793,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
       permissionMode: effectivePermissionMode,
       ...(effectivePermissionPolicy !== undefined ? { permissionPolicy: effectivePermissionPolicy } : {}),
       ...(input.threadPermissionMode ? { threadPermissionMode: input.threadPermissionMode } : {}),
+      ...(input.autoReviewSession ? { autoReviewSession: true } : {}),
       ...(overrideValue !== undefined ? { agentOverrides: { [runtimeAgentName]: overrideValue } } : {}),
       ...(this.options.nonInteractivePermissions ? { nonInteractivePermissions: this.options.nonInteractivePermissions } : {}),
       ...(options?.resumeSessionId ? { resumeSessionId: options.resumeSessionId } : {}),

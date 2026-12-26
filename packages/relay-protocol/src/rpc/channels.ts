@@ -349,6 +349,34 @@ const channelSetEnabledErrorCodeSchema = s.enum(
   "write-failed",
 );
 
+/**
+ * PR-2 connectivity self-check for the direct auto-review model
+ * (`plugin.auto_review.probe`). Plugin namespace — deliberately NOT a
+ * CORE_RPC. The request may carry unsaved form values (baseUrl/model and,
+ * for a first-save test, an apiKey) so what the settings page tests is
+ * what it would save; the response is only the four-state outcome, never
+ * any credential material or upstream body text.
+ */
+export type AutoReviewProbeOutcome = "ok" | "auth_failed" | "network_error" | "model_unavailable";
+
+export const autoReviewProbeRpc = defineRpc(
+  "plugin.auto_review.probe",
+  "auto-review",
+  s.object({
+    instanceId: s.string().max(200).optional(),
+    transport: s.enum("openai-chat", "anthropic").optional(),
+    baseUrl: s.string().max(2000).optional(),
+    model: s.string().max(500).optional(),
+    apiKey: s.string().max(2000).optional(),
+    timeoutMs: s.number().int().min(1000).max(30000).optional(),
+    /** Explicit test switch: allow http loopback endpoints (settings validation). */
+    allowLoopbackHttp: s.literal(true).optional(),
+  }),
+  s.object({
+    outcome: s.enum("ok", "auth_failed", "network_error", "model_unavailable"),
+  }),
+);
+
 export const channelStatusSetEnabledRpc = defineRpc(
   "plugin.channel_status.set_enabled",
   "channel-status",

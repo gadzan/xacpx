@@ -825,6 +825,15 @@ The following configuration is enough to start normally:
 
 ---
 
+## Automatic-approval direct reviewer (`autoReview.direct` settings key)
+
+The `auto` thread gear's Tier-2 reviewer can call a user-configured model directly over HTTPS. It is configured through the scoped settings store (not `config.json`) under the instance-scoped key `autoReview.direct`, written with `settings.update` and read with `settings.get`:
+
+- Stored shape: `{enabled, transport, baseUrl?, model?, apiKey?, timeoutMs?}` where `transport` is `"openai-chat"` or `"anthropic"`. `baseUrl` defaults per transport (`https://api.openai.com` / `https://api.anthropic.com`) and must use `https://` (plain `http://` is accepted only for loopback hosts when an explicit host test switch is on). `timeoutMs` is clamped to `[1000, 30000]` (default `12000`). Unknown keys are rejected.
+- Read view: `settings.get` never returns `apiKey` — the field is physically absent and replaced by `hasApiKey: boolean` (a full-record read replaces the nested value with the same view). The stored value does carry the key on this host so sparse updates can keep it: an empty string or an omitted `apiKey` keeps the previous key, `apiKey: null` or `clearApiKey: true` clears it, and a `null` overall value restores defaults. Errors never echo key material.
+- Runnable only when `enabled` is true and both `model` and `apiKey` are present; otherwise Tier-2 falls back to the pooled local ACP read-only reviewer, then to a human confirmation.
+- Connectivity check: the plugin-namespace RPC `plugin.auto_review.probe` (not a core RPC) resolves stored + request values sparsely and returns exactly one outcome: `"ok"`, `"auth_failed"`, `"network_error"`, or `"model_unavailable"`. It never returns upstream bodies or credential material.
+
 ## Changing configuration
 
 Edit `config.json` and restart the daemon, or use the Web workbench **Settings** panel. Settings are stored as scoped key/value pairs through `settings.get` and `settings.update`; instance-scoped writes require `instanceId`. Conversation, member, policy, and workspace settings are changed through Thread RPCs, not this file.

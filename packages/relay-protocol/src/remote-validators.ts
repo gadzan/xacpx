@@ -70,6 +70,10 @@ const REMOTE_PERMISSION_PARAM_KEYS = {
   workerGeneration: true,
   interactionId: true,
   availableOutcomes: true,
+  // PR-2 Tier-2 metadata keys (values bounded at the RPC schema layer).
+  autoReviewReason: true,
+  autoReviewUnavailable: true,
+  autoReviewUnavailableReason: true,
 } as const;
 const EVENT_KEYS = {
   type: true, text: true, toolCallId: true, toolName: true, machineToolName: true,

@@ -2,6 +2,11 @@ import { CORE_RPCS, RpcError, type JsonValue } from "@ganglion/xacpx-relay-proto
 
 import type { KernelPlugin } from "./shared.js";
 import { assertLocalInstance } from "./shared.js";
+import {
+  AUTO_REVIEW_DIRECT_SETTINGS_KEY,
+  mergeDirectAutoReviewUpdate,
+  toDirectAutoReviewConfigView,
+} from "./auto-review-settings.js";
 
 export type SettingsScope = "user" | "instance";
 
@@ -20,6 +25,8 @@ export interface SettingsStore {
 export interface SettingsPluginOptions {
   localInstanceId?: string;
   store?: SettingsStore;
+  /** Explicit test switch: permit http loopback autoReview.direct base URLs. */
+  allowLoopbackHttp?: boolean;
 }
 
 interface StoredValue {
@@ -61,13 +68,57 @@ function memoryStore(): SettingsStore {
 export const settingsPlugin: KernelPlugin<SettingsPluginOptions> = (ctx, options = {}) => {
   const store = options.store ?? memoryStore();
 
+  const isDirectKey = (scope: SettingsScope, key: string | undefined): boolean =>
+    scope === "instance" && key === AUTO_REVIEW_DIRECT_SETTINGS_KEY;
+
   ctx.rpc.register(CORE_RPCS["settings.get"], async (input) => {
     assertLocalInstance(input.instanceId, options.localInstanceId);
-    return { value: await store.get(input.scope, input.instanceId, input.key) as JsonValue };
+    const raw = await store.get(input.scope, input.instanceId, input.key);
+    // Read redaction applies at ANY scope for this reserved key: the stored
+    // shape carries a write-only credential and must never echo, even if a
+    // caller persisted it under the user scope by mistake.
+    if (input.key === AUTO_REVIEW_DIRECT_SETTINGS_KEY) {
+      // PR-2: the read view physically excludes apiKey (hasApiKey only).
+      return { value: toDirectAutoReviewConfigView(raw) as unknown as JsonValue };
+    }
+    if (input.key === undefined && raw && typeof raw === "object" && !Array.isArray(raw)) {
+      const all = { ...(raw as Record<string, unknown>) };
+      if (AUTO_REVIEW_DIRECT_SETTINGS_KEY in all) {
+        all[AUTO_REVIEW_DIRECT_SETTINGS_KEY] = toDirectAutoReviewConfigView(all[AUTO_REVIEW_DIRECT_SETTINGS_KEY]);
+      }
+      return { value: all as JsonValue };
+    }
+    return { value: raw as JsonValue };
   });
 
   ctx.rpc.register(CORE_RPCS["settings.update"], async (input) => {
     assertLocalInstance(input.instanceId, options.localInstanceId);
+    if (isDirectKey(input.scope, input.key)) {
+      const previous = await store.get(input.scope, input.instanceId, input.key);
+      const merged = mergeDirectAutoReviewUpdate(previous, input.value, {
+        allowLoopbackHttp: options.allowLoopbackHttp === true,
+      });
+      if (merged === null) {
+        // Restore defaults: clear the key (store the disabled empty shape
+        // so revision semantics stay uniform; no secret material remains).
+        return {
+          revision: await store.update(
+            input.scope, input.instanceId, input.key,
+            { enabled: false, transport: "openai-chat" },
+            input.expectedRevision,
+          ),
+        };
+      }
+      return {
+        revision: await store.update(
+          input.scope,
+          input.instanceId,
+          input.key,
+          merged,
+          input.expectedRevision,
+        ),
+      };
+    }
     return {
       revision: await store.update(
         input.scope,

@@ -254,6 +254,12 @@ export const interactionSchema = s.object({
    *  predate this field (and question interactions) stay readable; absent is
    *  "unknown", never "offers nothing". */
   availableOutcomes: s.array(offeredPermissionOutcomeSchema).max(4).optional(),
+  /** PR-2 Tier-2 review reason (<=240 chars, redacted). Optional for wire compat. */
+  autoReviewReason: s.string().max(240).optional(),
+  /** PR-2: Tier-2 unavailable escalation marker. */
+  autoReviewUnavailable: s.literal(true).optional(),
+  /** PR-2 unavailable sub-code. */
+  autoReviewUnavailableReason: s.enum("no_available_model", "quota_exhausted", "timeout", "configuration_unavailable").optional(),
   answer: s.json().optional(),
   /** Host-authoritative marker: this interaction belongs to a team member thread. */
   teamMember: s.boolean().optional(),

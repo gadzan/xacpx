@@ -66,6 +66,15 @@ export const permission = {
   statusTitleAutoStatus: "Current non-interactive policy:",
   statusTitleModeUpdated: "Permission mode updated:",
   statusTitleAutoUpdated: "Non-interactive policy updated:",
+
+  // auto-review-notice — Tier-2 unavailability copy (AUTO-002 §6)
+  autoReviewUnavailableQuota: "An automatic review provider has exhausted its quota. Check its usage or billing, or customize an auxiliary model in Settings on the computer running the Agent. Actions that need review still require your confirmation.",
+  autoReviewUnavailableNoModel: "No automatic review model is available. Enable an available model on the computer running the Agent, or customize an auxiliary model in Settings. Actions that need review still require your confirmation.",
+  autoReviewUnavailableTimeout: "Auto-review didn't finish. Confirm whether to allow this action.",
+  autoReviewUnavailableConfig: "Auto-review configuration is unavailable. Confirm whether to allow this action.",
+  autoReviewUnavailableWeixin: "Auto-review is currently unavailable, so actions that need review now need your confirmation. Personal WeChat sessions may not support Full access. Confirm this action directly only if a request is pending and you want to allow it.",
+  autoReviewFullAccessHint: "Switch to Full access to skip these prompts, but that mode is higher risk.",
+  autoReviewImAskPrefix: "Auto-review needs your decision",
 };
 
 export const router = {

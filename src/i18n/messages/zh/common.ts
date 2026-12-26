@@ -64,6 +64,15 @@ export const permission = {
   statusTitleAutoStatus: "当前非交互策略：",
   statusTitleModeUpdated: "权限模式已更新：",
   statusTitleAutoUpdated: "非交互策略已更新：",
+
+  // auto-review-notice — Tier-2 不可用文案（AUTO-002 §6）
+  autoReviewUnavailableQuota: "自动审批模型的配额已耗尽。在运行 Agent 的电脑上检查用量或计费，或在设置中自定义辅助模型。需要审批的操作仍需由你确认。",
+  autoReviewUnavailableNoModel: "没有可用的自动审批模型。请在运行 Agent 的电脑上启用可用模型，或在设置中自定义「辅助模型」。需要审批的操作仍需由你确认。",
+  autoReviewUnavailableTimeout: "自动审批没完成，请确认要不要允许这次操作。",
+  autoReviewUnavailableConfig: "自动审批配置不可用，请确认要不要允许这次操作。",
+  autoReviewUnavailableWeixin: "当前无法自动审批，需要审批的操作改为由你确认。个人微信任务不一定支持「完全访问」。如有待处理的请求，请直接确认是否允许该操作。",
+  autoReviewFullAccessHint: "想少被打断，可把任务切到「完全访问」，但风险更高。",
+  autoReviewImAskPrefix: "自动审批需要你决定",
 } satisfies Messages["permission"];
 
 export const router = {

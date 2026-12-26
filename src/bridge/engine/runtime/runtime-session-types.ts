@@ -12,6 +12,8 @@ export interface RuntimeSessionEnsureParams {
   nonInteractivePermissions?: "deny" | "fail";
   permissionPolicy?: unknown;
   threadPermissionMode?: ThreadPermissionModeId;
+  /** PR-2 pooled read-only auto-review session marker (see EngineSessionInput). */
+  autoReviewSession?: boolean;
   agentOverrides?: Record<string, string | string[]>;
   resumeSessionId?: string;
   model?: string;
@@ -49,6 +51,14 @@ export interface RuntimeSessionPromptParams {
   attachments?: Array<{ mediaType: string; data: string }>;
   interactionId?: string;
   requestingAgentName?: string;
+  /** PR-2: daemon thread/turn identity for SQLite intent projection. */
+  threadId?: string;
+  turnId?: string;
+  /** PR-2: requester authority context for Tier-2 review. */
+  requesterAuthority?: "owner" | "guest" | "unknown";
+  requesterSource?: "direct" | "group";
+  /** PR-2: pooled reviewer turn marker (never re-enters Tier-2). */
+  autoReviewSession?: boolean;
 }
 
 export interface RuntimeSessionPermissionUpdate {
@@ -72,6 +82,10 @@ export interface RuntimeSessionPermissionRequestPayload {
   workerGeneration: string;
   interactionId?: string;
   availableOutcomes?: Array<"allow_once" | "allow_always" | "reject_once" | "reject_always" | "cancel">;
+  /** PR-2 Tier-2 metadata (optional, backward compatible). */
+  autoReviewReason?: string;
+  autoReviewUnavailable?: boolean;
+  autoReviewUnavailableReason?: "no_available_model" | "quota_exhausted" | "timeout" | "configuration_unavailable";
 }
 
 export interface RuntimeSessionPermissionDecisionParams {

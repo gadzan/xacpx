@@ -309,7 +309,20 @@ export interface ShellReviewOptions {
   destructivePathResolution?: "host" | "lexical" | "unavailable";
 }
 
-/** Split on unquoted whitespace; strip one level of quoting; keep `$(`/`<(` visible. */
+/**
+ * Split on unquoted whitespace; strip one level of quoting; keep `$(`/`<(`
+ * visible.
+ *
+ * Backslash handling (F-sep2): a backslash is an escape ONLY when the next
+ * character is one a shell would actually escape (whitespace, quote,
+ * backslash, `$`, backtick). Before any other character — crucially before
+ * path letters in Windows paths such as `C:\Users\alice\.ssh\id_rsa` — it
+ * is kept verbatim. Swallowing it merged `C:Usersalice.sshid_rsa` into a
+ * benign-looking token and let credential reads auto-approve. Inside
+ * double quotes the same rule applies (POSIX keeps `\` only before
+ * `$`, `"`, `\`, backtick, newline), so `"C:\Users\..."` survives intact.
+ */
+const SHELL_ESCAPABLE = new Set([" ", "\t", "\n", "'", '"', "\\", "$", "`"]);
 function tokenize(segment: string): string[] {
   const tokens: string[] = [];
   let current = "";
@@ -320,7 +333,10 @@ function tokenize(segment: string): string[] {
     if (quote) {
       if (ch === quote) {
         quote = null;
-      } else if (ch === "\\" && quote === '"' && i + 1 < segment.length) {
+      } else if (
+        ch === "\\" && quote === '"' && i + 1 < segment.length
+        && SHELL_ESCAPABLE.has(segment[i + 1]!)
+      ) {
         current += segment[++i];
       } else {
         current += ch;
@@ -333,7 +349,7 @@ function tokenize(segment: string): string[] {
       hasCurrent = true;
       continue;
     }
-    if (ch === "\\" && i + 1 < segment.length) {
+    if (ch === "\\" && i + 1 < segment.length && SHELL_ESCAPABLE.has(segment[i + 1]!)) {
       current += segment[++i];
       hasCurrent = true;
       continue;

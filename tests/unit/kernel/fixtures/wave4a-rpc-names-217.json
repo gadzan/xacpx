@@ -35,6 +35,7 @@
   "plugin.agent_net.status",
   "plugin.attachments.read",
   "plugin.attachments.upload",
+  "plugin.auto_review.probe",
   "plugin.bot_caps.bindPack",
   "plugin.bot_caps.createPack",
   "plugin.bot_caps.deletePack",
