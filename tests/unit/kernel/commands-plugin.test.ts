@@ -143,3 +143,59 @@ test("CommandsPlugin runs built-ins through ChannelBridge and scopes third-party
     }
   }
 });
+
+test("/model and /effort keep the current execution machine", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-commands-machine-"));
+  const runtime = engine();
+  const boot = await bootXacpxKernel({
+    dbPath: join(root, "xacpx.sqlite"),
+    stateDir: root,
+    instanceId: "i1",
+    workspaces: [{ name: "ws", cwd: root }],
+    runtime: { createEngine: () => runtime },
+    config: { agents: { alpha: { driver: "codex" } }, workspaces: {}, channel: { ownerIds: [] } } as never,
+    schedulerPlugin: false,
+    mcpPlugin: false,
+    marketPlugin: false,
+    webShellPlugin: false,
+    autoUpdate: false,
+  });
+  try {
+    const created = await boot.rpc.dispatch("threads.create", {
+      instanceId: "i1", kind: "session", agent: "alpha", workspace: "ws", title: "Remote model",
+    }) as { thread: { id: string; revision: number } };
+    const switched = await boot.rpc.dispatch("threads.switch.set", {
+      instanceId: "i1",
+      threadId: created.thread.id,
+      expectedRevision: created.thread.revision,
+      target: { agent: "alpha", executionInstanceId: "remote-1" },
+    }) as { thread: { revision: number } };
+    expect(await boot.commands.execute("/model model-2", { instanceId: "i1", threadId: created.thread.id }))
+      .toMatchObject({ text: "Model set to model-2." });
+    const afterModel = await boot.rpc.dispatch("threads.get", {
+      instanceId: "i1", threadId: created.thread.id,
+    }) as { thread: { switchTarget?: { agent?: string; model?: string; executionInstanceId?: string } } };
+    expect(afterModel.thread.switchTarget).toEqual({
+      agent: "alpha",
+      model: "model-2",
+      executionInstanceId: "remote-1",
+    });
+    expect(await boot.commands.execute("/effort high", { instanceId: "i1", threadId: created.thread.id }))
+      .toMatchObject({ text: "Effort set to high." });
+    const afterEffort = await boot.rpc.dispatch("threads.get", {
+      instanceId: "i1", threadId: created.thread.id,
+    }) as { thread: { switchTarget?: { agent?: string; model?: string; effort?: string; executionInstanceId?: string } } };
+    expect(afterEffort.thread.switchTarget).toEqual({
+      agent: "alpha",
+      model: "model-2",
+      effort: "high",
+      executionInstanceId: "remote-1",
+    });
+    expect(switched.thread.revision).toBe(created.thread.revision + 1);
+  } finally {
+    await boot.stop();
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      try { rmSync(root, { recursive: true, force: true }); break; } catch { await Bun.sleep(25); }
+    }
+  }
+});

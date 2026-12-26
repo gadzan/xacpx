@@ -332,7 +332,7 @@ export class ThreadRpcHandlers {
   private setSwitch(input: CoreRpcInput<"threads.switch.set">): CoreRpcOutput<"threads.switch.set"> {
     const thread = this.requireThread(input.threadId, input.instanceId);
     this.assertRevision(thread, input.expectedRevision);
-    const updated = this.deps.threads.switchSet(thread.id, this.normalizeTarget(input.target));
+    const updated = this.deps.threads.switchSet(thread.id, this.normalizeTarget(input.target, thread));
     if (updated.nextSeq > thread.nextSeq) this.emitLatest(updated);
     return { thread: this.threadOutput(updated) };
   }
@@ -1298,12 +1298,22 @@ export class ThreadRpcHandlers {
     if (!instanceId) return undefined;
     return instanceId === "local" ? this.currentInstanceId() : instanceId;
   }
-  private normalizeTarget(target: SwitchTarget | undefined): SwitchTarget | undefined {
-    if (!target?.executionInstanceId) return target;
-    const executionInstanceId = this.normalizeInstance(target.executionInstanceId)!;
-    return executionInstanceId === target.executionInstanceId
-      ? target
-      : { ...target, executionInstanceId };
+  private normalizeTarget(target: SwitchTarget | undefined, thread?: Thread): SwitchTarget | undefined {
+    if (!target) return target;
+    const declared = typeof target.executionInstanceId === "string"
+      ? this.normalizeInstance(target.executionInstanceId)
+      : undefined;
+    const current = recordValue(thread?.switchTarget);
+    const preserved = declared
+      ?? (typeof current.executionInstanceId === "string"
+        ? this.normalizeInstance(current.executionInstanceId)
+        : undefined)
+      ?? (typeof thread?.executionInstanceId === "string"
+        ? this.normalizeInstance(thread.executionInstanceId)
+        : undefined);
+    if (!preserved) return target;
+    if (preserved === target.executionInstanceId) return target;
+    return { ...target, executionInstanceId: preserved };
   }
   private threadOutput(thread: Thread, includeConversation = true) {
     return this.deps.db.transaction((db) => {

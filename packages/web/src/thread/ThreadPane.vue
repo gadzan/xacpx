@@ -347,7 +347,10 @@ const { usage, source: usageSource } = useThreadUsage(
 );
 const switchTarget = computed(() => pane.value?.thread?.switchTarget ?? null);
 const targetAgent = computed(() => switchTarget.value?.agent ?? pane.value?.thread?.executionDriver ?? "");
-const targetMachine = computed(() => pane.value?.thread?.executionInstanceId ?? props.scope.instanceId);
+const targetMachine = computed(() =>
+  pane.value?.thread?.switchTarget?.executionInstanceId
+  ?? pane.value?.thread?.executionInstanceId
+  ?? props.scope.instanceId);
 const canSwitchTarget = computed(() => Boolean(
   pane.value?.thread
   && adapter.value.capabilities.switchTarget
