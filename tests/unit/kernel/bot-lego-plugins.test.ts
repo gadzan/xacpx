@@ -304,17 +304,17 @@ describe("official Bot Lego plugins", () => {
       settings: { avatar: "new-avatar", instructions: "New rule" },
       expectedRevision: current.thread.revision,
     }) as { thread: { settings?: Record<string, unknown> } };
-    expect(updated.thread.settings).toEqual({ avatar: "new-avatar", instructions: "New rule" });
+    expect(updated.thread.settings).toEqual({ avatar: "new-avatar", instructions: "New rule", permissionMode: "auto" });
 
     const listed = await boot.rpc.dispatch("threads.list", { instanceId: "i1" }) as {
       items: Array<{ id: string; settings?: Record<string, unknown> }>;
     };
     expect(listed.items.find((thread) => thread.id === created.thread.id)?.settings)
-      .toEqual({ avatar: "new-avatar", instructions: "New rule" });
+      .toEqual({ avatar: "new-avatar", instructions: "New rule", permissionMode: "auto" });
     const fetched = await boot.rpc.dispatch("threads.get", { instanceId: "i1", threadId: created.thread.id }) as {
       thread: { settings?: Record<string, unknown> };
     };
-    expect(fetched.thread.settings).toEqual({ avatar: "new-avatar", instructions: "New rule" });
+    expect(fetched.thread.settings).toEqual({ avatar: "new-avatar", instructions: "New rule", permissionMode: "auto" });
 
     await send(boot, created.thread.id, "hello", "settings-1");
     expect(prompts.at(-1)?.text).toContain("New rule");

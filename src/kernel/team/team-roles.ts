@@ -289,9 +289,9 @@ function runtimePermissionMode(
 export function applyTeamRolePermission(
   db: DbSession,
   threadId: string,
-  permissionOverride: Pick<EngineSessionInput, "permissionMode" | "permissionPolicy"> | undefined,
+  permissionOverride: Pick<EngineSessionInput, "permissionMode" | "permissionPolicy" | "threadPermissionMode"> | undefined,
   runtimeConfig?: { permissionMode?: string } | string,
-): Pick<EngineSessionInput, "permissionMode" | "permissionPolicy"> | undefined {
+): Pick<EngineSessionInput, "permissionMode" | "permissionPolicy" | "threadPermissionMode"> | undefined {
   const row = safeTeamGet(() => db.get<{ role_read_only: number }>(
     "SELECT role_read_only FROM team_members WHERE member_thread_id = ? LIMIT 1",
     [threadId],

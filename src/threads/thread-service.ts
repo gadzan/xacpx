@@ -251,6 +251,20 @@ export class SqliteThreadService implements ThreadService {
       const workspaceId = workspace.id;
       const threadId = input.thread.id ?? id("th");
       const policy: ThreadPolicy = { instanceId: input.ownerInstanceId, ...(input.thread.policy ?? {}) };
+      // New interactive USER threads default to the `auto` permission
+      // gear (AUTO-004 PR-1): direct kind only. Group leads, session-
+      // kind worker threads (team members, remote hosts) and topic
+      // threads inherit the host tuple plus role clamps instead —
+      // injecting `auto` there silently rewrote their baseline and
+      // stalled headless team/remote flows behind human cards that can
+      // never arrive (AUTO-012 CI regression). Threads persisted before
+      // this default keep their stored settings untouched.
+      if ((input.thread.usage ?? "chat") === "chat" && input.thread.kind === "direct") {
+        const settings = objectValue(policy.settings);
+        if (typeof settings.permissionMode !== "string" || settings.permissionMode.length === 0) {
+          policy.settings = { ...settings, permissionMode: "auto" };
+        }
+      }
       db.run(`INSERT INTO threads(
         id, kind, usage, parent_thread_id, title, workspace_id, policy_json, switch_target_json, execution_instance_id, execution_driver, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
@@ -292,7 +306,18 @@ export class SqliteThreadService implements ThreadService {
     return this.db.transaction((db) => {
       const timestamp = now();
       const threadId = input.id ?? id("th");
-      const policy = input.policy ?? {};
+      const policy: ThreadPolicy = { ...(input.policy ?? {}) };
+      // Parity with createBundle (AUTO-008/AUTO-012 R2): only a
+      // directly-inserted direct-kind interactive user thread receives
+      // the `auto` gear default. Group/session/topic kinds and
+      // team-internal threads inherit the host tuple instead, and
+      // explicit gears are untouched.
+      if ((input.usage ?? "chat") === "chat" && input.kind === "direct") {
+        const settings = objectValue(policy.settings);
+        if (typeof settings.permissionMode !== "string" || settings.permissionMode.length === 0) {
+          policy.settings = { ...settings, permissionMode: "auto" };
+        }
+      }
       if (input.kind === "topic" && !input.parentThreadId) throw new Error("topic requires parentThreadId");
       const workspace = this.requireWorkspace(db, input.workspaceId);
       if (input.parentThreadId) {

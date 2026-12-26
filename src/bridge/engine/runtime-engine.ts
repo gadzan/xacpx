@@ -643,7 +643,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
   /** Per-RuntimeSession permission state so thread-level mode overrides update warm sessions cleanly. */
   private readonly sessionPermissionState = new WeakMap<
     RuntimeSession,
-    { signature: string; generation: number; permissionMode: PermissionMode; permissionPolicy?: unknown }
+    { signature: string; generation: number; permissionMode: PermissionMode; permissionPolicy?: unknown; threadPermissionMode?: EngineSessionInput["threadPermissionMode"] | null }
   >();
   /**
    * Explicit fail-closed latch for the permission plane. Set when a policy
@@ -1749,6 +1749,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
       stateDir: this.sessionsDir(),
       permissionMode: effectivePermissionMode,
       ...(effectivePermissionPolicy !== undefined ? { permissionPolicy: effectivePermissionPolicy } : {}),
+      ...(input.threadPermissionMode ? { threadPermissionMode: input.threadPermissionMode } : {}),
       ...(overrideValue !== undefined ? { agentOverrides: { [runtimeAgentName]: overrideValue } } : {}),
       ...(this.options.nonInteractivePermissions ? { nonInteractivePermissions: this.options.nonInteractivePermissions } : {}),
       ...(options?.resumeSessionId ? { resumeSessionId: options.resumeSessionId } : {}),
@@ -1831,7 +1832,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
       const effectiveMode = input.permissionMode ?? this.options.permissionMode;
       const rawEffectivePolicy = input.permissionMode !== undefined ? input.permissionPolicy : this.options.permissionPolicy;
       const effectivePolicy = rawEffectivePolicy === null ? undefined : rawEffectivePolicy;
-      const permissionSignature = JSON.stringify([effectiveMode, effectivePolicy ?? null]);
+      const permissionSignature = JSON.stringify([effectiveMode, effectivePolicy ?? null, input.threadPermissionMode ?? null]);
       const recordedPermission = this.sessionPermissionState.get(client);
       if (!recordedPermission) {
         this.sessionPermissionState.set(client, {
@@ -1839,12 +1840,14 @@ export class RuntimeEngine implements RuntimeEngineContract {
           generation: this.permissionGeneration,
           permissionMode: effectiveMode,
           ...(effectivePolicy !== undefined ? { permissionPolicy: effectivePolicy } : {}),
+          threadPermissionMode: input.threadPermissionMode ?? null,
         });
       } else if (recordedPermission.signature !== permissionSignature) {
         const nextGen = Math.max(this.permissionGeneration, recordedPermission.generation) + 1;
         await client.request<{ generation: number; accepted: boolean }>("permission.update", {
           generation: nextGen,
           permissionMode: effectiveMode,
+          threadPermissionMode: input.threadPermissionMode ?? null,
           nonInteractivePermissions: this.options.nonInteractivePermissions,
           ...(effectivePolicy !== undefined
             ? { permissionPolicy: effectivePolicy }
@@ -1855,6 +1858,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
           generation: nextGen,
           permissionMode: effectiveMode,
           ...(effectivePolicy !== undefined ? { permissionPolicy: effectivePolicy } : {}),
+          threadPermissionMode: input.threadPermissionMode ?? null,
         });
       }
       // Setup-response commands exist only in this session's status; report
@@ -3482,12 +3486,13 @@ export class RuntimeEngine implements RuntimeEngineContract {
         w.request<{ generation: number; accepted: boolean }>("permission.update", {
           generation: nextGeneration,
           permissionMode: policy.permissionMode,
+          threadPermissionMode: null,
           nonInteractivePermissions: policy.nonInteractivePermissions,
           ...(policy.permissionPolicy !== undefined ? { permissionPolicy: policy.permissionPolicy } : { permissionPolicy: null, clearPermissionPolicy: true }),
         }),
       ),
     );
-    const globalSignature = JSON.stringify([policy.permissionMode, policy.permissionPolicy ?? null]);
+    const globalSignature = JSON.stringify([policy.permissionMode, policy.permissionPolicy ?? null, null]);
     const failed = live.filter((w, i) => {
       const r = results[i];
       const ok = Boolean(r && r.status === "fulfilled" && (r.value as { accepted?: boolean }).accepted === true);
@@ -3497,6 +3502,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
           generation: nextGeneration,
           permissionMode: policy.permissionMode,
           ...(policy.permissionPolicy !== undefined ? { permissionPolicy: policy.permissionPolicy } : {}),
+          threadPermissionMode: null,
         });
       }
       return !ok;
