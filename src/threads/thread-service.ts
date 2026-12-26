@@ -251,11 +251,15 @@ export class SqliteThreadService implements ThreadService {
       const workspaceId = workspace.id;
       const threadId = input.thread.id ?? id("th");
       const policy: ThreadPolicy = { instanceId: input.ownerInstanceId, ...(input.thread.policy ?? {}) };
-      // New interactive (chat) threads default to the `auto` permission
-      // gear (AUTO-004 PR-1). Threads persisted before this default keep
-      // their stored settings untouched; team-internal threads inherit
-      // the host tuple plus role clamps instead.
-      if ((input.thread.usage ?? "chat") === "chat") {
+      // New interactive USER threads default to the `auto` permission
+      // gear (AUTO-004 PR-1): direct kind only. Group leads, session-
+      // kind worker threads (team members, remote hosts) and topic
+      // threads inherit the host tuple plus role clamps instead —
+      // injecting `auto` there silently rewrote their baseline and
+      // stalled headless team/remote flows behind human cards that can
+      // never arrive (AUTO-012 CI regression). Threads persisted before
+      // this default keep their stored settings untouched.
+      if ((input.thread.usage ?? "chat") === "chat" && input.thread.kind === "direct") {
         const settings = objectValue(policy.settings);
         if (typeof settings.permissionMode !== "string" || settings.permissionMode.length === 0) {
           policy.settings = { ...settings, permissionMode: "auto" };

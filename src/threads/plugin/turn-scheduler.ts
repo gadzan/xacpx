@@ -639,9 +639,17 @@ export class TurnScheduler {
   }
   private remotePermissionConfig(info: ExecutionContext): RemotePermissionPolicyConfig {
     const options = (info.runtime as { options?: Record<string, unknown> } | undefined)?.options ?? {};
-    const mode = info.input.permissionMode ?? options.permissionMode;
+    // AUTO-012: the thread gear must never rewrite the host tuple for
+    // remote authority. resolveThreadPermissionOverride maps `auto` onto
+    // an approve-reads baseline for the LOCAL session; carrying that
+    // baseline into this config silently widened deny-all owners and
+    // narrowed approve-all owners. The host tuple (or an explicit
+    // non-auto per-session override) stays authoritative; Tier-1 only
+    // arbitrates when the effective tuple is approve-reads.
+    const gearOnly = info.input.threadPermissionMode === "auto";
+    const mode = gearOnly ? options.permissionMode : (info.input.permissionMode ?? options.permissionMode);
     const permissionMode = mode === "approve-all" || mode === "approve-reads" || mode === "deny-all" ? mode : "deny-all";
-    const permissionPolicy = info.input.permissionMode !== undefined ? info.input.permissionPolicy : options.permissionPolicy;
+    const permissionPolicy = !gearOnly && info.input.permissionMode !== undefined ? info.input.permissionPolicy : options.permissionPolicy;
     return {
       permissionMode,
       nonInteractivePermissions: options.nonInteractivePermissions === "fail" ? "fail" : "deny",
@@ -798,13 +806,18 @@ export class TurnScheduler {
     }
     if (decision.outcome === "allow_once") return { outcome: "allow_once" };
     if (decision.outcome === "reject_once") return { outcome: "reject_once" };
+    // `needs_auto_review` gray zone (PR-1, no Tier-2 delegate yet) fails
+    // closed into the same human card as `needs_interaction`; red lines
+    // (`prompt-each-time`) additionally lose the `allow_always` shortcut.
+    const redLine = decision.outcome === "needs_interaction" && decision.autoReviewVerdict === "prompt-each-time";
+    const offered = offeredPermissionKinds(permissionRequest.availableOutcomes);
     const answer = await this.openInteraction(
       info,
       "permission",
       String(permissionRequest.title ?? permissionRequest.kind ?? "Permission required"),
       String(permissionRequest.requestId ?? interactionId),
       permissionTimeout,
-      offeredPermissionKinds(permissionRequest.availableOutcomes),
+      redLine && offered ? offered.filter((kind) => kind !== "allow_always") : offered,
     );
     return { outcome: permissionOutcome(answer) };
   }

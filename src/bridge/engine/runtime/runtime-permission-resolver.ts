@@ -237,7 +237,7 @@ export class RuntimePermissionResolver {
     // here, and levels 1-4 above always win over it. A `prompt` verdict is
     // returned as a marker: the session layer owns the async Tier-2
     // delegate (PR-2); this evaluator stays synchronous and pure.
-    if (config.threadPermissionMode === "auto" && options.autoReviewAction) {
+    if (config.threadPermissionMode === "auto" && config.permissionMode === "approve-reads" && options.autoReviewAction) {
       const verdict: ReviewVerdict = reviewAction(options.autoReviewAction, options.workspaceRoots ?? []);
       if (verdict === "auto-approve") return { outcome: "allow_once" };
       if (verdict === "prompt-each-time") {

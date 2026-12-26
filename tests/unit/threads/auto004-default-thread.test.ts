@@ -43,6 +43,32 @@ describe("AUTO-004 new-thread default gear", () => {
     }
   });
 
+  it("group lead threads do not receive the interactive default (AUTO-012)", () => {
+    const services = openThreadServices(":memory:");
+    try {
+      const created = services.threads.createBundle(bundle({
+        thread: { kind: "group", title: "Lead", usage: "chat" },
+      }));
+      const settings = (created.thread.policy as { settings?: Record<string, unknown> }).settings;
+      expect(settings?.permissionMode).toBeUndefined();
+    } finally {
+      services.threads.close();
+    }
+  });
+
+  it("session-kind worker threads do not receive the interactive default (AUTO-012)", () => {
+    const services = openThreadServices(":memory:");
+    try {
+      const created = services.threads.createBundle(bundle({
+        thread: { kind: "session", title: "Worker", usage: "chat" },
+      }));
+      const settings = (created.thread.policy as { settings?: Record<string, unknown> }).settings;
+      expect(settings?.permissionMode).toBeUndefined();
+    } finally {
+      services.threads.close();
+    }
+  });
+
   it("team-internal threads do not receive the interactive default", () => {
     const services = openThreadServices(":memory:");
     try {

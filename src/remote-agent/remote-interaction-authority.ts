@@ -75,7 +75,13 @@ export function evaluateRemotePermission(
   const cfg = configFromRaw(0, config);
   const req = runtimePermissionRequest(request);
   const interactiveAvailable = Boolean(request.interactionId);
-  if (cfg.threadPermissionMode === "auto") {
+  // A host tuple that already decides (deny-all / approve-all) stays
+  // authoritative under `auto`: Tier-1 inserts below the policy levels
+  // and above the mode tuple only for reads-baseline sessions, matching
+  // the local resolver. Without this a deny-all owner would silently
+  // widen reverse reads/writes the moment a remote thread defaults to
+  // `auto` (AUTO-012 CI regression).
+  if (cfg.threadPermissionMode === "auto" && cfg.permissionMode === "approve-reads") {
     // A-side authority for remote execution: normalize lexically only.
     // B-side paths are never resolved against A's filesystem, so exec
     // actions carry `destructivePathResolution: "unavailable"` and any
