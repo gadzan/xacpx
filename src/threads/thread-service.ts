@@ -302,7 +302,16 @@ export class SqliteThreadService implements ThreadService {
     return this.db.transaction((db) => {
       const timestamp = now();
       const threadId = input.id ?? id("th");
-      const policy = input.policy ?? {};
+      const policy: ThreadPolicy = { ...(input.policy ?? {}) };
+      // Parity with createBundle (AUTO-008): a directly-inserted chat
+      // thread receives the same `auto` gear default; team-internal
+      // threads and explicit gears are untouched.
+      if ((input.usage ?? "chat") === "chat") {
+        const settings = objectValue(policy.settings);
+        if (typeof settings.permissionMode !== "string" || settings.permissionMode.length === 0) {
+          policy.settings = { ...settings, permissionMode: "auto" };
+        }
+      }
       if (input.kind === "topic" && !input.parentThreadId) throw new Error("topic requires parentThreadId");
       const workspace = this.requireWorkspace(db, input.workspaceId);
       if (input.parentThreadId) {

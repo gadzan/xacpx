@@ -521,7 +521,7 @@ const WRAPPER_VALUE_OPTIONS: ReadonlySet<string> = new Set([
   "-u", "--unset", "-o", "--output", "-e", "--error", "-i", "--input",
   "-k", "--kill-after", "-s", "--signal", "-n", "--interval",
   "--signal=", "-t", "-c", "--command", "-a", "--argv0",
-  "--cpu-list", "--pid", "--rlimit", 
+  "--cpu-list", "--pid", "--rlimit",
 ]);
 
 function unwrapCommand(tokens: string[], cwdUnknown = false): UnwrappedCommand {

@@ -126,16 +126,24 @@ const DOTENV_CREDENTIAL_PATH_PATTERN = new RegExp(
 );
 
 export function isDotenvCredentialPath(target: string): boolean {
-  return typeof target === "string" && DOTENV_CREDENTIAL_PATH_PATTERN.test(target);
+  return (
+    typeof target === "string" &&
+    (DOTENV_CREDENTIAL_PATH_PATTERN.test(target) || DOTENV_CREDENTIAL_PATH_PATTERN.test(normalizeSeparators(target)))
+  );
 }
 
 export const SENSITIVE_CREDENTIAL_PATH_PATTERNS: readonly RegExp[] =
   SENSITIVE_CREDENTIAL_PATH_PATTERN_SPECS.map(({ source, flags }) => new RegExp(source, flags));
 
+/** Windows separators fold to `/` before matching so `C:\\Users\\a\\.ssh\\id_rsa` hits the same table as its POSIX spelling. */
+function normalizeSeparators(target: string): string {
+  return target.split(String.fromCharCode(92)).join("/");
+}
+
 export function isSensitiveCredentialPath(target: string): boolean {
   return (
     typeof target === "string" &&
-    SENSITIVE_CREDENTIAL_PATH_PATTERNS.some((pattern) => pattern.test(target))
+    SENSITIVE_CREDENTIAL_PATH_PATTERNS.some((pattern) => pattern.test(target) || pattern.test(normalizeSeparators(target)))
   );
 }
 
@@ -145,7 +153,9 @@ const REVIEW_SENSITIVE_CREDENTIAL_PATH_PATTERNS: readonly RegExp[] =
 export function isReviewSensitiveCredentialPath(target: string): boolean {
   return (
     typeof target === "string" &&
-    REVIEW_SENSITIVE_CREDENTIAL_PATH_PATTERNS.some((pattern) => pattern.test(target))
+    REVIEW_SENSITIVE_CREDENTIAL_PATH_PATTERNS.some(
+      (pattern) => pattern.test(target) || pattern.test(normalizeSeparators(target)),
+    )
   );
 }
 

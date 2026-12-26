@@ -368,3 +368,16 @@ describe("AUTO-003 B8 supplement: non-catastrophic recursive deletes stay gray",
     expect(shell("rm -rf ../escape")).toBe("prompt");
   });
 });
+
+describe("AUTO-008 F-sep: Windows backslash credential paths", () => {
+  it("backslash credential paths match the sensitive table", () => {
+    for (const p of [
+      String.raw`C:\Users\alice\.ssh\id_rsa`,
+      String.raw`C:\Users\alice\.xacpx\config.json`,
+      String.raw`C:\Users\alice\.aws\credentials`,
+      String.raw`\\server\share\.env`,
+    ]) expect(isSensitiveCredentialPath(p), p).toBe(true);
+    expect(reviewAction({ kind: "read", path: String.raw`C:\Users\alice\.ssh\id_rsa` }, [WS])).toBe("prompt-each-time");
+    expect(reviewAction({ kind: "read", path: String.raw`C:\repo\src\a.ts` }, ["C:/repo"])).toBe("auto-approve"); // backslash read normalizes inside the boundary (F-sep parity)
+  });
+});

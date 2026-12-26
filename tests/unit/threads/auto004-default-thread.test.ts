@@ -71,3 +71,17 @@ describe("AUTO-004 new-thread default gear", () => {
     }
   });
 });
+
+describe("AUTO-008 createThread direct-insert parity", () => {
+  it("a direct-inserted chat thread also persists the auto default", async () => {
+    const { openThreadServices } = await import("../../../src/threads");
+    const services = openThreadServices(":memory:");
+    try {
+      services.threads.createWorkspace({ id: "ws2", name: "ws2", path: "C:/Users/gadzan/AppData/Local/Temp/ws2" });
+      const thread = services.threads.createThread({ kind: "direct", title: "Direct", workspaceId: "ws2" });
+      expect((thread.policy as { settings?: Record<string, unknown> }).settings?.permissionMode).toBe("auto");
+    } finally {
+      services.threads.close();
+    }
+  });
+});
