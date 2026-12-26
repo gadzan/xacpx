@@ -121,7 +121,7 @@ function closeFullAccessDialog(): void {
   fullAccessError.value = null;
   releaseConfirmLayer?.();
   releaseConfirmLayer = null;
-  void nextTick(() => trigger.value?.focus({ preventScroll: true }));
+  void nextTick(() => refocusAfterDialog());
 }
 async function confirmFullAccess(): Promise<void> {
   const next = fullAccessPending.value;
@@ -159,7 +159,7 @@ async function confirmFullAccess(): Promise<void> {
   releaseConfirmLayer?.();
   releaseConfirmLayer = null;
   if (next !== props.modelValue) emit("update:modelValue", next);
-  void nextTick(() => trigger.value?.focus({ preventScroll: true }));
+  void nextTick(() => refocusAfterDialog());
 }
 function onFullAccessKeydown(event: KeyboardEvent): void {
   if (event.key === "Escape") {

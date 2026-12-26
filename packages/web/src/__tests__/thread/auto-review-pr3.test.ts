@@ -193,6 +193,39 @@ describe("PermissionSelector five-gear (P-1/P-3/P-4/P-8/F-3)", () => {
     expect(document.activeElement).toBe(wrapper.get('[data-test="composer-permission-trigger"]').element);
   });
 
+  // AUTO-021 R2 (AUTO-020 narrow residual): cancel-after-failure on a
+  // mobile-resting surface (trigger display:none) must refocus via
+  // refocusAfterDialog's composer fallback — never BODY.
+  it("R2: cancel after failed commit with hidden trigger lands focus on pane composer, never BODY", async () => {
+    const pane = document.createElement("div");
+    pane.className = "thread-pane";
+    pane.innerHTML = '<textarea data-test="thread-composer-text"></textarea>';
+    document.body.append(pane);
+    const composer = pane.querySelector<HTMLTextAreaElement>('[data-test="thread-composer-text"]')!;
+    const wrapper = mountTracked(PermissionSelector, {
+      attachTo: pane,
+      props: { modelValue: "auto", locale: "zh", onCommitMode: async () => { throw new Error("store offline"); } },
+    });
+    const triggerEl = wrapper.get('[data-test="composer-permission-trigger"]').element as HTMLElement;
+    triggerEl.style.display = "none";
+    await wrapper.get('[data-test="composer-permission-trigger"]').trigger("click");
+    await settle();
+    const bypass = wrapper.findAll('[data-test="permission-option"]').find((o) => o.attributes("data-permission-mode") === "bypassPermissions")!;
+    await bypass.trigger("click");
+    await settle();
+    const confirmBtn = document.body.querySelector<HTMLButtonElement>('[data-test="permission-full-access-confirm"]');
+    confirmBtn!.click();
+    await settle();
+    expect(document.body.querySelector('[data-test="permission-full-access-error"]')).not.toBeNull();
+    const cancelBtn = document.body.querySelector<HTMLButtonElement>('[data-test="permission-full-access-cancel"]');
+    cancelBtn!.click();
+    await settle();
+    expect(document.body.querySelector('[data-test="permission-full-access-dialog"]')).toBeNull();
+    expect(wrapper.emitted("update:modelValue")).toBeUndefined();
+    expect(document.activeElement).toBe(composer);
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
   it("confirming the dialog emits bypassPermissions (F-3/F-4)", async () => {
     const wrapper = mountTracked(PermissionSelector, {
       attachTo: document.body,

@@ -130,7 +130,22 @@ test.describe("AUTO-017 five-gear selector (desktop + mobile projects)", () => {
     await expect(dialog).toBeVisible();
     await expect(trigger).toHaveAttribute("data-permission-mode", "auto");
     await expectFocusNotBody(page);
-    // Retry succeeds (failure was once-only) -> dialog closes, gear lands.
+    // AUTO-021 R2: cancel-after-failure closes the dialog, gear still auto,
+    // focus never BODY (mobile resting trigger is display:none — the
+    // refocusAfterDialog composer fallback must land, not the trigger).
+    await page.getByTestId("permission-full-access-cancel").click();
+    await expect(dialog).toHaveCount(0);
+    await expect(trigger).toHaveAttribute("data-permission-mode", "auto");
+    await expectFocusNotBody(page);
+    // Reopen and retry succeeds (failure was once-only) -> dialog closes, gear lands.
+    // The underlying menu/sheet may still be open beneath the dialog;
+    // Escape收口 it first so the trigger click below OPENS rather than toggles shut.
+    await page.keyboard.press("Escape");
+    await focusMobileComposer(page);
+    await expect(trigger).toBeVisible();
+    await trigger.click();
+    await page.getByTestId("permission-option").filter({ hasText: /完全访问|Full access/ }).click();
+    await expect(dialog).toBeVisible();
     await page.getByTestId("permission-full-access-confirm").click();
     await expect(dialog).toHaveCount(0);
     await expect(trigger).toHaveAttribute("data-permission-mode", "bypassPermissions");
