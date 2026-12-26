@@ -120,7 +120,9 @@ const hiddenIds = ref<Set<string>>(new Set(readHiddenTemplateIds()));
 const chipOrder = ref<string[]>(readTeamWorkerPrefs().order ?? []);
 const selectedRoleId = ref<string>("developer");
 const task = ref("");
-const permissionMode = ref<ThreadPermissionMode>("default");
+const permissionMode = ref<ThreadPermissionMode>("auto");
+/** Explicit team-worker permission pick (any gear incl. `default`) cancels inherited auto. */
+const permissionExplicit = ref(false);
 const agent = ref("");
 const model = ref("");
 const effort = ref("");
@@ -361,7 +363,7 @@ function snapshotDraft(): TeamWorkerDraft {
     agent: agent.value,
     model: model.value,
     effort: effort.value,
-    permissionMode: permissionMode.value,
+    permissionMode: permissionExplicit.value ? permissionMode.value : undefined,
     advancedOpen: advancedOpen.value,
     targetInstanceId: targetInstanceId.value || leadInstanceId.value,
     remoteWorkspaceId: isRemoteTarget.value ? (pendingDraftWorkspaceId || remoteWorkspaceId.value) : "",
@@ -402,7 +404,8 @@ function restoreRoleMemory(roleId: string): void {
     if (disposed || epoch !== roleMemoryEpoch) return;
     model.value = prefs.model ?? "";
     effort.value = prefs.effort ?? "";
-    permissionMode.value = prefs.permissionMode ?? "default";
+    permissionMode.value = prefs.permissionMode ?? "auto";
+    permissionExplicit.value = Boolean(prefs.permissionMode);
     permissionError.value = "";
   };
   if (nextAgent !== agent.value) {
@@ -422,7 +425,8 @@ function restoreRoleMemory(roleId: string): void {
 
 function resetPermissionToDefault(): void {
   if (submitting.value || selectedReadOnly.value) return;
-  permissionMode.value = "default";
+  permissionMode.value = "auto";
+  permissionExplicit.value = false;
   permissionError.value = "";
   const target = targetInstanceId.value || leadInstanceId.value;
   clearRolePermissionPreference(selectedRoleId.value, target, !isRemoteTarget.value);
@@ -1275,7 +1279,7 @@ function reorderOnClose(): void {
 }
 
 async function applyPermissionMode(target: ThreadScope, resultThread: Thread | undefined): Promise<boolean> {
-  if (selectedReadOnly.value || permissionMode.value === "default" || !target.threadId) return true;
+  if (selectedReadOnly.value || !permissionExplicit.value || permissionMode.value === "auto" || !target.threadId) return true;
   if (typeof props.store.updateThread !== "function") return true;
   try {
     let existing = resultThread ?? props.store.pane(target)?.thread ?? null;
@@ -1434,7 +1438,7 @@ async function submit(): Promise<void> {
     completedSuccessfully = true;
     reorderOnClose();
     const rememberedPermission = !selectedReadOnly.value && permissionApplied
-      && permissionMode.value !== "default"
+      && permissionExplicit.value && permissionMode.value !== "auto"
       ? permissionMode.value
       : undefined;
     rememberSuccessfulWorker({
@@ -1496,7 +1500,8 @@ onMounted(async () => {
     agent.value = initializedDraft.agent ?? "";
     model.value = initializedDraft.model ?? "";
     effort.value = initializedDraft.effort ?? "";
-    permissionMode.value = initializedDraft.permissionMode ?? "default";
+    permissionMode.value = initializedDraft.permissionMode ?? "auto";
+    permissionExplicit.value = Boolean(initializedDraft.permissionMode);
     advancedOpen.value = initializedDraft.advancedOpen === true;
     const draftTarget = (initializedDraft.targetInstanceId ?? "").trim();
     if (draftTarget && draftTarget !== leadInstanceId.value) {
@@ -1525,7 +1530,8 @@ onMounted(async () => {
     agent.value = rolePrefs.agent ?? "";
     model.value = rolePrefs.model ?? "";
     effort.value = rolePrefs.effort ?? "";
-    permissionMode.value = rolePrefs.permissionMode ?? "default";
+    permissionMode.value = rolePrefs.permissionMode ?? "auto";
+    permissionExplicit.value = Boolean(rolePrefs.permissionMode);
     advancedOpen.value = false;
   }
   // If a restored custom/remembered role is missing once templates land, fall back.
@@ -1968,11 +1974,13 @@ onBeforeUnmount(() => {
               <template v-else>
                 <PermissionSelector
                   v-model="permissionMode"
+                  :inherited="!permissionExplicit"
                   :disabled="submitting"
                   :locale="localeCode"
+                  @update:model-value="permissionExplicit = true"
                 />
                 <button
-                  v-if="permissionMode !== 'default'"
+                  v-if="permissionMode !== 'auto' || permissionExplicit"
                   type="button"
                   class="nw-permission-reset"
                   data-test="new-worker-permission-reset"

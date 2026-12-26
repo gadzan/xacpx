@@ -73,6 +73,11 @@ export const permission = {
   autoReviewUnavailableWeixin: "当前无法自动审批，需要审批的操作改为由你确认。个人微信任务不一定支持「完全访问」。如有待处理的请求，请直接确认是否允许该操作。",
   autoReviewFullAccessHint: "想少被打断，可把任务切到「完全访问」，但风险更高。",
   autoReviewImAskPrefix: "自动审批需要你决定",
+  autoReviewImReceiptAllowOnce: "✅ 已允许（仅本次）",
+  autoReviewImReceiptReject: "❌ 已拒绝",
+  autoReviewImReceiptExpired: "⌛ 本次确认已失效",
+  permissionTruncationMarker: "…（已截断）",
+  permissionUnserializablePlaceholder: "<无法序列化>",
 } satisfies Messages["permission"];
 
 export const router = {

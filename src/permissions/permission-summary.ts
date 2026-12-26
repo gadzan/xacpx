@@ -6,6 +6,8 @@
  * cannot produce a bounded string.
  */
 
+import { permission as zhPermission } from "../i18n/messages/zh/common";
+
 export interface PermissionSummary {
   title?: string;
   kind?: string;
@@ -16,9 +18,15 @@ const MAX_TITLE_CHARS = 200;
 const MAX_SUMMARY_CHARS = 800;
 const MAX_INPUT_SCAN_CHARS = 4000;
 
+/** AUTO-017 §6.3 pinned truncation marker (IM preview surface). */
+export const PERMISSION_TRUNCATION_MARKER = zhPermission.permissionTruncationMarker;
+/** AUTO-017 §6.3: placeholder when tool input cannot be summarized. */
+export const PERMISSION_UNSERIALIZABLE_PLACEHOLDER = zhPermission.permissionUnserializablePlaceholder;
+
 function truncate(value: string, max: number): string {
   if (value.length <= max) return value;
-  return `${value.slice(0, max - 1)}…`;
+  const keep = Math.max(0, max - PERMISSION_TRUNCATION_MARKER.length);
+  return `${value.slice(0, keep)}${PERMISSION_TRUNCATION_MARKER}`;
 }
 
 function asBoundedTitle(value: unknown): string | undefined {
@@ -91,9 +99,18 @@ export function summarizePermissionRequest(input: {
   }
   try {
     const summary = pickScalarSummary(input.rawInput);
-    if (summary !== undefined) out.summary = summary;
+    if (summary !== undefined) {
+      out.summary = summary;
+    } else if (input.rawInput !== undefined && input.rawInput !== null && typeof input.rawInput === "object") {
+      // AUTO-017 §6.3: a present-but-unsummarizable payload renders the
+      // pinned placeholder instead of silently vanishing (the approver
+      // must never be misled into thinking there was no input).
+      out.summary = PERMISSION_UNSERIALIZABLE_PLACEHOLDER;
+    }
   } catch {
-    // Fall back to title/kind only — never an unrestricted serialization.
+    if (input.rawInput !== undefined && input.rawInput !== null && typeof input.rawInput === "object") {
+      out.summary = PERMISSION_UNSERIALIZABLE_PLACEHOLDER;
+    }
   }
   return out;
 }

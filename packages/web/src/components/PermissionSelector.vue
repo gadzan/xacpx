@@ -1,68 +1,53 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Check, ClipboardList, CodeXml, Hand, LockOpen } from "lucide-vue-next";
+import { Check, ClipboardList, CodeXml, FolderOpen, Globe, Hand, LockOpen, Sparkles, Terminal, TriangleAlert } from "lucide-vue-next";
 import { useIsMobile } from "../lib/use-dropdown";
 import { modalLayers, pushModal } from "../lib/mobile-back";
 import MobileSheet from "./MobileSheet.vue";
+import {
+  autoReviewInheritedLabel,
+  fullAccessConfirmCopy,
+  permissionGearDesc,
+  permissionGearLabel,
+  requiresFullAccessConfirmation,
+} from "../thread/auto-review-copy";
+import { resolveThreadLocale } from "../thread/text";
 
-export type ThreadPermissionMode = "default" | "acceptEdits" | "plan" | "bypassPermissions";
+export type ThreadPermissionMode = "default" | "acceptEdits" | "plan" | "auto" | "bypassPermissions";
+
+/** Any string id is accepted at the boundary; unknown ids render Hand + raw title. */
+export type ThreadPermissionModeInput = ThreadPermissionMode | (string & {});
 
 interface PermissionOption {
   id: ThreadPermissionMode;
   icon: typeof Hand;
-  labelZh: string;
-  labelEn: string;
-  descZh: string;
-  descEn: string;
 }
 
 const OPTIONS: readonly PermissionOption[] = [
-  {
-    id: "default",
-    icon: Hand,
-    labelZh: "默认权限",
-    labelEn: "Default permissions",
-    // What this tier actually means on a host whose default is approve-all: reads go
-    // through on their own, writes and commands are the ones you sign off on. Never
-    // promise a confirmation the host policy does not ask for.
-    descZh: "读取自动放行；写文件与执行命令前由你确认。",
-    descEn: "Reads go through automatically; you confirm writes and commands before they run.",
-  },
-  {
-    id: "acceptEdits",
-    icon: CodeXml,
-    labelZh: "允许编辑",
-    labelEn: "Accept edits",
-    descZh: "Agent 直接修改文件；其他请求权限的操作由你确认。",
-    descEn: "Agent edits files directly; ask you to confirm other permission requests.",
-  },
-  {
-    id: "plan",
-    icon: ClipboardList,
-    labelZh: "计划模式",
-    labelEn: "Plan mode",
-    descZh: "Agent 只分析和制定计划，不修改文件。",
-    descEn: "Agent analyzes and plans only, without modifying files.",
-  },
-  {
-    id: "bypassPermissions",
-    icon: LockOpen,
-    labelZh: "完全访问",
-    labelEn: "Full access",
-    descZh: "Agent 请求的权限一律自动允许。",
-    descEn: "Automatically allow all Agent permission requests.",
-  },
+  { id: "default", icon: Hand },
+  { id: "acceptEdits", icon: CodeXml },
+  { id: "plan", icon: ClipboardList },
+  { id: "auto", icon: Sparkles },
+  { id: "bypassPermissions", icon: LockOpen },
 ];
 
+const FULL_ACCESS_ROW_ICONS = [FolderOpen, Terminal, Globe] as const;
+
 const props = withDefaults(defineProps<{
-  modelValue?: ThreadPermissionMode;
+  modelValue?: ThreadPermissionModeInput;
   disabled?: boolean;
   busy?: boolean;
   locale?: string;
-  /** No explicit thread override is stored: the default option follows the host. */
+  /** No explicit thread override is stored: the session follows the
+   *  new-session default (`auto`, AUTO-002 §3.4 / D-U1). */
   inherited?: boolean;
+  /** AUTO-021 F-5: optional async commit for the §3.6 Full-access dialog.
+   *  When supplied, confirming awaits it: success closes the dialog,
+   *  failure keeps it open with an in-dialog error row (gear unchanged,
+   *  focus stays inside). Absent callers keep the legacy emit behavior. */
+  onCommitMode?: (mode: ThreadPermissionMode) => Promise<void>;
 }>(), {
-  modelValue: "default",
+  modelValue: "auto",
   disabled: false,
   busy: false,
   inherited: false,
@@ -79,34 +64,120 @@ const root = ref<HTMLElement | null>(null);
 const trigger = ref<HTMLButtonElement | null>(null);
 const listEl = ref<HTMLElement | null>(null);
 
+const threadLocale = computed(() => resolveThreadLocale(props.locale));
+
+/** Unknown/future ids fall back to Hand; the raw id stays visible in the title. */
 const current = computed(() =>
-  OPTIONS.find((option) => option.id === props.modelValue) ?? OPTIONS[0]!,
+  OPTIONS.find((option) => option.id === props.modelValue) ?? ({ id: props.modelValue, icon: Hand } as PermissionOption),
 );
 
-/** When no thread override is stored the trigger only states the fact — this thread
- *  follows the machine policy — and makes no promise about what that policy asks for. */
-const inheritedCopy = computed(() => zh.value
-  ? { label: "默认权限（跟随本机策略）", description: "本会话未单独设置，按这台机器的策略执行。" }
-  : { label: "Default permissions (follows this machine)", description: "No override for this session; the machine policy applies." });
+/** Inherited state (AUTO-002 §3.4/D-U1): the dashed ring hangs on the
+ *  new-session default `auto` only. An explicit pick — including hand-
+ *  picking `default` — clears the ring and restores the tier's own copy. */
+const isInheritedAuto = computed(() => props.inherited && current.value.id === "auto");
 
-/** The inherited marker stays on the label (it is a fact about this session), but the
- *  description is always the tier's own meaning — the menu must never describe the
- *  default tier in terms of "following the machine". */
 function labelOf(option: PermissionOption): string {
-  if (props.inherited && option.id === "default") return inheritedCopy.value.label;
-  return zh.value ? option.labelZh : option.labelEn;
+  if (props.inherited && option.id === "auto") return autoReviewInheritedLabel(threadLocale.value);
+  return permissionGearLabel(threadLocale.value, option.id);
 }
 
 function descriptionOf(option: PermissionOption): string {
-  return zh.value ? option.descZh : option.descEn;
+  return permissionGearDesc(threadLocale.value, option.id);
 }
 
-/** Trigger wording: in the inherited state the control itself says "follows this
- *  machine" and states only that fact — no promise about what that policy asks for. */
-const isInheritedDefault = computed(() => props.inherited && current.value.id === "default");
-const triggerLabel = computed(() => (isInheritedDefault.value ? inheritedCopy.value.label : labelOf(current.value)));
-const triggerTitle = computed(() => `${triggerLabel.value} — ${isInheritedDefault.value ? inheritedCopy.value.description : descriptionOf(current.value)}`);
+const triggerLabel = computed(() => (isInheritedAuto.value ? autoReviewInheritedLabel(threadLocale.value) : labelOf(current.value)));
+const triggerTitle = computed(() => isInheritedAuto.value
+  ? `${triggerLabel.value} — ${zh.value ? "本会话未单独设置，按新会话默认权限执行。" : "No override for this session; the new-session default applies."}`
+  : `${triggerLabel.value} — ${descriptionOf(current.value)}`);
 const listAriaLabel = computed(() => (zh.value ? "选择权限模式" : "Permission mode"));
+
+// §3.6 Full-access confirmation state. Selecting `bypassPermissions` from
+// any other gear parks the choice, opens the dialog (initial focus on
+// Cancel, Enter never confirms from Cancel), and only emits on confirm.
+const fullAccessPending = ref<ThreadPermissionMode | null>(null);
+const fullAccessCopy = computed(() => fullAccessConfirmCopy(threadLocale.value));
+const fullAccessCancelEl = ref<HTMLButtonElement | null>(null);
+const fullAccessConfirmEl = ref<HTMLButtonElement | null>(null);
+let releaseConfirmLayer: (() => void) | null = null;
+/** AUTO-021 F-5/C-3: dialog close refocuses the trigger when it is a real
+ *  focus target; on mobile-resting surfaces the trigger is display:none
+ *  (focus() no-ops into BODY), so fall back to this pane's composer. */
+function refocusAfterDialog(): void {
+  const t = trigger.value;
+  if (t && t.isConnected && t.offsetParent !== null) {
+    t.focus({ preventScroll: true });
+    return;
+  }
+  const pane = root.value?.closest<HTMLElement>(".thread-pane");
+  const composer = pane?.querySelector<HTMLTextAreaElement>('[data-test="thread-composer-text"]');
+  if (composer && !composer.disabled && composer.isConnected) composer.focus({ preventScroll: true });
+  else t?.focus({ preventScroll: true });
+}
+const fullAccessSubmitting = ref(false);
+const fullAccessError = ref<string | null>(null);
+function closeFullAccessDialog(): void {
+  if (!fullAccessPending.value || fullAccessSubmitting.value) return;
+  fullAccessPending.value = null;
+  fullAccessError.value = null;
+  releaseConfirmLayer?.();
+  releaseConfirmLayer = null;
+  void nextTick(() => refocusAfterDialog());
+}
+async function confirmFullAccess(): Promise<void> {
+  const next = fullAccessPending.value;
+  if (!next || fullAccessSubmitting.value) return;
+  // AUTO-021 F-5: with an async commit callback the dialog STAYS OPEN
+  // while submitting; failure renders the in-dialog error row and keeps
+  // focus inside (never BODY), gear unchanged unless the commit succeeded.
+  if (props.onCommitMode) {
+    fullAccessSubmitting.value = true;
+    fullAccessError.value = null;
+    try {
+      await props.onCommitMode(next);
+    } catch (error) {
+      if (!fullAccessPending.value) return;
+      fullAccessSubmitting.value = false;
+      const detail = error instanceof Error ? error.message : String(error);
+      fullAccessError.value = detail ? `${fullAccessCopy.value.switchFailed}（${detail}）` : fullAccessCopy.value.switchFailed;
+      // Re-assert focus after the error row renders AND after `submitting`
+      // re-enables the button (a disabled focused button drops to BODY).
+      // Double tick: the re-enable flush and the error-row flush can land
+      // in separate microtask rounds on mobile sheet stacks.
+      void nextTick(() => nextTick(() => fullAccessConfirmEl.value?.focus({ preventScroll: true })));
+      return;
+    }
+    fullAccessSubmitting.value = false;
+    if (!fullAccessPending.value) return;
+    fullAccessPending.value = null;
+    fullAccessError.value = null;
+    releaseConfirmLayer?.();
+    releaseConfirmLayer = null;
+    void nextTick(() => refocusAfterDialog());
+    return;
+  }
+  fullAccessPending.value = null;
+  releaseConfirmLayer?.();
+  releaseConfirmLayer = null;
+  if (next !== props.modelValue) emit("update:modelValue", next);
+  void nextTick(() => refocusAfterDialog());
+}
+function onFullAccessKeydown(event: KeyboardEvent): void {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    closeFullAccessDialog();
+    return;
+  }
+  if (event.key !== "Tab") return;
+  const buttons = [fullAccessCancelEl.value, fullAccessConfirmEl.value].filter(Boolean) as HTMLButtonElement[];
+  if (!buttons.length) return;
+  const active = document.activeElement as HTMLElement | null;
+  const idx = buttons.indexOf(active as HTMLButtonElement);
+  if (idx < 0 || (event.shiftKey && idx === 0) || (!event.shiftKey && idx === buttons.length - 1)) {
+    event.preventDefault();
+    buttons[(idx + (event.shiftKey ? -1 : 1) + buttons.length) % buttons.length]?.focus({ preventScroll: true });
+  }
+}
 
 let releaseLayer: (() => void) | null = null;
 const closeFromLayer = (): void => {
@@ -134,8 +205,17 @@ function toggleMenu(): void {
   open.value = true;
 }
 
-function selectMode(mode: ThreadPermissionMode): void {
+async function selectMode(mode: ThreadPermissionMode): Promise<void> {
   if (props.disabled || props.busy) return;
+  // §3.6: entering Full access from any other gear requires confirmation.
+  // The menu stays mounted underneath (mobile layer stack: dialog above
+  // sheet); cancelling returns focus to the trigger with the gear unchanged.
+  if (requiresFullAccessConfirmation(props.modelValue, mode)) {
+    fullAccessPending.value = mode;
+    releaseConfirmLayer = pushModal({ id: "composer-permission-full-access", close: closeFullAccessDialog });
+    void nextTick(() => fullAccessCancelEl.value?.focus({ preventScroll: true }));
+    return;
+  }
   if (mode !== props.modelValue) emit("update:modelValue", mode);
   closeMenu({ focusTrigger: true });
 }
@@ -203,6 +283,8 @@ onBeforeUnmount(() => {
     releaseLayer();
     releaseLayer = null;
   }
+  releaseConfirmLayer?.();
+  releaseConfirmLayer = null;
   document.removeEventListener("pointerdown", onDocumentPointerDown, true);
   window.removeEventListener("keydown", onWindowKeydown);
 });
@@ -297,6 +379,42 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </div>
+
+    <!-- §3.6 Full-access confirmation: parked above the menu/sheet layer.
+         Initial focus is Cancel; Enter on Cancel cancels (never confirms);
+         Esc / scrim cancel and return focus to the trigger, gear unchanged. -->
+    <Teleport to="body">
+      <div v-if="fullAccessPending" class="permfa-scrim" data-test="permission-full-access-scrim" @click.self="closeFullAccessDialog">
+        <div
+          class="permfa-panel"
+          role="alertdialog"
+          aria-modal="true"
+          data-test="permission-full-access-dialog"
+          :aria-label="fullAccessCopy.title"
+          @keydown="onFullAccessKeydown"
+        >
+          <h3 class="permfa-title">{{ fullAccessCopy.title }}</h3>
+          <p class="permfa-desc">{{ fullAccessCopy.description }}</p>
+          <ul class="permfa-rows">
+            <li v-for="(row, index) in fullAccessCopy.rows" :key="index" class="permfa-row">
+              <component :is="FULL_ACCESS_ROW_ICONS[index]" :size="16" class="permfa-row-icon" aria-hidden="true" />
+              <span class="permfa-row-copy">
+                <span class="permfa-row-title">{{ row.title }}</span>
+                <span class="permfa-row-desc">{{ row.desc }}</span>
+              </span>
+            </li>
+          </ul>
+          <p class="permfa-footnote">{{ fullAccessCopy.footnote }}</p>
+          <p v-if="fullAccessError" class="permfa-error" role="alert" data-test="permission-full-access-error">{{ fullAccessError }}</p>
+          <div class="permfa-actions">
+            <button ref="fullAccessCancelEl" type="button" class="permfa-cancel" data-test="permission-full-access-cancel" :aria-disabled="fullAccessSubmitting" @click="closeFullAccessDialog">{{ fullAccessCopy.cancelLabel }}</button>
+            <button ref="fullAccessConfirmEl" type="button" class="permfa-confirm" data-test="permission-full-access-confirm" :aria-disabled="fullAccessSubmitting" @click="confirmFullAccess">
+              <TriangleAlert :size="14" aria-hidden="true" />{{ fullAccessCopy.confirmLabel }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -467,6 +585,115 @@ onBeforeUnmount(() => {
   }
 }
 
+/* §3.6 Full-access confirmation: <=440px, outlined danger confirm (no red
+   fill), focus ring always visible, buttons >=44px on coarse pointers. */
+.permfa-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: color-mix(in srgb, var(--fg) 12%, transparent);
+}
+.permfa-panel {
+  width: min(27.5rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+  border: 1px solid var(--hairline);
+  border-radius: 0.75rem;
+  background: rgb(var(--c-raised));
+  box-shadow: var(--shadow-pop);
+  padding: 1.25rem;
+}
+.permfa-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 650;
+  color: var(--fg);
+}
+.permfa-desc {
+  margin: 0.5rem 0 0;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--fg-muted);
+}
+.permfa-rows {
+  margin: 0.75rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.permfa-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.625rem 0;
+  border-bottom: 1px solid var(--hairline);
+}
+.permfa-row:last-child { border-bottom: 0; }
+.permfa-row-icon { flex: none; color: var(--fg-muted); }
+.permfa-row-copy { display: flex; min-width: 0; flex-direction: column; gap: 0.125rem; }
+.permfa-row-title { font-size: 0.8125rem; font-weight: 500; color: var(--fg); }
+.permfa-row-desc { font-size: 0.75rem; line-height: 1.45; color: var(--fg-muted); }
+.permfa-footnote {
+  margin: 0.75rem 0 0;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--fg-muted);
+}
+/* AUTO-021 F-5: in-dialog switch failure (role=alert), gear unchanged. */
+.permfa-error {
+  margin: 0.75rem 0 0;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.permfa-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+.permfa-cancel,
+.permfa-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 2rem;
+  border-radius: 0.5rem;
+  padding: 0 0.875rem;
+  font: inherit;
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+.permfa-cancel {
+  border: 1px solid var(--hairline);
+  background: rgb(var(--c-raised));
+  color: var(--fg);
+}
+.permfa-confirm {
+  border: 1px solid var(--danger);
+  background: transparent;
+  color: var(--danger);
+}
+.permfa-cancel:focus-visible,
+.permfa-confirm:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.permfa-cancel:active:not(:disabled),
+.permfa-confirm:active:not(:disabled) { transform: scale(0.97); }
+/* Keep submitting buttons focusable (aria-disabled): removing focus from a
+   disabled button would drop it to BODY, violating the dialog focus trap. */
+.permfa-cancel[aria-disabled="true"],
+.permfa-confirm[aria-disabled="true"] { opacity: 0.55; cursor: wait; }
+@media (pointer: coarse) {
+  .permfa-cancel,
+  .permfa-confirm { min-height: 2.75rem; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .perm-trigger,
   .perm-option {
@@ -478,5 +705,7 @@ onBeforeUnmount(() => {
   .perm-trigger:active:not(:disabled) {
     transform: none;
   }
+  .permfa-cancel:active,
+  .permfa-confirm:active { transform: none; }
 }
 </style>

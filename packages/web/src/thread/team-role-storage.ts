@@ -7,7 +7,9 @@ export interface TeamWorkerDraft {
   agent: string;
   model: string;
   effort: string;
-  permissionMode: ThreadPermissionMode;
+  /** AUTO-017/D-U1: absent = inherit the new-session default (`auto`);
+   *  only an explicit pick is persisted. */
+  permissionMode?: ThreadPermissionMode;
   advancedOpen: boolean;
   /** Target machine selected when the draft was written (remote workers). */
   targetInstanceId?: string;
@@ -35,7 +37,7 @@ export interface TeamWorkerPrefs {
 }
 
 const PREFS_KEY = "xacpx.team.workerPrefs";
-const PERMISSION_MODES: readonly ThreadPermissionMode[] = ["default", "acceptEdits", "plan", "bypassPermissions"];
+const PERMISSION_MODES: readonly ThreadPermissionMode[] = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"];
 const drafts = new Map<string, TeamWorkerDraft>();
 
 function storage(): Storage | null {

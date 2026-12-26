@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
-import { Activity, AlertTriangle, CalendarClock, Check, ChevronDown, ChevronUp, Copy, GitFork, Quote, RotateCw, TriangleAlert } from "lucide-vue-next";
+import { Activity, AlertTriangle, CalendarClock, Check, ChevronDown, ChevronUp, Copy, GitFork, Quote, RotateCw, Sparkles, TriangleAlert } from "lucide-vue-next";
 import type { Thread, ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import TranscriptRow from "../components/TranscriptRow.vue";
 import StreamMarkdown from "../components/StreamMarkdown.vue";
@@ -30,6 +30,7 @@ import { resolveFailedTurnRetryDraft } from "../lib/failed-turn-retry";
 import { buildRowQuoteText } from "../lib/timeline-quote";
 import { computeDayDividers, formatFullTimestamp } from "../lib/timeline-dates";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
+import { autoReviewCardCopy } from "./auto-review-copy";
 import {
   collapsedVisualLines,
   mayExceedVisualLineThreshold,
@@ -193,9 +194,15 @@ interface TimelineRow {
   card?: TimelineCardMatch;
   context: TimelineCardContext;
   /** What the native fallback draws when no plugin card claims this event. */
-  display?: "message" | "parts" | "merged" | "switch" | "summary" | "failure" | "question-closed";
+  display?: "message" | "parts" | "merged" | "switch" | "summary" | "failure" | "question-closed" | "auto-review-blocked";
   /** Verified closure facts for a `question-closed` row (id + outcome). */
   closed?: ClosedQuestion;
+  /** AUTO-017 §4/C-6: redacted block reason for an `auto-review-blocked`
+   *  row; null means no reason is expanded (no expand area at all). */
+  blockedReason?: string | null;
+  /** D-U5 adjacency merge bookkeeping: consecutive blocked rows share one
+   *  secondary row (reasons joined), never a popup/toast. */
+  blockedCount?: number;
   own?: boolean;
   /** Recoverable send draft for a failure row; absent means no retry. */
   retryDraft?: ThreadSendDraft | null;
@@ -393,6 +400,18 @@ function closedQuestion(event: ThreadEvent): ClosedQuestion | null {
   if (gesture === "cancel") return { id: value.id, status: "cancelled" };
   if (gesture === "decline") return { id: value.id, status: "declined" };
   return { id: value.id, status: "answered" };
+}
+/** AUTO-017 §4: a Tier-2 `block` verdict carried on a timeline event
+ *  (PR-2 emits `tag: "auto-review-blocked"` with the redacted reason as
+ *  `text`). Returns the reason (may be null) or null when not blocked. */
+function autoReviewBlockedReason(event: ThreadEvent): { reason: string | null } | null {
+  const value = payload(event);
+  const tag = typeof value.tag === "string" ? value.tag : event.kind;
+  const text = typeof value.text === "string" ? value.text.trim() : "";
+  const verdict = typeof value.verdict === "string" ? value.verdict : "";
+  const isBlocked = tag === "auto-review-blocked" || verdict === "block";
+  if (!isBlocked) return null;
+  return { reason: text ? text : null };
 }
 function isFailureEvent(event: ThreadEvent): boolean {
   const value = payload(event);
@@ -655,6 +674,26 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
     // into an alert. Plugin cards still win above: a card that matches this
     // event replaces the row, because `row.card` is checked first in the
     // template and this branch is never reached for a claimed event.
+    // AUTO-017 §4/C-6 + D-U5: a Tier-2 block becomes ONE muted secondary
+    // row; adjacent blocks merge into it (no popup, no toast). Placed
+    // before the failure fallback so an error-shaped block payload can
+    // never escalate into an alert row.
+    const blocked = autoReviewBlockedReason(event);
+    if (blocked) {
+      closeGroups();
+      const lastSlot = slots[slots.length - 1];
+      const lastRow = lastSlot?.row;
+      if (lastRow?.display === "auto-review-blocked") {
+        lastRow.blockedCount = (lastRow.blockedCount ?? 1) + 1;
+        if (blocked.reason) {
+          lastRow.blockedReason = lastRow.blockedReason ? `${lastRow.blockedReason}\n${blocked.reason}` : blocked.reason;
+        }
+      } else {
+        pushRow({ key: `event:${event.id}`, kind: "interaction", event, context, display: "auto-review-blocked", blockedReason: blocked.reason, blockedCount: 1, own: false });
+      }
+      hasConversation = true;
+      continue;
+    }
     const closed = closedQuestion(event);
     if (closed) {
       // The closure this pane already receipts in its composer area: nothing is
@@ -874,6 +913,11 @@ function syncWorkedTimer(running: boolean): void {
 watch(hasRunningWorked, (running) => syncWorkedTimer(running), { immediate: true });
 
 const processExpandedOverrides = ref<Record<string, boolean>>({});
+/** AUTO-017 §4/C-6: block-reason expansion (keyboard-reachable text button). */
+const blockedReasonExpanded = ref<Record<string, boolean>>({});
+function toggleBlockedReason(key: string): void {
+  blockedReasonExpanded.value = { ...blockedReasonExpanded.value, [key]: blockedReasonExpanded.value[key] !== true };
+}
 const processRegionId = `thread-timeline-process-${useId().replace(/[^a-zA-Z0-9_-]/g, "_")}`;
 function processRowKey(row: TimelineRow): string {
   const scopePart = props.scope ? transcriptScrollKey(props.scope.instanceId, props.scope.threadId) : "";
@@ -2103,6 +2147,25 @@ onBeforeUnmount(() => {
               <Check :size="15" class="shrink-0" aria-hidden="true" />
               <span>{{ t(CLOSED_QUESTION_LABEL[row.closed.status]) }}</span>
             </div>
+            <div
+              v-else-if="row.display === 'auto-review-blocked'"
+              class="thread-event-auto-blocked"
+              data-test="thread-auto-review-blocked"
+              role="status"
+            >
+              <Sparkles :size="14" class="shrink-0" aria-hidden="true" />
+              <span class="thread-event-auto-blocked-text">{{ autoReviewCardCopy(tickerLocale).blockedLine }}<span v-if="(row.blockedCount ?? 1) > 1"> ×{{ row.blockedCount }}</span></span>
+              <template v-if="row.blockedReason">
+                <button
+                  type="button"
+                  class="thread-event-auto-blocked-toggle"
+                  :data-test="`thread-auto-review-blocked-toggle-${row.key}`"
+                  :aria-expanded="blockedReasonExpanded[row.key] === true"
+                  @click="toggleBlockedReason(row.key)"
+                >{{ blockedReasonExpanded[row.key] ? autoReviewCardCopy(tickerLocale).hideReason : autoReviewCardCopy(tickerLocale).viewReason }}</button>
+                <span v-if="blockedReasonExpanded[row.key]" class="thread-event-auto-blocked-reason" :data-test="`thread-auto-review-blocked-reason-${row.key}`">{{ row.blockedReason }}</span>
+              </template>
+            </div>
             <div v-else-if="row.display === 'failure'" class="thread-event-failure" data-test="thread-event-failed" role="alert">
               <TriangleAlert :size="15" class="shrink-0" aria-hidden="true" />
               <span class="thread-event-failure-text">{{ failureText(row.event) }}</span>
@@ -2767,6 +2830,35 @@ button.timeline-scheduler-origin:focus-visible { outline: none; box-shadow: 0 0 
 .timeline-dispatch-list.is-detached {
   margin: 0.5rem 0 0;
   padding: 0 1rem;
+}
+/* AUTO-017 §4/C-6: block secondary row — 12px muted, Sparkles, no popup. */
+.thread-event-auto-blocked {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.375rem;
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+  line-height: 1.45;
+  min-width: 0;
+}
+.thread-event-auto-blocked-text { overflow-wrap: anywhere; }
+.thread-event-auto-blocked-toggle {
+  font: inherit;
+  color: var(--fg-muted);
+  background: none;
+  border: 0;
+  padding: 0.125rem 0.25rem;
+  text-decoration: underline;
+  text-underline-offset: 0.1875rem;
+  cursor: pointer;
+}
+.thread-event-auto-blocked-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.thread-event-auto-blocked-reason {
+  flex: 1 1 100%;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  color: var(--fg-muted);
 }
 
 </style>

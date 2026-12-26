@@ -231,6 +231,12 @@ export class PermissionInteractionBroker {
       ...(presented.title !== undefined ? { title: presented.title } : {}),
       ...(presented.kind !== undefined ? { kind: presented.kind } : {}),
       ...(presented.summary !== undefined ? { summary: presented.summary } : {}),
+      // AUTO-017 §6: PR-2 Tier-2 metadata forwarded verbatim (bounded +
+      // redacted upstream) so every channel renders the same ask /
+      // unavailable lines as the Web card.
+      ...(typeof input.autoReviewReason === "string" && input.autoReviewReason ? { autoReviewReason: input.autoReviewReason } : {}),
+      ...(input.autoReviewUnavailable === true ? { autoReviewUnavailable: true } : {}),
+      ...(input.autoReviewUnavailableReason ? { autoReviewUnavailableReason: input.autoReviewUnavailableReason } : {}),
       availableOutcomes,
       expiresAt,
       signal: controller.signal,

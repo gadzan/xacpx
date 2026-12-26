@@ -55,6 +55,26 @@ export function autoReviewImFallbackText(
   return base;
 }
 
+/**
+ * AUTO-017 §6.4 / I-5 receipt vocabulary (emoji-pinned): allow-once ✅,
+ * reject ❌, expired/cancelled ⌛. Channels with richer receipts (Discord
+ * buttons) keep their own terminal wording; this pure mapping is the
+ * shared baseline for text-only surfaces and the I-5 unit pin.
+ */
+export function autoReviewImReceiptText(
+  outcome: "allow_once" | "allow_always" | "reject_once" | "reject_always" | "cancel" | "expired",
+  locale: "zh" | "en" = "zh",
+): string {
+  const copy = copyFor(locale);
+  if (outcome === "allow_once" || outcome === "allow_always") {
+    return copy.autoReviewImReceiptAllowOnce;
+  }
+  if (outcome === "reject_once" || outcome === "reject_always") {
+    return copy.autoReviewImReceiptReject;
+  }
+  return copy.autoReviewImReceiptExpired;
+}
+
 /** IM ask line prefix (AUTO-002 §6): localized prefix + optional reason suffix. */
 export function autoReviewImAskText(reason: string | undefined, locale: "zh" | "en" = "zh"): string {
   const copy = copyFor(locale);

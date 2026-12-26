@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineComponent, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { Lock, Monitor, X } from "lucide-vue-next";
+import { useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
 import type { ThreadScope, ThreadEngine, ThreadSendDraft, ThreadSwitchTarget } from "./store";
 import type { Interaction, JsonValue, Thread, ThreadKind } from "@ganglion/xacpx-relay-protocol";
@@ -16,6 +17,8 @@ import ThreadComposer from "../components/ThreadComposer.vue";
 import PermissionSelector, { type ThreadPermissionMode } from "../components/PermissionSelector.vue";
 import StatusExecutorSelector, { type StatusExecutorPreference } from "../components/StatusExecutorSelector.vue";
 import ThreadInteractionForm from "./ThreadInteractionForm.vue";
+import { autoReviewToastScope, autoReviewUnavailableText, fullAccessConfirmCopy, isAutoReviewUnavailableReason } from "./auto-review-copy";
+import { confirm } from "../lib/use-confirm";
 import ForkTopicDialog, { type ForkBoundary } from "../components/ForkTopicDialog.vue";
 import ThreadImpactDialog from "../components/ThreadImpactDialog.vue";
 import ConversationWorktreePanel from "../components/ConversationWorktreePanel.vue";
@@ -88,6 +91,7 @@ const emit = defineEmits<{
 }>();
 
 const store: ThreadEngine = props.store ?? useThreadStore();
+const router = useRouter();
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const composerError = ref<string | null>(null);
 /** Turn whose failed-prompt retry is in flight; non-null blocks a second. */
@@ -615,7 +619,7 @@ watch(latestSnapshotUsageSeq, (seq) => {
   void refreshCompactStatus({ followUp: true });
 });
 
-const PERMISSION_MODES: readonly ThreadPermissionMode[] = ["default", "acceptEdits", "plan", "bypassPermissions"];
+const PERMISSION_MODES: readonly ThreadPermissionMode[] = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"];
 
 function recordOf(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -725,8 +729,42 @@ async function updateStatusExecutor(next: StatusExecutorValue): Promise<void> {
 }
 const threadPermissionMode = computed<ThreadPermissionMode>(() => permissionPending.value
   ?? explicitPermissionMode(pane.value?.thread)
-  ?? "default");
+  ?? "auto");
 const permissionInherited = computed(() => !permissionPending.value && !explicitPermissionMode(pane.value?.thread));
+
+// AUTO-017 §4 helpers (pane-owned; the card itself stays presentational).
+const autoReviewToastedScopes = new Set<string>();
+function gotoAutoReviewSettings(): void {
+  void router.push({ name: "settings" }).catch(() => undefined);
+}
+async function switchToFullAccessWithConfirm(): Promise<void> {
+  const current = threadPermissionMode.value;
+  if (current === "bypassPermissions") return;
+  const confirmCopy = fullAccessConfirmCopy(resolveThreadLocale(props.locale));
+  const message = `${confirmCopy.description}\n${confirmCopy.rows.map((r) => `${r.title}：${r.desc}`).join("\n")}\n${confirmCopy.footnote}`;
+  const ok = await confirm({ title: confirmCopy.title, message, confirmLabel: confirmCopy.confirmLabel, cancelLabel: confirmCopy.cancelLabel, tone: "danger" });
+  if (!ok) return;
+  // AUTO-021 F-5: same throwing commit as the selector dialog — failure
+  // surfaces via composerError inside updatePermissionMode's catch path
+  // below is avoided by throwing here and reporting inline on the card.
+  try {
+    await commitPermissionMode("bypassPermissions");
+  } catch (error) {
+    composerError.value = error instanceof Error ? error.message : String(error);
+    pluginHost?.toast(`${confirmCopy.switchFailed}（${composerError.value}）`);
+  }
+}
+watch(openInteraction, (interaction) => {
+  // §4.3/D-U3: unavailable toast fires at most once per Thread+instance
+  // for the life of this pane lifetime; reconnect/paging/stale shapes of
+  // the same scope never re-toast, a new thread/instance may.
+  if (!interaction || interaction.autoReviewUnavailable !== true) return;
+  const scope = autoReviewToastScope(props.scope.threadId, props.scope.instanceId);
+  if (autoReviewToastedScopes.has(scope)) return;
+  autoReviewToastedScopes.add(scope);
+  const reason = isAutoReviewUnavailableReason(interaction.autoReviewUnavailableReason) ? interaction.autoReviewUnavailableReason : undefined;
+  pluginHost?.toast(autoReviewUnavailableText(resolveThreadLocale(props.locale), reason));
+}, { immediate: true });
 
 async function updatePermissionMode(next: ThreadPermissionMode): Promise<void> {
   const thread = pane.value?.thread;
@@ -750,6 +788,34 @@ async function updatePermissionMode(next: ThreadPermissionMode): Promise<void> {
   } finally {
     if (epoch === permissionEpoch) permissionPending.value = null;
   }
+}
+
+/** AUTO-021 F-5 wiring: the selector's §3.6 dialog awaits this callback.
+ *  Failures THROW (dialog keeps its in-dialog error row, gear unchanged,
+ *  focus stays inside); success resolves after updateThread lands.
+ *  Mirror updatePermissionMode's epoch discipline so a stale scope's
+ *  late settle cannot clear a newer switch's pending state. */
+async function commitPermissionMode(next: ThreadPermissionMode): Promise<void> {
+  const thread = pane.value?.thread;
+  if (!thread) throw new Error("thread unavailable");
+  if (!permissionInherited.value && next === threadPermissionMode.value) return;
+  const epoch = ++permissionEpoch;
+  const scope = { ...props.scope };
+  permissionPending.value = next;
+  composerError.value = null;
+  try {
+    const currentSettings = thread.settings && typeof thread.settings === "object" && !Array.isArray(thread.settings)
+      ? (thread.settings as Record<string, JsonValue>)
+      : {};
+    await store.updateThread(scope, {
+      settings: { ...currentSettings, permissionMode: next },
+      expectedRevision: thread.revision,
+    });
+  } catch (error) {
+    if (epoch === permissionEpoch) permissionPending.value = null;
+    throw error;
+  }
+  if (epoch === permissionEpoch) permissionPending.value = null;
 }
 
 const composerWorkspace = computed(() => {
@@ -1708,6 +1774,8 @@ function botRemoved(): void {
       @cancel="declineInteraction('cancel')"
       @retry-offer="retryInteractionOffer"
       @draft="saveInteractionDraft"
+      @goto-settings="gotoAutoReviewSettings"
+      @switch-full-access="switchToFullAccessWithConfirm"
     />
 
     <ThreadComposer
@@ -1748,6 +1816,7 @@ function botRemoved(): void {
           :disabled="!pane?.thread || botDisabledState"
           :busy="permissionPending !== null"
           :locale="locale"
+          :on-commit-mode="commitPermissionMode"
           @update:model-value="updatePermissionMode"
         />
         <StatusExecutorSelector

@@ -560,7 +560,11 @@ describe("focus after an interaction is settled elsewhere", () => {
 
     const successor = pane.get('[data-test="thread-question-answer"]').element as HTMLTextAreaElement;
     expect(successor).not.toBe(answer);
-    expect(document.activeElement).toBe(successor);
+    // AUTO-017 C-3: predecessor unmount hands focus to the composer first;
+    // the successor card then claims initial focus on its own mount. Either
+    // landing is a surviving control — the invariant is never BODY.
+    expect(document.activeElement).not.toBe(document.body);
+    expect([successor, composerOf(pane)]).toContain(document.activeElement as Element);
     expect(respondCalls(fake)).toBe(0);
     pane.unmount();
   });
@@ -609,7 +613,8 @@ describe("focus after an interaction is settled elsewhere", () => {
       await flushPromises();
       await nextTick();
 
-      expect(document.activeElement).toBe(document.body);
+      // AUTO-017 C-3: withdrawal hands focus to a surviving control (composer), never BODY.
+      expect(document.activeElement).toBe(composerOf(pane));
       pane.unmount();
     } finally {
       restore();
