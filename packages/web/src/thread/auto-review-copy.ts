@@ -119,10 +119,10 @@ export function requiresFullAccessConfirmation(current: string | undefined, next
   return next === "bypassPermissions" && current !== "bypassPermissions";
 }
 
-/** §4 ask/review/unavailable card copy (verbatim). */
+/** §4 ask/unavailable card copy (verbatim). No `reviewing` copy: PR-2
+ *  completes Tier-2 before an Interaction exists (AUTO-021 Option B). */
 export const AUTO_REVIEW_CARD_COPY = {
   needsDecision: { en: "Auto-review needs your decision", zh: "自动审批需要你决定" } as Localized,
-  reviewing: { en: "Reviewing…", zh: "评审中…" } as Localized,
   unavailableGeneric: { en: "Auto-review didn't finish. Confirm whether to allow this action.", zh: "自动审批没完成，请确认要不要允许这次操作。" } as Localized,
   unavailableQuota: {
     en: "An automatic review provider has exhausted its quota. Actions that need review still require your confirmation. Check usage or customize an auxiliary model in Settings on the machine running the Agent.",
@@ -159,7 +159,6 @@ export function autoReviewUnavailableText(locale: ThreadLocale, reason: AutoRevi
 
 export function autoReviewCardCopy(locale: ThreadLocale) {
   return {
-    reviewing: pick(locale, AUTO_REVIEW_CARD_COPY.reviewing),
     goToSettings: pick(locale, AUTO_REVIEW_CARD_COPY.goToSettings),
     switchToFullAccess: pick(locale, AUTO_REVIEW_CARD_COPY.switchToFullAccess),
     fullAccessRiskHint: pick(locale, AUTO_REVIEW_CARD_COPY.fullAccessRiskHint),

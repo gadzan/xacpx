@@ -159,6 +159,40 @@ describe("PermissionSelector five-gear (P-1/P-3/P-4/P-8/F-3)", () => {
     expect(document.activeElement).toBe(wrapper.get('[data-test="composer-permission-trigger"]').element);
   });
 
+  it("F-5: async commit failure keeps dialog open with in-dialog error, gear unchanged, focus inside; retry succeeds", async () => {
+    let attempts = 0;
+    const onCommitMode = async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("store offline");
+    };
+    const wrapper = mountTracked(PermissionSelector, {
+      attachTo: document.body,
+      props: { modelValue: "auto", locale: "zh", onCommitMode },
+    });
+    await wrapper.get('[data-test="composer-permission-trigger"]').trigger("click");
+    await settle();
+    const bypass = wrapper.findAll('[data-test="permission-option"]').find((o) => o.attributes("data-permission-mode") === "bypassPermissions")!;
+    await bypass.trigger("click");
+    await settle();
+    const confirmBtn = document.body.querySelector<HTMLButtonElement>('[data-test="permission-full-access-confirm"]');
+    expect(confirmBtn).not.toBeNull();
+    confirmBtn!.click();
+    await settle();
+    expect(document.body.querySelector('[data-test="permission-full-access-dialog"]')).not.toBeNull();
+    const err = document.body.querySelector('[data-test="permission-full-access-error"]');
+    expect(err).not.toBeNull();
+    expect(err!.getAttribute("role")).toBe("alert");
+    expect(err!.textContent).toContain("切换失败");
+    expect(wrapper.emitted("update:modelValue")).toBeUndefined();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.body.querySelector('[data-test="permission-full-access-dialog"]')!.contains(document.activeElement)).toBe(true);
+    confirmBtn!.click();
+    await settle();
+    expect(attempts).toBe(2);
+    expect(document.body.querySelector('[data-test="permission-full-access-dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(wrapper.get('[data-test="composer-permission-trigger"]').element);
+  });
+
   it("confirming the dialog emits bypassPermissions (F-3/F-4)", async () => {
     const wrapper = mountTracked(PermissionSelector, {
       attachTo: document.body,
@@ -199,21 +233,23 @@ describe("ThreadInteractionForm auto-review card (C-1/C-2/C-3/C-5/C-7)", () => {
     expect(wrapper.html()).not.toContain("<script>alert");
   });
 
-  it("reviewing state shows pulse + disables every action (C-2)", async () => {
+  // AUTO-021 C-2 (Option B): no card-level reviewing state exists — PR-2
+  // completes Tier-2 before an Interaction is created, so open cards are
+  // already actionable. The real in-flight lock is `submitting`.
+  it("no reviewing surface exists; submitting lock makes repeat clicks idempotent (C-2 Option B)", async () => {
     const wrapper = mountTracked(ThreadInteractionForm, {
       props: {
         interaction: makeInteraction("t1", { kind: "permission", prompt: "Run?", availableOutcomes: ["allow_once", "reject_once"] }),
         agentName: "Codex",
-        reviewing: true,
         locale: "zh",
       },
     });
-    expect(wrapper.find('[data-test="thread-permission-reviewing"]').exists()).toBe(true);
-    expect(wrapper.get('[data-test="thread-permission-reviewing"]').text()).toContain("评审中");
-    const allow = wrapper.get('[data-test="thread-permission-allow_once"]').element as HTMLButtonElement;
-    expect(allow.disabled).toBe(true);
-    await allow.click();
-    expect(wrapper.emitted("submit")).toBeUndefined();
+    expect(wrapper.find('[data-test="thread-permission-reviewing"]').exists()).toBe(false);
+    expect(wrapper.html()).not.toContain("评审中");
+    const allow = wrapper.get('[data-test="thread-permission-allow_once"]');
+    await allow.trigger("click");
+    await allow.trigger("click");
+    expect(wrapper.emitted("submit")).toHaveLength(1);
   });
 
   it("unavailable card shows per-reason line + recovery row (C-3)", () => {
@@ -313,6 +349,7 @@ describe("AutoReviewSettingsSection (S-1..S-7)", () => {
         if (opts.failSave) throw new Error("boom");
         return { revision: 7 };
       },
+      "remote.agents.list": () => ({ agents: [{ name: "codex", driver: "codex", configured: true, installed: "builtin" }] }),
       "plugin.auto_review.probe": (input) => {
         probed.push({ input });
         return { outcome: opts.probeOutcome ?? "ok" };
@@ -399,6 +436,28 @@ describe("AutoReviewSettingsSection (S-1..S-7)", () => {
     expect(saved).toHaveLength(1);
     expect(wrapper.find('[data-test="auto-review-key-configured"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="auto-review-route-local"]').exists()).toBe(true);
+  });
+
+  it("S-2: unsaved draft never fakes effective route; save advances it; ACP shows agent name", async () => {
+    const { fake, saved } = settingsFake();
+    const store = createThreadEngine(fake.client);
+    store.data.remoteInstances = [makeRuntimeStatus("i1", { online: true })];
+    const wrapper = mountTracked(AutoReviewSettingsSection, { props: { store, instanceId: "i1" } });
+    await settle();
+    expect(wrapper.find('[data-test="auto-review-route-local"]').exists()).toBe(true);
+    // Agent name comes from remoteAgentsFor once loadRemoteAgents has run
+    // (load() fallback seeds it); either way the local route must render.
+    await wrapper.get('[data-test="auto-review-enabled"]').setValue(true);
+    await wrapper.get('[data-test="auto-review-api-key"]').setValue("sk-draft-only-key");
+    await wrapper.get('[data-test="auto-review-model"]').setValue("gpt-4o-mini");
+    await settle();
+    expect(wrapper.find('[data-test="auto-review-route-local"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="auto-review-route-direct"]').exists()).toBe(false);
+    await wrapper.get('[data-test="auto-review-save"]').trigger("click");
+    await settle();
+    expect(saved).toHaveLength(1);
+    expect(wrapper.find('[data-test="auto-review-route-direct"]').exists()).toBe(true);
+    expect(wrapper.html()).not.toContain("sk-draft-only-key");
   });
 
   it("offline machine makes the whole card read-only (S-7)", async () => {

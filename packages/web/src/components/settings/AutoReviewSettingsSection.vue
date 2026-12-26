@@ -56,6 +56,10 @@ const instanceOnline = computed(() => {
 });
 const readOnly = computed(() => !instanceOnline.value);
 
+/** AUTO-021 S-2: the LAST SAVED view (load/save/restore only). The
+ *  effective-route line reads ONLY this — unsaved draft edits must never
+ *  fake an effective-route change before persistence lands. */
+const savedView = ref<DirectView>({ enabled: false, transport: "openai-chat", hasApiKey: false });
 const enabled = ref(false);
 const transport = ref<Transport>("openai-chat");
 const hasApiKey = ref(false);
@@ -74,17 +78,46 @@ const restored = ref(false);
 const fieldErrors = ref<{ baseUrl?: string; apiKey?: string; model?: string }>({});
 /** §5.4: restore-defaults is an in-card one-line confirm, not a modal. */
 const restoreConfirmOpen = ref(false);
+/** AUTO-021 S-2: saved-route validation (mirrors validateForm rules but
+ *  reads savedView only, never the draft refs). */
+function savedRouteInvalid(): boolean {
+  const v = savedView.value;
+  if (!v.enabled) return false;
+  if (v.baseUrl && !validateBaseUrl(v.baseUrl)) return true;
+  if (!v.model?.trim()) return true;
+  if (!v.hasApiKey) return true;
+  return false;
+}
 const routeDirectText = computed(() => {
-  const provider = transport.value === "anthropic" ? copy.value.providerAnthropic : copy.value.providerOpenAi;
-  const m = model.value.trim();
+  const v = savedView.value;
+  const provider = v.transport === "anthropic" ? copy.value.providerAnthropic : copy.value.providerOpenAi;
+  const m = v.model?.trim();
   return m ? `${copy.value.currentDirect}：${provider} · ${m}` : copy.value.currentDirect;
 });
 
 const effectiveRoute = computed<"direct" | "local-agent" | "unavailable">(() => {
-  if (!enabled.value) return "local-agent";
-  const valid = validateForm(false);
-  if (valid.baseUrl || valid.apiKey || valid.model) return "unavailable";
-  return "direct";
+  if (!savedView.value.enabled) return "local-agent";
+  return savedRouteInvalid() ? "unavailable" : "direct";
+});
+
+/** AUTO-021 S-2: local ACP agent name from the same source EngineSettingsSection
+ *  uses (remoteAgentsFor) — zero new RPCs. Prefers a configured+available
+ *  agent; falls back to the first configured, then the first listed. */
+const localAgentName = computed(() => {
+  const agents = props.store.remoteAgentsFor(instanceId.value) ?? [];
+  if (!agents.length) return null;
+  const usable = (a: (typeof agents)[number]) => a.configured !== false;
+  const preferred = agents.find((a) => usable(a) && (a.installed === "builtin" || a.installed === "yes"))
+    ?? agents.find(usable)
+    ?? agents[0];
+  return preferred?.name?.trim() || null;
+});
+const routeLocalAgentText = computed(() => {
+  const name = localAgentName.value;
+  if (!name) return copy.value.currentLocalAgent;
+  return threadLocale.value === "zh"
+    ? `${copy.value.currentLocalAgent}（${name}）`
+    : `${copy.value.currentLocalAgent} (${name})`;
 });
 
 function savedApiKeyPresent(): boolean {
@@ -145,6 +178,14 @@ async function load(): Promise<void> {
     const value = await props.store.getSetting({ scope: "instance", instanceId: target, key: SETTINGS_KEY });
     if (disposed || current !== epoch) return;
     const view = (value && typeof value === "object" && !Array.isArray(value) ? value : {}) as Partial<DirectView>;
+    // AUTO-021 S-2: persist the loaded view as the saved truth.
+    savedView.value = {
+      enabled: view.enabled === true,
+      transport: view.transport === "anthropic" ? "anthropic" : "openai-chat",
+      ...(typeof view.baseUrl === "string" && view.baseUrl ? { baseUrl: view.baseUrl } : {}),
+      ...(typeof view.model === "string" && view.model ? { model: view.model } : {}),
+      hasApiKey: view.hasApiKey === true,
+    };
     enabled.value = view.enabled === true;
     transport.value = view.transport === "anthropic" ? "anthropic" : "openai-chat";
     baseUrl.value = typeof view.baseUrl === "string" ? view.baseUrl : "";
@@ -156,6 +197,12 @@ async function load(): Promise<void> {
       [target]: { baseUrl: baseUrl.value, model: model.value },
     };
     loaded.value = true;
+    // AUTO-021 S-2 fallback: seed the local agent directory (same source
+    // EngineSettingsSection reads) so the route line can name the agent.
+    // Fire-and-forget with epoch guard — failures leave the generic copy.
+    if (!props.store.remoteAgentsFor(target).length) {
+      void props.store.loadRemoteAgents(target).catch(() => undefined);
+    }
   } catch {
     if (disposed || current !== epoch) return;
     // Unreadable machine: keep the card read-only-visible, never guess a
@@ -246,6 +293,14 @@ async function save(): Promise<void> {
     if (disposed || current !== epoch) return;
     if (apiKeyDraft.value.trim()) hasApiKey.value = true;
     apiKeyDraft.value = "";
+    // AUTO-021 S-2: only a successful save advances the effective route.
+    savedView.value = {
+      enabled: enabled.value,
+      transport: transport.value,
+      ...(baseUrl.value.trim() ? { baseUrl: baseUrl.value.trim() } : {}),
+      ...(model.value.trim() ? { model: model.value.trim() } : {}),
+      hasApiKey: hasApiKey.value,
+    };
     saveOk.value = true;
   } catch {
     if (disposed || current !== epoch) return;
@@ -269,6 +324,8 @@ async function confirmRestoreDefaults(): Promise<void> {
   try {
     await props.store.updateSetting({ scope: "instance", instanceId: instanceId.value, key: SETTINGS_KEY, value: null as never });
     if (disposed || current !== epoch) return;
+    // AUTO-021 S-2: restore-defaults is a save — advance saved truth too.
+    savedView.value = { enabled: false, transport: "openai-chat", hasApiKey: false };
     enabled.value = false;
     transport.value = "openai-chat";
     baseUrl.value = "";
@@ -315,7 +372,7 @@ defineExpose({ load, runProbe, save, restoreDefaults, effectiveRoute });
 
     <div class="auto-review-route" data-test="auto-review-route">
       <span v-if="effectiveRoute === 'direct'" class="auto-review-route-direct" data-test="auto-review-route-direct">{{ routeDirectText }}</span>
-      <span v-else-if="effectiveRoute === 'local-agent'" data-test="auto-review-route-local">{{ copy.currentLocalAgent }}</span>
+      <span v-else-if="effectiveRoute === 'local-agent'" data-test="auto-review-route-local">{{ routeLocalAgentText }}</span>
       <span v-else class="auto-review-route-unavailable" data-test="auto-review-route-unavailable">{{ copy.currentUnavailable }}</span>
     </div>
     <p v-if="effectiveRoute === 'unavailable'" class="auto-review-hint">{{ copy.unavailableHint }}</p>

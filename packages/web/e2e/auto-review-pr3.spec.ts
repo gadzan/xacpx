@@ -47,9 +47,6 @@ async function openThread(page: Page): Promise<void> {
   }
   await page.getByTestId("thread-row-t1").locator(".thread-row-main").click();
   await expect(page.getByTestId("thread-title")).toHaveText("Ship the release");
-  if (isMobile()) { await page.getByTestId("thread-composer-text").click().catch(() => undefined); }
-
-
 }
 
 async function focusMobileComposer(page: Page): Promise<void> { if (isMobile()) await page.getByTestId("thread-composer-text").click().catch(() => undefined); }
@@ -64,6 +61,7 @@ test.describe("AUTO-017 five-gear selector (desktop + mobile projects)", () => {
   test("inherited auto trigger + options + keyboard wrap (P-1/P-3/P-7/P-8)", async ({ page }) => {
     const errors = await trackPageErrors(page);
     await openThread(page);
+    await focusMobileComposer(page);
     const trigger = page.getByTestId("composer-permission-trigger");
     await expect(trigger).toBeAttached();
     // Mobile: trigger visible in composer row; tap opens bottom sheet with 5 options. Keyboard wrap asserted on desktop project.
@@ -112,17 +110,45 @@ test.describe("AUTO-017 five-gear selector (desktop + mobile projects)", () => {
     expect(errors).toEqual([]);
   });
 
-  test("approval card reviewing state disables actions (C-2) and red-line has no always-allow (C-5)", async ({ page, hub }) => {
-    test.skip(isMobile(), "mobile card surface asserted via workbench permission flow; desktop project carries the red-line pin");
+  test("F-5: bypass commit failure keeps dialog open with in-dialog error; retry succeeds", async ({ page, hub }) => {
+    const errors = await trackPageErrors(page);
+    (hub as MockHub).failNextThreadUpdate();
+    await openThread(page);
+    await focusMobileComposer(page);
+    const trigger = page.getByTestId("composer-permission-trigger");
+    await expect(trigger).toBeVisible();
+    await expect(trigger).toHaveAttribute("data-permission-mode", "auto");
+    await trigger.click();
+    await page.getByTestId("permission-option").filter({ hasText: /完全访问|Full access/ }).click();
+    const dialog = page.getByTestId("permission-full-access-dialog");
+    await expect(dialog).toBeVisible();
+    await page.getByTestId("permission-full-access-confirm").click();
+    const err = page.getByTestId("permission-full-access-error");
+    await expect(err).toBeVisible();
+    await expect(err).toHaveAttribute("role", "alert");
+    await expect(err).toContainText(/切换失败|Switch failed/);
+    await expect(dialog).toBeVisible();
+    await expect(trigger).toHaveAttribute("data-permission-mode", "auto");
+    await expectFocusNotBody(page);
+    // Retry succeeds (failure was once-only) -> dialog closes, gear lands.
+    await page.getByTestId("permission-full-access-confirm").click();
+    await expect(dialog).toHaveCount(0);
+    await expect(trigger).toHaveAttribute("data-permission-mode", "bypassPermissions");
+    await expectFocusNotBody(page);
+    await expectNoOverflow(page);
+    expect(errors).toEqual([]);
+  });
+
+  test("approval card has no reviewing surface; red-line has no always-allow (C-2 Option B + C-5)", async ({ page, hub }) => {
     const errors = await trackPageErrors(page);
     // Seed BEFORE boot so interactions.list serves it (workbench.spec pattern).
     (hub as MockHub).setInteraction("t1", "permission", "Allow the release command?");
     await openThread(page);
-    const card = page.getByTestId("thread-permission");
     // Wait for the permission card/dialog to mount on this project.
     // Desktop: inline card by test-id. Mobile: same card role=dialog (test-id subtree).
     await expect.poll(() => (hub as MockHub).calls.some((c) => c.name === "interactions.list"), { timeout: 15_000 }).toBe(true);
-    await expect(page.getByTestId("thread-permission")).toBeAttached({ timeout: 20_000 });
+    await expect(page.getByTestId("thread-permission")).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId("thread-permission-reviewing")).toHaveCount(0);
     await expect(page.getByTestId("thread-permission-allow_always")).toHaveCount(0);
     await expectNoOverflow(page);
     expect(errors).toEqual([]);

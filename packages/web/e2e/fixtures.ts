@@ -130,6 +130,8 @@ export interface MockHub {
   setTerminalSessions(sessions: MockTerminalSession[]): void;
   /** Make the next conditional terminal close fail once, to exercise retry feedback. */
   failNextTerminalClose(error?: string): void;
+  /** AUTO-021 F-5: make the next `threads.update` fail once (injected rejection). */
+  failNextThreadUpdate(error?: string): void;
   /** IM-055: steer the fake channel write RPCs from a spec. Default: save succeeds, set_enabled succeeds (and flips the snapshot row), verify succeeds. Setting a field to an error-code string makes that RPC return {ok:false,errorCode} once per matching call. */
   setChannelWriteBehavior(behavior: {
     saveErrorCode?: string;
@@ -254,6 +256,7 @@ export const test = base.extend<{ hub: MockHub }>({
     // an exclusive core terminal. Seeding sessions turns the viewer plugin on.
     let terminalSessions: MockTerminalSession[] = [];
     let terminalCloseFailure: string | null = null;
+    let threadUpdateFailure: string | null = null;
     const viewers = new Set<string>();
     let controllerId: string | undefined;
     let adminAgents: Array<{ name: string; driver: string; model?: string }> = [
@@ -414,6 +417,11 @@ export const test = base.extend<{ hub: MockHub }>({
           };
         }
         case "threads.update": {
+          if (threadUpdateFailure !== null) {
+            const error = threadUpdateFailure;
+            threadUpdateFailure = null;
+            throw new Error(error);
+          }
           const thread = find(input.threadId);
           if (typeof input.title === "string") thread.title = input.title;
           if (typeof input.settings === "object" && input.settings !== null && !Array.isArray(input.settings)) {
@@ -1227,6 +1235,9 @@ export const test = base.extend<{ hub: MockHub }>({
       },
       failNextTerminalClose(error = "Terminal close failed") {
         terminalCloseFailure = error;
+      },
+      failNextThreadUpdate(error = "injected threads.update failure") {
+        threadUpdateFailure = error;
       },
       enablePlugin(id) {
         const plugin = plugins.find((entry) => entry.id === id);

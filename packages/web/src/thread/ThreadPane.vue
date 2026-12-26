@@ -744,7 +744,15 @@ async function switchToFullAccessWithConfirm(): Promise<void> {
   const message = `${confirmCopy.description}\n${confirmCopy.rows.map((r) => `${r.title}：${r.desc}`).join("\n")}\n${confirmCopy.footnote}`;
   const ok = await confirm({ title: confirmCopy.title, message, confirmLabel: confirmCopy.confirmLabel, cancelLabel: confirmCopy.cancelLabel, tone: "danger" });
   if (!ok) return;
-  await updatePermissionMode("bypassPermissions");
+  // AUTO-021 F-5: same throwing commit as the selector dialog — failure
+  // surfaces via composerError inside updatePermissionMode's catch path
+  // below is avoided by throwing here and reporting inline on the card.
+  try {
+    await commitPermissionMode("bypassPermissions");
+  } catch (error) {
+    composerError.value = error instanceof Error ? error.message : String(error);
+    pluginHost?.toast(`${confirmCopy.switchFailed}（${composerError.value}）`);
+  }
 }
 watch(openInteraction, (interaction) => {
   // §4.3/D-U3: unavailable toast fires at most once per Thread+instance
@@ -780,6 +788,34 @@ async function updatePermissionMode(next: ThreadPermissionMode): Promise<void> {
   } finally {
     if (epoch === permissionEpoch) permissionPending.value = null;
   }
+}
+
+/** AUTO-021 F-5 wiring: the selector's §3.6 dialog awaits this callback.
+ *  Failures THROW (dialog keeps its in-dialog error row, gear unchanged,
+ *  focus stays inside); success resolves after updateThread lands.
+ *  Mirror updatePermissionMode's epoch discipline so a stale scope's
+ *  late settle cannot clear a newer switch's pending state. */
+async function commitPermissionMode(next: ThreadPermissionMode): Promise<void> {
+  const thread = pane.value?.thread;
+  if (!thread) throw new Error("thread unavailable");
+  if (!permissionInherited.value && next === threadPermissionMode.value) return;
+  const epoch = ++permissionEpoch;
+  const scope = { ...props.scope };
+  permissionPending.value = next;
+  composerError.value = null;
+  try {
+    const currentSettings = thread.settings && typeof thread.settings === "object" && !Array.isArray(thread.settings)
+      ? (thread.settings as Record<string, JsonValue>)
+      : {};
+    await store.updateThread(scope, {
+      settings: { ...currentSettings, permissionMode: next },
+      expectedRevision: thread.revision,
+    });
+  } catch (error) {
+    if (epoch === permissionEpoch) permissionPending.value = null;
+    throw error;
+  }
+  if (epoch === permissionEpoch) permissionPending.value = null;
 }
 
 const composerWorkspace = computed(() => {
@@ -1780,6 +1816,7 @@ function botRemoved(): void {
           :disabled="!pane?.thread || botDisabledState"
           :busy="permissionPending !== null"
           :locale="locale"
+          :on-commit-mode="commitPermissionMode"
           @update:model-value="updatePermissionMode"
         />
         <StatusExecutorSelector

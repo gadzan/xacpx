@@ -41,6 +41,11 @@ const props = withDefaults(defineProps<{
   /** No explicit thread override is stored: the session follows the
    *  new-session default (`auto`, AUTO-002 §3.4 / D-U1). */
   inherited?: boolean;
+  /** AUTO-021 F-5: optional async commit for the §3.6 Full-access dialog.
+   *  When supplied, confirming awaits it: success closes the dialog,
+   *  failure keeps it open with an in-dialog error row (gear unchanged,
+   *  focus stays inside). Absent callers keep the legacy emit behavior. */
+  onCommitMode?: (mode: ThreadPermissionMode) => Promise<void>;
 }>(), {
   modelValue: "auto",
   disabled: false,
@@ -94,16 +99,62 @@ const fullAccessCopy = computed(() => fullAccessConfirmCopy(threadLocale.value))
 const fullAccessCancelEl = ref<HTMLButtonElement | null>(null);
 const fullAccessConfirmEl = ref<HTMLButtonElement | null>(null);
 let releaseConfirmLayer: (() => void) | null = null;
+/** AUTO-021 F-5/C-3: dialog close refocuses the trigger when it is a real
+ *  focus target; on mobile-resting surfaces the trigger is display:none
+ *  (focus() no-ops into BODY), so fall back to this pane's composer. */
+function refocusAfterDialog(): void {
+  const t = trigger.value;
+  if (t && t.isConnected && t.offsetParent !== null) {
+    t.focus({ preventScroll: true });
+    return;
+  }
+  const pane = root.value?.closest<HTMLElement>(".thread-pane");
+  const composer = pane?.querySelector<HTMLTextAreaElement>('[data-test="thread-composer-text"]');
+  if (composer && !composer.disabled && composer.isConnected) composer.focus({ preventScroll: true });
+  else t?.focus({ preventScroll: true });
+}
+const fullAccessSubmitting = ref(false);
+const fullAccessError = ref<string | null>(null);
 function closeFullAccessDialog(): void {
-  if (!fullAccessPending.value) return;
+  if (!fullAccessPending.value || fullAccessSubmitting.value) return;
   fullAccessPending.value = null;
+  fullAccessError.value = null;
   releaseConfirmLayer?.();
   releaseConfirmLayer = null;
   void nextTick(() => trigger.value?.focus({ preventScroll: true }));
 }
-function confirmFullAccess(): void {
+async function confirmFullAccess(): Promise<void> {
   const next = fullAccessPending.value;
-  if (!next) return;
+  if (!next || fullAccessSubmitting.value) return;
+  // AUTO-021 F-5: with an async commit callback the dialog STAYS OPEN
+  // while submitting; failure renders the in-dialog error row and keeps
+  // focus inside (never BODY), gear unchanged unless the commit succeeded.
+  if (props.onCommitMode) {
+    fullAccessSubmitting.value = true;
+    fullAccessError.value = null;
+    try {
+      await props.onCommitMode(next);
+    } catch (error) {
+      if (!fullAccessPending.value) return;
+      fullAccessSubmitting.value = false;
+      const detail = error instanceof Error ? error.message : String(error);
+      fullAccessError.value = detail ? `${fullAccessCopy.value.switchFailed}（${detail}）` : fullAccessCopy.value.switchFailed;
+      // Re-assert focus after the error row renders AND after `submitting`
+      // re-enables the button (a disabled focused button drops to BODY).
+      // Double tick: the re-enable flush and the error-row flush can land
+      // in separate microtask rounds on mobile sheet stacks.
+      void nextTick(() => nextTick(() => fullAccessConfirmEl.value?.focus({ preventScroll: true })));
+      return;
+    }
+    fullAccessSubmitting.value = false;
+    if (!fullAccessPending.value) return;
+    fullAccessPending.value = null;
+    fullAccessError.value = null;
+    releaseConfirmLayer?.();
+    releaseConfirmLayer = null;
+    void nextTick(() => refocusAfterDialog());
+    return;
+  }
   fullAccessPending.value = null;
   releaseConfirmLayer?.();
   releaseConfirmLayer = null;
@@ -354,9 +405,10 @@ onBeforeUnmount(() => {
             </li>
           </ul>
           <p class="permfa-footnote">{{ fullAccessCopy.footnote }}</p>
+          <p v-if="fullAccessError" class="permfa-error" role="alert" data-test="permission-full-access-error">{{ fullAccessError }}</p>
           <div class="permfa-actions">
-            <button ref="fullAccessCancelEl" type="button" class="permfa-cancel" data-test="permission-full-access-cancel" @click="closeFullAccessDialog">{{ fullAccessCopy.cancelLabel }}</button>
-            <button ref="fullAccessConfirmEl" type="button" class="permfa-confirm" data-test="permission-full-access-confirm" @click="confirmFullAccess">
+            <button ref="fullAccessCancelEl" type="button" class="permfa-cancel" data-test="permission-full-access-cancel" :aria-disabled="fullAccessSubmitting" @click="closeFullAccessDialog">{{ fullAccessCopy.cancelLabel }}</button>
+            <button ref="fullAccessConfirmEl" type="button" class="permfa-confirm" data-test="permission-full-access-confirm" :aria-disabled="fullAccessSubmitting" @click="confirmFullAccess">
               <TriangleAlert :size="14" aria-hidden="true" />{{ fullAccessCopy.confirmLabel }}
             </button>
           </div>
@@ -590,6 +642,14 @@ onBeforeUnmount(() => {
   line-height: 1.5;
   color: var(--fg-muted);
 }
+/* AUTO-021 F-5: in-dialog switch failure (role=alert), gear unchanged. */
+.permfa-error {
+  margin: 0.75rem 0 0;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
 .permfa-actions {
   display: flex;
   justify-content: flex-end;
@@ -623,8 +683,12 @@ onBeforeUnmount(() => {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.permfa-cancel:active,
-.permfa-confirm:active { transform: scale(0.97); }
+.permfa-cancel:active:not(:disabled),
+.permfa-confirm:active:not(:disabled) { transform: scale(0.97); }
+/* Keep submitting buttons focusable (aria-disabled): removing focus from a
+   disabled button would drop it to BODY, violating the dialog focus trap. */
+.permfa-cancel[aria-disabled="true"],
+.permfa-confirm[aria-disabled="true"] { opacity: 0.55; cursor: wait; }
 @media (pointer: coarse) {
   .permfa-cancel,
   .permfa-confirm { min-height: 2.75rem; }
