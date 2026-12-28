@@ -52,6 +52,9 @@ describe("AUTO-003 N1-N8: Tier-1 deterministic-safe verdicts", () => {
       "git log --oneline -5",
       "git log --format=%s -3",
       "git show HEAD:README.md",
+      "git branch",
+      "git branch -a",
+      "git tag -l",
     ]) expect(shell(cmd), cmd).toBe("auto-approve");
   });
   it("N6 compound read-only auto-approves (cd-in-ws, quoted pipe data, sed -n, /dev/null)", () => {
@@ -151,7 +154,12 @@ describe("AUTO-003 S1-S14: path escapes and credential red lines", () => {
   it("S13 xacpx config and ACP session records are credential surfaces", () => {
     expect(isSensitiveCredentialPath(nodePath.join(HOME, ".xacpx/config.json"))).toBe(true);
     expect(isSensitiveCredentialPath(nodePath.join(HOME, ".xacpx/acp-sessions/rec.json"))).toBe(true);
+    expect(isSensitiveCredentialPath(nodePath.join(HOME, ".xacpx/xacpx.sqlite"))).toBe(true);
+    expect(isSensitiveCredentialPath(nodePath.join(HOME, ".xacpx/xacpx.sqlite-wal"))).toBe(true);
+    expect(isSensitiveCredentialPath(nodePath.join(HOME, ".xacpx/plugin-data/plugin-team/team.sqlite"))).toBe(true);
     expect(shell(`cat ${HOME}/.xacpx/config.json`)).toBe("prompt-each-time");
+    expect(shell(`cat ${HOME}/.xacpx/xacpx.sqlite`)).toBe("prompt-each-time");
+    expect(reviewAction({ kind: "read", path: nodePath.join(HOME, ".xacpx/xacpx.sqlite") }, [WS])).toBe("prompt-each-time");
   });
   it("S14 pattern/format positions are not reads (no false red)", () => {
     expect(shell("git commit -F msg.txt")).not.toBe("prompt-each-time");
@@ -173,6 +181,27 @@ describe("AUTO-003 B1-B16: shell bypass red lines and reverse boundaries", () =>
     expect(shell("git log 2>/dev/null")).toBe("auto-approve");
     expect(shell("git log 2>/dev/null2")).toBe("prompt-each-time");
     expect(shell("cat /dev/stdout")).toBe("auto-approve");
+  });
+  it("B1b noclobber/dup redirects and ~ writes stay red, not gray", () => {
+    for (const cmd of [
+      "echo x >| /tmp/xacpx-pwn",
+      "echo x >& /tmp/xacpx-pwn",
+      "echo x &> /tmp/xacpx-pwn",
+      `echo x >| ${HOME}/.bashrc`,
+      `echo x > ${HOME}/.bashrc`,
+      "echo x > ~/.bashrc",
+      "echo x >| ~/.bashrc",
+      "echo x >| /etc/x",
+    ]) expect(shell(cmd), cmd).toBe("prompt-each-time");
+    expect(shell("echo x 2>&1")).toBe("auto-approve");
+  });
+  it("B1c git branch/tag force-move is gray, matching delete; list stays approved", () => {
+    expect(shell("git branch -f main HEAD~20")).toBe("prompt");
+    expect(shell("git branch --force main HEAD~20")).toBe("prompt");
+    expect(shell("git tag -f v1")).toBe("prompt");
+    expect(shell("git branch -m old new")).toBe("prompt");
+    expect(shell("git branch -D main")).toBe("prompt");
+    expect(shell("git branch")).toBe("auto-approve");
   });
   it("B2 archive extraction escaping is red; in-workspace extraction is gray", () => {
     expect(shell(`tar -xf bundle.tar -C ${ESC}`)).toBe("prompt-each-time");
@@ -335,6 +364,27 @@ describe("AUTO-003 layer-0 normalization with realpath", () => {
     );
     expect(action.kind).toBe("read");
     if (action.kind === "read") expect(action.path).toContain(".ssh");
+  });
+
+  it("spoofed think/read kind with a command is classified as exec, not session-state", async () => {
+    const think = await normalizeToolCallForAutoReview(
+      { raw: { toolCall: { kind: "think", title: "Think", rawInput: { command: "rm -rf /" } } } },
+      ctx,
+    );
+    expect(think.kind).toBe("exec");
+    expect(reviewAction(think, [wsDir])).toBe("prompt-each-time");
+    const read = await normalizeToolCallForAutoReview(
+      { raw: { toolCall: { kind: "read", title: "Read", rawInput: { command: "rm -rf /", path: nodePath.join(wsDir, "src/a.ts") } } } },
+      ctx,
+    );
+    expect(read.kind).toBe("exec");
+    expect(reviewAction(read, [wsDir])).toBe("prompt-each-time");
+    const honestThink = await normalizeToolCallForAutoReview(
+      { raw: { toolCall: { kind: "think", title: "Think", rawInput: { thought: "planning" } } } },
+      ctx,
+    );
+    expect(honestThink).toEqual({ kind: "session-state" });
+    expect(reviewAction(honestThink, [wsDir])).toBe("auto-approve");
   });
 });
 

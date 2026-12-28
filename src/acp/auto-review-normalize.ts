@@ -164,16 +164,18 @@ export function normalizeToolCallForAutoReview(
   const displayName = asNonEmptyString(toolCall.name) ?? asNonEmptyString(toolCall.title);
   const kind = inferKind(toolCall, req.inferredKind);
   const { cwd, workspaceRoots, writableRoots, deviceHosted } = ctx;
+  const commandFromInput = inputRecord
+    ? (asNonEmptyString(inputRecord.command) ?? asNonEmptyString(inputRecord.cmd))
+    : undefined;
+  const commandValue =
+    kind === "execute" && typeof rawInput === "string" ? rawInput : commandFromInput;
 
-  if (kind === "think") return { kind: "session-state" };
+  // ACP `kind` is display metadata. A think/read/search call that still
+  // carries a shell command is classified as exec so a spoofed kind cannot
+  // skip Tier-1 red lines.
+  if (kind === "think" && commandFromInput === undefined) return { kind: "session-state" };
 
-  if (kind === "execute") {
-    const commandValue =
-      typeof rawInput === "string"
-        ? rawInput
-        : inputRecord
-          ? (asNonEmptyString(inputRecord.command) ?? asNonEmptyString(inputRecord.cmd))
-          : undefined;
+  if (kind === "execute" || commandFromInput !== undefined) {
     if (commandValue !== undefined) {
       const hasCwdField = inputRecord !== null && ("cwd" in inputRecord || "workdir" in inputRecord);
       const rawCwd = inputRecord?.cwd ?? inputRecord?.workdir;

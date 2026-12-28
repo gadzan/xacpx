@@ -47,13 +47,23 @@ export const SENSITIVE_CREDENTIAL_PATH_PATTERN_SPECS = [
     flags: "i",
   },
   // xacpx-localized credential surfaces: daemon config (holds channel and
-  // relay secrets) and native ACP session records (conversation history).
+  // relay secrets), native ACP session records (conversation history), the
+  // core SQLite store (kernel_settings holds auto-review API keys), and
+  // per-plugin SQLite under plugin-data/.
   {
     source: String.raw`(?:^|[\\/])\.xacpx[\\/]config\.json\b`,
     flags: "i",
   },
   {
     source: String.raw`(?:^|[\\/])\.xacpx[\\/]acp-sessions(?:[\\/]|$)`,
+    flags: "i",
+  },
+  {
+    source: String.raw`(?:^|[\\/])\.xacpx[\\/]xacpx\.sqlite(?:-wal|-shm)?\b`,
+    flags: "i",
+  },
+  {
+    source: String.raw`(?:^|[\\/])\.xacpx[\\/]plugin-data(?:[\\/]|$)`,
     flags: "i",
   },
 ] as const;
@@ -108,6 +118,9 @@ export const SENSITIVE_CREDENTIAL_GLOB_PATTERNS = [
   "**/.xacpx/config.json",
   "**/.xacpx/acp-sessions",
   "**/.xacpx/acp-sessions/**",
+  "**/.xacpx/xacpx.sqlite",
+  "**/.xacpx/xacpx.sqlite-*",
+  "**/.xacpx/plugin-data/**",
 ] as const;
 
 export const REVIEW_SENSITIVE_CREDENTIAL_GLOB_PATTERNS = [
