@@ -273,12 +273,12 @@ const overrideContextKey = computed(() => [
 .wm-main strong, .wm-main small { display: block; overflow-wrap: anywhere; }
 .wm-main strong { font-size: 0.8125rem; }
 .wm-main small { color: var(--fg-muted); font-size: 0.6875rem; }
-.wm-main input { width: 100%; min-height: 2rem; border: 1px solid var(--border); border-radius: 0.375rem; background: var(--bg); color: var(--fg); padding: 0.375rem; font: inherit; font-size: 0.8125rem; }
+.wm-main input { width: 100%; min-height: 2rem; border: 1px solid var(--border); border-radius: 0.375rem; background: var(--bg); color: var(--fg); padding: 0 0.375rem; font: inherit; font-size: 0.8125rem; }
 .wm-row button { width: 2rem; height: 2rem; flex: 0 0 2rem; padding: 0; }
 .wm-row button.danger { color: var(--danger); }
 .wm-row button.confirm { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, var(--bg)); }
 .wm-form { display: grid; gap: 0.5rem; margin-top: 0.75rem; padding: 0.75rem; border: 1px solid var(--border); border-radius: 0.625rem; background: var(--bg); }
-.wm-form input { min-height: 2rem; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--surface); color: var(--fg); padding: 0.5rem; font: inherit; font-size: 0.8125rem; }
+.wm-form input { min-height: 2rem; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--surface); color: var(--fg); padding: 0 0.5rem; font: inherit; font-size: 0.8125rem; }
 .wm-path-row { display: flex; gap: 0.375rem; }
 .wm-path-row input { min-width: 0; flex: 1; }
 .wm-path-row button { flex: 0 0 auto; min-height: 2rem; padding: 0 0.5rem; font-size: 0.75rem; }
@@ -295,6 +295,7 @@ button:disabled { opacity: .55; cursor: default; }
 }
 @media (pointer: coarse) {
   .wm-row button { width: 44px; height: 44px; flex-basis: 44px; }
+  .wm-form input, .wm-main input, .wm-toolbar input { min-height: 2.75rem; }
   .wm-path-row button, .wm-form button, .wm-toolbar button, .wm-empty button { min-height: 44px; min-width: 44px; }
 }
 </style>

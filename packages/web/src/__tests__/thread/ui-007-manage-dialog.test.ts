@@ -279,6 +279,14 @@ describe("UI-007 C: compact controls (source + computed)", () => {
     expect(wmCss).toMatch(/\.wm-row button\s*\{ width: 2rem; height: 2rem;/);
     expect(wmCss).toMatch(/\.wm-form button, \.wm-toolbar button, \.wm-empty button\s*\{[^}]*min-height: 2rem;/);
     expect(wmCss).toMatch(/\.wm-main input\s*\{[^}]*font-size: 0.8125rem;/);
+    // R2 blockers 1+2: vertical padding zeroed so min-height governs the
+    // box exactly (32px desktop); coarse layer lifts inputs to 44px.
+    expect(wmCss).toMatch(/\.wm-form input\s*\{[^}]*padding: 0 0.5rem;/);
+    expect(wmCss).toMatch(/\.wm-main input\s*\{[^}]*padding: 0 0.375rem;/);
+    expect(wmCss).toMatch(/@media \(pointer: coarse\) \{[\s\S]*?\.wm-form input, \.wm-main input, \.wm-toolbar input \{ min-height: 2.75rem; \}/);
+    // R2 blocker 3: compound lifecycle rule pins 11px over the shared
+    // .agents-row button font:inherit.
+    expect(agentsCss).toMatch(/\.agents-row button\.agents-lifecycle-action\s*\{[^}]*font-size: \.6875rem;/);
   });
 
   it("computed: row buttons 32px, add toggle 32px/12px, inputs 32px (injected styles)", async () => {

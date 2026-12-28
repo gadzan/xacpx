@@ -29,6 +29,23 @@ async function boot(page: Page): Promise<void> {
 async function widenTemplates(page: Page): Promise<void> {
   await page.route("**/api/rpc", async (route) => {
     const body = JSON.parse(route.request().postData() ?? "{}") as { name?: string };
+    if (body.name === "plugin.agent_lifecycle.status" || body.name === "plugin.agent_lifecycle.scan") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ok: true,
+          data: {
+            items: [
+              { driver: "codex", name: "codex", status: "ready", configured: true, binaryPath: "/usr/bin/codex", source: "npm-global", executable: true },
+              { driver: "claude", name: "claude", status: "ready", configured: true, binaryPath: "/usr/bin/claude", source: "npm-global", executable: true },
+            ],
+            activeJobs: [], recentJobs: [],
+          },
+        }),
+      });
+      return;
+    }
     if (body.name !== "plugin.admin.agents.list") {
       await route.fallback();
       return;
@@ -194,6 +211,13 @@ test.describe("UI-007 C: compact controls", () => {
     const editBox = await box(page, '[data-test="agents-edit-codex"]');
     expect(Math.abs(editBox!.height - expectedH)).toBeLessThanOrEqual(1);
     expect(Math.abs(editBox!.width - expectedH)).toBeLessThanOrEqual(1);
+    // R2 blocker 3: lifecycle pill keeps its 11px step + <=32px desktop
+    // height (44px touch height only on coarse pointers).
+    const doctor = page.getByTestId("agents-doctor-codex");
+    await expect(doctor).toBeVisible();
+    expect(await computed(page, '[data-test="agents-doctor-codex"]', "font-size")).toBe("11px");
+    const doctorBox = await doctor.boundingBox();
+    expect(Math.abs(doctorBox!.height - expectedH)).toBeLessThanOrEqual(1);
     // Template pills.
     await page.getByTestId("agents-templates-toggle").click();
     const pillBox = await box(page, '[data-test="agents-template-tpl-00"]');
@@ -238,6 +262,21 @@ test.describe("UI-007 C: compact controls", () => {
     expect(await computed(page, '[data-test="workspace-refresh"]', "font-size")).toBe("12px");
     const filterBox = await box(page, '[data-test="workspace-filter"]');
     expect(Math.abs(filterBox!.height - expectedH)).toBeLessThanOrEqual(1);
+    // R2 blockers 1+2: create-form inputs + browse button exactly match
+    // the row height (32px desktop / 44px coarse), rename input matches
+    // its save button.
+    await page.getByTestId("workspace-add-toggle").click();
+    await expect(page.getByTestId("workspace-create-form")).toBeVisible();
+    for (const id of ["workspace-create-name", "workspace-create-cwd", "workspace-browse-cwd"]) {
+      const b = await box(page, `[data-test="${id}"]`);
+      expect(Math.abs(b!.height - expectedH), id).toBeLessThanOrEqual(1);
+    }
+    await page.getByTestId("workspace-create-cancel").click();
+    await page.getByTestId("workspace-rename-w1").click();
+    const editBox2 = await box(page, '[data-test="workspace-edit-w1"]');
+    const saveBox2 = await box(page, '[data-test="workspace-save-w1"]');
+    expect(Math.abs(editBox2!.height - expectedH)).toBeLessThanOrEqual(1);
+    expect(Math.abs(editBox2!.height - saveBox2!.height)).toBeLessThanOrEqual(1);
     expect(errors).toEqual([]);
   });
 

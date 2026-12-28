@@ -782,7 +782,10 @@ onBeforeUnmount(() => { disposed = true; ++epoch; ++scopeEpoch; ++lifecycleEpoch
 .agents-main small { margin-top: 0.125rem; color: var(--fg-muted); font-family: ui-monospace, monospace; font-size: 0.6875rem; }
 .agents-driver, .agents-status { display: inline-block; margin: .25rem .25rem 0 0; padding: .125rem .4rem; border-radius: 999px; background: var(--bg); color: var(--fg-muted); font-size: 0.6875rem; overflow-wrap: anywhere; }
 .agents-row button { width: 2rem; height: 2rem; flex: 0 0 2rem; justify-content: center; padding: 0; }
-.agents-row button.agents-lifecycle-action { width: auto; height: auto; flex: 0 1 auto; padding: .25rem .625rem; }
+/* UI-007 R2 blocker 3: this compound selector outranks the shared
+   .agents-row button font:inherit (0,1,1) that flattened the pill to the
+   16px root. Pin the 11px step and the 32px desktop height here. */
+.agents-row button.agents-lifecycle-action { width: auto; height: auto; min-height: 2rem; flex: 0 1 auto; padding: .25rem .625rem; font-size: .6875rem; }
 .agents-row button.agents-remove { color: var(--danger); }
 .agents-row button.agents-remove.confirm { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, var(--bg)); }
 .agents-form { display: grid; gap: 0.5rem; margin-top: 0.75rem; padding: 0.75rem; border: 1px solid var(--border); border-radius: 0.625rem; background: var(--bg); }
