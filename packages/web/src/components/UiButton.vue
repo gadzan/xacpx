@@ -31,17 +31,14 @@ const props = withDefaults(defineProps<{
 });
 
 const VARIANTS: Record<NonNullable<typeof props.variant>, string> = {
-  // A filled primary is the only control with a hue-tinted shadow: it sits on
-  // the page rather than floating above it, so it gets the button shadow, never
-  // the overlay one. The sheen is a background-image over the fill, so the
-  // control catches light at the top the way a piece of glass does — a flat
-  // fill with one soft shadow is what made the old buttons read as plastic.
-  primary: "bg-accent bg-[linear-gradient(180deg,rgba(255,255,255,0.16),rgba(255,255,255,0))] text-on-accent shadow-btn hover:bg-accent-hover disabled:opacity-40 disabled:shadow-none",
+  // Scheme A: a flat ink fill at zero shadow — the ink itself carries the
+  // weight, and hover is a lightness step, never a sheen or a tinted shadow.
+  primary: "bg-accent text-on-accent hover:bg-accent-hover disabled:opacity-40",
   // Secondary is a frosted wafer: translucent, hairline-edged, with a
   // specular top edge. On the raised workbench a solid white pill vanishes.
   secondary: "border border-hairline bg-raised/75 text-fg shadow-btn-raised backdrop-blur-sm hover:bg-raised disabled:opacity-40 dark:bg-white/[0.06] dark:hover:bg-white/[0.11]",
   ghost: "text-fg-muted hover:bg-fill-hover hover:text-fg active:bg-fill-strong disabled:opacity-40",
-  danger: "bg-danger bg-[linear-gradient(180deg,rgba(255,255,255,0.16),rgba(255,255,255,0))] text-on-danger shadow-btn-raised hover:bg-danger/90 disabled:opacity-40 disabled:shadow-none",
+  danger: "bg-danger text-on-danger hover:bg-danger/90 disabled:opacity-40",
   "danger-ghost": "border border-transparent text-danger-text hover:border-danger/20 hover:bg-danger/10 disabled:opacity-40",
 };
 const SIZES: Record<NonNullable<typeof props.size>, string> = {
@@ -80,7 +77,7 @@ defineExpose({ el });
 /* Outline, not box-shadow: filled buttons carry their own shadow and would
    overwrite Tailwind's composed ring shadow. The offset keeps the ring legible
    on every fill without changing the control's footprint. */
-.ui-button:focus-visible { outline: 2px solid rgb(var(--c-accent)); outline-offset: 2px; }
+.ui-button:focus-visible { outline: 2px solid rgb(var(--c-focus)); outline-offset: 2px; }
 /* Busy is a disabled state with progress still legible; the static spinner and
    a slightly stronger opacity keep it from reading as an ordinary disabled row. */
 .ui-button[data-busy] { opacity: 0.72; }

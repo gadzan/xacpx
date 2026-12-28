@@ -489,7 +489,9 @@ describe("team-member visual contract", () => {
       expect(source).not.toMatch(/--shadow-(card|pop|dialog|btn|float)/);
       const shadowLines = source.split("\n").filter((line) => line.includes("box-shadow"));
       expect(shadowLines.length).toBeGreaterThan(0);
-      for (const line of shadowLines) expect(line).toContain("var(--shadow-press)");
+      // UI-023: the active tab capsule is explicitly shadow-free; every
+      // other shadow line stays on the shared press token.
+      for (const line of shadowLines) expect(line).toMatch(/var\(--shadow-press\)|box-shadow: none;/);
     }
     const all = Object.values(sources).join("\n");
     for (const token of [

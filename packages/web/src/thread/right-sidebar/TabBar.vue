@@ -736,14 +736,18 @@ onBeforeUnmount(() => {
 .rsb-tab.is-member { max-width: 14rem; gap: 0.4375rem; }
 .rsb-tab:hover { background: color-mix(in srgb, var(--fg) 6%, transparent); color: var(--fg); }
 .rsb-tab.is-active {
-  border-color: var(--hairline);
+  border-color: rgb(var(--c-border));
   background: var(--raised);
   color: var(--fg);
   font-weight: 550;
+  box-shadow: none;
 }
-.rsb-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.dark .rsb-tab.is-active {
+  background: var(--selected);
+}
+.rsb-tab:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .rsb-tab.is-dragging { opacity: 0.5; }
-.rsb-tab.is-drop-target { outline: 2px solid var(--accent); outline-offset: -2px; }
+.rsb-tab.is-drop-target { outline: 2px solid var(--focus); outline-offset: -2px; }
 .rsb-tab-icon { flex: none; opacity: 0.8; }
 .rsb-tab-label {
   min-width: 0;
@@ -802,7 +806,7 @@ onBeforeUnmount(() => {
 .rsb-tab:focus-within .rsb-tab-close,
 .rsb-tab-close:focus-visible { opacity: 1; }
 .rsb-tab-close:hover { background: var(--fill-hover); color: var(--fg); }
-.rsb-tab-close:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.rsb-tab-close:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .rsb-add-wrap { position: relative; flex: none; align-self: center; }
 .rsb-add-wrap.is-right .rsb-add-menu { left: auto; right: 0; }
 .rsb-add,
@@ -822,7 +826,7 @@ onBeforeUnmount(() => {
 .rsb-add:hover,
 .rsb-bar-button:hover { background: var(--fill-hover); color: var(--fg); }
 .rsb-add:focus-visible,
-.rsb-bar-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.rsb-bar-button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .rsb-tabbar-actions {
   display: flex;
   flex: none;
@@ -852,7 +856,7 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 .rsb-menu-item:hover:not(:disabled) { background: var(--fill-hover); }
-.rsb-menu-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.rsb-menu-item:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .rsb-menu-item:disabled { color: var(--fg-muted); opacity: 0.45; cursor: default; }
 .rsb-menu-sep { height: 1px; margin: 0.25rem 0.125rem; background: var(--hairline); }
 @media (pointer: coarse) {

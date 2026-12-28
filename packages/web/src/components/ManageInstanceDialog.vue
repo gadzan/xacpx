@@ -356,8 +356,8 @@ const overrideContextKey = computed(() => [
   place-items: center;
   border: 1px solid var(--border);
   border-radius: 0.625rem;
-  background: color-mix(in srgb, var(--accent) 8%, var(--bg));
-  color: var(--accent);
+  background: var(--selected);
+  color: var(--fg);
 }
 .manage-heading { min-width: 0; }
 .manage-panel h2 { margin: 0; color: var(--fg); font-size: 1rem; line-height: 1.35; overflow-wrap: anywhere; }
@@ -392,7 +392,7 @@ const overrideContextKey = computed(() => [
   transition: background-color 120ms ease, color 120ms ease;
 }
 .manage-close:hover { background: var(--fill-hover); color: var(--fg); }
-.manage-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.manage-close:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .manage-tabs {
   display: flex;
   flex: none;
@@ -423,7 +423,7 @@ const overrideContextKey = computed(() => [
 }
 .manage-tabs button:hover { background: var(--fill-hover); color: var(--fg); }
 .manage-tabs button[aria-selected="true"] { background: var(--fill-strong); color: var(--fg); font-weight: 600; }
-.manage-tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.manage-tabs button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .manage-body { flex: 1; min-height: 0; padding: 1rem; overflow-y: auto; overscroll-behavior: contain; }
 .manage-card { display: grid; gap: 0.75rem; }
 .manage-card-actions { display: flex; gap: 0.5rem; }
@@ -439,7 +439,7 @@ const overrideContextKey = computed(() => [
   outline: none;
   transition: border-color 120ms ease, box-shadow 120ms ease;
 }
-.field input:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); }
+.field input:focus-visible { border-color: var(--focus); box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 14%, transparent); }
 .primary, .danger, .ghost {
   display: inline-flex;
   align-items: center;
@@ -458,7 +458,7 @@ const overrideContextKey = computed(() => [
 }
 .primary:active, .danger:active { transform: scale(0.98); }
 .primary:disabled, .danger:disabled, .ghost:disabled { cursor: default; opacity: 0.5; }
-.primary:focus-visible, .danger:focus-visible, .ghost:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.primary:focus-visible, .danger:focus-visible, .ghost:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .danger-zone { margin-top: 1.25rem; padding: 0.875rem; border: 1px solid color-mix(in srgb, var(--danger) 26%, var(--border)); border-radius: 0.75rem; background: color-mix(in srgb, var(--danger) 4%, transparent); transition: background-color 160ms ease; }
 .danger-zone[data-confirming="true"] { background: color-mix(in srgb, var(--danger) 8%, transparent); }
 .danger-zone h3 { margin: 0; color: var(--danger); font-size: 0.8125rem; }

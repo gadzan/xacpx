@@ -214,7 +214,7 @@ onBeforeUnmount(() => {
       :aria-expanded="dd.open"
       :title="selectedLabel || placeholder || t('selectPlaceholder')"
       :disabled="disabled"
-      class="flex w-full items-center justify-between gap-2 rounded-input border border-hairline bg-bg/60 px-3 text-left text-sm text-fg transition-colors hover:border-hairline-strong hover:bg-fill-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-white/[0.04]"
+      class="flex w-full items-center justify-between gap-2 rounded-input border border-hairline bg-bg/60 px-3 text-left text-sm text-fg transition-colors hover:border-hairline-strong hover:bg-fill-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--c-focus))]/40 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-white/[0.04]"
       :class="compact ? 'h-7 min-w-0 max-w-full rounded-sm px-1.5 font-mono text-xs' : 'h-9 max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11'"
       @click="dd.toggle()"
     >
@@ -297,7 +297,7 @@ onBeforeUnmount(() => {
             </span>
             <span v-if="option.hint" class="shrink-0 text-xs text-fg-muted" :title="option.hint">{{ option.hint }}</span>
             <span class="grid h-[15px] w-[15px] shrink-0 place-items-center">
-              <Check v-if="option.value === modelValue" :size="15" class="text-accent-text" />
+              <Check v-if="option.value === modelValue" :size="15" class="text-fg" />
             </span>
           </button>
         </template>

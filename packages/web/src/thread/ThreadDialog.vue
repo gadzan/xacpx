@@ -1882,12 +1882,12 @@ const overrideContextKey = computed(() => JSON.stringify({
   transform: scale(0.985);
 }
 .thread-preset-card.is-selected {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px var(--accent);
+  border-color: var(--fg);
+  background: var(--selected);
+  box-shadow: inset 0 0 0 1px var(--fg);
 }
 .thread-preset-card:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 .thread-preset-card:disabled {
@@ -1906,7 +1906,7 @@ const overrideContextKey = computed(() => JSON.stringify({
 }
 .thread-preset-card.is-selected .thread-preset-icon {
   background: var(--surface);
-  color: rgb(var(--c-accent-text));
+  color: var(--fg);
 }
 .thread-preset-name {
   overflow: hidden;
@@ -1931,12 +1931,12 @@ const overrideContextKey = computed(() => JSON.stringify({
   position: absolute;
   top: 0.5rem;
   right: 0.5rem;
-  color: rgb(var(--c-accent-text));
+  color: var(--fg);
 }
 .thread-chip.is-active {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: rgb(var(--c-accent-text));
+  border-color: var(--fg);
+  background: var(--selected);
+  color: var(--fg);
 }
 .thread-workspace-switch {
   display: flex;
@@ -1996,9 +1996,9 @@ const overrideContextKey = computed(() => JSON.stringify({
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 .thread-chip:hover {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: rgb(var(--c-accent-text));
+  border-color: var(--fg);
+  background: var(--selected);
+  color: var(--fg);
 }
 .thread-chip:disabled {
   opacity: 0.55;
@@ -2095,7 +2095,7 @@ const overrideContextKey = computed(() => JSON.stringify({
 .thread-field input:focus,
 .thread-field select:focus,
 .thread-field textarea:focus {
-  outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 .thread-members-head {
@@ -2111,8 +2111,8 @@ const overrideContextKey = computed(() => JSON.stringify({
 }
 .thread-members-count {
   border-radius: 999px;
-  background: var(--accent-soft);
-  color: rgb(var(--c-accent-text));
+  background: var(--selected);
+  color: var(--fg);
   padding: 0 0.5rem;
   font-size: 0.6875rem;
   font-weight: 700;
@@ -2173,8 +2173,8 @@ const overrideContextKey = computed(() => JSON.stringify({
   border-color: var(--fg-muted);
 }
 .thread-member.is-selected {
-  border-color: var(--accent);
-  background: var(--accent-soft);
+  border-color: var(--fg);
+  background: var(--selected);
 }
 .thread-member:disabled {
   opacity: 0.55;
@@ -2207,7 +2207,7 @@ const overrideContextKey = computed(() => JSON.stringify({
 .thread-member-check {
   flex-shrink: 0;
   margin-left: auto;
-  color: rgb(var(--c-accent-text));
+  color: var(--fg);
 }
 .thread-native-sessions {
   display: grid;
@@ -2302,8 +2302,8 @@ const overrideContextKey = computed(() => JSON.stringify({
   border-color: var(--border);
 }
 .thread-native-item.is-selected {
-  border-color: var(--accent);
-  background: var(--accent-soft);
+  border-color: var(--fg);
+  background: var(--selected);
 }
 .thread-native-item-title {
   overflow: hidden;
@@ -2334,8 +2334,8 @@ const overrideContextKey = computed(() => JSON.stringify({
 .thread-native-attached {
   margin-left: auto;
   border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--selected);
+  color: var(--fg);
   padding: 0 0.375rem;
   font-weight: 700;
 }
@@ -2373,7 +2373,7 @@ const overrideContextKey = computed(() => JSON.stringify({
 .thread-dialog-primary {
   border: 1px solid var(--accent);
   background: var(--accent);
-  color: var(--on-accent, white);
+  color: var(--on-accent);
 }
 .thread-dialog-footer button:disabled {
   cursor: not-allowed;

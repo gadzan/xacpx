@@ -128,10 +128,10 @@ const signInError = computed(() => {
   return te(key) ? t(key) : t("login.errors.fallback");
 });
 
-/** The one primary action on this page: the same sheen + button shadow recipe as
+/** The one primary action on this page: the same flat ink recipe as
  *  UiButton's primary, written out because these CTAs carry their own layout. */
 const PRIMARY =
-  "flex min-h-10 w-full items-center justify-center gap-2 rounded-btn bg-accent bg-[linear-gradient(180deg,rgba(255,255,255,0.16),rgba(255,255,255,0))] px-3 py-2 text-sm font-medium text-on-accent shadow-btn transition-colors hover:bg-accent-hover motion-reduce:transition-none disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none [@media(pointer:coarse)]:min-h-11";
+  "flex min-h-10 w-full items-center justify-center gap-2 rounded-btn bg-accent px-3 py-2 text-sm font-medium text-on-accent transition-colors hover:bg-accent-hover motion-reduce:transition-none disabled:cursor-not-allowed disabled:opacity-40 [@media(pointer:coarse)]:min-h-11";
 </script>
 
 <template>
@@ -185,7 +185,7 @@ const PRIMARY =
                 data-test="copy-token"
                 :title="$t('invite.copyToken')"
                 :aria-label="$t('invite.copyToken')"
-                class="grid h-8 w-8 shrink-0 place-items-center rounded-btn border border-hairline bg-raised/75 shadow-btn-raised transition-colors hover:bg-raised motion-reduce:transition-none dark:bg-white/[0.06] dark:hover:bg-white/[0.11] [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+                class="grid h-8 w-8 shrink-0 place-items-center rounded-btn border border-hairline bg-raised/75 transition-colors hover:bg-raised motion-reduce:transition-none dark:bg-white/[0.06] dark:hover:bg-white/[0.11] [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
                 :class="copied ? 'text-run' : 'text-fg-muted hover:text-fg'"
                 @click="copyToken"
               >

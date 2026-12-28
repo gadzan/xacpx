@@ -270,8 +270,8 @@ function changeTitleFor(tabId: string, title: string): void {
   transition: background 120ms ease;
 }
 .rsb-resize:hover::after,
-.rsb.is-resizing .rsb-resize::after { background: var(--accent); }
-.rsb-resize:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.rsb.is-resizing .rsb-resize::after { background: var(--focus); }
+.rsb-resize:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 @media (prefers-reduced-motion: reduce) {
   .rsb-resize::after { transition: none; }
 }

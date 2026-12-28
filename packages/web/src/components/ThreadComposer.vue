@@ -1716,7 +1716,7 @@ onBeforeUnmount(() => {
       <div
         ref="surface"
         data-test="composer-surface"
-        class="thread-composer-surface border border-hairline bg-raised shadow-glass-composer transition-[border-radius,box-shadow] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] focus-within:bg-raised focus-within:ring-1 focus-within:ring-inset focus-within:ring-hairline-strong dark:bg-raised dark:focus-within:bg-raised motion-reduce:transition-none"
+        class="thread-composer-surface border border-hairline bg-raised transition-[border-radius,box-shadow,border-color] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] focus-within:bg-raised dark:bg-raised dark:focus-within:bg-raised motion-reduce:transition-none"
         @pointerdown="onSurfacePointerDown"
         @focusin="onFocus"
         @focusout="onSurfaceFocusOut"
@@ -1959,8 +1959,18 @@ onBeforeUnmount(() => {
 }
 .thread-composer.is-dragging .thread-composer-surface,
 .thread-composer-surface.is-drop-target {
-  box-shadow: inset 0 0 0 1px var(--hairline-strong), var(--shadow-composer);
+  border-color: var(--focus);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
   background: var(--raised);
+}
+/* Desktop ink focus (B2): border turns to --focus with a 2px ink ring;
+   the mobile pill below keeps its 30px resting shape untouched. */
+@media (min-width: 1024px) {
+  .thread-composer-surface { box-shadow: none; }
+  .thread-composer-surface:focus-within {
+    border-color: var(--focus);
+    box-shadow: 0 0 0 2px var(--focus);
+  }
 }
 .thread-composer-error,
 .thread-composer-note {
@@ -1983,8 +1993,8 @@ onBeforeUnmount(() => {
   max-width: 100%;
 }
 .thread-composer-surface.is-editing-queue {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--hairline));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent), var(--shadow-composer);
+  border-color: color-mix(in srgb, var(--focus) 45%, var(--hairline));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--focus) 28%, transparent);
 }
 .thread-composer-edit-banner {
   display: flex;
@@ -1998,7 +2008,7 @@ onBeforeUnmount(() => {
   border-bottom-left-radius: 0;
   border-bottom-right-radius: 0;
   background: color-mix(in srgb, var(--accent-soft) 55%, transparent);
-  color: var(--accent-text, var(--accent));
+  color: var(--fg);
   font-size: 0.75rem;
 }
 .thread-composer-edit-label {
@@ -2029,7 +2039,7 @@ onBeforeUnmount(() => {
   background: var(--fill-hover);
 }
 .thread-composer-edit-cancel:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 .thread-composer-edit-cancel:disabled {
@@ -2056,7 +2066,8 @@ onBeforeUnmount(() => {
 @media (min-width: 1024px) {
   .thread-composer-surface {
     min-height: 5.375rem;
-    border-radius: 0.875rem;
+    border-radius: 12px;
+    border-color: rgb(var(--c-border));
   }
   .thread-composer-text {
     padding: 0.6875rem 0.875rem 0.375rem;
@@ -2465,7 +2476,7 @@ onBeforeUnmount(() => {
 }
 .thread-composer-send {
   opacity: 0.4;
-  background: color-mix(in srgb, var(--fg) 10%, transparent);
+  background: var(--surface-2);
   color: var(--fg-muted);
 }
 .thread-composer-send.can-send {
@@ -2487,7 +2498,7 @@ onBeforeUnmount(() => {
 .thread-composer-send:focus-visible,
 .thread-composer-stop-all:focus-visible,
 .thread-composer-icon-button:focus-visible {
-  outline: 1px solid var(--hairline-strong);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 @media (max-width: 1023px) {

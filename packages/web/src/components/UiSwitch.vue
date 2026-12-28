@@ -52,7 +52,7 @@ function onClick(): void {
   border-radius: 999px;
 }
 .ui-switch:focus-visible {
-  outline: 2px solid rgb(var(--c-accent));
+  outline: 2px solid rgb(var(--c-focus));
   outline-offset: 2px;
 }
 .ui-switch.is-busy {

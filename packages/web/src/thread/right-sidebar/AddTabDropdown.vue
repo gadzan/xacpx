@@ -222,7 +222,7 @@ const statusOf = (member: TeamMemberTabInfo): TeamMemberState => member.status ?
 }
 .rsb-add-item:hover:not(:disabled) { background: var(--fill-hover); }
 .rsb-add-item:disabled { cursor: default; opacity: 0.5; }
-.rsb-add-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.rsb-add-item:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .rsb-add-icon { flex: none; color: var(--fg-muted); }
 .rsb-add-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rsb-add-state { flex: none; color: var(--fg-muted); font-size: 0.6875rem; }
@@ -247,12 +247,12 @@ const statusOf = (member: TeamMemberTabInfo): TeamMemberState => member.status ?
   padding: 0;
   border: 0;
   background: transparent;
-  color: rgb(var(--c-accent-text));
+  color: var(--fg);
   font: inherit;
   text-decoration: underline;
   cursor: pointer;
 }
-.rsb-add-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.rsb-add-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 @media (pointer: coarse) {
   .rsb-add-item { min-height: 44px; }
   .rsb-add-link { min-height: 44px; padding: 0 0.25rem; }

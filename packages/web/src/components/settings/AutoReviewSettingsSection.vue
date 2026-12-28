@@ -525,7 +525,7 @@ defineExpose({ load, runProbe, save, restoreDefaults, effectiveRoute });
   font: inherit;
   font-size: 0.8125rem;
 }
-.auto-review-fields input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.auto-review-fields input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .auto-review-segmented { display: inline-flex; align-self: flex-start; border: 1px solid var(--hairline); border-radius: 0.5rem; overflow: hidden; }
 .auto-review-segmented button {
   min-height: 2rem;
@@ -541,7 +541,7 @@ defineExpose({ load, runProbe, save, restoreDefaults, effectiveRoute });
   color: var(--fg);
   font-weight: 550;
 }
-.auto-review-segmented button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.auto-review-segmented button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .auto-review-field-error { margin: 0; font-size: 0.75rem; color: var(--danger); }
 .auto-review-probe-result { font-size: 0.8125rem; margin: 0.5rem 0 0; }
 .auto-review-probe-result.is-ok { color: var(--fg); }
@@ -557,7 +557,7 @@ defineExpose({ load, runProbe, save, restoreDefaults, effectiveRoute });
   cursor: pointer;
   padding: 0.25rem 0.5rem;
 }
-.auto-review-restore:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.auto-review-restore:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .auto-review-restore-confirm {
   display: flex;
   flex-wrap: wrap;
@@ -579,7 +579,7 @@ defineExpose({ load, runProbe, save, restoreDefaults, effectiveRoute });
 .auto-review-restore-confirm-yes { border: 1px solid var(--danger); background: transparent; color: var(--danger); }
 .auto-review-restore-confirm-no { border: 1px solid var(--hairline); background: rgb(var(--c-raised)); color: var(--fg); }
 .auto-review-restore-confirm-yes:focus-visible,
-.auto-review-restore-confirm-no:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.auto-review-restore-confirm-no:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 @media (pointer: coarse) {
   .auto-review-fields input[type="url"],
   .auto-review-fields input[type="password"],
