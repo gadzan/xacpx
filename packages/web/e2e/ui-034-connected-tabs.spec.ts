@@ -34,6 +34,45 @@ async function openDesktopThread(page: Page, id: "t1" | "t2"): Promise<void> {
   ).toHaveAttribute("data-active", "true");
 }
 
+// R2 coarse-pointer probe runs in its own describe with a touch context.
+test.describe("UI-034 R2 coarse pointer (touch desktop)", () => {
+  test.use({ viewport: { width: 1280, height: 800 }, hasTouch: true });
+
+  test("both tabs 40px with aligned tops, close button inside the active tab", async ({ page }) => {
+    test.skip(isMobile(), "desktop strip under a touch viewport");
+    const errors = await trackErrors(page);
+    await boot(page);
+    await openDesktopThread(page, "t1");
+    await openDesktopThread(page, "t2");
+    const probe = await page.evaluate(() => {
+      const active = document.querySelector(".window-tab.is-active") as HTMLElement;
+      const inactive = document.querySelector(".window-tab:not(.is-active)") as HTMLElement;
+      const close = active.querySelector('[data-test="workbench-window-tab-close"]') as HTMLElement;
+      const a = active.getBoundingClientRect();
+      const i = inactive.getBoundingClientRect();
+      const c = close.getBoundingClientRect();
+      return {
+        coarse: matchMedia("(pointer: coarse)").matches,
+        activeH: a.height,
+        inactiveH: i.height,
+        topDelta: Math.abs(a.top - i.top),
+        closeW: c.width,
+        closeH: c.height,
+        closeInside: c.left >= a.left && c.right <= a.right && c.top >= a.top && c.bottom <= a.bottom,
+      };
+    });
+    expect(probe.coarse).toBe(true);
+    expect(Math.round(probe.activeH)).toBe(40);
+    expect(Math.round(probe.inactiveH)).toBe(40);
+    expect(probe.topDelta).toBeLessThanOrEqual(1);
+    expect(Math.round(probe.closeW)).toBe(36);
+    expect(Math.round(probe.closeH)).toBe(36);
+    expect(probe.closeInside).toBe(true);
+    await expectNoOverflow(page);
+    expect(errors).toEqual([]);
+  });
+});
+
 async function expectNoOverflow(page: Page): Promise<void> {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow).toBeLessThanOrEqual(1);

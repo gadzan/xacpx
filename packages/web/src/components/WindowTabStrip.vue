@@ -836,6 +836,15 @@ defineExpose({ focusTab });
   .window-tab {
     height: 2.5rem;
   }
+  /* R2 (UI-037): the active rule (0,2,0) outranks the plain coarse tab rule
+     (0,1,0), so restate both heights and cancel the inactive bottom offset
+     here — touch tabs all become 40px with aligned top edges. */
+  .window-tab.is-active {
+    height: 2.5rem;
+  }
+  .window-tab:not(.is-active) {
+    margin-bottom: 0;
+  }
   .window-tab-close {
     width: 2.25rem;
     height: 2.25rem;

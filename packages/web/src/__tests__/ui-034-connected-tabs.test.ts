@@ -157,6 +157,20 @@ describe("UI-034 red lines: focus, coarse, reduced motion, close affordance", ()
     expect(strip).toContain("width: 2.25rem;");
   });
 
+  it("R2: coarse layer beats active specificity — active tab 40px, inactive margin cancelled", () => {
+    // UI-037 blocker: `.window-tab.is-active` (0,2,0) height 2.25rem used to
+    // beat the coarse `.window-tab` (0,1,0) 2.5rem, and the inactive 6px
+    // bottom margin survived, misaligning top edges by 10px on touch.
+    const coarse = strip.match(/@media \(pointer: coarse\) \{([^]*?)\n\}\n@keyframes/)?.[1] ?? "";
+    expect(coarse).toContain(".window-tab.is-active {");
+    expect(coarse).toContain("height: 2.5rem;");
+    expect(coarse).toContain(".window-tab:not(.is-active) {");
+    expect(coarse).toContain("margin-bottom: 0;");
+    // Fine-pointer geometry stays exactly as R1 shipped it.
+    expect(strip).toContain("height: 2.25rem;");
+    expect(strip).toContain("margin-bottom: 6px;");
+  });
+
   it("reduced motion still kills transitions and smooth scroll", () => {
     expect(strip).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[^}]*\.window-tab-scroller \{[^}]*scroll-behavior: auto;/s);
     expect(strip).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\.window-tab,[\s\S]*?transition: none;/);
