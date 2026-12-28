@@ -258,7 +258,7 @@ async function copyCommand() {
               data-test="signin"
               :disabled="pending"
               :aria-busy="pending ? 'true' : 'false'"
-              class="mt-5 flex min-h-10 w-full items-center justify-center gap-2 rounded-btn bg-accent bg-[linear-gradient(180deg,rgba(255,255,255,0.16),rgba(255,255,255,0))] px-3 py-2.5 text-sm font-semibold text-on-accent shadow-btn transition-[transform,background-color] duration-150 ease-ui hover:bg-accent-hover active:scale-[0.98] motion-reduce:transition-none motion-reduce:active:scale-100 disabled:cursor-default disabled:opacity-50 disabled:shadow-none [@media(pointer:coarse)]:min-h-11"
+              class="mt-5 flex min-h-10 w-full items-center justify-center gap-2 rounded-btn bg-accent px-3 py-2.5 text-sm font-semibold text-on-accent transition-[transform,background-color] duration-150 ease-ui hover:bg-accent-hover active:scale-[0.98] motion-reduce:transition-none motion-reduce:active:scale-100 disabled:cursor-default disabled:opacity-50 [@media(pointer:coarse)]:min-h-11"
             >
               <LoaderCircle v-if="pending" :size="14" class="animate-spin motion-reduce:animate-none" aria-hidden="true" />
               <span>{{ pending ? $t("login.signingIn") : $t("login.signIn") }}</span>

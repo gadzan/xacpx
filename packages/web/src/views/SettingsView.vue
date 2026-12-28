@@ -1255,12 +1255,12 @@ function navItemClass(group: SettingsGroup): string {
   transition: background-color var(--dur-micro) var(--ease), color var(--dur-micro) var(--ease), transform var(--dur-micro) var(--ease);
 }
 .settings-nav-item:active { transform: scale(0.97); }
-.settings-nav-item.is-active { background: rgb(var(--c-accent-soft)); color: rgb(var(--c-accent-text)); font-weight: 600; }
-.settings-nav-item:focus-visible { outline: 2px solid rgb(var(--c-accent)); outline-offset: 2px; }
+.settings-nav-item.is-active { background: var(--selected); color: var(--fg); font-weight: 600; }
+.settings-nav-item:focus-visible { outline: 2px solid rgb(var(--c-focus)); outline-offset: 2px; }
 .settings-nav-label { white-space: nowrap; }
 .settings-nav-badge {
   display: inline-grid; min-width: 1.25rem; height: 1.25rem; place-items: center; padding: 0 0.3rem;
-  border-radius: 999px; background: rgb(var(--c-accent)); color: #fff; font-size: 0.6875rem; font-weight: 700; line-height: 1;
+  border-radius: 999px; background: rgb(var(--c-accent)); color: rgb(var(--c-on-accent)); font-size: 0.6875rem; font-weight: 700; line-height: 1;
 }
 .settings-nav-badge + .settings-nav-badge { display: none; }
 .settings-panels { min-width: 0; }
@@ -1270,7 +1270,7 @@ function navItemClass(group: SettingsGroup): string {
 .settings-panel-relay { margin-top: 0.75rem; }
 .settings-saved {
   display: inline-flex; align-items: center; min-height: 1.25rem; padding: 0.1rem 0.45rem;
-  border-radius: 999px; background: rgb(var(--c-accent-soft)); color: rgb(var(--c-accent-text));
+  border-radius: 999px; background: var(--selected); color: var(--fg);
   font-size: 0.6875rem; font-weight: 600; animation: settings-panel-in var(--dur-micro) var(--ease);
 }
 @keyframes settings-panel-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
@@ -1288,7 +1288,7 @@ function navItemClass(group: SettingsGroup): string {
   .settings-nav-item { padding-inline: 0.45rem; font-size: 0.6875rem; }
   .settings-nav-badge { min-width: 1rem; height: 1rem; font-size: 0.625rem; }
 }
-.settings-card { overflow: hidden; border: 1px solid rgb(var(--hairline)); border-radius: 0.75rem; background: rgb(var(--c-raised)); }
+.settings-card { overflow: hidden; border: 1px solid rgb(var(--c-border)); border-radius: 0.75rem; background: rgb(var(--c-raised)); box-shadow: none; }
 .settings-card-head { display: flex; min-width: 0; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 0.75rem; padding: 0.75rem 1rem 0.25rem; }
 .settings-card-head h2 { font-size: 0.875rem; font-weight: 600; color: rgb(var(--c-fg)); }
 .settings-card-head p { margin-top: 0.125rem; font-size: 0.75rem; color: rgb(var(--c-fg-muted)); }

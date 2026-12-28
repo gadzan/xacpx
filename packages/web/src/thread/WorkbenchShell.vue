@@ -5538,8 +5538,8 @@ onBeforeUnmount(() => {
     transform var(--dur-micro) var(--ease);
 }
 .workbench-new:hover {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  color: var(--accent);
+  background: var(--selected);
+  color: var(--fg);
 }
 .mobile-new-fab {
   position: fixed;
@@ -5563,7 +5563,7 @@ onBeforeUnmount(() => {
 }
 .mobile-new-fab span { display: none; }
 .mobile-new-fab:active { transform: scale(0.94); }
-.mobile-new-fab:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.mobile-new-fab:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 .workbench-mobile-plugins {
   display: none;
   flex: none;
@@ -6403,10 +6403,12 @@ onBeforeUnmount(() => {
   min-height: 2.75rem;
   border: 0;
   background: transparent;
-  color: var(--accent-text, var(--accent));
+  color: var(--fg);
   font: inherit;
   font-size: 0.75rem;
   cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 0.1875rem;
 }
 .mobile-team-picker-page {
   display: flex;

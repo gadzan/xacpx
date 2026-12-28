@@ -336,13 +336,17 @@ test.describe("UI-019 mobile invariants", () => {
     await expect(page.getByTestId("workbench-sidebar-host")).toHaveClass(/is-open/);
     const footer = page.getByTestId("sidebar-footer");
     await expect(footer).toBeVisible();
-    const gear = (await page.getByTestId("sidebar-settings").boundingBox())!;
-    expect(gear.width).toBeGreaterThanOrEqual(44);
-    expect(gear.height).toBeGreaterThanOrEqual(44);
+    // Poll past the 260ms drawer slide so the measured box is the settled
+    // 44px target, not a mid-transition frame (UI-022 R2 P2).
+    await expect.poll(async () => {
+      const box = await page.getByTestId("sidebar-settings").boundingBox();
+      return box ? Math.min(box.width, box.height) : 0;
+    }, { timeout: 5_000 }).toBeGreaterThanOrEqual(44);
     const footerBox = (await footer.boundingBox())!;
     const viewportHeight = await page.evaluate(() => window.innerHeight);
     expect(footerBox.y + footerBox.height).toBeLessThanOrEqual(viewportHeight + 1);
-    expect(gear.y + gear.height).toBeLessThanOrEqual(viewportHeight + 1);
+    const gearSettled = (await page.getByTestId("sidebar-settings").boundingBox())!;
+    expect(gearSettled.y + gearSettled.height).toBeLessThanOrEqual(viewportHeight + 1);
     await expectNoOverflow(page);
     expect(errors).toEqual([]);
   });

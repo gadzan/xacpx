@@ -31,7 +31,7 @@ describe("core button and switch polish", () => {
     expect(wrapper.get("button").attributes("data-busy")).toBe("true");
     expect(wrapper.find(".ui-button-spinner").exists()).toBe(true);
     expect(wrapper.text()).toContain("Save");
-    expect(uiButtonSource).toContain(".ui-button:focus-visible { outline: 2px solid rgb(var(--c-accent)); outline-offset: 2px; }");
+    expect(uiButtonSource).toContain(".ui-button:focus-visible { outline: 2px solid rgb(var(--c-focus)); outline-offset: 2px; }");
     expect(uiButtonSource).toContain("motion-reduce:transition-none motion-reduce:active:scale-100");
     expect(uiButtonSource).toContain("ui-button[data-busy] { opacity: 0.72; }");
 
@@ -62,7 +62,7 @@ describe("core button and switch polish", () => {
     expect(uiSwitchSource).toContain("inset: -9px 0");
     expect(uiSwitchSource).toContain("@media (pointer: coarse)");
     expect(uiSwitchSource).toContain("inset: -9px -6px");
-    expect(uiSwitchSource).toContain(".ui-switch:focus-visible {\n  outline: 2px solid rgb(var(--c-accent));\n  outline-offset: 2px;\n}");
+    expect(uiSwitchSource).toContain(".ui-switch:focus-visible {\n  outline: 2px solid rgb(var(--c-focus));\n  outline-offset: 2px;\n}");
     expect(uiSwitchSource).toContain("motion-reduce:transition-none");
     expect(uiSwitchSource).toContain(".ui-switch-spinner");
     expect(uiSwitchSource).toContain("animation: ui-switch-spin 0.7s linear infinite;");
