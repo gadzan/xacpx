@@ -21,6 +21,31 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ close: []; changed: []; removed: [instanceId: string] }>();
 const zh = computed(() => props.locale.startsWith("zh"));
 const tab = ref<Tab>(props.initialTab);
+/** UI-007 M-4/M-5: visible tabs in DOM order (general only on relay hosts)
+ *  drive roving tabindex + arrow/Home/End navigation + tabpanel linking. */
+const visibleTabs = computed<Tab[]>(() => props.relayManaged
+  ? ["general", "workspaces", "agents", "features"]
+  : ["workspaces", "agents", "features"]);
+const activeTabId = computed(() => `manage-tabpanel-${tab.value}`);
+const panelLabelId = computed(() => `manage-tab-${tab.value}`);
+const tabRefs = ref<Array<HTMLButtonElement | null>>([]);
+function setTabRef(index: number, el: unknown): void {
+  tabRefs.value[index] = el as HTMLButtonElement | null;
+}
+function onTabsKeydown(event: KeyboardEvent): void {
+  const tabs = visibleTabs.value;
+  const current = tabs.indexOf(tab.value);
+  if (current < 0) return;
+  let next: number | null = null;
+  if (event.key === "ArrowRight") next = (current + 1) % tabs.length;
+  else if (event.key === "ArrowLeft") next = (current - 1 + tabs.length) % tabs.length;
+  else if (event.key === "Home") next = 0;
+  else if (event.key === "End") next = tabs.length - 1;
+  if (next === null) return;
+  event.preventDefault();
+  tab.value = tabs[next]!;
+  void nextTick(() => tabRefs.value[next]?.focus({ preventScroll: true }));
+}
 const name = ref(props.store.instanceNameFor(props.instanceId));
 const renaming = ref(false);
 const removing = ref(false);
@@ -235,14 +260,14 @@ const overrideContextKey = computed(() => [
         <button type="button" class="manage-close" data-test="manage-instance-close" :aria-label="zh ? '关闭' : 'Close'" @click="requestClose"><X :size="16" /></button>
       </header>
 
-      <nav class="manage-tabs" role="tablist" :aria-label="zh ? '实例设置分类' : 'Instance settings'">
-        <button v-if="relayManaged" type="button" role="tab" :aria-selected="tab === 'general'" data-test="manage-tab-general" @click="tab = 'general'">{{ zh ? "实例" : "Instance" }}</button>
-        <button type="button" role="tab" :aria-selected="tab === 'workspaces'" data-test="manage-tab-workspaces" @click="tab = 'workspaces'">{{ zh ? "工作区" : "Workspaces" }}</button>
-        <button type="button" role="tab" :aria-selected="tab === 'agents'" data-test="manage-tab-agents" @click="tab = 'agents'"><Users :size="13" aria-hidden="true" />{{ zh ? "智能体" : "Agents" }}</button>
-        <button type="button" role="tab" :aria-selected="tab === 'features'" data-test="manage-tab-features" @click="tab = 'features'"><SlidersHorizontal :size="13" aria-hidden="true" />{{ zh ? "功能" : "Features" }}</button>
+      <nav class="manage-tabs" role="tablist" :aria-label="zh ? '实例设置分类' : 'Instance settings'" @keydown="onTabsKeydown">
+        <button v-if="relayManaged" :ref="(el) => setTabRef(0, el)" id="manage-tab-general" type="button" role="tab" :aria-selected="tab === 'general'" :aria-controls="activeTabId === 'manage-tabpanel-general' ? activeTabId : undefined" :tabindex="tab === 'general' ? 0 : -1" data-test="manage-tab-general" @click="tab = 'general'">{{ zh ? "实例" : "Instance" }}</button>
+        <button :ref="(el) => setTabRef(relayManaged ? 1 : 0, el)" id="manage-tab-workspaces" type="button" role="tab" :aria-selected="tab === 'workspaces'" :aria-controls="activeTabId === 'manage-tabpanel-workspaces' ? activeTabId : undefined" :tabindex="tab === 'workspaces' ? 0 : -1" data-test="manage-tab-workspaces" @click="tab = 'workspaces'">{{ zh ? "工作区" : "Workspaces" }}</button>
+        <button :ref="(el) => setTabRef(relayManaged ? 2 : 1, el)" id="manage-tab-agents" type="button" role="tab" :aria-selected="tab === 'agents'" :aria-controls="activeTabId === 'manage-tabpanel-agents' ? activeTabId : undefined" :tabindex="tab === 'agents' ? 0 : -1" data-test="manage-tab-agents" @click="tab = 'agents'"><Users :size="13" aria-hidden="true" />{{ zh ? "智能体" : "Agents" }}</button>
+        <button :ref="(el) => setTabRef(relayManaged ? 3 : 2, el)" id="manage-tab-features" type="button" role="tab" :aria-selected="tab === 'features'" :aria-controls="activeTabId === 'manage-tabpanel-features' ? activeTabId : undefined" :tabindex="tab === 'features' ? 0 : -1" data-test="manage-tab-features" @click="tab = 'features'"><SlidersHorizontal :size="13" aria-hidden="true" />{{ zh ? "功能" : "Features" }}</button>
       </nav>
 
-      <div class="manage-body">
+      <div :id="activeTabId" class="manage-body" role="tabpanel" :aria-labelledby="panelLabelId" tabindex="0">
         <template v-if="tab === 'general'">
           <template v-if="relayManaged">
             <section class="manage-card">
@@ -317,11 +342,11 @@ const overrideContextKey = computed(() => [
   border: 1px solid var(--border);
   border-radius: 1rem;
   background: var(--surface);
-  box-shadow: 0 24px 80px rgb(0 0 0 / 28%);
+  box-shadow: 0 8px 32px rgb(0 0 0 / 14%);
   outline: none;
   animation: manage-panel-in 180ms cubic-bezier(.23, 1, .32, 1) both;
 }
-.manage-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; padding: 1rem 1rem 0.75rem; border-bottom: 1px solid var(--border); }
+.manage-header { display: flex; flex: none; align-items: flex-start; justify-content: space-between; gap: 1rem; padding: 1rem 1rem 0.75rem; border-bottom: 1px solid var(--border); }
 .manage-identity { display: flex; align-items: flex-start; gap: 0.625rem; min-width: 0; }
 .manage-avatar {
   display: grid;
@@ -370,6 +395,7 @@ const overrideContextKey = computed(() => [
 .manage-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .manage-tabs {
   display: flex;
+  flex: none;
   gap: 0.25rem;
   padding: 0.5rem 0.75rem;
   border-bottom: 1px solid var(--border);
@@ -398,7 +424,7 @@ const overrideContextKey = computed(() => [
 .manage-tabs button:hover { background: var(--fill-hover); color: var(--fg); }
 .manage-tabs button[aria-selected="true"] { background: var(--fill-strong); color: var(--fg); font-weight: 600; }
 .manage-tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.manage-body { min-height: 0; padding: 1rem; overflow-y: auto; overscroll-behavior: contain; }
+.manage-body { flex: 1; min-height: 0; padding: 1rem; overflow-y: auto; overscroll-behavior: contain; }
 .manage-card { display: grid; gap: 0.75rem; }
 .manage-card-actions { display: flex; gap: 0.5rem; }
 .field { display: flex; flex-direction: column; gap: 0.25rem; margin: 0; color: var(--fg-muted); font-size: 0.75rem; }
