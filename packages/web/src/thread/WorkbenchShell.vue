@@ -5268,10 +5268,10 @@ onBeforeUnmount(() => {
   flex: none;
   align-items: center;
   gap: 0.375rem;
-  min-height: 2.75rem;
+  min-height: 2.5rem;
   padding: 0 0.375rem 0 0.5rem;
   border-bottom: 1px solid var(--hairline);
-  background: transparent;
+  background: var(--bg);
 }
 .workbench-toolbar-group {
   display: flex;
@@ -5283,7 +5283,8 @@ onBeforeUnmount(() => {
 .workbench-toolbar-center {
   display: flex;
   flex: 1 1 auto;
-  align-items: center;
+  align-self: stretch;
+  align-items: flex-end;
   min-width: 0;
 }
 /* The right group owns the edge. Frequent, unmistakable controls sit here;

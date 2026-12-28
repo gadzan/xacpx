@@ -597,9 +597,13 @@ defineExpose({ focusTab });
   position: relative;
   display: flex;
   flex: 1 1 auto;
-  align-items: center;
+  align-items: flex-end;
   min-width: 0;
-  height: 2.75rem;
+  height: 100%;
+  /* UI-034 pitfall 1: the -1px overlap lives HERE, not on the active tab.
+     overflow-x:auto on the scroller would clip a tab-level negative margin;
+     lifting it to the strip lets the whole track cover the toolbar border. */
+  margin-bottom: -1px;
   border-radius: 0.625rem;
   user-select: none;
   -webkit-touch-callout: none;
@@ -610,10 +614,12 @@ defineExpose({ focusTab });
 }
 .window-tab-scroller {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 0.1875rem;
   flex: 1 1 auto;
   min-width: 0;
+  /* Room for the 10px reverse-radius fillets at both ends; no mask fade. */
+  padding-inline: 10px;
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
@@ -647,10 +653,46 @@ defineExpose({ focusTab });
   color: var(--fg);
 }
 .window-tab.is-active {
-  border-color: var(--hairline-strong);
-  background: var(--raised);
+  --tab-active-bg: var(--raised);
+  position: relative;
+  z-index: 1;
+  height: 2.25rem;
+  border-top: 1px solid rgb(var(--c-border));
+  border-right: 1px solid rgb(var(--c-border));
+  border-bottom: 0;
+  border-left: 1px solid rgb(var(--c-border));
+  border-radius: 8px 8px 0 0;
+  background: var(--tab-active-bg);
   color: var(--fg);
-  box-shadow: var(--shadow-select);
+  box-shadow: none;
+}
+.dark .window-tab.is-active {
+  --tab-active-bg: var(--surface);
+  border-top-color: var(--hairline);
+  border-left-color: var(--hairline);
+  border-right-color: var(--hairline);
+}
+/* UI-034 pitfall 2: reverse-radius fillets. Each 10px cell sits outside the
+   active tab's bottom corner; the transparent quarter is centred on the
+   cell corner touching the tab corner, so the canvas quarter-disc fills
+   the outer-bottom crescent and meets the tab edge + bottom line tangentially.
+   The -1px accounts for the tab's 1px side border (border-box). */
+.window-tab.is-active::before,
+.window-tab.is-active::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  width: 10px;
+  height: 10px;
+  pointer-events: none;
+}
+.window-tab.is-active::before {
+  left: calc(-10px - 1px);
+  background: radial-gradient(circle at 0 0, transparent 9.5px, var(--tab-active-bg) 10px);
+}
+.window-tab.is-active::after {
+  right: calc(-10px - 1px);
+  background: radial-gradient(circle at 100% 0, transparent 9.5px, var(--tab-active-bg) 10px);
 }
 .window-tab.is-active:hover {
   background: var(--raised);
@@ -659,8 +701,12 @@ defineExpose({ focusTab });
   opacity: 0.45;
 }
 .window-tab.is-over {
-  background: var(--fill-hover);
-  border-color: var(--hairline-strong);
+  box-shadow: inset 2px 0 0 var(--focus);
+}
+/* Inactive pills float 6px above the bottom line so their top edge aligns
+   with the 36px active tab inside the 40px toolbar. */
+.window-tab:not(.is-active) {
+  margin-bottom: 6px;
 }
 .window-tab-main {
   display: flex;
@@ -789,6 +835,15 @@ defineExpose({ focusTab });
 @media (pointer: coarse) {
   .window-tab {
     height: 2.5rem;
+  }
+  /* R2 (UI-037): the active rule (0,2,0) outranks the plain coarse tab rule
+     (0,1,0), so restate both heights and cancel the inactive bottom offset
+     here — touch tabs all become 40px with aligned top edges. */
+  .window-tab.is-active {
+    height: 2.5rem;
+  }
+  .window-tab:not(.is-active) {
+    margin-bottom: 0;
   }
   .window-tab-close {
     width: 2.25rem;
