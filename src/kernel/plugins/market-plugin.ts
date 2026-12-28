@@ -18,6 +18,7 @@ import {
 } from "../../plugins/package-manager.js";
 import { ensurePluginHome, resolvePluginHome } from "../../plugins/plugin-home.js";
 import { listKnownPlugins } from "../../plugins/known-plugins.js";
+import { resolveInstalledChannelTypes } from "../../channels/channel-status.js";
 import { registerChannelPlugin, unregisterChannelPlugin } from "../../channels/plugin.js";
 import { expandHome } from "../../util/path.js";
 import {
@@ -99,6 +100,14 @@ export interface PluginMarketPluginOptions {
   pluginHome?: string;
   localInstanceId?: string;
   persistBuiltinPlugins?: boolean;
+  /**
+   * Host-registered / built-in channel types — the same live sample
+   * `plugin.channel_status.list` reports as `registeredTypes`. Built-in channels
+   * such as `web`/`relay` live in the daemon and never under
+   * `pluginHome/node_modules`, so directory evidence alone would report them
+   * missing in the catalog.
+   */
+  registeredChannelTypes?: () => Iterable<string>;
   publish?: (event: unknown) => void;
   installPackage?: typeof installPluginPackage;
   removePackage?: typeof removePluginPackage;
@@ -508,6 +517,24 @@ function toInfo(record: InstalledPluginRecord): InstalledPluginInfo {
   };
 }
 
+/**
+ * Read `version` from a channel package's own package.json when the package is
+ * on disk but has no registry.json record. Best effort: a missing or unreadable
+ * manifest omits the version instead of failing the whole catalog.
+ */
+async function readChannelPackageVersion(pluginHome: string, packageName: string): Promise<string | undefined> {
+  const parts = packageName.split("/");
+  const dir = parts.length === 2
+    ? join(pluginHome, "node_modules", parts[0]!, parts[1]!)
+    : join(pluginHome, "node_modules", packageName);
+  try {
+    const parsed = JSON.parse(await readFile(join(dir, "package.json"), "utf8")) as { version?: unknown };
+    return typeof parsed.version === "string" && parsed.version.trim() ? parsed.version.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function categoryOf(record: InstalledPluginRecord): PluginMarketItem["category"] {
   if (record.manifest.web) return "workbench";
   if (record.packageName && listKnownPlugins().some((plugin) => plugin.packageName === record.packageName)) return "channel";
@@ -620,24 +647,42 @@ export const pluginMarket: KernelPlugin<PluginMarketPluginOptions> = async (ctx,
   const catalog = async (): Promise<{ plugins: PluginMarketItem[] }> => {
     const registry = await readPluginRegistry(pluginHome);
     const installed = Object.values(registry.plugins);
-    const items: PluginMarketItem[] = listKnownPlugins().map((known) => {
+    // A channel package can be installed without a registry.json record: a CLI
+    // install only drops the package under pluginHome/node_modules, and built-in
+    // channels (web/relay) live in the daemon with no directory at all. Both are
+    // the evidence plugin.channel_status.list reports, so the two settings
+    // surfaces agree on what is installed. Nothing is imported, started, or probed.
+    const installedChannelTypes = new Set<string>([
+      ...(await resolveInstalledChannelTypes({ pluginHome })),
+      ...(options.registeredChannelTypes?.() ?? []),
+    ]);
+    const items: PluginMarketItem[] = [];
+    for (const known of listKnownPlugins()) {
       const id = pluginIdFromPackageName(known.packageName);
       const record = installed.find((entry) => entry.id === id || entry.packageName === known.packageName);
-      return {
+      // A registry.json record is authoritative. Without one, a package present
+      // on disk or registered by the host is installed — presence is not
+      // enablement, so `enabled` stays false rather than claiming the host runs
+      // it. A channel that failed to load is still installed (its failure is the
+      // channel-status snapshot's `load_failed` fact, not a missing package).
+      const presentOnHost = !record && known.channels.some((type) => installedChannelTypes.has(type));
+      const version = record?.version
+        ?? (presentOnHost ? await readChannelPackageVersion(pluginHome, known.packageName) : undefined);
+      items.push({
         id,
         name: known.packageName,
         description: known.description,
         spec: `${known.packageName}@latest`,
         kind: "official",
         category: "channel",
-        installed: Boolean(record),
+        installed: Boolean(record) || presentOnHost,
         enabled: record?.enabled ?? false,
-        version: record?.version,
+        version,
         hasServer: true,
         hasWebUi: record?.manifest.web !== undefined,
         ...(record ? toInfo(record) : {}),
-      };
-    });
+      });
+    }
     for (const record of installed) {
       if (items.some((item) => item.id === record.id)) continue;
       items.push({ ...toInfo(record), category: categoryOf(record) });

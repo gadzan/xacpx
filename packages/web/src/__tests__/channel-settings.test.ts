@@ -228,6 +228,51 @@ async function jumpToDiscover(wrapper: Awaited<ReturnType<typeof mountPlugins>>,
   await flushPromises();
 }
 
+describe("CH-001: an already-installed channel is shown as installed, not offered again", () => {
+  beforeEach(() => { setActivePinia(createPinia()); useLocaleStore().set("zh-CN"); });
+  afterEach(() => { document.body.innerHTML = ""; });
+
+  // The catalog now reports CLI/built-in packages as installed without a
+  // registry.json record (weixin on disk, relay/web registered by the host).
+  const installedCatalog = {
+    plugins: [
+      { id: "weixin", name: "@ganglion/xacpx-channel-weixin", spec: "@ganglion/xacpx-channel-weixin@latest", kind: "official", category: "channel", installed: true, enabled: false, version: "1.4.2" },
+      { id: "relay", name: "@ganglion/xacpx-channel-relay", spec: "@ganglion/xacpx-channel-relay@latest", kind: "official", category: "channel", installed: true, enabled: false },
+      { id: "web", name: "@ganglion/xacpx-channel-web", spec: "@ganglion/xacpx-channel-web@latest", kind: "official", category: "channel", installed: true, enabled: false },
+      { id: "yuanbao", name: "@ganglion/xacpx-channel-yuanbao", spec: "@ganglion/xacpx-channel-yuanbao@latest", kind: "official", category: "channel", installed: false, enabled: false },
+    ],
+  };
+
+  it("shows the installed pill with no install button for packages the host already has", async () => {
+    const { engine: store } = harness({ channels: { channels: [WEIXIN_ROW] }, catalog: () => installedCatalog });
+    const wrapper = await mountPlugins(store);
+    await wrapper.get('[data-test="plugins-segment-discover"]').trigger("click");
+    await flushPromises();
+
+    for (const type of ["weixin", "relay", "web"]) {
+      expect(wrapper.get(`[data-test="discover-installed-${type}"]`).text()).toBe("已安装");
+      expect(wrapper.find(`[data-test="discover-install-${type}"]`).exists()).toBe(false);
+    }
+    const weixinRow = wrapper.get('[data-test="discover-row-weixin"]');
+    expect(weixinRow.find('[data-test="discover-installed-note-weixin"]').text()).toContain("已安装在本机");
+    // Exactly one install path per not-installed row, and none for installed ones.
+    expect(wrapper.get('[data-test="discover-row-yuanbao"]').findAll("button").length).toBe(1);
+    expect(wrapper.get('[data-test="discover-row-weixin"]').findAll("button").length).toBe(0);
+    wrapper.unmount();
+  });
+
+  it("still jumps focus to the install button for a package that is not installed", async () => {
+    const { engine: store } = harness({ channels: { channels: [YUANBAO_ROW] }, catalog: () => installedCatalog });
+    const wrapper = await mountPlugins(store);
+    await jumpToDiscover(wrapper, "yuanbao");
+    await nextTick();
+    await flushPromises();
+    const install = wrapper.get('[data-test="discover-install-yuanbao"]').element;
+    expect(document.activeElement).toBe(install);
+    wrapper.unmount();
+  });
+});
+
 describe("F1: the discover jump lands focus on the target install button", () => {
   beforeEach(() => { setActivePinia(createPinia()); useLocaleStore().set("zh-CN"); });
   afterEach(() => { document.body.innerHTML = ""; });
