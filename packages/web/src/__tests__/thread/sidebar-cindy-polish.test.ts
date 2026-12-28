@@ -164,8 +164,8 @@ describe("ThreadSidebarRow motion and geometry", () => {
 
   it("lifts the selected row with the shared raised surface and select shadow, without changing its size", () => {
     const active = rowSource.match(/\.thread-row\.active \{([^}]*)\}/)?.[1] ?? "";
-    expect(active).toContain("background: var(--raised);");
-    expect(active).toContain("box-shadow: var(--shadow-select);");
+    expect(active).toContain("background: var(--selected);");
+    expect(active).toContain("box-shadow: none;");
     expect(active).toContain("border-radius: 8px;");
     expect(active).not.toContain("border:");
     const title = rowSource.match(/\.thread-row\.active \.thread-row-title \{([^}]*)\}/)?.[1] ?? "";

@@ -48,6 +48,9 @@ describe("workbench CSS design tokens", () => {
     expect(styleCss).toMatch(/:root,\s*\.dark\s*\{[\s\S]*--fg:\s*rgb\(var\(--c-fg\)\);/);
     expect(styleCss).toMatch(/:root,\s*\.dark\s*\{[\s\S]*--fg-muted:\s*rgb\(var\(--c-fg-muted\)\);/);
     expect(styleCss).toMatch(/:root,\s*\.dark\s*\{[\s\S]*--accent:\s*rgb\(var\(--c-accent\)\);/);
+    expect(styleCss).toMatch(/:root,\s*\.dark\s*\{[\s\S]*--selected:\s*rgb\(var\(--c-selected\)\);/);
+    expect(styleCss).toMatch(/:root,\s*\.dark\s*\{[\s\S]*--edge:\s*rgb\(var\(--c-edge\)\);/);
+    expect(styleCss).toMatch(/:root,\s*\.dark\s*\{[\s\S]*--focus:\s*rgb\(var\(--c-focus\)\);/);
   });
 });
 

@@ -17,6 +17,8 @@ export default {
         fg: "rgb(var(--c-fg) / <alpha-value>)",
         "fg-muted": "rgb(var(--c-fg-muted) / <alpha-value>)",
         accent: "rgb(var(--c-accent) / <alpha-value>)",
+        edge: "rgb(var(--c-edge) / <alpha-value>)",
+        selected: "rgb(var(--c-selected) / <alpha-value>)",
         "accent-hover": "rgb(var(--c-accent-hover) / <alpha-value>)",
         // Blue TEXT and icons. One step deeper than `accent`, so it stays
         // legible on a pale accent tint.

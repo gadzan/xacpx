@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch, type Directive } from "vue";
-import { Archive, Bell, Check, CheckCheck, ChevronRight, ChevronUp, LayoutGrid, LayoutList, Plus, RefreshCw, Search } from "lucide-vue-next";
+import { Archive, Bell, Check, CheckCheck, ChevronRight, ChevronUp, LayoutGrid, LayoutList, Plus, RefreshCw, Search, Server, Settings } from "lucide-vue-next";
 import type { Thread, ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope } from "./store";
 import { useThreadStore } from "./store";
@@ -36,6 +36,9 @@ const props = defineProps<{
   /** The mobile full-screen home owns the top bar, so the sidebar drops its
    *  own brand row instead of stacking a second header under the floating one. */
   home?: boolean;
+  /** Live `/ws/rpc` connection status for the footer health line. Healthy is
+   *  silent there too: a neutral instance icon and quiet text, no green dot. */
+  connectionStatus?: "online" | "connecting" | "reconnecting" | "offline";
 }>();
 
 const emit = defineEmits<{
@@ -500,6 +503,20 @@ function botGridToggleLabel(state: BotGridState): string {
 
 const isZh = () => resolveThreadLocale(props.locale) === "zh";
 const offlineLabel = computed(() => isZh() ? "已离线" : "Offline");
+const footerInstanceLabel = computed(() => singleInstanceId.value ? displayInstanceName(store, singleInstanceId.value) : "xacpx");
+const footerStatus = computed<"healthy" | "connecting" | "reconnecting" | "offline">(() => {
+  const status = props.connectionStatus ?? "online";
+  if (status === "offline" || singleOffline.value) return "offline";
+  if (status === "reconnecting") return "reconnecting";
+  if (status === "connecting") return "connecting";
+  return "healthy";
+});
+const footerStatusLabel = computed(() => {
+  if (footerStatus.value === "healthy") return footerInstanceLabel.value;
+  return isZh()
+    ? { connecting: "连接中", reconnecting: "重连中", offline: "离线" }[footerStatus.value]
+    : { connecting: "Connecting", reconnecting: "Reconnecting", offline: "Offline" }[footerStatus.value];
+});
 
 type BotsMenuState = { kind: "view" } | { kind: "create"; instanceId: string } | null;
 const botsMenu = ref<BotsMenuState>(null);
@@ -998,10 +1015,21 @@ defineExpose({ refresh });
     <PluginSlot name="sidebar" :context="sidebarContext" :context-key="sidebarContextKey">
     <header v-if="!home" class="thread-sidebar-header">
       <div class="thread-sidebar-brand">
-        <BrandLogo :size="18" />
+        <span class="thread-sidebar-brand-mark" aria-hidden="true"><BrandLogo :size="18" /></span>
         <span class="thread-sidebar-title">{{ t('threads') }}</span>
+        <span v-if="singleInstanceId" class="thread-sidebar-env-pill" data-test="thread-sidebar-env">{{ displayInstanceName(store, singleInstanceId) }}</span>
       </div>
       <div class="thread-sidebar-header-actions">
+        <Tooltip :text="isZh() ? '新建' : 'New'" placement="bottom">
+          <button
+            type="button"
+            class="thread-sidebar-icon thread-sidebar-create"
+            data-test="thread-sidebar-create"
+            :aria-label="isZh() ? '新建' : 'New'"
+            :disabled="!sectionCreateInstanceId"
+            @click="chooseCreate(sectionCreateInstanceId ?? undefined, 'session')"
+          ><Plus :size="15" /></button>
+        </Tooltip>
         <Tooltip :text="t('refreshThreads')" placement="bottom">
           <button
             type="button"
@@ -1037,6 +1065,7 @@ defineExpose({ refresh });
           :placeholder="t('searchThreads')"
           :aria-label="t('searchThreads')"
         />
+        <kbd class="thread-sidebar-search-kbd" aria-hidden="true">⌘K</kbd>
       </label>
 
       <div v-if="home || unreadThreads.length > 0" class="thread-sidebar-filter-row">
@@ -1436,6 +1465,16 @@ defineExpose({ refresh });
     </PluginSlot>
     <PluginSlot name="sidebar.bottom" :context="{ scope: activeScope ?? undefined }" />
     </PluginSlot>
+    <footer v-if="!home" class="thread-sidebar-footer" data-test="sidebar-footer">
+      <span class="thread-sidebar-footer-state">
+        <Server :size="14" aria-hidden="true" class="thread-sidebar-footer-icon" />
+        <span v-if="footerStatus !== 'healthy'" class="thread-sidebar-footer-dot" :class="`is-${footerStatus}`" data-test="sidebar-footer-dot" aria-hidden="true" />
+        <span class="thread-sidebar-footer-label">{{ footerStatusLabel }}</span>
+      </span>
+      <Tooltip :text="t('settings')" placement="top">
+        <a href="/settings" class="thread-sidebar-icon thread-sidebar-footer-settings" data-test="sidebar-settings" :aria-label="t('settings')"><Settings :size="15" aria-hidden="true" /></a>
+      </Tooltip>
+    </footer>
     <div
       v-if="botsMenu"
       ref="botsMenuPanel"
@@ -1512,16 +1551,37 @@ defineExpose({ refresh });
   text-transform: uppercase;
   letter-spacing: 0.08em;
 }
+.thread-sidebar-brand-mark {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 8px;
+  background: var(--selected);
+  box-shadow: none;
+}
 .thread-sidebar-title {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--fg);
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+.thread-sidebar-env-pill {
+  flex: none;
+  max-width: 6rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 999px;
   color: var(--fg-muted);
+  padding: 0.0625rem 0.4375rem;
   font-size: 0.6875rem;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  line-height: 1.4;
 }
 .thread-sidebar-icon {
   display: inline-grid;
@@ -1552,16 +1612,26 @@ defineExpose({ refresh });
   align-items: center;
   gap: 0.375rem;
   margin: 0.125rem 0.5rem 0.375rem;
-  padding: 0.375rem 0.625rem;
-  border: 1px solid transparent;
-  border-radius: 999px;
+  padding: 0.4375rem 0.625rem;
+  border: 1px solid rgb(var(--c-border));
+  border-radius: 10px;
   color: var(--fg-muted);
   background: var(--surface-2);
   transition: background-color 120ms ease, box-shadow 120ms ease;
 }
 .thread-sidebar-search:focus-within {
   background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong), var(--shadow-select);
+  box-shadow: var(--shadow-select);
+}
+.thread-sidebar-search-kbd {
+  flex: none;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 4px;
+  color: var(--fg-muted);
+  padding: 0.0625rem 0.3125rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.6875rem;
+  line-height: 1.4;
 }
 .thread-sidebar-filter-row {
   display: flex;
@@ -1741,6 +1811,41 @@ defineExpose({ refresh });
   line-height: 1.25;
   text-align: center;
 }
+.thread-sidebar-footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  border-top: 1px solid var(--hairline);
+  padding: 0.5rem 0.75rem;
+}
+.thread-sidebar-footer-state {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.4375rem;
+}
+.thread-sidebar-footer-icon { flex: none; color: var(--fg-muted); }
+.thread-sidebar-footer-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgb(var(--c-warn-dot));
+}
+.thread-sidebar-footer-dot.is-offline { background: rgb(var(--c-danger)); }
+.thread-sidebar-footer-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+}
+.thread-sidebar-footer-settings {
+  flex: none;
+  text-decoration: none;
+}
 .thread-sidebar-error {
   margin: 0.25rem 0.625rem;
   color: var(--danger);
@@ -1753,6 +1858,7 @@ defineExpose({ refresh });
   padding: 0.5rem 0.75rem;
 }
 .thread-sidebar-scroll {
+  flex: 1;
   min-height: 0;
   overflow-y: auto;
   padding: 0.125rem 0.375rem calc(1rem + env(safe-area-inset-bottom, 0px));
@@ -1973,6 +2079,8 @@ defineExpose({ refresh });
   }
 }
 @media (pointer: coarse) {
+  .thread-sidebar-search-kbd { display: none; }
+  .thread-sidebar-create, .thread-sidebar-footer-settings { min-width: 44px; min-height: 44px; }
   .thread-sidebar-attention-filter { min-height: 44px; padding: 0.375rem 0.75rem; }
   .thread-sidebar-mark-all-read { min-height: 44px; padding: 0.375rem 0.75rem; }
   .thread-sidebar-attention-empty button { min-height: 44px; padding: 0.375rem 0.75rem; }
@@ -1982,6 +2090,7 @@ defineExpose({ refresh });
   .thread-row-main { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
+  .thread-sidebar-search, .thread-sidebar-icon { transition: none; }
   .thread-sidebar-attention-filter, .thread-sidebar-mark-all-read, .thread-sidebar-attention-empty button { transition: none; }
   .thread-instance-chevron, .thread-sidebar-menu-trigger, .thread-sidebar-menu-panel, .thread-session-group-toggle, .thread-archive-toggle, .thread-disabled-toggle, .thread-load-more, .thread-bots-overflow-btn { transition: none; }
   .thread-sidebar-menu-panel { animation: none; }

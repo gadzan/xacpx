@@ -2,7 +2,12 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Design tokens — cold-grey canvas, one system blue, hairline edges.
+/* Design tokens — warm paper-stone shell, pure obsidian ink, hairline edges.
+   Scheme A division of labour (UI-017): `--c-accent` only fills ink primary
+   actions (buttons, on-switches, send, selected-row text); `--c-focus` only
+   owns the keyboard ring; `--c-run/warn/danger` only own 6px semantic dots
+   and same-colour status text, never large fills; `--c-accent-text` is no
+   longer a blue-text alias. Plugin slots must not fill with `--c-accent`.
    Four material tiers, and layering comes from lightness, not from borders:
 
      L0 canvas   --c-bg         the page the app floats on
@@ -14,25 +19,28 @@
    Glass is reserved for L3: anything that floats above content. */
 :root {
   /* L0 — canvas. */
-  --c-bg: 250 250 251;          /* #FAFAFB — lighter airy canvas */
+  --c-bg: 247 246 243;          /* #F7F6F3 — warm paper-stone shell */
   /* L1 — chrome. */
-  --c-surface: 246 247 249;     /* #F6F7F9 — side columns, one hair deeper than the canvas */
-  --c-surface-2: 236 238 242;   /* #ECEEF2 — solid hover / track */
+  --c-surface: 250 249 247;     /* #FAF9F7 — inset sunk fills inside the canvas */
+  --c-surface-2: 236 234 228;   /* #ECEAE4 — solid hover / track / search resting */
   /* L2 — raised. */
-  --c-raised: 255 255 255;      /* #FFFFFF — raised cards, selected rows, code blocks */
+  --c-raised: 255 255 255;      /* #FFFFFF — the inset canvas sheet */
 
   /* Hairline edge. Used with an alpha, never as a solid 1px rule. */
-  --c-border: 60 60 67;         /* #3C3C43 */
+  --c-border: 230 228 223;      /* #E6E4DF — warm interactive border */
+  --c-edge: 142 136 123;        /* #8E887B — >=3:1 reachable boundary, small controls only */
+  --c-selected: 236 234 228;    /* #ECEAE4 — matte warm-stone selected capsule */
 
   /* Text. */
-  --c-fg: 29 29 31;             /* #1D1D1F — 15.56:1 on canvas */
-  --c-fg-muted: 101 101 107;    /* #65656B — 5.35:1 on canvas, 4.98:1 on sidebar */
+  --c-fg: 24 24 27;             /* #18181B — 16.39:1 on shell, 17.72:1 on white */
+  --c-fg-muted: 98 95 89;       /* #625F59 — 5.89:1 on shell, 6.36:1 on white, 5.29:1 on capsule */
 
-  /* The single accent. Buttons use --c-accent; blue TEXT and icons use
-     --c-accent-text, one step deeper, so it stays legible on pale tints. */
-  --c-accent: 0 113 227;        /* #0071E3 — white text on it: 4.70:1 */
-  --c-accent-hover: 0 102 204;  /* #0066CC */
-  --c-accent-text: 0 95 194;    /* #005FC2 — 5.59:1 on canvas, 4.83:1 on accent-soft */
+  /* The single accent is ink. Buttons use --c-accent; TEXT and icons use
+     --c-accent-text, now the same ink (links are told by underline/weight). */
+  --c-accent: 24 24 27;         /* #18181B — white text on it: 17.72:1 */
+  --c-accent-hover: 39 39 42;   /* #27272A */
+  --c-accent-text: 24 24 27;    /* #18181B — ink text, no blue */
+  --c-focus: 24 24 27;          /* #18181B — keyboard ring only, 2px + 2px offset */
   --c-on-accent: 255 255 255;   /* text on a filled accent */
 
   /* Status colours. These only ever mean status. */
@@ -46,7 +54,7 @@
   --c-danger-text: 196 24 11;   /* #C4180B */
   --c-on-danger: 255 255 255;   /* text on a filled danger */
   --c-on-warn: 255 255 255;     /* text on a filled warn */
-  --c-info: 0 113 227;          /* (= accent) */
+  --c-info: 24 24 27;           /* (= accent ink; information is told by icon + copy) */
 
   /* Overlays: the scrim dims the canvas, so text on a scrim needs one step
      more contrast than text on the bare canvas. These are the values the
@@ -54,39 +62,39 @@
   --c-danger-overlay: 196 24 11; /* #C4180B — danger text under a scrim */
   --c-warn-overlay: 145 82 0;    /* #915200 — warn text under a scrim */
   --c-run-overlay: 10 111 73;      /* #0A6F49 — run text under a scrim */
-  --c-fg-muted-overlay: 98 98 104; /* #626268 — muted text under a scrim */
-  --c-accent-text-overlay: 0 95 194; /* #005FC2 — light blue text under a scrim */
+  --c-fg-muted-overlay: 98 95 89; /* #625F59 — muted text under a scrim */
+  --c-accent-text-overlay: 24 24 27; /* #18181B — ink text under a scrim */
 
   /* Translucent greys for hover, selection, tracks, chips. Kept gentle on
      purpose: every one of these lands on a white or near-white surface, so a
      12-14% wash read as a dirty patch next to the raised card. */
-  --fill-hover: rgba(118, 118, 128, .065);
-  --fill-strong: rgba(118, 118, 128, .11);
-  --fill-track: rgba(118, 118, 128, .075);
-  --accent-soft: rgba(0, 113, 227, .11);
+  --fill-hover: rgba(87, 83, 74, .06);
+  --fill-strong: rgba(87, 83, 74, .10);
+  --fill-track: rgba(87, 83, 74, .075);
+  --accent-soft: rgba(24, 24, 27, .08);
 
   /* Hairlines. */
-  --hairline: rgba(60, 60, 67, .085);
-  --hairline-strong: rgba(60, 60, 67, .16);
+  --hairline: rgba(60, 56, 48, .08);
+  --hairline-strong: rgba(60, 56, 48, .16);
 
   /* Shadows. Two families.
      L2 surfaces (card/select/press) stay under 6% black: they carry weight, not
      distance. L3 overlays step up but keep a tight contact shadow under the
      wide one, so the edge stays crisp instead of smearing into the page. */
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, .04), 0 10px 30px rgba(28, 32, 40, .06);
-  --shadow-select: inset 0 0 0 1px rgba(0, 0, 0, .035), 0 1px 2px rgba(0, 0, 0, .045);
+  --shadow-card: none;
+  --shadow-select: inset 0 0 0 1px var(--hairline-strong);
   --shadow-press: 0 1px 2px rgba(0, 0, 0, .04);
-  --shadow-pop: 0 16px 40px -12px rgba(0, 0, 0, .18), 0 2px 6px -1px rgba(0, 0, 0, .08);
-  --shadow-dialog: 0 28px 70px -16px rgba(0, 0, 0, .26), 0 4px 12px -2px rgba(0, 0, 0, .10);
+  --shadow-pop: 0 8px 32px rgb(0 0 0 / .14);
+  --shadow-dialog: 0 8px 32px rgb(0 0 0 / .14);
   /* Buttons own their shadow. A primary control gets one specular top edge, one
      inset refraction ring and one low, hue-tinted shadow — a button wearing the
      overlay shadow reads as detached from the page. */
-  --shadow-btn: inset 0 1px 0 rgba(255, 255, 255, .28), inset 0 0 0 1px rgba(255, 255, 255, .12), 0 1px 2px rgba(0, 84, 168, .22), 0 4px 10px -2px rgba(0, 113, 227, .18);
+  --shadow-btn: none;
   --shadow-btn-raised: inset 0 1px 0 rgba(255, 255, 255, .75), 0 1px 2px rgba(0, 0, 0, .05);
   /* The message input is a resting surface, not an overlay: a card shadow, not a
      floating one. Two panes side by side would otherwise each throw the wide
      overlay shadow onto the page and read as stacked layers. */
-  --shadow-composer: 0 1px 2px rgba(0, 0, 0, .03), 0 6px 18px -6px rgba(28, 32, 40, .07);
+  --shadow-composer: none;
   /* The old name for the overlay shadow, kept so the components that still
      reference it pick up the new value. */
   --shadow-float: var(--shadow-pop);
@@ -131,20 +139,23 @@
 }
 
 .dark {
-  --c-bg: 14 15 18;             /* #0E0F12 — L0 */
-  --c-surface: 22 23 27;        /* #16171B — L1 */
-  --c-surface-2: 44 45 50;      /* #2C2D32 — solid hover / track */
-  --c-raised: 31 33 38;         /* #1F2126 — L2 */
+  --c-bg: 17 18 20;             /* #111214 — L0 obsidian shell */
+  --c-surface: 23 24 27;        /* #17181B — L1 inset canvas */
+  --c-surface-2: 34 36 40;      /* #222428 — solid hover / track */
+  --c-raised: 34 36 40;         /* #222428 — L2 raised */
 
-  --c-border: 255 255 255;
+  --c-border: 46 47 51;         /* #2E2F33 — entity border; hairlines stay white-alpha */
+  --c-edge: 122 124 130;        /* #7A7C82 — >=3:1 reachable boundary */
+  --c-selected: 34 36 40;       /* #222428 — graphite selected capsule */
 
-  --c-fg: 245 245 247;          /* #F5F5F7 */
-  --c-fg-muted: 174 174 178;    /* #AEAEB2 */
+  --c-fg: 244 244 245;          /* #F4F4F5 */
+  --c-fg-muted: 161 161 166;    /* #A1A1A6 */
 
-  --c-accent: 64 156 255;       /* #409CFF — dark text on it: 6.52:1 */
-  --c-accent-hover: 90 169 255; /* #5AA9FF */
-  --c-accent-text: 64 156 255;  /* #409CFF — 5.34:1 on raised */
-  --c-on-accent: 11 20 34;      /* #0B1422 */
+  --c-accent: 244 244 245;      /* #F4F4F5 — soft white; ink text on it: 16.12:1 */
+  --c-accent-hover: 228 228 231; /* #E4E4E7 */
+  --c-accent-text: 244 244 245;  /* #F4F4F5 — soft-white text, no blue */
+  --c-focus: 244 244 245;       /* #F4F4F5 — keyboard ring only */
+  --c-on-accent: 24 24 27;      /* #18181B */
 
   --c-run: 52 211 153;
   --c-run-bright: 52 211 153;   /* #34D399 — emerald, graphics/dots only */
@@ -156,18 +167,18 @@
   --c-danger-text: 255 105 97;  /* #FF6961 */
   --c-on-danger: 42 10 8;       /* #2A0A08 */
   --c-on-warn: 11 20 34;        /* #0B1422 */
-  --c-info: 64 156 255;
+  --c-info: 244 244 245;
 
   --c-danger-overlay: 255 126 118;   /* #FF7E76 */
   --c-warn-overlay: 255 159 10;
   --c-run-overlay: 52 211 153;
-  --c-fg-muted-overlay: 174 174 178;
-  --c-accent-text-overlay: 79 171 255; /* #4FABFF */
+  --c-fg-muted-overlay: 161 161 166;
+  --c-accent-text-overlay: 244 244 245; /* #F4F4F5 */
 
   --fill-hover: rgba(235, 235, 245, .07);
   --fill-strong: rgba(235, 235, 245, .11);
   --fill-track: rgba(235, 235, 245, .09);
-  --accent-soft: rgba(64, 156, 255, .16);
+  --accent-soft: rgba(244, 244, 245, .12);
 
   --hairline: rgba(255, 255, 255, .10);
   --hairline-strong: rgba(255, 255, 255, .16);
@@ -175,13 +186,13 @@
   /* On a dark page a raised surface has no shadow to speak of, so it earns its
      thickness from a 1px specular top edge instead: the card catches light at
      the top and reads as a slab rather than a colour patch. */
-  --shadow-card: inset 0 1px 0 rgb(255 255 255 / .06), 0 1px 2px rgba(0, 0, 0, .25), 0 18px 50px rgba(0, 0, 0, .20);
-  --shadow-select: inset 0 0 0 1px rgba(255, 255, 255, .055), 0 1px 2px rgba(0, 0, 0, .28);
+  --shadow-card: none;
+  --shadow-select: inset 0 0 0 1px var(--hairline-strong);
   --shadow-press: 0 1px 2px rgba(0, 0, 0, .25);
-  --shadow-pop: 0 16px 40px -12px rgba(0, 0, 0, .55), 0 2px 6px -1px rgba(0, 0, 0, .35);
-  --shadow-dialog: 0 28px 70px -16px rgba(0, 0, 0, .62), 0 4px 12px -2px rgba(0, 0, 0, .40);
-  --shadow-btn: inset 0 1px 0 rgba(255, 255, 255, .30), inset 0 0 0 1px rgba(255, 255, 255, .10), 0 1px 2px rgba(0, 0, 0, .45), 0 4px 10px -2px rgba(0, 0, 0, .35);
-  --shadow-composer: 0 1px 2px rgba(0, 0, 0, .20), 0 8px 22px -8px rgba(0, 0, 0, .28);
+  --shadow-pop: 0 8px 32px rgb(0 0 0 / .45);
+  --shadow-dialog: 0 8px 32px rgb(0 0 0 / .45);
+  --shadow-btn: none;
+  --shadow-composer: none;
   --shadow-btn-raised: inset 0 1px 0 rgb(255 255 255 / .07), 0 1px 2px rgba(0, 0, 0, .35);
   --shadow-float: var(--shadow-pop);
 
@@ -216,6 +227,9 @@
   --fg-muted: rgb(var(--c-fg-muted));
   --accent: rgb(var(--c-accent));
   --on-accent: rgb(var(--c-on-accent));
+  --selected: rgb(var(--c-selected));
+  --edge: rgb(var(--c-edge));
+  --focus: rgb(var(--c-focus));
   --danger: rgb(var(--c-danger-text));
   --success: rgb(var(--c-run));
   --warning: rgb(var(--c-warn));
@@ -276,7 +290,7 @@ body { @apply bg-bg text-fg font-sans antialiased; }
   --glass-control-shadow: 0 1px 2px rgb(0 0 0 / .04), 0 10px 24px -12px rgb(0 0 0 / .20);
   /* L3 hairline: a hair crisper than the in-page edge, because an overlay has
      to cut its own boundary out of whatever it happens to sit on. */
-  --glass-border: rgba(60, 60, 67, .13);
+  --glass-border: rgba(60, 56, 48, .13);
   --glass-highlight: rgba(255, 255, 255, .90);
   --glass-blur: 20px;
   --glass-saturate: 1.6;
@@ -284,9 +298,9 @@ body { @apply bg-bg text-fg font-sans antialiased; }
   --scrim: rgba(0, 0, 0, .26);
 }
 .dark {
-  --glass-bg: rgba(22, 23, 27, .72);        /* L1 chrome, floating */
-  --glass-bg-strong: rgba(31, 33, 38, .84); /* L2 raised, floating */
-  --glass-control-bg: rgba(31, 33, 38, .88);
+  --glass-bg: rgba(17, 18, 20, .72);        /* L0 shell, floating */
+  --glass-bg-strong: rgba(34, 36, 40, .84); /* L2 raised, floating */
+  --glass-control-bg: rgba(34, 36, 40, .88);
   --btn-glass-bg: rgba(255, 255, 255, .07);
   --btn-glass-hover: rgba(255, 255, 255, .11);
   --glass-control-border: rgb(255 255 255 / .06);
@@ -494,7 +508,7 @@ body { @apply bg-bg text-fg font-sans antialiased; }
 a:focus-visible, button:focus-visible,
 [tabindex]:focus-visible, [role="button"]:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 2px rgb(var(--c-bg)), 0 0 0 4px rgb(var(--c-accent));
+  box-shadow: 0 0 0 2px rgb(var(--c-bg)), 0 0 0 4px rgb(var(--c-focus));
   border-radius: 6px;
 }
 

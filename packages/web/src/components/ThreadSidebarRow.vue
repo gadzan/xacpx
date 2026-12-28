@@ -484,8 +484,8 @@ const actionsKey = computed(() => [
 /* Selection lifts to the shared raised surface: it stays lighter than the
    sidebar in light mode and keeps a crisp edge in dark mode without a border. */
 .thread-row.active {
-  background: var(--raised);
-  box-shadow: var(--shadow-select);
+  background: var(--selected);
+  box-shadow: none;
   border-radius: 8px;
 }
 .thread-row.active .thread-row-title { font-weight: 500; color: var(--fg); }
@@ -496,13 +496,13 @@ const actionsKey = computed(() => [
 .thread-row-nested .thread-row-main::before {
   content: "";
   position: absolute;
-  left: 0.9rem;
-  top: 50%;
-  width: 0.3rem;
-  height: 0.3rem;
+  left: 0.375rem;
+  top: 0;
+  width: 0.625rem;
+  height: calc(50% + 1px);
   border-left: 1px solid var(--hairline-strong);
   border-bottom: 1px solid var(--hairline-strong);
-  transform: translateY(-50%) rotate(-45deg);
+  border-bottom-left-radius: 6px;
 }
 .thread-row-avatar {
   display: inline-grid;
@@ -513,7 +513,7 @@ const actionsKey = computed(() => [
   --avatar-ring: rgb(var(--c-bg));
 }
 .thread-row:hover .thread-row-avatar { --avatar-ring: rgb(var(--c-surface-2)); }
-.thread-row.active .thread-row-avatar { --avatar-ring: var(--raised); }
+.thread-row.active .thread-row-avatar { --avatar-ring: var(--selected); }
 .thread-row-session-glyph {
   width: 1.75rem;
   height: 1.75rem;
@@ -662,6 +662,7 @@ const actionsKey = computed(() => [
   align-items: center;
   gap: 0.125rem;
   min-height: 1rem;
+  font-variant-numeric: tabular-nums;
 }
 .thread-row-pin { flex: none; color: var(--accent); }
 /* One 1rem slot for every trailing signal: the row's height never depends on
@@ -705,6 +706,7 @@ const actionsKey = computed(() => [
   font-size: 0.625rem;
   font-weight: 600;
   line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 .thread-row-unread {
   background: var(--accent-soft);
@@ -728,14 +730,19 @@ const actionsKey = computed(() => [
   box-shadow: none;
 }
 .thread-row-actions {
-  display: none;
+  display: flex;
+  flex: none;
   align-items: center;
   gap: 0.0625rem;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease);
 }
 .thread-row:hover .thread-row-actions,
 .thread-row:focus-within .thread-row-actions,
 .thread-row.menu-open .thread-row-actions {
-  display: flex;
+  opacity: 1;
+  pointer-events: auto;
 }
 .thread-row-default-action {
   position: absolute;
@@ -806,7 +813,7 @@ const actionsKey = computed(() => [
 /* Mobile breakpoint, not hover capability: narrow windows on a mouse-driven
    laptop still get thumb-sized targets, and touch laptops stay consistent. */
 @media (max-width: 1023px) {
-  .thread-row-actions { display: flex; }
+  .thread-row-actions { display: flex; opacity: 1; pointer-events: auto; }
   /* A phone list row is a full-width target: 52px tall, a 44px menu button on
      the trailing edge and a real safe scroll area behind the floating `+`. */
   .thread-row { padding-right: 3rem; }
@@ -835,9 +842,11 @@ const actionsKey = computed(() => [
   .thread-row-actions {
     display: flex;
     opacity: 1;
+    pointer-events: auto;
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .thread-row-actions { transition: none; }
   .thread-row-menu-panel { animation: none; }
   .thread-row-spinner svg { animation: none; }
   .thread-row-grid { animation: none; }

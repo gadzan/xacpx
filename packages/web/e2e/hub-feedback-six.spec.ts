@@ -682,11 +682,11 @@ test("light surfaces are lighter with selected rows raised, and dark mode keeps 
     return { htmlDark: document.documentElement.classList.contains("dark"), shell: styleOf(shell), sidebar: styleOf(sidebar), activeRow: styleOf(activeRow) };
   });
   expect(light.htmlDark).toBe(false);
-  expect(light.shell?.background).toBe("rgb(250, 250, 251)");
-  expect(light.sidebar?.background).toBe("rgb(246, 247, 249)");
-  expect(light.activeRow?.background).toBe("rgb(255, 255, 255)");
-  expect(light.activeRow?.boxShadow).not.toBe("none");
-  expect(light.activeRow?.color).not.toBe("rgb(250, 250, 251)");
+  expect(light.shell?.background).toBe("rgb(247, 246, 243)");
+  expect(light.sidebar?.background).toBe("rgb(247, 246, 243)");
+  expect(light.activeRow?.background).toBe("rgb(236, 234, 228)");
+  expect(light.activeRow?.boxShadow).toBe("none");
+  expect(light.activeRow?.color).not.toBe("rgb(247, 246, 243)");
   await shot(page, "light");
 
   await page.emulateMedia({ colorScheme: "dark" });
@@ -707,10 +707,10 @@ test("light surfaces are lighter with selected rows raised, and dark mode keeps 
     return { htmlDark: document.documentElement.classList.contains("dark"), shell: styleOf(shell), sidebar: styleOf(sidebar), activeRow: styleOf(activeRow) };
   });
   expect(dark.htmlDark).toBe(true);
-  expect(dark.shell?.background).toBe("rgb(14, 15, 18)");
-  expect(dark.sidebar?.background).toBe("rgb(22, 23, 27)");
-  expect(dark.activeRow?.background).toBe("rgb(31, 33, 38)");
-  expect(dark.activeRow?.boxShadow).not.toBe("none");
+  expect(dark.shell?.background).toBe("rgb(17, 18, 20)");
+  expect(dark.sidebar?.background).toBe("rgb(17, 18, 20)");
+  expect(dark.activeRow?.background).toBe("rgb(34, 36, 40)");
+  expect(dark.activeRow?.boxShadow).toBe("none");
   await shot(page, "dark");
 
   await page.emulateMedia({ reducedMotion: "reduce" });
