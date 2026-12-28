@@ -700,6 +700,7 @@ onBeforeUnmount(() => { disposed = true; ++epoch; ++scopeEpoch; ++lifecycleEpoch
   color: var(--fg);
   cursor: pointer;
   font: inherit;
+  font-size: 0.75rem;
 }
 .agents-add { flex: 0 0 auto; min-height: 44px; padding: 0 0.625rem; font-size: 0.75rem; }
 .agents-notice { margin: 0.5rem 0 0; color: var(--fg-muted); font-size: 0.75rem; line-height: 1.5; }

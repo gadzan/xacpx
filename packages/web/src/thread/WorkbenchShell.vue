@@ -6367,7 +6367,7 @@ onBeforeUnmount(() => {
   gap: 0.5rem;
   padding: 1.5rem 0.25rem;
 }
-.mobile-team-empty h2 { margin: 0; font-size: 1.0625rem; font-weight: 650; }
+.mobile-team-empty h2 { margin: 0; font-size: 0.9375rem; font-weight: 650; }
 .mobile-team-empty p { margin: 0; color: var(--fg-muted); font-size: 0.8125rem; line-height: 1.5; }
 .mobile-team-empty small { color: var(--fg-muted); font-size: 0.6875rem; line-height: 1.4; }
 .mobile-team-primary,

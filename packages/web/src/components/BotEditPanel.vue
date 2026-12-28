@@ -713,7 +713,7 @@ watch(() => [props.scope.instanceId, props.scope.threadId], () => {
 .bot-settings-hero { display: flex; flex-direction: column; align-items: center; gap: 0.375rem; padding: 0.5rem 0 0.25rem; text-align: center; }
 .bot-settings-hero-avatar { display: grid; place-items: center; min-width: 2.75rem; min-height: 2.75rem; border: 0; border-radius: 999px; background: transparent; cursor: pointer; }
 .bot-settings-hero-avatar:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-.bot-settings-hero h3 { max-width: 100%; margin: 0; overflow-wrap: anywhere; font-size: 1.125rem; font-weight: 600; }
+.bot-settings-hero h3 { max-width: 100%; margin: 0; overflow-wrap: anywhere; font-size: 0.9375rem; font-weight: 600; }
 .bot-settings-status { border-radius: 999px; background: color-mix(in srgb, var(--success, #2f855a) 12%, transparent); padding: 0.1875rem 0.5625rem; color: var(--success, #2f855a); font-size: 0.6875rem; font-weight: 600; }
 .bot-settings-status.is-disabled { background: color-mix(in srgb, var(--warning, #b7791f) 12%, transparent); color: var(--warning, #b7791f); }
 .bot-settings-nav { overflow: hidden; border: 1px solid var(--hairline); border-radius: 0.875rem; background: var(--raised); }

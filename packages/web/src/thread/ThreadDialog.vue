@@ -1736,7 +1736,7 @@ const overrideContextKey = computed(() => JSON.stringify({
 }
 .thread-dialog-title {
   margin: 0;
-  font-size: 1.125rem;
+  font-size: 0.9375rem;
 }
 .thread-dialog-instance {
   max-width: 16rem;

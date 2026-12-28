@@ -2345,6 +2345,8 @@ onBeforeUnmount(() => {
   outline-offset: 1px;
 }
 .thread-timeline-empty {
+  font-size: 0.8125rem;
+  line-height: 1.5;
   color: var(--fg-muted);
   text-align: center;
   padding: 2rem 1rem;
@@ -2616,20 +2618,17 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+/* UI-003: actions stay in natural DOM order to the RIGHT of time/worked/
+   edited. The old order:-1 + negative margin floated them left of the
+   time and pushed <time> off the row's left edge even while invisible. */
 .timeline-meta-actions {
-  order: -1;
   gap: 0.25rem;
-  margin-left: -0.5625rem;
 }
 .timeline-meta-action {
   width: 2rem;
   height: 2rem;
   border-radius: 0.375rem;
   cursor: pointer;
-}
-.conversation-row.items-end .timeline-meta-actions {
-  order: 0;
-  margin-left: 0;
 }
 .thread-timeline :deep(.stream-md),
 .thread-timeline :deep(.turn-parts) {
@@ -2651,16 +2650,12 @@ onBeforeUnmount(() => {
   .timeline-meta-worked { margin-left: 0.25rem; }
   .timeline-meta-actions {
     gap: 0;
-    margin-left: -0.9375rem;
     opacity: 1;
   }
   .timeline-meta-action {
     width: 2.75rem;
     height: 2.75rem;
     border-radius: 0.5rem;
-  }
-  .conversation-row.items-end .timeline-meta-actions {
-    margin-left: 0;
   }
 }
 @media (max-width: 640px) {
