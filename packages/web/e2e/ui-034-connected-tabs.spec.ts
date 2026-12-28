@@ -1,0 +1,220 @@
+import { test, expect } from "./fixtures";
+import type { Page } from "@playwright/test";
+
+/**
+ * UI-034 dual-project E2E (UI-033 V1–V10): the desktop toolbar trough sits
+ * on --bg, the active window tab connects to the canvas colour with an
+ * 8px square top, presses onto the toolbar bottom border (strip-level
+ * -1px, never clipped by the scroller), and carries 10px reverse-radius
+ * fillets that stay inside the scroller padding. Mobile renders no
+ * toolbar at all.
+ */
+const LOCAL = "local";
+
+function isMobile(): boolean {
+  return test.info().project.name.includes("mobile");
+}
+
+async function trackErrors(page: Page): Promise<string[]> {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  return errors;
+}
+
+async function boot(page: Page): Promise<void> {
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await expect(page.getByTestId("workbench-shell")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("thread-row-t1")).toBeAttached();
+}
+
+async function openDesktopThread(page: Page, id: "t1" | "t2"): Promise<void> {
+  await page.getByTestId(`thread-row-${id}`).locator(".thread-row-main").click();
+  await expect(
+    page.locator(`[data-test="workbench-window-tab"][data-scope-key="${LOCAL}:${id}"]`),
+  ).toHaveAttribute("data-active", "true");
+}
+
+async function expectNoOverflow(page: Page): Promise<void> {
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(1);
+}
+
+test.describe("UI-034 connected active tab", () => {
+  test("light: trough --bg, active tab equals canvas, pressed to the bottom line, fillets unclipped", async ({ page }) => {
+    test.skip(isMobile(), "desktop connected tabs");
+    const errors = await trackErrors(page);
+    await page.emulateMedia({ colorScheme: "light" });
+    await boot(page);
+    await openDesktopThread(page, "t1");
+    await openDesktopThread(page, "t2");
+    const probe = await page.evaluate(() => {
+      const toolbar = document.querySelector(".workbench-toolbar") as HTMLElement;
+      const canvas = document.querySelector(".workbench-main") as HTMLElement;
+      const active = document.querySelector('.window-tab.is-active') as HTMLElement;
+      const inactive = document.querySelector('.window-tab:not(.is-active)') as HTMLElement | null;
+      const scroller = document.querySelector(".window-tab-scroller") as HTMLElement;
+      const t = getComputedStyle(active);
+      const before = getComputedStyle(active, "::before");
+      const after = getComputedStyle(active, "::after");
+      const tb = toolbar.getBoundingClientRect();
+      const ab = active.getBoundingClientRect();
+      const sb = scroller.getBoundingClientRect();
+      return {
+        toolbarBg: getComputedStyle(toolbar).backgroundColor,
+        toolbarH: tb.height,
+        canvasBg: getComputedStyle(canvas).backgroundColor,
+        activeBg: t.backgroundColor,
+        activeShadow: t.boxShadow,
+        radiusTL: t.borderTopLeftRadius,
+        radiusBL: t.borderBottomLeftRadius,
+        height: ab.height,
+        bottomGap: tb.bottom - ab.bottom,
+        beforeW: before.width,
+        beforeH: before.height,
+        beforeBg: before.backgroundImage,
+        afterW: after.width,
+        afterH: after.height,
+        afterBg: after.backgroundImage,
+        padL: getComputedStyle(scroller).paddingLeft,
+        padR: getComputedStyle(scroller).paddingRight,
+        activeLeftVsScroller: ab.left - sb.left,
+        activeRightVsScrollerRight: sb.right - ab.right,
+        inactiveH: inactive ? inactive.getBoundingClientRect().height : null,
+        inactiveBottomGap: inactive ? tb.bottom - inactive.getBoundingClientRect().bottom : null,
+      };
+    });
+    // V1 colour layers
+    expect(probe.toolbarBg).toBe("rgb(247, 246, 243)");
+    expect(probe.canvasBg).toBe("rgb(255, 255, 255)");
+    expect(probe.activeBg).toBe(probe.canvasBg);
+    expect(probe.activeBg).toBe("rgb(255, 255, 255)");
+    // V2/V3 geometry + borders
+    expect(Math.round(probe.toolbarH)).toBe(40);
+    expect(Math.round(probe.height)).toBe(36);
+    expect(probe.bottomGap).toBeGreaterThanOrEqual(-0.5);
+    expect(probe.bottomGap).toBeLessThanOrEqual(1);
+    expect(probe.radiusTL).toBe("8px");
+    expect(probe.radiusBL).toBe("0px");
+    expect(probe.activeShadow).toBe("none");
+    // V2 fillets + container room
+    expect(probe.beforeW).toBe("10px");
+    expect(probe.beforeH).toBe("10px");
+    expect(probe.beforeBg).toContain("radial-gradient");
+    expect(probe.afterW).toBe("10px");
+    expect(probe.afterH).toBe("10px");
+    expect(probe.afterBg).toContain("radial-gradient");
+    expect(Number.parseFloat(probe.padL)).toBeGreaterThanOrEqual(10);
+    expect(Number.parseFloat(probe.padR)).toBeGreaterThanOrEqual(10);
+    // Active tab is the LAST tab here: its right fillet must sit inside the scroller.
+    expect(probe.activeRightVsScrollerRight).toBeGreaterThanOrEqual(10);
+    // Inactive pill: 30px, floating 6px above the line (top aligned with active).
+    expect(probe.inactiveH).not.toBeNull();
+    expect(Math.round(probe.inactiveH!)).toBe(30);
+    expect(Math.round(probe.inactiveBottomGap!)).toBe(6);
+    await expectNoOverflow(page);
+    expect(errors).toEqual([]);
+  });
+
+  test("dark: trough obsidian, active tab deepens to the #17181B canvas", async ({ page }) => {
+    test.skip(isMobile(), "desktop connected tabs");
+    const errors = await trackErrors(page);
+    await page.addInitScript(() => localStorage.setItem("relay-theme", "dark"));
+    await page.emulateMedia({ colorScheme: "dark" });
+    await boot(page);
+    await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains("dark"))).toBe(true);
+    await openDesktopThread(page, "t1");
+    const probe = await page.evaluate(() => {
+      const toolbar = document.querySelector(".workbench-toolbar") as HTMLElement;
+      const canvas = document.querySelector(".workbench-main") as HTMLElement;
+      const active = document.querySelector('.window-tab.is-active') as HTMLElement;
+      const t = getComputedStyle(active);
+      const tb = toolbar.getBoundingClientRect();
+      const ab = active.getBoundingClientRect();
+      return {
+        toolbarBg: getComputedStyle(toolbar).backgroundColor,
+        canvasBg: getComputedStyle(canvas).backgroundColor,
+        activeBg: t.backgroundColor,
+        activeShadow: t.boxShadow,
+        borderTop: t.borderTopColor,
+        bottomGap: tb.bottom - ab.bottom,
+        height: ab.height,
+      };
+    });
+    expect(probe.toolbarBg).toBe("rgb(17, 18, 20)");
+    expect(probe.canvasBg).toBe("rgb(23, 24, 27)");
+    expect(probe.activeBg).toBe("rgb(23, 24, 27)");
+    expect(probe.activeBg).toBe(probe.canvasBg);
+    expect(probe.activeShadow).toBe("none");
+    expect(probe.borderTop).toBe("rgba(255, 255, 255, 0.1)");
+    expect(probe.bottomGap).toBeGreaterThanOrEqual(-0.5);
+    expect(probe.bottomGap).toBeLessThanOrEqual(1);
+    expect(Math.round(probe.height)).toBe(36);
+    await expectNoOverflow(page);
+    expect(errors).toEqual([]);
+  });
+
+  test("first-tab fillet + narrow 1024 + collapse: left fillet unclipped, trough holds, zero overflow", async ({ page }) => {
+    test.skip(isMobile(), "desktop connected tabs");
+    const errors = await trackErrors(page);
+    await boot(page);
+    await openDesktopThread(page, "t1");
+    const first = await page.evaluate(() => {
+      const scroller = document.querySelector(".window-tab-scroller") as HTMLElement;
+      const active = document.querySelector('.window-tab.is-active') as HTMLElement;
+      const sb = scroller.getBoundingClientRect();
+      const ab = active.getBoundingClientRect();
+      return { leftGap: ab.left - sb.left, padL: getComputedStyle(scroller).paddingLeft };
+    });
+    // Single/first active tab: the left 10px fillet lives in the padding band.
+    expect(first.leftGap).toBeGreaterThanOrEqual(10);
+    expect(Number.parseFloat(first.padL)).toBeGreaterThanOrEqual(10);
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await expect.poll(async () => Math.round((await page.locator(".workbench-sidebar").boundingBox())?.width ?? -1)).toBe(256);
+    const narrow = await page.evaluate(() => {
+      const tb = document.querySelector(".workbench-toolbar")!.getBoundingClientRect();
+      const ab = document.querySelector('.window-tab.is-active')!.getBoundingClientRect();
+      return { toolbarH: tb.height, bottomGap: tb.bottom - ab.bottom };
+    });
+    expect(Math.round(narrow.toolbarH)).toBe(40);
+    expect(narrow.bottomGap).toBeLessThanOrEqual(1);
+    expect(narrow.bottomGap).toBeGreaterThanOrEqual(-0.5);
+    await page.getByTestId("workbench-sidebar-toggle").first().click();
+    await expect.poll(async () => Math.round((await page.locator(".workbench-sidebar").boundingBox())?.width ?? -1)).toBe(0);
+    await expectNoOverflow(page);
+    expect(errors).toEqual([]);
+  });
+
+  test("keyboard: arrows move between window tabs and focus never lands on BODY", async ({ page }) => {
+    test.skip(isMobile(), "desktop window strip");
+    const errors = await trackErrors(page);
+    await boot(page);
+    await openDesktopThread(page, "t1");
+    await openDesktopThread(page, "t2");
+    const t1 = page.locator(`[data-test="workbench-window-tab"][data-scope-key="${LOCAL}:t1"] .window-tab-main`);
+    const t2 = page.locator(`[data-test="workbench-window-tab"][data-scope-key="${LOCAL}:t2"] .window-tab-main`);
+    await t2.focus();
+    await page.keyboard.press("ArrowLeft");
+    // Roving focus moves to the previous tab's main button (activation still
+    // needs Enter/click, matching the window-tabs unit semantics).
+    await expect.poll(async () => t1.evaluate((el) => el === document.activeElement)).toBe(true);
+    const focusedKey = await page.evaluate(() => {
+      const el = document.activeElement as HTMLElement | null;
+      return el?.closest('[data-test="workbench-window-tab"]')?.getAttribute("data-scope-key") ?? "BODY";
+    });
+    expect(focusedKey).not.toBe("BODY");
+    await page.keyboard.press("Enter");
+    await expect(page.locator(`[data-test="workbench-window-tab"][data-scope-key="${LOCAL}:t1"]`)).toHaveAttribute("data-active", "true");
+    await expectNoOverflow(page);
+    expect(errors).toEqual([]);
+  });
+
+  test("mobile: toolbar never renders, zero regression", async ({ page }) => {
+    test.skip(!isMobile(), "mobile project only");
+    const errors = await trackErrors(page);
+    await boot(page);
+    await expect(page.locator(".workbench-toolbar")).toHaveCount(0);
+    await expect(page.getByTestId("workbench-window-tab")).toHaveCount(0);
+    await expectNoOverflow(page);
+    expect(errors).toEqual([]);
+  });
+});
