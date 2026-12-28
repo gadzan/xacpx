@@ -133,15 +133,19 @@ test.describe("UI-023 B2: composer", () => {
     expect(ready.opacity).toBe("1");
     expect(ready.background).toBe("rgb(24, 24, 27)");
     expect(ready.color).toBe("rgb(255, 255, 255)");
-    // Focus turns border + ring to ink.
+    // UI-029 P0-2: desktop focus is a single soft 1px neutral border, no ring.
     await page.getByTestId("thread-composer-text").focus();
     await page.waitForTimeout(300);
     const focused = await surface.evaluate((el) => ({
       borderColor: getComputedStyle(el).borderTopColor,
+      borderWidth: getComputedStyle(el).borderTopWidth,
+      outlineStyle: getComputedStyle(el).outlineStyle,
       boxShadow: getComputedStyle(el).boxShadow,
     }));
-    expect(focused.borderColor).toBe("rgb(24, 24, 27)");
-    expect(focused.boxShadow).toContain("rgb(24, 24, 27)");
+    expect(focused.borderColor).toBe("rgba(24, 24, 27, 0.28)");
+    expect(focused.borderWidth).toBe("1px");
+    expect(focused.outlineStyle).toBe("none");
+    expect(focused.boxShadow).toBe("none");
     await expectNoOverflow(page);
     expect(errors).toEqual([]);
   });

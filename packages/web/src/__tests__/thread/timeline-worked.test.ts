@@ -710,7 +710,7 @@ describe("default work-process fold honesty", () => {
     // no ticker left spinning for a turn that already finished.
     expect(divider.attributes("data-state")).toBe("completed");
     expect(divider.classes()).not.toContain("is-live");
-    expect(divider.get('[data-test="timeline-work-status-dot"]').classes()).not.toContain("is-running");
+    expect(divider.find('[data-test="timeline-work-status-dot"]').exists()).toBe(false); // UI-029 P0-3: ended rows render no dot slot
     expect(reply.get('[data-test="timeline-work-process"]').isVisible()).toBe(false);
     expect(reply.find('[data-test="work-process-ticker"]').exists()).toBe(false);
     // The answer still lives outside the fold.
@@ -742,7 +742,7 @@ describe("default work-process fold honesty", () => {
     expect(divider.attributes("aria-expanded")).toBe("false");
     expect(divider.attributes("data-state")).toBe("completed");
     expect(divider.classes()).not.toContain("is-live");
-    expect(divider.get('[data-test="timeline-work-status-dot"]').classes()).not.toContain("is-running");
+    expect(divider.find('[data-test="timeline-work-status-dot"]').exists()).toBe(false); // UI-029 P0-3: ended rows render no dot slot
     expect(reply.get('[data-test="timeline-work-process"]').isVisible()).toBe(false);
     expect(reply.find('[data-test="work-process-ticker"]').exists()).toBe(false);
   });
@@ -795,7 +795,7 @@ describe("default work-process fold honesty", () => {
     const divider = wrapper.get('[data-test="timeline-work-divider"]');
     expect(divider.attributes("data-state")).toBe("completed");
     expect(divider.classes()).not.toContain("is-live");
-    expect(divider.get('[data-test="timeline-work-status-dot"]').classes()).not.toContain("is-running");
+    expect(divider.find('[data-test="timeline-work-status-dot"]').exists()).toBe(false); // UI-029 P0-3: ended rows render no dot slot
     expect(wrapper.find('[data-test="work-process-ticker"]').exists()).toBe(false);
     // No ticker means no throttle and no live clock: once the one-shot rAF work
     // drains, the timer count must stay flat instead of spinning.

@@ -794,7 +794,7 @@ watch(() => props.authToken, () => {
 .plugins-tabs.has-web-shell { display: flex; overflow-x: auto; scrollbar-width: none; }
 .plugins-tabs.has-web-shell button { flex: 1 0 auto; padding-inline: 0.5rem; white-space: nowrap; }
 .plugins-tabs button { border: 0; border-radius: 0.375rem; background: transparent; color: var(--fg-muted); padding: 0.375rem 0.25rem; font: inherit; font-size: 0.75rem; cursor: pointer; }
-.plugins-tabs button.active { background: var(--surface); color: var(--fg); box-shadow: 0 1px 3px color-mix(in srgb, black 12%, transparent); }
+.plugins-tabs button.active { background: var(--surface); color: var(--fg); box-shadow: none; }
 .plugin-toolbar { display: grid; flex: none; gap: 0.5rem; }
 .plugin-search { display: flex; min-width: 0; align-items: center; gap: 0.4375rem; min-height: 2.5rem; padding: 0 0.625rem; border: 1px solid var(--border); border-radius: 0.625rem; background: var(--bg); color: var(--fg-muted); transition: border-color var(--dur-base) var(--ease); }
 .plugin-search:focus-within { border-color: color-mix(in srgb, var(--fg) 28%, var(--border)); }
@@ -850,7 +850,7 @@ watch(() => props.authToken, () => {
 .plugin-row-error p { min-width: 0; flex: 1; margin: 0; overflow-wrap: anywhere; }
 .plugin-row-error button { display: inline-flex; flex: none; min-height: 1.75rem; align-items: center; gap: 0.25rem; border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border)); border-radius: 0.375rem; background: var(--surface); color: var(--danger); padding: 0 0.5rem; font: inherit; font-size: 0.6875rem; font-weight: 600; cursor: pointer; }
 .plugin-row-error button:disabled { cursor: default; opacity: 0.55; }
-.plugin-filter-empty { display: grid; justify-items: center; gap: 0.5rem; border: 1px dashed var(--border); border-radius: 0.75rem; padding: 1.25rem 0.75rem; text-align: center; }
+.plugin-filter-empty { display: grid; justify-items: center; gap: 0.5rem; border: 1px solid var(--border); border-radius: 0.75rem; padding: 1.25rem 0.75rem; text-align: center; }
 .plugin-filter-empty p { margin: 0; overflow-wrap: anywhere; }
 .plugin-filter-empty button { border: 1px solid var(--border); border-radius: 0.375rem; background: var(--surface); color: var(--fg); padding: 0.3125rem 0.625rem; font: inherit; font-size: 0.75rem; cursor: pointer; }
 .plugin-extensions { margin-top: 0.625rem; min-width: 0; font-size: 0.6875rem; color: var(--fg-muted); }

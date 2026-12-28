@@ -665,7 +665,7 @@ onBeforeUnmount(() => {
   color: rgb(var(--c-info));
 }
 .stream-md blockquote {
-  border-left: 2px solid var(--hairline-strong);
+  border-left: 1px solid var(--hairline-strong);
   margin: 0.6em 0;
   padding-left: 0.8em;
   color: rgb(var(--c-fg-muted));

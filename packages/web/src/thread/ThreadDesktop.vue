@@ -922,8 +922,8 @@ onBeforeUnmount(() => {
   min-height: 2rem;
   border: 0;
   border-radius: 999px;
-  background: var(--danger, #c81e1e);
-  color: #fff;
+  background: var(--danger);
+  color: rgb(var(--c-on-danger));
   padding: 0 0.75rem;
   font: inherit;
   font-size: 0.75rem;
@@ -932,11 +932,9 @@ onBeforeUnmount(() => {
   transition: background-color var(--dur-micro, 100ms) linear, transform var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .thread-desktop-takeover[aria-pressed="true"] {
-  outline: 2px solid color-mix(in srgb, var(--danger, #c81e1e) 55%, transparent);
-  outline-offset: 1px;
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger, #c81e1e) 18%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--danger) 42%, transparent);
 }
-.thread-desktop-takeover:hover:not(:disabled) { background: var(--c-accent-hover, var(--danger, #c81e1e)); }
+.thread-desktop-takeover:hover:not(:disabled) { background: rgb(var(--c-accent-hover)); }
 .thread-desktop-takeover:active:not(:disabled) { transform: scale(0.97); }
 .thread-desktop-takeover:disabled { opacity: 0.55; cursor: default; }
 .thread-desktop-remote-conflict { color: var(--fg-muted); font-size: 0.75rem; }
@@ -1073,14 +1071,14 @@ onBeforeUnmount(() => {
   border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
   border-radius: 0.5rem;
   background: var(--accent);
-  color: var(--on-accent, #fff);
+  color: var(--on-accent);
   font: inherit;
   font-size: 0.75rem;
   cursor: pointer;
   transition: background-color 120ms ease, opacity 120ms ease;
 }
 .thread-desktop-state-action:hover {
-  background: color-mix(in srgb, var(--accent) 88%, #000);
+  background: var(--accent-hover);
 }
 .thread-desktop-state-action:disabled {
   opacity: 0.6;
@@ -1112,7 +1110,7 @@ onBeforeUnmount(() => {
   border: 0;
   border-radius: 0.375rem;
   background: var(--accent);
-  color: white;
+  color: var(--on-accent);
   padding: 0.25rem 0.5rem;
   font: inherit;
   cursor: pointer;

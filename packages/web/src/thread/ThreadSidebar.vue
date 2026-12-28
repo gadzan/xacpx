@@ -1015,9 +1015,8 @@ defineExpose({ refresh });
     <PluginSlot name="sidebar" :context="sidebarContext" :context-key="sidebarContextKey">
     <header v-if="!home" class="thread-sidebar-header">
       <div class="thread-sidebar-brand">
-        <span class="thread-sidebar-brand-mark" aria-hidden="true"><BrandLogo :size="18" /></span>
+        <span class="thread-sidebar-brand-mark" aria-hidden="true"><BrandLogo :size="16" mark-only /></span>
         <span class="thread-sidebar-title">{{ t('threads') }}</span>
-        <span v-if="singleInstanceId" class="thread-sidebar-env-pill" data-test="thread-sidebar-env">{{ displayInstanceName(store, singleInstanceId) }}</span>
       </div>
       <div class="thread-sidebar-header-actions">
         <Tooltip :text="isZh() ? '新建' : 'New'" placement="bottom">
@@ -1570,19 +1569,6 @@ defineExpose({ refresh });
   font-size: 0.8125rem;
   font-weight: 500;
 }
-.thread-sidebar-env-pill {
-  flex: none;
-  max-width: 6rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  border: 1px solid var(--hairline-strong);
-  border-radius: 999px;
-  color: var(--fg-muted);
-  padding: 0.0625rem 0.4375rem;
-  font-size: 0.6875rem;
-  line-height: 1.4;
-}
 .thread-sidebar-icon {
   display: inline-grid;
   place-items: center;
@@ -1620,13 +1606,13 @@ defineExpose({ refresh });
   transition: background-color 120ms ease, box-shadow 120ms ease, border-color 120ms ease;
 }
 .thread-sidebar-search:focus-within {
-  border-color: var(--focus);
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
+  border-color: rgb(24 24 27 / 0.28);
+  outline: none;
   background: var(--raised);
   box-shadow: none;
 }
 .dark .thread-sidebar-search:focus-within {
+  border-color: rgb(255 255 255 / 0.26);
   background: var(--surface);
 }
 .thread-sidebar-search-kbd {

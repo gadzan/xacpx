@@ -139,7 +139,7 @@ onBeforeUnmount(() => {
   background: var(--accent);
   box-shadow: 0 0 0 2px var(--bg);
   padding: 0 0.25rem;
-  color: var(--on-accent, #fff);
+  color: var(--on-accent);
   font-size: 0.625rem;
   font-weight: 650;
   font-variant-numeric: tabular-nums;

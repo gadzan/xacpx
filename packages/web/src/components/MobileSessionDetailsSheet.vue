@@ -324,8 +324,8 @@ function openScope(scope: ThreadScope): void {
 .details-title-line { display: flex; align-items: center; flex-wrap: wrap; gap: 0.375rem; }
 .details-title-line h3 { margin: 0; font-size: 1rem; line-height: 1.3; }
 .details-status { flex: none; border-radius: var(--r-pill); padding: 0.0625rem 0.4375rem; font-size: 0.625rem; font-weight: 600; line-height: 1.4; }
-.details-status.is-active, .details-status.is-running { background: color-mix(in srgb, var(--success, #2f855a) 12%, transparent); color: var(--success, #2f855a); }
-.details-status.is-disabled { background: color-mix(in srgb, var(--warning, #b7791f) 12%, transparent); color: var(--warning, #b7791f); }
+.details-status.is-active, .details-status.is-running { background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--success); }
+.details-status.is-disabled { background: color-mix(in srgb, var(--warning) 12%, transparent); color: var(--warning); }
 .details-status.is-archived { background: var(--fill-strong); color: var(--fg-muted); }
 .details-identity p, .details-description { margin: 0.25rem 0 0; color: var(--fg-muted); font-size: 0.8125rem; }
 .details-description { margin-top: 0.75rem; overflow-wrap: anywhere; }

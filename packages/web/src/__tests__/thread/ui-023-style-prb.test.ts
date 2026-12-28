@@ -44,14 +44,16 @@ describe("UI-023 B1: tab strips on the shallow track", () => {
 });
 
 describe("UI-023 B2/B4: composer and primitives", () => {
-  it("composer desktop: 12px warm border, ink focus ring, no glass shadow; mobile pill untouched", () => {
+  it("composer desktop: 12px warm border, soft 1px focus (UI-029), no glass shadow; mobile pill untouched", () => {
     const s = src("components/ThreadComposer.vue");
     expect(s).not.toContain("shadow-glass-composer");
     expect(s).not.toContain("focus-within:ring-1");
     const desktop = s.match(/@media \(min-width: 1024px\) \{\s*\.thread-composer-surface \{[^}]*min-height: 5\.375rem;([^}]*)\}/)?.[1] ?? "";
     expect(desktop).toContain("border-radius: 12px;");
     expect(desktop).toContain("border-color: rgb(var(--c-border));");
-    expect(s).toMatch(/\.thread-composer-surface:focus-within \{[^}]*border-color: var\(--focus\);[^}]*box-shadow: 0 0 0 2px var\(--focus\);/);
+    expect(s).toMatch(/\.thread-composer-surface:focus-within \{[^}]*border-color: rgb\(24 24 27 \/ 0\.28\);[^}]*box-shadow: none;/);
+    expect(s).toMatch(/\.dark \.thread-composer-surface:focus-within \{[^}]*border-color: rgb\(255 255 255 \/ 0\.26\);/);
+    expect(s).not.toContain("box-shadow: 0 0 0 2px var(--focus)");
     // C-3: the mobile resting pill rules stay byte-identical in intent.
     expect(s).toContain(".thread-composer-surface {\n    border-radius: 30px;");
     expect(s).toContain(".thread-composer-surface.is-mobile-resting {");
@@ -99,7 +101,7 @@ describe("UI-023 B3/B4: settings and dialogs", () => {
 
   it("Manage/ThreadDialog/FAB: selected states on stone+ink, focus rings on --focus, panel shadow kept", () => {
     const manage = src("components/ManageInstanceDialog.vue");
-    expect(manage).toContain("box-shadow: 0 8px 32px rgb(0 0 0 / 14%);");
+    expect(manage).toContain("box-shadow: var(--shadow-dialog);");
     expect(manage).toContain("var(--focus)");
     // The flat primary fill legitimately uses the ink accent token; what must
     // stay gone is the blue wash on the avatar and accent focus rings.

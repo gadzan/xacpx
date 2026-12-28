@@ -474,7 +474,7 @@ async function stopAll(): Promise<void> {
 .group-member-search input::-webkit-search-cancel-button { display: none; }
 .group-member-search-clear { display: grid; flex: none; place-items: center; width: 1.75rem; height: 1.75rem; border: 0; border-radius: 999px; background: transparent; color: var(--fg-subtle); cursor: pointer; }
 .group-member-search-clear:hover { background: var(--fill-hover); color: var(--fg); }
-.group-member-panel-empty, .group-member-no-results { margin: 0; border: 1px dashed var(--hairline-strong); border-radius: 0.75rem; padding: 1rem; color: var(--fg-muted); font-size: 0.8125rem; line-height: 1.5; text-align: center; overflow-wrap: anywhere; }
+.group-member-panel-empty, .group-member-no-results { margin: 0; border: 1px solid var(--hairline-strong); border-radius: 0.75rem; padding: 1rem; color: var(--fg-muted); font-size: 0.8125rem; line-height: 1.5; text-align: center; overflow-wrap: anywhere; }
 .group-member-rows { display: grid; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
 .group-member-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 0.625rem; min-width: 0; border: 1px solid var(--hairline); border-radius: 0.75rem; background: color-mix(in srgb, var(--raised) 72%, var(--surface)); padding: 0.5rem 0.5rem 0.5rem 0.625rem; transition: border-color 120ms ease, background 120ms ease; }
 .group-member-row:hover { border-color: var(--hairline-strong); background: var(--raised); }

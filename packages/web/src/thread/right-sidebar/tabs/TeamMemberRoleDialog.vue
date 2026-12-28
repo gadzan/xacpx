@@ -269,7 +269,7 @@ onBeforeUnmount(() => {
   place-items: center;
   padding: 1rem;
 }
-.mri-scrim { position: absolute; inset: 0; background: rgb(0 0 0 / 0.32); }
+.mri-scrim { position: absolute; inset: 0; background: var(--scrim); }
 .mri-dialog {
   position: relative;
   display: flex;

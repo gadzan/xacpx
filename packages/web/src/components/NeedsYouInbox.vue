@@ -676,7 +676,7 @@ const overrideContextKey = computed(() => [
   flex-direction: column;
   border-left: 1px solid var(--hairline-strong);
   background: var(--raised);
-  box-shadow: -1.5rem 0 3.5rem color-mix(in srgb, var(--bg) 48%, transparent);
+  box-shadow: var(--shadow-pop);
   color: var(--fg);
   outline: none;
   animation: inbox-slide var(--dur-sheet, 260ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1));
@@ -769,9 +769,9 @@ const overrideContextKey = computed(() => [
   border-radius: 0.75rem;
   background: var(--surface);
   padding: 0.75rem;
-  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--warning) 55%, transparent);
+  border-left: 1px solid color-mix(in srgb, var(--warning) 55%, transparent);
 }
-.inbox-entry.is-question { box-shadow: inset 2px 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
+.inbox-entry.is-question { border-left: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); }
 .inbox-entry.is-busy { border-color: color-mix(in srgb, var(--accent) 30%, var(--hairline)); }
 .inbox-entry.is-active { border-color: color-mix(in srgb, var(--accent) 55%, var(--hairline)); background: color-mix(in srgb, var(--accent) 6%, var(--surface)); outline: none; }
 .inbox-keyboard-hint { margin: 0; color: var(--fg-subtle); font-size: 0.625rem; letter-spacing: 0.01em; }

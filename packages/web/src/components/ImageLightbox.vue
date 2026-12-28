@@ -960,8 +960,8 @@ onBeforeUnmount(() => {
   font-size: 12px;
   font-weight: 600;
   pointer-events: none;
-  -webkit-backdrop-filter: blur(16px) saturate(1.3);
-  backdrop-filter: blur(16px) saturate(1.3);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
 }
 .lightbox-copy-status.is-error {
   border-color: rgba(255, 120, 110, 0.55);
@@ -993,10 +993,10 @@ onBeforeUnmount(() => {
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 999px;
   background: rgba(24, 24, 27, 0.78);
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.32);
+  box-shadow: var(--shadow-dialog);
   transform: translateX(-50%);
-  -webkit-backdrop-filter: blur(18px) saturate(1.3);
-  backdrop-filter: blur(18px) saturate(1.3);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
 }
 
 .lightbox-tool {
@@ -1148,8 +1148,8 @@ onBeforeUnmount(() => {
     color: rgba(255, 255, 255, 0.9);
     font-size: 12px;
     text-align: center;
-    -webkit-backdrop-filter: blur(16px) saturate(1.3);
-    backdrop-filter: blur(16px) saturate(1.3);
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
   }
 
   .lightbox-header-actions {
@@ -1169,8 +1169,8 @@ onBeforeUnmount(() => {
     height: 44px;
     border-color: rgba(255, 255, 255, 0.16);
     background: rgba(28, 28, 30, 0.46);
-    -webkit-backdrop-filter: blur(16px) saturate(1.3);
-    backdrop-filter: blur(16px) saturate(1.3);
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
   }
 
   .lightbox-stage {

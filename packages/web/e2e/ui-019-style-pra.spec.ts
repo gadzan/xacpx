@@ -149,22 +149,25 @@ test.describe("UI-019 A1/A2: tokens and inset canvas", () => {
     expect(probe.tokens.bg).toBe("17 18 20");
     expect(probe.tokens.accent).toBe("244 244 245");
     expect(probe.tokens.focus).toBe("244 244 245");
-    // R2 B-1 (dark): focus turns border + outline to soft white and the card
-    // drops to the canvas surface, separating it from the resting track.
+    // UI-029 P0-2 (dark, supersedes R2 2px ink ring): focus is a single soft
+    // 1px neutral border, no outline/shadow ring, card drops to surface.
     await page.getByTestId("thread-sidebar-search").focus();
     await page.waitForTimeout(250); // let the 120ms border-color transition settle
     const focused = await page.locator(".thread-sidebar-search").evaluate((el) => {
       const style = getComputedStyle(el);
       return {
         borderColor: style.borderTopColor,
+        borderWidth: style.borderTopWidth,
+        outlineStyle: style.outlineStyle,
         outlineWidth: style.outlineWidth,
-        outlineColor: style.outlineColor,
+        boxShadow: style.boxShadow,
         background: style.backgroundColor,
       };
     });
-    expect(focused.borderColor).toBe("rgb(244, 244, 245)");
-    expect(focused.outlineWidth).toBe("2px");
-    expect(focused.outlineColor).toBe("rgb(244, 244, 245)");
+    expect(focused.borderColor).toBe("rgba(255, 255, 255, 0.26)");
+    expect(focused.borderWidth).toBe("1px");
+    expect(focused.outlineStyle).toBe("none");
+    expect(focused.boxShadow).toBe("none");
     expect(focused.background).toBe("rgb(23, 24, 27)");
     expect(errors).toEqual([]);
   });
@@ -207,23 +210,24 @@ test.describe("UI-019 A3: sidebar reshaping", () => {
     await expect(kbd).toHaveText("⌘K");
     const border = await search.evaluate((el) => getComputedStyle(el).borderTopColor);
     expect(border).toBe("rgb(230, 228, 223)");
-    // R2 B-1: keyboard focus turns border + 2px outline to ink on the white card.
+    // UI-029 P0-2: keyboard focus is a single soft 1px neutral border on the white card.
     await page.getByTestId("thread-sidebar-search").focus();
     await page.waitForTimeout(250); // let the 120ms border-color transition settle
     const focused = await search.evaluate((el) => {
       const style = getComputedStyle(el);
       return {
         borderColor: style.borderTopColor,
+        borderWidth: style.borderTopWidth,
         outlineWidth: style.outlineWidth,
         outlineStyle: style.outlineStyle,
-        outlineColor: style.outlineColor,
+        boxShadow: style.boxShadow,
         background: style.backgroundColor,
       };
     });
-    expect(focused.borderColor).toBe("rgb(24, 24, 27)");
-    expect(focused.outlineWidth).toBe("2px");
-    expect(focused.outlineStyle).toBe("solid");
-    expect(focused.outlineColor).toBe("rgb(24, 24, 27)");
+    expect(focused.borderColor).toBe("rgba(24, 24, 27, 0.28)");
+    expect(focused.borderWidth).toBe("1px");
+    expect(focused.outlineStyle).toBe("none");
+    expect(focused.boxShadow).toBe("none");
     expect(focused.background).toBe("rgb(255, 255, 255)");
   });
 

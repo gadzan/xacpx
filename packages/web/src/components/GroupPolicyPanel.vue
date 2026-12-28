@@ -419,12 +419,12 @@ onBeforeUnmount(() => {
 .group-policy-notice { margin: 0; color: var(--fg-muted); font-size: 0.75rem; }
 .group-policy-footer { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 0.5rem; }
 .group-policy-save-status { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0.3125rem; min-height: 1.75rem; border-radius: 999px; background: color-mix(in srgb, var(--fg) 5%, transparent); padding: 0.1875rem 0.5rem; color: var(--fg-subtle); font-size: 0.6875rem; }
-.group-policy-save-status.is-saved { background: color-mix(in srgb, var(--success, #2f855a) 10%, transparent); color: var(--success, #2f855a); }
+.group-policy-save-status.is-saved { background: color-mix(in srgb, var(--success) 10%, transparent); color: var(--success); }
 .group-policy-save-status.is-error { background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--danger); }
 .group-policy-spin { animation: group-policy-spin 0.9s linear infinite; }
 @keyframes group-policy-spin { to { transform: rotate(360deg); } }
 .group-policy-retry { border: 0; border-radius: 0.3125rem; background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--danger); padding: 0.125rem 0.375rem; font: inherit; font-size: 0.6875rem; cursor: pointer; }
-.group-policy-save { min-height: 2.25rem; border: 1px solid var(--accent); border-radius: 0.5rem; background: var(--accent); color: #fff; padding: 0 0.875rem; font: inherit; font-size: 0.75rem; font-weight: 600; cursor: pointer; }
+.group-policy-save { min-height: 2.25rem; border: 1px solid var(--accent); border-radius: 0.5rem; background: var(--accent); color: var(--on-accent); padding: 0 0.875rem; font: inherit; font-size: 0.75rem; font-weight: 600; cursor: pointer; }
 .group-policy-save:disabled { opacity: 0.55; cursor: default; }
 .group-policy-icon:focus-visible, .group-policy-save:focus-visible, .group-policy-retry:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 600px) {

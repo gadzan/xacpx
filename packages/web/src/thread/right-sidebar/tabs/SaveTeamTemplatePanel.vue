@@ -425,7 +425,7 @@ onBeforeUnmount(() => {
   place-items: center;
   padding: 1rem;
 }
-.st-scrim { position: absolute; inset: 0; background: rgb(0 0 0 / 0.32); }
+.st-scrim { position: absolute; inset: 0; background: var(--scrim); }
 .st-dialog {
   position: relative;
   display: flex;

@@ -334,7 +334,7 @@ async function add(): Promise<void> {
   display: grid;
   place-items: center;
   padding: 1rem;
-  background: rgb(0 0 0 / 0.38);
+  background: var(--scrim);
   animation: group-member-scrim-in 160ms var(--ease);
 }
 .group-member-dialog {
@@ -347,7 +347,7 @@ async function add(): Promise<void> {
   border-radius: 1rem;
   background: var(--surface);
   padding: 1rem;
-  box-shadow: 0 24px 80px rgb(0 0 0 / 0.3);
+  box-shadow: var(--shadow-dialog);
   animation: group-member-dialog-in 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .group-member-header {
@@ -523,7 +523,7 @@ async function add(): Promise<void> {
 }
 .group-member-status[data-status="selected"] {
   background: var(--accent);
-  color: var(--on-accent, #fff);
+  color: var(--on-accent);
 }
 .group-member-check { flex: none; color: var(--accent); }
 .group-member-empty,
@@ -532,7 +532,7 @@ async function add(): Promise<void> {
   justify-items: center;
   gap: 0.375rem;
   margin: 0;
-  border: 1px dashed var(--hairline-strong);
+  border: 1px solid var(--hairline-strong);
   border-radius: 0.75rem;
   padding: 1rem;
   color: var(--fg-muted);
@@ -601,7 +601,7 @@ async function add(): Promise<void> {
   cursor: pointer;
 }
 .group-member-secondary { border: 1px solid var(--border); background: var(--bg); color: var(--fg); }
-.group-member-primary { border: 1px solid var(--accent); background: var(--accent); color: var(--on-accent, #fff); }
+.group-member-primary { border: 1px solid var(--accent); background: var(--accent); color: var(--on-accent); }
 .group-member-actions button:disabled,
 .group-member-secondary:disabled { opacity: 0.5; cursor: default; }
 .group-member-spin { animation: group-member-spin 900ms linear infinite; }

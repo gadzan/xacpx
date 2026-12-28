@@ -147,7 +147,6 @@ onMounted(() => {
   border: 1px solid var(--hairline);
   border-radius: 1rem;
   background: color-mix(in srgb, var(--surface) 84%, var(--raised));
-  box-shadow: 0 0.75rem 2rem color-mix(in srgb, var(--bg) 14%, transparent);
   padding: 1.125rem 1.25rem 1.125rem;
 }
 .home-hero-copy {
@@ -241,7 +240,6 @@ onMounted(() => {
   border: 1px solid var(--hairline);
   border-radius: 0.75rem;
   background: color-mix(in srgb, var(--surface) 90%, var(--raised));
-  box-shadow: 0 0.25rem 0.875rem color-mix(in srgb, var(--bg) 9%, transparent);
   padding: 0.875rem;
 }
 .home-stat-label {

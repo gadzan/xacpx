@@ -34,7 +34,7 @@
 .bot-settings-lifecycle > p { grid-column: 1 / -1; }
 .bot-settings-path { overflow-wrap: anywhere; color: var(--fg); font-size: 0.8125rem; font-weight: 550; }
 .bot-settings-chip { border-radius: 999px; background: var(--fill-hover); padding: 0.1875rem 0.5rem; color: var(--fg-muted) !important; white-space: nowrap; }
-.bot-settings-chip.is-warning { color: var(--warning, #b7791f) !important; }
+.bot-settings-chip.is-warning { color: var(--warning) !important; }
 .bot-settings-project { display: grid; grid-template-columns: 1.25rem minmax(0, 1fr); align-items: start; gap: 0.625rem; min-height: 2.75rem; border: 1px solid var(--hairline); border-radius: 0.625rem; padding: 0.5625rem 0.625rem; cursor: pointer; }
 .bot-settings-project.is-linked { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); }
 .bot-settings-project input { width: 1.125rem; height: 1.125rem; margin: 0.125rem 0 0; accent-color: var(--accent); }

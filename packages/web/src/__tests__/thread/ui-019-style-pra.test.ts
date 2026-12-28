@@ -167,14 +167,14 @@ describe("UI-019 A3: sidebar reshaping", () => {
     expect(scroll).toContain("flex: 1;");
   });
 
-  it("R2 B-1: search focus turns the border and a 2px outline to ink in both themes", () => {
+  it("R2 B-1 superseded by UI-029: search focus is a single soft 1px neutral border, no ring", () => {
     const focusWithin = sidebar.match(/\.thread-sidebar-search:focus-within \{([^}]*)\}/)?.[1] ?? "";
-    expect(focusWithin).toContain("border-color: var(--focus);");
-    expect(focusWithin).toContain("outline: 2px solid var(--focus);");
-    expect(focusWithin).toContain("outline-offset: 2px;");
+    expect(focusWithin).toContain("border-color: rgb(24 24 27 / 0.28);");
+    expect(focusWithin).toContain("outline: none;");
     expect(focusWithin).toContain("background: var(--raised);");
     expect(focusWithin).toContain("box-shadow: none;");
-    expect(sidebar).toMatch(/\.dark \.thread-sidebar-search:focus-within \{[^}]*background: var\(--surface\);/);
+    expect(focusWithin).not.toContain("2px");
+    expect(sidebar).toMatch(/\.dark \.thread-sidebar-search:focus-within \{[^}]*border-color: rgb\(255 255 255 \/ 0\.26\);[^}]*background: var\(--surface\);/);
     const searchRule = sidebar.match(/\.thread-sidebar-search \{([^}]*)\}/)?.[1] ?? "";
     expect(searchRule).toContain("border-color 120ms ease");
     expect(sidebar).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\.thread-sidebar-search, \.thread-sidebar-icon \{ transition: none; \}/);
@@ -199,7 +199,9 @@ describe("UI-019 A3: sidebar reshaping", () => {
     expect(sidebar).toMatch(/v-if="footerStatus !== 'healthy'"/);
   });
 
-  it("restyles the brand row: stone mark, 13px/500 name, env pill", () => {
+  it("restyles the brand row: stone mark, 13px/500 name, mark-only logo, no env pill (UI-029 P0-1)", () => {
+    expect(sidebar).toContain('<BrandLogo :size="16" mark-only />');
+    expect(sidebar).not.toContain('class="thread-sidebar-env-pill"');
     expect(sidebar).toContain('class="thread-sidebar-brand-mark"');
     const mark = sidebar.match(/\.thread-sidebar-brand-mark \{([^}]*)\}/)?.[1] ?? "";
     expect(mark).toContain("border-radius: 8px;");

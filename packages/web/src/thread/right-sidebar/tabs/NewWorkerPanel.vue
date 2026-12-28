@@ -2088,7 +2088,7 @@ onBeforeUnmount(() => {
 .nw-scrim {
   position: absolute;
   inset: 0;
-  background: rgb(0 0 0 / 0.32);
+  background: var(--scrim);
 }
 .nw-dialog {
   position: relative;

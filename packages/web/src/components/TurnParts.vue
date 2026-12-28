@@ -108,7 +108,7 @@ const items = computed<RenderItem[]>(() => {
 }
 
 .turn-unknown {
-  border: 1px dashed var(--hairline-strong);
+  border: 1px solid var(--hairline-strong);
   border-radius: var(--r-item);
   padding: 0.375rem 0.5rem;
   color: var(--fg-muted);

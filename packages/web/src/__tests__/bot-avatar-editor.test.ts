@@ -65,15 +65,17 @@ describe("Bot avatar appearance editor", () => {
     const swatch = rouge.get("span");
     expect(swatch.classes()).toEqual(expect.arrayContaining(["ring-2", "ring-accent", "ring-offset-2", "ring-offset-surface", "scale-110"]));
     const check = swatch.get("svg");
-    // No plate behind the tick, and a white tick with a shadow on any dark colour.
-    expect(check.classes()).toContain("text-white");
-    expect(check.classes().join(" ")).toContain("drop-shadow");
+    // No plate behind the tick; UI-029 rides the on-accent token for the
+    // tick colour (no arbitrary drop-shadow utility any more).
+    expect(check.classes()).toContain("avatar-check");
+    expect(check.classes()).not.toContain("avatar-check-on-creme");
+    expect(check.classes().join(" ")).not.toContain("drop-shadow");
     expect(check.classes()).not.toContain("bg-surface");
     expect(check.classes()).not.toContain("rounded-full");
 
     const cremeEditor = editor({ ...DEFAULT_AVATAR, color: "creme" });
     const creme = cremeEditor.get('[data-test="avatar-color-creme"]').get("span").get("svg");
-    expect(creme.classes()).toContain("text-[#111827]");
+    expect(creme.classes()).toContain("avatar-check-on-creme");
     expect(creme.classes().join(" ")).not.toContain("drop-shadow");
   });
 

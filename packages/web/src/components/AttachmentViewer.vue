@@ -376,7 +376,7 @@ function onKeydown(event: KeyboardEvent): void {
   border: 1px solid var(--border);
   border-radius: 0.875rem;
   background: var(--surface);
-  box-shadow: 0 1.5rem 4rem color-mix(in srgb, black 35%, transparent);
+  box-shadow: var(--shadow-dialog);
 }
 .attachment-viewer-header {
   display: flex;

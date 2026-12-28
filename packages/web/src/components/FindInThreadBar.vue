@@ -224,8 +224,8 @@ onMounted(focusInput);
   background: color-mix(in srgb, var(--surface) 78%, transparent);
   color: var(--fg);
   box-shadow: var(--shadow-pop);
-  -webkit-backdrop-filter: blur(18px) saturate(1.35);
-  backdrop-filter: blur(18px) saturate(1.35);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
   transform-origin: top right;
   animation: find-in-thread-in var(--dur-overlay-in, 180ms) var(--ease, ease-out);
 }
