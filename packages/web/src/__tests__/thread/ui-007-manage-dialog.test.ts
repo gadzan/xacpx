@@ -126,7 +126,7 @@ describe("UI-007 M: dialog skeleton source contract", () => {
     expect(dialog).toMatch(/\.manage-header\s*\{[^}]*flex:\s*none;/);
     expect(dialog).toMatch(/\.manage-tabs\s*\{[^}]*flex:\s*none;/);
     expect(dialog).toMatch(/\.manage-body\s*\{[^}]*flex:\s*1;/);
-    expect(dialog).toMatch(/box-shadow:\s*0 8px 32px rgb\(0 0 0 \/ 14%\);/);
+    expect(dialog).toContain("box-shadow: var(--shadow-dialog);");
     expect(dialog).not.toContain("0 24px 80px");
   });
 });

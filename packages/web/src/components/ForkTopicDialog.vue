@@ -289,7 +289,7 @@ onBeforeUnmount(() => previouslyFocused?.focus?.());
   border: 1px solid var(--hairline-strong);
   border-radius: 1rem;
   background: var(--raised);
-  box-shadow: var(--shadow-float, 0 1.5rem 4rem color-mix(in srgb, var(--bg) 55%, transparent));
+  box-shadow: var(--shadow-pop);
   color: var(--fg);
 }
 .fork-dialog-header {

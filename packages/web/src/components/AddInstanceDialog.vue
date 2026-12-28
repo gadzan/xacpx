@@ -216,7 +216,7 @@ function onNameKeydown(event: KeyboardEvent): void {
   border: 1px solid var(--border);
   border-radius: 1rem;
   background: var(--surface);
-  box-shadow: 0 24px 80px rgb(0 0 0 / 28%);
+  box-shadow: var(--shadow-dialog);
   outline: none;
   animation: dialog-panel-in 180ms cubic-bezier(.23, 1, .32, 1) both;
 }

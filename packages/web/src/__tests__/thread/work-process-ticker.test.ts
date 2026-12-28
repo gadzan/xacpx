@@ -459,7 +459,7 @@ describe("ticker on the real timeline", () => {
     await flushPromises();
     const divider = wrapper.get('[data-test="timeline-work-divider"]');
     expect(divider.attributes("data-state")).toBe("completed");
-    expect(divider.get('[data-test="timeline-work-status-dot"]').classes()).not.toContain("is-running");
+    expect(divider.find('[data-test="timeline-work-status-dot"]').exists()).toBe(false); // UI-029 P0-3: ended rows render no dot slot
     expect(wrapper.find('[data-test="work-process-ticker"]').exists()).toBe(false);
   });
 
@@ -577,7 +577,7 @@ describe("ticker on the real timeline", () => {
     expect(en.get('[data-test="timeline-work-failed"]').text()).toBe("2 failed");
   });
 
-  it("holds the status dot slot in both states so the label never shifts on settle", async () => {
+  it("UI-029 P0-3: running rows show the pulsing dot, ended rows render no dot slot (symmetric pill)", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(at(10)));
     const base = [
@@ -598,16 +598,18 @@ describe("ticker on the real timeline", () => {
       activeTurnId: null,
     });
     await flushPromises();
-    // The same 6px slot stays in the flow; only its paint is toggled, which is
-    // what keeps the label from jumping 12px (6px dot + 6px gap) on settle.
-    expect(wrapper.findAll('[data-test="timeline-work-status-dot"]')).toHaveLength(1);
-    expect(wrapper.get('[data-test="timeline-work-status-dot"]').classes()).not.toContain("is-running");
+    // Ended rows render no dot at all, so the worked pill keeps symmetric
+    // 8px padding instead of a dead 12px (6px dot + 6px gap) lead-in.
+    expect(wrapper.findAll('[data-test="timeline-work-status-dot"]')).toHaveLength(0);
+    expect(wrapper.find('[data-test="timeline-work-status-dot"]').exists()).toBe(false); // UI-029 P0-3: ended rows render no dot slot
     expect(divider.get('[data-test="timeline-worked-label"]').text()).not.toBe(runningText);
     expect(divider.get('[data-test="timeline-worked-label"]').text()).toBe("已工作 14 秒");
 
     const source = readFileSync(`${process.cwd()}/src/thread/ThreadTimeline.vue`, "utf8");
-    expect(source).toMatch(/\.timeline-work-status-dot \{[^}]*width: 0\.375rem;[^}]*height: 0\.375rem;[^}]*opacity: 0;/s);
+    expect(source).toMatch(/\.timeline-work-status-dot \{[^}]*width: 0\.375rem;[^}]*height: 0\.375rem;/s);
+    const dotRule = source.match(/\.timeline-work-status-dot \{([^}]*)\}/)?.[1] ?? "";
+    expect(dotRule).not.toContain("opacity: 0");
     expect(source).toMatch(/\.timeline-work-status-dot\.is-running \{[^}]*opacity: 1;[^}]*animation: timeline-work-dot-pulse/s);
-    expect(source).not.toContain(`v-if="processIsRunning(row)"\n                      class="timeline-work-status-dot"`);
+    expect(source.match(/v-if="processIsRunning\(row\)"/g)?.length).toBeGreaterThanOrEqual(2);
   });
 });

@@ -864,7 +864,7 @@ onBeforeUnmount(() => {
   place-items: center;
   padding: 1rem;
 }
-.tp-scrim { position: absolute; inset: 0; background: rgb(0 0 0 / 0.32); }
+.tp-scrim { position: absolute; inset: 0; background: var(--scrim); }
 .tp-dialog {
   position: relative;
   display: flex;

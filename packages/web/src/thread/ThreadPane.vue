@@ -2175,7 +2175,7 @@ function botRemoved(): void {
   overflow: hidden;
   border-left: 1px solid var(--border);
   background: color-mix(in srgb, var(--surface) 94%, var(--bg));
-  box-shadow: -1rem 0 3rem color-mix(in srgb, black 22%, transparent);
+  box-shadow: var(--shadow-pop);
   outline: none;
   transform: translateY(var(--thread-worktree-drag-y, 0px));
   /* The only channel a finger writes; with `backwards` fill the entrance no
@@ -2252,7 +2252,7 @@ function botRemoved(): void {
     border: 1px solid var(--border);
     border-bottom: 0;
     border-radius: 1.25rem 1.25rem 0 0;
-    box-shadow: 0 -1rem 3rem rgb(0 0 0 / 24%);
+    box-shadow: var(--shadow-pop);
     animation-name: thread-worktree-rise;
   }
   .thread-worktree-grabber {

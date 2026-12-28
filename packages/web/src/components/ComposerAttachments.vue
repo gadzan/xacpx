@@ -147,7 +147,7 @@ function typeLabel(entry: StagedAttachment): string {
 .composer-attachment-icon {
   display: grid;
   place-items: center;
-  background: linear-gradient(145deg, var(--accent-soft), color-mix(in srgb, var(--surface-2) 80%, var(--bg)));
+  background: var(--surface-2);
   color: var(--accent);
 }
 .composer-attachment-copy {

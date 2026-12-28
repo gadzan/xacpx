@@ -323,7 +323,7 @@ function retry(): void {
   place-items: center;
   overflow: auto;
   padding: 1rem;
-  background: rgb(0 0 0 / 0.38);
+  background: var(--scrim);
   animation: group-removal-scrim-in 0.16s ease-out both;
 }
 .group-removal-dialog {
@@ -335,7 +335,7 @@ function retry(): void {
   border-radius: 1.125rem;
   background: var(--surface);
   padding: 1.125rem;
-  box-shadow: 0 24px 80px rgb(0 0 0 / 0.3);
+  box-shadow: var(--shadow-dialog);
   animation: group-removal-dialog-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 .group-removal-header {
@@ -436,10 +436,10 @@ function retry(): void {
 }
 .group-removal-metric span { font-size: 0.6875rem; line-height: 1.25; }
 .group-removal-metric.is-active {
-  border-color: color-mix(in srgb, var(--warning, #b7791f) 35%, var(--border));
-  background: color-mix(in srgb, var(--warning, #b7791f) 8%, var(--bg));
+  border-color: color-mix(in srgb, var(--warning) 35%, var(--border));
+  background: color-mix(in srgb, var(--warning) 8%, var(--bg));
 }
-.group-removal-metric.is-active strong { color: var(--warning, #8a5a00); }
+.group-removal-metric.is-active strong { color: var(--warning); }
 .group-removal-metric.is-warning {
   border-color: color-mix(in srgb, var(--danger) 30%, var(--border));
   background: color-mix(in srgb, var(--danger) 7%, var(--bg));
@@ -474,9 +474,9 @@ function retry(): void {
   gap: 0.375rem;
   margin: 0.75rem 0 0;
   border-radius: 0.5rem;
-  background: color-mix(in srgb, var(--warning, #b7791f) 10%, transparent);
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
   padding: 0.5rem 0.625rem;
-  color: var(--warning, #8a5a00);
+  color: var(--warning);
   font-size: 0.75rem;
   line-height: 1.45;
 }
@@ -535,7 +535,8 @@ function retry(): void {
   cursor: pointer;
 }
 .group-removal-secondary { border: 1px solid var(--border); background: var(--bg); color: var(--fg); }
-.group-removal-danger { border: 1px solid var(--danger); background: var(--danger); color: #fff; }
+.group-removal-danger { border: 1px solid color-mix(in srgb, var(--danger) 42%, var(--border)); background: color-mix(in srgb, var(--danger) 8%, transparent); color: var(--danger); }
+.group-removal-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 14%, transparent); }
 .group-removal-actions button:disabled { opacity: 0.5; cursor: default; }
 .spinning { animation: spin 0.8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }

@@ -1924,6 +1924,7 @@ onBeforeUnmount(() => {
                     @click.stop="toggleProcessRow(row)"
                   >
                     <span
+                      v-if="processIsRunning(row)"
                       class="timeline-work-status-dot"
                       :class="{ 'is-running': processIsRunning(row) }"
                       data-test="timeline-work-status-dot"
@@ -1990,6 +1991,7 @@ onBeforeUnmount(() => {
                     @click.stop="toggleProcessRow(row)"
                   >
                     <span
+                      v-if="processIsRunning(row)"
                       class="timeline-work-status-dot"
                       :class="{ 'is-running': processIsRunning(row) }"
                       data-test="timeline-work-status-dot"
@@ -2316,7 +2318,7 @@ onBeforeUnmount(() => {
 }
 .thread-timeline-list > li.find-active {
   background: color-mix(in srgb, var(--warning) 5%, transparent);
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--warning) 60%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning) 60%, transparent);
 }
 @media (prefers-reduced-motion: reduce) {
   .thread-timeline-list > li { transition: none; }
@@ -2521,7 +2523,6 @@ onBeforeUnmount(() => {
   height: 0.375rem;
   border-radius: 999px;
   background: rgb(var(--c-accent-text));
-  opacity: 0;
 }
 .timeline-work-status-dot.is-running {
   opacity: 1;

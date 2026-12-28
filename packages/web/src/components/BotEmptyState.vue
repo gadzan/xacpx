@@ -199,14 +199,14 @@ onBeforeUnmount(clearLock);
 
 <style scoped>
 .bot-empty { display: grid; gap: 1.25rem; max-width: 38rem; margin: 0 auto; padding: 1.5rem 1.25rem 0.5rem; }
-.bot-empty-hero { display: flex; align-items: flex-start; gap: 1rem; border: 1px solid var(--hairline); border-radius: 1rem; background: color-mix(in srgb, var(--surface) 72%, var(--raised)); padding: 1rem 1.125rem; box-shadow: 0 0.5rem 1.5rem color-mix(in srgb, var(--bg) 16%, transparent); }
+.bot-empty-hero { display: flex; align-items: flex-start; gap: 1rem; border: 1px solid var(--hairline); border-radius: 1rem; background: color-mix(in srgb, var(--surface) 72%, var(--raised)); padding: 1rem 1.125rem; }
 .bot-empty-avatar { display: grid; flex: none; place-items: center; border: 0; border-radius: 999px; background: transparent; padding: 0; cursor: pointer; }
 .bot-empty-avatar:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .bot-empty-intro { display: grid; gap: 0.4375rem; min-width: 0; padding-top: 0.25rem; }
 .bot-empty-name-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; min-width: 0; }
 .bot-empty-name-row h2 { margin: 0; font-size: 0.9375rem; font-weight: 650; overflow-wrap: anywhere; }
-.bot-empty-status { border-radius: 999px; background: color-mix(in srgb, var(--success, #2f855a) 12%, transparent); padding: 0.125rem 0.5rem; color: var(--success, #2f855a); font-size: 0.6875rem; font-weight: 600; }
-.bot-empty-status.is-disabled { background: color-mix(in srgb, var(--warning, #b7791f) 12%, transparent); color: var(--warning, #b7791f); }
+.bot-empty-status { border-radius: 999px; background: color-mix(in srgb, var(--success) 12%, transparent); padding: 0.125rem 0.5rem; color: var(--success); font-size: 0.6875rem; font-weight: 600; }
+.bot-empty-status.is-disabled { background: color-mix(in srgb, var(--warning) 12%, transparent); color: var(--warning); }
 .bot-empty-description { margin: 0; color: var(--fg-muted); font-size: 0.8125rem; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .bot-empty-runtime { display: flex; flex-wrap: wrap; gap: 0.375rem; }
 .bot-empty-chip { display: inline-flex; align-items: center; gap: 0.3125rem; max-width: 100%; border: 1px solid var(--hairline); border-radius: 999px; background: var(--bg); padding: 0.1875rem 0.5rem; color: var(--fg-muted); font-size: 0.6875rem; }

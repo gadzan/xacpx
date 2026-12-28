@@ -165,7 +165,7 @@ useModalA11y(panel, close, { mobileOnly: false });
   overflow: hidden;
   border-left: 1px solid var(--border);
   background: color-mix(in srgb, var(--surface) 94%, var(--bg));
-  box-shadow: -1rem 0 3rem color-mix(in srgb, black 22%, transparent);
+  box-shadow: var(--shadow-pop);
   animation: group-drawer-slide var(--dur-sheet, 260ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1));
   outline: none;
 }
@@ -208,7 +208,7 @@ useModalA11y(panel, close, { mobileOnly: false });
     border-bottom: 0;
     border-radius: 1.25rem 1.25rem 0 0;
     background: color-mix(in srgb, var(--surface) 96%, var(--bg));
-    box-shadow: 0 -1rem 3rem rgb(0 0 0 / 24%);
+    box-shadow: var(--shadow-pop);
     animation: group-drawer-rise var(--dur-sheet, 260ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1));
     transition: transform var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
   }

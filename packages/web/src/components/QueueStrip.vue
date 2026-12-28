@@ -665,7 +665,7 @@ onBeforeUnmount(() => {
 .queue-clear-all.is-confirm {
   border-color: var(--danger);
   background: var(--danger);
-  color: #fff;
+  color: rgb(var(--c-on-danger));
   font-weight: 700;
 }
 .queue-clear-all:focus-visible,

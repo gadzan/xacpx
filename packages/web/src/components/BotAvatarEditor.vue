@@ -165,7 +165,7 @@ function randomize(): void {
                   :class="hasCharacter && selectedCharacter.color === color ? 'scale-110 ring-2 ring-accent ring-offset-2 ring-offset-surface' : 'ring-1 ring-black/20'"
                   :style="{ backgroundColor: AVATAR_PALETTE[color] }">
               <Check v-if="hasCharacter && selectedCharacter.color === color" :size="14" :stroke-width="3" aria-hidden="true"
-                     :class="color === 'creme' ? 'text-[#111827]' : 'text-white drop-shadow-[0_1px_1.5px_rgba(0,0,0,0.45)]'" />
+                     :class="color === 'creme' ? 'avatar-check avatar-check-on-creme' : 'avatar-check'" />
             </span>
             <span class="w-full break-words text-center text-xs">{{ t(`bot.avatar.colors.${color}`) }}</span>
           </button>
@@ -210,3 +210,8 @@ function randomize(): void {
     </div>
   </div>
 </template>
+
+<style scoped>
+.avatar-check { color: rgb(var(--c-on-accent)); }
+.avatar-check-on-creme { color: rgb(var(--c-fg)); }
+</style>

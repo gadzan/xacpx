@@ -239,8 +239,8 @@ const activityLabel = computed(() => props.activity === "running" ? labels.value
     color-mix(in srgb, var(--bg) 76%, transparent) 62%,
     color-mix(in srgb, var(--bg) 0%, transparent) 100%
   );
-  -webkit-backdrop-filter: blur(18px) saturate(1.5);
-  backdrop-filter: blur(18px) saturate(1.5);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
   -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 58%, transparent 100%);
   mask-image: linear-gradient(180deg, #000 0%, #000 58%, transparent 100%);
   pointer-events: none;

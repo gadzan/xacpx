@@ -752,7 +752,7 @@ onBeforeUnmount(() => {
   border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
   border-radius: 0.5rem;
   background: var(--accent);
-  color: var(--on-accent, #fff);
+  color: var(--on-accent);
   font: inherit;
   font-size: 0.75rem;
   cursor: pointer;

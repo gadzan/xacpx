@@ -5555,13 +5555,14 @@ onBeforeUnmount(() => {
   background: var(--accent);
   color: var(--on-accent);
   padding: 0;
-  box-shadow: var(--shadow-float);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.10);
   cursor: pointer;
   transition:
     transform var(--dur-fast) var(--ease-spring),
     background-color var(--dur-fast) var(--ease);
 }
 .mobile-new-fab span { display: none; }
+.dark .mobile-new-fab { box-shadow: 0 2px 10px rgb(0 0 0 / 0.30); }
 .mobile-new-fab:active { transform: scale(0.94); }
 .mobile-new-fab:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 .workbench-mobile-plugins {
@@ -6318,7 +6319,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--hairline);
   border-radius: var(--r-menu, 0.625rem);
   background: var(--raised);
-  box-shadow: var(--shadow-pop, 0 10px 28px -12px rgb(0 0 0 / 0.35));
+  box-shadow: var(--shadow-pop);
 }
 .mobile-team-menu.is-header { top: calc(100% + 0.25rem); right: 0.25rem; }
 .mobile-team-menu button {

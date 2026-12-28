@@ -1705,7 +1705,7 @@ const overrideContextKey = computed(() => JSON.stringify({
   border: 1px solid var(--border);
   border-radius: 0.875rem;
   background: var(--surface);
-  box-shadow: 0 1.5rem 4rem color-mix(in srgb, var(--bg) 60%, transparent);
+  box-shadow: var(--shadow-dialog);
 }
 .thread-dialog-header {
   display: flex;
@@ -1806,7 +1806,6 @@ const overrideContextKey = computed(() => JSON.stringify({
 .thread-dialog-modes button.is-active {
   background: var(--surface);
   color: var(--fg);
-  box-shadow: 0 1px 2px color-mix(in srgb, black 14%, transparent);
 }
 .thread-dialog-modes button:disabled {
   opacity: 0.55;
@@ -2077,7 +2076,7 @@ const overrideContextKey = computed(() => JSON.stringify({
   box-sizing: border-box;
   min-height: 2.25rem;
   margin: 0;
-  border: 1px dashed var(--border);
+  border: 1px solid var(--border);
   border-radius: 0.5rem;
   background: var(--bg);
   color: var(--fg-muted);

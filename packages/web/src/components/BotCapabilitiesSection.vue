@@ -507,8 +507,8 @@ defineExpose({ flush, canLeave: flush, reload: load });
 }
 .bot-caps-scheduler-off {
   border-radius: 999px;
-  background: color-mix(in srgb, var(--warning, #b7791f) 12%, transparent);
-  color: var(--warning, #b7791f);
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  color: var(--warning);
   padding: 0.125rem 0.5rem;
   font-size: 0.625rem;
   font-weight: 700;

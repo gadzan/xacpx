@@ -156,7 +156,7 @@ useModalA11y(dialogEl, cancel, {
 .team-detach-scrim {
   position: absolute;
   inset: 0;
-  background: rgb(0 0 0 / 0.32);
+  background: var(--scrim);
 }
 .team-detach-dialog {
   position: relative;

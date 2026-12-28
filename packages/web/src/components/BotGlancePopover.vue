@@ -400,12 +400,12 @@ onBeforeUnmount(() => {
 .bot-glance-pop-enter-active { transition: opacity 160ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform 160ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
 .bot-glance-pop-leave-active { transition: opacity 120ms var(--ease-exit, cubic-bezier(0.4, 0, 1, 1)), transform 120ms var(--ease-exit, cubic-bezier(0.4, 0, 1, 1)); }
 .bot-glance-pop-enter-from, .bot-glance-pop-leave-to { opacity: 0; transform: translateY(-4px) scale(0.96); }
-.bot-glance-panel { position: fixed; z-index: 70; display: grid; gap: 0; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--hairline-strong); border-radius: 0.9375rem; background: var(--glass-strong, var(--raised)); box-shadow: var(--shadow-float, 0 1rem 3rem color-mix(in srgb, var(--bg) 45%, transparent)); backdrop-filter: blur(18px) saturate(140%); -webkit-backdrop-filter: blur(18px) saturate(140%); color: var(--fg); outline: none; transform-origin: top right; }
+.bot-glance-panel { position: fixed; z-index: 70; display: grid; gap: 0; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--hairline-strong); border-radius: 0.9375rem; background: var(--glass-strong, var(--raised)); box-shadow: var(--shadow-pop); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); color: var(--fg); outline: none; transform-origin: top right; }
 .bot-glance-head { display: flex; align-items: center; gap: 0.625rem; padding: 0.875rem 0.875rem 0.75rem; border-bottom: 1px solid var(--hairline); }
 .bot-glance-identity { display: grid; flex: 1 1 auto; gap: 0.1875rem; min-width: 0; }
 .bot-glance-identity strong { overflow: hidden; font-size: 0.9375rem; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.bot-glance-status { justify-self: start; border-radius: 999px; background: color-mix(in srgb, var(--success, #2f855a) 12%, transparent); padding: 0.0625rem 0.4375rem; color: var(--success, #2f855a); font-size: 0.625rem; font-weight: 600; }
-.bot-glance-status.is-disabled { background: color-mix(in srgb, var(--warning, #b7791f) 12%, transparent); color: var(--warning, #b7791f); }
+.bot-glance-status { justify-self: start; border-radius: 999px; background: color-mix(in srgb, var(--success) 12%, transparent); padding: 0.0625rem 0.4375rem; color: var(--success); font-size: 0.625rem; font-weight: 600; }
+.bot-glance-status.is-disabled { background: color-mix(in srgb, var(--warning) 12%, transparent); color: var(--warning); }
 .bot-glance-icon { display: grid; flex: none; place-items: center; width: 2.75rem; height: 2.75rem; border: 0; border-radius: 999px; background: transparent; color: var(--fg-muted); cursor: pointer; }
 .bot-glance-icon:hover { background: var(--fill-hover); color: var(--fg); }
 .bot-glance-icon:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

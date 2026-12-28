@@ -305,8 +305,8 @@ const DialogA11y = defineComponent({
   border-radius: 1.1rem;
   background: color-mix(in srgb, var(--raised) 88%, transparent);
   box-shadow: var(--shadow-dialog);
-  -webkit-backdrop-filter: blur(24px) saturate(1.5);
-  backdrop-filter: blur(24px) saturate(1.5);
+  -webkit-backdrop-filter: blur(24px);
+  backdrop-filter: blur(24px);
   color: var(--fg);
   animation: shortcut-rise 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }

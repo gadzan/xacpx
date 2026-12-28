@@ -1189,7 +1189,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--accent);
   border-radius: 0.375rem;
   background: var(--accent);
-  color: var(--on-accent, #fff);
+  color: var(--on-accent);
   padding: 0.1875rem 0.5rem;
   font: inherit;
   cursor: pointer;
@@ -1250,14 +1250,14 @@ onBeforeUnmount(() => {
   border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
   border-radius: 0.5rem;
   background: var(--accent);
-  color: var(--on-accent, #fff);
+  color: var(--on-accent);
   font: inherit;
   font-size: 0.75rem;
   cursor: pointer;
   transition: background-color 120ms ease, opacity 120ms ease;
 }
 .thread-terminal-state-action:hover {
-  background: color-mix(in srgb, var(--accent) 88%, #000);
+  background: var(--accent-hover);
 }
 .thread-terminal-state-action:disabled {
   opacity: 0.6;

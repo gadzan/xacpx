@@ -645,9 +645,9 @@ const overrideContextKey = computed(() => [
   border: 1px solid var(--hairline-strong);
   border-radius: 0.75rem;
   background: color-mix(in srgb, var(--raised) 92%, var(--surface));
-  box-shadow: var(--shadow-pop, var(--shadow-float, 0 1rem 3rem color-mix(in srgb, var(--bg) 45%, transparent)));
-  backdrop-filter: blur(18px) saturate(1.4);
-  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  box-shadow: var(--shadow-pop);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
   color: var(--fg);
   transform-origin: top right;
 }

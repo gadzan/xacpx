@@ -1968,8 +1968,11 @@ onBeforeUnmount(() => {
 @media (min-width: 1024px) {
   .thread-composer-surface { box-shadow: none; }
   .thread-composer-surface:focus-within {
-    border-color: var(--focus);
-    box-shadow: 0 0 0 2px var(--focus);
+    border-color: rgb(24 24 27 / 0.28);
+    box-shadow: none;
+  }
+  .dark .thread-composer-surface:focus-within {
+    border-color: rgb(255 255 255 / 0.26);
   }
 }
 .thread-composer-error,
@@ -1994,7 +1997,6 @@ onBeforeUnmount(() => {
 }
 .thread-composer-surface.is-editing-queue {
   border-color: color-mix(in srgb, var(--focus) 45%, var(--hairline));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--focus) 28%, transparent);
 }
 .thread-composer-edit-banner {
   display: flex;

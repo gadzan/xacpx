@@ -146,7 +146,7 @@ h2 { font-size:.9375rem; } h3 { font-size:.75rem; color:var(--fg-muted); }
 button { font:inherit; font-size:.75rem; }
 input,textarea { font:inherit; font-size:.8125rem; }
 button { cursor:pointer; }
-header button { border:0; border-radius:.6rem; padding:.65rem .9rem; background:var(--accent); color:var(--on-accent, white); }
+header button { border:0; border-radius:.6rem; padding:.65rem .9rem; background:var(--accent); color:var(--on-accent); }
 .memory-switch { display:flex; justify-content:space-between; align-items:center; min-height:44px; font-size:.75rem; }
 .memory-switch input { width:1.25rem; height:1.25rem; accent-color:var(--accent); }
 .memory-about { display:grid; gap:.4rem; font-size:.75rem; }

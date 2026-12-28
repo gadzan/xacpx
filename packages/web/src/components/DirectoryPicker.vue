@@ -298,7 +298,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border);
   border-radius: 0.875rem;
   background: var(--surface);
-  box-shadow: 0 24px 80px rgb(0 0 0 / 28%);
+  box-shadow: var(--shadow-dialog);
 }
 .directory-picker-header {
   display: flex;
