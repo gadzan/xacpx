@@ -247,6 +247,18 @@ export async function buildApp(
       return config.channels ?? [];
     }
   };
+  // One plugin home for the daemon: the kernel's market plugin and the channel
+  // package evidence must look at the same directory (bootstrap's default is
+  // <stateDir>/plugins).
+  const channelPluginHome = join(dirname(paths.configPath), "plugins");
+  // The host's registered/built-in channel types, sampled once per call and
+  // shared by the channel-status snapshot and the market catalog so both agree
+  // on what is installed (built-in web/relay channels live in the daemon, not
+  // under pluginHome/node_modules).
+  const registeredChannelTypes = (): Set<string> => new Set([
+    ...(channel?.ids?.() ?? []),
+    ...listChannelCliProviders().map((provider) => provider.type),
+  ]);
   const bootKernel = deps.bootKernel
     ?? (channel && !deps.createRuntimeTransport ? bootXacpxKernel : undefined);
   if (!bootKernel) engine?.start();
@@ -258,20 +270,21 @@ export async function buildApp(
         configStore,
         ...(engine ? { runtime: { createEngine: () => engine } } : {}),
         channels: (channel?.ids?.() ?? []).map((id) => ({ id })),
+        // The market catalog's channel rows report the same installed evidence
+        // as plugin.channel_status.list: the shared plugin home plus the host's
+        // registered channel types.
+        marketPlugin: { pluginHome: channelPluginHome, registeredChannelTypes },
         // IM-008 B1: one live sample per call from this instance's own
         // registry/config — reading it never starts a channel or probes one.
         channelStatus: async () => {
           const channels = await liveChannelConfigs();
           return buildChannelStatusSnapshot({
           channels,
-          registeredTypes: new Set([
-            ...(channel?.ids?.() ?? []),
-            ...listChannelCliProviders().map((provider) => provider.type),
-          ]),
+          registeredTypes: registeredChannelTypes(),
           // Package-directory evidence only — a config.plugins declaration
           // (present even when disabled or the files were removed) is not
           // proof of installation.
-          installedTypes: await resolveInstalledChannelTypes({ home: dirname(paths.configPath) }),
+          installedTypes: await resolveInstalledChannelTypes({ pluginHome: channelPluginHome }),
           loadFailedTypes: channel?.loadFailedChannelTypes?.(),
           providers: new Map(listChannelCliProviders().map((provider) => [provider.type, provider])),
           runtimeFacts: channel?.sampleStatusFacts?.((channelId) => {

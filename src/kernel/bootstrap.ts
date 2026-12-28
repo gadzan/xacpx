@@ -141,7 +141,12 @@ export interface BootXacpxKernelOptions {
     requireLease?: boolean;
     now?: () => number;
   };
-  /** Mounted by default; registry and local plugins live under `<stateDir>/plugins`. */
+  /**
+   * Mounted by default; registry and local plugins live under `<stateDir>/plugins`.
+   * Passed through to the market plugin as given, so the host (main.ts) can hand
+   * it `registeredChannelTypes` — the same registered/built-in channel sample
+   * `plugin.channel_status.list` uses, keeping both "installed" answers identical.
+   */
   marketPlugin?: false | PluginMarketPluginOptions;
   /**
    * IM-008 B1: host-supplied live channel-status snapshot. When present,
