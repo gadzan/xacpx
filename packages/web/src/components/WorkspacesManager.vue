@@ -264,7 +264,7 @@ const overrideContextKey = computed(() => [
 .wm-head h3 { margin: 0; font-size: .9rem; }
 .wm-head p, .wm-count { margin: .25rem 0 .6rem; color: var(--fg-muted); font-size: .75rem; }
 .wm-toolbar { display: flex; gap: 0.5rem; }
-.wm-toolbar input { min-width: 0; flex: 1; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg); color: var(--fg); padding: 0.5rem; font: inherit; font-size: 0.8125rem; }
+.wm-toolbar input { min-width: 0; flex: 1; min-height: 2rem; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg); color: var(--fg); padding: 0 0.5rem; font: inherit; font-size: 0.8125rem; }
 .wm-toolbar button, .wm-row button, .wm-form button { display: inline-flex; align-items: center; justify-content: center; gap: 0.25rem; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg); color: var(--fg); cursor: pointer; }
 .wm-toolbar button { padding: 0 0.625rem; }
 .wm-list { margin: 0.75rem 0 0; padding: 0; list-style: none; }
@@ -273,17 +273,17 @@ const overrideContextKey = computed(() => [
 .wm-main strong, .wm-main small { display: block; overflow-wrap: anywhere; }
 .wm-main strong { font-size: 0.8125rem; }
 .wm-main small { color: var(--fg-muted); font-size: 0.6875rem; }
-.wm-main input { width: 100%; border: 1px solid var(--border); border-radius: 0.375rem; background: var(--bg); color: var(--fg); padding: 0.375rem; }
-.wm-row button { width: 44px; height: 44px; flex: 0 0 44px; }
+.wm-main input { width: 100%; min-height: 2rem; border: 1px solid var(--border); border-radius: 0.375rem; background: var(--bg); color: var(--fg); padding: 0 0.375rem; font: inherit; font-size: 0.8125rem; }
+.wm-row button { width: 2rem; height: 2rem; flex: 0 0 2rem; padding: 0; }
 .wm-row button.danger { color: var(--danger); }
 .wm-row button.confirm { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, var(--bg)); }
 .wm-form { display: grid; gap: 0.5rem; margin-top: 0.75rem; padding: 0.75rem; border: 1px solid var(--border); border-radius: 0.625rem; background: var(--bg); }
-.wm-form input { border: 1px solid var(--border); border-radius: 0.5rem; background: var(--surface); color: var(--fg); padding: 0.5rem; font: inherit; font-size: 0.8125rem; }
+.wm-form input { min-height: 2rem; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--surface); color: var(--fg); padding: 0 0.5rem; font: inherit; font-size: 0.8125rem; }
 .wm-path-row { display: flex; gap: 0.375rem; }
 .wm-path-row input { min-width: 0; flex: 1; }
-.wm-path-row button { flex: 0 0 auto; min-height: 44px; min-width: 44px; padding: 0 0.5rem; }
+.wm-path-row button { flex: 0 0 auto; min-height: 2rem; padding: 0 0.5rem; font-size: 0.75rem; }
 .wm-form > div { display: flex; gap: 0.5rem; }
-.wm-form button, .wm-toolbar button, .wm-empty button { min-height: 44px; min-width: 44px; padding: 0 0.625rem; }
+.wm-form button, .wm-toolbar button, .wm-empty button { min-height: 2rem; padding: 0 0.625rem; font-size: 0.75rem; }
 .wm-form .primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
 .wm-empty { padding: 1rem 0; color: var(--fg-muted); text-align: center; font-size: 0.8125rem; }
 .wm-error { color: var(--danger); font-size: 0.75rem; }
@@ -292,5 +292,10 @@ button:disabled { opacity: .55; cursor: default; }
 @media (max-width: 640px) {
   .wm-main { flex: 1 1 calc(100% - 2rem); }
   .wm-row > svg { align-self: flex-start; margin-top: .2rem; }
+}
+@media (pointer: coarse) {
+  .wm-row button { width: 44px; height: 44px; flex-basis: 44px; }
+  .wm-form input, .wm-main input, .wm-toolbar input { min-height: 2.75rem; }
+  .wm-path-row button, .wm-form button, .wm-toolbar button, .wm-empty button { min-height: 44px; min-width: 44px; }
 }
 </style>

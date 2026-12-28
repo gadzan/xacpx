@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { CheckCircle2, Pencil, Plus, RefreshCw, Save, Stethoscope, Trash2, TriangleAlert, OctagonX, X } from "lucide-vue-next";
+import { CheckCircle2, ChevronDown, Pencil, Plus, RefreshCw, Save, Stethoscope, Trash2, TriangleAlert, OctagonX, X } from "lucide-vue-next";
 import {
   adminAgents,
   removeAdminAgent,
@@ -266,6 +266,35 @@ const visible = computed(() => {
   const query = filter.value.trim().toLowerCase();
   return agents.value.filter((agent) => `${agent.name} ${agent.driver}`.toLowerCase().includes(query));
 });
+/** UI-007 §3: templates default-collapsed behind a one-line summary AFTER
+ *  the configured list, so the first configured agent is always on the
+ *  first screen. A non-empty search auto-expands and filters pills with
+ *  the same query semantics as `visible`; clearing the search restores
+ *  the user's manual state. */
+const templatesManualOpen = ref(false);
+const templateQuery = computed(() => filter.value.trim().toLowerCase());
+const visibleTemplates = computed(() => {
+  const query = templateQuery.value;
+  if (!query) return templates.value;
+  return templates.value.filter((template) => `${template.name} ${template.driver ?? ""}`.toLowerCase().includes(query));
+});
+const templatesOpen = computed(() => {
+  if (templateQuery.value) return visibleTemplates.value.length > 0;
+  return templatesManualOpen.value;
+});
+const templatesSummaryText = computed(() => {
+  const label = t("agents.templates");
+  if (templateQuery.value) {
+    const count = visibleTemplates.value.length;
+    return zh.value ? `${label} · ${count} 个匹配` : `${label} · ${count} matching`;
+  }
+  const count = templates.value.length;
+  return zh.value ? `${label} · 共 ${count} 个` : `${label} · ${count} total`;
+});
+function toggleTemplates(): void {
+  if (templateQuery.value) return;
+  templatesManualOpen.value = !templatesManualOpen.value;
+}
 
 function probeStatus(agent: AdminAgent): string {
   const badge = lifecycleBadge(agent);
@@ -532,20 +561,6 @@ onBeforeUnmount(() => { disposed = true; ++epoch; ++scopeEpoch; ++lifecycleEpoch
     <p v-if="loading" class="agents-empty">{{ t("common.loading") }}</p>
 
     <template v-else>
-      <div v-if="!readOnly && templates.length" class="agents-templates" data-test="agents-templates">
-        <span>{{ t("agents.templates") }}</span>
-        <button
-          v-for="template in templates"
-          :key="template.name"
-          type="button"
-          :data-test="`agents-template-${template.name}`"
-          :disabled="busy"
-          @click="void createFromTemplate(template)"
-        >
-          <Plus :size="12" />{{ template.name }}
-        </button>
-      </div>
-
       <div v-if="!visible.length" class="agents-empty" data-test="agents-empty"><p>{{ filter.trim() ? (zh ? "没有匹配的引擎" : "No matching engines") : t("agents.empty") }}</p><button v-if="filter.trim()" type="button" data-test="agents-clear-filter" @click="filter = ''">{{ zh ? "清除搜索" : "Clear search" }}</button></div>
       <ul v-else class="agents-list">
         <li v-for="agent in visible" :key="agent.name" class="agents-row" :data-test="`agents-row-${agent.name}`">
@@ -622,6 +637,33 @@ onBeforeUnmount(() => { disposed = true; ++epoch; ++scopeEpoch; ++lifecycleEpoch
         </li>
       </ul>
 
+      <div v-if="!readOnly && templates.length" class="agents-templates" data-test="agents-templates">
+        <button
+          type="button"
+          class="agents-templates-toggle"
+          data-test="agents-templates-toggle"
+          :aria-expanded="templatesOpen"
+          :disabled="Boolean(templateQuery) && !visibleTemplates.length"
+          @click="toggleTemplates"
+        >
+          <Plus :size="13" aria-hidden="true" />
+          <span class="agents-templates-toggle-label">{{ templatesSummaryText }}</span>
+          <ChevronDown :size="13" class="agents-templates-chevron" :class="{ 'is-open': templatesOpen }" aria-hidden="true" />
+        </button>
+        <div v-if="templatesOpen" class="agents-templates-wall">
+          <button
+            v-for="template in visibleTemplates"
+            :key="template.name"
+            type="button"
+            :data-test="`agents-template-${template.name}`"
+            :disabled="busy"
+            @click="void createFromTemplate(template)"
+          >
+            <Plus :size="12" />{{ template.name }}
+          </button>
+        </div>
+      </div>
+
       <form v-if="formOpen && !readOnly" class="agents-form" data-test="agents-form" @submit.prevent="save">
         <div class="agents-form-grid">
           <label>
@@ -685,12 +727,14 @@ onBeforeUnmount(() => { disposed = true; ++epoch; ++scopeEpoch; ++lifecycleEpoch
 .agents-manager-head h3 { margin: 0; font-size: 0.875rem; }
 .agents-manager-head p { margin: 0.25rem 0 0; color: var(--fg-muted); font-size: 0.75rem; line-height: 1.5; }
 .agents-search { display: flex; gap: .5rem; margin-top: .75rem; }
-.agents-search input { min-width: 0; flex: 1; padding: .5rem; border: 1px solid var(--border); border-radius: .5rem; background: var(--bg); color: var(--fg); font: inherit; font-size: .8125rem; }
-.agents-search button, .agents-empty button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; border: 1px solid var(--border); border-radius: .5rem; background: var(--bg); color: var(--fg); cursor: pointer; }
+.agents-search input { min-width: 0; flex: 1; min-height: 2rem; padding: 0 .5rem; border: 1px solid var(--border); border-radius: .5rem; background: var(--bg); color: var(--fg); font: inherit; font-size: .8125rem; }
+/* UI-007 C-1: desktop square tools are 32px; the check-updates button gets
+   its own 12px/padded/gapped rule below instead of inheriting this. */
+.agents-search button, .agents-empty button { display: inline-flex; align-items: center; justify-content: center; min-height: 2rem; min-width: 2rem; border: 1px solid var(--border); border-radius: .5rem; background: var(--bg); color: var(--fg); cursor: pointer; }
+.agents-search .agents-check-updates { min-height: 2rem; padding: 0 .625rem; gap: .375rem; font-size: .75rem; white-space: nowrap; }
 .agents-count { margin: .35rem 0; color: var(--fg-muted); font-size: .75rem; }
 .agents-add,
-.agents-row button,
-.agents-form-actions button {
+.agents-row button {
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
@@ -702,13 +746,18 @@ onBeforeUnmount(() => { disposed = true; ++epoch; ++scopeEpoch; ++lifecycleEpoch
   font: inherit;
   font-size: 0.75rem;
 }
-.agents-add { flex: 0 0 auto; min-height: 44px; padding: 0 0.625rem; font-size: 0.75rem; }
+.agents-add { flex: 0 0 auto; min-height: 2rem; padding: 0 0.625rem; font-size: 0.75rem; }
 .agents-notice { margin: 0.5rem 0 0; color: var(--fg-muted); font-size: 0.75rem; line-height: 1.5; }
 .agents-error { margin: 0.5rem 0 0; color: var(--danger); font-size: 0.75rem; }
 .agents-empty { padding: 1rem 0; color: var(--fg-muted); text-align: center; font-size: 0.8125rem; }
-.agents-templates { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem; margin-top: 0.75rem; }
-.agents-templates > span { margin-right: 0.125rem; color: var(--fg-muted); font-size: 0.6875rem; }
-.agents-templates button {
+.agents-templates { margin-top: 0.75rem; }
+.agents-templates-toggle { display: flex; align-items: center; gap: 0.375rem; width: 100%; min-height: 2rem; padding: 0 0.625rem; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg); color: var(--fg-muted); font: inherit; font-size: 0.75rem; cursor: pointer; }
+.agents-templates-toggle:hover { border-color: var(--accent); color: var(--accent); }
+.agents-templates-toggle-label { flex: 1; text-align: left; }
+.agents-templates-chevron { transition: transform 150ms ease; }
+.agents-templates-chevron.is-open { transform: rotate(180deg); }
+.agents-templates-wall { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem; margin-top: 0.5rem; }
+.agents-templates-wall button {
   display: inline-flex;
   align-items: center;
   gap: 0.1875rem;
@@ -720,24 +769,33 @@ onBeforeUnmount(() => { disposed = true; ++epoch; ++scopeEpoch; ++lifecycleEpoch
   font: inherit;
   font-size: 0.6875rem;
   cursor: pointer;
-  min-height: 44px;
+  min-height: 1.75rem;
 }
-.agents-templates button:hover { border-color: var(--accent); color: var(--accent); }
+.agents-templates-wall button:hover { border-color: var(--accent); color: var(--accent); }
 .agents-list { margin: 0.5rem 0 0; padding: 0; list-style: none; }
-.agents-row { display: flex; align-items: center; gap: 0.5rem; padding: .625rem; border: 1px solid var(--border); border-radius: .75rem; background: var(--surface); margin-bottom: .5rem; }
+.agents-row { display: flex; align-items: flex-start; gap: 0.5rem; padding: .625rem; border: 1px solid var(--border); border-radius: .75rem; background: var(--surface); margin-bottom: .5rem; }
+.agents-row > svg { flex: none; margin-top: 0.125rem; }
 .agents-main { min-width: 0; flex: 1; }
 .agents-main strong,
 .agents-main small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agents-main strong { font-size: 0.8125rem; }
 .agents-main small { margin-top: 0.125rem; color: var(--fg-muted); font-family: ui-monospace, monospace; font-size: 0.6875rem; }
 .agents-driver, .agents-status { display: inline-block; margin: .25rem .25rem 0 0; padding: .125rem .4rem; border-radius: 999px; background: var(--bg); color: var(--fg-muted); font-size: 0.6875rem; overflow-wrap: anywhere; }
-.agents-row button { width: 44px; height: 44px; flex: 0 0 44px; justify-content: center; padding: 0; }
-.agents-row button.agents-lifecycle-action { width: auto; height: auto; flex: 0 1 auto; padding: .25rem .625rem; }
+.agents-row button { width: 2rem; height: 2rem; flex: 0 0 2rem; justify-content: center; padding: 0; }
+/* UI-007 R2 blocker 3: this compound selector outranks the shared
+   .agents-row button font:inherit (0,1,1) that flattened the pill to the
+   16px root. Pin the 11px step and the 32px desktop height here. */
+.agents-row button.agents-lifecycle-action { width: auto; height: auto; min-height: 2rem; flex: 0 1 auto; padding: .25rem .625rem; font-size: .6875rem; }
 .agents-row button.agents-remove { color: var(--danger); }
 .agents-row button.agents-remove.confirm { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, var(--bg)); }
 .agents-form { display: grid; gap: 0.5rem; margin-top: 0.75rem; padding: 0.75rem; border: 1px solid var(--border); border-radius: 0.625rem; background: var(--bg); }
 .agents-form-grid { display: grid; gap: 0.5rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .agents-form label { display: flex; flex-direction: column; gap: 0.25rem; color: var(--fg-muted); font-size: 0.6875rem; }
+.agents-form input,
+.agents-form select {
+  min-height: 2rem;
+  line-height: 1.25;
+}
 .agents-form input,
 .agents-form select,
 .agents-form textarea {
@@ -746,7 +804,7 @@ onBeforeUnmount(() => { disposed = true; ++epoch; ++scopeEpoch; ++lifecycleEpoch
   border-radius: 0.375rem;
   background: var(--surface);
   color: var(--fg);
-  padding: 0.375rem 0.5rem;
+  padding: 0 0.5rem;
   font: inherit;
   font-size: 0.75rem;
 }
@@ -754,7 +812,10 @@ onBeforeUnmount(() => { disposed = true; ++epoch; ++scopeEpoch; ++lifecycleEpoch
 .agents-wide { grid-column: 1 / -1; }
 .agents-form-hint { margin: 0; color: var(--fg-muted); font-size: 0.6875rem; }
 .agents-form-actions { display: flex; gap: 0.5rem; }
-.agents-form-actions button { min-height: 44px; }
+/* UI-007 C-5: save/cancel are UiButton md (32px). The shared rule above
+   deliberately excludes them — its font:inherit would flatten UiButton's
+   text-ui to the 16px root. They carry their own 12px step here. */
+.agents-form-actions button { font-size: 0.75rem; }
 button:disabled { opacity: .55; cursor: default; }
 .agents-lifecycle-summary { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; margin-top: .25rem; min-width: 0; }
 .agents-summary-chip { display: inline-flex; align-items: center; min-height: 1.5rem; padding: .125rem .5rem; border-radius: 999px; background: var(--bg); border: 1px solid var(--border); color: var(--fg-muted); font-size: .6875rem; white-space: nowrap; }
@@ -771,8 +832,8 @@ button:disabled { opacity: .55; cursor: default; }
 .agents-lifecycle-action:active:not(:disabled) { transform: scale(0.97); }
 .agents-lifecycle-action.is-primary { border-color: var(--accent); color: var(--accent); }
 .agents-row { flex-wrap: wrap; }
-.agents-row-actions { display: flex; gap: .5rem; flex: 0 0 auto; }
-.agents-row-actions button { width: 44px; height: 44px; flex: 0 0 44px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 1px solid var(--border); border-radius: .5rem; background: var(--bg); color: var(--fg); cursor: pointer; }
+.agents-row-actions { display: flex; align-items: flex-start; gap: .5rem; flex: 0 0 auto; }
+.agents-row-actions button { width: 2rem; height: 2rem; flex: 0 0 2rem; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 1px solid var(--border); border-radius: .5rem; background: var(--bg); color: var(--fg); cursor: pointer; }
 .agents-doctor { flex: 1 1 100%; min-width: 0; margin-top: .75rem; padding: .625rem; border: 1px solid var(--border); border-radius: .625rem; background: var(--bg); }
 .agents-doctor-suggested { margin: 0 0 .5rem; color: var(--fg); font-size: .75rem; font-weight: 600; }
 .agents-doctor-checks { margin: 0; padding: 0; list-style: none; display: grid; gap: .375rem; }
@@ -790,13 +851,18 @@ button:disabled { opacity: .55; cursor: default; }
 @media (max-width: 640px) {
   .agents-form-grid { grid-template-columns: minmax(0, 1fr); }
 }
-@media (max-width: 1023px), (pointer: coarse) {
+@media (pointer: coarse) {
+  .agents-search input, .agents-form input, .agents-form select { min-height: 44px; }
+  .agents-search button, .agents-empty button, .agents-add { min-height: 44px; min-width: 44px; }
+  .agents-row button { width: 44px; height: 44px; flex-basis: 44px; }
   .agents-row button.agents-lifecycle-action { min-height: 44px; }
   .agents-lifecycle-action { min-height: 44px; }
-  .agents-templates button { min-height: 44px; }
+  .agents-templates-wall button { min-height: 44px; }
+  .agents-templates-toggle { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .agents-lifecycle-action { transition: none; }
+  .agents-templates-chevron { transition: none; }
   .is-spinning { animation: none; }
 }
 </style>

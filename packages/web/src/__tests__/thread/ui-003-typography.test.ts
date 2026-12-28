@@ -126,8 +126,12 @@ describe("UI-003 A3/A4 + B: source pins", () => {
 
   it("A4: agents row/form buttons 12px; templates/lifecycle keep their own 11px", () => {
     const agents = src("components/AgentsManager.vue");
-    expect(agents).toMatch(/\.agents-row button,\s*\.agents-form-actions button\s*\{[^}]*font: inherit;\s*font-size:\s*0\.75rem;/);
-    expect(src("components/AgentsManager.vue")).toMatch(/\.agents-templates button[^}]*font-size:\s*(?:0\.6875|\.6875)rem;/);
+    // UI-007 R2: row buttons keep the shared 12px rule; form-actions
+    // (UiButton) carries its own 12px step outside the font:inherit rule.
+    expect(agents).toMatch(/\.agents-add,\s*\.agents-row button\s*\{[^}]*font: inherit;\s*font-size:\s*0\.75rem;/);
+    expect(agents).toMatch(/\.agents-form-actions button\s*\{[^}]*font-size:\s*0.75rem;/);
+    // UI-007 R2: template pills live under .agents-templates-wall now.
+    expect(src("components/AgentsManager.vue")).toMatch(/\.agents-templates-wall button[^}]*font-size:\s*(?:0\.6875|\.6875)rem;/);
     expect(agents).toMatch(/\.agents-lifecycle-action\s*\{[^}]*font-size:\s*\.6875rem;/);
   });
 

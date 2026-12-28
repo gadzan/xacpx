@@ -1291,6 +1291,9 @@ describe("Wave 4B agents manager", () => {
     await flushPromises();
 
     expect(wrapper.find('[data-plugin-slot="admin.agents"]').exists()).toBe(true);
+    // UI-007: templates default-collapsed — expand via the summary toggle first.
+    await wrapper.get('[data-test="agents-templates-toggle"]').trigger("click");
+    await flushPromises();
     await wrapper.get('[data-test="agents-template-codex"]').trigger("click");
     await flushPromises();
     expect(fake.calls.find((entry) => entry.name === "plugin.admin.agents.upsert")?.input).toMatchObject({
