@@ -204,7 +204,7 @@ onBeforeUnmount(clearLock);
 .bot-empty-avatar:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .bot-empty-intro { display: grid; gap: 0.4375rem; min-width: 0; padding-top: 0.25rem; }
 .bot-empty-name-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; min-width: 0; }
-.bot-empty-name-row h2 { margin: 0; font-size: 1.25rem; font-weight: 650; overflow-wrap: anywhere; }
+.bot-empty-name-row h2 { margin: 0; font-size: 0.9375rem; font-weight: 650; overflow-wrap: anywhere; }
 .bot-empty-status { border-radius: 999px; background: color-mix(in srgb, var(--success, #2f855a) 12%, transparent); padding: 0.125rem 0.5rem; color: var(--success, #2f855a); font-size: 0.6875rem; font-weight: 600; }
 .bot-empty-status.is-disabled { background: color-mix(in srgb, var(--warning, #b7791f) 12%, transparent); color: var(--warning, #b7791f); }
 .bot-empty-description { margin: 0; color: var(--fg-muted); font-size: 0.8125rem; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -231,7 +231,7 @@ onBeforeUnmount(clearLock);
   .bot-empty { padding: 1rem 0.75rem 0.25rem; }
   .bot-empty-hero { gap: 0.75rem; padding: 0.875rem; }
   .bot-empty-hero :deep(.bot-avatar) { width: 58px !important; height: 58px !important; }
-  .bot-empty-name-row h2 { font-size: 1.125rem; }
+  .bot-empty-name-row h2 { font-size: 0.875rem; }
   .bot-empty-starter-grid { grid-template-columns: 1fr; }
   .bot-empty-starter { min-height: 3rem; }
 }

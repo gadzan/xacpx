@@ -162,7 +162,7 @@ const label = (meta: RightSidebarTabKindMeta): string => (zh.value ? meta.labelZ
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
-.rsb-empty-title { color: var(--fg); font-size: 1.0625rem; font-weight: 550; line-height: 1.25; }
+.rsb-empty-title { color: var(--fg); font-size: 0.875rem; font-weight: 550; line-height: 1.25; }
 .rsb-empty-desc { color: var(--fg-muted); font-size: 0.8125rem; line-height: 1.6; }
 .rsb-empty-members { display: grid; gap: 0.5rem; }
 .rsb-empty-member {

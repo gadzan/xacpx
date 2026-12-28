@@ -787,6 +787,9 @@ defineExpose({ finish, fail });
   color: var(--fg);
   padding: 0.5rem;
   font: inherit;
+  /* UI-003 A2: desktop 13px (card body step). The coarse-pointer 16px
+     guard in style.css stays authoritative — do not re-declare it here. */
+  font-size: 0.8125rem;
   field-sizing: content;
 }
 .thread-interaction-input:focus {

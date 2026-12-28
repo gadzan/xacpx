@@ -364,7 +364,7 @@ function retry(): void {
   margin: 0;
   overflow: hidden;
   color: var(--fg);
-  font-size: 1.0625rem;
+  font-size: 0.9375rem;
   font-weight: 650;
   line-height: 1.3;
   text-overflow: ellipsis;

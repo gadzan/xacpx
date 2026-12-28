@@ -496,7 +496,7 @@ const overrideContextKey = computed(() => [
 }
 .thread-header-name {
   margin: 0;
-  font-size: 1rem;
+  font-size: 0.875rem;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;

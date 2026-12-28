@@ -1057,6 +1057,7 @@ function onModelUpdate(value: string): void {
   background: var(--accent);
   color: var(--on-accent);
   font: inherit;
+  font-size: 0.8125rem;
   cursor: pointer;
 }
 .thread-switch-apply:disabled {

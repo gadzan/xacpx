@@ -841,7 +841,7 @@ function navItemClass(group: SettingsGroup): string {
         <ArrowLeft :size="20" />
       </router-link>
       <div class="min-w-0">
-        <h1 class="truncate text-lg font-semibold text-fg">{{ $t("settings.title") }}</h1>
+        <h1 class="truncate font-semibold text-base text-fg">{{ $t("settings.title") }}</h1>
         <p class="truncate text-xs text-fg-muted">{{ auth.account?.username ? `${copy.signedInAs} · ${auth.account.username}` : copy.localAccount }}</p>
       </div>
     </header>

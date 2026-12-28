@@ -155,7 +155,7 @@ onMounted(() => {
 }
 .home-hero h2 {
   margin: 0;
-  font-size: 1.25rem;
+  font-size: 1rem;
   font-weight: 650;
   letter-spacing: -0.02em;
 }
@@ -386,7 +386,7 @@ onMounted(() => {
     padding: 0.9375rem 0.875rem;
   }
   .home-hero h2 {
-    font-size: 1.125rem;
+    font-size: 0.875rem;
   }
   .home-create {
     gap: 0.25rem;
