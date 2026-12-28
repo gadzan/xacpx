@@ -91,6 +91,31 @@ describe("UI-029 P0-4 + P1-3: solid-button text tokens and restrained danger but
     expect(desktop).not.toContain("#c81e1e");
   });
 
+  it("R2: no white keyword/hex text survives on accent or danger solid fills anywhere", () => {
+    // UI-032 blocker: `color: white` on `background: var(--accent)` reads
+    // white-on-#F4F4F5 (1.099:1) in dark mode. The remaining `color: white`
+    // hits live on fixed dark lightbox chrome (AttachmentViewer) and are
+    // out of scope here; every accent/danger solid must ride on-tokens.
+    const interaction = src("thread/ThreadInteractionForm.vue");
+    const allow = interaction.match(/\.thread-permission-action\.allow,[^}]*\}/s)?.[0] ?? "";
+    expect(allow).toContain("background: var(--accent);");
+    expect(allow).toContain("color: var(--on-accent);");
+    expect(interaction).not.toMatch(/color:\s*(white|#fff\b|#ffffff\b|rgb\(255)/i);
+    const desktop = src("thread/ThreadDesktop.vue");
+    const auth = desktop.match(/\.thread-desktop-auth button \{([^}]*)\}/)?.[1] ?? "";
+    expect(auth).toContain("background: var(--accent);");
+    expect(auth).toContain("color: var(--on-accent);");
+    expect(desktop).not.toMatch(/color:\s*(white|#fff\b|#ffffff\b|rgb\(255)/i);
+    // Whole-surface sweep over the audited solid-button files.
+    for (const file of [
+      "components/BotRemovalDialog.vue", "components/GroupPolicyPanel.vue", "components/QueueStrip.vue",
+      "components/GroupRemovalDialog.vue", "thread/ThreadInteractionForm.vue", "thread/ThreadDesktop.vue",
+    ]) {
+      const s = src(file);
+      expect(s, file).not.toMatch(/color:\s*(white\s*;|#fff\s*;|#ffffff\s*;|rgb\(255)/i);
+    }
+  });
+
   it("both removal danger buttons are tinted outlines with danger text, solid red gone", () => {
     for (const [file, cls] of [["components/BotRemovalDialog.vue", "bot-removal"], ["components/GroupRemovalDialog.vue", "group-removal"]] as const) {
       const s = src(file);

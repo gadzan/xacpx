@@ -1110,7 +1110,7 @@ onBeforeUnmount(() => {
   border: 0;
   border-radius: 0.375rem;
   background: var(--accent);
-  color: white;
+  color: var(--on-accent);
   padding: 0.25rem 0.5rem;
   font: inherit;
   cursor: pointer;

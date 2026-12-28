@@ -836,7 +836,7 @@ defineExpose({ finish, fail });
 .thread-interaction-primary {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
   background: var(--accent);
-  color: white;
+  color: var(--on-accent);
 }
 .thread-permission-action.reject {
   color: var(--danger);

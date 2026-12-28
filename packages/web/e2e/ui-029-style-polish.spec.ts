@@ -1,4 +1,22 @@
-import { test, expect, openMobileActions } from "./fixtures";
+import { test, expect, openMobileActions, type MockHub } from "./fixtures";
+
+function parseRgb(value: string): [number, number, number] {
+  const parts = value.match(/\d+/g)?.slice(0, 3).map(Number) ?? [0, 0, 0];
+  return [parts[0]!, parts[1]!, parts[2]!];
+}
+
+function luminance([r, g, b]: [number, number, number]): number {
+  const lin = (c: number) => {
+    const s = c / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+function contrastRatio(a: string, b: string): number {
+  const [x, y] = [luminance(parseRgb(a)), luminance(parseRgb(b))];
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
 import type { Page } from "@playwright/test";
 
 /**
@@ -186,6 +204,53 @@ test.describe("UI-029 P0-3: ended worked pill", () => {
     expect(Math.abs(metrics.leftGap - 8)).toBeLessThanOrEqual(2);
     expect(metrics.padLeft).toBe("8px");
     expect(metrics.padRight).toBe("8px");
+    await expectNoOverflow(page);
+    expect(errors).toEqual([]);
+  });
+});
+
+test.describe("UI-029 R2: dark solid-button text (UI-032 blocker)", () => {
+  test("dark permission allow + question submit ride --on-accent at >=4.5:1", async ({ page, hub }) => {
+    const errors = await trackErrors(page);
+    await page.addInitScript(() => localStorage.setItem("relay-theme", "dark"));
+    await page.emulateMedia({ colorScheme: "dark" });
+    // Seed BEFORE boot so interactions.list serves both cards (auto-review pattern).
+    (hub as MockHub).setInteraction("t1", "permission", "Allow the release command?");
+    await boot(page);
+    await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains("dark"))).toBe(true);
+    await openThread(page);
+    await expect(page.getByTestId("thread-permission")).toBeVisible({ timeout: 20_000 });
+    const allow = page.getByTestId("thread-permission-allow_once");
+    await expect(allow).toBeVisible();
+    const allowStyle = await allow.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return { color: s.color, background: s.backgroundColor };
+    });
+    expect(allowStyle.background).toBe("rgb(244, 244, 245)");
+    expect(allowStyle.color).toBe("rgb(24, 24, 27)");
+    expect(contrastRatio(allowStyle.color, allowStyle.background)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  test("dark question submit rides --on-accent at >=4.5:1", async ({ page, hub }) => {
+    const errors = await trackErrors(page);
+    await page.addInitScript(() => localStorage.setItem("relay-theme", "dark"));
+    await page.emulateMedia({ colorScheme: "dark" });
+    (hub as MockHub).setInteraction("t1", "question", "Which branch?");
+    await boot(page);
+    await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains("dark"))).toBe(true);
+    await openThread(page);
+    await expect(page.getByTestId("thread-question")).toBeVisible({ timeout: 20_000 });
+    // Question submit shares the same .thread-interaction-primary rule.
+    const submit = page.getByTestId("thread-question-submit");
+    await expect(submit).toBeVisible();
+    await page.getByTestId("thread-question-answer").fill("main");
+    const submitStyle = await submit.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return { color: s.color, background: s.backgroundColor };
+    });
+    expect(submitStyle.background).toBe("rgb(244, 244, 245)");
+    expect(submitStyle.color).toBe("rgb(24, 24, 27)");
+    expect(contrastRatio(submitStyle.color, submitStyle.background)).toBeGreaterThanOrEqual(4.5);
     await expectNoOverflow(page);
     expect(errors).toEqual([]);
   });
