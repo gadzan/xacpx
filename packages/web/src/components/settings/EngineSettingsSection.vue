@@ -8,7 +8,7 @@ import AgentIcon from "../AgentIcon.vue";
 import UiButton from "../UiButton.vue";
 
 const props = defineProps<{ store: ThreadEngine; instanceId?: string }>();
-const emit = defineEmits<{ "open-agents": [] }>();
+const emit = defineEmits<{ "open-agents": [instanceId: string] }>();
 const locale = useLocaleStore();
 const runtime = useRuntimeStore();
 const zh = computed(() => locale.locale.startsWith("zh"));
@@ -18,7 +18,7 @@ const copy = computed(() => ({
   hint: zh.value
     ? "当前机器已配置的引擎与驱动；状态不可用时只展示已知信息。"
     : "Engines and drivers configured on the active machine; known details only.",
-  manageHint: zh.value ? "在工作台的「智能体」中添加、编辑或移除引擎。" : "Add, edit, or remove engines from Agents in the workbench.",
+  manageHint: zh.value ? "点击「打开智能体管理」添加、编辑或移除引擎。" : "Click Open Agents to add, edit, or remove engines.",
   openAgents: zh.value ? "打开智能体管理" : "Open Agents",
   loading: zh.value ? "加载中…" : "Loading…",
   failed: zh.value ? "无法加载引擎列表。" : "Could not load the engine list.",
@@ -86,7 +86,7 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
         <h2>{{ copy.title }}</h2>
         <p>{{ copy.hint }}</p>
       </div>
-      <UiButton variant="secondary" size="sm" data-test="engines-manage" @click="emit('open-agents')">{{ copy.openAgents }}</UiButton>
+      <UiButton variant="secondary" size="sm" data-test="engines-manage" @click="emit('open-agents', instanceId)">{{ copy.openAgents }}</UiButton>
     </div>
     <p v-if="loading && !hasEngines" class="settings-note" data-test="engines-loading">{{ copy.loading }}</p>
     <ul v-else-if="hasEngines" class="settings-list">
