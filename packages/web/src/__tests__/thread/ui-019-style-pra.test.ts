@@ -167,6 +167,24 @@ describe("UI-019 A3: sidebar reshaping", () => {
     expect(scroll).toContain("flex: 1;");
   });
 
+  it("R2 B-1: search focus turns the border and a 2px outline to ink in both themes", () => {
+    const focusWithin = sidebar.match(/\.thread-sidebar-search:focus-within \{([^}]*)\}/)?.[1] ?? "";
+    expect(focusWithin).toContain("border-color: var(--focus);");
+    expect(focusWithin).toContain("outline: 2px solid var(--focus);");
+    expect(focusWithin).toContain("outline-offset: 2px;");
+    expect(focusWithin).toContain("background: var(--raised);");
+    expect(focusWithin).toContain("box-shadow: none;");
+    expect(sidebar).toMatch(/\.dark \.thread-sidebar-search:focus-within \{[^}]*background: var\(--surface\);/);
+    const searchRule = sidebar.match(/\.thread-sidebar-search \{([^}]*)\}/)?.[1] ?? "";
+    expect(searchRule).toContain("border-color 120ms ease");
+    expect(sidebar).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\.thread-sidebar-search, \.thread-sidebar-icon \{ transition: none; \}/);
+  });
+
+  it("R2 B-2: footer pads the bottom safe area so the gear clears the home indicator", () => {
+    const footer = sidebar.match(/\.thread-sidebar-footer \{([^}]*)\}/)?.[1] ?? "";
+    expect(footer).toContain("padding: 0.5rem 0.75rem calc(0.5rem + env(safe-area-inset-bottom, 0px));");
+  });
+
   it("adds the desktop footer with a unique settings entry and no healthy green dot", () => {
     expect(sidebar.match(/data-test="sidebar-settings"/g)).toHaveLength(1);
     expect(sidebar).toContain('data-test="sidebar-footer"');

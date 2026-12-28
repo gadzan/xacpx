@@ -1,4 +1,4 @@
-import { test, expect } from "./fixtures";
+import { test, expect, openMobileActions } from "./fixtures";
 import type { Page } from "@playwright/test";
 
 /**
@@ -149,6 +149,23 @@ test.describe("UI-019 A1/A2: tokens and inset canvas", () => {
     expect(probe.tokens.bg).toBe("17 18 20");
     expect(probe.tokens.accent).toBe("244 244 245");
     expect(probe.tokens.focus).toBe("244 244 245");
+    // R2 B-1 (dark): focus turns border + outline to soft white and the card
+    // drops to the canvas surface, separating it from the resting track.
+    await page.getByTestId("thread-sidebar-search").focus();
+    await page.waitForTimeout(250); // let the 120ms border-color transition settle
+    const focused = await page.locator(".thread-sidebar-search").evaluate((el) => {
+      const style = getComputedStyle(el);
+      return {
+        borderColor: style.borderTopColor,
+        outlineWidth: style.outlineWidth,
+        outlineColor: style.outlineColor,
+        background: style.backgroundColor,
+      };
+    });
+    expect(focused.borderColor).toBe("rgb(244, 244, 245)");
+    expect(focused.outlineWidth).toBe("2px");
+    expect(focused.outlineColor).toBe("rgb(244, 244, 245)");
+    expect(focused.background).toBe("rgb(23, 24, 27)");
     expect(errors).toEqual([]);
   });
 
@@ -190,6 +207,24 @@ test.describe("UI-019 A3: sidebar reshaping", () => {
     await expect(kbd).toHaveText("⌘K");
     const border = await search.evaluate((el) => getComputedStyle(el).borderTopColor);
     expect(border).toBe("rgb(230, 228, 223)");
+    // R2 B-1: keyboard focus turns border + 2px outline to ink on the white card.
+    await page.getByTestId("thread-sidebar-search").focus();
+    await page.waitForTimeout(250); // let the 120ms border-color transition settle
+    const focused = await search.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return {
+        borderColor: style.borderTopColor,
+        outlineWidth: style.outlineWidth,
+        outlineStyle: style.outlineStyle,
+        outlineColor: style.outlineColor,
+        background: style.backgroundColor,
+      };
+    });
+    expect(focused.borderColor).toBe("rgb(24, 24, 27)");
+    expect(focused.outlineWidth).toBe("2px");
+    expect(focused.outlineStyle).toBe("solid");
+    expect(focused.outlineColor).toBe("rgb(24, 24, 27)");
+    expect(focused.background).toBe("rgb(255, 255, 255)");
   });
 
   test("footer: healthy stays quiet (no dot, no green), settings entry is unique and navigates", async ({ page }) => {
@@ -286,6 +321,28 @@ test.describe("UI-019 mobile invariants", () => {
     await expectNoOverflow(page);
     await page.setViewportSize({ width: 320, height: 700 });
     await page.waitForTimeout(200);
+    await expectNoOverflow(page);
+    expect(errors).toEqual([]);
+  });
+
+  test("R2 B-2: session drawer (!home) shows the footer with a >=44px settings gear inside the viewport", async ({ page }) => {
+    test.skip(!isMobile(), "mobile project only");
+    const errors = await trackErrors(page);
+    await boot(page);
+    await page.getByTestId("thread-row-t1").locator(".thread-row-main").click();
+    await expect(page.getByTestId("thread-title")).toBeVisible();
+    await openMobileActions(page);
+    await page.getByTestId("workbench-sidebar-toggle").click();
+    await expect(page.getByTestId("workbench-sidebar-host")).toHaveClass(/is-open/);
+    const footer = page.getByTestId("sidebar-footer");
+    await expect(footer).toBeVisible();
+    const gear = (await page.getByTestId("sidebar-settings").boundingBox())!;
+    expect(gear.width).toBeGreaterThanOrEqual(44);
+    expect(gear.height).toBeGreaterThanOrEqual(44);
+    const footerBox = (await footer.boundingBox())!;
+    const viewportHeight = await page.evaluate(() => window.innerHeight);
+    expect(footerBox.y + footerBox.height).toBeLessThanOrEqual(viewportHeight + 1);
+    expect(gear.y + gear.height).toBeLessThanOrEqual(viewportHeight + 1);
     await expectNoOverflow(page);
     expect(errors).toEqual([]);
   });

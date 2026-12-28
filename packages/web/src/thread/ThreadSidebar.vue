@@ -1617,11 +1617,17 @@ defineExpose({ refresh });
   border-radius: 10px;
   color: var(--fg-muted);
   background: var(--surface-2);
-  transition: background-color 120ms ease, box-shadow 120ms ease;
+  transition: background-color 120ms ease, box-shadow 120ms ease, border-color 120ms ease;
 }
 .thread-sidebar-search:focus-within {
+  border-color: var(--focus);
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
   background: var(--raised);
-  box-shadow: var(--shadow-select);
+  box-shadow: none;
+}
+.dark .thread-sidebar-search:focus-within {
+  background: var(--surface);
 }
 .thread-sidebar-search-kbd {
   flex: none;
@@ -1818,7 +1824,7 @@ defineExpose({ refresh });
   justify-content: space-between;
   gap: 0.5rem;
   border-top: 1px solid var(--hairline);
-  padding: 0.5rem 0.75rem;
+  padding: 0.5rem 0.75rem calc(0.5rem + env(safe-area-inset-bottom, 0px));
 }
 .thread-sidebar-footer-state {
   display: flex;
