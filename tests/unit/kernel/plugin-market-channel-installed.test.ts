@@ -16,8 +16,16 @@ function makeRoot(): string {
   return root;
 }
 
+function removeTempHome(path: string): void {
+  // Windows can still hold a SQLite handle briefly after kernel.stop(); retry
+  // like tests/unit/kernel/plugin-market.test.ts rather than failing cleanup.
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    try { rmSync(path, { recursive: true, force: true }); return; } catch { Bun.sleepSync(25); }
+  }
+}
+
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  for (const root of roots.splice(0)) removeTempHome(root);
 });
 
 /** A channel package physically present under pluginHome/node_modules (the CLI
@@ -40,7 +48,9 @@ function writeRegistryRecord(root: string, record: Record<string, unknown>): voi
 
 async function boot(root: string, marketPlugin?: PluginMarketPluginOptions) {
   return await bootXacpxKernel({
-    dbPath: join(root, "xacpx.sqlite"),
+    // In-memory DB: no on-disk SQLite file for Windows to keep locked after stop.
+    // pluginHome still resolves from stateDir (<stateDir>/plugins).
+    dbPath: ":memory:",
     stateDir: root,
     instanceId: "i1",
     workspaces: [{ name: "ws", cwd: root }],
