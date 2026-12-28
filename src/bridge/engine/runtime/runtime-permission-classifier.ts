@@ -93,6 +93,15 @@ function normalizeTarget(target: string, workspaceRoots: readonly string[]): str
   return normalizeSlashes(p);
 }
 
+/** Expand `~` / `~/path` the way the shell will, so home writes are not treated as workspace-relative. */
+function expandUserHome(target: string): string {
+  const t = target.replace(/^['"]|['"]$/g, "");
+  if (t === "~" || t.startsWith("~/") || t.startsWith("~\\")) {
+    return `${toForwardSlashes(nodeOs.homedir())}${t.slice(1).replace(/\\/g, "/")}`;
+  }
+  return t;
+}
+
 function canonicalPath(p: string, aliasFirmlinks: boolean): string {
   const n = normalizeSlashes(p);
   if (!aliasFirmlinks) return n;
@@ -416,8 +425,13 @@ function splitExecutableSegments(command: string): ExecutableSegment[] {
     const next = command[i + 1] ?? "";
     if (ch === "&" && next === "&") { push("and"); i++; continue; }
     if (ch === "|" && next === "|") { push("or"); i++; continue; }
+    // `>|` is bash noclobber-override redirect, not a pipe.
+    if (ch === "|" && current.trimEnd().endsWith(">")) { current += ch; continue; }
     if (ch === "|") { push("pipe"); continue; }
     if (ch === ";") { push("sequence"); continue; }
+    // `&>file` and `>& file` are redirects, not backgrounding.
+    if (ch === "&" && next === ">") { current += ch; continue; }
+    if (ch === "&" && current.trimEnd().endsWith(">")) { current += ch; continue; }
     if (ch === "&") { push("background"); continue; }
     if (ch === "(" || ch === ")") { current += " "; continue; }
     current += ch;
@@ -488,12 +502,18 @@ function parseRedirections(command: string): ParsedRedirections {
       while (command[i + 1] === "<") i++;
       continue;
     }
-    if (next === "(" || next === "&") continue;
-    if (ch === ">" && next === ">") i++;
+    if (next === "(") continue;
     let cursor = i + 1;
-    if (command[cursor] === ">") cursor++;
+    if (ch === ">" && command[cursor] === ">") cursor++;
+    if (ch === ">" && command[cursor] === "|") cursor++;
+    const fdDup = ch === ">" && command[cursor] === "&";
+    if (fdDup) cursor++;
     while (/\s/.test(command[cursor] ?? "")) cursor++;
     const parsed = readRedirectionTarget(command, cursor);
+    if (fdDup && (!parsed.target || /^&?\d+$/.test(parsed.target) || parsed.target === "-")) {
+      i = Math.max(i, parsed.end - 1);
+      continue;
+    }
     if (!parsed.target || parsed.unresolved) {
       hasUnresolvedTarget = true;
     } else if (ch === "<") {
@@ -1090,8 +1110,16 @@ function classifyGit(
     return "prompt";
   }
   if (!SAFE_GIT_SUBCOMMANDS.has(sub)) return "prompt";
-  if ((sub === "branch" || sub === "tag") && args.some((t) => t === "-d" || t === "-D" || t === "--delete")) return "prompt";
+  if ((sub === "branch" || sub === "tag") && gitRefMutates(args)) return "prompt";
   return "auto-approve";
+}
+
+function gitRefMutates(args: string[]): boolean {
+  return args.some((t) => {
+    if (t === "--delete" || t === "--force" || t === "--move") return true;
+    if (t.startsWith("--") || !t.startsWith("-") || t === "-") return false;
+    return /[fDdmM]/.test(t.slice(1));
+  });
 }
 
 function isSafeFetch(bin: string, segment: string, tokens: string[]): boolean {
@@ -1321,10 +1349,11 @@ function classifyShellCommandInternal(
       if (isCredentialToken(t)) return "prompt-each-time";
     }
     for (const t of parsed.outputTargets) {
-      if (isProtectedSystemPath(t) || isSensitiveCredentialPath(t)) return "prompt-each-time";
-      if (/[*?[{(]/.test(t)) { needsPrompt = true; continue; }
-      const resolved = normalizeTarget(t, trackedCwd && !trackedCwdUnknown ? [trackedCwd] : workspaceRoots);
-      if (isAbsolutePath(t)) {
+      const expanded = expandUserHome(t);
+      if (isProtectedSystemPath(expanded) || isSensitiveCredentialPath(expanded)) return "prompt-each-time";
+      if (/[*?[{(]/.test(expanded)) { needsPrompt = true; continue; }
+      const resolved = normalizeTarget(expanded, trackedCwd && !trackedCwdUnknown ? [trackedCwd] : workspaceRoots);
+      if (isAbsolutePath(expanded)) {
         if (!isInsideWorkspace(resolved, writableRoots, aliasFirmlinks)) return "prompt-each-time";
         needsPrompt = true;
       } else if (pathUnverifiable || trackedCwdUnknown || !trackedCwd) {
