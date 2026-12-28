@@ -6,6 +6,7 @@ import SettingsView from "../views/SettingsView.vue";
 import EngineSettingsSection from "../components/settings/EngineSettingsSection.vue";
 import PluginSettingsSection from "../components/settings/PluginSettingsSection.vue";
 import { useAuthStore } from "../stores/auth";
+import { useLocaleStore } from "../stores/locale";
 import { useThreadStore } from "../thread/store";
 import {
   PluginUIHost,
@@ -143,6 +144,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // UI-004 test switches the locale store to zh-CN (persisted under this
+  // key); never leak it into the English-expectation tests that follow.
+  localStorage.removeItem("relay-locale");
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -310,6 +314,39 @@ describe("SettingsView refactor", () => {
     await flushPromises();
     await wrapper.vm.$nextTick();
     expect(wrapper.find('[data-test="engines-error"]').exists()).toBe(true);
+  });
+
+  it("UI-004: 打开智能体管理 stays on Settings and opens the dialog on the agents tab", async () => {
+    useLocaleStore().set("zh-CN");
+    const { wrapper, router } = await mountSettings();
+    await wrapper.get('[data-test="settings-nav-engines"]').trigger("click");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    await wrapper.get('[data-test="engines-manage"]').trigger("click");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    // Stays on the settings page — no bounce to the workbench home.
+    expect(router.currentRoute.value.path).toBe("/settings");
+    // The instance dialog mounts HERE, on the agents tab, in the page locale
+    // (zh tab label proves :locale passthrough; general tab proves
+    // relay-managed passthrough on this pairing relay host).
+    const agentsTab = wrapper.get('[data-test="manage-tab-agents"]');
+    expect(agentsTab.attributes("aria-selected")).toBe("true");
+    expect(agentsTab.text()).toContain("智能体");
+    expect(wrapper.get('[data-test="manage-tab-general"]').attributes("aria-selected")).toBe("false");
+    // Close, then the machines-list 管理 entry reopens on the general tab.
+    await wrapper.get('[data-test="manage-instance-close"]').trigger("click");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-test="manage-tab-agents"]').exists()).toBe(false);
+    await wrapper.get('[data-test="settings-nav-machines"]').trigger("click");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    await wrapper.get('[data-test="settings-manage-instance-studio"]').trigger("click");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get('[data-test="manage-tab-general"]').attributes("aria-selected")).toBe("true");
+    expect(router.currentRoute.value.path).toBe("/settings");
   });
 
   it("renders engine rows from the store cache", async () => {

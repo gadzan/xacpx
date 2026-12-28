@@ -48,7 +48,14 @@ const locale = useLocaleStore();
 const threadStore = useThreadStore();
 const addInstanceOpen = ref(false);
 const manageInstanceId = ref<string | null>(null);
+/** UI-004: which ManageInstanceDialog tab the current opener asked for
+ *  ("general" from the machines list, "agents" from the engines card). */
+type ManageInstanceTab = "general" | "workspaces" | "agents" | "features";
+const manageInitialTab = ref<ManageInstanceTab>("general");
 const canPairInstances = computed(() => runtime.config.hostMode === "relay" && runtime.config.capabilities.pairing);
+/** UI-004: WorkbenchShell's canManageInstances, verbatim — relay-managed
+ *  instance chrome (rename/unpair) only exists on a pairing relay host. */
+const canManageInstances = computed(() => Boolean(runtime.config.hostMode === "relay" && runtime.config.capabilities.pairing));
 const { t } = useI18n();
 const localeLabels: Record<string, string> = { en: "English", "zh-CN": "中文" };
 const zh = computed(() => locale.locale.startsWith("zh"));
@@ -513,7 +520,38 @@ watch(
   },
   { immediate: true },
 );
-async function openAgentsManager(): Promise<void> { await router.push("/"); }
+/** UI-004: "打开智能体管理" opens the instance dialog HERE on the agents
+ *  tab — it used to bounce to the workbench home and never show anything.
+ *  The engines card passes the instance it is actually showing; fall back
+ *  to the page's picked machine, then the first known remote instance,
+ *  then the configured default ("local" on a direct host). */
+function openAgentsManager(target?: string): void {
+  manageInitialTab.value = "agents";
+  manageInstanceId.value = target?.trim()
+    || machineCardInstanceId.value
+    || threadStore.data.remoteInstances[0]?.instanceId
+    || runtime.config.defaultInstanceId
+    || "local";
+}
+function openManageInstance(instanceId: string): void {
+  manageInitialTab.value = "general";
+  manageInstanceId.value = instanceId;
+}
+/** UI-004: after the dialog changes/removes/closes, the engines card must
+ *  show the just-edited agents immediately — refresh the instance list and
+ *  re-read this machine's agent roster into the same store cell the card
+ *  renders from (a removed machine's roster read failure is expected). */
+function refreshAfterManage(): void {
+  const target = manageInstanceId.value;
+  void loadInstances();
+  if (target) void threadStore.loadRemoteAgents(target).catch(() => undefined);
+}
+function closeManageDialog(): void {
+  const target = manageInstanceId.value;
+  manageInstanceId.value = null;
+  void loadInstances();
+  if (target) void threadStore.loadRemoteAgents(target).catch(() => undefined);
+}
 
 async function loadVersion(): Promise<void> {
   const current = ++relayEpoch;
@@ -1000,7 +1038,7 @@ function navItemClass(group: SettingsGroup): string {
               <p class="truncate text-sm text-fg">{{ threadStore.instanceNameFor(instance.instanceId) }}</p>
               <p class="truncate font-mono text-[11px] text-fg-muted">{{ instance.instanceId }} · {{ instance.online ? copy.online : copy.offline }}</p>
             </div>
-            <UiButton variant="secondary" size="sm" :data-test="`settings-manage-instance-${instance.instanceId}`" @click="manageInstanceId = instance.instanceId">{{ copy.manage }}</UiButton>
+            <UiButton variant="secondary" size="sm" :data-test="`settings-manage-instance-${instance.instanceId}`" @click="openManageInstance(instance.instanceId)">{{ copy.manage }}</UiButton>
           </li>
         </ul>
         <div v-if="instancesError" class="flex flex-wrap items-center justify-between gap-2 border-t border-hairline px-4 py-2">
@@ -1199,7 +1237,7 @@ function navItemClass(group: SettingsGroup): string {
   <!-- Overlays sit outside the scroller so a fixed-position dialog is never measured
        against the scrolling content. -->
   <AddInstanceDialog v-if="addInstanceOpen" @close="addInstanceOpen = false" @created="addInstanceOpen = false; void loadInstances()" />
-  <ManageInstanceDialog v-if="manageInstanceId" :store="threadStore" :instance-id="manageInstanceId" @close="manageInstanceId = null" @changed="void loadInstances()" @removed="void loadInstances()" />
+  <ManageInstanceDialog v-if="manageInstanceId" :store="threadStore" :instance-id="manageInstanceId" :locale="locale.locale" :initial-tab="manageInitialTab" :relay-managed="canManageInstances" @close="closeManageDialog" @changed="refreshAfterManage" @removed="refreshAfterManage" />
 </template>
 
 <style>

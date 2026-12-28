@@ -368,6 +368,7 @@ defineExpose({ load, runProbe, save, restoreDefaults, effectiveRoute });
       </div>
     </div>
 
+    <div class="auto-review-body">
     <p v-if="readOnly" class="settings-note" data-test="auto-review-offline" role="note">{{ copy.offline }}</p>
 
     <div class="auto-review-route" data-test="auto-review-route">
@@ -484,10 +485,16 @@ defineExpose({ load, runProbe, save, restoreDefaults, effectiveRoute });
       <button type="button" class="auto-review-restore-confirm-yes" data-test="auto-review-restore-confirm-yes" :disabled="saving" @click="confirmRestoreDefaults">{{ copy.restoreConfirmAction }}</button>
       <button type="button" class="auto-review-restore-confirm-no" data-test="auto-review-restore-confirm-no" :disabled="saving" @click="restoreConfirmOpen = false">{{ copy.cancel }}</button>
     </div>
+    </div>
   </section>
 </template>
 
 <style scoped>
+/* UI-004: the card itself carries no padding (only the head does), so the
+   whole body below the head gets one shared inset matching
+   .settings-card-head/.settings-row instead of hugging the card edges. */
+.auto-review-body { border-top: 1px solid var(--hairline); padding: 0.75rem 1rem 1rem; }
+.auto-review-body .settings-note { border-top: 0; padding: 0; margin-bottom: 0.5rem; }
 .auto-review-route { font-size: 0.8125rem; font-weight: 550; color: var(--fg); }
 .auto-review-route-direct { color: var(--fg); }
 .auto-review-route-unavailable { color: var(--warning); }
@@ -519,7 +526,7 @@ defineExpose({ load, runProbe, save, restoreDefaults, effectiveRoute });
   font-size: 0.8125rem;
 }
 .auto-review-fields input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.auto-review-segmented { display: inline-flex; border: 1px solid var(--hairline); border-radius: 0.5rem; overflow: hidden; }
+.auto-review-segmented { display: inline-flex; align-self: flex-start; border: 1px solid var(--hairline); border-radius: 0.5rem; overflow: hidden; }
 .auto-review-segmented button {
   min-height: 2rem;
   padding: 0 0.75rem;

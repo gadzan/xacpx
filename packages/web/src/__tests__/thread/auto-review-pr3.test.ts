@@ -4,6 +4,8 @@ import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { nextTick } from "vue";
 import PermissionSelector from "../../components/PermissionSelector.vue";
 import AutoReviewSettingsSection from "../../components/settings/AutoReviewSettingsSection.vue";
+import autoReviewSectionSource from "../../components/settings/AutoReviewSettingsSection.vue?raw";
+import EngineSettingsSection from "../../components/settings/EngineSettingsSection.vue";
 import ThreadInteractionForm from "../../thread/ThreadInteractionForm.vue";
 import ThreadTimeline from "../../thread/ThreadTimeline.vue";
 import { createThreadEngine } from "../../thread/store";
@@ -491,6 +493,34 @@ describe("AutoReviewSettingsSection (S-1..S-7)", () => {
     expect(saved).toHaveLength(1);
     expect(wrapper.find('[data-test="auto-review-route-direct"]').exists()).toBe(true);
     expect(wrapper.html()).not.toContain("sk-draft-only-key");
+  });
+
+  it("UI-004: form body sits in one padded .auto-review-body; segmented does not stretch", async () => {
+    const { fake } = settingsFake();
+    const store = createThreadEngine(fake.client);
+    store.data.remoteInstances = [makeRuntimeStatus("i1", { online: true })];
+    const wrapper = mountTracked(AutoReviewSettingsSection, { props: { store, instanceId: "i1" } });
+    await settle();
+    const body = wrapper.get(".auto-review-body");
+    // Route line, fields, probe/actions all live INSIDE the padded body
+    // (below the head), never again bare against the card edges.
+    expect(body.find('[data-test="auto-review-route"]').exists()).toBe(true);
+    expect(body.find('[data-test="auto-review-enabled"]').exists()).toBe(true);
+    expect(body.find('[data-test="auto-review-save"]').exists()).toBe(true);
+    expect(body.find(".auto-review-segmented").exists()).toBe(true);
+    // Source-level style pin: shared 1rem inset + segmented self-start.
+    expect(autoReviewSectionSource).toMatch(/\.auto-review-body\s*\{[^}]*padding:\s*0\.75rem 1rem 1rem/);
+    expect(autoReviewSectionSource).toMatch(/\.auto-review-segmented\s*\{[^}]*align-self:\s*flex-start/);
+  });
+
+  it("UI-004: engines card reports its shown instance when opening agents", async () => {
+    const { fake } = settingsFake();
+    const store = createThreadEngine(fake.client);
+    store.data.remoteInstances = [makeRuntimeStatus("i1", { online: true })];
+    const wrapper = mountTracked(EngineSettingsSection, { props: { store } });
+    await settle();
+    await wrapper.get('[data-test="engines-manage"]').trigger("click");
+    expect(wrapper.emitted("open-agents")).toEqual([["i1"]]);
   });
 
   it("offline machine makes the whole card read-only (S-7)", async () => {
