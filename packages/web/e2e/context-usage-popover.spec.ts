@@ -205,10 +205,10 @@ test("adapts to light and dark surfaces", async ({ page, hub }) => {
     });
     if (scheme === "light") {
       expect(colors.background).toBe("rgb(255, 255, 255)");
-      expect(colors.color).toBe("rgb(29, 29, 31)");
+      expect(colors.color).toBe("rgb(24, 24, 27)");
     } else {
-      expect(colors.background).toBe("rgb(31, 33, 38)");
-      expect(colors.color).toBe("rgb(245, 245, 247)");
+      expect(colors.background).toBe("rgb(34, 36, 40)");
+      expect(colors.color).toBe("rgb(244, 244, 245)");
     }
     await closeUsage(page);
     await page.emulateMedia({ colorScheme: "light" });

@@ -3908,6 +3908,7 @@ onBeforeUnmount(() => {
         :active-scope="activeScope"
         :locale="activeLocale"
         :home="mobileHomeList"
+        :connection-status="connection.status.value"
         @open="openFromSidebar($event)"
         @create="openCreate($event.kind, $event.instanceId)"
         @removed="threadRemoved"
@@ -5159,11 +5160,11 @@ onBeforeUnmount(() => {
   }
 }
 .workbench-sidebar {
-  width: 14.5rem;
+  width: 16rem;
   flex: none;
   min-height: 0;
   overflow: hidden;
-  background: var(--surface);
+  background: var(--bg);
   transition: width var(--dur-sheet) var(--ease-sheet);
 }
 .workbench-shell.sidebar-collapsed .workbench-sidebar {
@@ -5216,7 +5217,7 @@ onBeforeUnmount(() => {
 @media (min-width: 1024px) {
   .workbench-files.ui-drawer-left-leave-active {
     position: absolute;
-    inset: 0 auto 0 14.5rem;
+    inset: 0 auto 0 16rem;
   }
   .workbench-shell.sidebar-collapsed .workbench-files.ui-drawer-left-leave-active {
     inset: 0 auto 0 0;
@@ -5229,7 +5230,7 @@ onBeforeUnmount(() => {
   }
 }
 /* Narrow desktop: both side panels would leave the conversation no room at
-   all — sidebar (232px) + files (≤347px) + plugins (≤492px) is wider than a
+   all — sidebar (256px) + files (≤347px) + plugins (≤492px) is wider than a
    1280px window, and the toolbar's right group spills past the border.
    There the files panel docks below the topbar instead of in flow: it owns
    its screen edge, the main column keeps its width, and every topbar control
@@ -5239,7 +5240,7 @@ onBeforeUnmount(() => {
   /* The docked copy inside the right sidebar is already in flow: docking it to
      the window edge here would turn it into a full-height overlay that covers
      the tab bar and swallows every click in the panel. */
-  .workbench-files:not(.is-docked) { position: fixed; top: calc(3.25rem + var(--remote-control-notice-height, 0px)); bottom: 0; left: 14.5rem; z-index: 34; height: auto; border-left: 1px solid var(--hairline); }
+  .workbench-files:not(.is-docked) { position: fixed; top: calc(3.25rem + var(--remote-control-notice-height, 0px)); bottom: 0; left: 16rem; z-index: 34; height: auto; border-left: 1px solid var(--hairline); }
   .workbench-shell.sidebar-collapsed .workbench-files:not(.is-docked) { left: 0; }
 }
 .workbench-main {
@@ -5250,10 +5251,14 @@ onBeforeUnmount(() => {
   min-height: 0;
   margin: 0.5rem 0.5rem 0.5rem 0;
   overflow: hidden;
-  border: 1px solid var(--hairline);
-  border-radius: 14px;
+  border: 1px solid rgb(var(--c-border));
+  border-radius: 12px;
   background: var(--raised);
-  box-shadow: var(--shadow-card);
+  box-shadow: none;
+}
+/* Dark canvas is the L1 surface, not the L2 raised step. */
+.dark .workbench-main {
+  background: var(--surface);
 }
 .workbench-shell.sidebar-collapsed .workbench-main {
   margin-left: 0.5rem;
@@ -5873,7 +5878,7 @@ onBeforeUnmount(() => {
     width: min(17rem, 86vw);
     transform: translateX(-100%);
     transition: transform var(--dur-sheet) var(--ease-sheet);
-    background: var(--surface);
+    background: var(--bg);
     border-right: 1px solid transparent;
     box-shadow: none;
     padding-top: env(safe-area-inset-top, 0px);

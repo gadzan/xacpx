@@ -209,24 +209,23 @@ describe("sidebar timer readout", () => {
 describe("light surface tokens and low-key switch divider", () => {
   it("lifts light canvas, side columns and selected rows through shared semantic tokens", () => {
     const styleCss = read("src/style.css");
-    expect(styleCss).toContain("--c-bg: 250 250 251;");
-    expect(styleCss).toContain("--c-surface: 246 247 249;");
-    expect(styleCss).toContain("--c-surface-2: 236 238 242;");
+    expect(styleCss).toContain("--c-bg: 247 246 243;");
+    expect(styleCss).toContain("--c-surface: 250 249 247;");
+    expect(styleCss).toContain("--c-surface-2: 236 234 228;");
     expect(styleCss).toContain("--c-raised: 255 255 255;");
-    // Dark tokens stay untouched.
-    expect(styleCss).toContain("--c-bg: 14 15 18;");
-    expect(styleCss).toContain("--c-surface: 22 23 27;");
-    expect(styleCss).toContain("--c-raised: 31 33 38;");
+    expect(styleCss).toContain("--c-bg: 17 18 20;");
+    expect(styleCss).toContain("--c-surface: 23 24 27;");
+    expect(styleCss).toContain("--c-raised: 34 36 40;");
     const shell = read("src/thread/WorkbenchShell.vue");
     const sidebar = shell.match(/\.workbench-sidebar \{([^}]*)\}/)?.[1] ?? "";
-    expect(sidebar).toContain("background: var(--surface);");
+    expect(sidebar).toContain("background: var(--bg);");
     const tabbar = read("src/thread/right-sidebar/TabBar.vue");
     const activeTab = tabbar.match(/\.rsb-tab\.is-active \{([^}]*)\}/)?.[1] ?? "";
     expect(activeTab).toContain("background: var(--raised);");
     const row = read("src/components/ThreadSidebarRow.vue");
     const selected = row.match(/\.thread-row\.active \{([^}]*)\}/)?.[1] ?? "";
-    expect(selected).toContain("background: var(--raised);");
-    expect(selected).toContain("box-shadow: var(--shadow-select);");
+    expect(selected).toContain("background: var(--selected);");
+    expect(selected).toContain("box-shadow: none;");
   });
 
   it("renders the pending/history switch boundary as low-key text with a small × and no blue capsule", () => {

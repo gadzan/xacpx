@@ -65,7 +65,7 @@ describe("wave18 shell polish — CSS contracts", () => {
     expect(shell?.body).toContain("--remote-control-notice-height: 0px");
     expect(dockTop).toContain("var(--remote-control-notice-height, 0px)");
 
-    const filesOpen = topOf(".workbench-files[data-v-wave18]", "left: 14.5rem");
+    const filesOpen = topOf(".workbench-files[data-v-wave18]", "left: 16rem");
     const filesLeave = topOf(".workbench-files.ui-drawer-left-leave-active[data-v-wave18]", "top:");
     const filesLeaveCollapsed = topOf(
       ".workbench-shell.sidebar-collapsed .workbench-files.ui-drawer-left-leave-active[data-v-wave18]",
