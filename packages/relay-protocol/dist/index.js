@@ -1647,6 +1647,47 @@ var channelStatusSetEnabledRpc = defineRpc("plugin.channel_status.set_enabled", 
   ok: s.literal(false),
   errorCode: channelSetEnabledErrorCodeSchema
 })));
+// packages/relay-protocol/src/rpc/prompt-prediction.ts
+var predictionFingerprintSchema = {
+  instanceId: s.string().min(1).max(200).optional(),
+  threadId: s.string().min(1).max(128),
+  revision: s.number().int().min(1),
+  clearEpoch: s.number().int().min(0),
+  agent: s.string().min(1).max(200)
+};
+var promptPredictionGetRpc = defineRpc("plugin.prompt_prediction.get", "prompt-prediction", s.object({
+  ...predictionFingerprintSchema,
+  workspaceId: s.string().min(1).max(200).optional(),
+  turnGen: s.number().int().min(0).optional(),
+  cacheOnly: s.boolean().optional()
+}), s.object({
+  prediction: s.string().max(200).nullable(),
+  revision: s.number().int().min(1),
+  retryable: s.boolean().optional()
+}));
+var promptPredictionCancelRpc = defineRpc("plugin.prompt_prediction.cancel", "prompt-prediction", s.object({
+  instanceId: s.string().min(1).max(200).optional(),
+  threadId: s.string().min(1).max(128),
+  revision: s.number().int().min(1),
+  clearEpoch: s.number().int().min(0)
+}), s.object({ ok: s.literal(true) }));
+var promptPredictionDismissRpc = defineRpc("plugin.prompt_prediction.dismiss", "prompt-prediction", s.object({
+  instanceId: s.string().min(1).max(200).optional(),
+  threadId: s.string().min(1).max(128),
+  revision: s.number().int().min(1),
+  clearEpoch: s.number().int().min(0)
+}), s.object({ ok: s.literal(true) }));
+var promptPredictionProbeRpc = defineRpc("plugin.prompt_prediction.probe", "prompt-prediction", s.object({
+  instanceId: s.string().min(1).max(200).optional(),
+  transport: s.enum("openai-chat", "anthropic").optional(),
+  baseUrl: s.string().max(2000).optional(),
+  model: s.string().max(500).optional(),
+  apiKey: s.string().max(2000).optional(),
+  timeoutMs: s.number().int().min(1000).max(12000).optional(),
+  allowLoopbackHttp: s.literal(true).optional()
+}), s.object({
+  outcome: s.enum("ok", "auth_failed", "network_error", "model_unavailable")
+}));
 // packages/relay-protocol/src/rpc/registry.ts
 class RpcError extends Error {
   code;
@@ -1838,6 +1879,10 @@ export {
   pluginRpcManifestSchema,
   policySchema,
   profileSchema,
+  promptPredictionCancelRpc,
+  promptPredictionDismissRpc,
+  promptPredictionGetRpc,
+  promptPredictionProbeRpc,
   realtimeEventSchema,
   revisionSchema,
   runtimeStatusSchema,

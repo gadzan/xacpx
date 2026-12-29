@@ -7,6 +7,14 @@ import {
   mergeDirectAutoReviewUpdate,
   toDirectAutoReviewConfigView,
 } from "./auto-review-settings.js";
+import {
+  PREDICTION_DIRECT_SETTINGS_KEY,
+  PREDICTION_GENERAL_SETTINGS_KEY,
+  mergePredictionDirectUpdate,
+  mergePredictionGeneralUpdate,
+  toPredictionDirectConfigView,
+  toPredictionGeneralView,
+} from "./prompt-prediction/prediction-settings.js";
 
 export type SettingsScope = "user" | "instance";
 
@@ -69,7 +77,10 @@ export const settingsPlugin: KernelPlugin<SettingsPluginOptions> = (ctx, options
   const store = options.store ?? memoryStore();
 
   const isDirectKey = (scope: SettingsScope, key: string | undefined): boolean =>
-    scope === "instance" && key === AUTO_REVIEW_DIRECT_SETTINGS_KEY;
+    scope === "instance" && (key === AUTO_REVIEW_DIRECT_SETTINGS_KEY || key === PREDICTION_DIRECT_SETTINGS_KEY);
+
+  const isGeneralKey = (scope: SettingsScope, key: string | undefined): boolean =>
+    scope === "instance" && key === PREDICTION_GENERAL_SETTINGS_KEY;
 
   ctx.rpc.register(CORE_RPCS["settings.get"], async (input) => {
     assertLocalInstance(input.instanceId, options.localInstanceId);
@@ -81,10 +92,23 @@ export const settingsPlugin: KernelPlugin<SettingsPluginOptions> = (ctx, options
       // PR-2: the read view physically excludes apiKey (hasApiKey only).
       return { value: toDirectAutoReviewConfigView(raw) as unknown as JsonValue };
     }
+    if (input.key === PREDICTION_DIRECT_SETTINGS_KEY) {
+      // PRED-004: same write-only credential discipline as autoReview.direct.
+      return { value: toPredictionDirectConfigView(raw) as unknown as JsonValue };
+    }
+    if (input.key === PREDICTION_GENERAL_SETTINGS_KEY) {
+      return { value: toPredictionGeneralView(raw) as unknown as JsonValue };
+    }
     if (input.key === undefined && raw && typeof raw === "object" && !Array.isArray(raw)) {
       const all = { ...(raw as Record<string, unknown>) };
       if (AUTO_REVIEW_DIRECT_SETTINGS_KEY in all) {
         all[AUTO_REVIEW_DIRECT_SETTINGS_KEY] = toDirectAutoReviewConfigView(all[AUTO_REVIEW_DIRECT_SETTINGS_KEY]);
+      }
+      if (PREDICTION_DIRECT_SETTINGS_KEY in all) {
+        all[PREDICTION_DIRECT_SETTINGS_KEY] = toPredictionDirectConfigView(all[PREDICTION_DIRECT_SETTINGS_KEY]);
+      }
+      if (PREDICTION_GENERAL_SETTINGS_KEY in all) {
+        all[PREDICTION_GENERAL_SETTINGS_KEY] = toPredictionGeneralView(all[PREDICTION_GENERAL_SETTINGS_KEY]);
       }
       return { value: all as JsonValue };
     }
@@ -93,11 +117,26 @@ export const settingsPlugin: KernelPlugin<SettingsPluginOptions> = (ctx, options
 
   ctx.rpc.register(CORE_RPCS["settings.update"], async (input) => {
     assertLocalInstance(input.instanceId, options.localInstanceId);
+    if (isGeneralKey(input.scope, input.key)) {
+      const previous = await store.get(input.scope, input.instanceId, input.key);
+      const merged = mergePredictionGeneralUpdate(previous, input.value);
+      return {
+        revision: await store.update(
+          input.scope, input.instanceId, input.key,
+          merged ?? { enabled: true, fallbackToAcp: false, allowLoopbackHttp: false },
+          input.expectedRevision,
+        ),
+      };
+    }
     if (isDirectKey(input.scope, input.key)) {
       const previous = await store.get(input.scope, input.instanceId, input.key);
-      const merged = mergeDirectAutoReviewUpdate(previous, input.value, {
-        allowLoopbackHttp: options.allowLoopbackHttp === true,
-      });
+      const merged = input.key === PREDICTION_DIRECT_SETTINGS_KEY
+        ? mergePredictionDirectUpdate(previous, input.value, {
+            allowLoopbackHttp: options.allowLoopbackHttp === true,
+          })
+        : mergeDirectAutoReviewUpdate(previous, input.value, {
+            allowLoopbackHttp: options.allowLoopbackHttp === true,
+          });
       if (merged === null) {
         // Restore defaults: clear the key (store the disabled empty shape
         // so revision semantics stay uniform; no secret material remains).

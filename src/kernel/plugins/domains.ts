@@ -6,6 +6,7 @@ import {
   BOTS_PLUGIN_ID,
   DESKTOP_PLUGIN_ID,
   FILES_PLUGIN_ID,
+  PROMPT_PREDICTION_PLUGIN_ID,
   REMOTE_PLUGIN_ID,
   TEAM_PLUGIN_ID,
   TERMINAL_PLUGIN_ID,
@@ -137,6 +138,11 @@ const DOMAIN_SPECS: readonly DomainSpec[] = [
     name: "Remote",
     fragments: ["plugin-remote"],
   },
+  {
+    id: PROMPT_PREDICTION_PLUGIN_ID,
+    name: "Prompt prediction",
+    fragments: [PROMPT_PREDICTION_PLUGIN_ID],
+  },
 ];
 
 function allDefinitions(families: OfficialPluginFamilies): KernelPluginDefinition[] {
@@ -155,6 +161,7 @@ function allDefinitions(families: OfficialPluginFamilies): KernelPluginDefinitio
     ...(families.seamlessSwitch ?? []),
     ...(families.agentLifecycle ?? []),
     ...(families.desktopStream ?? []),
+    ...(families.promptPrediction ?? []),
   ];
 }
 

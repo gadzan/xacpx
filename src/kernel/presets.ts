@@ -32,6 +32,7 @@ export interface OfficialPluginFamilies {
   seamlessSwitch?: readonly KernelPluginDefinition[];
   agentLifecycle?: readonly KernelPluginDefinition[];
   desktopStream?: readonly KernelPluginDefinition[];
+  promptPrediction?: readonly KernelPluginDefinition[];
 }
 
 export function buildOfficialPluginDefinitions(families: OfficialPluginFamilies): KernelPluginDefinition[] {
@@ -50,6 +51,7 @@ export function buildOfficialPluginDefinitions(families: OfficialPluginFamilies)
     ...(families.seamlessSwitch ?? []),
     ...(families.agentLifecycle ?? []),
     ...(families.desktopStream ?? []),
+    ...(families.promptPrediction ?? []),
   ];
   const seen = new Set<string>();
   for (const definition of definitions) {

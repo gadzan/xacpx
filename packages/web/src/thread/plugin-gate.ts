@@ -17,10 +17,12 @@ export const PLUGIN_ID = {
   remoteControl: "plugin-remote-control",
   usage: "plugin-usage",
   bots: "plugin-bots",
+  promptPrediction: "plugin-prompt-prediction",
 } as const;
 
 /**
- * The 11 Wave 4A domain ids, verbatim (kernel `OFFICIAL_DOMAIN_IDS`).
+ * The 12 official domain ids, verbatim (kernel `OFFICIAL_DOMAIN_IDS`:
+ * the 11 Wave 4A domains plus `plugin-prompt-prediction`, PRED-004).
  * Front-end gating keys on DOMAIN ids only since Wave 4A: the 33 fragment
  * ids they absorbed (plugin-git, plugin-collab-bus, …) no longer register,
  * so a fragment-keyed `.find(...).enabled !== false` check silently reads a
@@ -41,6 +43,7 @@ export const OFFICIAL_DOMAIN_PLUGIN_IDS: readonly string[] = [
   PLUGIN_ID.usage,
   PLUGIN_ID.scheduler,
   PLUGIN_ID.bots,
+  PLUGIN_ID.promptPrediction,
 ];
 
 /** Backend plugin id that owns the team surface (member tabs, worker flow, presets). */

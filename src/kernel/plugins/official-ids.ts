@@ -21,6 +21,9 @@ export const TEAM_REMOTE_PLUGIN_ID = "plugin-team-remote";
  */
 export const BOTS_PLUGIN_ID = "plugin-bots";
 
+/** PRED-004: the 12th independent official domain (no legacy fragments). */
+export const PROMPT_PREDICTION_PLUGIN_ID = "plugin-prompt-prediction";
+
 export const OFFICIAL_DOMAIN_IDS: readonly string[] = [
   FILES_PLUGIN_ID,
   TERMINAL_PLUGIN_ID,
@@ -33,6 +36,7 @@ export const OFFICIAL_DOMAIN_IDS: readonly string[] = [
   "plugin-usage",
   SCHEDULER_PLUGIN_ID,
   BOTS_PLUGIN_ID,
+  PROMPT_PREDICTION_PLUGIN_ID,
 ];
 
 /**
@@ -94,6 +98,7 @@ export const OFFICIAL_CAPABILITY_BLOCK_IDS: ReadonlySet<string> = new Set([
 
 /**
  * Every built-in capability domain protected from market install/uninstall
- * and persisting its enabled flag: the 11 Wave 4A domains.
+ * and persisting its enabled flag: the 11 Wave 4A domains plus
+ * `plugin-prompt-prediction` (PRED-004, 12th domain).
  */
 export const OFFICIAL_PLUGIN_IDS: ReadonlySet<string> = new Set(OFFICIAL_DOMAIN_IDS);

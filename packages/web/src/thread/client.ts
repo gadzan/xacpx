@@ -111,6 +111,7 @@ export const OFFICIAL_DOMAIN_IDS_FRONTEND: readonly string[] = [
   "plugin-usage",
   "plugin-scheduler",
   "plugin-bots",
+  "plugin-prompt-prediction",
 ];
 
 export function createWorkbench(options: CreateWorkbenchOptions = {}): ThreadClient & {

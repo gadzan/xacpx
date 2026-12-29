@@ -1,0 +1,639 @@
+import { describe, expect, it } from "bun:test";
+
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { promptPredictionGetRpc } from "@ganglion/xacpx-relay-protocol";
+
+import { bootXacpxKernel } from "../../../src/kernel/bootstrap";
+import type { SettingsStore } from "../../../src/kernel/plugins/settings-plugin";
+import {
+  promptPredictionPlugin,
+  type PredictionThreadSnapshot,
+} from "../../../src/kernel/plugins/prompt-prediction/prediction-plugin";
+import { engine } from "./wave3-helpers";
+
+// PRED-003 §2.2/2.3 (B2.1-B2.14, B3.2-B3.10): prediction gating, cache,
+// single-concurrency, stop ledger, retry discipline, breaker, ACP
+// fallback admission, hot-disable residue, and real-boot wiring.
+
+const KEY = "sk-PREDPLUGIN" + "31337";
+const INSTANCE = "i1";
+
+type Handler = (input: never) => Promise<unknown>;
+
+function captureCtx() {
+  const handlers = new Map<string, Handler>();
+  const cleanups: Array<() => void> = [];
+  const ctx = {
+    rpc: { register: (def: { name: string }, handler: Handler) => { handlers.set(def.name, handler); } },
+    effect: (fn: () => unknown) => {
+      const cleanup = fn();
+      if (typeof cleanup === "function") cleanups.push(cleanup as () => void);
+    },
+  };
+  return {
+    ctx,
+    handlers,
+    dispose: () => { for (const cleanup of cleanups.reverse()) cleanup(); },
+  };
+}
+
+function mapStore(seed: Record<string, unknown> = {}): SettingsStore & { data: Map<string, unknown> } {
+  const data = new Map<string, unknown>(Object.entries(seed));
+  return {
+    data,
+    async get(scope, instanceId, key) {
+      const prefix = `${scope}:${instanceId ?? ""}:`;
+      if (key !== undefined) return data.get(prefix + key) ?? null;
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of data) if (k.startsWith(prefix)) out[k.slice(prefix.length)] = v;
+      return out;
+    },
+    async update(scope, instanceId, key, value) {
+      data.set(`${scope}:${instanceId ?? ""}:${key}`, value);
+      return 1;
+    },
+  };
+}
+
+const ownSeed = {
+  [`instance:${INSTANCE}:promptPrediction.direct`]: {
+    enabled: true,
+    transport: "openai-chat",
+    baseUrl: "https://api.example.test",
+    model: "m1",
+    apiKey: KEY,
+  },
+};
+
+function baseSnapshot(over: Partial<PredictionThreadSnapshot> = {}): PredictionThreadSnapshot {
+  return {
+    threadId: "t1",
+    kind: "session",
+    archived: false,
+    workspaceId: "ws1",
+    workspacePath: "/tmp/ws",
+    revision: 20,
+    clearEpoch: 0,
+    agent: "codex",
+    hasPendingTurn: false,
+    materialSeq: 10,
+    messages: [
+      { role: "user", text: "fix the parser" },
+      { role: "assistant", text: "Parser fixed and tests pass." },
+    ],
+    ...over,
+  };
+}
+
+interface Deferred<T> { promise: Promise<T>; resolve: (v: T) => void; reject: (e: unknown) => void }
+function deferred<T>(): Deferred<T> {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+}
+const textResponse = (text: string) => jsonResponse({ choices: [{ message: { content: text } }] });
+
+type FetchStep = Response | Deferred<Response>;
+
+function mount(opts: {
+  snapshots?: Map<string, PredictionThreadSnapshot>;
+  steps?: FetchStep[];
+  seed?: Record<string, unknown>;
+  acpReviewer?: { review: (prompt: string, signal: AbortSignal) => Promise<string> };
+  probe?: (config: never) => Promise<string>;
+  fallbackFetch?: () => Response;
+  sleepImpl?: (ms: number) => Promise<void>;
+} = {}) {
+  const { ctx, handlers, dispose } = captureCtx();
+  const snapshots = opts.snapshots ?? new Map([["t1", baseSnapshot()]]);
+  const store = mapStore({ ...ownSeed, ...(opts.seed ?? {}) });
+  const steps = [...(opts.steps ?? [])];
+  const calls: Array<{ url: string; body: string }> = [];
+  const sleeps: number[] = [];
+  let nowMs = 1_000_000;
+  const fetchFn = async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    calls.push({ url: String(url), body: String(init?.body ?? "") });
+    const step = steps.shift();
+    if (step === undefined) return opts.fallbackFetch?.() ?? textResponse("next step");
+    if (step instanceof Promise) return step;
+    if ("promise" in step && step.promise instanceof Promise) return step.promise;
+    return step;
+  };
+  promptPredictionPlugin(ctx as never, {
+    store,
+    readThread: (threadId: string) => snapshots.get(threadId),
+    localInstanceId: INSTANCE,
+    ...(opts.acpReviewer ? { acpReviewer: opts.acpReviewer } : {}),
+    ...(opts.probe ? { probe: opts.probe as never } : {}),
+    deps: {
+      fetchFn: fetchFn as never,
+      sleep: opts.sleepImpl ?? (async (ms: number) => { sleeps.push(ms); if (ms >= 12_000) await new Promise<void>(() => {}); }),
+      now: () => nowMs,
+    },
+  });
+  return {
+    store,
+    snapshots,
+    calls,
+    sleeps,
+    dispose,
+    advanceNow: (ms: number) => { nowMs += ms; },
+    get: handlers.get("plugin.prompt_prediction.get")!,
+    cancel: handlers.get("plugin.prompt_prediction.cancel")!,
+    dismiss: handlers.get("plugin.prompt_prediction.dismiss")!,
+    probeHandler: handlers.get("plugin.prompt_prediction.probe"),
+    handlers,
+  };
+}
+
+const getInput = (over: Record<string, unknown> = {}): never => ({
+  instanceId: INSTANCE,
+  threadId: "t1",
+  revision: 20,
+  clearEpoch: 0,
+  agent: "codex",
+  ...over,
+} as never);
+
+type GetResult = { prediction: string | null; revision: number; retryable?: boolean };
+const callGet = async (m: ReturnType<typeof mount>, over: Record<string, unknown> = {}): Promise<GetResult> =>
+  m.get(getInput(over)) as Promise<GetResult>;
+
+describe("prediction get: schema boundary (B2.1)", () => {
+  it("relay schema rejects missing/invalid fields and unknown keys before the handler", () => {
+    expect(() => promptPredictionGetRpc.input.parse({ threadId: "t", revision: 1, clearEpoch: 0, agent: "a" })).not.toThrow();
+    expect(() => promptPredictionGetRpc.input.parse({ revision: 1, clearEpoch: 0, agent: "a" })).toThrow();
+    expect(() => promptPredictionGetRpc.input.parse({ threadId: "t", revision: -1, clearEpoch: 0, agent: "a" })).toThrow();
+    expect(() => promptPredictionGetRpc.input.parse({ threadId: "t", revision: 1.5, clearEpoch: 0, agent: "a" })).toThrow();
+    expect(() => promptPredictionGetRpc.input.parse({ threadId: "t", revision: 1, clearEpoch: 0, agent: "a", bogus: 1 })).toThrow();
+    expect(() => promptPredictionGetRpc.input.parse({ threadId: "t", revision: 1, clearEpoch: 0, agent: "a", cacheOnly: "yes" })).toThrow();
+  });
+
+  it("foreign instanceId is rejected by assertLocalInstance (B2.2)", async () => {
+    const m = mount();
+    await expect(callGet(m, { instanceId: "someone-else" })).rejects.toMatchObject({ code: "instance-mismatch" });
+    expect(m.calls).toHaveLength(0);
+  });
+});
+
+describe("prediction get: row gates (B2.3-B2.5)", () => {
+  const nullCases: Array<[string, (snap: PredictionThreadSnapshot) => PredictionThreadSnapshot, Record<string, unknown>]> = [
+    ["revision drift", (s) => ({ ...s, revision: 21 }), {}],
+    ["clearEpoch drift", (s) => ({ ...s, clearEpoch: 1 }), {}],
+    ["agent drift", (s) => ({ ...s, agent: "claude" }), {}],
+    ["workspace drift via input", (s) => s, { workspaceId: "ws-other" }],
+    ["archived", (s) => ({ ...s, archived: true }), {}],
+    ["group kind excluded", (s) => ({ ...s, kind: "group" }), {}],
+    ["topic kind excluded", (s) => ({ ...s, kind: "topic" }), {}],
+    ["team-internal usage excluded", (s) => ({ ...s, usage: "team-internal" }), {}],
+    ["remote execution excluded", (s) => ({ ...s, executionInstanceId: "other-instance" }), {}],
+    ["tail is user", (s) => ({ ...s, messages: [...s.messages, { role: "user", text: "again?" }] }), {}],
+    ["no agent on row", (s) => ({ ...s, agent: undefined }), {}],
+  ];
+  for (const [name, mutate, over] of nullCases) {
+    it(`${name} -> null with zero model calls`, async () => {
+      const m = mount({ snapshots: new Map([["t1", mutate(baseSnapshot())]]) });
+      expect(await callGet(m, over)).toEqual({ prediction: null, revision: 20 });
+      expect(m.calls).toHaveLength(0);
+    });
+  }
+
+  it("missing thread -> null, zero calls", async () => {
+    const m = mount({ snapshots: new Map() });
+    expect(await callGet(m)).toEqual({ prediction: null, revision: 20 });
+    expect(m.calls).toHaveLength(0);
+  });
+
+  it("pending turn -> null + retryable, zero calls (B2.10)", async () => {
+    const m = mount({ snapshots: new Map([["t1", baseSnapshot({ hasPendingTurn: true })]]) });
+    expect(await callGet(m)).toEqual({ prediction: null, revision: 20, retryable: true });
+    expect(m.calls).toHaveLength(0);
+  });
+
+  it("general.enabled=false -> null, zero calls", async () => {
+    const m = mount({ seed: { [`instance:${INSTANCE}:promptPrediction.general`]: { enabled: false } } });
+    expect(await callGet(m)).toEqual({ prediction: null, revision: 20 });
+    expect(m.calls).toHaveLength(0);
+  });
+});
+
+describe("prediction get: happy path, cache, dedupe (B2.6-B2.9)", () => {
+  it("generates once; repeat and cacheOnly reads serve cache without paying", async () => {
+    const m = mount({ steps: [textResponse("Ship it")] });
+    expect(await callGet(m)).toEqual({ prediction: "Ship it", revision: 20 });
+    expect(m.calls).toHaveLength(1);
+    // Wire pins: prediction budget and reasoning disabled.
+    const body = JSON.parse(m.calls[0]!.body) as Record<string, unknown>;
+    expect(body.max_tokens).toBe(96);
+    expect(body.temperature).toBe(0);
+    expect(body.reasoning_effort).toBe("minimal");
+    expect(m.calls[0]!.body).not.toContain(KEY);
+    expect(await callGet(m)).toEqual({ prediction: "Ship it", revision: 20 });
+    expect(await callGet(m, { cacheOnly: true })).toEqual({ prediction: "Ship it", revision: 20 });
+    expect(m.calls).toHaveLength(1);
+  });
+
+  it("cacheOnly miss returns null immediately and does not create a generation", async () => {
+    const m = mount({ steps: [textResponse("later")] });
+    expect(await callGet(m, { cacheOnly: true })).toEqual({ prediction: null, revision: 20 });
+    expect(m.calls).toHaveLength(0);
+    expect(await callGet(m)).toEqual({ prediction: "later", revision: 20 });
+    expect(m.calls).toHaveLength(1);
+  });
+
+  it("concurrent same-fingerprint gets share one in-flight promise (model called once)", async () => {
+    const gate = deferred<Response>();
+    const m = mount({ steps: [gate] });
+    const first = callGet(m);
+    const second = callGet(m);
+    gate.resolve(textResponse("shared"));
+    expect(await first).toEqual({ prediction: "shared", revision: 20 });
+    expect(await second).toEqual({ prediction: "shared", revision: 20 });
+    expect(m.calls).toHaveLength(1);
+  });
+
+  it("old-revision query never returns a newer cached prediction", async () => {
+    const m = mount({ steps: [textResponse("rev20")] });
+    await callGet(m);
+    // Row still at rev20; a rev19 ask must not be served the rev20 cache.
+    m.snapshots.set("t1", baseSnapshot({ revision: 19 }));
+    expect(await callGet(m, { revision: 19, cacheOnly: true })).toEqual({ prediction: null, revision: 19 });
+    expect(m.calls).toHaveLength(1);
+  });
+
+  it("invalid model output is cleaned to null, paid once, and null is cached", async () => {
+    const m = mount({ steps: [textResponse("A\nB")] });
+    expect(await callGet(m)).toEqual({ prediction: null, revision: 20 });
+    expect(m.calls).toHaveLength(1);
+    expect(await callGet(m, { cacheOnly: true })).toEqual({ prediction: null, revision: 20 });
+    expect(m.calls).toHaveLength(1);
+  });
+});
+
+describe("prediction get: single-concurrency gate (B3.6, Lead fast-return)", () => {
+  it("different thread while busy -> immediate null+retryable, no queue, no second fetch", async () => {
+    const gate = deferred<Response>();
+    const snapshots = new Map([
+      ["t1", baseSnapshot()],
+      ["t2", baseSnapshot({ threadId: "t2" })],
+    ]);
+    const m = mount({ snapshots, steps: [gate, textResponse("t2 later")] });
+    const first = callGet(m);
+    const busy = await callGet(m, { threadId: "t2" });
+    expect(busy).toEqual({ prediction: null, revision: 20, retryable: true });
+    gate.resolve(textResponse("t1 done"));
+    expect(await first).toEqual({ prediction: "t1 done", revision: 20 });
+    expect(m.calls).toHaveLength(1);
+    // After settle the second thread may generate.
+    expect(await callGet(m, { threadId: "t2" })).toEqual({ prediction: "t2 later", revision: 20 });
+    expect(m.calls).toHaveLength(2);
+  });
+});
+
+describe("prediction stop ledger (B2.12)", () => {
+  it("cancel(rev) blocks that revision forever; newer revision unaffected; monotonic", async () => {
+    const m = mount({ steps: [textResponse("rev21")] });
+    await m.cancel(getInput());
+    expect(await callGet(m)).toEqual({ prediction: null, revision: 20 });
+    expect(m.calls).toHaveLength(0);
+    // Lower cancel never lowers the watermark.
+    await m.cancel(getInput({ revision: 19 }));
+    expect(await callGet(m)).toEqual({ prediction: null, revision: 20 });
+    // Next real turn (rev21) generates.
+    m.snapshots.set("t1", baseSnapshot({ revision: 21 }));
+    expect(await callGet(m, { revision: 21 })).toEqual({ prediction: "rev21", revision: 21 });
+    expect(m.calls).toHaveLength(1);
+  });
+
+  it("dismiss raises the same watermark", async () => {
+    const m = mount();
+    await m.dismiss(getInput());
+    expect(await callGet(m)).toEqual({ prediction: null, revision: 20 });
+    expect(m.calls).toHaveLength(0);
+  });
+
+  it("cancel during flight discards the late result", async () => {
+    const gate = deferred<Response>();
+    const m = mount({ steps: [gate] });
+    const pending = callGet(m);
+    await m.cancel(getInput());
+    gate.resolve(textResponse("too late"));
+    expect(await pending).toEqual({ prediction: null, revision: 20 });
+  });
+
+  it("cancel on thread A does not affect thread B", async () => {
+    const snapshots = new Map([["t1", baseSnapshot()], ["t2", baseSnapshot({ threadId: "t2" })]]);
+    const m = mount({ snapshots, steps: [textResponse("b")] });
+    await m.cancel(getInput());
+    expect(await callGet(m, { threadId: "t2" })).toEqual({ prediction: "b", revision: 20 });
+  });
+});
+
+describe("prediction transport outcomes (B3.2-B3.5)", () => {
+  it("401/402/429: exactly one fetch, no retry timer, silent null", async () => {
+    for (const status of [401, 402, 429]) {
+      const m = mount({ steps: [jsonResponse({ error: "x" }, status)] });
+      expect(await callGet(m)).toEqual({ prediction: null, revision: 20 });
+      expect(m.calls).toHaveLength(1);
+      expect(m.sleeps.filter((ms) => ms === 1500)).toHaveLength(0);
+    }
+  });
+
+  it("5xx transient: one retry after 1500ms, then success", async () => {
+    const m = mount({ steps: [jsonResponse({}, 503), textResponse("retried")] });
+    expect(await callGet(m)).toEqual({ prediction: "retried", revision: 20 });
+    expect(m.calls).toHaveLength(2);
+    expect(m.sleeps.filter((ms) => ms === 1500)).toHaveLength(1);
+  });
+
+  it("5xx twice -> silent null after exactly two fetches", async () => {
+    const m = mount({ steps: [jsonResponse({}, 500), jsonResponse({}, 500)] });
+    expect(await callGet(m)).toEqual({ prediction: null, revision: 20 });
+    expect(m.calls).toHaveLength(2);
+  });
+
+  it("quota/auth breaker: opens after 3 consecutive failures, half-open trial after 60s", async () => {
+    const m = mount({
+      steps: [
+        jsonResponse({}, 401), jsonResponse({}, 429), jsonResponse({}, 402),
+        textResponse("recovered"),
+      ],
+    });
+    for (const threadId of ["t1", "t2", "t3"]) {
+      m.snapshots.set(threadId, baseSnapshot({ threadId }));
+      expect(await callGet(m, { threadId })).toEqual({ prediction: null, revision: 20 });
+    }
+    expect(m.calls).toHaveLength(3);
+    m.snapshots.set("t4", baseSnapshot({ threadId: "t4" }));
+    expect(await callGet(m, { threadId: "t4" })).toEqual({ prediction: null, revision: 20 });
+    expect(m.calls).toHaveLength(3); // breaker open: no fetch
+    m.advanceNow(61_000);
+    // t4's null is cached per fingerprint; the half-open trial uses t5.
+    m.snapshots.set("t5", baseSnapshot({ threadId: "t5" }));
+    expect(await callGet(m, { threadId: "t5" })).toEqual({ prediction: "recovered", revision: 20 });
+    expect(m.calls).toHaveLength(4);
+  });
+});
+
+describe("prediction drift rechecks (B2.11)", () => {
+  it("beforeDispatch: row drift between material build and dispatch prevents the fetch", async () => {
+    const snapshots = new Map([["t1", baseSnapshot()]]);
+    let reads = 0;
+    const counting = {
+      get: (id: string) => {
+        reads += 1;
+        const snap = snapshots.get(id);
+        // Reads: 1 handler gate, 2 generation material, 3 beforeDispatch.
+        return reads >= 3 && snap ? { ...snap, agent: "claude" } : snap;
+      },
+    };
+    const { ctx, handlers } = captureCtx();
+    let fetches = 0;
+    promptPredictionPlugin(ctx as never, {
+      store: mapStore(ownSeed),
+      readThread: counting.get,
+      localInstanceId: INSTANCE,
+      deps: {
+        fetchFn: (async () => { fetches += 1; return textResponse("x"); }) as never,
+        sleep: async (ms: number) => { if (ms >= 12_000) await new Promise<void>(() => {}); },
+      },
+    });
+    const result = await handlers.get("plugin.prompt_prediction.get")!(getInput()) as GetResult;
+    expect(result).toEqual({ prediction: null, revision: 20 });
+    expect(fetches).toBe(0);
+  });
+
+  it("final recheck: drift after a successful reply discards it", async () => {
+    const snapshots = new Map([["t1", baseSnapshot()]]);
+    const m = mount({
+      snapshots,
+      steps: [new Response(JSON.stringify({ choices: [{ message: { content: "late" } }] }), { status: 200 })],
+    });
+    // Flip the row agent inside the fetch: final recheck must reject.
+    const original = snapshots.get("t1")!;
+    const promise = callGet(m);
+    snapshots.set("t1", { ...original, agent: "claude" });
+    expect(await promise).toEqual({ prediction: null, revision: 20 });
+  });
+});
+
+describe("prediction ACP fallback admission (B3.7)", () => {
+  const fallbackOn = { [`instance:${INSTANCE}:promptPrediction.general`]: { enabled: true, fallbackToAcp: true, allowLoopbackHttp: false } };
+
+  it("default off: direct 401 -> null, ACP never called", async () => {
+    let acpCalls = 0;
+    const m = mount({
+      steps: [jsonResponse({}, 401)],
+      acpReviewer: { review: async () => { acpCalls += 1; return "acp"; } },
+    });
+    expect(await callGet(m)).toEqual({ prediction: null, revision: 20 });
+    expect(acpCalls).toBe(0);
+  });
+
+  it("on + direct 401 -> exactly one ACP call carrying the prediction prompt", async () => {
+    const prompts: string[] = [];
+    const m = mount({
+      seed: fallbackOn,
+      steps: [jsonResponse({}, 401)],
+      acpReviewer: { review: async (prompt: string) => { prompts.push(prompt); return "ACP suggestion"; } },
+    });
+    expect(await callGet(m)).toEqual({ prediction: "ACP suggestion", revision: 20 });
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain("<recent_conversation>");
+    expect(prompts[0]).not.toContain(KEY);
+  });
+
+  it("on + transient 5xx (after retry) -> no ACP downgrade", async () => {
+    let acpCalls = 0;
+    const m = mount({
+      seed: fallbackOn,
+      steps: [jsonResponse({}, 503), jsonResponse({}, 503)],
+      acpReviewer: { review: async () => { acpCalls += 1; return "acp"; } },
+    });
+    expect(await callGet(m)).toEqual({ prediction: null, revision: 20 });
+    expect(m.calls).toHaveLength(2);
+    expect(acpCalls).toBe(0);
+  });
+
+  it("on + no direct config -> ACP once; ACP failure -> silent null", async () => {
+    const prompts: string[] = [];
+    const noDirect = mount({
+      seed: { ...fallbackOn, [`instance:${INSTANCE}:promptPrediction.direct`]: { enabled: false } },
+      acpReviewer: { review: async (prompt: string) => { prompts.push(prompt); throw new Error("acp down"); } },
+    });
+    expect(await callGet(noDirect)).toEqual({ prediction: null, revision: 20 });
+    expect(prompts).toHaveLength(1);
+    expect(noDirect.calls).toHaveLength(0);
+  });
+});
+
+describe("prediction probe registration + dispose (B2.14, B3.9-B3.10 component level)", () => {
+  it("no probe capability -> probe RPC absent; with capability -> four-state only", async () => {
+    const without = mount();
+    expect(without.probeHandler).toBeUndefined();
+    const seen: unknown[] = [];
+    const withProbe = mount({
+      probe: (async (config: unknown) => { seen.push(config); return "ok"; }) as never,
+    });
+    expect(withProbe.probeHandler).toBeDefined();
+    const result = await withProbe.probeHandler!({ instanceId: INSTANCE } as never) as { outcome: string };
+    expect(result).toEqual({ outcome: "ok" });
+    expect(JSON.stringify(result)).not.toContain(KEY);
+    expect(seen[0]).toMatchObject({ model: "m1", apiKey: KEY });
+  });
+
+  it("probe with no runnable config -> model_unavailable without probing", async () => {
+    let probes = 0;
+    const m = mount({
+      seed: { [`instance:${INSTANCE}:promptPrediction.direct`]: { enabled: false } },
+      probe: (async () => { probes += 1; return "ok"; }) as never,
+    });
+    const result = await m.probeHandler!({ instanceId: INSTANCE } as never) as { outcome: string };
+    expect(result).toEqual({ outcome: "model_unavailable" });
+    expect(probes).toBe(0);
+  });
+
+  it("dispose mid-flight: late result discarded, later gets stay null with no new fetch", async () => {
+    const gate = deferred<Response>();
+    const m = mount({ steps: [gate] });
+    const pending = callGet(m);
+    for (let i = 0; i < 200 && m.calls.length === 0; i += 1) await Bun.sleep(1);
+    expect(m.calls).toHaveLength(1);
+    m.dispose();
+    gate.resolve(textResponse("zombie"));
+    expect(await pending).toEqual({ prediction: null, revision: 20 });
+    expect(await callGet(m)).toEqual({ prediction: null, revision: 20 });
+    expect(m.calls).toHaveLength(1);
+  });
+});
+
+describe("prediction real boot wiring (B3.10)", () => {
+  async function bootPrediction(extra: Record<string, unknown> = {}) {
+    const root = mkdtempSync(join(tmpdir(), "xacpx-pred004-"));
+    const fetchBodies: string[] = [];
+    const kernel = await bootXacpxKernel({
+      instanceId: "pred-local",
+      stateDir: root,
+      dbPath: ":memory:",
+      workspaces: [{ name: "home", cwd: root }],
+      runtime: {
+        createEngine: () => engine(async (_input, emit) => {
+          emit({ type: "prompt.segment", text: "Implemented the parser." });
+          return { text: "Implemented the parser." };
+        }),
+      } as never,
+      scheduler: { intervalMs: 5 },
+      schedulerPlugin: false,
+      autoUpdate: false,
+      webShellPlugin: false,
+      mcpPlugin: false,
+      promptPrediction: {
+        deps: {
+          fetchFn: (async (_url: string, init?: RequestInit) => {
+            fetchBodies.push(String(init?.body ?? ""));
+            return textResponse("Add a regression test for it");
+          }) as never,
+        },
+      },
+      ...extra,
+    });
+    return { kernel, root, fetchBodies };
+  }
+
+  it("default boot: 12th domain enabled with 3 RPCs; probe capability-gated; hot-disable reclaims; market refuses uninstall", async () => {
+    const { kernel, root } = await bootPrediction();
+    try {
+      const names = kernel.rpc.listManifest().map((entry) => entry.name);
+      expect(names).toContain("plugin.prompt_prediction.get");
+      expect(names).toContain("plugin.prompt_prediction.cancel");
+      expect(names).toContain("plugin.prompt_prediction.dismiss");
+      expect(names).not.toContain("plugin.prompt_prediction.probe");
+      const listed = await kernel.rpc.dispatch("plugins.list", {}) as { plugins: Array<{ id: string; enabled: boolean }> };
+      expect(listed.plugins.find((p) => p.id === "plugin-prompt-prediction")?.enabled).toBe(true);
+      // Market protection: official domains cannot be uninstalled.
+      await expect(kernel.rpc.dispatch("plugin.market.uninstall", {
+        instanceId: "pred-local", pluginId: "plugin-prompt-prediction",
+      })).rejects.toMatchObject({ code: "builtin-plugin-protected" });
+      // Hot-disable: RPCs vanish from the manifest.
+      await kernel.rpc.dispatch("plugins.set", { pluginId: "plugin-prompt-prediction", enabled: false });
+      const after = kernel.rpc.listManifest().map((entry) => entry.name);
+      expect(after).not.toContain("plugin.prompt_prediction.get");
+      await expect(kernel.rpc.dispatch("plugin.prompt_prediction.get", {
+        instanceId: "pred-local", threadId: "t", revision: 1, clearEpoch: 0, agent: "codex",
+      })).rejects.toThrow();
+      // Re-enable restores registration cleanly.
+      await kernel.rpc.dispatch("plugins.set", { pluginId: "plugin-prompt-prediction", enabled: true });
+      expect(kernel.rpc.listManifest().map((entry) => entry.name)).toContain("plugin.prompt_prediction.get");
+    } finally {
+      await kernel.stop().catch(() => {});
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("promptPredictionProbe:true registers the probe RPC", async () => {
+    const { kernel, root } = await bootPrediction({ promptPredictionProbe: true });
+    try {
+      expect(kernel.rpc.listManifest().map((entry) => entry.name)).toContain("plugin.prompt_prediction.probe");
+    } finally {
+      await kernel.stop().catch(() => {});
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("end-to-end on a real thread row: settings redaction + generation over seeded timeline", async () => {
+    const { kernel, root, fetchBodies } = await bootPrediction();
+    try {
+      await kernel.rpc.dispatch("settings.update", {
+        scope: "instance", instanceId: "pred-local", key: "promptPrediction.direct",
+        value: { enabled: true, transport: "openai-chat", baseUrl: "https://api.example.test", model: "m1", apiKey: KEY },
+      });
+      const view = await kernel.rpc.dispatch("settings.get", {
+        scope: "instance", instanceId: "pred-local", key: "promptPrediction.direct",
+      }) as { value: unknown };
+      expect(JSON.stringify(view)).not.toContain(KEY);
+      expect(view.value).toMatchObject({ hasApiKey: true, model: "m1" });
+
+      const created = await kernel.rpc.dispatch("threads.create", {
+        instanceId: "pred-local", kind: "direct", agent: "codex", title: "Parser work",
+      }) as { thread: { id: string } };
+      const threadId = created.thread.id;
+      const sent = await kernel.rpc.dispatch("turns.send", {
+        instanceId: "pred-local", threadId, text: "fix the parser", requestId: "pred-004-turn",
+      }) as { turn: { id: string } };
+      for (let i = 0; i < 400; i += 1) {
+        const run = await kernel.rpc.dispatch("turns.runs.get", {
+          instanceId: "pred-local", threadId, runId: sent.turn.id,
+        }) as { turn: { state: string } };
+        if (run.turn.state === "terminal") break;
+        if (i === 399) throw new Error("turn did not reach terminal");
+        await Bun.sleep(10);
+      }
+      const got = await kernel.rpc.dispatch("threads.get", { instanceId: "pred-local", threadId }) as {
+        thread: { revision: number; clearEpoch: number; workspaceId: string };
+      };
+      const result = await kernel.rpc.dispatch("plugin.prompt_prediction.get", {
+        instanceId: "pred-local",
+        threadId,
+        revision: got.thread.revision,
+        clearEpoch: got.thread.clearEpoch,
+        agent: "codex",
+        workspaceId: got.thread.workspaceId,
+      }) as { prediction: string | null };
+      expect(result.prediction).toBe("Add a regression test for it");
+      expect(fetchBodies).toHaveLength(1);
+      expect(fetchBodies[0]).toContain("Implemented the parser.");
+      expect(fetchBodies[0]).not.toContain(KEY);
+    } finally {
+      await kernel.stop().catch(() => {});
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

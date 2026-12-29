@@ -17,8 +17,11 @@ import {
   OFFICIAL_DOMAIN_IDS,
 } from "../../../src/kernel/plugins/official-ids.js";
 
-const EXPECTED_217 = JSON.parse(
-  readFileSync(new URL("./fixtures/wave4a-rpc-names-217.json", import.meta.url), "utf8"),
+// PRED-004: additive snapshot evolution 217 -> 220 (the three
+// `plugin.prompt_prediction.*` generation RPCs of the 12th domain;
+// the capability-gated probe stays out of the default snapshot).
+const EXPECTED_220 = JSON.parse(
+  readFileSync(new URL("./fixtures/wave4a-rpc-names-220.json", import.meta.url), "utf8"),
 ) as string[];
 
 let roots: string[] = [];
@@ -63,11 +66,11 @@ function sha256(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-test("G-S6 217 snapshot: default assembly exposes exactly the pre-Wave-4A RPC name set", async () => {
-  const root = mkdtempSync(join(tmpdir(), "xacpx-wave4a-217-"));
+test("G-S6 220 snapshot: default assembly exposes exactly the pre-Wave-4A RPC name set plus prompt prediction", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-wave4a-220-"));
   const kernel = await bootFull(root);
   const names = kernel.rpc.listManifest().map((entry) => entry.name).sort();
-  expect(names).toEqual([...EXPECTED_217].sort());
+  expect(names).toEqual([...EXPECTED_220].sort());
   const listed = await kernel.rpc.dispatch("plugins.list", {}) as {
     plugins: Array<{ id: string; enabled: boolean }>;
   };

@@ -358,6 +358,7 @@ export const XACPX_OFFICIAL_DOMAIN_IDS: readonly string[] = [
   "plugin-usage",
   "plugin-scheduler",
   "plugin-bots",
+  "plugin-prompt-prediction",
 ];
 
 export interface XacpxWorkbenchOptions extends XacpxClientOptions {
@@ -415,7 +416,7 @@ export interface XacpxWorkbench {
  * plugin.bot_caps.*, ...). Kernel-integrated plugins (plugin.market.*,
  * plugin.mcp.*, plugin.web_shell.*, plugin.commands.*) are NOT capability
  * domains and stay transparent. Coverage is locked by test against
- * RPC_OWNERS + the official 217-name snapshot. */
+ * RPC_OWNERS + the official 220-name snapshot. */
 const DOMAIN_RPC_PREFIXES: ReadonlyArray<readonly [string, string]> = [
   ["terminal.", "plugin-terminal"],
   ["files.", "plugin-files"],
@@ -448,6 +449,7 @@ const DOMAIN_RPC_PREFIXES: ReadonlyArray<readonly [string, string]> = [
   ["plugin.scheduler.", "plugin-scheduler"],
   ["plugin.agent_lifecycle.", "plugin-bots"],
   ["plugin.native_sessions.", "plugin-bots"],
+  ["plugin.prompt_prediction.", "plugin-prompt-prediction"],
 ];
 
 export function createWorkbench(options: XacpxWorkbenchOptions = {}): XacpxWorkbench {

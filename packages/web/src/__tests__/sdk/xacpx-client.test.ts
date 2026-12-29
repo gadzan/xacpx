@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createWorkbench, createXacpxClient, describeXacpxError, XACPX_OFFICIAL_DOMAIN_IDS, XacpxRpcError } from "../../sdk/xacpx-client";
 import { RPC_OWNERS } from "../../../../../src/kernel/rpc-owners";
-import rpcNames217 from "../../../../../tests/unit/kernel/fixtures/wave4a-rpc-names-217.json";
+import rpcNames220 from "../../../../../tests/unit/kernel/fixtures/wave4a-rpc-names-220.json";
 
 type Call = { url: string; init?: RequestInit };
 
@@ -363,7 +363,7 @@ describe("createWorkbench relay sampling and gate coverage (DEV-022 SDK review)"
     wb.dispose();
   });
 
-  it("locks gate coverage to RPC_OWNERS plus the official 217 snapshot (②)", async () => {
+  it("locks gate coverage to RPC_OWNERS plus the official 220 snapshot (②)", async () => {
     // Extension prefix -> owning domain, from domains.ts fragment rpcPrefixes.
     // plugin.market / plugin.mcp / plugin.web_shell / plugin.commands are
     // kernel-integrated plugins, not capability domains: transparent here.
@@ -383,6 +383,7 @@ describe("createWorkbench relay sampling and gate coverage (DEV-022 SDK review)"
       "plugin.memory.": "plugin-bots",
       "plugin.native_sessions.": "plugin-bots",
       "plugin.persona_bot.": "plugin-bots",
+      "plugin.prompt_prediction.": "plugin-prompt-prediction",
       "plugin.remote_ctrl.": "plugin-remote-control",
       "plugin.run-receipts.": "plugin-usage",
       "plugin.scheduler.": "plugin-scheduler",
@@ -408,8 +409,8 @@ describe("createWorkbench relay sampling and gate coverage (DEV-022 SDK review)"
       "POST /api/rpc": ({ init }) => ({ ok: true, data: { name: (JSON.parse(String(init?.body)) as { name: string }).name } }),
     });
     const shell = createWorkbench({ fetch, plugins: [] });
-    const names = rpcNames217 as string[];
-    expect(names).toHaveLength(217);
+    const names = rpcNames220 as string[];
+    expect(names).toHaveLength(220);
     const blocked: string[] = [];
     for (const name of names) {
       try {
