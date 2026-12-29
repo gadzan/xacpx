@@ -641,6 +641,82 @@ describe("prediction R3 cache material fencing", () => {
   });
 });
 
+describe("prediction R4 join recheck fencing", () => {
+  it("cache-hit final recheck: material advanced after entry read -> retryable + eviction", async () => {
+    // Reader advances material only on the cache-hit FINAL recheck:
+    // reads 1..N for the seeding generation (gate/material/
+    // beforeDispatch/final) all see seq 10; once flipped, the entry
+    // snapshot of the second get still reads seq 10 (cache hit) while
+    // its final recheck (`again`) reads seq 11. R3 compared the cached
+    // fingerprint against the entry-time fp (always equal) and replayed
+    // the stale prediction; R4 must compare against `again`.
+    const snapshots = new Map([["t1", baseSnapshot()]]);
+    // `readsSinceArm`: 0 = entry read (seq 10, cache hit), 1 = final
+    // recheck (`again`, seq 11), >=2 = stays at 11 until disarmed.
+    let readsSinceArm = -1;
+    const reader = (id: string) => {
+      const snap = snapshots.get(id);
+      if (readsSinceArm >= 0) {
+        readsSinceArm += 1;
+        if (readsSinceArm >= 2 && snap) return { ...snap, materialSeq: snap.materialSeq + 1 };
+      }
+      return snap;
+    };
+    const { ctx, handlers } = captureCtx();
+    let fetches = 0;
+    promptPredictionPlugin(ctx as never, {
+      store: mapStore(ownSeed),
+      readThread: reader,
+      localInstanceId: INSTANCE,
+      deps: {
+        fetchFn: (async () => { fetches += 1; return textResponse(fetches === 1 ? "cached-one" : "fresh-two"); }) as never,
+        sleep: async (ms: number) => { if (ms >= 12_000) await new Promise<void>(() => {}); },
+      },
+    });
+    const get = handlers.get("plugin.prompt_prediction.get")!;
+    expect(await get(getInput()) as GetResult).toEqual({ prediction: "cached-one", revision: 20 });
+    expect(fetches).toBe(1);
+    // Arm: the second get's entry read still sees seq 10 (cache hit);
+    // only its final recheck read advances to seq 11.
+    readsSinceArm = 0;
+    const hit = await get(getInput()) as GetResult;
+    expect(hit).toEqual({ prediction: null, revision: 20, retryable: true });
+    expect(fetches).toBe(1);
+    // Evicted: with material stable again the next get regenerates.
+    readsSinceArm = -1;
+    const againGets = await get(getInput()) as GetResult;
+    expect(againGets).toEqual({ prediction: "fresh-two", revision: 20 });
+    expect(fetches).toBe(2);
+  });
+
+  it("inFlight join final recheck: material advanced after join -> retryable, never stale", async () => {
+    // The first caller owns the generation; its own final recheck is
+    // not under test here — the joiner must perform its OWN recheck
+    // after awaiting the shared promise. To isolate the join path we
+    // advance material only after the underlying fetch has resolved
+    // (so the generation can finish from the first caller's snapshot)
+    // but before the joiner resumes: the joiner's post-await read then
+    // sees the newer material and must fence to retryable.
+    const gate = deferred<Response>();
+    const m = mount({ steps: [gate] });
+    const first = callGet(m);
+    // Let the first caller reach the fetch (beforeDispatch read done).
+    for (let i = 0; i < 200 && m.calls.length === 0; i += 1) await Bun.sleep(1);
+    expect(m.calls).toHaveLength(1);
+    const joined = callGet(m);
+    gate.resolve(textResponse("joined"));
+    // Advance material the moment the fetch resolves, racing the
+    // joiner's continuation: either outcome (owner fences too, or the
+    // joiner fences on its own recheck) must never yield stale text to
+    // the joiner without a recheck — assert retryable specifically.
+    const original = m.snapshots.get("t1")!;
+    m.snapshots.set("t1", { ...original, materialSeq: original.materialSeq + 1 });
+    const [firstResult, joinedResult] = await Promise.all([first, joined]);
+    void firstResult;
+    expect(joinedResult).toEqual({ prediction: null, revision: 20, retryable: true });
+  });
+});
+
 describe("prediction real boot wiring (B3.10)", () => {
   async function bootPrediction(extra: Record<string, unknown> = {}) {
     const root = mkdtempSync(join(tmpdir(), "xacpx-pred004-"));

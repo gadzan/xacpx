@@ -553,14 +553,29 @@ export const promptPredictionPlugin: KernelPlugin<PromptPredictionPluginOptions>
         if (cache.get(cacheKey) === cached) cache.delete(cacheKey);
         return { ...nullResult, retryable: true };
       }
-      if (materialDrifted(cached.fingerprint, fp)) return { ...nullResult, retryable: true };
+      // R4: compare the FINAL snapshot's material against the cached
+      // generation's fingerprint (the entry fp was built from the same
+      // snapshot, so comparing against it can never detect TOCTOU drift).
+      if (again === undefined || again.materialSeq !== cached.fingerprint.materialSeq) {
+        if (cache.get(cacheKey) === cached) cache.delete(cacheKey);
+        return { ...nullResult, retryable: true };
+      }
       return { prediction: value as string | null, revision: input.revision };
     }
     if (input.cacheOnly === true) return nullResult;
     if (inFlight) {
       if (fingerprintEquals(inFlight.fingerprint, fp)) {
-        const value = await inFlight.promise.catch(() => null);
+        const joined = inFlight;
+        const value = await joined.promise.catch(() => null);
+        // R4: seal the join TOCTOU window exactly like the cache-hit path.
+        if (disposed || ledger.isCancelled(instanceId, input.threadId, input.revision)) return nullResult;
+        const again = options.readThread(input.threadId);
+        admitSnapshot(again);
+        if (!rowMatches(again, fp)) return nullResult;
         if (value === MATERIAL_DRIFT) return { ...nullResult, retryable: true };
+        if (again === undefined || again.materialSeq !== joined.fingerprint.materialSeq) {
+          return { ...nullResult, retryable: true };
+        }
         return { prediction: value as string | null, revision: input.revision };
       }
       return { ...nullResult, retryable: true };
