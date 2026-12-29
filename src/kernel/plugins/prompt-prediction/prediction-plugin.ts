@@ -49,7 +49,9 @@ import {
   type PredictionMessageInput,
 } from "./prediction-context.js";
 import {
+  coreFingerprintEquals,
   fingerprintEquals,
+  materialDrifted,
   normalizeWorkspacePath,
   PredictionStopLedger,
   predictionThreadKey,
@@ -121,7 +123,13 @@ export type PredictionGenerationResult = string | null | typeof PREDICTION_MATER
 
 interface CacheEntry {
   fingerprint: PredictionFingerprint;
+  materialSeq: number;
   promise: Promise<PredictionGenerationResult>;
+}
+
+/** Cache key carries the material epoch (R3): later turns reuse the thread slot only by replacing the entry. */
+function predictionCacheKey(threadKey: string, materialSeq: number): string {
+  return `${threadKey}\u0000${materialSeq}`;
 }
 
 interface InFlight {
@@ -511,7 +519,9 @@ export const promptPredictionPlugin: KernelPlugin<PromptPredictionPluginOptions>
       workspaceId: input.workspaceId ?? snap.workspaceId,
       workspacePath: normalizeWorkspacePath(snap.workspacePath),
       agent: input.agent,
+      materialSeq: snap.materialSeq,
     };
+    const cacheKey = predictionCacheKey(predictionThreadKey(instanceId, input.threadId), snap.materialSeq);
     if (input.workspaceId !== undefined && input.workspaceId !== snap.workspaceId) return nullResult;
     if (!rowMatches(snap, fp)) {
       const pendingOnly = snap.revision === fp.revision
@@ -526,7 +536,10 @@ export const promptPredictionPlugin: KernelPlugin<PromptPredictionPluginOptions>
     // concurrent caller could slip its own generation in. The general
     // switch is re-read inside the generation (and on cache serves).
     const threadKey = predictionThreadKey(instanceId, input.threadId);
-    const cached = cache.get(threadKey);
+    // R3: cache is keyed by (thread, materialSeq). A stale-material
+    // entry never hits; the thread slot is replaced by the new entry
+    // below. Retryable material-drift results are never retained.
+    const cached = cache.get(cacheKey);
     if (cached && fingerprintEquals(cached.fingerprint, fp)) {
       const general = await readGeneral(instanceId);
       if (!general.enabled || disposed) return nullResult;
@@ -535,7 +548,12 @@ export const promptPredictionPlugin: KernelPlugin<PromptPredictionPluginOptions>
       const again = options.readThread(input.threadId);
       admitSnapshot(again);
       if (!rowMatches(again, fp)) return nullResult;
-      if (value === MATERIAL_DRIFT) return { ...nullResult, retryable: true };
+      if (value === MATERIAL_DRIFT) {
+        // Never retain a retryable result: evict so the next get regenerates.
+        if (cache.get(cacheKey) === cached) cache.delete(cacheKey);
+        return { ...nullResult, retryable: true };
+      }
+      if (materialDrifted(cached.fingerprint, fp)) return { ...nullResult, retryable: true };
       return { prediction: value as string | null, revision: input.revision };
     }
     if (input.cacheOnly === true) return nullResult;
@@ -550,22 +568,29 @@ export const promptPredictionPlugin: KernelPlugin<PromptPredictionPluginOptions>
     const controller = new AbortController();
     controllers.add(controller);
     const promise = runGeneration(fp, controller.signal);
-    const entry: CacheEntry = { fingerprint: fp, promise };
-    cache.set(threadKey, entry);
+    for (const [key, existing] of cache) {
+      if (key.startsWith(`${threadKey}\u0000`) && existing.materialSeq !== snap.materialSeq) cache.delete(key);
+    }
+    const entry: CacheEntry = { fingerprint: fp, materialSeq: snap.materialSeq, promise };
+    cache.set(cacheKey, entry);
     inFlight = { fingerprint: fp, threadKey, controller, promise };
-    const settle = (): void => {
+    const settle = (value?: PredictionGenerationResult): void => {
       controllers.delete(controller);
       if (inFlight?.promise === promise) inFlight = undefined;
+      // R3 deadlock fix: a retryable (material-drift) result must never
+      // remain cached — evict synchronously at settle so the next get
+      // (and cacheOnly after recovery) regenerates instead of replaying.
+      if (value === MATERIAL_DRIFT && cache.get(cacheKey) === entry) cache.delete(cacheKey);
     };
     try {
       const value = await promise;
-      settle();
+      settle(value);
       if (value === MATERIAL_DRIFT) return { ...nullResult, retryable: true };
       return { prediction: value as string | null, revision: input.revision };
     } catch {
       // Unexpected generation error: drop the cache entry so a later
       // controlled retry is possible; prediction failures stay silent.
-      if (cache.get(threadKey) === entry) cache.delete(threadKey);
+      if (cache.get(cacheKey) === entry) cache.delete(cacheKey);
       settle();
       return nullResult;
     }

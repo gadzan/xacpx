@@ -576,6 +576,71 @@ describe("prediction R2 gates (B-1/M-2/M-3/M-4)", () => {
   });
 });
 
+describe("prediction R3 cache material fencing", () => {
+  it("M-3 retryable is never cached: second get regenerates and cacheOnly then hits", async () => {
+    // First generation drifts material at beforeDispatch (reads 1 gate,
+    // 2 material, 3 beforeDispatch), so it must return retryable:true
+    // with zero fetch and leave nothing cached. Once material is stable
+    // the very next get must fetch for real.
+    const snapshots = new Map([["t1", baseSnapshot()]]);
+    let reads = 0;
+    let driftOnce = true;
+    const counting = {
+      get: (id: string) => {
+        reads += 1;
+        const snap = snapshots.get(id);
+        if (driftOnce && reads >= 3) {
+          driftOnce = false;
+          return snap ? { ...snap, materialSeq: snap.materialSeq + 1 } : snap;
+        }
+        return snap;
+      },
+    };
+    const { ctx, handlers } = captureCtx();
+    let fetches = 0;
+    promptPredictionPlugin(ctx as never, {
+      store: mapStore(ownSeed),
+      readThread: counting.get,
+      localInstanceId: INSTANCE,
+      deps: {
+        fetchFn: (async () => { fetches += 1; return textResponse("recovered prediction"); }) as never,
+        sleep: async (ms: number) => { if (ms >= 12_000) await new Promise<void>(() => {}); },
+      },
+    });
+    const get = handlers.get("plugin.prompt_prediction.get")!;
+    const first = await get(getInput()) as GetResult;
+    expect(first).toEqual({ prediction: null, revision: 20, retryable: true });
+    expect(fetches).toBe(0);
+    const second = await get(getInput()) as GetResult;
+    expect(second).toEqual({ prediction: "recovered prediction", revision: 20 });
+    expect(fetches).toBe(1);
+    const cached = await get(getInput({ cacheOnly: true })) as GetResult;
+    expect(cached).toEqual({ prediction: "recovered prediction", revision: 20 });
+    expect(fetches).toBe(1);
+  });
+
+  it("multi-turn same revision: advanced materialSeq never replays stale cache", async () => {
+    const m = mount({ steps: [textResponse("PRED-1"), textResponse("PRED-2")] });
+    expect(await callGet(m)).toEqual({ prediction: "PRED-1", revision: 20 });
+    expect(m.calls).toHaveLength(1);
+    // Same revision/clearEpoch/agent/workspace, next real turn advanced material.
+    m.snapshots.set("t1", baseSnapshot({
+      materialSeq: 25,
+      messages: [
+        { role: "user", text: "fix the parser" },
+        { role: "assistant", text: "Parser fixed." },
+        { role: "user", text: "now add tests" },
+        { role: "assistant", text: "Tests added and green." },
+      ],
+    }));
+    expect(await callGet(m)).toEqual({ prediction: "PRED-2", revision: 20 });
+    expect(m.calls).toHaveLength(2);
+    expect(m.calls[1]!.body).toContain("Tests added and green.");
+    expect(await callGet(m, { cacheOnly: true })).toEqual({ prediction: "PRED-2", revision: 20 });
+    expect(m.calls).toHaveLength(2);
+  });
+});
+
 describe("prediction real boot wiring (B3.10)", () => {
   async function bootPrediction(extra: Record<string, unknown> = {}) {
     const root = mkdtempSync(join(tmpdir(), "xacpx-pred004-"));
@@ -746,6 +811,113 @@ describe("prediction real boot wiring (B3.10)", () => {
       }) as { prediction: string | null };
       expect(recovered.prediction).toBe("SHOULD_NOT_HAPPEN");
       expect(fetchBodies).toHaveLength(1);
+    } finally {
+      releaseHang?.();
+      await kernel.stop().catch(() => {});
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("R3 real kernel: multi-turn same revision regenerates; cancel never replays stale cache", async () => {
+    const root = mkdtempSync(join(tmpdir(), "xacpx-pred004-r3-"));
+    const fetchBodies: string[] = [];
+    const replies = ["PRED-1", "PRED-2", "PRED-3"];
+    let hangNext = false;
+    let releaseHang: (() => void) | undefined;
+    const kernel = await bootXacpxKernel({
+      instanceId: "pred-local",
+      stateDir: root,
+      dbPath: ":memory:",
+      workspaces: [{ name: "home", cwd: root }],
+      runtime: {
+        createEngine: () => engine(async (input, emit) => {
+          const text = String(input.text ?? input.prompt ?? "");
+          emit({ type: "prompt.segment", text: `reply to: ${text}` });
+          if (hangNext) await new Promise<void>((resolve) => { releaseHang = resolve; });
+          return { text: `reply to: ${text}` };
+        }),
+      } as never,
+      scheduler: { intervalMs: 5 },
+      schedulerPlugin: false,
+      autoUpdate: false,
+      webShellPlugin: false,
+      mcpPlugin: false,
+      promptPrediction: {
+        deps: {
+          fetchFn: (async (_url: string, init?: RequestInit) => {
+            fetchBodies.push(String(init?.body ?? ""));
+            return textResponse(replies[fetchBodies.length - 1] ?? "PRED-X");
+          }) as never,
+        },
+      },
+    });
+    const waitTerminal = async (threadId: string, runId: string): Promise<void> => {
+      for (let i = 0; i < 400; i += 1) {
+        const run = await kernel.rpc.dispatch("turns.runs.get", {
+          instanceId: "pred-local", threadId, runId,
+        }) as { turn: { state: string } };
+        if (run.turn.state === "terminal") return;
+        if (i === 399) throw new Error("turn did not reach terminal");
+        await Bun.sleep(10);
+      }
+    };
+    const predict = async (threadId: string): Promise<{ prediction: string | null; revision: number }> => {
+      const got = await kernel.rpc.dispatch("threads.get", { instanceId: "pred-local", threadId }) as {
+        thread: { revision: number; clearEpoch: number; workspaceId: string };
+      };
+      return kernel.rpc.dispatch("plugin.prompt_prediction.get", {
+        instanceId: "pred-local", threadId,
+        revision: got.thread.revision, clearEpoch: got.thread.clearEpoch,
+        agent: "codex", workspaceId: got.thread.workspaceId,
+      }) as Promise<{ prediction: string | null; revision: number }>;
+    };
+    try {
+      await kernel.rpc.dispatch("settings.update", {
+        scope: "instance", instanceId: "pred-local", key: "promptPrediction.direct",
+        value: { enabled: true, transport: "openai-chat", baseUrl: "https://api.example.test", model: "m1", apiKey: KEY },
+      });
+      const created = await kernel.rpc.dispatch("threads.create", {
+        instanceId: "pred-local", kind: "direct", agent: "codex", title: "Multi-turn probe",
+      }) as { thread: { id: string } };
+      const threadId = created.thread.id;
+      const send = async (text: string, requestId: string): Promise<string> => {
+        const sent = await kernel.rpc.dispatch("turns.send", {
+          instanceId: "pred-local", threadId, text, requestId,
+        }) as { turn: { id: string } };
+        return sent.turn.id;
+      };
+      // Turn 1 completes -> PRED-1 (fetch=1).
+      await waitTerminal(threadId, await send("first question", "pred004-r3-t1"));
+      expect(await predict(threadId)).toMatchObject({ prediction: "PRED-1" });
+      expect(fetchBodies).toHaveLength(1);
+      // Turn 2 completes (revision may stay flat; materialSeq advances)
+      // -> must regenerate PRED-2 with Turn 2 content in the request.
+      await waitTerminal(threadId, await send("second question", "pred004-r3-t2"));
+      expect(await predict(threadId)).toMatchObject({ prediction: "PRED-2" });
+      expect(fetchBodies).toHaveLength(2);
+      expect(fetchBodies[1]).toContain("second question");
+      // Turn 3 is cancelled mid-flight -> get fences to null, no fetch.
+      hangNext = true;
+      const run3 = await send("third question", "pred004-r3-t3");
+      for (let i = 0; i < 400; i += 1) {
+        const timeline = await kernel.rpc.dispatch("threads.timeline.get", {
+          instanceId: "pred-local", threadId, limit: 50,
+        }) as { events: Array<{ payload?: { stream?: { type?: string } } }> };
+        if (timeline.events.some((e) => e.payload?.stream?.type === "prompt.segment" && String((e.payload.stream as { text?: string }).text ?? "").includes("third"))) break;
+        if (i === 399) throw new Error("third segment never landed");
+        await Bun.sleep(10);
+      }
+      await kernel.rpc.dispatch("turns.cancel", { instanceId: "pred-local", threadId, runId: run3 });
+      releaseHang?.();
+      hangNext = false;
+      await waitTerminal(threadId, run3);
+      expect(await predict(threadId)).toMatchObject({ prediction: null });
+      expect(fetchBodies).toHaveLength(2);
+      // Turn 4 completes -> fresh PRED-3, never the stale PRED-2/CACHED value.
+      await waitTerminal(threadId, await send("fourth question", "pred004-r3-t4"));
+      expect(await predict(threadId)).toMatchObject({ prediction: "PRED-3" });
+      expect(fetchBodies).toHaveLength(3);
+      expect(fetchBodies[2]).toContain("fourth question");
     } finally {
       releaseHang?.();
       await kernel.stop().catch(() => {});

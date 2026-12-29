@@ -23,6 +23,12 @@ export interface PredictionFingerprint {
   /** Normalized workspace path (M-2): path drift invalidates cache even when the id survives. */
   workspacePath?: string;
   agent: string;
+  /**
+   * Latest material sequence (event seq) the generation was built from
+   * (R3). Real threads keep `revision` flat across later turns, so the
+   * material sequence is the only fencing dimension that advances.
+   */
+  materialSeq?: number;
 }
 
 /** Normalize a workspace path for fingerprint comparison (separator + trailing slash insensitive). */
@@ -36,7 +42,8 @@ export function predictionThreadKey(instanceId: string, threadId: string): strin
   return `${instanceId}\u0000${threadId}`;
 }
 
-export function fingerprintEquals(a: PredictionFingerprint, b: PredictionFingerprint): boolean {
+/** Core (non-material) fingerprint equality: everything except `materialSeq`. */
+export function coreFingerprintEquals(a: PredictionFingerprint, b: PredictionFingerprint): boolean {
   return a.instanceId === b.instanceId
     && a.threadId === b.threadId
     && a.revision === b.revision
@@ -44,6 +51,25 @@ export function fingerprintEquals(a: PredictionFingerprint, b: PredictionFingerp
     && a.workspaceId === b.workspaceId
     && normalizeWorkspacePath(a.workspacePath) === normalizeWorkspacePath(b.workspacePath)
     && a.agent === b.agent;
+}
+
+/**
+ * Full fingerprint equality including material. When either side omits
+ * `materialSeq` the material dimension is treated as unspecified (legacy
+ * callers); once both sides carry it, drift is a miss.
+ */
+export function fingerprintEquals(a: PredictionFingerprint, b: PredictionFingerprint): boolean {
+  if (!coreFingerprintEquals(a, b)) return false;
+  if (a.materialSeq === undefined || b.materialSeq === undefined) return true;
+  return a.materialSeq === b.materialSeq;
+}
+
+/** True when the core fingerprint matches but the material advanced (R3 drift, not a hard fence). */
+export function materialDrifted(a: PredictionFingerprint, b: PredictionFingerprint): boolean {
+  return coreFingerprintEquals(a, b)
+    && a.materialSeq !== undefined
+    && b.materialSeq !== undefined
+    && a.materialSeq !== b.materialSeq;
 }
 
 export class PredictionStopLedger {
