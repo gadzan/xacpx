@@ -76,6 +76,7 @@ export default {
         input: "7px",
         card: "12px",
         dialog: "16px",
+        menu: "10px",
         item: "5px",
         // `pill` is the 999px capsule: the mobile name chips and the starter chips.
         pill: "999px",

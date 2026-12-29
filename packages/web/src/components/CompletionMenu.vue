@@ -282,9 +282,9 @@ function fullTitle(item: CompletionItem): string {
   scrollbar-gutter: stable;
   -webkit-overflow-scrolling: touch;
   border: 1px solid var(--border);
-  border-radius: 0.75rem;
+  border-radius: 10px;
   background: var(--surface);
-  box-shadow: 0 12px 34px color-mix(in srgb, black 24%, transparent);
+  box-shadow: var(--shadow-pop);
   padding: 0.25rem;
   animation: completion-in 110ms ease-out;
 }

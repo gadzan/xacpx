@@ -5264,6 +5264,8 @@ onBeforeUnmount(() => {
   margin-left: 0.5rem;
 }
 .workbench-toolbar {
+  position: relative;
+  z-index: 2;
   display: flex;
   flex: none;
   align-items: center;
@@ -5583,7 +5585,9 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   flex-direction: column;
-  background: var(--raised);
+  /* UI-045 A: desktop body is transparent — .workbench-main is the single
+     canvas colour source. Mobile rules below keep today's surfaces. */
+  background: transparent;
 }
 /* Conversation on the left, the docked right sidebar beside it. */
 .workbench-split {
@@ -5659,6 +5663,14 @@ onBeforeUnmount(() => {
   min-width: 0;
   min-height: 0;
   background: var(--raised);
+}
+/* UI-045 R2 (UI-048-B1): this pane must stay OPAQUE — .workbench-panes paints
+   var(--hairline) behind its 1px gap for split dividers, so transparency
+   here would flood the canvas with hairline. Mirror .workbench-main's dual
+   canvas instead: dark drops to the L1 surface so the pane, the main canvas
+   and the connected active tab all read as ONE painted layer. */
+.dark .workbench-pane {
+  background: var(--surface);
 }
 .workbench-panes.has-pages .workbench-pane.focused::after {
   content: "";

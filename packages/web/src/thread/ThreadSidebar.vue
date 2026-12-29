@@ -1019,16 +1019,6 @@ defineExpose({ refresh });
         <span class="thread-sidebar-title">{{ t('threads') }}</span>
       </div>
       <div class="thread-sidebar-header-actions">
-        <Tooltip :text="isZh() ? '新建' : 'New'" placement="bottom">
-          <button
-            type="button"
-            class="thread-sidebar-icon thread-sidebar-create"
-            data-test="thread-sidebar-create"
-            :aria-label="isZh() ? '新建' : 'New'"
-            :disabled="!sectionCreateInstanceId"
-            @click="chooseCreate(sectionCreateInstanceId ?? undefined, 'session')"
-          ><Plus :size="15" /></button>
-        </Tooltip>
         <Tooltip :text="t('refreshThreads')" placement="bottom">
           <button
             type="button"
@@ -2072,7 +2062,7 @@ defineExpose({ refresh });
 }
 @media (pointer: coarse) {
   .thread-sidebar-search-kbd { display: none; }
-  .thread-sidebar-create, .thread-sidebar-footer-settings { min-width: 44px; min-height: 44px; }
+  .thread-sidebar-footer-settings { min-width: 44px; min-height: 44px; }
   .thread-sidebar-attention-filter { min-height: 44px; padding: 0.375rem 0.75rem; }
   .thread-sidebar-mark-all-read { min-height: 44px; padding: 0.375rem 0.75rem; }
   .thread-sidebar-attention-empty button { min-height: 44px; padding: 0.375rem 0.75rem; }

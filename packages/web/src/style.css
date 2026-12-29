@@ -679,15 +679,23 @@ select:focus-visible {
    the WebKit pseudo-elements the rest. Both tracks are transparent, so a scroller
    inside a dialog or a menu blends with the surface underneath instead of painting
    a stark white native track (Windows Chrome does exactly that). */
-.thin-scroll {
-  scrollbar-width: thin;
-  scrollbar-color: rgb(var(--c-fg-muted) / 0.28) transparent;
-}
+/* UI-045 B: single-track scrollbar. WebKit pseudo-elements are the primary
+   rail (8px rounded thumb, transparent gutter, no arrow buttons); the
+   standard properties live only in the @supports-not fallback so Windows
+   Chromium can never fall back to the chunky native bar. */
+.thin-scroll { scrollbar-gutter: stable; }
 .thin-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
 .thin-scroll::-webkit-scrollbar-thumb { background: rgb(var(--c-fg-muted) / 0.28); border-radius: 8px; }
 .thin-scroll::-webkit-scrollbar-thumb:hover { background: rgb(var(--c-fg-muted) / 0.44); }
 .thin-scroll::-webkit-scrollbar-track { background: transparent; }
 .thin-scroll::-webkit-scrollbar-corner { background: transparent; }
+@supports not selector(::-webkit-scrollbar) {
+  .thin-scroll { scrollbar-width: thin; scrollbar-color: rgb(var(--c-fg-muted) / 0.28) transparent; }
+}
+@media (hover: none) {
+  .thin-scroll { scrollbar-width: none; }
+  .thin-scroll::-webkit-scrollbar { display: none; }
+}
 
 .detail-scroll { scrollbar-gutter: stable; }
 .detail-scroll::-webkit-scrollbar { width: 6px; height: 6px; }

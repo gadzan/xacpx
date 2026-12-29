@@ -286,7 +286,7 @@ onBeforeUnmount(() => {
   place-items: center;
   padding: 1rem;
   background: color-mix(in srgb, var(--bg) 62%, transparent);
-  backdrop-filter: blur(6px);
+  backdrop-filter: none;
 }
 .directory-picker-panel {
   display: flex;
@@ -296,7 +296,7 @@ onBeforeUnmount(() => {
   max-height: min(85vh, 42rem);
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 0.875rem;
+  border-radius: 10px;
   background: var(--surface);
   box-shadow: var(--shadow-dialog);
 }

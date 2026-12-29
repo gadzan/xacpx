@@ -174,7 +174,7 @@ function previewLine(entry: PastedTextSnippet): string {
   max-width: min(22rem, 100%);
   border: 1px solid var(--border);
   border-radius: 0.625rem;
-  background: var(--bg-subtle, var(--surface-subtle, rgba(128, 128, 128, 0.08)));
+  background: var(--fill-track);
   padding: 0.1875rem 0.25rem 0.1875rem 0.375rem;
   gap: 0.125rem;
   transition: border-color 140ms ease, background-color 140ms ease;
@@ -211,7 +211,7 @@ function previewLine(entry: PastedTextSnippet): string {
   height: 1.5rem;
   border-radius: 0.375rem;
   background: var(--fill-hover, rgba(128, 128, 128, 0.12));
-  color: var(--text-muted);
+  color: var(--fg-muted);
 }
 
 .composer-pasted-copy {
@@ -235,12 +235,12 @@ function previewLine(entry: PastedTextSnippet): string {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 0.6875rem;
-  color: var(--text-muted);
+  color: var(--fg-muted);
 }
 
 .composer-pasted-chevron {
   flex: none;
-  color: var(--text-muted);
+  color: var(--fg-muted);
   transition: transform 150ms ease;
 }
 
@@ -257,7 +257,7 @@ function previewLine(entry: PastedTextSnippet): string {
   border: 0;
   border-radius: 0.375rem;
   background: transparent;
-  color: var(--text-muted);
+  color: var(--fg-muted);
   cursor: pointer;
 }
 
@@ -275,7 +275,7 @@ function previewLine(entry: PastedTextSnippet): string {
   min-width: 0;
   border: 1px solid var(--border);
   border-radius: 0.625rem;
-  background: var(--bg-subtle, var(--surface-subtle, rgba(128, 128, 128, 0.06)));
+  background: var(--fill-track);
   overflow: hidden;
 }
 
@@ -287,7 +287,7 @@ function previewLine(entry: PastedTextSnippet): string {
   padding: 0.375rem 0.625rem;
   border-bottom: 1px solid var(--border);
   font-size: 0.6875rem;
-  color: var(--text-muted);
+  color: var(--fg-muted);
 }
 
 .composer-pasted-preview-meta {

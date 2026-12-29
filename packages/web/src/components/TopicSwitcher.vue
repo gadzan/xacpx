@@ -415,18 +415,18 @@ onBeforeUnmount(() => {
   overflow: auto;
   overscroll-behavior: contain;
   border: 1px solid var(--hairline-strong);
-  border-radius: 0.875rem;
+  border-radius: 10px;
   background: var(--raised);
   padding: 0.5rem;
   transform-origin: top center;
   animation: topic-panel-pop var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
-  box-shadow: var(--shadow-float, 0 1rem 2.5rem color-mix(in srgb, var(--bg) 45%, transparent));
+  box-shadow: var(--shadow-pop);
 }
 .topic-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.3125rem 0.375rem 0.4375rem; }
 .topic-panel-head strong { font-size: 0.8125rem; font-weight: 650; }
 .topic-active-count { border-radius: 999px; background: var(--fill-hover); padding: 0.0625rem 0.4375rem; color: var(--fg-muted); font-size: 0.625rem; white-space: nowrap; }
 .topic-search { display: flex; align-items: center; gap: 0.375rem; min-height: 2.25rem; border: 1px solid var(--hairline-strong); border-radius: 0.5625rem; background: var(--bg); padding: 0 0.5rem; color: var(--fg-subtle); }
-.topic-search:focus-within { border-color: color-mix(in srgb, var(--accent) 58%, var(--hairline-strong)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent); }
+.topic-search:focus-within { border-color: var(--focus); box-shadow: 0 0 0 2px var(--focus); }
 .topic-search input { min-width: 0; flex: 1; border: 0; background: transparent; color: var(--fg); font: inherit; font-size: 0.75rem; outline: none; }
 .topic-search input::-webkit-search-cancel-button { display: none; }
 .topic-search-clear { display: grid; place-items: center; width: 1.5rem; height: 1.5rem; border: 0; border-radius: 999px; background: transparent; color: var(--fg-subtle); cursor: pointer; }

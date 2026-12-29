@@ -285,7 +285,7 @@ onBeforeUnmount(() => {
       data-dd-panel
       role="listbox"
       :aria-label="t('agent')"
-      class="thin-scroll absolute z-40 max-h-80 w-max min-w-60 overflow-y-auto overscroll-contain rounded-menu border border-hairline bg-glass-strong p-1 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
+      class="thin-scroll absolute z-40 max-h-80 w-max min-w-60 overflow-y-auto overscroll-contain rounded-menu border border-hairline bg-raised p-1 shadow-pop"
       :class="upward ? 'bottom-full mb-1' : 'top-full mt-1'"
       :style="{
         maxHeight: `${maxHeight ?? 320}px`,
@@ -308,7 +308,7 @@ onBeforeUnmount(() => {
           :title="`${agent.name} — ${agent.driver}`"
           :aria-selected="agent.name === modelValue"
           :data-highlighted="isHighlighted(agent.name) ? 'true' : undefined"
-          class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
+          class="flex min-h-[34px] w-full items-center gap-2 rounded-sm px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
           :class="[
             agent.name === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg',
             isHighlighted(agent.name) ? 'bg-fill-hover ring-1 ring-inset ring-hairline-strong' : '',
@@ -322,7 +322,7 @@ onBeforeUnmount(() => {
           </span>
           <span class="shrink-0 text-xs text-fg-muted">{{ installedLabel(agent) }}</span>
           <span class="grid h-[15px] w-[15px] shrink-0 place-items-center">
-            <Check v-if="agent.name === modelValue" :size="15" class="text-accent-text" />
+            <Check v-if="agent.name === modelValue" :size="15" class="text-fg" />
           </span>
         </button>
       </template>
@@ -330,7 +330,7 @@ onBeforeUnmount(() => {
         v-if="!loading && !groups.length"
         data-test="agent-picker-empty"
         role="status"
-        class="mx-1 my-1 flex flex-col items-center gap-1.5 rounded-item border border-dashed border-hairline px-3 py-5 text-center normal-case tracking-normal"
+        class="mx-1 my-1 flex flex-col items-center gap-1.5 rounded-sm border border-dashed border-hairline px-3 py-5 text-center normal-case tracking-normal"
       >
         <SearchX :size="18" class="text-fg-subtle" />
         <p class="m-0 text-sm font-medium text-fg">{{ t("noAgentMatches") }}</p>

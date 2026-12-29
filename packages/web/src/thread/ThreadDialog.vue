@@ -1747,9 +1747,9 @@ const overrideContextKey = computed(() => JSON.stringify({
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: 999px;
-  background: var(--bg);
+  background: var(--fill-track);
   color: var(--fg-muted);
   padding: 0.0625rem 0.5rem;
   font-size: 0.6875rem;
@@ -1769,7 +1769,7 @@ const overrideContextKey = computed(() => JSON.stringify({
   cursor: pointer;
 }
 .thread-dialog-close:hover {
-  background: var(--bg);
+  background: var(--fill-hover);
   color: var(--fg);
 }
 .thread-dialog-form {
@@ -1791,9 +1791,10 @@ const overrideContextKey = computed(() => JSON.stringify({
   display: inline-flex;
   justify-self: start;
   gap: 0.125rem;
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: 0.625rem;
-  background: var(--bg);
+  background: var(--seg-track-bg);
+  box-shadow: var(--bevel-pill);
   padding: 0.1875rem;
 }
 .thread-dialog-modes button {
@@ -1808,21 +1809,26 @@ const overrideContextKey = computed(() => JSON.stringify({
   cursor: pointer;
 }
 .thread-dialog-modes button.is-active {
-  background: var(--surface);
+  background: var(--seg-pill-bg);
+  box-shadow: var(--bevel-pill);
   color: var(--fg);
+  font-weight: 600;
+}
+.thread-dialog-modes button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 .thread-dialog-modes button:disabled {
   opacity: 0.55;
   cursor: default;
 }
+/* UI-045 C: section cards are pure layout now — no box, no tint, no frame.
+   Fields sit directly on the dialog canvas; only each control's own edge
+   remains. Preset cards keep their material edge (scrollable content). */
 .thread-card {
   display: grid;
   gap: 0.625rem;
   min-width: 0;
-  border: 1px solid var(--border);
-  border-radius: 0.75rem;
-  background: color-mix(in srgb, var(--bg) 45%, transparent);
-  padding: 0.75rem;
 }
 .thread-grid-2 {
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2292,9 +2298,9 @@ const overrideContextKey = computed(() => JSON.stringify({
   display: grid;
   gap: 0.125rem;
   width: 100%;
-  border: 1px solid transparent;
+  border: 0;
   border-radius: 0.5rem;
-  background: var(--surface);
+  background: transparent;
   color: var(--fg);
   padding: 0.4375rem 0.5rem;
   font: inherit;
@@ -2302,10 +2308,9 @@ const overrideContextKey = computed(() => JSON.stringify({
   cursor: pointer;
 }
 .thread-native-item:hover {
-  border-color: var(--border);
+  background: var(--fill-hover);
 }
 .thread-native-item.is-selected {
-  border-color: var(--fg);
   background: var(--selected);
 }
 .thread-native-item-title {
@@ -2369,8 +2374,8 @@ const overrideContextKey = computed(() => JSON.stringify({
   cursor: pointer;
 }
 .thread-dialog-secondary {
-  border: 1px solid var(--border);
-  background: var(--bg);
+  border: 1px solid var(--hairline);
+  background: var(--fill-track);
   color: var(--fg-muted);
 }
 .thread-dialog-primary {

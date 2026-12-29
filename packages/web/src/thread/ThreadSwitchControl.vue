@@ -886,7 +886,7 @@ function onModelUpdate(value: string): void {
   gap: 0.5rem;
   overflow: visible;
   border: 1px solid var(--hairline);
-  border-radius: var(--r-menu);
+  border-radius: 10px;
   background: var(--raised);
   box-shadow: var(--shadow-pop);
   padding: 0.75rem;

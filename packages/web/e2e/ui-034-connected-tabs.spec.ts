@@ -89,6 +89,7 @@ test.describe("UI-034 connected active tab", () => {
     const probe = await page.evaluate(() => {
       const toolbar = document.querySelector(".workbench-toolbar") as HTMLElement;
       const canvas = document.querySelector(".workbench-main") as HTMLElement;
+      const pane = document.querySelector(".thread-pane") as HTMLElement | null;
       const active = document.querySelector('.window-tab.is-active') as HTMLElement;
       const inactive = document.querySelector('.window-tab:not(.is-active)') as HTMLElement | null;
       const scroller = document.querySelector(".window-tab-scroller") as HTMLElement;
@@ -102,6 +103,35 @@ test.describe("UI-034 connected active tab", () => {
         toolbarBg: getComputedStyle(toolbar).backgroundColor,
         toolbarH: tb.height,
         canvasBg: getComputedStyle(canvas).backgroundColor,
+        paneBg: pane ? getComputedStyle(pane).backgroundColor : null,
+        paneSurfaceBg: (() => {
+          if (!pane) return null;
+          const r = pane.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + Math.min(120, r.width / 2), r.top + 160);
+          let el: Element | null = hit;
+          while (el && el !== pane) el = (el as HTMLElement).parentElement;
+          return el ? getComputedStyle(pane).backgroundColor : null;
+        })(),
+        bodyBg: (() => { const b = document.querySelector(".workbench-body") as HTMLElement | null; return b ? getComputedStyle(b).backgroundColor : null; })(),
+        paintedLayer: (() => {
+        // UI-045 R2: walk from the real pane surface upward to the first
+        // opaque (alpha > 0) painted ancestor — that layer IS the visible
+        // canvas colour. Any intermediate layer hijacking the colour (the
+        // B-1 bug) fails here in both themes.
+        const parseAlpha = (c: string) => {
+          const m = c.match(/rgba?\(([^)]+)\)/);
+          if (!m) return 0;
+          const parts = m[1]!.split(",").map((p) => p.trim());
+          return parts.length === 4 ? Number.parseFloat(parts[3]!) : 1;
+        };
+        let el: HTMLElement | null = pane;
+        while (el) {
+          const bg = getComputedStyle(el).backgroundColor;
+          if (parseAlpha(bg) > 0) return { bg, cls: el.className.toString().slice(0, 60) };
+          el = el.parentElement;
+        }
+        return { bg: null, cls: "none" };
+      })(),
         activeBg: t.backgroundColor,
         activeShadow: t.boxShadow,
         radiusTL: t.borderTopLeftRadius,
@@ -125,7 +155,15 @@ test.describe("UI-034 connected active tab", () => {
     // V1 colour layers
     expect(probe.toolbarBg).toBe("rgb(247, 246, 243)");
     expect(probe.canvasBg).toBe("rgb(255, 255, 255)");
-    expect(probe.activeBg).toBe(probe.canvasBg);
+    // UI-045 A: the real pane surface is transparent on desktop, so the
+    // visible pane colour IS the canvas colour the active tab joins.
+    expect(probe.paneBg).toBe("rgba(0, 0, 0, 0)");
+    expect(probe.bodyBg).toBe("rgba(0, 0, 0, 0)");
+    expect(probe.paneSurfaceBg).toBe(probe.paneBg);
+    // The first opaque ancestor above the transparent pane is the painted
+    // canvas; in light it must equal the active tab and the main canvas.
+    expect(probe.paintedLayer.bg).toBe(probe.canvasBg);
+    expect(probe.activeBg).toBe(probe.paintedLayer.bg);
     expect(probe.activeBg).toBe("rgb(255, 255, 255)");
     // V2/V3 geometry + borders
     expect(Math.round(probe.toolbarH)).toBe(40);
@@ -165,6 +203,7 @@ test.describe("UI-034 connected active tab", () => {
     const probe = await page.evaluate(() => {
       const toolbar = document.querySelector(".workbench-toolbar") as HTMLElement;
       const canvas = document.querySelector(".workbench-main") as HTMLElement;
+      const pane = document.querySelector(".thread-pane") as HTMLElement | null;
       const active = document.querySelector('.window-tab.is-active') as HTMLElement;
       const t = getComputedStyle(active);
       const tb = toolbar.getBoundingClientRect();
@@ -172,6 +211,27 @@ test.describe("UI-034 connected active tab", () => {
       return {
         toolbarBg: getComputedStyle(toolbar).backgroundColor,
         canvasBg: getComputedStyle(canvas).backgroundColor,
+        paneBg: pane ? getComputedStyle(pane).backgroundColor : null,
+        wrapperBg: (() => { const w = pane?.closest(".workbench-pane") as HTMLElement | null; return w ? getComputedStyle(w).backgroundColor : null; })(),
+        paintedLayer: (() => {
+        // UI-045 R2: walk from the real pane surface upward to the first
+        // opaque (alpha > 0) painted ancestor — that layer IS the visible
+        // canvas colour. Any intermediate layer hijacking the colour (the
+        // B-1 bug) fails here in both themes.
+        const parseAlpha = (c: string) => {
+          const m = c.match(/rgba?\(([^)]+)\)/);
+          if (!m) return 0;
+          const parts = m[1]!.split(",").map((p) => p.trim());
+          return parts.length === 4 ? Number.parseFloat(parts[3]!) : 1;
+        };
+        let el: HTMLElement | null = pane;
+        while (el) {
+          const bg = getComputedStyle(el).backgroundColor;
+          if (parseAlpha(bg) > 0) return { bg, cls: el.className.toString().slice(0, 60) };
+          el = el.parentElement;
+        }
+        return { bg: null, cls: "none" };
+      })(),
         activeBg: t.backgroundColor,
         activeShadow: t.boxShadow,
         borderTop: t.borderTopColor,
@@ -183,8 +243,22 @@ test.describe("UI-034 connected active tab", () => {
     expect(probe.canvasBg).toBe("rgb(23, 24, 27)");
     expect(probe.activeBg).toBe("rgb(23, 24, 27)");
     expect(probe.activeBg).toBe(probe.canvasBg);
+    expect(probe.paneBg).toBe("rgba(0, 0, 0, 0)");
+    // UI-045 R2 B-1: the opaque wrapper above the transparent pane is the
+    // painted canvas — it must be the L1 surface, never the L2 raised step
+    // and never the hairline split colour leaking through.
+    expect(probe.wrapperBg).toBe("rgb(23, 24, 27)");
+    expect(probe.paintedLayer.bg).toBe(probe.canvasBg);
+    expect(probe.paintedLayer.bg).toBe(probe.activeBg);
     expect(probe.activeShadow).toBe("none");
     expect(probe.borderTop).toBe("rgba(255, 255, 255, 0.1)");
+    // UI-045 A: hovering the active tab must not repaint it (--raised bug).
+    const tabEl = page.locator('.window-tab.is-active');
+    const box = await tabEl.boundingBox();
+    expect(box).not.toBeNull();
+    await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+    await page.waitForTimeout(150);
+    await expect.poll(() => page.evaluate(() => getComputedStyle(document.querySelector('.window-tab.is-active')!).backgroundColor)).toBe(probe.activeBg);
     expect(probe.bottomGap).toBeGreaterThanOrEqual(-0.5);
     expect(probe.bottomGap).toBeLessThanOrEqual(1);
     expect(Math.round(probe.height)).toBe(36);

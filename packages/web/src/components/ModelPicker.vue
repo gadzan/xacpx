@@ -324,7 +324,7 @@ onBeforeUnmount(() => {
       data-dd-panel
       role="listbox"
       :aria-label="t('model')"
-      class="absolute z-40 flex max-h-80 w-max min-w-65 flex-col overflow-hidden rounded-menu border border-hairline bg-glass-strong p-0 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
+      class="absolute z-40 flex max-h-80 w-max min-w-65 flex-col overflow-hidden rounded-menu border border-hairline bg-raised p-0 shadow-pop"
       :class="upward ? 'bottom-full mb-1' : 'top-full mt-1'"
       :style="{
         maxHeight: `${maxHeight ?? 320}px`,
@@ -364,14 +364,14 @@ onBeforeUnmount(() => {
           data-test="model-picker-default"
           :title="t('defaultOption')"
           :aria-selected="modelValue === ''"
-          class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
-          :class="[modelValue === '' ? 'bg-fill-strong font-medium text-fg' : 'text-fg', dd.highlight === 0 ? 'bg-fill-hover' : '']"
+          class="flex min-h-[34px] w-full items-center gap-2 rounded-sm px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
+          :class="[modelValue === '' ? 'bg-fill-strong font-medium text-fg' : 'text-fg', dd.highlight === 0 ? 'bg-fill-hover ring-1 ring-inset ring-hairline-strong' : '']"
           @mousedown.prevent
           @click="choose('')"
         >
           <span class="min-w-0 flex-1 truncate">{{ t("defaultOption") }}</span>
           <span class="grid h-[15px] w-[15px] shrink-0 place-items-center">
-            <Check v-if="modelValue === ''" :size="15" class="text-accent-text" />
+            <Check v-if="modelValue === ''" :size="15" class="text-fg" />
           </span>
         </button>
         <template v-if="detected.length">
@@ -388,8 +388,8 @@ onBeforeUnmount(() => {
             :data-model-id="model.modelId"
             :title="optionTitle(model)"
             :aria-selected="model.modelId === modelValue"
-            class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
-            :class="[model.modelId === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg', dd.highlight === detectedBase + index ? 'bg-fill-hover' : '']"
+            class="flex min-h-[34px] w-full items-center gap-2 rounded-sm px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
+            :class="[model.modelId === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg', dd.highlight === detectedBase + index ? 'bg-fill-hover ring-1 ring-inset ring-hairline-strong' : '']"
             @mousedown.prevent
             @click="choose(model.modelId)"
           >
@@ -398,7 +398,7 @@ onBeforeUnmount(() => {
               <span v-if="model.name && model.name !== model.modelId" class="block truncate font-mono text-xs text-fg-muted" :title="model.modelId">{{ model.modelId }}</span>
             </span>
             <span class="grid h-[15px] w-[15px] shrink-0 place-items-center">
-              <Check v-if="model.modelId === modelValue" :size="15" class="text-accent-text" />
+              <Check v-if="model.modelId === modelValue" :size="15" class="text-fg" />
             </span>
           </button>
         </template>
@@ -416,14 +416,14 @@ onBeforeUnmount(() => {
             :data-model-id="candidate"
             :title="candidate"
             :aria-selected="candidate === modelValue"
-            class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left font-mono text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
-            :class="[candidate === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg', dd.highlight === suggestionBase + index ? 'bg-fill-hover' : '']"
+            class="flex min-h-[34px] w-full items-center gap-2 rounded-sm px-2 py-1 text-left font-mono text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
+            :class="[candidate === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg', dd.highlight === suggestionBase + index ? 'bg-fill-hover ring-1 ring-inset ring-hairline-strong' : '']"
             @mousedown.prevent
             @click="choose(candidate)"
           >
             <span class="min-w-0 flex-1 truncate">{{ candidate }}</span>
             <span class="grid h-[15px] w-[15px] shrink-0 place-items-center">
-              <Check v-if="candidate === modelValue" :size="15" class="text-accent-text" />
+              <Check v-if="candidate === modelValue" :size="15" class="text-fg" />
             </span>
           </button>
         </template>
@@ -431,7 +431,7 @@ onBeforeUnmount(() => {
           v-if="!loading && !showDefault && !detected.length && !suggestions.length"
           data-test="model-picker-empty"
           role="status"
-          class="mx-1 my-1 flex flex-col items-center gap-1.5 rounded-item border border-dashed border-hairline px-3 py-5 text-center normal-case tracking-normal"
+          class="mx-1 my-1 flex flex-col items-center gap-1.5 rounded-sm border border-dashed border-hairline px-3 py-5 text-center normal-case tracking-normal"
         >
           <SearchX :size="18" class="text-fg-subtle" />
           <p class="m-0 text-sm font-medium text-fg">{{ t("noModelMatches") }}</p>

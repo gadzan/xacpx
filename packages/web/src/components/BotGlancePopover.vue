@@ -400,7 +400,7 @@ onBeforeUnmount(() => {
 .bot-glance-pop-enter-active { transition: opacity 160ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform 160ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
 .bot-glance-pop-leave-active { transition: opacity 120ms var(--ease-exit, cubic-bezier(0.4, 0, 1, 1)), transform 120ms var(--ease-exit, cubic-bezier(0.4, 0, 1, 1)); }
 .bot-glance-pop-enter-from, .bot-glance-pop-leave-to { opacity: 0; transform: translateY(-4px) scale(0.96); }
-.bot-glance-panel { position: fixed; z-index: 70; display: grid; gap: 0; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--hairline-strong); border-radius: 0.9375rem; background: var(--glass-strong, var(--raised)); box-shadow: var(--shadow-pop); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); color: var(--fg); outline: none; transform-origin: top right; }
+.bot-glance-panel { position: fixed; z-index: 70; display: grid; gap: 0; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--hairline); border-radius: 10px; background: var(--raised); box-shadow: var(--shadow-pop); backdrop-filter: none; -webkit-backdrop-filter: none; color: var(--fg); outline: none; transform-origin: top right; }
 .bot-glance-head { display: flex; align-items: center; gap: 0.625rem; padding: 0.875rem 0.875rem 0.75rem; border-bottom: 1px solid var(--hairline); }
 .bot-glance-identity { display: grid; flex: 1 1 auto; gap: 0.1875rem; min-width: 0; }
 .bot-glance-identity strong { overflow: hidden; font-size: 0.9375rem; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }

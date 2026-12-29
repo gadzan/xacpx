@@ -229,7 +229,7 @@ onBeforeUnmount(() => {
       data-dd-panel
       role="listbox"
       :aria-label="ariaLabel"
-      class="select-panel absolute z-40 flex max-h-80 min-w-60 w-max flex-col overflow-hidden rounded-menu border border-hairline bg-glass-strong p-0 backdrop-blur-glass backdrop-saturate-glass"
+      class="select-panel absolute z-40 flex max-h-80 min-w-60 w-max flex-col overflow-hidden rounded-menu border border-hairline bg-raised p-0 shadow-pop"
       :data-origin="upward ? 'bottom' : 'top'"
       :class="[upward ? 'bottom-full mb-1' : 'top-full mt-1']"
       :style="{
@@ -280,7 +280,7 @@ onBeforeUnmount(() => {
             :aria-selected="option.value === modelValue"
             :data-highlighted="isHighlighted(option) ? 'true' : undefined"
             :disabled="option.disabled"
-            class="select-option flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm disabled:cursor-not-allowed max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
+            class="select-option flex min-h-[34px] w-full items-center gap-2 rounded-sm px-2 py-1 text-left text-sm disabled:cursor-not-allowed max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
             :class="[
               option.value === modelValue ? 'bg-fill-strong' : '',
               option.disabled
@@ -306,7 +306,7 @@ onBeforeUnmount(() => {
           v-if="!filteredGroups.length"
           data-test="select-menu-empty"
           role="status"
-          class="mx-1 my-1 flex flex-col items-center gap-1.5 rounded-item border border-dashed border-hairline px-3 py-5 text-center normal-case tracking-normal"
+          class="mx-1 my-1 flex flex-col items-center gap-1.5 rounded-sm border border-dashed border-hairline px-3 py-5 text-center normal-case tracking-normal"
         >
           <SearchX :size="18" class="text-fg-subtle" />
           <p class="m-0 text-sm font-medium text-fg">{{ t('noMatches') }}</p>
