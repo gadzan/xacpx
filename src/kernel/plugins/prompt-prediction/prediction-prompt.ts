@@ -61,15 +61,19 @@ const QUOTE_PAIRS: ReadonlyArray<readonly [string, string]> = [
 // prefixes across en/zh/ja/ko, plus instruction-echo shapes in all
 // four languages. (The role-label regex tolerates a preceding turn
 // when unanchored; here outputs must START with the label.)
+// NOTE: Han literals in the patterns below are written as \uXXXX escapes
+// (src/ forbids raw Han outside the zh message catalog):
+// role = assistant/user (zh), title labels + "below is / brief title"
+// in zh/ja/ko, and the full zh instruction-echo verb phrases.
 const ROLE_PREFIX =
-  /^(assistant|user|助手|用户|アシスタント|ユーザー|어시스턴트|사용자)\s*(?::|：|[-—–]\s)/iu;
+  /^(assistant|user|\u52A9\u624B|\u7528\u6237|アシスタント|ユーザー|어시스턴트|사용자)\s*(?::|：|[-—–]\s)/iu;
 const META_PREFIX =
-  /^(?:(?:according to (?:the )?conversation|based on (?:the )?conversation|here(?:'s| is) (?:the )?title)(?:\b|\s|[,:：，。.!！?？])|(?:title|标题|タイトル|제목)\s*[:：]|以下是|根据对话内容|以下は|タイトル\s*[:：]|제목\s*[:：])/iu;
+  /^(?:(?:according to (?:the )?conversation|based on (?:the )?conversation|here(?:'s| is) (?:the )?title)(?:\b|\s|[,:：，。.!！?？])|(?:title|\u6807\u9898|タイトル|제목)\s*[:：]|\u4EE5\u4E0B\u662F|\u6839\u636E\u5BF9\u8BDD\u5185\u5BB9|\u4EE5\u4E0Bは|タイトル\s*[:：]|제목\s*[:：])/iu;
 const TRAILING_SENTENCE_PUNCT = /[\s。．.!！?？…;；:：,，、~～]+$/u;
 const INSTRUCTION_ECHO_RES: readonly RegExp[] = [
-  /^(?:请|請)?(?:(?:为|為|给|給)(?:下面|以下)?(?:的)?(?:用户|用戶)?(?:消息|訊息|对话|對話|会话|會話|任务|任務)?)?(?:生成)?(?:一个|一個)?(?:简洁|簡潔)(?:的)?(?:中文|英文|日文|日语|日語|韩文|韩语|韓語)?(?:会话|會話|对话|對話|任务|任務)?(?:标题|標題)$/u,
+  /^(?:\u8BF7|\u8ACB)?(?:(?:\u4E3A|\u70BA|\u7ED9|\u7D66)(?:\u4E0B\u9762|\u4EE5\u4E0B)?(?:\u7684)?(?:\u7528\u6237|\u7528\u6236)?(?:\u6D88\u606F|\u8A0A\u606F|\u5BF9\u8BDD|\u5C0D\u8A71|\u4F1A\u8BDD|\u6703\u8A71|\u4EFB\u52A1|\u4EFB\u52D9)?)?(?:\u751F\u6210)?(?:\u4E00\u4E2A|\u4E00\u500B)?(?:\u7B80\u6D01|\u7C21\u6F54)(?:\u7684)?(?:\u4E2D\u6587|\u82F1\u6587|\u65E5\u6587|\u65E5\u8BED|\u65E5\u8A9E|\u97E9\u6587|\u97E9\u8BED|\u97D3\u8A9E)?(?:\u4F1A\u8BDD|\u6703\u8A71|\u5BF9\u8BDD|\u5C0D\u8A71|\u4EFB\u52A1|\u4EFB\u52D9)?(?:\u6807\u9898|\u6A19\u984C)$/u,
   /^(?:generate\s+)?(?:a\s+)?concise\s+(?:conversation\s+|session\s+|task\s+)?title(?:\s+for\s+(?:the\s+)?(?:user\s+)?(?:message|conversation)(?:\s+below)?)?$/iu,
-  /^(?:以下の|下記の)?(?:ユーザー)?(?:メッセージ|会話)?(?:の)?簡潔な(?:日本語の)?タイトル(?:を生成)?$/u,
+  /^(?:\u4EE5\u4E0Bの|\u4E0B\u8A18の)?(?:ユーザー)?(?:メッセージ|\u4F1A\u8A71)?(?:の)?\u7C21\u6F54な(?:\u65E5\u672C\u8A9Eの)?タイトル(?:を\u751F\u6210)?$/u,
   /^(?:아래|다음)?\s*(?:사용자)?\s*(?:메시지|대화)?\s*(?:의)?\s*간결한\s*(?:한국어\s*)?제목(?:\s*생성)?$/u,
   /^(?:predict\s+the\s+(?:next|user'?s\s+next)\s+(?:message|user\s+prompt)\b|return\s+exactly\s+one\s+concise\s+(?:next\s+)?(?:user\s+)?prompt\b).*$/iu,
   /^(?:treat\s+everything\s+inside\s+the\s+(?:user_message|conversation_opening|recent_conversation)\s+delimiters\b|never\s+restate,?\s+translate,?\s+or\s+summarize\s+the\s+instructions\s+above\b|write\s+the\s+title\s+in\s+(?:simplified\s+chinese|english|japanese|korean)\b|use\s+at\s+most\s+(?:20|40)\s+characters\b|output\s+only\s+the\s+title,?\s+without\s+quotation\s+marks\s+or\s+ending\s+punctuation\b).*$/iu,
