@@ -104,6 +104,23 @@ async function closeWorkspaceMenu(page: Page): Promise<void> {
   await expect(page.locator(".select-panel")).toHaveCount(0);
 }
 
+/**
+ * Waits for the 250ms enter transition to actually settle before closing.
+ * Without this, a slow runner closes mid-enter and the leave starts from the
+ * interrupted .97 instead of scale(1).
+ */
+async function waitMenuEnterSettled(page: Page): Promise<void> {
+  await expect.poll(() => page.evaluate(() => {
+    const panel = document.querySelector(".select-panel") as HTMLElement | null;
+    if (!panel) return false;
+    if (panel.classList.contains("ui-pop-enter-active")) return false;
+    const transform = getComputedStyle(panel).transform;
+    if (transform === "none") return true;
+    const scale = Number(/matrix\(([^,]+),/.exec(transform)?.[1] ?? "0");
+    return scale >= 0.999;
+  }), { timeout: 5_000 }).toBe(true);
+}
+
 function parseRgb(value: string): [number, number, number] {
   const parts = value.match(/\d+/g)?.slice(0, 3).map(Number) ?? [0, 0, 0];
   return [parts[0]!, parts[1]!, parts[2]!];
@@ -189,6 +206,8 @@ test.describe("UI-039 light theme pilots", () => {
     expect(menu.computed).toContain("0px 8px 32px");
     expect(menu.computed).toContain("0.14");
     expect(menu.computed).not.toContain("inset");
+    // Let the 250ms enter finish before closing, so the leave starts from 1.
+    await waitMenuEnterSettled(page);
     await closeWorkspaceMenu(page);
     await page.waitForTimeout(200);
 
@@ -201,8 +220,9 @@ test.describe("UI-039 light theme pilots", () => {
     expect(enterActive?.duration, JSON.stringify(records)).toContain("0.25s");
     expect(enterFrom?.transform).toBe("matrix(0.97, 0, 0, 0.97, 0, 0)");
     expect(leaveActive?.duration, JSON.stringify(records)).toContain("0.15s");
+    expect(leaveTo, JSON.stringify(records)).toBeDefined();
     const leaveScale = Number(/matrix\(([^,]+),/.exec(leaveTo?.transform ?? "")?.[1] ?? "0");
-    expect(leaveScale, JSON.stringify(records)).toBeGreaterThan(0.985);
+    expect(leaveScale, JSON.stringify(records)).toBeGreaterThanOrEqual(0.985);
     expect(leaveScale).toBeLessThanOrEqual(1);
 
     // K11 — global typography rules resolve on real elements.
