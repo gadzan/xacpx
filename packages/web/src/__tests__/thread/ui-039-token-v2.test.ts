@@ -63,12 +63,12 @@ function contrast(a: [number, number, number], b: [number, number, number]): num
 
 describe("UI-039 K1/K2: token table additions with frozen existing values", () => {
   it("adds the new channel triples in both themes", () => {
-    expect(rootBlock).toContain("--c-fg-subtle: 115 111 103;");
+    expect(rootBlock).toContain("--c-fg-subtle: 108 104 97;");
     expect(rootBlock).toContain("--c-fg-faint: 142 136 123;");
     expect(rootBlock).toContain("--c-stage: 245 244 240;");
-    expect(darkBlock).toContain("--c-fg-subtle: 134 135 141;");
+    expect(darkBlock).toContain("--c-fg-subtle: 140 141 147;");
     expect(darkBlock).toContain("--c-fg-faint: 110 112 118;");
-    expect(darkBlock).toContain("--c-stage: 19 20 23;");
+    expect(darkBlock).toContain("--c-stage: 13 14 16;");
   });
 
   it("declares every new alias in the shared :root,.dark block and its dark override", () => {
@@ -317,18 +317,18 @@ describe("UI-039 K10/K11: asymmetry, reduced motion, typography", () => {
 });
 
 describe("UI-039 K12: contrast rails for subtle / faint / ghost", () => {
-  it("fg-subtle clears 4.5 on its allowed faces and stays under it on the banned capsule faces", () => {
+  it("fg-subtle clears AA 4.5 on every face it sits on, including surface-2 / raised", () => {
     for (const darkMode of [false, true]) {
       const subtle = channel("fg-subtle", darkMode);
       expect(contrast(subtle, channel("bg", darkMode)), `subtle/bg dark=${darkMode}`).toBeGreaterThanOrEqual(4.5);
       expect(contrast(subtle, channel("surface", darkMode)), `subtle/surface dark=${darkMode}`).toBeGreaterThanOrEqual(4.5);
-      // The measured warning: never squeeze capsule text onto surface-2.
-      expect(contrast(subtle, channel("surface-2", darkMode)), `subtle/surface-2 dark=${darkMode}`).toBeLessThan(4.5);
+      expect(contrast(subtle, channel("surface-2", darkMode)), `subtle/surface-2 dark=${darkMode}`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(subtle, channel("raised", darkMode)), `subtle/raised dark=${darkMode}`).toBeGreaterThanOrEqual(4.5);
+      // Still one visible step softer than fg-muted on the same face.
+      const muted = channel("fg-muted", darkMode);
+      expect(contrast(muted, channel("surface-2", darkMode)), `muted/surface-2 dark=${darkMode}`)
+        .toBeGreaterThan(contrast(subtle, channel("surface-2", darkMode)));
     }
-    // Light raised is pure white (5.00); in dark raised drops to surface-2 (4.34)
-    // and is therefore also off-limits for subtle prose.
-    expect(contrast(channel("fg-subtle", false), channel("raised", false))).toBeGreaterThanOrEqual(4.5);
-    expect(contrast(channel("fg-subtle", true), channel("raised", true))).toBeLessThan(4.5);
   });
 
   it("ghost-text rides faint in light and muted in dark (PRED-002 single track)", () => {

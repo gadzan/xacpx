@@ -104,6 +104,24 @@ async function closeWorkspaceMenu(page: Page): Promise<void> {
   await expect(page.locator(".select-panel")).toHaveCount(0);
 }
 
+function parseRgb(value: string): [number, number, number] {
+  const parts = value.match(/\d+/g)?.slice(0, 3).map(Number) ?? [0, 0, 0];
+  return [parts[0]!, parts[1]!, parts[2]!];
+}
+
+function luminance([r, g, b]: [number, number, number]): number {
+  const lin = (c: number) => {
+    const s = c / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+function contrastRatio(a: string, b: string): number {
+  const [x, y] = [luminance(parseRgb(a)), luminance(parseRgb(b))];
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
+
 async function expectNoOverflow(page: Page): Promise<void> {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow).toBeLessThanOrEqual(1);
@@ -267,7 +285,7 @@ test.describe("UI-039 light theme pilots", () => {
 });
 
 test.describe("UI-039 dark theme pilots", () => {
-  test("K3/K5/K8/K9: highlight prefix on overlays, dark kbd and stage direction", async ({ page }) => {
+  test("K3/K5/K8/K9: highlight prefix on overlays, dark kbd and stage direction", async ({ page }, testInfo) => {
     test.skip(isMobile(), "desktop dark surfaces");
     const errors = await trackErrors(page);
     await bootDark(page);
@@ -316,12 +334,43 @@ test.describe("UI-039 dark theme pilots", () => {
         chipBackground,
       };
     });
-    expect(probe.background).toBe("rgb(19, 20, 23)");
+    expect(probe.background).toBe("rgb(13, 14, 16)");
     expect(probe.border).toBe("rgba(255, 255, 255, 0.12)");
     expect(probe.inlineBackground).toBe(probe.chipBackground);
+    // K9 dark direction: the well is strictly darker than the real pane ground.
+    const ground = await page.evaluate(() => {
+      const el = document.createElement("div");
+      el.style.background = "rgb(var(--c-bg))";
+      document.body.appendChild(el);
+      const value = getComputedStyle(el).backgroundColor;
+      el.remove();
+      return value;
+    });
+    expect(ground).toBe("rgb(17, 18, 20)");
+    expect(luminance(parseRgb(probe.background))).toBeLessThan(luminance(parseRgb(ground)));
 
-    // K9 visual sign-off capture: the dark code block close-up.
-    const shot = "/private/tmp/xacpx-ui039-k9-dark-codeblock.png";
+    // K12 dark: fg-subtle stays AA on the capsule face (surface-2 == raised 34 36 40).
+    const darkContrast = await page.evaluate(() => {
+      const host = document.createElement("div");
+      const subtle = document.createElement("span");
+      const face = document.createElement("span");
+      subtle.style.color = "rgb(var(--c-fg-subtle))";
+      face.style.background = "rgb(var(--c-surface-2))";
+      host.append(subtle, face);
+      document.body.appendChild(host);
+      const result = {
+        subtle: getComputedStyle(subtle).color,
+        surface2: getComputedStyle(face).backgroundColor,
+      };
+      host.remove();
+      return result;
+    });
+    expect(darkContrast.surface2).toBe("rgb(34, 36, 40)");
+    expect(contrastRatio(darkContrast.subtle, darkContrast.surface2)).toBeGreaterThanOrEqual(4.5);
+
+    // K9 visual sign-off capture: the dark code block close-up (inside the run's
+    // output dir, so it also works on hosts without /private/tmp).
+    const shot = testInfo.outputPath("ui039-k9-dark-codeblock.png");
     await page.locator('[data-test="ui039-markdown-probe"]').screenshot({ path: shot });
 
     await expectNoOverflow(page);
