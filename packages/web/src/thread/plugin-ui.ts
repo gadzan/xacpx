@@ -992,7 +992,11 @@ export class PluginUIHost {
     if (this.safeMode || record.disposed) return () => {};
     const unregister = this.composerGhostRegistry.register(record.manifest.id, registration, record.manifest.builtinUi ? 0 : 10);
     record.cleanups.push(unregister);
-    this.revision.value += 1;
+    // Deliberately NO host revision bump: the ghost registry already carries
+    // its own reactive revision for composer consumers. Bumping the global
+    // host revision here made every settings card body remount (and re-read
+    // its machine) whenever the prediction activation merely registered or
+    // unregistered — an observable side effect with no settings meaning.
     return unregister;
   }
 

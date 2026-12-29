@@ -154,6 +154,37 @@ describe("terminal queue guard (B-1)", () => {
   });
 });
 
+describe("ghost registration host isolation (R3 CI)", () => {
+  it("activating the prediction provider does not bump the host revision", async () => {
+    const { PluginUIHost } = await import("../../thread/plugin-ui");
+    const { fakeClient } = await import("./helpers");
+    const { createThreadEngine } = await import("../../thread/store");
+    const store = createThreadEngine(fakeClient({}).client);
+    const host = new PluginUIHost({
+      store,
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "light" }),
+    });
+    const { promptPredictionActivations } = await import("../../workbench/prompt-prediction-activation");
+    const beforeSync = host.revision.value;
+    await host.syncBuiltInPlugins(promptPredictionActivations());
+    // syncBuiltInPlugins bumps exactly once per activation; the ghost
+    // registration inside activate() must not add a second bump.
+    expect(host.revision.value).toBe(beforeSync + 1);
+    // syncBuiltInPlugins bumps once per activation by design; record it, then
+    // prove the ghost registration itself added nothing on top.
+    const afterSync = host.revision.value;
+    expect(host.composerGhostRegistry.winner({ revision: 1, clearEpoch: 0, resurfaceSeq: 0, threadId: "t1", agent: "codex" })?.id).toBe("prompt-prediction");
+    host.deactivate("prompt-prediction-ui");
+    // Settings cards key their remount off host.revision; a ghost deregister
+    // must not move it (R3 root cause: machine cards re-read the old machine).
+    // deactivate() itself bumps once (pre-existing sync semantics); the
+    // ghost deregister must not add a SECOND bump on top of it.
+    expect(host.revision.value).toBe(afterSync + 1); // deactivate's own single bump only
+    expect(host.composerGhostRegistry.winner({ revision: 1, clearEpoch: 0, resurfaceSeq: 0, threadId: "t1", agent: "codex" })).toBeNull();
+  });
+});
+
 describe("prompt-prediction activation mapping (PRED-001 \u00a74.4 / PRED-006)", () => {
   it("registers a data-only provider that maps the fenced RPC and surfaces retryable", async () => {
     const rpc = vi.fn(async () => ({ prediction: null, revision: 7, retryable: true }));
