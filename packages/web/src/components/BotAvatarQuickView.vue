@@ -31,7 +31,7 @@ useModalA11y(dialogEl, () => emit("close"));
            aria-modal="true"
            tabindex="-1"
            :aria-label="$t('bot.avatar.quickView')"
-           class="avatar-quick-view-panel flex max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] flex-col items-center gap-3 overflow-y-auto overscroll-contain rounded-2xl bg-glass-strong p-6 text-fg shadow-glass-float backdrop-blur-glass backdrop-saturate-glass">
+           class="avatar-quick-view-panel flex max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] flex-col items-center gap-3 overflow-y-auto overscroll-contain rounded-2xl border border-hairline bg-raised p-6 text-fg shadow-dialog">
         <BotAvatar :avatar="props.avatar" :driver="props.driver" :name="props.name" :size="144" static />
         <p class="avatar-quick-view-name max-w-[16rem] break-words text-center text-sm font-semibold [overflow-wrap:anywhere]" :title="props.name || undefined">{{ props.name || $t('bot.avatar.preview.unnamed') }}</p>
         <button type="button"

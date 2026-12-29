@@ -656,6 +656,7 @@ defineExpose({ focusTab });
 }
 .window-tab.is-active {
   --tab-active-bg: var(--raised);
+  --tab-active-border: rgb(var(--c-border));
   position: relative;
   z-index: 1;
   height: 2.25rem;
@@ -670,14 +671,15 @@ defineExpose({ focusTab });
 }
 .dark .window-tab.is-active {
   --tab-active-bg: var(--surface);
+  --tab-active-border: var(--hairline);
   border-top-color: var(--hairline);
   border-left-color: var(--hairline);
   border-right-color: var(--hairline);
 }
-/* UI-034 pitfall 2: reverse-radius fillets. Each 10px cell sits outside the
-   active tab's bottom corner; the transparent quarter is centred on the
-   cell corner touching the tab corner, so the canvas quarter-disc fills
-   the outer-bottom crescent and meets the tab edge + bottom line tangentially.
+/* UI-045 A: concentric double fillets. Each 10px cell sits outside the
+   active tab's bottom corner; an outer 1px ring in the tab's own border
+   colour (var(--tab-active-border)) wraps a canvas-coloured inner disc, so
+   the arc reads as the tab's edge continuing tangentially with no step.
    The -1px accounts for the tab's 1px side border (border-box). */
 .window-tab.is-active::before,
 .window-tab.is-active::after {
@@ -690,14 +692,13 @@ defineExpose({ focusTab });
 }
 .window-tab.is-active::before {
   left: calc(-10px - 1px);
-  background: radial-gradient(circle at 0 0, transparent 9.5px, var(--tab-active-bg) 10px);
+  background:
+    radial-gradient(circle at 0 0, transparent 8.5px, var(--tab-active-border) 9px, var(--tab-active-border) 9.5px, var(--tab-active-bg) 10px);
 }
 .window-tab.is-active::after {
   right: calc(-10px - 1px);
-  background: radial-gradient(circle at 100% 0, transparent 9.5px, var(--tab-active-bg) 10px);
-}
-.window-tab.is-active:hover {
-  background: var(--raised);
+  background:
+    radial-gradient(circle at 100% 0, transparent 8.5px, var(--tab-active-border) 9px, var(--tab-active-border) 9.5px, var(--tab-active-bg) 10px);
 }
 .window-tab.is-dragging {
   opacity: 0.45;

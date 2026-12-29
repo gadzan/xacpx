@@ -2024,8 +2024,15 @@ function botRemoved(): void {
   flex-direction: column;
   min-height: 0;
   height: 100%;
-  background: var(--bg);
+  /* UI-045 A: on desktop the pane is transparent so the .workbench-main
+     canvas is the only colour source and the connected window tab truly
+     merges into the body. Mobile/full-width chrome keeps --bg. */
+  background: transparent;
 }
+@media (max-width: 1023px) {
+  .thread-pane { background: var(--bg); }
+}
+.thread-pane.has-mobile-chrome { background: var(--bg); }
 .thread-pane :deep(.thread-pane-mobile-prelude) {
   display: contents;
 }

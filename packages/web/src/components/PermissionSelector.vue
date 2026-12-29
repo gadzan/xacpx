@@ -485,7 +485,7 @@ onBeforeUnmount(() => {
   max-height: min(26rem, calc(100dvh - 6rem));
   overflow-y: auto;
   border: 1px solid var(--hairline);
-  border-radius: 0.75rem;
+  border-radius: 10px;
   background: rgb(var(--c-raised));
   box-shadow: var(--shadow-pop);
   padding: 0.5rem;
@@ -530,6 +530,9 @@ onBeforeUnmount(() => {
   color: var(--fg-muted);
 }
 
+.perm-option.is-selected {
+  background: var(--fill-strong);
+}
 .perm-option.is-selected .perm-option-icon {
   color: var(--fg);
 }

@@ -5264,6 +5264,8 @@ onBeforeUnmount(() => {
   margin-left: 0.5rem;
 }
 .workbench-toolbar {
+  position: relative;
+  z-index: 2;
   display: flex;
   flex: none;
   align-items: center;
@@ -5583,7 +5585,9 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   flex-direction: column;
-  background: var(--raised);
+  /* UI-045 A: desktop body is transparent — .workbench-main is the single
+     canvas colour source. Mobile rules below keep today's surfaces. */
+  background: transparent;
 }
 /* Conversation on the left, the docked right sidebar beside it. */
 .workbench-split {

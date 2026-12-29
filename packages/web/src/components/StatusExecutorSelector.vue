@@ -176,10 +176,11 @@ function selectValue(value: StatusExecutorPreference): void {
 .status-trigger.is-busy { opacity: .7; }
 .status-trigger.is-official { border-style: dashed; border-color: var(--hairline-strong); color: var(--fg); }
 .status-trigger:active:not(:disabled):not([aria-disabled="true"]) { transform: scale(.97); }
-.status-popover { position: absolute; bottom: calc(100% + .5rem); left: 0; z-index: 60; width: 18.75rem; max-width: calc(100vw - 1rem); max-height: min(26rem, calc(100dvh - 6rem)); overflow-y: auto; border: 1px solid var(--hairline); border-radius: .75rem; background: rgb(var(--c-raised)); box-shadow: var(--shadow-pop); padding: .5rem; transform-origin: bottom left; animation: status-popover-pop var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
+.status-popover { position: absolute; bottom: calc(100% + .5rem); left: 0; z-index: 60; width: 18.75rem; max-width: calc(100vw - 1rem); max-height: min(26rem, calc(100dvh - 6rem)); overflow-y: auto; border: 1px solid var(--hairline); border-radius: 10px; background: rgb(var(--c-raised)); box-shadow: var(--shadow-pop); padding: .5rem; transform-origin: bottom left; animation: status-popover-pop var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
 .status-list { display: flex; flex-direction: column; gap: .125rem; }
 .status-option { display: flex; width: 100%; align-items: center; gap: .75rem; border: 0; border-radius: .5rem; background: transparent; padding: .5rem .75rem; color: var(--fg); font: inherit; text-align: left; cursor: pointer; transition: background-color var(--dur-micro, 100ms) linear, transform var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
 .status-option:hover, .status-option:focus-visible, .status-option.is-highlighted { background: var(--fill-hover); outline: none; }
+.status-option.is-selected { background: var(--fill-strong); }
 .status-trigger-label { font: inherit; font-size: .6875rem; font-weight: 600; line-height: 1; }
 .status-option-copy { display: flex; min-width: 0; flex: 1 1 auto; flex-direction: column; gap: .1875rem; }
 .status-option-label { font-size: .8125rem; font-weight: 500; line-height: 1.3; color: var(--fg); }
@@ -188,6 +189,6 @@ function selectValue(value: StatusExecutorPreference): void {
 .status-list.is-sheet .status-option { min-height: 3rem; padding: .625rem .75rem; }
 @media (max-width: 1023px) { .status-trigger { min-width: 2rem; height: 2rem; } }
 @media (pointer: coarse) { .status-trigger { min-width: 2.75rem; height: 2.75rem; } }
-@keyframes status-popover-pop { from { transform: scale(.96) translateY(-4px); opacity: 0; } to { transform: scale(1) translateY(0); opacity: 1; } }
+@keyframes status-popover-pop { from { transform: scale(var(--scale-pop-in, .97)); opacity: 0; } to { transform: scale(1); opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .status-trigger, .status-option { transition: none; } .status-popover { animation: none; } .status-trigger:active:not(:disabled) { transform: none; } }
 </style>

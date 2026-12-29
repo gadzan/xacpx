@@ -60,7 +60,7 @@ describe("one motion language across overlays", () => {
     for (const name of ["CommandPalette.vue", "ConfirmDialog.vue", "UsagePopover.vue", "SelectMenu.vue"]) {
       const entry = COMPONENTS.find((component) => component.name === name)!.source;
       expect(entry, name).toContain("var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1))");
-      expect(entry, name).toContain("scale(0.9");
+      expect(entry.includes("scale(var(--scale-pop-in") || entry.includes("scale(0.9"), name).toBe(true);
     }
   });
 });

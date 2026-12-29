@@ -93,12 +93,12 @@ onBeforeUnmount(() => {
 <template>
   <Teleport to="body">
     <div v-if="pending" class="fixed inset-0 z-confirm flex items-center justify-center p-4">
-      <div class="absolute inset-0 bg-scrim backdrop-blur-scrim" data-test="confirm-scrim" @click="onScrimClick" />
+      <div class="absolute inset-0 bg-scrim" data-test="confirm-scrim" @click="onScrimClick" />
       <!-- A confirm dialog has no ✕: cancel is the way out. -->
       <div ref="dialogEl" role="alertdialog" aria-modal="true" data-test="confirm-dialog" tabindex="-1"
            :aria-label="pending.title"
            :data-tone="pending.tone === 'danger' ? 'danger' : 'default'"
-           class="confirm-panel relative max-h-[calc(100dvh-2rem)] w-[calc(100vw-40px)] max-w-[380px] overflow-y-auto overscroll-contain rounded-2xl bg-glass-strong p-5 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass outline-none">
+           class="confirm-panel relative max-h-[calc(100dvh-2rem)] w-[calc(100vw-40px)] max-w-[380px] overflow-y-auto overscroll-contain rounded-2xl border border-hairline bg-raised p-5 shadow-dialog outline-none">
         <div class="flex items-start gap-3">
           <div data-test="confirm-icon" aria-hidden="true" class="confirm-icon grid h-9 w-9 shrink-0 place-items-center rounded-lg"
                :class="pending.tone === 'danger' ? 'bg-danger/10 text-danger-overlay' : 'bg-accent-soft text-accent-text-overlay'">
@@ -135,7 +135,7 @@ onBeforeUnmount(() => {
   animation: confirm-panel-pop var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .confirm-panel:focus-visible {
-  box-shadow: inset 0 1px 0 var(--glass-highlight), inset 0 0 0 1px var(--glass-border), var(--glass-shadow);
+  box-shadow: var(--shadow-dialog);
 }
 .confirm-actions :deep(button) {
   min-width: 0;

@@ -208,10 +208,10 @@ onBeforeUnmount(() => {
     <slot />
     <Teleport to="body">
       <span v-if="visible" ref="bubble" role="tooltip" data-test="tooltip" :data-placement="pos.side"
-            class="tooltip-bubble pointer-events-none fixed z-[90] max-w-[240px] rounded-sm bg-glass-strong px-2 py-1 text-xs leading-[18px] text-fg shadow-glass-float backdrop-blur-glass backdrop-saturate-glass [overflow-wrap:anywhere]"
+            class="tooltip-bubble pointer-events-none fixed z-[90] max-w-[240px] rounded-sm border border-hairline bg-raised px-2 py-1 text-xs leading-[18px] text-fg shadow-pop [overflow-wrap:anywhere]"
             :style="{ left: `${pos.left}px`, top: `${pos.top}px`, width: 'max-content', maxWidth: `min(240px, calc(100vw - ${VIEWPORT_MARGIN * 2}px))` }">
         {{ props.text }}
-        <span class="absolute h-2 w-2 -translate-x-1/2 rotate-45 bg-glass-strong backdrop-blur-glass backdrop-saturate-glass"
+        <span class="absolute h-2 w-2 -translate-x-1/2 rotate-45 border-b border-r border-hairline bg-raised"
               :class="pos.side === 'above' ? '-bottom-1' : '-top-1'"
               :style="{ left: pos.arrowLeft === null ? '50%' : `${pos.arrowLeft}px` }" />
       </span>

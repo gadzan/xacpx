@@ -192,7 +192,7 @@ const statusOf = (member: TeamMemberTabInfo): TeamMemberState => member.status ?
   overflow-y: auto;
   padding: 0.25rem;
   border: 1px solid var(--hairline);
-  border-radius: var(--r-menu);
+  border-radius: 10px;
   background: var(--raised);
   box-shadow: var(--shadow-pop);
   transform-origin: top left;
