@@ -120,6 +120,8 @@ export interface MockHub {
   assetRequests: string[];
   handle(name: string, input: Record<string, unknown>): unknown | Promise<unknown>;
   enablePlugin(id: string): void;
+  /** PRED-008: inject the 12th official domain + prediction RPC behavior for this spec only. */
+  enablePromptPrediction(options?: { prediction?: string | null; retryable?: boolean; probeOutcome?: string }): void;
   /** Flip a plugin's backend state like another client would, then broadcast it. */
   setPluginEnabled(id: string, enabled: boolean): void;
   emitPluginChanged(id: string): void;
@@ -151,6 +153,8 @@ export interface MockHub {
   releaseUploads(): void;
   /** Turn id returned by the latest `turns.send` for a thread, for realtime frames. */
   lastTurnId(threadId: string): string | undefined;
+  /** PRED-008: drive one full running -> settled cycle so the host's phase watcher sees a real completion. */
+  completeTurn(threadId: string): void;
 }
 
 const NOW = "2026-12-04T00:00:00.000Z";
@@ -257,6 +261,7 @@ export const test = base.extend<{ hub: MockHub }>({
     let terminalSessions: MockTerminalSession[] = [];
     let terminalCloseFailure: string | null = null;
     let threadUpdateFailure: string | null = null;
+    const predictionBehavior = { prediction: "Reply with the release checklist" as string | null, retryable: false, probeOutcome: "ok" };
     const viewers = new Set<string>();
     let controllerId: string | undefined;
     let adminAgents: Array<{ name: string; driver: string; model?: string }> = [
@@ -740,6 +745,17 @@ export const test = base.extend<{ hub: MockHub }>({
         }
         case "plugins.list":
           return { plugins };
+        case "plugin.prompt_prediction.get":
+          return {
+            prediction: predictionBehavior.prediction,
+            revision: typeof input.revision === "number" ? input.revision : 1,
+            ...(predictionBehavior.retryable ? { retryable: true } : {}),
+          };
+        case "plugin.prompt_prediction.cancel":
+        case "plugin.prompt_prediction.dismiss":
+          return { ok: true };
+        case "plugin.prompt_prediction.probe":
+          return { outcome: predictionBehavior.probeOutcome };
         case "plugin.channel_status.list":
           if (channelWrite.seededNamedAccount) {
             // IM-063: replace the type with a single named-account row
@@ -943,6 +959,12 @@ export const test = base.extend<{ hub: MockHub }>({
           return { ok: true };
         }
         case "settings.get":
+          if (input.key === "promptPrediction.general") {
+            return { value: { enabled: true, fallbackToAcp: false, allowLoopbackHttp: false }, revision: settingsRevision };
+          }
+          if (input.key === "promptPrediction.direct") {
+            return { value: { enabled: false, transport: "openai-chat", hasApiKey: false }, revision: settingsRevision };
+          }
           return { value: null, revision: settingsRevision };
         case "settings.update":
           settingsRevision += 1;
@@ -1245,6 +1267,19 @@ export const test = base.extend<{ hub: MockHub }>({
         plugin.enabled = true;
         plugin.revision += 1;
       },
+      enablePromptPrediction(options) {
+        if (options?.prediction !== undefined) predictionBehavior.prediction = options.prediction;
+        if (options?.retryable !== undefined) predictionBehavior.retryable = options.retryable;
+        if (options?.probeOutcome !== undefined) predictionBehavior.probeOutcome = options.probeOutcome;
+        let plugin = plugins.find((entry) => entry.id === "plugin-prompt-prediction");
+        if (!plugin) {
+          plugin = { id: "plugin-prompt-prediction", name: "Prompt Prediction", version: "1.0.0", enabled: true, revision: 1, rpcs: [] } as MockPlugin;
+          plugins.push(plugin);
+        } else {
+          plugin.enabled = true;
+          plugin.revision += 1;
+        }
+      },
       setPluginEnabled(id, enabled) {
         const plugin = plugins.find((entry) => entry.id === id);
         if (!plugin) throw new Error(`unknown plugin ${id}`);
@@ -1252,6 +1287,18 @@ export const test = base.extend<{ hub: MockHub }>({
         plugin.revision += 1;
         const frame = { type: "plugin.changed", pluginId: id, enabled: plugin.enabled, revision: plugin.revision };
         for (const socket of sockets) socket.send(JSON.stringify(frame));
+      },
+      completeTurn(threadId) {
+        const thread = find(threadId);
+        const turnId = lastTurnIds.get(thread.id) ?? `turn-${thread.id}-complete`;
+        const started = makeEvent(thread, "lifecycle", { action: "turn.started", turnStatus: "running" });
+        started.turnId = turnId;
+        events.get(thread.id)?.push(started);
+        for (const socket of sockets) socket.send(JSON.stringify({ type: "thread.event", instanceId: LOCAL, threadId, seq: started.seq, event: started }));
+        const settled = makeEvent(thread, "lifecycle", { action: "turn.settled", turnStatus: "completed" });
+        settled.turnId = turnId;
+        events.get(thread.id)?.push(settled);
+        for (const socket of sockets) socket.send(JSON.stringify({ type: "thread.event", instanceId: LOCAL, threadId, seq: settled.seq, event: settled }));
       },
       emitPluginChanged(id) {
         const plugin = plugins.find((entry) => entry.id === id);

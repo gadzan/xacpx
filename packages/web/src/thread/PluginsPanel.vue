@@ -16,7 +16,7 @@ const props = defineProps<{
   hostMode?: "local" | "relay";
   authToken?: string;
 }>();
-// Wave 4A: the 11 official capability domains. The pre-merge bot-lego
+// Wave 4A: the 12 official capability domains. The pre-merge bot-lego
 // fragment ids (plugin-router et al.) no longer register and are gone.
 const BUILTIN_PLUGIN_IDS = new Set([
   "plugin-files",
@@ -30,6 +30,7 @@ const BUILTIN_PLUGIN_IDS = new Set([
   "plugin-usage",
   "plugin-scheduler",
   "plugin-bots",
+  "plugin-prompt-prediction",
 ]);
 function isBuiltinPlugin(pluginId: string): boolean { return BUILTIN_PLUGIN_IDS.has(pluginId); }
 const emit = defineEmits<{ createWithAgent: []; createWebShellWithAgent: [] }>();

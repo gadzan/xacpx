@@ -9,6 +9,7 @@ import {
   Plus,
   Square,
   SquareX,
+  X,
 } from "lucide-vue-next";
 import type { ThreadEvent, WorkItem } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadKindAdapter } from "../thread/kind-adapters";
@@ -25,6 +26,7 @@ import type { UsageSnapshot } from "../lib/turn-parts";
 import { ThreadRpcError } from "../thread/client";
 import type { UsageSource } from "./usage-state";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../thread/plugin-ui";
+import { ComposerGhostController, ComposerGhostRegistry, type GhostSuggestionContext } from "../lib/composer-ghost";
 import { PLUGIN_ID } from "../thread/plugin-gate";
 import {
   applyCompletion,
@@ -774,6 +776,197 @@ const readyAttachments = computed(() =>
 const sentAttachments = computed(() =>
   attachmentsFromEvents(props.events ?? []).filter((entry) => entry.kind === "image" || entry.kind === "audio"),
 );
+// PRED-008 next-message ghost suggestions (PRED-001 §4.3 host key ruling,
+// PRED-002 X1-X15): the composer host owns election/sequencing/DOM; plugins
+// only supply text or a retryable miss through the zero-privilege registry.
+const ghostRegistry = pluginHost?.composerGhostRegistry ?? new ComposerGhostRegistry();
+const ghostParked = new Map<string, string>();
+let ghostResurfaceSeq = 0;
+
+function ghostContext(): GhostSuggestionContext | null {
+  if (!props.store || !props.scope) return null;
+  const pane = props.store.pane(props.scope);
+  if (!pane) return null;
+  const thread = pane.thread as {
+    kind?: string; workspaceId?: string; executionInstanceId?: string; revision?: number;
+    switchTarget?: { agent?: string }; executionDriver?: string;
+  } | null;
+  const agent = props.store.agentForThread(props.scope) ?? thread?.switchTarget?.agent ?? thread?.executionDriver;
+  if (!agent) return null;
+  return {
+    instanceId: props.scope.instanceId,
+    threadId: props.scope.threadId,
+    kind: thread?.kind,
+    agent,
+    workspaceId: thread?.workspaceId,
+    executionInstanceId: thread?.executionInstanceId ?? props.scope.instanceId,
+    revision: Math.max(1, pane.revision || thread?.revision || 1),
+    clearEpoch: pane.clearEpoch || 0,
+    resurfaceSeq: ghostResurfaceSeq,
+  };
+}
+
+function ghostFetchEligible(): boolean {
+  if (props.disabled || editingQueueItem.value || props.streaming) return false;
+  if (props.scope && props.store && props.store.activeTurn(props.scope)) return false;
+  if (text.value.trim() !== "" || pastedSnippets.value.length > 0 || attachments.value.length > 0 || uploading.value) return false;
+  if (completionOpen.value) return false;
+  return ghostContext() !== null;
+}
+
+const ghost = new ComposerGhostController(ghostRegistry, ghostContext, ghostFetchEligible);
+
+const ghostVisibleText = computed<string | null>(() => {
+  const candidate = ghost.candidate.value;
+  if (!candidate || !candidate.trim()) return null;
+  if (props.disabled || editingQueueItem.value || props.streaming) return null;
+  if (props.scope && props.store && props.store.activeTurn(props.scope)) return null;
+  if (text.value.trim() !== "" || pastedSnippets.value.length > 0 || attachments.value.length > 0 || uploading.value) return null;
+  if (completionOpen.value) return null;
+  return candidate;
+});
+const ghostDesktopVisible = computed(() => !isMobile.value && ghostVisibleText.value !== null);
+const ghostMobileVisible = computed(() => isMobile.value && ghostVisibleText.value !== null);
+const ghostSendReady = computed(() => ghostDesktopVisible.value);
+const ghostTabLabel = computed(() =>
+  ghostVisibleText.value ? `${t("ghostAcceptLabel")}: ${ghostVisibleText.value}` : t("ghostAcceptLabel"));
+
+function acceptGhostIntoDraft(): void {
+  const accepted = ghost.consume();
+  if (!accepted) return;
+  const element = textarea.value;
+  const start = element?.selectionStart ?? text.value.length;
+  const end = element?.selectionEnd ?? start;
+  text.value = text.value.slice(0, start) + accepted + text.value.slice(end);
+  void nextTick(() => {
+    textarea.value?.focus();
+    textarea.value?.setSelectionRange(start + accepted.length, start + accepted.length);
+    applyHeight();
+  });
+}
+
+function acceptGhostAndSend(): void {
+  const accepted = ghost.consume();
+  if (!accepted) return;
+  text.value = accepted;
+  submit();
+}
+
+function dismissGhost(): void {
+  ghost.dismiss();
+}
+
+function onStopClick(): void {
+  ghost.cancel();
+  emit("stop");
+}
+
+function onStopAllClick(): void {
+  ghost.cancel();
+  emit("stopAll");
+}
+
+let ghostTouchStartX: number | null = null;
+function onGhostBarTouchStart(event: TouchEvent): void {
+  ghostTouchStartX = event.touches[0]?.clientX ?? null;
+}
+function onGhostBarTouchEnd(event: TouchEvent): void {
+  const start = ghostTouchStartX;
+  ghostTouchStartX = null;
+  if (start === null) return;
+  const end = event.changedTouches[0]?.clientX;
+  if (end !== undefined && end - start < -48) dismissGhost();
+}
+
+// (candidate watcher removed: resurfaceSeq advances per completed turn, below)
+
+// Registry revision (hot-disable / re-enable): drop the visible suggestion
+// and any in-flight answer in the same tick, then re-check the cache once.
+watch(() => ghostRegistry.revision.value, (next, previous) => {
+  if (previous === undefined || next === previous) return;
+  ghost.invalidate();
+  if (ghostFetchEligible()) void ghost.fetch({ cacheOnly: true });
+});
+// Direct-local hot-disable fast path: a plugin.changed frame reaching the
+// store also unregisters through the gate, but the ghost must drop in the
+// same tick even if that resync is still in flight. Relay panes already
+// gate on their confirmed cell through the registry revision above.
+watch(
+  () => {
+    if (!props.scope || !props.store || props.store.isConfirmedRelay()) return true;
+    return props.store.pluginCapabilityEnabled(PLUGIN_ID.promptPrediction, props.scope.instanceId);
+  },
+  (enabled, previous) => {
+    if (previous === undefined || enabled === true) return;
+    ghost.invalidate();
+  },
+);
+
+// Real completion detection via the store event stream: every
+// thread.event for this scope is inspected as it arrives, so a
+// started+settled pair in one tick cannot collapse into a miss (the
+// failure mode of keying off activeTurns). A terminal lifecycle event
+// advances the generation and schedules the 500ms settle; a running
+// start supersedes any suggestion.
+let ghostUnsubscribe: (() => void) | null = null;
+function onGhostStoreEvent(event: { type?: unknown; instanceId?: unknown; threadId?: unknown; event?: { kind?: unknown; seq?: unknown; turnId?: unknown; payload?: unknown } }): void {
+  if (event?.type !== "thread.event") return;
+  if (!props.scope) return;
+  if (event.instanceId !== props.scope.instanceId || event.threadId !== props.scope.threadId) return;
+  const inner = event.event;
+  if (!inner || inner.kind !== "lifecycle") return;
+  const payload = (inner.payload ?? {}) as Record<string, unknown>;
+  const action = typeof payload.action === "string" ? payload.action : "";
+  const status = typeof payload.turnStatus === "string" ? payload.turnStatus : "";
+  if (action === "turn.started") { ghost.invalidate(); return; }
+  const terminal = action === "turn.settled" || action === "turn.failed" || action === "turn.cancelled"
+    || status === "completed" || status === "failed" || status === "cancelled" || status === "settled";
+  if (!terminal) return;
+  const cancelledOrFailed = action === "turn.failed" || action === "turn.cancelled" || status === "failed" || status === "cancelled";
+  ghostResurfaceSeq += 1;
+  if (cancelledOrFailed) ghost.suppressCurrent();
+  else ghost.scheduleSettledFetch();
+}
+function bindGhostStoreSubscription(): void {
+  ghostUnsubscribe?.();
+  ghostUnsubscribe = null;
+  if (!props.store) return;
+  ghostUnsubscribe = props.store.subscribe(onGhostStoreEvent as never);
+}
+
+// Thread switch: park this thread's candidate, restore the new thread's.
+watch(scopeKey, (_next, previous) => {
+  // First observation is mount, not a switch: nothing to park, and the
+  // mount cache-fetch below owns recovery. Invalidating here would race it.
+  if (previous === undefined) return;
+  const parked = ghost.snapshot();
+  if (parked) ghostParked.set(parked.key, parked.text);
+  ghost.invalidate();
+  const ctx = ghostContext();
+  if (!ctx) return;
+  const key = `${ctx.instanceId ?? ""}\u0000${ctx.threadId ?? ""}\u0000${ctx.revision}\u0000${ctx.clearEpoch}\u0000${ctx.resurfaceSeq}`;
+  const restored = ghostParked.get(key);
+  if (restored) ghost.restore(key, restored);
+  else if (ghostFetchEligible()) ghost.mountCacheFetch();
+});
+
+onMounted(() => {
+  bindGhostStoreSubscription();
+  if (ghostFetchEligible()) ghost.mountCacheFetch();
+});
+watch(() => props.store, () => bindGhostStoreSubscription());
+// The pane snapshot can land after mount (thread fetch): once it is loaded,
+// retry the cache-only recovery for this revision. Reading the reactive
+// pane fields inside the watcher getter is what makes this fire at all.
+watch(
+  () => {
+    const pane = props.scope && props.store ? props.store.pane(props.scope) : undefined;
+    return pane?.timelineLoaded === true && pane?.thread !== null && pane?.thread !== undefined;
+  },
+  (ready) => { if (ready && ghostFetchEligible()) ghost.mountCacheFetch(); },
+);
+onBeforeUnmount(() => { ghostUnsubscribe?.(); ghostUnsubscribe = null; ghost.dispose(); });
+
 const canSend = computed(() => {
   if (props.disabled) return false;
   if (editingQueueItem.value) {
@@ -781,7 +974,7 @@ const canSend = computed(() => {
       && composeTextWithPastedSnippets(text.value, pastedSnippets.value).trim().length > 0;
   }
   return !uploading.value
-    && (text.value.trim().length > 0 || pastedSnippets.value.length > 0 || readyAttachments.value.length > 0);
+    && (text.value.trim().length > 0 || pastedSnippets.value.length > 0 || readyAttachments.value.length > 0 || ghostSendReady.value);
 });
 
 const surfaceExpanded = computed(() =>
@@ -948,6 +1141,13 @@ function submit(): void {
     void saveEditQueued();
     return;
   }
+  if (ghostSendReady.value && !text.value.trim() && pastedSnippets.value.length === 0 && readyAttachments.value.length === 0) {
+    // PRED-008: consume synchronously before any await/draft clearing; a
+    // beforeSend rejection below simply keeps the accepted text as draft.
+    const accepted = ghost.consume();
+    if (!accepted) return;
+    text.value = accepted;
+  }
   const value = composeTextWithPastedSnippets(text.value, pastedSnippets.value);
   const sending = readyAttachments.value;
   const payload: ThreadComposerPayload = {
@@ -1078,6 +1278,27 @@ function onKeydown(event: KeyboardEvent): void {
     if (event.key === "Escape") {
       event.preventDefault();
       dismissCompletion(false);
+      return;
+    }
+  }
+  // PRED-008 ghost keys (after IME + completion, before list/history):
+  // Tab fills for editing, plain Enter on an empty box sends the suggestion
+  // atomically, Escape dismisses. Desktop only; mobile uses the bar above.
+  if (!event.repeat && ghostDesktopVisible.value && !props.disabled && !editingQueueItem.value) {
+    if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault();
+      acceptGhostIntoDraft();
+      return;
+    }
+    if (isSubmitKey(event) && text.value.trim() === "") {
+      event.preventDefault();
+      acceptGhostAndSend();
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      dismissGhost();
+      textarea.value?.focus();
       return;
     }
   }
@@ -1714,6 +1935,32 @@ onBeforeUnmount(() => {
       </p>
 
       <div
+        v-if="ghostMobileVisible"
+        class="thread-composer-ghost-bar"
+        data-test="composer-ghost-bar"
+        @touchstart="onGhostBarTouchStart"
+        @touchend="onGhostBarTouchEnd"
+      >
+        <button
+          type="button"
+          class="thread-composer-ghost-bar-main"
+          data-test="composer-ghost-bar-accept"
+          :aria-label="ghostTabLabel"
+          @click="acceptGhostIntoDraft"
+        >
+          <span class="thread-composer-ghost-bar-text" aria-hidden="true">{{ ghostVisibleText }}</span>
+        </button>
+        <button
+          type="button"
+          class="thread-composer-ghost-bar-close"
+          data-test="composer-ghost-bar-close"
+          :aria-label="t('ghostDismiss')"
+          @click="dismissGhost"
+        >
+          <X :size="18" aria-hidden="true" />
+        </button>
+      </div>
+      <div
         ref="surface"
         data-test="composer-surface"
         class="thread-composer-surface border border-hairline bg-raised transition-[border-radius,box-shadow,border-color] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] focus-within:bg-raised dark:bg-raised dark:focus-within:bg-raised motion-reduce:transition-none"
@@ -1778,6 +2025,15 @@ onBeforeUnmount(() => {
           />
         </div>
 
+        <div class="thread-composer-ghost-wrap" :class="{ 'has-ghost': ghostDesktopVisible }">
+          <div
+            v-if="ghostDesktopVisible"
+            class="thread-composer-ghost"
+            aria-hidden="true"
+            data-test="composer-ghost"
+          >
+            <span class="thread-composer-ghost-text">{{ ghostVisibleText }}</span>
+          </div>
         <textarea
           ref="textarea"
           v-model="text"
@@ -1805,6 +2061,16 @@ onBeforeUnmount(() => {
           @focus="onFocus"
           @blur="onBlur"
         />
+          <button
+            v-if="ghostDesktopVisible"
+            type="button"
+            class="thread-composer-ghost-tab"
+            data-test="composer-ghost-tab"
+            :aria-label="ghostTabLabel"
+            @mousedown.prevent
+            @click="acceptGhostIntoDraft"
+          >Tab</button>
+        </div>
 
         <div
           class="thread-composer-actions"
@@ -1873,7 +2139,7 @@ onBeforeUnmount(() => {
               data-test="thread-composer-stop-all"
               :aria-label="t('stopAll')"
               :title="t('stopAll')"
-              @click="emit('stopAll')"
+              @click="onStopAllClick"
             >
               <SquareX :size="14" :stroke-width="2" aria-hidden="true" />
             </button>
@@ -1885,7 +2151,7 @@ onBeforeUnmount(() => {
               data-working-glow="true"
               :aria-label="t('stop')"
               :title="t('stop')"
-              @click="emit('stop')"
+              @click="onStopClick"
             >
               <span class="thread-composer-stop-beam" aria-hidden="true">
                 <span class="thread-composer-stop-beam-glow">
@@ -2497,6 +2763,103 @@ onBeforeUnmount(() => {
   cursor: not-allowed;
 }
 .thread-composer-stop:focus-visible,
+/* PRED-008 ghost suggestion layers. The desktop overlay mirrors the
+   textarea's own font stack exactly (14px / 1.45 / same paddings) and
+   rides the single --ghost-text token; the mobile bar is a flat 44px
+   hairline strip above the cabin. Neither touches the mobile resting
+   pill (30px / 54px / 16px guard) or the streaming stop beam. */
+.thread-composer-ghost-wrap { position: relative; }
+.thread-composer-ghost {
+  position: absolute;
+  inset: 0;
+  padding: 0.625rem 0.875rem 0.25rem;
+  font-size: 0.875rem;
+  line-height: 1.45;
+  color: var(--ghost-text);
+  pointer-events: none;
+  overflow: hidden;
+}
+.thread-composer-ghost-text {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.thread-composer-ghost-wrap.has-ghost .thread-composer-text { color: transparent; }
+.thread-composer-ghost-tab {
+  position: absolute;
+  top: 0.625rem;
+  right: 0.875rem;
+  height: 16px;
+  min-width: 26px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: var(--ghost-text);
+  font-size: 10px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.thread-composer-ghost-tab:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+@media (min-width: 1024px) {
+  .thread-composer-ghost { padding: 0.6875rem 0.875rem 0.375rem; }
+  .thread-composer-ghost-tab { top: 0.6875rem; }
+}
+.thread-composer-ghost-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 44px;
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  background: var(--raised);
+  padding: 0 0.25rem 0 0.875rem;
+  box-shadow: none;
+  touch-action: pan-y;
+}
+.thread-composer-ghost-bar-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+.thread-composer-ghost-bar-text {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 0.875rem;
+  color: var(--ghost-text);
+}
+.thread-composer-ghost-bar-close {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  border: 0;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+.thread-composer-ghost-bar-main:focus-visible,
+.thread-composer-ghost-bar-close:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+@media (pointer: coarse) {
+  .thread-composer-ghost,
+  .thread-composer-ghost-tab { display: none; }
+}
 .thread-composer-send:focus-visible,
 .thread-composer-stop-all:focus-visible,
 .thread-composer-icon-button:focus-visible {
