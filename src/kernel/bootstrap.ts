@@ -52,6 +52,13 @@ import { autoReviewPlugin, type AutoReviewProbeFn } from "./plugins/auto-review-
 import { AUTO_REVIEW_DIRECT_SETTINGS_KEY, toDirectAutoReviewConfig } from "./plugins/auto-review-settings";
 import { AcpAutoReviewer } from "../bridge/engine/runtime/auto-review-acp-reviewer";
 import { probeDirect } from "../bridge/engine/runtime/auto-review-direct";
+import { probeUtilityText, type UtilityTextConfig, type UtilityTextDeps } from "../bridge/engine/runtime/utility-text";
+import type { AcpReviewerPort } from "../bridge/engine/runtime/auto-review-router";
+import {
+  officialPromptPredictionPluginDefinitions,
+  readPredictionThreadFromDb,
+  type PromptPredictionProbeFn,
+} from "./plugins/prompt-prediction/index";
 import { pluginMarket, type PluginMarketApi, type PluginMarketPluginOptions } from "./plugins/market-plugin";
 import { webShellPlugin, type WebShellPluginOptions } from "./plugins/web-shell-plugin";
 import type { WebShellService } from "../web-shell/web-shell.js";
@@ -203,13 +210,32 @@ export interface BootXacpxKernelOptions {
    * AUTO-013 R2: host-supplied Tier-2 auto-review probe capability, bound to
    * this instance. Only when truthy does bootstrap register
    * `plugin.auto_review.probe` (plugin namespace, never a CORE_RPC), so an
-   * isolated `bootXacpxKernel()` keeps the official 217 RPC snapshot exact
+   * isolated `bootXacpxKernel()` keeps the official 220 RPC snapshot exact
    * (AUTO-001 §6.1; capability-shaped registration like IM-043/IM-051).
    * `true` uses the built-in direct-HTTP probe; a function is the host's
    * own wire probe. Omitted/false = no probe RPC is registered at all.
    * The engine's Tier-2 delegate (`setAutoReviewHost`) is wired regardless.
    */
   autoReviewProbe?: boolean | AutoReviewProbeFn;
+  /**
+   * PRED-004: host-supplied prompt-prediction probe capability, bound to
+   * this instance. Only when truthy does the prediction domain register
+   * `plugin.prompt_prediction.probe` (plugin namespace, never a
+   * CORE_RPC), so an isolated `bootXacpxKernel()` without the capability
+   * keeps the official 220 RPC snapshot exact (AUTO-013 R2 precedent).
+   * `true` uses the built-in utility-text probe; a function is the
+   * host's own wire probe. The three generation RPCs register with the
+   * domain plugin regardless.
+   */
+  promptPredictionProbe?: boolean | PromptPredictionProbeFn;
+  /** PRED-004 host seams for the prediction domain. */
+  promptPrediction?: {
+    acpReviewer?: AcpReviewerPort;
+    deps?: UtilityTextDeps;
+    retryDelayMs?: number;
+    breakerThreshold?: number;
+    breakerWindowMs?: number;
+  };
   /** Wave 29 idle auto-update seams; pass false to disable the poll loop + RPC. */
   autoUpdate?: false | true | {
     applyUpdate?: AutoUpdateServiceDeps["applyUpdate"];
@@ -595,6 +621,15 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
             ...(options.schedulerPlugin ?? {}),
             getInstanceId: () => currentInstanceId,
           };
+      // PRED-004: the settings store is created below (after the families
+      // literal); the prediction domain captures this forwarding holder
+      // and reads through it once the real store exists.
+      const predictionSettingsRef: { current?: SettingsStore } = {};
+      const predictionSettingsStore: SettingsStore = {
+        get: (scope, instanceId, key) => predictionSettingsRef.current!.get(scope, instanceId, key),
+        update: (scope, instanceId, key, value, expectedRevision) =>
+          predictionSettingsRef.current!.update(scope, instanceId, key, value, expectedRevision),
+      };
       const officialFamilies: OfficialPluginFamilies = {
         ...(schedulerOptions ? { scheduler: [officialSchedulerPluginDefinition(schedulerOptions)] } : {}),
         bot: officialBotPluginDefinitions({ getInstanceId: () => currentInstanceId }),
@@ -695,6 +730,21 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
             ...(options.desktopStream.now ? { now: options.desktopStream.now } : {}),
           } : {}),
         }),
+        promptPrediction: officialPromptPredictionPluginDefinitions({
+          store: predictionSettingsStore,
+          getInstanceId: () => currentInstanceId,
+          readThread: (threadId) => readPredictionThreadFromDb(ctx.db as unknown as DbService, threadId),
+          ...(options.promptPrediction?.acpReviewer ? { acpReviewer: options.promptPrediction.acpReviewer } : {}),
+          ...(options.promptPrediction?.deps ? { deps: options.promptPrediction.deps } : {}),
+          ...(options.promptPrediction?.retryDelayMs !== undefined ? { retryDelayMs: options.promptPrediction.retryDelayMs } : {}),
+          ...(options.promptPrediction?.breakerThreshold !== undefined ? { breakerThreshold: options.promptPrediction.breakerThreshold } : {}),
+          ...(options.promptPrediction?.breakerWindowMs !== undefined ? { breakerWindowMs: options.promptPrediction.breakerWindowMs } : {}),
+          ...(options.promptPredictionProbe ? {
+            probe: (typeof options.promptPredictionProbe === "function"
+              ? options.promptPredictionProbe
+              : async (config: UtilityTextConfig) => probeUtilityText(config, options.promptPrediction?.deps ?? {})) as PromptPredictionProbeFn,
+          } : {}),
+        }),
       };
       const officialPlugins = buildOfficialPluginDefinitions(officialFamilies);
       // Wave 4A: selection, registration and the single enableMany happen
@@ -749,6 +799,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       });
       for (const seed of workspace.publicRefs()) syncWorkspace.create(seed);
       const settings = options.settings ?? createSettingsStore(ctx.db as unknown as DbService);
+      predictionSettingsRef.current = settings;
       sessionResources = new KernelSessionResourceCatalog({
         ctx,
         db,
@@ -1056,7 +1107,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         // AUTO-013 R2: capability-shaped registration — the probe RPC is
         // mounted only when the host explicitly supplies the capability
         // (mirrors the adjacent `if (options.channelStatus)` gate), so
-        // default/isolated boots keep the official 217 RPC snapshot.
+        // default/isolated boots keep the official 220 RPC snapshot.
         // The real daemon passes `autoReviewProbe: true` (src/main.ts).
         if (options.autoReviewProbe) {
           const probeFn: AutoReviewProbeFn = typeof options.autoReviewProbe === "function"

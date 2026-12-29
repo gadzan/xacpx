@@ -321,8 +321,10 @@ export async function buildApp(
         // AUTO-013 R2: the real daemon supplies the Tier-2 probe capability
         // (built-in direct-HTTP probe), so `plugin.auto_review.probe` is
         // registered here — isolated kernel boots without the capability
-        // keep the official 217 RPC snapshot exact.
+        // keep the official RPC snapshot exact.
         autoReviewProbe: true,
+        // PRED-004: same capability shape for `plugin.prompt_prediction.probe`.
+        promptPredictionProbe: true,
         getRemoteTransport: () => remoteExecutionState.transport,
       })
     : undefined;

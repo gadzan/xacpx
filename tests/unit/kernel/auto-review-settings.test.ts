@@ -205,7 +205,7 @@ describe("plugin.auto_review.probe (four-state outcome, zero key leakage)", () =
 
   it("capability gate (AUTO-013 R2): probe RPC registers only when the host supplies autoReviewProbe", async () => {
     // Isolated bootXacpxKernel() without the capability must keep the
-    // official 217 snapshot exact: plugin.auto_review.probe absent.
+    // official 220 snapshot exact: plugin.auto_review.probe absent.
     // (IM-043/IM-051 precedent: capability-shaped registration.)
     const fakeRuntime = {
       createEngine: () => ({
