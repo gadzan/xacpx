@@ -1295,6 +1295,9 @@ export const test = base.extend<{ hub: MockHub }>({
         started.turnId = turnId;
         events.get(thread.id)?.push(started);
         for (const socket of sockets) socket.send(JSON.stringify({ type: "thread.event", instanceId: LOCAL, threadId, seq: started.seq, event: started }));
+        // PRED-008 R2 B-1: the settled turn leaves the running queue in the
+        // same step, so a racing turns.queue.list cannot read it back stale.
+        workItems.set(thread.id, (workItems.get(thread.id) ?? []).filter((item) => item.turnId !== turnId));
         const settled = makeEvent(thread, "lifecycle", { action: "turn.settled", turnStatus: "completed" });
         settled.turnId = turnId;
         events.get(thread.id)?.push(settled);

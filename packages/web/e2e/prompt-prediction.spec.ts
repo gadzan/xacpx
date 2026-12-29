@@ -44,6 +44,8 @@ test.describe("PRED-008 desktop ghost suggestions", () => {
     await expect(badge).toBeVisible();
     expect(await badge.getAttribute("aria-label")).toContain(PREDICTION);
     await expect(page.getByTestId("composer-ghost")).toHaveAttribute("aria-hidden", "true");
+    // D1: the native placeholder must not print through the ghost layer.
+    expect(await page.getByTestId("thread-composer-text").getAttribute("placeholder")).toBe("");
     const send = page.getByTestId("thread-composer-send");
     await expect(send).toBeEnabled();
     await expect(send).toHaveCSS("opacity", "1");

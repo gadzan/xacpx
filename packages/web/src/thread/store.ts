@@ -874,7 +874,10 @@ export function createThreadEngine(client: ThreadClient) {
     const active = data.activeTurns[p.key];
     if (!active) {
       if (!useQueue) return;
-      const running = p.queue.find((item) => item.state === "running");
+      // PRED-008 R2 B-1: a stale queue response must never resurrect a turn
+      // the pane already knows is terminal (WS settled landed first).
+      const running = p.queue.find((item) => item.state === "running"
+        && p.turns.find((turn) => turn.id === item.turnId)?.state !== "terminal");
       if (running) {
         data.activeTurns[p.key] = {
           scope: { instanceId: p.instanceId, threadId: p.threadId },

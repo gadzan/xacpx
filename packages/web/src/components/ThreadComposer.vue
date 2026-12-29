@@ -2042,7 +2042,7 @@ onBeforeUnmount(() => {
           data-test="thread-composer-text"
           data-ring="container"
           :class="{ 'is-animating': animateHeight }"
-          :placeholder="placeholder"
+          :placeholder="ghostDesktopVisible ? '' : placeholder"
           :disabled="disabled"
           :data-autogrow-cap="textareaAtCap ? 'true' : undefined"
           :aria-expanded="completionOpen"
@@ -2763,6 +2763,12 @@ onBeforeUnmount(() => {
   cursor: not-allowed;
 }
 .thread-composer-stop:focus-visible,
+.thread-composer-send:focus-visible,
+.thread-composer-stop-all:focus-visible,
+.thread-composer-icon-button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
 /* PRED-008 ghost suggestion layers. The desktop overlay mirrors the
    textarea's own font stack exactly (14px / 1.45 / same paddings) and
    rides the single --ghost-text token; the mobile bar is a flat 44px
@@ -2786,6 +2792,7 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
 }
 .thread-composer-ghost-wrap.has-ghost .thread-composer-text { color: transparent; }
+.thread-composer-ghost-wrap.has-ghost .thread-composer-text::placeholder { color: transparent; opacity: 0; }
 .thread-composer-ghost-tab {
   position: absolute;
   top: 0.625rem;
@@ -2859,12 +2866,6 @@ onBeforeUnmount(() => {
 @media (pointer: coarse) {
   .thread-composer-ghost,
   .thread-composer-ghost-tab { display: none; }
-}
-.thread-composer-send:focus-visible,
-.thread-composer-stop-all:focus-visible,
-.thread-composer-icon-button:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
 }
 @media (max-width: 1023px) {
   .thread-composer {

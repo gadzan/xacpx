@@ -153,6 +153,18 @@ describe("ThreadComposer ghost suggestions (F3)", () => {
     expect(wrapper.emitted("send")).toBeUndefined();
   });
 
+  it("native placeholder is suppressed while the ghost shows and restored after (D1)", async () => {
+    const { wrapper } = mountComposerWithGhost();
+    await settle();
+    const box = wrapper.get('[data-test="thread-composer-text"]').element as HTMLTextAreaElement;
+    expect(wrapper.find('[data-test="composer-ghost"]').exists()).toBe(true);
+    expect(box.placeholder).toBe("");
+    keydown(wrapper, { key: "Escape" });
+    await settle();
+    expect(wrapper.find('[data-test="composer-ghost"]').exists()).toBe(false);
+    expect(box.placeholder).not.toBe("");
+  });
+
   it("unregistering the provider (hot-disable) clears the ghost in the same tick (F1.2)", async () => {
     const { wrapper, off } = mountComposerWithGhost();
     await settle();

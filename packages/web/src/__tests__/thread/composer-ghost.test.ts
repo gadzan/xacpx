@@ -132,6 +132,28 @@ describe("ComposerGhostController (F1.2/F2.1/F2.6/F2.9)", () => {
   });
 });
 
+describe("terminal queue guard (B-1)", () => {
+  it("a stale running queue item never resurrects a terminal turn", async () => {
+    const { createThreadEngine } = await import("../../thread/store");
+    const { fakeClient, makeThread } = await import("./helpers");
+    const staleItem = {
+      id: "wi-1", threadId: "t1", turnId: "turn-1", kind: "member-turn",
+      state: "running", dependsOn: [], attempt: 0, revision: 1,
+    };
+    const fake = fakeClient({
+      "turns.queue.list": () => ({ items: [staleItem] }),
+    });
+    const store = createThreadEngine(fake.client);
+    const scope = { instanceId: "i1", threadId: "t1" };
+    const pane = store.ensurePane(scope);
+    pane.thread = makeThread({ id: "t1", kind: "session" });
+    pane.turns = [{ id: "turn-1", threadId: "t1", state: "terminal", source: "prompt", requestId: "r1", routingGeneration: 0, createdAt: "2026-12-04T00:00:00.000Z", updatedAt: "2026-12-04T00:00:00.000Z" } as never];
+    expect(store.activeTurn(scope)).toBeUndefined();
+    await store.loadQueue(scope);
+    expect(store.activeTurn(scope)).toBeUndefined();
+  });
+});
+
 describe("prompt-prediction activation mapping (PRED-001 \u00a74.4 / PRED-006)", () => {
   it("registers a data-only provider that maps the fenced RPC and surfaces retryable", async () => {
     const rpc = vi.fn(async () => ({ prediction: null, revision: 7, retryable: true }));
