@@ -331,7 +331,7 @@ const overrideContextKey = computed(() => [
   padding: 1rem;
   background: color-mix(in srgb, var(--bg) 62%, transparent);
   backdrop-filter: blur(6px);
-  animation: manage-scrim-in 160ms ease-out both;
+  animation: manage-scrim-in var(--dur-open) var(--ease-out-smooth) both;
 }
 .manage-panel {
   display: flex;
@@ -344,7 +344,7 @@ const overrideContextKey = computed(() => [
   background: var(--surface);
   box-shadow: var(--shadow-dialog);
   outline: none;
-  animation: manage-panel-in 180ms cubic-bezier(.23, 1, .32, 1) both;
+  animation: manage-panel-in var(--dur-open) var(--ease-out-smooth) both;
 }
 .manage-header { display: flex; flex: none; align-items: flex-start; justify-content: space-between; gap: 1rem; padding: 1rem 1rem 0.75rem; border-bottom: 1px solid var(--border); }
 .manage-identity { display: flex; align-items: flex-start; gap: 0.625rem; min-width: 0; }
@@ -471,7 +471,7 @@ const overrideContextKey = computed(() => [
 .spinning { animation: manage-spin 900ms linear infinite; }
 @keyframes manage-spin { to { transform: rotate(360deg); } }
 @keyframes manage-scrim-in { from { opacity: 0; } to { opacity: 1; } }
-@keyframes manage-panel-in { from { opacity: 0; transform: translateY(10px) scale(0.985); } to { opacity: 1; transform: none; } }
+@keyframes manage-panel-in { from { opacity: 0; transform: translateY(10px) scale(var(--scale-modal)); } to { opacity: 1; transform: none; } }
 @media (pointer: coarse) {
   .manage-tabs button { min-height: 2.75rem; }
   .manage-close { width: 2.75rem; height: 2.75rem; }

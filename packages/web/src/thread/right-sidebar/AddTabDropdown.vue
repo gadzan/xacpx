@@ -194,7 +194,8 @@ const statusOf = (member: TeamMemberTabInfo): TeamMemberState => member.status ?
   border: 1px solid var(--hairline);
   border-radius: var(--r-menu);
   background: var(--raised);
-  box-shadow: var(--shadow-press);
+  box-shadow: var(--shadow-pop);
+  transform-origin: top left;
 }
 .rsb-add-group { display: grid; min-width: 0; }
 .rsb-add-eyebrow {

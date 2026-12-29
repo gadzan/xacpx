@@ -323,7 +323,7 @@ onBeforeUnmount(() => {
   margin: 4px 6px;
   padding: 3px;
   border-radius: 8px;
-  background: var(--surface-2);
+  background: var(--seg-track-bg);
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
 }
@@ -350,12 +350,9 @@ onBeforeUnmount(() => {
 }
 .center-tab.active {
   border-color: rgb(var(--c-border));
-  background: var(--raised);
+  background: var(--seg-pill-bg);
   color: var(--fg);
   box-shadow: none;
-}
-.dark .center-tab.active {
-  background: var(--selected);
 }
 .center-tab.active:hover {
   background: var(--raised);

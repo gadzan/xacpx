@@ -99,7 +99,7 @@ describe("UI-019 A1: Scheme A token table", () => {
     expect(styleCss).toContain("--shadow-select: inset 0 0 0 1px var(--hairline-strong);");
     expect(styleCss.match(/--shadow-select: inset 0 0 0 1px var\(--hairline-strong\);/g)?.length).toBe(2);
     expect(styleCss).toContain("--shadow-pop: 0 8px 32px rgb(0 0 0 / .14);");
-    expect(styleCss).toContain("--shadow-pop: 0 8px 32px rgb(0 0 0 / .45);");
+    expect(styleCss).toContain("--shadow-pop: inset 0 1px 0 rgb(255 255 255 / .06), 0 8px 32px rgb(0 0 0 / .45);");
     expect(styleCss).not.toContain("0 113 227");
     expect(styleCss).not.toContain("64 156 255");
     expect(styleCss).not.toContain("0 84 168");
