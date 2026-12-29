@@ -106,8 +106,11 @@ describe("utility-text status normalization (B3.2)", () => {
     [408, { kind: "transient", failure: "http_error" }],
     [500, { kind: "transient", failure: "http_error" }],
     [503, { kind: "transient", failure: "http_error" }],
-    [400, { kind: "transient", failure: "http_error" }],
-    [404, { kind: "transient", failure: "http_error" }],
+    // M-4 (PRED-004 R2): deterministic 4xx are configuration failures, never transient.
+    [400, { kind: "configuration_unavailable" }],
+    [404, { kind: "configuration_unavailable" }],
+    [405, { kind: "configuration_unavailable" }],
+    [422, { kind: "configuration_unavailable" }],
   ];
   for (const [status, expected] of cases) {
     it(`HTTP ${status} -> ${JSON.stringify(expected)} in exactly one call`, async () => {

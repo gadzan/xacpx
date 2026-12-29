@@ -130,10 +130,16 @@ export const settingsPlugin: KernelPlugin<SettingsPluginOptions> = (ctx, options
     }
     if (isDirectKey(input.scope, input.key)) {
       const previous = await store.get(input.scope, input.instanceId, input.key);
+      // M-1 (PRED-004 R2): prediction.general.allowLoopbackHttp is the
+      // user-facing loopback switch; a same-request general update has
+      // already landed above, so read the effective general view here.
+      let allowLoopbackHttp = options.allowLoopbackHttp === true;
+      if (!allowLoopbackHttp && input.key === PREDICTION_DIRECT_SETTINGS_KEY) {
+        const general = await store.get(input.scope, input.instanceId, PREDICTION_GENERAL_SETTINGS_KEY);
+        allowLoopbackHttp = toPredictionGeneralView(general).allowLoopbackHttp === true;
+      }
       const merged = input.key === PREDICTION_DIRECT_SETTINGS_KEY
-        ? mergePredictionDirectUpdate(previous, input.value, {
-            allowLoopbackHttp: options.allowLoopbackHttp === true,
-          })
+        ? mergePredictionDirectUpdate(previous, input.value, { allowLoopbackHttp })
         : mergeDirectAutoReviewUpdate(previous, input.value, {
             allowLoopbackHttp: options.allowLoopbackHttp === true,
           });

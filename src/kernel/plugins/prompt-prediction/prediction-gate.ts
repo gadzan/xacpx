@@ -20,7 +20,16 @@ export interface PredictionFingerprint {
   revision: number;
   clearEpoch: number;
   workspaceId: string;
+  /** Normalized workspace path (M-2): path drift invalidates cache even when the id survives. */
+  workspacePath?: string;
   agent: string;
+}
+
+/** Normalize a workspace path for fingerprint comparison (separator + trailing slash insensitive). */
+export function normalizeWorkspacePath(path: string | undefined): string | undefined {
+  if (path === undefined) return undefined;
+  const normalized = path.replace(/\\/g, "/").replace(/\/+$/, "");
+  return normalized.length === 0 ? "/" : normalized;
 }
 
 export function predictionThreadKey(instanceId: string, threadId: string): string {
@@ -33,11 +42,14 @@ export function fingerprintEquals(a: PredictionFingerprint, b: PredictionFingerp
     && a.revision === b.revision
     && a.clearEpoch === b.clearEpoch
     && a.workspaceId === b.workspaceId
+    && normalizeWorkspacePath(a.workspacePath) === normalizeWorkspacePath(b.workspacePath)
     && a.agent === b.agent;
 }
 
 export class PredictionStopLedger {
   private readonly cancelledRevisions = new Map<string, number>();
+  /** Explicit manual-Stop watermarks (B-1): raised from cancelled-turn evidence, keyed by thread. */
+  private readonly explicitStops = new Map<string, { revision: number; materialSeq: number }>();
 
   /** Raise the stop watermark for one thread; monotonic, idempotent. */
   raise(instanceId: string, threadId: string, revision: number): void {
@@ -54,7 +66,47 @@ export class PredictionStopLedger {
     return watermark !== undefined && revision <= watermark;
   }
 
+  /**
+   * Record an explicit manual Stop (a cancelled latest turn) at the
+   * thread's current revision/material. Monotonic in revision: a stop
+   * for an older revision never overwrites a newer one.
+   */
+  raiseExplicitStop(instanceId: string, threadId: string, revision: number, materialSeq: number): void {
+    const key = predictionThreadKey(instanceId, threadId);
+    const current = this.explicitStops.get(key);
+    if (!current || revision >= current.revision) {
+      this.explicitStops.set(key, { revision, materialSeq });
+    }
+  }
+
+  /**
+   * True while an explicit Stop still fences this exact generation:
+   * same revision, and the material has not advanced past the stop
+   * point (the next real turn advances both and clears the stop).
+   */
+  isExplicitStopActive(
+    instanceId: string,
+    threadId: string,
+    revision: number,
+    materialSeq?: number,
+  ): boolean {
+    const stop = this.explicitStops.get(predictionThreadKey(instanceId, threadId));
+    if (!stop || stop.revision !== revision) return false;
+    return materialSeq === undefined || materialSeq <= stop.materialSeq;
+  }
+
+  /** Clear the explicit Stop once a newer revision or later material proves a fresh turn ran. */
+  clearExplicitStopIfAdvanced(instanceId: string, threadId: string, revision: number, materialSeq: number): void {
+    const key = predictionThreadKey(instanceId, threadId);
+    const stop = this.explicitStops.get(key);
+    if (!stop) return;
+    if (revision > stop.revision || materialSeq > stop.materialSeq) {
+      this.explicitStops.delete(key);
+    }
+  }
+
   clearAll(): void {
     this.cancelledRevisions.clear();
+    this.explicitStops.clear();
   }
 }

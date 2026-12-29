@@ -22,6 +22,32 @@ export const PREDICTION_ASSISTANT_HEAD_CHARS = 240;
 export const PREDICTION_ASSISTANT_TAIL_CHARS = 360;
 export const PREDICTION_CONTEXT_MAX_CHARS = 2000;
 
+/** Minimal event shape the cancelled-turn probe needs. */
+export interface PredictionEventLike {
+  kind: string;
+  payload?: unknown;
+}
+
+/**
+ * True when an event records an explicit manual Stop of its turn:
+ * a `turn.cancelled` lifecycle event, or any payload carrying
+ * `turnStatus: "cancelled"` / `action: "turn.cancelled"` (B-1).
+ */
+export function predictionEventMarksCancelledTurn(event: PredictionEventLike): boolean {
+  if (event.kind === "turn.cancelled" || event.kind === "work.cancelled") return true;
+  const payload = event.payload;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
+  const rec = payload as Record<string, unknown>;
+  if (rec.turnStatus === "cancelled") return true;
+  if (typeof rec.action === "string" && rec.action === "turn.cancelled") return true;
+  const stream = rec.stream;
+  if (stream && typeof stream === "object" && !Array.isArray(stream)) {
+    const streamRec = stream as Record<string, unknown>;
+    if (streamRec.turnStatus === "cancelled") return true;
+  }
+  return false;
+}
+
 export interface PredictionContext {
   context: string;
   tailRole: PredictionMessageRole | null;

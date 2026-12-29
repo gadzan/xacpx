@@ -131,6 +131,40 @@ describe("promptPrediction.general contract", () => {
   });
 });
 
+describe("M-1: general.allowLoopbackHttp gates loopback direct baseUrl", () => {
+  const loopbackDirect = {
+    enabled: true,
+    transport: "openai-chat",
+    baseUrl: "http://127.0.0.1:9999",
+    model: "m1",
+    apiKey: KEY,
+  };
+
+  it("general=true (prior update) allows loopback direct save", async () => {
+    const store = mapStore();
+    const { update } = await mountSettings(store);
+    await update({ scope: "instance", instanceId: "i1", key: PREDICTION_GENERAL_SETTINGS_KEY, value: { allowLoopbackHttp: true } } as never);
+    await update({ scope: "instance", instanceId: "i1", key: PREDICTION_DIRECT_SETTINGS_KEY, value: loopbackDirect } as never);
+    const stored = store.data.get(`instance:i1:${PREDICTION_DIRECT_SETTINGS_KEY}`) as { baseUrl?: string };
+    expect(stored.baseUrl).toBe("http://127.0.0.1:9999");
+  });
+
+  it("default general (no flag) still rejects loopback direct", async () => {
+    const store = mapStore();
+    const { update } = await mountSettings(store);
+    await expect(update({ scope: "instance", instanceId: "i1", key: PREDICTION_DIRECT_SETTINGS_KEY, value: loopbackDirect } as never))
+      .rejects.toThrow(/must use https:\/\//);
+  });
+
+  it("https direct always allowed regardless of the flag", async () => {
+    const store = mapStore();
+    const { update } = await mountSettings(store);
+    await update({ scope: "instance", instanceId: "i1", key: PREDICTION_DIRECT_SETTINGS_KEY, value: { ...loopbackDirect, baseUrl: "https://api.example.test" } } as never);
+    const stored = store.data.get(`instance:i1:${PREDICTION_DIRECT_SETTINGS_KEY}`) as { baseUrl?: string };
+    expect(stored.baseUrl).toBe("https://api.example.test");
+  });
+});
+
 describe("settings.* integration: redacted reads, sparse writes, no sentinel leakage", () => {
   it("settings.get/update for promptPrediction.direct never echo the key", async () => {
     const store = mapStore();

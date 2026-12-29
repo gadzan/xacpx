@@ -43,9 +43,14 @@ import {
   toDirectAutoReviewConfig,
 } from "../auto-review-settings.js";
 import type { SettingsStore } from "../settings-plugin.js";
-import { buildPredictionContext, type PredictionMessageInput } from "./prediction-context.js";
+import {
+  buildPredictionContext,
+  predictionEventMarksCancelledTurn,
+  type PredictionMessageInput,
+} from "./prediction-context.js";
 import {
   fingerprintEquals,
+  normalizeWorkspacePath,
   PredictionStopLedger,
   predictionThreadKey,
   type PredictionFingerprint,
@@ -80,6 +85,8 @@ export interface PredictionThreadSnapshot {
   hasPendingTurn: boolean;
   materialSeq: number;
   messages: readonly PredictionMessageInput[];
+  /** Latest turn was explicitly cancelled (turns.cancel / manual Stop); fences prediction until a fresh turn advances material (B-1). */
+  stoppedByCancel?: boolean;
 }
 
 export type PredictionThreadReader = (threadId: string) => PredictionThreadSnapshot | undefined;
@@ -109,16 +116,19 @@ export const PREDICTION_BREAKER_THRESHOLD = 3;
 export const PREDICTION_BREAKER_WINDOW_MS = 60_000;
 export const PREDICTION_ACP_TIMEOUT_MS = 30_000;
 
+export const PREDICTION_MATERIAL_DRIFT: unique symbol = Symbol("prediction-material-drift");
+export type PredictionGenerationResult = string | null | typeof PREDICTION_MATERIAL_DRIFT;
+
 interface CacheEntry {
   fingerprint: PredictionFingerprint;
-  promise: Promise<string | null>;
+  promise: Promise<PredictionGenerationResult>;
 }
 
 interface InFlight {
   fingerprint: PredictionFingerprint;
   threadKey: string;
   controller: AbortController;
-  promise: Promise<string | null>;
+  promise: Promise<PredictionGenerationResult>;
 }
 
 function recordValue(value: unknown): Record<string, unknown> {
@@ -162,6 +172,30 @@ export function readPredictionThreadFromDb(
       "SELECT * FROM events WHERE thread_id = ? ORDER BY seq DESC LIMIT 80",
       [threadId],
     );
+    // B-1: an explicit manual Stop is durable evidence in the latest
+    // turn rows/events. A cancelled latest turn fences prediction for
+    // its generation; a newer materialSeq (next real turn) clears it.
+    const latestTurn = session.get<{ status: string }>(
+      "SELECT status FROM turns WHERE thread_id = ? ORDER BY created_at DESC, id DESC LIMIT 1",
+      [threadId],
+    );
+    let stoppedByCancel = latestTurn?.status === "cancelled";
+    if (!stoppedByCancel) {
+      for (const eventRow of eventRows) {
+        let payload: Record<string, unknown> = {};
+        try { payload = recordValue(JSON.parse(eventRow.payload_json) as unknown); } catch { continue; }
+        if (predictionEventMarksCancelledTurn({ kind: eventRow.kind, payload })) {
+          stoppedByCancel = true;
+          break;
+        }
+        // The newest 80 events are scanned newest-first; the first
+        // prompt.segment belongs to the current/latest turn, so stop
+        // the hunt at the first non-cancelled signal past it.
+        const stream = recordValue(payload.stream);
+        if (eventRow.kind === "trace" && stream.type === "prompt.segment") break;
+        if (eventRow.kind === "message" || eventRow.kind === "message.revised") break;
+      }
+    }
     const slots: Array<{ key: string; role: string; text: string }> = [];
     const slotByKey = new Map<string, { role: string; text: string }>();
     const putSlot = (key: string, role: string, text: string): void => {
@@ -206,6 +240,7 @@ export function readPredictionThreadFromDb(
       agent: switchAgentOf(thread) ?? agentRow?.agent,
       hasPendingTurn: Number(pending?.count ?? 0) > 0,
       materialSeq: eventRows[0]?.seq ?? 0,
+      ...(stoppedByCancel ? { stoppedByCancel: true } : {}),
       messages: slots.map(({ role, text }) => ({ role, text })),
     };
   }, "deferred");
@@ -310,7 +345,10 @@ export const promptPredictionPlugin: KernelPlugin<PromptPredictionPluginOptions>
     && snap.agent !== undefined
     && snap.agent === fp.agent
     && snap.workspaceId === fp.workspaceId
-    && !snap.hasPendingTurn;
+    && normalizeWorkspacePath(snap.workspacePath) === normalizeWorkspacePath(fp.workspacePath)
+    && !snap.hasPendingTurn
+    && !snap.stoppedByCancel
+    && !ledger.isExplicitStopActive(fp.instanceId, fp.threadId, fp.revision, snap.materialSeq);
 
   const readGeneral = async (instanceId: string): Promise<PredictionGeneralView> =>
     toPredictionGeneralView(
@@ -327,6 +365,20 @@ export const promptPredictionPlugin: KernelPlugin<PromptPredictionPluginOptions>
 
   const cancelled = (fp: PredictionFingerprint): boolean =>
     ledger.isCancelled(fp.instanceId, fp.threadId, fp.revision);
+
+  // B-1/M-3 bookkeeping: explicit-stop admission + material-drift signal.
+  // A read registers a cancelled latest turn into the ledger (so every
+  // later recheck fences even if the row later loses the marker), then
+  // clears it once material has advanced past the stop point.
+  const admitSnapshot = (snap: PredictionThreadSnapshot | undefined): void => {
+    if (!snap) return;
+    if (snap.stoppedByCancel) {
+      ledger.raiseExplicitStop(localInstance(), snap.threadId, snap.revision, snap.materialSeq);
+    } else {
+      ledger.clearExplicitStopIfAdvanced(localInstance(), snap.threadId, snap.revision, snap.materialSeq);
+    }
+  };
+  const MATERIAL_DRIFT: typeof PREDICTION_MATERIAL_DRIFT = PREDICTION_MATERIAL_DRIFT;
 
   const runAcpFallback = async (
     promptForAcp: string,
@@ -354,12 +406,13 @@ export const promptPredictionPlugin: KernelPlugin<PromptPredictionPluginOptions>
     return cleaned;
   };
 
-  const runGeneration = async (fp: PredictionFingerprint, signal: AbortSignal): Promise<string | null> => {
+  const runGeneration = async (fp: PredictionFingerprint, signal: AbortSignal): Promise<PredictionGenerationResult> => {
     const fail = (): null => null;
     if (disposed || signal.aborted || cancelled(fp)) return fail();
     const general = await readGeneral(fp.instanceId);
     if (!general.enabled || disposed || signal.aborted || cancelled(fp)) return fail();
     const snap = options.readThread(fp.threadId);
+    admitSnapshot(snap);
     if (!rowMatches(snap, fp)) return fail();
     const built = buildPredictionContext(snap?.messages ?? []);
     if (built.tailRole !== "assistant" || built.context.length === 0) return fail();
@@ -368,10 +421,17 @@ export const promptPredictionPlugin: KernelPlugin<PromptPredictionPluginOptions>
       context: built.context,
       ...(snap?.workspacePath ? { workspacePath: snap.workspacePath } : {}),
     });
+    let materialDrifted = false;
     const beforeDispatch = (): boolean => {
       if (disposed || signal.aborted || cancelled(fp)) return false;
       const again = options.readThread(fp.threadId);
-      return rowMatches(again, fp) && again?.materialSeq === materialSeq;
+      admitSnapshot(again);
+      if (!rowMatches(again, fp)) return false;
+      if (again?.materialSeq !== materialSeq) {
+        materialDrifted = true;
+        return false;
+      }
+      return true;
     };
     const resolved = await resolveDirect(fp.instanceId);
     if (disposed || signal.aborted || cancelled(fp)) return fail();
@@ -393,12 +453,16 @@ export const promptPredictionPlugin: KernelPlugin<PromptPredictionPluginOptions>
         options.deps ?? {},
       );
       let outcome = await attempt();
+      if (outcome.kind === "aborted" && materialDrifted) return MATERIAL_DRIFT;
       if (outcome.kind === "transient") {
         const slept = await abortableSleep(retryDelayMs, signal, options.deps?.sleep);
         if (!slept || disposed || cancelled(fp)) return fail();
         const again = options.readThread(fp.threadId);
+        admitSnapshot(again);
         if (!rowMatches(again, fp)) return fail();
+        if (again?.materialSeq !== materialSeq) return MATERIAL_DRIFT;
         outcome = await attempt();
+        if (outcome.kind === "aborted" && materialDrifted) return MATERIAL_DRIFT;
       }
       if (outcome.kind === "text") {
         recordBreakerSuccess();
@@ -419,10 +483,13 @@ export const promptPredictionPlugin: KernelPlugin<PromptPredictionPluginOptions>
       haveCandidate = candidate !== null;
     }
     if (!haveCandidate || candidate === null) return fail();
-    // Final recheck: row, ledger, and assistant tail must all still hold.
+    // Final recheck: row, ledger, workspace path, and assistant tail
+    // must all still hold. Material-only drift surfaces as retryable.
     if (disposed || signal.aborted || cancelled(fp)) return fail();
     const finalSnap = options.readThread(fp.threadId);
+    admitSnapshot(finalSnap);
     if (!rowMatches(finalSnap, fp)) return fail();
+    if (finalSnap?.materialSeq !== materialSeq) return MATERIAL_DRIFT;
     if (buildPredictionContext(finalSnap?.messages ?? []).tailRole !== "assistant") return fail();
     return candidate;
   };
@@ -435,12 +502,14 @@ export const promptPredictionPlugin: KernelPlugin<PromptPredictionPluginOptions>
     if (ledger.isCancelled(instanceId, input.threadId, input.revision)) return nullResult;
     const snap = options.readThread(input.threadId);
     if (!snap) return nullResult;
+    admitSnapshot(snap);
     const fp: PredictionFingerprint = {
       instanceId,
       threadId: input.threadId,
       revision: input.revision,
       clearEpoch: input.clearEpoch,
       workspaceId: input.workspaceId ?? snap.workspaceId,
+      workspacePath: normalizeWorkspacePath(snap.workspacePath),
       agent: input.agent,
     };
     if (input.workspaceId !== undefined && input.workspaceId !== snap.workspaceId) return nullResult;
@@ -463,14 +532,18 @@ export const promptPredictionPlugin: KernelPlugin<PromptPredictionPluginOptions>
       if (!general.enabled || disposed) return nullResult;
       const value = await cached.promise.catch(() => null);
       if (disposed || ledger.isCancelled(instanceId, input.threadId, input.revision)) return nullResult;
-      if (!rowMatches(options.readThread(input.threadId), fp)) return nullResult;
-      return { prediction: value, revision: input.revision };
+      const again = options.readThread(input.threadId);
+      admitSnapshot(again);
+      if (!rowMatches(again, fp)) return nullResult;
+      if (value === MATERIAL_DRIFT) return { ...nullResult, retryable: true };
+      return { prediction: value as string | null, revision: input.revision };
     }
     if (input.cacheOnly === true) return nullResult;
     if (inFlight) {
       if (fingerprintEquals(inFlight.fingerprint, fp)) {
         const value = await inFlight.promise.catch(() => null);
-        return { prediction: value, revision: input.revision };
+        if (value === MATERIAL_DRIFT) return { ...nullResult, retryable: true };
+        return { prediction: value as string | null, revision: input.revision };
       }
       return { ...nullResult, retryable: true };
     }
@@ -487,7 +560,8 @@ export const promptPredictionPlugin: KernelPlugin<PromptPredictionPluginOptions>
     try {
       const value = await promise;
       settle();
-      return { prediction: value, revision: input.revision };
+      if (value === MATERIAL_DRIFT) return { ...nullResult, retryable: true };
+      return { prediction: value as string | null, revision: input.revision };
     } catch {
       // Unexpected generation error: drop the cache entry so a later
       // controlled retry is possible; prediction failures stay silent.

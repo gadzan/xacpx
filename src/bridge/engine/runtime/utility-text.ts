@@ -11,7 +11,7 @@
  *
  * Status normalization:
  * - 402/429 -> `quota_exhausted`
- * - 401/403 -> `configuration_unavailable`
+ * - 401/403 + deterministic 400/404/405/422 -> `configuration_unavailable` (never transient)
  * - 408/5xx/timeout/empty/malformed -> transient (`retryable`)
  *
  * The API key travels ONLY in the Authorization / x-api-key header to the
@@ -200,6 +200,13 @@ export async function requestUtilityText(
   if (status === 402 || status === 429) return { kind: "quota_exhausted" };
   if (status === 401 || status === 403) return { kind: "configuration_unavailable" };
   if (status === 408 || (status >= 500 && status <= 599)) return { kind: "transient", failure: "http_error" };
+  // M-4 (PRED-004 R2): deterministic 4xx client/config errors are not
+  // transient — they never retry (zero 1500ms sleeps upstream). 403 is
+  // already configuration_unavailable above; the rest join it so both
+  // transports share one non-retryable bucket.
+  if (status === 400 || status === 404 || status === 405 || status === 422) {
+    return { kind: "configuration_unavailable" };
+  }
   if (status < 200 || status >= 300) return { kind: "transient", failure: "http_error" };
   let payload: unknown;
   try {

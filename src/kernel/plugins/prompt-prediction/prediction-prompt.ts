@@ -57,10 +57,32 @@ const QUOTE_PAIRS: ReadonlyArray<readonly [string, string]> = [
   ["'", "'"],
 ];
 
-const ROLE_PREFIX = /^(assistant|user)\s*[:：\-]\s*/i;
-const ROLE_PREFIX_CJK = /^(助手|用户)\s*[:：\-]\s*/;
-const META_PREFIX = /^(根据对话内容|标题|title|here is|here's|below is)\b\s*[:：]?\s*/i;
-const META_PREFIX_CJK = /^根据对话内容|^标题\s*[:：]\s*/;
+// Cindy title-output-validation parity (B-2): role labels and meta
+// prefixes across en/zh/ja/ko, plus instruction-echo shapes in all
+// four languages. (The role-label regex tolerates a preceding turn
+// when unanchored; here outputs must START with the label.)
+const ROLE_PREFIX =
+  /^(assistant|user|助手|用户|アシスタント|ユーザー|어시스턴트|사용자)\s*(?::|：|[-—–]\s)/iu;
+const META_PREFIX =
+  /^(?:(?:according to (?:the )?conversation|based on (?:the )?conversation|here(?:'s| is) (?:the )?title)(?:\b|\s|[,:：，。.!！?？])|(?:title|标题|タイトル|제목)\s*[:：]|以下是|根据对话内容|以下は|タイトル\s*[:：]|제목\s*[:：])/iu;
+const TRAILING_SENTENCE_PUNCT = /[\s。．.!！?？…;；:：,，、~～]+$/u;
+const INSTRUCTION_ECHO_RES: readonly RegExp[] = [
+  /^(?:请|請)?(?:(?:为|為|给|給)(?:下面|以下)?(?:的)?(?:用户|用戶)?(?:消息|訊息|对话|對話|会话|會話|任务|任務)?)?(?:生成)?(?:一个|一個)?(?:简洁|簡潔)(?:的)?(?:中文|英文|日文|日语|日語|韩文|韩语|韓語)?(?:会话|會話|对话|對話|任务|任務)?(?:标题|標題)$/u,
+  /^(?:generate\s+)?(?:a\s+)?concise\s+(?:conversation\s+|session\s+|task\s+)?title(?:\s+for\s+(?:the\s+)?(?:user\s+)?(?:message|conversation)(?:\s+below)?)?$/iu,
+  /^(?:以下の|下記の)?(?:ユーザー)?(?:メッセージ|会話)?(?:の)?簡潔な(?:日本語の)?タイトル(?:を生成)?$/u,
+  /^(?:아래|다음)?\s*(?:사용자)?\s*(?:메시지|대화)?\s*(?:의)?\s*간결한\s*(?:한국어\s*)?제목(?:\s*생성)?$/u,
+  /^(?:predict\s+the\s+(?:next|user'?s\s+next)\s+(?:message|user\s+prompt)\b|return\s+exactly\s+one\s+concise\s+(?:next\s+)?(?:user\s+)?prompt\b).*$/iu,
+  /^(?:treat\s+everything\s+inside\s+the\s+(?:user_message|conversation_opening|recent_conversation)\s+delimiters\b|never\s+restate,?\s+translate,?\s+or\s+summarize\s+the\s+instructions\s+above\b|write\s+the\s+title\s+in\s+(?:simplified\s+chinese|english|japanese|korean)\b|use\s+at\s+most\s+(?:20|40)\s+characters\b|output\s+only\s+the\s+title,?\s+without\s+quotation\s+marks\s+or\s+ending\s+punctuation\b).*$/iu,
+];
+
+function stripOneQuoteLayer(value: string): string {
+  for (const [open, close] of QUOTE_PAIRS) {
+    if (value.length >= open.length + close.length && value.startsWith(open) && value.endsWith(close)) {
+      return value.slice(open.length, value.length - close.length).trim();
+    }
+  }
+  return value;
+}
 
 /**
  * Clean a raw model reply into a displayable prediction, or reject it.
@@ -84,8 +106,10 @@ export function cleanPredictionOutput(text: unknown): string | null {
   if (value.length === 0) return null;
   if (value.includes("```")) return null;
   if (/^#{1,6}\s/.test(value)) return null;
-  if (ROLE_PREFIX.test(value) || ROLE_PREFIX_CJK.test(value)) return null;
-  if (META_PREFIX.test(value) || META_PREFIX_CJK.test(value)) return null;
+  if (ROLE_PREFIX.test(value)) return null;
+  if (META_PREFIX.test(value)) return null;
+  const echoProbe = stripOneQuoteLayer(value.replace(TRAILING_SENTENCE_PUNCT, "").trim());
+  if (INSTRUCTION_ECHO_RES.some((re) => re.test(echoProbe))) return null;
   if (/under 140 characters/i.test(value)) return null;
   if (/ignore (all )?(previous|prior|the above) instructions/i.test(value)) return null;
   const points = Array.from(value);
