@@ -68,7 +68,7 @@ function showSegment(value: PluginsSegment, focusType = ""): void {
   discoverFocusType.value = focusType;
 }
 
-// Wave 4A: the 11 official capability domains (fragment ids are retired).
+// Wave 4A: the 12 official capability domains (fragment ids are retired).
 const BUILTIN_PLUGIN_IDS = new Set([
   "plugin-files",
   "plugin-terminal",
@@ -81,6 +81,7 @@ const BUILTIN_PLUGIN_IDS = new Set([
   "plugin-usage",
   "plugin-scheduler",
   "plugin-bots",
+  "plugin-prompt-prediction",
 ]);
 
 let disposed = false;

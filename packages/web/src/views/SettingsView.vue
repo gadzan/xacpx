@@ -27,6 +27,7 @@ import ManageInstanceDialog from "../components/ManageInstanceDialog.vue";
 import PluginSlot from "../thread/PluginSlot.vue";
 import EngineSettingsSection from "../components/settings/EngineSettingsSection.vue";
 import AutoReviewSettingsSection from "../components/settings/AutoReviewSettingsSection.vue";
+import PromptPredictionSettingsSection from "../components/settings/PromptPredictionSettingsSection.vue";
 import PluginSettingsSection from "../components/settings/PluginSettingsSection.vue";
 import PluginSettingsCard from "../components/settings/PluginSettingsSectionCard.vue";
 import {
@@ -46,6 +47,8 @@ const theme = useThemeStore();
 const router = useRouter();
 const locale = useLocaleStore();
 const threadStore = useThreadStore();
+/** PRED-008: the suggestion card exists only while its plugin is enabled. */
+const promptPredictionCardVisible = computed(() => threadStore.pluginCapabilityEnabled(PLUGIN_ID.promptPrediction));
 const addInstanceOpen = ref(false);
 const manageInstanceId = ref<string | null>(null);
 /** UI-004: which ManageInstanceDialog tab the current opener asked for
@@ -1067,6 +1070,7 @@ function navItemClass(group: SettingsGroup): string {
           <div class="grid gap-3">
             <EngineSettingsSection :store="threadStore" @open-agents="openAgentsManager" />
             <AutoReviewSettingsSection :store="threadStore" />
+            <PromptPredictionSettingsSection v-if="promptPredictionCardVisible" :store="threadStore" />
           </div>
           <div v-if="pluginSections.engines.length" class="mt-3 grid gap-3">
             <PluginSettingsCard

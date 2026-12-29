@@ -15,6 +15,7 @@ import { isPluginCapabilityEnabled } from "./thread/plugin-gate";
 import { useThreadStore } from "./thread/store";
 import { machineSettingsActivations } from "./settings/machine-settings";
 import { quickActionActivations } from "./thread/workbench-quick-actions";
+import { promptPredictionActivations } from "./workbench/prompt-prediction-activation";
 import "@fontsource/inter/400.css";
 import "@fontsource/inter/500.css";
 import "@fontsource/inter/600.css";
@@ -39,7 +40,7 @@ app.provide(PLUGIN_UI_HOST_KEY, pluginHost);
  * instead of unmounting the whole settings page.
  */
 const store = useThreadStore();
-const allBuiltInActivations: BuiltInPluginActivation[] = [...machineSettingsActivations(), ...quickActionActivations()];
+const allBuiltInActivations: BuiltInPluginActivation[] = [...machineSettingsActivations(), ...quickActionActivations(), ...promptPredictionActivations()];
 pluginHost.setBuiltInActivations(allBuiltInActivations);
 
 /**

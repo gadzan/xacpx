@@ -4,6 +4,7 @@ import { useThreadStore, type ThreadEngine, type ThreadScope } from "./store";
 import { KindRegistry, type ThreadKindAdapter, type ThreadKindRegistration } from "./kind-adapters";
 import { CompletionRegistry, type CompletionProviderRegistration } from "../lib/completion-registry";
 import { QuickActionRegistry, type QuickActionChoice, type QuickActionEntry, type QuickActionRegistration } from "../lib/quick-actions";
+import { ComposerGhostRegistry, type GhostSuggestionContext, type GhostSuggestionRegistration } from "../lib/composer-ghost";
 
 export interface WebPluginManifest extends PluginManifest {
   webAssetUrl?: string;
@@ -160,6 +161,8 @@ export interface WorkbenchUI {
   /** One clickable recommended action beside the composer; replaces same-id built-ins when it outranks them. */
   registerQuickAction(action: QuickActionRegistration): () => void;
   registerSettingsSection(section: SettingsSectionRegistration): () => void;
+  /** One next-message suggestion for the composer; data + callbacks only, the host owns the DOM. */
+  registerComposerGhostSuggestion(registration: GhostSuggestionRegistration): () => void;
 }
 
 interface TimelineCardRecord extends TimelineCardRegistration {
@@ -327,6 +330,7 @@ export class PluginUIHost {
   readonly kindRegistry = new KindRegistry();
   readonly completionRegistry = new CompletionRegistry();
   readonly quickActionRegistry = new QuickActionRegistry();
+  readonly composerGhostRegistry = new ComposerGhostRegistry();
   readonly creatableKinds = computed(() => this.kindRegistry.creatableKinds());
   safeMode: boolean;
 
@@ -825,6 +829,7 @@ export class PluginUIHost {
       registerCommand: (command) => this.registerCommand(record, command),
       registerQuickAction: (action) => this.registerQuickAction(record, action),
       registerSettingsSection: (section) => this.registerSettingsSection(record, section),
+      registerComposerGhostSuggestion: (registration) => this.registerComposerGhostSuggestion(record, registration),
     };
   }
 
@@ -981,6 +986,23 @@ export class PluginUIHost {
     record.cleanups.push(unregister);
     this.revision.value += 1;
     return unregister;
+  }
+
+  private registerComposerGhostSuggestion(record: ActivePlugin, registration: GhostSuggestionRegistration): () => void {
+    if (this.safeMode || record.disposed) return () => {};
+    const unregister = this.composerGhostRegistry.register(record.manifest.id, registration, record.manifest.builtinUi ? 0 : 10);
+    record.cleanups.push(unregister);
+    // Deliberately NO host revision bump: the ghost registry already carries
+    // its own reactive revision for composer consumers. Bumping the global
+    // host revision here made every settings card body remount (and re-read
+    // its machine) whenever the prediction activation merely registered or
+    // unregistered — an observable side effect with no settings meaning.
+    return unregister;
+  }
+
+  /** The winning ghost provider for a composer context, if any. */
+  ghostSuggestionWinner(ctx: GhostSuggestionContext) {
+    return this.composerGhostRegistry.winner(ctx);
   }
 
   /** Chips for the current workbench state. The composer reads the registry
