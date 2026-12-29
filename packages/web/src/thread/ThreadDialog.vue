@@ -1693,6 +1693,7 @@ const overrideContextKey = computed(() => JSON.stringify({
   padding: 1rem;
   background: color-mix(in srgb, var(--bg) 55%, transparent);
   backdrop-filter: blur(6px);
+  animation: thread-dialog-scrim-in var(--dur-open) var(--ease-out-smooth) both;
 }
 /* The dialog is a column: header and footer never scroll, only the body does, so the
    scrollbar can never ride over the title or the primary button. */
@@ -1706,7 +1707,10 @@ const overrideContextKey = computed(() => JSON.stringify({
   border-radius: 0.875rem;
   background: var(--surface);
   box-shadow: var(--shadow-dialog);
+  animation: thread-dialog-panel-in var(--dur-open) var(--ease-out-smooth) both;
 }
+@keyframes thread-dialog-scrim-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes thread-dialog-panel-in { from { opacity: 0; transform: translateY(6px) scale(var(--scale-modal)); } to { opacity: 1; transform: none; } }
 .thread-dialog-header {
   display: flex;
   flex-shrink: 0;
@@ -2419,7 +2423,9 @@ const overrideContextKey = computed(() => JSON.stringify({
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .spinning { animation: none; }
+  .spinning,
+  .thread-dialog-backdrop,
+  .thread-dialog { animation: none; }
   .thread-chip,
   .thread-info,
   .thread-member,

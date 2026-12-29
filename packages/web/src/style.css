@@ -34,6 +34,9 @@
   /* Text. */
   --c-fg: 24 24 27;             /* #18181B — 16.39:1 on shell, 17.72:1 on white */
   --c-fg-muted: 98 95 89;       /* #625F59 — 5.89:1 on shell, 6.36:1 on white, 5.29:1 on capsule */
+  --c-fg-subtle: 115 111 103;   /* #736F67 — 4.63:1 on bg, 4.75:1 on surface (never on surface-2) */
+  --c-fg-faint: 142 136 123;    /* #8E887B — decorative only: placeholder / ghost / kbd glyph */
+  --c-stage: 245 244 240;       /* #F5F4F0 — recessed well one step under bg */
 
   /* The single accent is ink. Buttons use --c-accent; TEXT and icons use
      --c-accent-text, now the same ink (links are told by underline/weight). */
@@ -114,6 +117,24 @@
   --dur-sheet: 260ms;
   --dur-overlay-in: 180ms;
   --dur-overlay-out: 130ms;
+  /* Token v2 motion scale (UI-038 §2). Added beside the frozen four; the pilot
+     surfaces use these names so existing callers keep their rhythm. */
+  --ease-out-smooth: cubic-bezier(.22,1,.36,1);
+  --ease-bounce: cubic-bezier(.34,1.4,.4,1);
+  --dur-stagger: 40ms;
+  --dur-quick: 150ms;
+  --dur-resize: 300ms;
+  --dur-open: 250ms;
+  --dur-close: 150ms;
+  --scale-pop-in: .97;
+  --scale-modal: .96;
+  --scale-pop-out: .99;
+  --dist-micro: 2px;
+  --dist-sm: 4px;
+  --dist-base: 8px;
+  --dist-md: 12px;
+  --blur-micro: 4px;
+  --blur-sm: 8px;
 
   /* Radii. */
   --r-btn: 8px;
@@ -150,6 +171,9 @@
 
   --c-fg: 244 244 245;          /* #F4F4F5 */
   --c-fg-muted: 161 161 166;    /* #A1A1A6 */
+  --c-fg-subtle: 134 135 141;   /* #86878D — 5.23:1 on bg, 4.96:1 on surface (never on surface-2) */
+  --c-fg-faint: 110 112 118;    /* #6E7076 — decorative only: placeholder / ghost / kbd glyph */
+  --c-stage: 19 20 23;          /* #131417 — recessed well one step under bg */
 
   --c-accent: 244 244 245;      /* #F4F4F5 — soft white; ink text on it: 16.12:1 */
   --c-accent-hover: 228 228 231; /* #E4E4E7 */
@@ -189,8 +213,8 @@
   --shadow-card: none;
   --shadow-select: inset 0 0 0 1px var(--hairline-strong);
   --shadow-press: 0 1px 2px rgba(0, 0, 0, .25);
-  --shadow-pop: 0 8px 32px rgb(0 0 0 / .45);
-  --shadow-dialog: 0 8px 32px rgb(0 0 0 / .45);
+  --shadow-pop: inset 0 1px 0 rgb(255 255 255 / .06), 0 8px 32px rgb(0 0 0 / .45);
+  --shadow-dialog: inset 0 1px 0 rgb(255 255 255 / .06), 0 8px 32px rgb(0 0 0 / .45);
   --shadow-btn: none;
   --shadow-composer: none;
   --shadow-btn-raised: inset 0 1px 0 rgb(255 255 255 / .07), 0 1px 2px rgba(0, 0, 0, .35);
@@ -234,7 +258,36 @@
   --danger: rgb(var(--c-danger-text));
   --success: rgb(var(--c-run));
   --warning: rgb(var(--c-warn));
+  /* Token v2 aliases (UI-038 §2): every one resolves against the channel table
+     above, so .dark re-resolves to the dark step without a second declaration. */
+  --fg-subtle: rgb(var(--c-fg-subtle));
+  --fg-faint: rgb(var(--c-fg-faint));
+  --stage: rgb(var(--c-stage));
+  --stage-border: rgba(60, 56, 48, .16);        /* light = hairline-strong, same value */
+  --icon-fg: rgb(var(--c-fg));
+  --icon-muted: rgb(var(--c-fg) / .72);
+  --chip-bg: rgb(var(--c-surface-2));
+  --chip-bg-hover: color-mix(in srgb, var(--surface-2) 90%, var(--fg));
+  --chip-bg-pressed: color-mix(in srgb, var(--surface-2) 82%, var(--fg));
+  --code-chip-bg: rgb(var(--c-fg) / .045);
+  --code-chip-ring: var(--hairline);
+  --seg-track-bg: rgb(var(--c-surface-2));
+  --seg-pill-bg: rgb(var(--c-raised));
+  --bevel-control: inset 0 0 0 1px rgb(60 56 48 / .06);
+  --bevel-pill: inset 0 0 0 1px rgb(60 56 48 / .08);
+  --ghost-text: rgb(var(--c-fg-faint));          /* PRED-002: light rides faint */
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* Token v2 dark-side aliases (UI-038 §2). Separate block so the shared alias
+   block above stays one :root,.dark list; each value is dark-only. */
+.dark {
+  --stage-border: rgba(255 255 255 / .12);
+  --seg-pill-bg: rgb(var(--c-selected));
+  --code-chip-bg: rgb(var(--c-fg) / .06);
+  --bevel-control: inset 0 1px 0 rgb(255 255 255 / .07), inset 0 0 0 1px rgb(255 255 255 / .05);
+  --bevel-pill: inset 0 1px 0 rgb(255 255 255 / .09), inset 0 0 0 1px rgb(255 255 255 / .06);
+  --ghost-text: rgb(var(--c-fg-muted));           /* PRED-002: dark stays readable on raised (6.04) */
 }
 
 html, body, #app { height: 100%; }
@@ -362,14 +415,16 @@ body { @apply bg-bg text-fg font-sans antialiased; }
 .ui-scrim-leave-to .ui-panel { opacity: 0; transform: scale(.985); }
 
 .ui-pop-enter-active {
-  transition: opacity var(--dur-overlay-in) var(--ease), transform var(--dur-overlay-in) var(--ease);
+  transition: opacity var(--dur-open) var(--ease-spring), transform var(--dur-open) var(--ease-spring);
 }
-/* Leaving, it must stop eating clicks the moment it starts to fade. */
+/* Leaving, it must stop eating clicks the moment it starts to fade. The exit
+   is the shorter half and only tightens a hair (.99), never collapsing to 0. */
 .ui-pop-leave-active {
-  transition: opacity var(--dur-overlay-out) var(--ease-exit), transform var(--dur-overlay-out) var(--ease-exit);
+  transition: opacity var(--dur-close) var(--ease-exit), transform var(--dur-close) var(--ease-exit);
   pointer-events: none;
 }
-.ui-pop-enter-from, .ui-pop-leave-to { opacity: 0; transform: scale(.97); }
+.ui-pop-enter-from { opacity: 0; transform: scale(var(--scale-pop-in)); }
+.ui-pop-leave-to { opacity: 0; transform: scale(var(--scale-pop-out)); }
 
 /* Toast stack (ToastHost). A toast is anchored under the conversation header, so
    it drops in from just above its own place instead of scaling — the gesture says
@@ -473,16 +528,17 @@ body { @apply bg-bg text-fg font-sans antialiased; }
 }
 .ui-sheet-bottom-enter-from, .ui-sheet-bottom-leave-to { opacity: 0; transform: translateY(100%); }
 
-/* Dialog: a centred panel. It comes forward from the page (a 6px rise plus a
-   98% scale) instead of blooming into existence. */
+/* Dialog: a centred panel. It comes forward from the page (a 6px rise plus the
+   v2 modal scale .96) instead of blooming into existence. */
 .ui-dialog-enter-active {
-  transition: opacity var(--dur-overlay-in) var(--ease), transform var(--dur-overlay-in) var(--ease);
+  transition: opacity var(--dur-open) var(--ease-out-smooth), transform var(--dur-open) var(--ease-out-smooth);
 }
 .ui-dialog-leave-active {
-  transition: opacity var(--dur-overlay-out) var(--ease-exit), transform var(--dur-overlay-out) var(--ease-exit);
+  transition: opacity var(--dur-close) var(--ease-exit), transform var(--dur-close) var(--ease-exit);
   pointer-events: none;
 }
-.ui-dialog-enter-from, .ui-dialog-leave-to { opacity: 0; transform: translateY(6px) scale(.98); }
+.ui-dialog-enter-from { opacity: 0; transform: translateY(6px) scale(var(--scale-modal)); }
+.ui-dialog-leave-to { opacity: 0; transform: scale(var(--scale-pop-out)); }
 
 /* Icon swap: one glyph replaces another inside a fixed box (a theme toggle, a
    state marker). The box never changes size, so nothing around it moves. */
@@ -694,6 +750,12 @@ code, pre, .font-mono, .cm-scroller, .cm-content {
   }
 }
 
+/* Token v2 typography (UI-038 §2): headings balance their ragged ends, prose
+   bodies avoid orphans. Landed before the coarse-pointer guard so that verbatim
+   block stays the last single-line rule above the reduced-motion block. */
+h1, h2, h3, h4 { text-wrap: balance; }
+p, li, blockquote, figcaption { text-wrap: pretty; }
+
 /* Redesign PR4 §5.4: pinch-zoom is allowed again; keep iOS from auto-zooming a
    focused field (it does so for font-size < 16px) on touch devices. */
 @media (pointer: coarse) { input, textarea, select { font-size: 16px !important; } }
@@ -704,6 +766,9 @@ code, pre, .font-mono, .cm-scroller, .cm-content {
    surface they asked to stop. The fade survives (it is the cheapest way to
    still explain what changed); offsets, scales, slides and loops do not. */
 @media (prefers-reduced-motion: reduce) {
+  /* Token v2 durations collapse inside this existing block (UI-038 C6). */
+  :root { --dur-stagger:0ms; --dur-quick:0ms; --dur-resize:0ms; --dur-open:0ms; --dur-close:0ms; }
+
   .ui-scrim-enter-active, .ui-scrim-leave-active,
   .ui-scrim-enter-active .ui-panel, .ui-scrim-leave-active .ui-panel,
   .ui-pop-enter-active, .ui-pop-leave-active,

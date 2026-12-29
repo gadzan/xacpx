@@ -440,9 +440,8 @@ onBeforeUnmount(() => {
    no underline, no accent colour — a bare `code` span must never look tappable, in
    light or dark. */
 .stream-md code {
-  /* A 4.5% fg wash (≈#F7F7F8 on white): enough to read as code, never a grey patch
-     on the white workbench. */
-  background: rgb(var(--c-fg) / 0.045);
+  /* Token v2: the shared code-chip wash (4.5% fg light / 6% dark). */
+  background: var(--code-chip-bg);
   color: rgb(var(--c-fg));
   border-radius: 4px;
   padding: 0.1em 0.35em;
@@ -457,9 +456,9 @@ onBeforeUnmount(() => {
 /* Code block: concave inset — page-tone trough with a hairline edge and the
    card radius, no shadow. Font stays 13px mono (type scale owns sizes). */
 .stream-md pre {
-  background: rgb(var(--c-bg) / 0.65);
+  background: var(--stage);
   color: rgb(var(--c-fg));
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--stage-border);
   border-radius: var(--r-card);
   padding: 0.65em 0.85em;
   /* The longest line scrolls inside the block. max-width + min-width keep the
@@ -473,11 +472,6 @@ onBeforeUnmount(() => {
 .stream-md pre::-webkit-scrollbar { height: 8px; }
 .stream-md pre::-webkit-scrollbar-thumb { background: rgb(var(--c-fg-muted) / 0.28); border-radius: 8px; }
 .stream-md pre::-webkit-scrollbar-track { background: transparent; }
-/* Dark: the page tone is nearly black, so the trough has to come UP from the
-   card instead of down into it. */
-.dark .stream-md pre,
-.dark .stream-md .mmd-source,
-.dark .stream-md .mmd-viewport { background: rgb(255 255 255 / 0.035); }
 .stream-md pre code {
   background: transparent;
   padding: 0;
@@ -496,13 +490,10 @@ onBeforeUnmount(() => {
      letting it widen every ancestor; long rows then scroll inside the block. */
   width: 100%;
   contain: inline-size;
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--stage-border);
   border-radius: var(--r-card);
-  background: rgb(var(--c-bg) / 0.65);
+  background: var(--stage);
   overflow: hidden;
-}
-.dark .stream-md .md-code-block {
-  background: rgb(255 255 255 / 0.035);
 }
 .stream-md .md-code-head {
   display: flex;
@@ -726,9 +717,9 @@ onBeforeUnmount(() => {
      max-height only applies if measurement was unavailable and no inline height was set. */
   max-height: 560px;
   overflow: hidden;
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--stage-border);
   border-radius: var(--r-card);
-  background: rgb(var(--c-bg) / 0.65);
+  background: var(--stage);
   box-shadow: none;
   touch-action: pan-y; /* one finger scrolls the page; the enhancer handles pinch + mouse drag */
   cursor: grab;
@@ -747,9 +738,9 @@ onBeforeUnmount(() => {
    two is visible, and the view-only controls (zoom/reset/fullscreen) hide with the diagram. */
 .stream-md .mmd-source {
   display: none;
-  background: rgb(var(--c-bg) / 0.65);
+  background: var(--stage);
   color: rgb(var(--c-fg));
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--stage-border);
   border-radius: var(--r-card);
   padding: 0.65em 0.85em;
   margin: 0;

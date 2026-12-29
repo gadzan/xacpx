@@ -222,13 +222,14 @@ onBeforeUnmount(() => {
       <ChevronDown :size="compact ? 12 : 16" class="select-chevron shrink-0 text-fg-muted" :class="dd.open ? 'rotate-180' : ''" />
     </button>
 
+    <Transition name="ui-pop">
     <div
       v-if="dd.open"
       ref="panel"
       data-dd-panel
       role="listbox"
       :aria-label="ariaLabel"
-      class="select-panel absolute z-40 flex max-h-80 min-w-60 w-max flex-col overflow-hidden rounded-menu border border-hairline bg-glass-strong p-0 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
+      class="select-panel absolute z-40 flex max-h-80 min-w-60 w-max flex-col overflow-hidden rounded-menu border border-hairline bg-glass-strong p-0 backdrop-blur-glass backdrop-saturate-glass"
       :data-origin="upward ? 'bottom' : 'top'"
       :class="[upward ? 'bottom-full mb-1' : 'top-full mt-1']"
       :style="{
@@ -312,6 +313,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
+    </Transition>
   </div>
 </template>
 
@@ -319,7 +321,9 @@ onBeforeUnmount(() => {
 /* One motion language for the whole menu: the panel pops from its trigger, the
    chevron turns with it, and a row answers a press in a micro-step. */
 .select-panel {
-  animation: select-panel-pop var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+  /* Token v2 (UI-038 §4.1): the pop shadow rides the overlay token, and the
+     open/close asymmetry comes from the shared ui-pop transition. */
+  box-shadow: var(--shadow-pop);
   transform-origin: top center;
 }
 .select-panel[data-origin="bottom"] {
@@ -334,12 +338,7 @@ onBeforeUnmount(() => {
 .select-option:active:not(:disabled) {
   transform: scale(0.98);
 }
-@keyframes select-panel-pop {
-  from { transform: scale(0.96) translateY(-4px); opacity: 0; }
-  to { transform: scale(1) translateY(0); opacity: 1; }
-}
 @media (prefers-reduced-motion: reduce) {
-  .select-panel { animation: none; }
   .select-chevron, .select-option { transition: none; }
   .select-option:active:not(:disabled) { transform: none; }
 }

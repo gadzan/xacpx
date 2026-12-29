@@ -526,7 +526,7 @@ defineExpose({ load, runProbe, save, restoreDefaults, effectiveRoute });
   font-size: 0.8125rem;
 }
 .auto-review-fields input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-.auto-review-segmented { display: inline-flex; align-self: flex-start; border: 1px solid var(--hairline); border-radius: 0.5rem; overflow: hidden; }
+.auto-review-segmented { display: inline-flex; align-self: flex-start; border: 1px solid var(--hairline); border-radius: 0.5rem; overflow: hidden; background: var(--seg-track-bg); }
 .auto-review-segmented button {
   min-height: 2rem;
   padding: 0 0.75rem;
@@ -540,6 +540,7 @@ defineExpose({ load, runProbe, save, restoreDefaults, effectiveRoute });
   background: color-mix(in srgb, var(--accent) 12%, var(--surface));
   color: var(--fg);
   font-weight: 550;
+  box-shadow: var(--bevel-pill);
 }
 .auto-review-segmented button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .auto-review-field-error { margin: 0; font-size: 0.75rem; color: var(--danger); }

@@ -1619,7 +1619,7 @@ defineExpose({ refresh });
   flex: none;
   border: 1px solid var(--hairline-strong);
   border-radius: 4px;
-  color: var(--fg-muted);
+  color: var(--fg-faint);
   padding: 0.0625rem 0.3125rem;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.6875rem;

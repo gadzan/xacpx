@@ -554,6 +554,7 @@ defineExpose({ focusTab });
       </div>
     </div>
 
+    <Transition name="ui-pop">
     <div
       v-if="menuTab"
       ref="menuEl"
@@ -589,6 +590,7 @@ defineExpose({ focusTab });
         @click="runMenu('close-all')"
       ><span>{{ labels.closeAll }}</span></button>
     </div>
+    </Transition>
   </div>
 </template>
 
@@ -811,7 +813,8 @@ defineExpose({ focusTab });
   border: 1px solid var(--hairline);
   border-radius: var(--r-menu, 0.625rem);
   background: var(--surface);
-  box-shadow: var(--shadow-card, 0 8px 24px rgb(0 0 0 / 18%));
+  box-shadow: var(--shadow-pop);
+  transform-origin: top left;
 }
 .window-tab-menu-item {
   padding: 0.375rem 0.5rem;

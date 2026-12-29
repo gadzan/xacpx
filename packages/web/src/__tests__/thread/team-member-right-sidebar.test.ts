@@ -486,12 +486,17 @@ describe("team-member visual contract", () => {
       expect(source).not.toContain("box-shadow");
     }
     for (const source of [sources.tabBar, sources.addMenu, sources.member, sources.dialog]) {
-      expect(source).not.toMatch(/--shadow-(card|pop|dialog|btn|float)/);
+      // UI-039: the add menu floats and rides --shadow-pop; the other
+      // right-sidebar surfaces stay on the press token or none.
+      if (source !== sources.addMenu) expect(source).not.toMatch(/--shadow-(card|pop|dialog|btn|float)/);
       const shadowLines = source.split("\n").filter((line) => line.includes("box-shadow"));
       expect(shadowLines.length).toBeGreaterThan(0);
       // UI-023: the active tab capsule is explicitly shadow-free; every
-      // other shadow line stays on the shared press token.
-      for (const line of shadowLines) expect(line).toMatch(/var\(--shadow-press\)|box-shadow: none;/);
+      // other shadow line stays on the shared press token (add menu: pop).
+      const allowed = source === sources.addMenu
+        ? /var\(--shadow-pop\)|box-shadow: none;/
+        : /var\(--shadow-press\)|box-shadow: none;/;
+      for (const line of shadowLines) expect(line).toMatch(allowed);
     }
     const all = Object.values(sources).join("\n");
     for (const token of [

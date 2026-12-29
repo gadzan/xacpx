@@ -603,6 +603,7 @@ onBeforeUnmount(() => {
         :aria-expanded="addOpen"
         @click.stop="toggleAdd"
       ><Plus :size="14" aria-hidden="true" /></button>
+      <Transition name="ui-pop">
       <AddTabDropdown
         v-if="addOpen"
         :kinds="menuKinds"
@@ -622,6 +623,7 @@ onBeforeUnmount(() => {
         @reopen-member="onReopenMember"
         @configure-agents="onConfigureAgents"
       />
+      </Transition>
     </div>
 
     <div class="rsb-tabbar-actions">
@@ -808,7 +810,7 @@ onBeforeUnmount(() => {
 .rsb-tab-close:hover { background: var(--fill-hover); color: var(--fg); }
 .rsb-tab-close:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .rsb-add-wrap { position: relative; flex: none; align-self: center; }
-.rsb-add-wrap.is-right .rsb-add-menu { left: auto; right: 0; }
+.rsb-add-wrap.is-right .rsb-add-menu { left: auto; right: 0; transform-origin: top right; }
 .rsb-add,
 .rsb-bar-button {
   display: grid;

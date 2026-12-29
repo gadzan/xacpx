@@ -16,13 +16,14 @@ describe("UI-023 B1: tab strips on the shallow track", () => {
   it("CenterTabStrip: surface-2 track, raised/selected capsule, zero shadow, ink focus", () => {
     const s = src("components/CenterTabStrip.vue");
     const scroller = s.match(/\.center-tab-scroller \{([^}]*)\}/)?.[1] ?? "";
-    expect(scroller).toContain("background: var(--surface-2);");
+    expect(scroller).toContain("background: var(--seg-track-bg);");
     expect(scroller).toContain("border-radius: 8px;");
     const active = s.match(/\.center-tab\.active \{([^}]*)\}/)?.[1] ?? "";
-    expect(active).toContain("background: var(--raised);");
+    expect(active).toContain("background: var(--seg-pill-bg);");
     expect(active).toContain("border-color: rgb(var(--c-border));");
     expect(active).toContain("box-shadow: none;");
-    expect(s).toMatch(/\.dark \.center-tab\.active \{[^}]*background: var\(--selected\);/);
+    // UI-039: the dark capsule resolves through the same seg token (no bevel).
+    expect(active).not.toContain("var(--bevel-pill)");
     expect(s).toContain("outline: 2px solid var(--focus);");
     expect(s).not.toContain("var(--shadow-select)");
     expect(s).not.toContain("color-mix(in srgb, var(--accent)");

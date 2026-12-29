@@ -16,6 +16,11 @@ export default {
         border: "rgb(var(--c-border) / <alpha-value>)",
         fg: "rgb(var(--c-fg) / <alpha-value>)",
         "fg-muted": "rgb(var(--c-fg-muted) / <alpha-value>)",
+        // Token v2 (UI-038 §2): subtle clears 4.5 on bg/surface/white (never
+        // surface-2); faint is decorative only; stage is the recessed well.
+        "fg-subtle": "rgb(var(--c-fg-subtle) / <alpha-value>)",
+        "fg-faint": "rgb(var(--c-fg-faint) / <alpha-value>)",
+        stage: "rgb(var(--c-stage) / <alpha-value>)",
         accent: "rgb(var(--c-accent) / <alpha-value>)",
         edge: "rgb(var(--c-edge) / <alpha-value>)",
         selected: "rgb(var(--c-selected) / <alpha-value>)",
@@ -55,6 +60,13 @@ export default {
         glass: "var(--glass-bg)",
         "glass-strong": "var(--glass-bg-strong)",
         scrim: "var(--scrim)",
+        // Token v2 surface fills: var() tokens (rgba / color-mix), so they take
+        // no `/alpha` modifier — same caveat as accent-soft above.
+        chip: "var(--chip-bg)",
+        "chip-hover": "var(--chip-bg-hover)",
+        "chip-pressed": "var(--chip-bg-pressed)",
+        "seg-track": "var(--seg-track-bg)",
+        "seg-pill": "var(--seg-pill-bg)",
       },
       borderRadius: {
         sm: "6px",
@@ -84,11 +96,25 @@ export default {
       transitionTimingFunction: {
         // Non-composer controls only. The composer keeps its own 200ms ease-out.
         ui: "cubic-bezier(.23,1,.32,1)",
+        // Token v2 curves (UI-038 §2): smooth is the arrival alias, bounce is
+        // for new pilot details only.
+        smooth: "var(--ease-out-smooth)",
+        bounce: "var(--ease-bounce)",
+      },
+      transitionDuration: {
+        // Token v2 durations (UI-038 §2): new names only, existing four frozen.
+        stagger: "var(--dur-stagger)",
+        quick: "var(--dur-quick)",
+        resize: "var(--dur-resize)",
+        open: "var(--dur-open)",
+        close: "var(--dur-close)",
       },
       backdropBlur: {
         glass: "var(--glass-blur)",
         // One blur for every dimming layer (dialog, sheet, drawer, palette).
         scrim: "3px",
+        micro: "var(--blur-micro)",
+        sm: "var(--blur-sm)",
       },
       backdropSaturate: {
         glass: "var(--glass-saturate)",
@@ -111,6 +137,10 @@ export default {
         glass: "inset 0 1px 0 var(--glass-highlight), inset 0 0 0 1px var(--glass-border)",
         "glass-float": "inset 0 1px 0 var(--glass-highlight), inset 0 0 0 1px var(--glass-border), var(--glass-shadow)",
         "glass-composer": "inset 0 1px 0 var(--glass-highlight), inset 0 0 0 1px var(--glass-border), var(--shadow-composer)",
+        // Token v2 bevels (UI-038 §2). No `stage` shadow: the recessed well is
+        // read through fill + border, never through a shadow.
+        "bevel-control": "var(--bevel-control)",
+        "bevel-pill": "var(--bevel-pill)",
       },
       zIndex: {
         // The overlay ladder. Tailwind's numeric scale stops at 50, so the
