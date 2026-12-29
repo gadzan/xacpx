@@ -82,6 +82,17 @@ describe("UI-045 overlay glass purge", () => {
 });
 
 describe("UI-045 connected tab layers", () => {
+  it("workbench-pane mirrors the main dual canvas (never transparent)", () => {
+    const s = read("thread/WorkbenchShell.vue");
+    const plain = s.match(/\.workbench-pane \{([^}]*)\}/)?.[1] ?? "";
+    expect(plain).toContain("background: var(--raised)");
+    expect(plain).not.toContain("background: transparent");
+    const dark = s.match(/\.dark \.workbench-pane \{([^}]*)\}/)?.[1] ?? "";
+    expect(dark).toContain("background: var(--surface)");
+    const mainDark = s.match(/\.dark \.workbench-main \{([^}]*)\}/)?.[1] ?? "";
+    expect(mainDark).toContain("background: var(--surface)");
+  });
+
   it("thread-pane is transparent on desktop and keeps --bg on mobile", () => {
     const s = read("thread/ThreadPane.vue");
     expect(s).toContain("background: transparent");
