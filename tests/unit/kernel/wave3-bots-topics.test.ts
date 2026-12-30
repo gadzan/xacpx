@@ -210,3 +210,45 @@ test("bot removal keeps the bot archived when topics are retained", async () => 
     await cleanupRoot(root);
   }
 });
+test("manual topic create trims the title without a marker while blank create marks pending", async () => {
+  const root = tempRoot("xacpx-wave3-topic-autotitle-");
+  const instance = await boot(root);
+  try {
+    const parent = await createThread(instance, { kind: "direct", title: "Auto-title bot", botId: "auto-title-bot" });
+    const manual = await instance.rpc.dispatch("plugin.topic.create", {
+      parentThreadId: parent,
+      title: "  Release checklist  ",
+    }) as { thread: { id: string; title: string } };
+    const blank = await instance.rpc.dispatch("plugin.topic.create", {
+      parentThreadId: parent,
+    }) as { thread: { id: string; title: string } };
+    const empty = await instance.rpc.dispatch("plugin.topic.create", {
+      parentThreadId: parent,
+      title: "   ",
+    }) as { thread: { id: string; title: string } };
+
+    expect(manual.thread.title).toBe("Release checklist");
+    expect(blank.thread.title).toBe("Topic");
+    expect(empty.thread.title).toBe("Topic");
+    const raw = (instance as unknown as {
+      threads: { core: { getThread(id: string): { policy: Record<string, unknown>; revision: number } } };
+    }).threads.core;
+    expect(raw.getThread(manual.thread.id).policy.autoTitle).toBeUndefined();
+    expect(raw.getThread(blank.thread.id).policy.autoTitle).toEqual({ pending: true, reservedRev: 1 });
+    expect(raw.getThread(empty.thread.id).policy.autoTitle).toEqual({ pending: true, reservedRev: 1 });
+
+    const listed = await instance.rpc.dispatch("plugin.topics.list", {
+      instanceId: INSTANCE, parentThreadId: parent,
+    }) as { topics: Array<Record<string, unknown>> };
+    const byId = new Map(listed.topics.map((item) => [item.threadId, item]));
+    expect(byId.get(manual.thread.id)).toMatchObject({
+      title: "Release checklist", revision: 1, autoTitlePending: false, autoTitleUntitled: false,
+    });
+    expect(byId.get(blank.thread.id)).toMatchObject({
+      title: "Topic", revision: 1, autoTitlePending: true, autoTitleUntitled: false,
+    });
+  } finally {
+    await instance.stop();
+    await cleanupRoot(root);
+  }
+});

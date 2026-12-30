@@ -3,6 +3,8 @@ import type { KernelPluginDefinition } from "../../plugin-host.js";
 import { botLifecyclePlugin, type BotLifecyclePluginOptions } from "./bot-lifecycle-plugin.js";
 import { groupOrchestratorPlugin, type GroupOrchestratorPluginOptions } from "./group-orchestrator-plugin.js";
 import { topicManagerPlugin, type TopicManagerPluginOptions } from "./topic-manager-plugin.js";
+import type { TopicAutoTitleOptions } from "./topic-auto-title.js";
+import type { SettingsStore } from "../settings-plugin.js";
 import { tracePlugin, type TracePluginOptions } from "./trace-plugin.js";
 import {
   BOT_LIFECYCLE_PLUGIN_ID, GROUP_ORCHESTRATOR_PLUGIN_ID, TOPIC_MANAGER_PLUGIN_ID, TRACE_PLUGIN_ID, WORKTREE_PLUGIN_ID,
@@ -18,6 +20,10 @@ export {
 export interface OfficialWave3PluginsOptions {
   getInstanceId?: () => string;
   stateDir: string;
+  /** Settings store backing the shared lightweight direct-model config. */
+  store?: SettingsStore;
+  /** TOPIC-004 auto-title seams. */
+  autoTitle?: TopicAutoTitleOptions;
 }
 
 /** Wave 3 lifecycle, orchestration, topic, worktree and trace blocks. */
@@ -31,8 +37,13 @@ export function officialWave3PluginDefinitions(options: OfficialWave3PluginsOpti
     (ctx: Context) => groupOrchestratorPlugin(ctx, common satisfies GroupOrchestratorPluginOptions),
     { inject: groupOrchestratorPlugin.inject },
   );
+  const topicManagerOptions: TopicManagerPluginOptions = {
+    ...common,
+    ...(options.store ? { store: options.store } : {}),
+    ...(options.autoTitle ? { autoTitle: options.autoTitle } : {}),
+  };
   const topicManager = Object.assign(
-    (ctx: Context) => topicManagerPlugin(ctx, common satisfies TopicManagerPluginOptions),
+    (ctx: Context) => topicManagerPlugin(ctx, topicManagerOptions),
     { inject: topicManagerPlugin.inject },
   );
   const worktree = Object.assign(

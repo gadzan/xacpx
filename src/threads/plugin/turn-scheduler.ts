@@ -206,6 +206,11 @@ export class TurnScheduler {
     this.maxConcurrent = options.maxConcurrent ?? 4;
     this.bridgeInteractions(options.runtime);
   }
+
+  /** Context owning the scheduler's emitted-seq ledger. */
+  get eventContext(): Context {
+    return this.options.ctx;
+  }
   start(): void {
     if (this.timer || this.stopped) return;
     this.timer = setInterval(() => void this.tick(), this.intervalMs);

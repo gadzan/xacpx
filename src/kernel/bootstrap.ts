@@ -28,6 +28,7 @@ import {
 } from "./plugins/bot-lego/index";
 import { officialCapabilityPluginDefinitions } from "./plugins/capabilities/index";
 import { officialWave3PluginDefinitions } from "./plugins/wave3/index";
+import type { TopicAutoTitleOptions } from "./plugins/wave3/topic-auto-title";
 import { officialWave4PluginDefinitions } from "./plugins/wave4/index";
 import { officialWave17PluginDefinitions } from "./plugins/wave17/index";
 import { officialRunReceiptsPluginDefinitions } from "./plugins/run-receipts/index";
@@ -236,6 +237,8 @@ export interface BootXacpxKernelOptions {
     breakerThreshold?: number;
     breakerWindowMs?: number;
   };
+  /** TOPIC-004 host/test seams for bot topic auto-title. */
+  topicAutoTitle?: TopicAutoTitleOptions;
   /** Wave 29 idle auto-update seams; pass false to disable the poll loop + RPC. */
   autoUpdate?: false | true | {
     applyUpdate?: AutoUpdateServiceDeps["applyUpdate"];
@@ -638,7 +641,12 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           ...(config ? { config } : {}),
           runtimeRoot: stateDir,
         }),
-        wave3: officialWave3PluginDefinitions({ getInstanceId: () => currentInstanceId, stateDir }),
+        wave3: officialWave3PluginDefinitions({
+          getInstanceId: () => currentInstanceId,
+          stateDir,
+          store: predictionSettingsStore,
+          ...(options.topicAutoTitle ? { autoTitle: options.topicAutoTitle } : {}),
+        }),
         wave4: officialWave4PluginDefinitions({
           getInstanceId: () => currentInstanceId,
           stateDir,
