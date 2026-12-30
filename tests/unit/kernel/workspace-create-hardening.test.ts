@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { rmSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -26,6 +27,24 @@ async function captureError(fn: () => Promise<unknown>): Promise<RpcError> {
 
 async function tempRoot(prefix: string): Promise<string> {
   return await mkdtemp(join(tmpdir(), prefix));
+}
+
+async function cleanupBootRoot(root: string): Promise<void> {
+  if (typeof Bun !== "undefined" && typeof Bun.gc === "function") Bun.gc(true);
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    try {
+      rmSync(root, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      lastError = error;
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (code !== "EBUSY" && code !== "EPERM") throw error;
+      await Bun.sleep(50);
+    }
+  }
+  const code = (lastError as NodeJS.ErrnoException | undefined)?.code;
+  if (code !== "EBUSY" && code !== "EPERM") throw lastError;
 }
 
 async function withKernel<T>(
@@ -404,6 +423,6 @@ test("bootstrapped kernel persists the normalized workspace cwd into ConfigStore
     expect(Object.keys(savedAgain.workspaces ?? {})).toEqual(["project"]);
   } finally {
     await kernel?.stop();
-    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    await cleanupBootRoot(root);
   }
 });
