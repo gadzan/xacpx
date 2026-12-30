@@ -114,42 +114,49 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.3.14
+      # Layer 2 (CI-003B): native step-level parallel blocks for independent
+      # steps. Each block below was verified race-free: the fixture guard
+      # bundles only relative/builtin imports (no node_modules needed), and
+      # the two compat gates operate on disjoint paths.
+      - parallel:
+          - name: Setup Bun
+            uses: oven-sh/setup-bun@v2
+            with:
+              bun-version: 1.3.14
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: 'npm'
+          - name: Setup Node.js
+            uses: actions/setup-node@v6
+            with:
+              node-version: 24
+              cache: 'npm'
 
-      - name: Install dependencies
-        # setup-node restores the npm download cache before this clean install.
-        run: npm ci
+      - parallel:
+          - name: Install dependencies
+            # setup-node restores the npm download cache before this clean install.
+            run: npm ci
+
+          # Exercise the actual pinned native SDK against an adversarial loopback
+          # provider. No model credentials; no package hooks or root lockfile edits.
+          - name: Install pinned read-only enforcement fixture
+            run: |
+              npm install --prefix "$RUNNER_TEMP/conversation-policy-adapter" --registry=https://registry.npmjs.org --ignore-scripts --no-audit --no-fund --package-lock=false @agentclientprotocol/claude-agent-acp@0.78.0
+              bun build ./src/adapters/acp-read-only-guard-main.ts --outfile "$RUNNER_TEMP/conversation-policy-adapter/guard.js" --target node
 
       - name: Run tests
         run: npm test
 
-      # Real acpx CLI compat smoke against the npm-installed target acpx (no
-      # WeChat/credentials): structured argv boundaries, legacy record backfill,
-      # queue-owner warm reuse. Gates on the pinned acpx, so drift fails here.
-      - name: acpx compat smoke (Linux)
-        run: bun run test:compat:acpx
+      - parallel:
+          # Real acpx CLI compat smoke against the npm-installed target acpx (no
+          # WeChat/credentials): structured argv boundaries, legacy record backfill,
+          # queue-owner warm reuse. Gates on the pinned acpx, so drift fails here.
+          - name: acpx compat smoke (Linux)
+            run: bun run test:compat:acpx
 
-      # Exercise the actual pinned native SDK against an adversarial loopback
-      # provider. No model credentials; no package hooks or root lockfile edits.
-      - name: Install pinned read-only enforcement fixture
-        run: |
-          npm install --prefix "$RUNNER_TEMP/conversation-policy-adapter" --registry=https://registry.npmjs.org --ignore-scripts --no-audit --no-fund --package-lock=false @agentclientprotocol/claude-agent-acp@0.78.0
-          bun build ./src/adapters/acp-read-only-guard-main.ts --outfile "$RUNNER_TEMP/conversation-policy-adapter/guard.js" --target node
-
-      - name: Native read-only capability boundary
-        env:
-          XACPX_CLAUDE_READ_ONLY_TEST_ROOT: ${{ runner.temp }}/conversation-policy-adapter
-          XACPX_READ_ONLY_TEST_GUARD_ENTRY: ${{ runner.temp }}/conversation-policy-adapter/guard.js
-        run: bun test tests/compat/conversation-read-only.test.ts
+          - name: Native read-only capability boundary
+            env:
+              XACPX_CLAUDE_READ_ONLY_TEST_ROOT: ${{ runner.temp }}/conversation-policy-adapter
+              XACPX_READ_ONLY_TEST_GUARD_ENTRY: ${{ runner.temp }}/conversation-policy-adapter/guard.js
+            run: bun test tests/compat/conversation-read-only.test.ts
 
       # Build ALL workspace packages, not just the root. Each package's own
       # tsconfig (e.g. the relay stack's stricter noUncheckedIndexedAccess) is
