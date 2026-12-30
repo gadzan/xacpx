@@ -67,18 +67,30 @@ describe("UI-056 F: last text-input focus leftovers converge to a single soft ed
     expect(block).not.toContain("2px");
     expect(s).not.toContain("color-mix(in srgb, var(--accent) 60%");
   });
-  it("F2 LoginView: token container draws a single edge; error reuses the danger edge, no halo", () => {
+  it("F2 LoginView: the visible 1px input owns normal and invalid focus edges, no halo", () => {
     const s = src("views/LoginView.vue");
-    const block = s.match(/\.token-field:focus-within \{([^}]*)\}/)?.[1] ?? "";
-    expect(block).toContain("border-color: var(--border-focus);");
-    expect(block).toContain("box-shadow: none;");
-    expect(block).not.toContain("0 0 0 2px");
-    const err = s.match(/\.token-field\.is-invalid:focus-within \{([^}]*)\}/)?.[1] ?? "";
+    // The container has no border width; the <input> with border border-hairline
+    // is the element that actually paints the 1px edge.
+    const inputStart = s.indexOf('id="access-token"');
+    expect(inputStart).toBeGreaterThan(-1);
+    const inputTag = s.slice(inputStart, s.indexOf("/>", inputStart));
+    expect(inputTag).toContain('data-test="token-input"');
+    expect(inputTag).toContain("border border-hairline");
+
+    const focus = s.match(/\.token-field input#access-token:focus,\s*\.token-field input#access-token:focus-visible \{([^}]*)\}/)?.[1] ?? "";
+    expect(focus).toContain("border-color: var(--border-focus);");
+    expect(focus).toContain("outline: none;");
+    expect(focus).toContain("box-shadow: none;");
+    expect(focus).not.toContain("2px");
+
+    const err = s.match(/\.token-field\.is-invalid input#access-token,\s*\.token-field\.is-invalid input#access-token:focus,\s*\.token-field\.is-invalid input#access-token:focus-visible \{([^}]*)\}/)?.[1] ?? "";
     expect(err).toContain("border-color: color-mix(in srgb, var(--danger) 55%, var(--hairline));");
+    expect(err).toContain("outline: none;");
     expect(err).toContain("box-shadow: none;");
-    expect(err).not.toContain("0 0 0 2px");
+    expect(err).not.toContain("2px");
     expect(s).not.toContain("0 0 0 2px color-mix(in srgb, var(--accent) 26%");
     expect(s).not.toContain("0 0 0 2px color-mix(in srgb, var(--danger) 22%");
+    expect(s).not.toMatch(/\.token-field\.is-invalid :deep\(input\)/);
   });
   it("F3 FindInThreadBar: input drops its ring; the bar container owns the soft edge; buttons keep B rings", () => {
     const s = src("components/FindInThreadBar.vue");

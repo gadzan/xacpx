@@ -188,8 +188,9 @@ async function copyCommand() {
 
             <label for="access-token" class="mb-2 block text-xs font-medium text-fg">{{ $t("login.tokenLabel") }}</label>
 
-            <!-- The field owns its focus frame through the wrapper: text inputs draw no halo of
-                 their own (see style.css), so the ring lives on the container's :focus-within. -->
+            <!-- The input's own 1px border is the visible edge; the wrapper only carries the
+                 invalid state. Scoped selectors below raise specificity above style.css's
+                 global text-field focus rule so the error hue survives focus. -->
             <div class="token-field" :class="{ 'is-invalid': Boolean(auth.error) }">
               <input
                 id="access-token"
@@ -300,28 +301,25 @@ async function copyCommand() {
   -webkit-mask-image: radial-gradient(circle at center, #000 25%, transparent 72%);
   mask-image: radial-gradient(circle at center, #000 25%, transparent 72%);
 }
-/* The token field's focus frame: a single soft container edge (UI-055 F2), drawn
-   by the container so the input itself keeps the app's no-frame rule. Errors reuse
-   the same single edge in the danger hue instead of stacking a second box. */
+/* The token input's own 1px border is the one visible edge (UI-055 F2); the
+   wrapper has no border width. The id selector raises specificity above
+   style.css's global text-field :focus rule so invalid keeps the danger hue
+   when focused, with no halo or outline stacked on top. */
 .token-field {
   position: relative;
   border-radius: var(--r-input, 0.625rem);
-  transition: box-shadow var(--dur-base) var(--ease), border-color var(--dur-base) var(--ease);
 }
-.token-field:focus-within {
+.token-field input#access-token:focus,
+.token-field input#access-token:focus-visible {
   border-color: var(--border-focus);
   outline: none;
   box-shadow: none;
 }
-.token-field.is-invalid :deep(input) {
-  border-color: color-mix(in srgb, var(--danger) 55%, var(--hairline));
-}
-.token-field.is-invalid:focus-within {
+.token-field.is-invalid input#access-token,
+.token-field.is-invalid input#access-token:focus,
+.token-field.is-invalid input#access-token:focus-visible {
   border-color: color-mix(in srgb, var(--danger) 55%, var(--hairline));
   outline: none;
   box-shadow: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .token-field { transition: none; }
 }
 </style>
