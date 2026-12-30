@@ -687,7 +687,9 @@ select:focus-visible {
    rail (8px rounded thumb, transparent gutter, no arrow buttons); the
    standard properties live only in the @supports-not fallback so Windows
    Chromium can never fall back to the chunky native bar. */
-.thin-scroll { scrollbar-gutter: stable; }
+/* UI-061: no scrollbar-gutter: stable. On Windows Chromium it reserves an 8px
+   transparent strip even when a short menu does not overflow, so symmetric
+   4px menu insets read as 4px left / 12px right. */
 .thin-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
 .thin-scroll::-webkit-scrollbar-thumb { background: rgb(var(--c-fg-muted) / 0.28); border-radius: 8px; }
 .thin-scroll::-webkit-scrollbar-thumb:hover { background: rgb(var(--c-fg-muted) / 0.44); }

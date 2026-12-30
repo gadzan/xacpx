@@ -21,18 +21,23 @@ describe("UI-045 dead classes & scrollbar single-track", () => {
     expect(s).toContain("var(--fg-muted)");
   });
 
-  it("thin-scroll is single-track webkit with supports-not fallback", () => {
+  it("thin-scroll is single-track webkit with supports-not fallback and no stable gutter", () => {
     const css = read("style.css");
-    const block = css.slice(css.indexOf(".thin-scroll {"), css.indexOf(".detail-scroll"));
-    expect(block).toContain("scrollbar-gutter: stable");
+    const block = css.slice(css.indexOf(".thin-scroll::-webkit-scrollbar"), css.indexOf(".detail-scroll"));
+    expect(block).not.toContain("scrollbar-gutter");
     expect(block).toContain("::-webkit-scrollbar { width: 8px");
     expect(block).toContain("@supports not selector(::-webkit-scrollbar)");
     expect(block).toContain("scrollbar-width: thin");
     // No bare standard-property declaration outside the fallback block: the
-    // first .thin-scroll rule must not carry scrollbar-width directly.
-    const firstRule = block.slice(0, block.indexOf("::-webkit-scrollbar"));
-    expect(firstRule).not.toContain("scrollbar-width");
+    // base thin-scroll rules must not carry scrollbar-width directly.
+    const beforeFallback = block.slice(0, block.indexOf("@supports not selector(::-webkit-scrollbar)"));
+    expect(beforeFallback).not.toContain("scrollbar-width");
     expect(block).toContain("@media (hover: none)");
+
+    const completion = read("components/CompletionMenu.vue");
+    const menu = completion.match(/\.completion-menu \{([^}]*)\}/)?.[1] ?? "";
+    expect(menu).not.toContain("scrollbar-gutter");
+    expect(menu).toContain("padding: 0.25rem;");
   });
 
   it("all three dropdown panels mount thin-scroll", () => {
