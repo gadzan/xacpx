@@ -89,7 +89,7 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
       <UiButton variant="secondary" size="sm" data-test="engines-manage" @click="emit('open-agents', instanceId)">{{ copy.openAgents }}</UiButton>
     </div>
     <p v-if="loading && !hasEngines" class="settings-note" data-test="engines-loading">{{ copy.loading }}</p>
-    <ul v-else-if="hasEngines" class="settings-list">
+    <ul v-else-if="hasEngines" class="settings-list engine-grid">
       <li v-for="agent in engines" :key="agent.name" class="settings-row" :data-test="`engine-row-${agent.name}`">
         <span class="flex min-w-0 items-center gap-2">
           <AgentIcon :driver="agent.driver || agent.name" :size="18" class="shrink-0" />
@@ -98,7 +98,7 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
             <span class="block truncate text-[11px] text-fg-muted">{{ copy.driver }} · {{ agent.driver || agent.name }}</span>
           </span>
         </span>
-        <span class="flex shrink-0 items-center gap-1.5 text-xs text-fg-muted">
+        <span class="flex shrink-0 whitespace-nowrap items-center gap-1.5 text-xs text-fg-muted">
           <Check v-if="agentState(agent) === copy.available" :size="13" class="text-accent-text" />
           {{ agentState(agent) }}
         </span>
@@ -112,3 +112,30 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
     <p v-else class="settings-note">{{ copy.manageHint }}</p>
   </section>
 </template>
+
+<style scoped>
+/* UI-076: compact card grid inside the settings card. The inner cards sit
+   one surface step below the raised outer card (never nested framing), and
+   stay static read-only surfaces — no pointer cursor, no hover repaint. */
+.settings-list.engine-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 10px;
+  padding: 12px 16px 16px;
+  border-top: 1px solid var(--hairline);
+}
+.settings-list.engine-grid .settings-row {
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: none;
+  padding: 10px 12px;
+}
+@media (max-width: 640px) {
+  .settings-list.engine-grid {
+    grid-template-columns: 1fr;
+    gap: 8px;
+    padding: 10px 12px 12px;
+  }
+}
+</style>
