@@ -128,6 +128,8 @@ test("remote plugin serves localAgents only for the local instance and fails clo
 
 test("workspaces plugin projects records and applies create/rename/remove mutations", async () => {
   const kernel = await kernelWithFakeRuntime();
+  const beta = await tempWorkspace();
+  const betaDir = beta.root;
   const records: WorkspaceRecord[] = [{ id: "w1", name: "alpha", cwd: "/tmp/alpha" }];
   const fiber = await kernel.plugin(workspacesPlugin, {
     localInstanceId: "local",
@@ -153,8 +155,9 @@ test("workspaces plugin projects records and applies create/rename/remove mutati
       workspaces: [{ id: "w1", name: "alpha", cwd: "/tmp/alpha", kind: "registered", status: "active" }],
     });
     await expect(kernel.rpc.dispatch("workspaces.mutate", {
-      instanceId: "local", action: "create", name: "beta", cwd: "/tmp/beta",
-    })).resolves.toMatchObject({ workspace: { id: "w2", name: "beta" } });
+      instanceId: "local", action: "create", name: "beta", cwd: `${betaDir}/`,
+    })).resolves.toMatchObject({ workspace: { id: "w2", name: "beta", cwd: betaDir } });
+    expect(records.find((entry) => entry.id === "w2")?.cwd).toBe(betaDir);
     await expect(kernel.rpc.dispatch("workspaces.mutate", {
       instanceId: "local", action: "rename", workspaceId: "w2", name: "gamma",
     })).resolves.toMatchObject({ workspace: { id: "w2", name: "gamma" } });
