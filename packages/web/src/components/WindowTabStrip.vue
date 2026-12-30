@@ -660,14 +660,15 @@ defineExpose({ focusTab });
   border-radius: 0.5625rem;
   color: var(--fg-muted);
   cursor: pointer;
+  /* UI-060: background/border/color must settle in the same frame as the
+     0ms geometry switch (height, margin, radius, fillets). Animating them
+     left a fading white pill on the departing tab and grey-body/white-ear
+     on the arriving one. Only drag-related paints keep a transition. */
   transition:
-    background-color var(--dur-fast) var(--ease),
-    border-color var(--dur-fast) var(--ease),
-    color var(--dur-fast) var(--ease),
     box-shadow var(--dur-fast) var(--ease),
     opacity var(--dur-fast) var(--ease);
 }
-.window-tab:hover {
+.window-tab:not(.is-active):hover {
   background: var(--fill-hover);
   color: var(--fg);
 }
@@ -685,6 +686,9 @@ defineExpose({ focusTab });
   background: var(--tab-active-bg);
   color: var(--fg);
   box-shadow: none;
+  /* UI-060: activation is one atomic frame — no colour transition may run
+     on the arriving tab (its fillets already switch at 0ms). */
+  transition: box-shadow var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease);
 }
 .dark .window-tab.is-active {
   --tab-active-bg: var(--surface);

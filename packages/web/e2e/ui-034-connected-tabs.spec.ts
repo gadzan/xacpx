@@ -297,6 +297,78 @@ test.describe("UI-034 connected active tab", () => {
     expect(errors).toEqual([]);
   });
 
+  test("UI-060: switch settles colours in the same frame — no white pill, no grey body white ears", async ({ page }) => {
+    test.skip(isMobile(), "desktop window strip");
+    const errors = await trackErrors(page);
+    await page.emulateMedia({ colorScheme: "light" });
+    await boot(page);
+    await openDesktopThread(page, "t1");
+    await openDesktopThread(page, "t2");
+    const t1Tab = page.locator(`[data-test="workbench-window-tab"][data-scope-key="${LOCAL}:t1"]`);
+    const t2Tab = page.locator(`[data-test="workbench-window-tab"][data-scope-key="${LOCAL}:t2"]`);
+    // Hover the inactive tab (its hover paint is real), then click and read
+    // computed styles in the very next frame — no 140ms settle wait. A colour
+    // transition would still be mid-flight here and fail these exact values.
+    await t1Tab.hover();
+    await t1Tab.click();
+    const frame = await page.evaluate((scopePrefix) => {
+      const departing = document.querySelector(`[data-test="workbench-window-tab"][data-scope-key="${scopePrefix}:t2"]`) as HTMLElement;
+      const arriving = document.querySelector(`[data-test="workbench-window-tab"][data-scope-key="${scopePrefix}:t1"]`) as HTMLElement;
+      const d = getComputedStyle(departing);
+      const a = getComputedStyle(arriving);
+      return {
+        departingActive: departing.classList.contains("is-active"),
+        departingBg: d.backgroundColor,
+        departingBorderBottom: d.borderBottomColor,
+        departingTransition: d.transitionProperty,
+        arrivingActive: arriving.classList.contains("is-active"),
+        arrivingBg: a.backgroundColor,
+        arrivingBorderTop: a.borderTopColor,
+        arrivingBorderLeft: a.borderLeftColor,
+        arrivingBorderRight: a.borderRightColor,
+        arrivingTransition: a.transitionProperty,
+      };
+    }, LOCAL);
+    expect(frame.departingActive).toBe(false);
+    expect(frame.departingBg).toBe("rgba(0, 0, 0, 0)");
+    expect(frame.departingBorderBottom).toBe("rgba(0, 0, 0, 0)");
+    expect(frame.departingTransition).not.toContain("background-color");
+    expect(frame.departingTransition).not.toContain("border-color");
+    expect(frame.arrivingActive).toBe(true);
+    expect(frame.arrivingBg).toBe("rgb(255, 255, 255)");
+    expect(frame.arrivingBorderTop).toBe("rgb(230, 228, 223)");
+    expect(frame.arrivingBorderLeft).toBe("rgb(230, 228, 223)");
+    expect(frame.arrivingBorderRight).toBe("rgb(230, 228, 223)");
+    expect(frame.arrivingTransition).not.toContain("background-color");
+    expect(frame.arrivingTransition).not.toContain("border-color");
+    // Dark leg: same one-frame settle from the obsidian canvas side.
+    await page.addInitScript(() => localStorage.setItem("relay-theme", "dark"));
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains("dark"))).toBe(true);
+    const t1Dark = page.locator(`[data-test="workbench-window-tab"][data-scope-key="${LOCAL}:t1"]`);
+    const t2Dark = page.locator(`[data-test="workbench-window-tab"][data-scope-key="${LOCAL}:t2"]`);
+    await t2Dark.hover();
+    await t2Dark.click();
+    const darkFrame = await page.evaluate((scopePrefix) => {
+      const departing = document.querySelector(`[data-test="workbench-window-tab"][data-scope-key="${scopePrefix}:t1"]`) as HTMLElement;
+      const arriving = document.querySelector(`[data-test="workbench-window-tab"][data-scope-key="${scopePrefix}:t2"]`) as HTMLElement;
+      const d = getComputedStyle(departing);
+      const a = getComputedStyle(arriving);
+      return {
+        departingBg: d.backgroundColor,
+        departingBorderBottom: d.borderBottomColor,
+        arrivingBg: a.backgroundColor,
+        arrivingBorderTop: a.borderTopColor,
+      };
+    }, LOCAL);
+    expect(darkFrame.departingBg).toBe("rgba(0, 0, 0, 0)");
+    expect(darkFrame.departingBorderBottom).toBe("rgba(0, 0, 0, 0)");
+    expect(darkFrame.arrivingBg).toBe("rgb(23, 24, 27)");
+    expect(darkFrame.arrivingBorderTop).toBe("rgba(255, 255, 255, 0.1)");
+    await expectNoOverflow(page);
+    expect(errors).toEqual([]);
+  });
+
   test("keyboard: arrows move between window tabs and focus never lands on BODY", async ({ page }) => {
     test.skip(isMobile(), "desktop window strip");
     const errors = await trackErrors(page);

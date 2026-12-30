@@ -171,6 +171,29 @@ describe("UI-034 red lines: focus, coarse, reduced motion, close affordance", ()
     expect(strip).toContain("margin-bottom: 6px;");
   });
 
+  it("UI-060: tab colour paints never transition — activation is one atomic frame", () => {
+    // The departing tab used to keep fading its white fill/border for
+    // ~140ms after its geometry snapped back to a pill, and the arriving
+    // tab grew white fillets over a still-grey body. Colours must settle
+    // in the same 0ms frame as height/radius/fillets.
+    const base = rule(strip, ".window-tab");
+    expect(base).toContain("transition:");
+    expect(base).not.toContain("background-color");
+    expect(base).not.toContain("border-color");
+    expect(base).not.toContain("color var(--dur");
+    expect(base).not.toContain("transition: all");
+    expect(base).toContain("box-shadow var(--dur-fast)");
+    expect(base).toContain("opacity var(--dur-fast)");
+    const active = rule(strip, ".window-tab.is-active");
+    expect(active).not.toContain("background-color");
+    expect(active).not.toContain("border-color");
+    expect(active).not.toContain("color var(--dur");
+    expect(active).not.toContain("transition: all");
+    // Hover paint is scoped to inactive tabs only; active tabs never repaint.
+    expect(strip).toContain(".window-tab:not(.is-active):hover");
+    expect(strip).not.toMatch(/\.window-tab:hover\s*\{/);
+  });
+
   it("reduced motion still kills transitions and smooth scroll", () => {
     expect(strip).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[^}]*\.window-tab-scroller \{[^}]*scroll-behavior: auto;/s);
     expect(strip).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\.window-tab,[\s\S]*?transition: none;/);
