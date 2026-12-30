@@ -26,6 +26,8 @@ const props = withDefaults(defineProps<{
   status?: ConnectionStatus;
   /** Real identity glyph for the title capsule: Bot avatar, group stack, or agent mark. */
   kind?: string;
+  /** TOPIC-008: a Bot topic (parent direct) draws the Bot avatar, not a stack. */
+  groupTopic?: boolean;
   driver?: string | null;
   avatar?: BotAvatarConfig;
   members?: AvatarMember[];
@@ -127,7 +129,7 @@ const activityLabel = computed(() => props.activity === "running" ? labels.value
       >
         <span class="mobile-session-avatar ui-well">
           <BotAvatar
-            v-if="kind === 'direct'"
+            v-if="kind === 'direct' || (kind === 'topic' && !groupTopic)"
             :avatar="avatar"
             :driver="driver"
             :name="title"
@@ -135,7 +137,7 @@ const activityLabel = computed(() => props.activity === "running" ? labels.value
             static
           />
           <GroupAvatarStack
-            v-else-if="kind === 'group' || kind === 'topic'"
+            v-else-if="kind === 'group' || (kind === 'topic' && groupTopic)"
             :bots="members ?? []"
             :size="30"
             :name="title"

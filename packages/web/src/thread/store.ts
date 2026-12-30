@@ -532,6 +532,14 @@ export function createThreadEngine(client: ThreadClient) {
     return pane(scope)?.thread
       ?? threadsFor(scope.instanceId).find((entry) => entry.id === scope.threadId);
   }
+  /** Cross-pane thread lookup used for parent-Bot identity walks (TOPIC-008
+   *  SSOT): any loaded pane wins, then the per-instance lists, then recent. */
+  function threadById(instanceId: string, threadId: string): Thread | undefined {
+    for (const p of Object.values(data.panes)) {
+      if (p.instanceId === instanceId && p.threadId === threadId && p.thread) return p.thread;
+    }
+    return threadsFor(instanceId).find((entry) => entry.id === threadId);
+  }
   /** The Agent this Thread runs, when it has exactly one. A Thread created
    *  from the dialog may carry only its profile id (the Agent name it was
    *  created with), so that id is the fallback once no switch target or
@@ -1451,6 +1459,57 @@ export function createThreadEngine(client: ThreadClient) {
           void dropTailCache(recentNamespace, p.instanceId, p.threadId);
         } else if (event.event.kind === "message" && p.thread?.hasConversation !== true && p.thread) {
           p.thread = { ...p.thread, hasConversation: true };
+        } else if (event.event.kind === "lifecycle" && ["thread.updated", "thread.archived", "thread.restored"].includes((event.event.payload as { action?: unknown } | null)?.action as string)) {
+          // TOPIC-008 live metadata sync: another client (or the auto-title
+          // engine) renamed / archived / restored this thread. Merge the
+          // authoritative fields into the pane + lists in the same frame so
+          // Header / Tab / Sidebar / TopicSwitcher follow without a reload.
+          // Revision-guarded: a stale frame never overwrites a newer title.
+          const payload = event.event.payload as { action?: unknown; detail?: Record<string, unknown> } | null;
+          const action = payload?.action as string;
+          const detail = payload?.detail ?? {};
+          const incomingRevision = typeof detail.revision === "number" ? detail.revision : undefined;
+          const current = p.thread;
+          const stale = incomingRevision !== undefined && current != null && incomingRevision < current.revision;
+          if (!stale && current) {
+            const title = typeof detail.title === "string" && detail.title ? detail.title : current.title;
+            const status = action === "thread.archived" ? "archived" : action === "thread.restored" ? "active" : current.status;
+            const settings = detail.settings && typeof detail.settings === "object" && !Array.isArray(detail.settings)
+              ? { ...(current.settings ?? {}), ...(detail.settings as Record<string, unknown>) }
+              : current.settings;
+            // A landed title clears any locally-known auto-title marker so
+            // placeholder rendering (Header/Tab) releases the same frame.
+            const policy = (() => {
+              const record = current.policy && typeof current.policy === "object" ? { ...(current.policy as Record<string, unknown>) } : undefined;
+              if (record && "autoTitle" in record && action === "thread.updated" && typeof detail.title === "string") delete record.autoTitle;
+              return record as Thread["policy"] | undefined;
+            })();
+            const merged: Thread = {
+              ...current,
+              title,
+              status: status as Thread["status"],
+              ...(incomingRevision !== undefined ? { revision: incomingRevision } : {}),
+              ...(settings ? { settings } : {}),
+              ...(policy ? { policy } : {}),
+            };
+            p.thread = merged;
+            if (incomingRevision !== undefined) p.revision = incomingRevision;
+            rememberThread(merged, p.instanceId);
+          } else if (!stale) {
+            // No pane thread yet: still refresh list rows so sidebar/topic
+            // surfaces converge (rememberThread inserts when absent).
+            rememberThread({
+              id: event.threadId,
+              kind: "session",
+              title: typeof detail.title === "string" ? detail.title : event.threadId,
+              status: action === "thread.archived" ? "archived" : "active",
+              clearEpoch: 0,
+              nextSeq: event.seq,
+              revision: incomingRevision ?? 0,
+              createdAt: "",
+              updatedAt: "",
+            } as Thread, event.instanceId);
+          }
         } else if (event.event.kind === "lifecycle" && ["queue.reordered", "queue.paused", "queue.resumed", "queue.merged"].includes((event.event.payload as { action?: unknown } | null)?.action as string)) {
           // Another client reordered/paused/resumed the queue: refresh from
           // the server so order, indices, movable set, and paused state
@@ -3029,6 +3088,7 @@ export function createThreadEngine(client: ThreadClient) {
     remoteAgentsFor,
     instanceNameFor,
     threadsFor,
+    threadById,
     threadsForKinds,
     rememberThread,
     rememberRecentThread,

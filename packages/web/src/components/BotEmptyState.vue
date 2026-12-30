@@ -4,7 +4,7 @@ import { useI18n } from "vue-i18n";
 import { ArrowUpRight, LoaderCircle, Sparkles } from "lucide-vue-next";
 import type { Thread, ThreadEvent } from "@ganglion/xacpx-relay-protocol";
 import { scopeKey, type ThreadEngine, type ThreadScope } from "../thread/store";
-import { avatarForThread, threadSettings } from "../lib/bot-avatar-state";
+import { resolveThreadBotIdentity, threadSettings } from "../lib/bot-avatar-state";
 import { botStarterPrompts } from "../lib/bot-group-api";
 import AgentIcon from "./AgentIcon.vue";
 import BotAvatar from "./BotAvatar.vue";
@@ -31,7 +31,7 @@ const threadIdentity = computed(() => `${scopeKey(props.scope)}\u0000${props.thr
 
 const settings = computed(() => threadSettings(props.thread, props.events ?? []));
 const title = computed(() => props.thread.title || t("bot.dialog.createTitle"));
-const avatar = computed(() => avatarForThread(props.thread, props.events ?? []));
+const avatar = computed(() => resolveThreadBotIdentity(props.thread, (id: string) => props.store.threadById?.(props.scope.instanceId, id), props.events ?? []).avatar);
 const description = computed(() => typeof settings.value.persona === "string" ? settings.value.persona.trim() : "");
 const agent = computed(() => props.thread.switchTarget?.agent ?? props.thread.executionDriver ?? "");
 const modelId = computed(() => props.thread.switchTarget?.model ?? "");

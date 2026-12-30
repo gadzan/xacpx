@@ -94,6 +94,7 @@ import {
   windowTabButtonId,
   windowTabPanelId,
   writeWindowTabs,
+  type PersistedWindowTab,
 } from "../lib/window-tabs";
 import {
   CENTER_TAB_DROP_END,
@@ -132,7 +133,7 @@ import ToastHost from "../components/ToastHost.vue";
 import MobileSessionBar from "../components/MobileSessionBar.vue";
 import type { MobileWorkbenchAction } from "../components/MobileSessionDetailsSheet.vue";
 import type { AvatarMember } from "../components/GroupAvatarStack.vue";
-import { avatarForThread, threadAvatarMembers } from "../lib/bot-avatar-state";
+import { avatarForThread, resolveThreadBotIdentity, threadAvatarMembers } from "../lib/bot-avatar-state";
 import MobileSheet from "../components/MobileSheet.vue";
 import MobilePanePager from "../components/MobilePanePager.vue";
 import QuickSwitchSheet from "../components/QuickSwitchSheet.vue";
@@ -466,7 +467,7 @@ interface LiveTerminalHandle {
 }
 const liveTerminalRefs = new Map<string, LiveTerminalHandle>();
 const windowTabStripRef = ref<unknown>(null);
-const windowTabs = ref<ThreadScope[]>([]);
+const windowTabs = ref<PersistedWindowTab[]>([]);
 const activeWindowKey = ref<string | null>(null);
 const windowInitialSeed = props.initialPanes ? uniqueScopes(props.initialPanes) : null;
 let windowSeededFromProps = false;
@@ -511,7 +512,10 @@ function loadWindowsForNamespace(namespace: string | null, initial: boolean): vo
   windowTabs.value = stored.tabs.map((scope) => ({ ...scope }));
   activeWindowKey.value = stored.activeKey;
   const active = stored.tabs.find((scope) => scopeKey(scope) === stored.activeKey);
-  panes.value = active ? [{ ...active }] : [];
+  const activeScope: ThreadScope | undefined = active
+    ? { instanceId: active.instanceId, threadId: active.activeTopicId ?? active.threadId }
+    : undefined;
+  panes.value = activeScope ? [activeScope] : [];
   focused.value = 0;
 }
 
@@ -541,7 +545,7 @@ function focusWindowStripAfterRemoval(): void {
   strip?.focusTab?.(activeWindowKey.value);
 }
 
-function findWindowScope(key: string): ThreadScope | undefined {
+function findWindowScope(key: string): PersistedWindowTab | undefined {
   return windowTabs.value.find((scope) => scopeKey(scope) === key);
 }
 
@@ -560,31 +564,48 @@ function windowWorkspaceFor(scope: ThreadScope, thread: ReturnType<typeof window
 
 const windowTabItems = computed<WindowTabItem[]>(() => {
   void centerTabRevision();
-  return windowTabs.value.map((scope) => {
-    const key = scopeKey(scope);
-    const thread = windowThreadFor(scope);
-    const title = thread?.title?.trim() || scope.threadId;
+  return windowTabs.value.map((tab) => {
+    const key = scopeKey(tab);
+    const rootScope: ThreadScope = { instanceId: tab.instanceId, threadId: tab.rootThreadId ?? tab.threadId };
+    const rootThread = windowThreadFor(rootScope);
+    const activeScope: ThreadScope = { instanceId: tab.instanceId, threadId: tab.activeTopicId ?? tab.threadId };
+    const activeThread = tab.activeTopicId ? (store.threadById?.(tab.instanceId, tab.activeTopicId) ?? windowThreadFor(activeScope)) : rootThread;
+    const thread = activeThread ?? rootThread;
     const kind = thread?.kind === "direct" || thread?.kind === "group" || thread?.kind === "topic"
       ? thread.kind
       : "session";
-    const instance = store.instanceNameFor(scope.instanceId) || scope.instanceId;
-    const workspace = windowWorkspaceFor(scope, thread);
-    const hint = [title, instance, workspace].filter(Boolean).join(" · ");
-    const activity = paneActivity(scope);
-    const dirty = centerTabsFor(centerSessionKey(scope.instanceId, scope.threadId))
-      .some((tab) => tab.kind === "file" && tab.dirty === true);
+    const instance = store.instanceNameFor(tab.instanceId) || tab.instanceId;
+    // Tab identity is always the Bot (TOPIC-001 1.1): the Bot name leads and
+    // the current topic rides as a muted subtitle that yields first.
+    const botTitle = rootThread?.title?.trim() || thread?.title?.trim() || tab.threadId;
+    const untitled = (thread?.policy as { autoTitle?: { pending?: unknown; untitled?: unknown } } | undefined)?.autoTitle;
+    const ownTitle = thread?.title?.trim();
+    const topicSubtitle = kind === "topic" && thread !== rootThread
+      ? (untitled?.pending === true || untitled?.untitled === true ? t("topicsUntitled") : ownTitle)
+      : undefined;
+    const title = botTitle;
+    const workspace = windowWorkspaceFor(tab.instanceId ? activeScope : activeScope, thread);
+    const hint = [title, ...(topicSubtitle ? [t("topicsTabTopicSuffix").replace("{name}", topicSubtitle)] : []), instance, workspace].filter(Boolean).join(" · ");
+    const activity = paneActivity(activeScope);
+    const dirty = centerTabsFor(centerSessionKey(activeScope.instanceId, activeScope.threadId))
+      .some((entry) => entry.kind === "file" && entry.dirty === true);
+    const avatarThread = thread?.kind === "topic" && rootThread ? rootThread : thread;
+    const avatar = avatarThread ? avatarForThread(avatarThread, store.pane(activeScope)?.events ?? []) : undefined;
     return {
       key,
       title,
       kind,
       hint,
+      ...(topicSubtitle ? { subtitle: topicSubtitle } : {}),
+      ...(avatar ? { avatar } : {}),
       ...(dirty ? { dirty: true } : {}),
       ...(activity === "idle" ? {} : { activity }),
     };
   });
 });
 
-function centerPaneOnScope(scope: ThreadScope): void {
+function centerPaneOnScope(input: ThreadScope): void {
+  const scope: ThreadScope = { instanceId: input.instanceId, threadId: input.threadId };
   const existing = panes.value.findIndex((candidate) => sameScope(candidate, scope));
   if (existing >= 0) {
     focused.value = existing;
@@ -602,23 +623,150 @@ function centerPaneOnScope(scope: ThreadScope): void {
   focused.value = index;
 }
 
+/** Root Bot thread id for a scope: the thread itself, its parent, or the
+ *  tab's recorded root. Used to keep one Bot tab per Bot (TOPIC-008). */
+function rootThreadIdFor(scope: ThreadScope, tab?: PersistedWindowTab): string {
+  if (tab?.rootThreadId) return tab.rootThreadId;
+  const thread = store.threadById?.(scope.instanceId, scope.threadId) ?? windowThreadFor(scope);
+  if (!thread) return scope.threadId;
+  if (thread.kind === "topic" && thread.parentThreadId) return thread.parentThreadId;
+  return thread.id;
+}
+
+/** In-place topic switch inside one Bot tab (TOPIC-001 §1): the tab keeps
+ *  its slot, order and identity; only its scope (and activeTopicId memory)
+ *  moves. Mobile has no window tabs, so this degrades to the same pane
+ *  replacement openScope already performs there. */
+function switchTopicInTab(tabKeyValue: string | null, targetThreadId: string, instanceId?: string): boolean {
+  const inst = instanceId ?? (tabKeyValue ? findWindowScope(tabKeyValue)?.instanceId : undefined) ?? panes.value[focused.value]?.instanceId;
+  if (!inst || !targetThreadId) return false;
+  if (isMobile.value) {
+    openScope({ instanceId: inst, threadId: targetThreadId });
+    return true;
+  }
+  const key = tabKeyValue ?? activeWindowKey.value;
+  const index = key ? windowTabs.value.findIndex((candidate) => scopeKey(candidate) === key) : -1;
+  if (index < 0) {
+    openScope({ instanceId: inst, threadId: targetThreadId });
+    return false;
+  }
+  const tab = windowTabs.value[index]!;
+  const rootThreadId = tab.rootThreadId ?? rootThreadIdFor(tab, tab);
+  const targetThread = store.threadById?.(inst, targetThreadId);
+  // A target that is not the root is a topic by construction here (the tab
+  // only ever switches between its root and that root's topics), even when
+  // the topic thread itself has not loaded yet.
+  const activeTopicId = targetThreadId !== rootThreadId ? targetThreadId : undefined;
+  const nextTabs = [...windowTabs.value];
+  nextTabs[index] = {
+    instanceId: inst,
+    threadId: rootThreadId,
+    rootThreadId,
+    ...(activeTopicId ? { activeTopicId } : {}),
+  };
+  windowTabs.value = nextTabs;
+  const nextKey = scopeKey(nextTabs[index]!);
+  activeWindowKey.value = nextKey;
+  centerPaneOnScope({
+    instanceId: inst,
+    threadId: targetThreadId,
+  });
+  persistWindowTabs();
+  store.rememberRecentThread({ instanceId: inst, threadId: activeTopicId ?? rootThreadId });
+  return true;
+}
+
+/** TopicSwitcher entry points (TOPIC-008): default opens switch in place
+ *  inside the tab that owns the Bot; the explicit new-tab action is the
+ *  only path that mints a window tab. */
+function onTopicOpenInPlace(scope: ThreadScope): void {
+  const switched = switchTopicInTab(activeWindowKey.value, scope.threadId, scope.instanceId);
+  if (!switched) openScope(scope);
+}
+function onTopicOpenNewTab(scope: ThreadScope): void {
+  if (isMobile.value) { openScope(scope); return; }
+  const next = { instanceId: scope.instanceId, threadId: scope.threadId };
+  const key = scopeKey(next);
+  if (windowTabs.value.some((candidate) => scopeKey(candidate) === key)) {
+    activateWindowTab(key);
+    return;
+  }
+  const rootThreadId = rootThreadIdFor(next);
+  windowTabs.value = [...windowTabs.value, {
+    ...next,
+    threadId: rootThreadId,
+    rootThreadId,
+    ...(rootThreadId !== next.threadId ? { activeTopicId: next.threadId } : {}),
+  }];
+  activeWindowKey.value = key;
+  centerPaneOnScope(next);
+  persistWindowTabs();
+  store.rememberRecentThread(next);
+}
+function onTopicCreatedUntitled(scope: ThreadScope): void {
+  // The one sanctioned auto-focus path (TOPIC-001 2.2): land in the Composer
+  // of the freshly switched-in empty topic. Deferred to nextTick so the new
+  // pane has mounted; scoped to the active panel only.
+  void nextTick(() => {
+    // The switched-in pane mounts after this tick; poll briefly for its
+    // composer instead of assuming a single frame is enough.
+    let attempts = 0;
+    const tryFocus = (): void => {
+      const panel = shellRoot.value?.querySelector<HTMLElement>('[data-test="thread-pane"]');
+      const composer = panel?.querySelector<HTMLTextAreaElement>('[data-test="thread-composer-text"]');
+      if (composer && !composer.disabled && composer.isConnected) {
+        composer.focus({ preventScroll: true });
+        return;
+      }
+      if (attempts++ < 20) setTimeout(tryFocus, 50);
+    };
+    tryFocus();
+  });
+  void scope;
+}
+function onTopicArchivedCurrent(scope: ThreadScope): void {
+  onTopicOpenInPlace(scope);
+}
+
 function openDesktopWindow(scope: ThreadScope, expectedAccountEpoch?: number): void {
   const next = { instanceId: scope.instanceId, threadId: scope.threadId };
   const key = scopeKey(next);
+  // A topic opened without an explicit tab choice joins its Bot's existing
+  // tab in place instead of minting a second tab for the same Bot.
+  const thread = store.threadById?.(scope.instanceId, scope.threadId) ?? windowThreadFor(scope);
+  if (thread?.kind === "topic" && thread.parentThreadId) {
+    const rootKey = scopeKey({ instanceId: scope.instanceId, threadId: thread.parentThreadId });
+    const rootTab = windowTabs.value.find((candidate) => scopeKey(candidate) === rootKey || candidate.rootThreadId === thread.parentThreadId);
+    if (rootTab && switchTopicInTab(scopeKey(rootTab), scope.threadId, scope.instanceId)) {
+      store.rememberRecentThread(next, undefined, expectedAccountEpoch);
+      return;
+    }
+  }
   const existed = windowTabs.value.some((candidate) => scopeKey(candidate) === key);
-  if (!existed) windowTabs.value = [...windowTabs.value, next];
+  if (!existed) {
+    const rootThreadId = rootThreadIdFor(next);
+    windowTabs.value = [...windowTabs.value, {
+      ...next,
+      threadId: rootThreadId,
+      rootThreadId,
+      ...(rootThreadId !== next.threadId ? { activeTopicId: next.threadId } : {}),
+    }];
+  }
+  const activeTab = windowTabs.value.find((candidate) => scopeKey(candidate) === key);
   const activeChanged = activeWindowKey.value !== key;
   activeWindowKey.value = key;
   centerPaneOnScope(next);
   if (!existed || activeChanged) persistWindowTabs();
   store.rememberRecentThread(next, undefined, expectedAccountEpoch);
+  void activeTab;
 }
 
 function activateWindowTab(key: string): void {
   if (isMobile.value) return;
   if (mainSwap.value) swapBackToLead();
-  const scope = findWindowScope(key);
-  if (!scope) return;
+  const tab = findWindowScope(key);
+  if (!tab) return;
+  const scope: ThreadScope = { instanceId: tab.instanceId, threadId: tab.activeTopicId ?? tab.threadId };
   const changed = activeWindowKey.value !== key;
   activeWindowKey.value = key;
   centerPaneOnScope(scope);
@@ -843,14 +991,14 @@ async function closeWindowsNow(
       if (existing >= 0) {
         nextFocused = existing;
       } else if (nextPanes.length === 0) {
-        nextPanes = [{ ...activeScope }];
+        nextPanes = [{ instanceId: activeScope.instanceId, threadId: activeScope.activeTopicId ?? activeScope.threadId }];
         nextFocused = 0;
       } else {
         const insertAt = focusedRemoved
           ? Math.min(focused.value, nextPanes.length - 1)
           : Math.max(0, Math.min(nextFocused, nextPanes.length - 1));
         const next = [...nextPanes];
-        next[insertAt] = { ...activeScope };
+        next[insertAt] = { instanceId: activeScope.instanceId, threadId: activeScope.activeTopicId ?? activeScope.threadId };
         nextPanes = next;
         nextFocused = insertAt;
       }
@@ -2788,7 +2936,9 @@ const activeDriver = computed(() => {
 const activeAvatar = computed(() => {
   const thread = activeThread.value;
   const scope = activeScope.value;
-  return thread && scope ? avatarForThread(thread, store.pane(scope)?.events ?? []) : undefined;
+  return thread && scope
+    ? resolveThreadBotIdentity(thread, (id: string) => store.threadById?.(scope.instanceId, id), store.pane(scope)?.events ?? []).avatar
+    : undefined;
 });
 const activeMembers = computed<AvatarMember[]>(() => {
   const thread = activeThread.value;
@@ -3169,7 +3319,7 @@ function createFromHome(kind: ThreadKind, instanceId: string): void {
 
 let deepLinkStarted = false;
 let workbenchUnmounted = false;
-const DEEP_LINK_QUERY_KEYS = ["instance", "thread", "instanceId", "sessionAlias"] as const;
+const DEEP_LINK_QUERY_KEYS = ["instance", "thread", "instanceId", "sessionAlias", "topicId"] as const;
 
 type ThreadAliasFields = {
   id: string;
@@ -3193,6 +3343,7 @@ function openDeepLink(): void {
   const instanceId = params.get("instance") ?? params.get("instanceId");
   const explicitThreadId = params.get("thread");
   const sessionAlias = params.get("sessionAlias");
+  const topicId = params.get("topicId");
   const threadId = explicitThreadId ?? sessionAlias;
   if (!instanceId || !threadId) return;
   deepLinkStarted = true;
@@ -3237,6 +3388,12 @@ function openDeepLink(): void {
       await adoptHomeEntry(DEEP_LINK_QUERY_KEYS);
       if (stale()) return;
       openScope({ instanceId, threadId: resolvedThreadId }, true, startedAtEpoch);
+      // TOPIC-008: a topicId deep link lands inside the Bot tab in place.
+      if (topicId && topicId !== resolvedThreadId) {
+        void store.loadThread({ instanceId, threadId: topicId }).catch(() => undefined);
+        if (isMobile.value) openScope({ instanceId, threadId: topicId });
+        else if (!switchTopicInTab(activeWindowKey.value, topicId, instanceId)) openScope({ instanceId, threadId: topicId });
+      }
     } catch {
       if (stale()) return;
       pluginHost.toast(`${zh ? "无法打开会话" : "Could not open conversation"} “${resolvedThreadId}”`, { tone: "error", duration: 6_000 });
@@ -4270,6 +4427,7 @@ onBeforeUnmount(() => {
         :status="connection.status.value"
         :activity="activeActivity"
         :kind="activeThread?.kind"
+        :group-topic="activeThread?.kind === 'topic' && !!activeScope && store.threadById?.(activeScope.instanceId, activeThread.parentThreadId ?? '')?.kind === 'group'"
         :driver="activeDriver"
         :avatar="activeAvatar"
         :members="activeMembers"
@@ -4404,7 +4562,10 @@ onBeforeUnmount(() => {
                   @open-scheduled="tasksOpen = true"
                   @close-mobile-details="mobileDetailsOpen = false"
                   @mobile-workbench="handleMobileWorkbenchAction"
-                  @open="openScope($event)"
+                  @open="onTopicOpenInPlace($event)"
+                  @open-new-tab="onTopicOpenNewTab($event)"
+                  @created-untitled="onTopicCreatedUntitled($event)"
+                  @archived-current="onTopicArchivedCurrent($event)"
                   @removed="threadRemoved"
                   @split="openSplitThread($event)"
                   @deleted="closeScope"

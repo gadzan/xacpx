@@ -14,7 +14,7 @@ import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "./plugin-ui";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 import { displayInstanceName } from "./instance-name";
 import { modalLayers, navigateBack, pushModal } from "../lib/mobile-back";
-import { avatarForThread } from "../lib/bot-avatar-state";
+import { avatarForThread, resolveThreadBotIdentity } from "../lib/bot-avatar-state";
 import BotAvatar from "../components/BotAvatar.vue";
 import BotGlancePopover from "../components/BotGlancePopover.vue";
 import GroupAvatarStack, { type AvatarMember } from "../components/GroupAvatarStack.vue";
@@ -53,6 +53,9 @@ const emit = defineEmits<{
   clear: [];
   delete: [];
   open: [scope: ThreadScope];
+  "open-new-tab": [scope: ThreadScope];
+  "created-untitled": [scope: ThreadScope];
+  "archived-current": [scope: ThreadScope];
   members: [];
   policy: [];
   persona: [];
@@ -68,7 +71,21 @@ const emit = defineEmits<{
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const adapter = computed(() => pluginHost?.adapterFor(props.thread?.kind ?? props.adapter.kind) ?? props.adapter);
 const kind = computed(() => adapter.value.kind);
-const title = computed(() => props.thread?.title || adapter.value.fallbackTitle);
+const title = computed(() => {
+  // TOPIC-001 2.3: an auto-title-pending/untitled topic always shows the
+  // catalog placeholder, never the stored literal.
+  const marker = (props.thread?.policy as { autoTitle?: { pending?: unknown; untitled?: unknown } } | undefined)?.autoTitle;
+  if (kind.value === "topic" && (marker?.pending === true || marker?.untitled === true)) {
+    return threadText("topicsUntitled", resolveThreadLocale(props.locale));
+  }
+  return props.thread?.title || adapter.value.fallbackTitle;
+});
+/** SSOT avatar (TOPIC-008): topics inherit the parent Bot through the store
+ *  index; direct threads resolve exactly as before. */
+const headerAvatar = computed(() => {
+  if (!props.thread) return undefined;
+  return resolveThreadBotIdentity(props.thread, (id: string) => props.store.threadById?.(props.scope.instanceId, id)).avatar;
+});
 const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
 const zh = computed(() => resolveThreadLocale(props.locale) === "zh");
 const copy = (en: string, zhText: string) => (zh.value ? zhText : en);
@@ -326,7 +343,7 @@ const overrideContextKey = computed(() => [
       <div class="thread-header-title">
         <BotAvatar
           v-if="kind === 'direct' || (kind === 'topic' && !groupLike)"
-          :avatar="avatar ?? (thread ? avatarForThread(thread) : undefined)"
+          :avatar="avatar ?? headerAvatar"
           :driver="driver"
           :name="title"
           :size="36"
@@ -362,7 +379,7 @@ const overrideContextKey = computed(() => [
             :scope="scope"
             :store="store"
             :thread="thread"
-            :avatar="avatar ?? avatarForThread(thread)"
+            :avatar="avatar ?? headerAvatar"
             :driver="driver"
             :bot-disabled="botDisabled"
             :locale="locale"
@@ -417,7 +434,7 @@ const overrideContextKey = computed(() => [
     <p v-if="description" class="thread-header-description" :title="description" data-test="thread-group-description">{{ description }}</p>
     <div v-if="showTopics" class="thread-header-topics">
       <PluginSlot name="thread.topics" :context="{ scope, thread: thread ?? undefined, store, locale }">
-        <TopicSwitcher :store="store" :scope="scope" :thread="thread" :locale="locale" @open="emit('open', $event)" />
+        <TopicSwitcher :store="store" :scope="scope" :thread="thread" :locale="locale" @open="emit('open', $event)" @open-new-tab="emit('open-new-tab', $event)" @created-untitled="emit('created-untitled', $event)" @archived-current="emit('archived-current', $event)" />
       </PluginSlot>
     </div>
 

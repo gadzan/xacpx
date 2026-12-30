@@ -45,12 +45,18 @@ describe("TopicSwitcher", () => {
     expect(wrapper.emitted("open")?.at(-1)).toEqual([{ instanceId: "i1", threadId: "topic-1" }]);
 
     await wrapper.get("[data-test='topic-switcher-trigger']").trigger("click");
+    // TOPIC-008: clicking New expands the inline row; Enter submits untitled.
     await wrapper.get("[data-test='topic-new']").trigger("click");
     await flushPromises();
-    expect(fake.calls.at(-1)).toMatchObject({
+    expect(wrapper.find("[data-test='topic-new-input']").exists()).toBe(true);
+    await wrapper.get("[data-test='topic-new-input']").trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    const createCalls = fake.calls.filter((call) => call.name === "plugin.topic.create");
+    expect(createCalls.at(-1)).toMatchObject({
       name: "plugin.topic.create",
       input: { parentThreadId: "parent" },
     });
+    expect("title" in ((createCalls.at(-1)?.input ?? {}) as Record<string, unknown>)).toBe(false);
     expect(wrapper.emitted("open")?.at(-1)).toEqual([{ instanceId: "i1", threadId: "topic-3" }]);
   });
 

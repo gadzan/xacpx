@@ -162,14 +162,18 @@ test("switches to a topic, creates a new one, and shows the worktree status", as
   const actions = await conversationActions(page);
   await actions.getByTestId("topic-switcher-trigger").click();
   await expect(actions.getByTestId("topic-item-topic-a")).toContainText("Parser cleanup");
+  const tabsBefore = await page.getByTestId("workbench-window-tab").count();
   await actions.getByTestId("topic-item-topic-a").click();
   await expect(page.getByTestId("thread-title")).toHaveText("Parser cleanup");
+  // TOPIC-008: switching topics stays inside the Bot tab — no new window tab.
+  await expect(page.getByTestId("workbench-window-tab")).toHaveCount(tabsBefore);
 
-  await openThread(page, "t2");
   const topicActions = await conversationActions(page);
   await topicActions.getByTestId("topic-switcher-trigger").click();
   await topicActions.getByTestId("topic-new").click();
+  await topicActions.getByTestId("topic-new-input").press("Enter");
   await expect(page.getByTestId("thread-title")).toHaveText("New topic");
+  await expect(page.getByTestId("workbench-window-tab")).toHaveCount(tabsBefore);
 
   await openThread(page, "t2");
   await pickAction(page, "thread-worktree");

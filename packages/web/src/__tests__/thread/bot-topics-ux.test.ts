@@ -137,6 +137,7 @@ describe("TopicSwitcher enhanced topic list", () => {
     await wrapper.get('[data-test="topic-switcher-trigger"]').trigger("click");
 
     await wrapper.get('[data-test="topic-new"]').trigger("click");
+    await wrapper.get('[data-test="topic-new-input"]').trigger("keydown", { key: "Enter" });
     await flushPromises();
     expect(attempts).toBe(1);
     expect(wrapper.get('[data-test="topic-error"]').text()).toContain("create failed");
@@ -155,9 +156,10 @@ describe("TopicSwitcher enhanced topic list", () => {
     const { wrapper } = mountTopics([], () => { calls += 1; return pending.promise; });
     await flushPromises();
     await wrapper.get('[data-test="topic-switcher-trigger"]').trigger("click");
-    const button = wrapper.get('[data-test="topic-new"]');
-    await button.trigger("click");
-    await button.trigger("click");
+    await wrapper.get('[data-test="topic-new"]').trigger("click");
+    const confirm = wrapper.get('[data-test="topic-new-confirm"]');
+    await confirm.trigger("click");
+    await wrapper.get('[data-test="topic-new-confirm"]').trigger("click");
     expect(calls).toBe(1);
     pending.resolve({ thread: makeThread({ id: "created", kind: "topic", title: "Created" }) });
     await flushPromises();
@@ -170,6 +172,7 @@ describe("TopicSwitcher enhanced topic list", () => {
     const trigger = wrapper.get('[data-test="topic-switcher-trigger"]');
     await trigger.trigger("click");
     await wrapper.get('[data-test="topic-new"]').trigger("click");
+    await wrapper.get('[data-test="topic-new-input"]').trigger("keydown", { key: "Enter" });
 
     await trigger.trigger("click"); // close
     await wrapper.setProps({ scope: { instanceId: "i2", threadId: scope.threadId } });

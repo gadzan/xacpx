@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Bot, Hash, MessageSquare, Users, X } from "lucide-vue-next";
+import { Bot, MessageSquare, Users, X } from "lucide-vue-next";
+import BotAvatar from "./BotAvatar.vue";
+import type { BotAvatarConfig } from "../lib/bot-avatar/types";
 import { windowTabButtonId } from "../lib/window-tabs";
 import { resolveThreadLocale } from "../thread/text";
 
@@ -9,6 +11,10 @@ export interface WindowTabItem {
   title: string;
   kind?: "session" | "direct" | "group" | "topic";
   hint?: string;
+  /** Muted topic subtitle (TOPIC-001 1.1): yields width before the Bot name. */
+  subtitle?: string;
+  /** Parent Bot avatar (SSOT-resolved by the Shell); topic tabs draw it 20px. */
+  avatar?: BotAvatarConfig;
   dirty?: boolean;
   activity?: "running" | "pending" | null;
 }
@@ -79,9 +85,10 @@ const focusableKey = computed<string | null>(() => {
 });
 
 function iconFor(tab: WindowTabItem) {
-  if (tab.kind === "direct") return Bot;
+  // Topic tabs are Bot tabs (TOPIC-001 1.1): the parent Bot identity leads.
+  // The Hash glyph is retired; a missing avatar falls back to the Bot icon.
+  if (tab.kind === "direct" || tab.kind === "topic") return Bot;
   if (tab.kind === "group") return Users;
-  if (tab.kind === "topic") return Hash;
   return MessageSquare;
 }
 
@@ -98,7 +105,7 @@ function activityLabel(activity: "running" | "pending"): string {
 }
 
 function tabAriaLabel(tab: WindowTabItem): string {
-  const parts = [tab.title];
+  const parts = [tab.subtitle ? `${tab.title} (${tab.subtitle})` : tab.title];
   if (tab.hint && tab.hint !== tab.title) parts.push(tab.hint);
   if (tab.activity) parts.push(activityLabel(tab.activity));
   if (tab.dirty) parts.push(labels.value.dirty);
@@ -527,8 +534,18 @@ defineExpose({ focusTab });
           :tabindex="tab.key === focusableKey ? 0 : -1"
           @click.stop="select(tab.key)"
         >
-          <component :is="iconFor(tab)" :size="13" class="window-tab-icon" :title="fullTitle(tab)" />
+          <BotAvatar
+            v-if="(tab.kind === 'direct' || tab.kind === 'topic') && tab.avatar"
+            :avatar="tab.avatar"
+            :name="tab.title"
+            :size="20"
+            static
+            class="window-tab-avatar"
+            aria-hidden="true"
+          />
+          <component v-else :is="iconFor(tab)" :size="13" class="window-tab-icon" :title="fullTitle(tab)" />
           <span class="window-tab-label" :title="fullTitle(tab)">{{ tab.title }}</span>
+          <span v-if="tab.subtitle" class="window-tab-subtitle" :title="fullTitle(tab)">· {{ tab.subtitle }}</span>
           <span
             v-if="tab.activity"
             class="window-tab-activity"
@@ -749,11 +766,24 @@ defineExpose({ focusTab });
   opacity: 1;
 }
 .window-tab-label {
+  flex: none;
   min-width: 0;
-  max-width: 11.5rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.window-tab-subtitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+  font-weight: 400;
+}
+.window-tab-avatar {
+  flex: none;
 }
 .window-tab-activity {
   flex: none;

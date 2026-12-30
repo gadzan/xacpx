@@ -43,6 +43,8 @@ export function avatarHasOpenInteraction(
 
 type ThreadAvatarSource = {
   id: string;
+  kind?: string;
+  parentThreadId?: string;
   revision?: number;
   settings?: unknown;
   policy?: unknown;
@@ -111,7 +113,41 @@ export function rememberThreadAvatar(threadId: string, avatar: BotAvatarConfig |
   avatarRevision.value++;
 }
 
+/**
+ * SSOT entry (TOPIC-008): a topic inherits its parent Bot's avatar identity.
+ * Walks the parentThreadId chain through the supplied index (absent index =
+ * self only, so existing callers keep today's behaviour) and returns the
+ * nearest ancestor that resolves settings of its own. Group ancestry is
+ * never walked into: a group topic's avatar face stays the group stack,
+ * which callers already gate on kind. */
+export function resolveThreadBotIdentity(
+  thread: ThreadAvatarSource,
+  threadsById?: ReadonlyMap<string, ThreadAvatarSource> | ((id: string) => ThreadAvatarSource | undefined),
+  events: readonly ThreadEvent[] = [],
+): { thread: ThreadAvatarSource; avatar?: BotAvatarConfig } {
+  const lookup = typeof threadsById === "function"
+    ? threadsById
+    : threadsById
+      ? (id: string) => threadsById.get(id)
+      : undefined;
+  const own = { thread, avatar: avatarForThreadSelf(thread, events) };
+  if (!lookup || thread.kind !== "topic" || !thread.parentThreadId) return own;
+  const seen = new Set<string>([thread.id]);
+  let cursor: ThreadAvatarSource | undefined = lookup(thread.parentThreadId);
+  while (cursor && !seen.has(cursor.id)) {
+    seen.add(cursor.id);
+    const inherited = avatarForThreadSelf(cursor);
+    if (inherited) return { thread: cursor, avatar: inherited };
+    cursor = cursor.parentThreadId ? lookup(cursor.parentThreadId) : undefined;
+  }
+  return own;
+}
+
 export function avatarForThread(thread: ThreadAvatarSource, events: readonly ThreadEvent[] = []): BotAvatarConfig | undefined {
+  return avatarForThreadSelf(thread, events);
+}
+
+function avatarForThreadSelf(thread: ThreadAvatarSource, events: readonly ThreadEvent[] = []): BotAvatarConfig | undefined {
   void avatarRevision.value;
   const cached = cachedAvatar(thread.id);
   const threadRevision = thread.revision ?? 0;
