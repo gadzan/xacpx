@@ -14,6 +14,7 @@ import {
   type WorkspacePathRecord,
 } from "../lib/workspace-path";
 import DirectoryPicker from "./DirectoryPicker.vue";
+import { measureDropdownPlacement } from "../lib/use-dropdown";
 
 defineOptions({ inheritAttrs: false });
 
@@ -138,14 +139,84 @@ function syncHighlight(): void {
   highlight.value = list.length ? 0 : -1;
 }
 
+// R2 (D1): the panel is viewport-fixed like SelectMenu's, because the
+// absolute-in-scroll-body panel overflowed under the dialog footer where
+// .thread-dialog-body clips it. measureDropdownPlacement reports whether the
+// panel must flip above the trigger and the height it may occupy inside the
+// nearest clipping box; jsdom reports zero geometry, so there the CSS
+// defaults (below the trigger, no inline geometry) stay exactly as before.
+const panelEl = ref<HTMLElement | null>(null);
+interface PanelPlacement {
+  upward: boolean;
+  maxHeight: number | null;
+  left: number;
+  top: number;
+  width: number;
+}
+const PANEL_GAP = 4;
+const VIEWPORT_GAP = 8;
+const PANEL_MIN_HEIGHT = 140;
+const panelPlacement = ref<PanelPlacement | null>(null);
+const panelStyle = computed<Record<string, string> | undefined>(() => {
+  const placement = panelPlacement.value;
+  if (!placement || typeof window === "undefined") return undefined;
+  return {
+    left: `${placement.left}px`,
+    width: `${placement.width}px`,
+    ...(placement.upward
+      ? { bottom: `${window.innerHeight - placement.top}px` }
+      : { top: `${placement.top}px` }),
+    ...(placement.maxHeight !== null ? { maxHeight: `${placement.maxHeight}px` } : {}),
+  };
+});
+
+function place(): void {
+  const trigger = triggerEl.value;
+  if (!trigger || typeof window === "undefined") { panelPlacement.value = null; return; }
+  const rect = trigger.getBoundingClientRect();
+  if (rect.width === 0 && rect.height === 0) { panelPlacement.value = null; return; }
+  const fit = measureDropdownPlacement(trigger, "bottom");
+  const width = Math.min(Math.max(rect.width, PANEL_MIN_HEIGHT), Math.max(0, window.innerWidth - VIEWPORT_GAP * 2));
+  const left = Math.min(Math.max(rect.left, VIEWPORT_GAP), Math.max(VIEWPORT_GAP, window.innerWidth - VIEWPORT_GAP - width));
+  const top = fit.upward ? Math.max(VIEWPORT_GAP, rect.top - PANEL_GAP) : rect.bottom + PANEL_GAP;
+  panelPlacement.value = { upward: fit.upward, maxHeight: fit.maxHeight, left, top, width };
+}
+
+function onScroll(event: Event): void {
+  if (event.target instanceof Element && event.target.closest('[data-test="workspace-picker-panel"]')) return;
+  place();
+}
+
+function onResizePlace(): void {
+  place();
+}
+
+function releaseDialogContainingBlock(): void {
+  // D1 root cause: .thread-dialog's entrance animation fills forwards with an
+  // identity transform, which makes it the containing block for fixed
+  // descendants — the viewport-fixed panel then anchors AND clips against
+  // the dialog box instead of the viewport. The entrance has long finished
+  // by the time a user opens this picker, so dropping the animation (never
+  // restored: clearing it would replay the entrance) leaves the dialog
+  // visually unchanged and the panel's containing block becomes the
+  // full-viewport backdrop, where fixed coordinates match the viewport.
+  const dialog = triggerEl.value?.closest(".thread-dialog");
+  if (dialog instanceof HTMLElement) dialog.style.animation = "none";
+}
+
 function openPanel(): void {
   if (props.disabled) return;
+  releaseDialogContainingBlock();
   panelReady.value = false;
+  panelPlacement.value = null;
   open.value = true;
   query.value = props.customPath.trim();
   syncHighlight();
+  window.addEventListener("scroll", onScroll, true);
+  window.addEventListener("resize", onResizePlace);
   void nextTick(() => {
     panelReady.value = true;
+    place();
     inputEl.value?.focus();
     scrollHighlightedIntoView();
   });
@@ -155,6 +226,9 @@ function closePanel(focusTrigger = true): void {
   if (!open.value) return;
   open.value = false;
   panelReady.value = false;
+  panelPlacement.value = null;
+  window.removeEventListener("scroll", onScroll, true);
+  window.removeEventListener("resize", onResizePlace);
   highlight.value = -1;
   if (focusTrigger) void nextTick(() => triggerEl.value?.focus());
 }
@@ -258,6 +332,7 @@ function onOutsidePointerDown(event: PointerEvent): void {
   if (!open.value || directoryOpen.value) return;
   const target = event.target as Node | null;
   if (target && rootEl.value?.contains(target)) return;
+  if (target && panelEl.value?.contains(target)) return;
   if (target instanceof Element && target.closest('[data-test="dp-dialog"]')) return;
   closePanel(false);
 }
@@ -312,6 +387,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   document.removeEventListener("pointerdown", onOutsidePointerDown, true);
+  window.removeEventListener("scroll", onScroll, true);
+  window.removeEventListener("resize", onResizePlace);
 });
 </script>
 
@@ -343,9 +420,11 @@ onBeforeUnmount(() => {
     <Transition name="ui-pop">
       <div
         v-if="open"
+        ref="panelEl"
         :id="panelId"
         class="wp-panel select-panel"
-        :class="{ 'is-ready': panelReady }"
+        :class="{ 'is-ready': panelReady, 'is-upward': panelPlacement?.upward === true }"
+        :style="panelStyle"
         data-test="workspace-picker-panel"
         role="dialog"
         :aria-label="ariaLabel || t('workspace')"
@@ -535,11 +614,16 @@ onBeforeUnmount(() => {
   transform: rotate(180deg);
 }
 .wp-panel {
-  position: absolute;
-  top: calc(100% + 0.25rem);
+  /* R2 (D1): viewport-fixed so the dialog body's overflow clip and footer can
+     never cover the panel; inline geometry (left/top or bottom, width,
+     maxHeight) comes from place() and only exists in real browsers. z-index
+     60 sits above the ThreadDialog backdrop (50) and below DirectoryPicker
+     (95), so the browser picker always paints over this panel. */
+  position: fixed;
   left: 0;
-  right: 0;
-  z-index: 40;
+  right: auto;
+  z-index: 60;
+  width: auto;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -784,6 +868,7 @@ onBeforeUnmount(() => {
     min-height: 2.75rem;
   }
   .wp-panel {
+    width: auto;
     max-height: min(24rem, 70vh);
   }
 }

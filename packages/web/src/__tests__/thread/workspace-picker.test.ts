@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { nextTick } from "vue";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import ThreadDialog from "../../thread/ThreadDialog.vue";
 import { createThreadEngine } from "../../thread/store";
 import { ThreadRpcError } from "../../thread/transport";
@@ -596,5 +599,26 @@ describe("WorkspacePicker DirectoryPicker flow and Escape layers", () => {
     await trigger(wrapper).trigger("keydown", { key: "Escape" });
     await settle();
     expect(wrapper.emitted("close")).toHaveLength(1);
+  });
+});
+
+describe("WorkspacePicker viewport panel (R2/D1)", () => {
+  it("pins the fixed viewport placement without teleporting the panel out of the subtree", async () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const source = readFileSync(join(here, "..", "..", "components", "WorkspacePicker.vue"), "utf8");
+    // The panel escapes the dialog body's overflow clip via viewport-fixed
+    // positioning + the shared placement primitive (SelectMenu's recipe) —
+    // deliberately NOT Teleport, so wrapper.findAll still finds the options
+    // in the component subtree (dialog-ux / bot-create-wizard contracts).
+    expect(source).not.toContain("Teleport");
+    expect(source).toContain("measureDropdownPlacement");
+    expect(source).toContain("position: fixed");
+    expect(source).toContain("z-index: 60");
+    expect(source).toContain('addEventListener("scroll", onScroll, true)');
+    expect(source).toContain('addEventListener("resize", onResizePlace)');
+    // The dialog entrance animation fills forwards with an identity transform,
+    // which would trap the fixed panel inside the dialog's clipping box.
+    expect(source).toContain("releaseDialogContainingBlock");
+    expect(source).toContain('dialog.style.animation = "none"');
   });
 });
