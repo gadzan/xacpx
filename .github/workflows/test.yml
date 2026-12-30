@@ -300,8 +300,28 @@ jobs:
         working-directory: .
         run: npm ci
 
+      # Layer 1 (CI-006): cache the browser download (median 21s cold per
+      # run) keyed by the installed Playwright version; a cache hit only
+      # installs system libraries, never re-downloads the browser package.
+      - name: Resolve Playwright version
+        id: playwright-version
+        working-directory: .
+        run: echo "version=$(node -p "require('./node_modules/@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+
       - name: Install Playwright Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: bunx playwright install --with-deps chromium
+
+      - name: Install Playwright Chromium system dependencies
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: bunx playwright install-deps chromium
 
       - name: Run Chromium E2E (${{ matrix.project }} shard ${{ matrix.shard }}/2)
         run: bun run test:e2e -- --project=${{ matrix.project }} --shard=${{ matrix.shard }}/2 --workers=1
