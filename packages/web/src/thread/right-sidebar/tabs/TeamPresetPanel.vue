@@ -640,7 +640,7 @@ onBeforeUnmount(() => {
           ><X :size="18" aria-hidden="true" /></button>
         </header>
 
-        <div class="tp-body">
+        <div class="tp-body thin-scroll">
           <p v-if="loadError" class="tp-note is-error" role="status">{{ loadError }}</p>
           <section class="tp-section" aria-labelledby="tp-preset-list-label">
             <span id="tp-preset-list-label" class="tp-label">{{ tr("presetsLabel") }}</span>
@@ -935,7 +935,8 @@ onBeforeUnmount(() => {
   background: var(--surface);
   overflow: hidden;
 }
-.tp-preset-card.is-selected { border-color: var(--accent); background: var(--accent-soft); }
+.tp-preset-card:hover { border-color: var(--border-hover); }
+.tp-preset-card.is-selected { border-color: var(--border-hover); background: var(--fill-strong); color: var(--fg); font-weight: 600; }
 .tp-preset-select {
   display: grid;
   min-width: 0;

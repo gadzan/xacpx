@@ -1316,12 +1316,7 @@ function onModelUpdate(value: string): void {
 .thread-switch-mobile-effort-input:focus {
   border-color: var(--hairline-strong);
 }
-.thread-switch-mobile-segments button.is-selected {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 14%, var(--bg));
-  color: var(--fg);
-  font-weight: 600;
-}
+.thread-switch-mobile-segments button.is-selected { border-color: var(--border-hover); background: var(--fill-strong); color: var(--fg); font-weight: 600; }
 .thread-switch-mobile-footer {
   position: sticky;
   bottom: 0;

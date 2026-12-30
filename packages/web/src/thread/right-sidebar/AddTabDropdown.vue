@@ -60,7 +60,7 @@ const statusOf = (member: TeamMemberTabInfo): TeamMemberState => member.status ?
 </script>
 
 <template>
-  <div class="rsb-add-menu" role="menu" data-test="right-sidebar-add-menu" :aria-label="tr('addTab')">
+  <div class="rsb-add-menu thin-scroll" role="menu" data-test="right-sidebar-add-menu" :aria-label="tr('addTab')">
     <section v-if="showMemberActions" class="rsb-add-group" data-test="right-sidebar-add-group-members">
       <p class="rsb-add-eyebrow">{{ tr("membersGroup") }}</p>
       <button

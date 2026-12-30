@@ -400,7 +400,7 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-.directory-picker-roots button.active { border-color: var(--accent); color: var(--accent); }
+.directory-picker-roots button.active { border-color: var(--border-hover); background: var(--fill-strong); color: var(--fg); font-weight: 600; }
 .directory-picker-search { display: flex; align-items: center; gap: 0.375rem; padding: 0.5rem 1rem 0; color: var(--fg-muted); }
 .directory-picker-list { flex: 1; min-height: 10rem; overflow-y: auto; padding: 0.5rem; }
 .directory-picker-list button {

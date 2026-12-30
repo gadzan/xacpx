@@ -300,22 +300,26 @@ async function copyCommand() {
   -webkit-mask-image: radial-gradient(circle at center, #000 25%, transparent 72%);
   mask-image: radial-gradient(circle at center, #000 25%, transparent 72%);
 }
-/* The token field's focus frame: a hairline that warms and a 2px accent halo, drawn
+/* The token field's focus frame: a single soft container edge (UI-055 F2), drawn
    by the container so the input itself keeps the app's no-frame rule. Errors reuse
-   the same geometry in the danger hue instead of stacking a second box. */
+   the same single edge in the danger hue instead of stacking a second box. */
 .token-field {
   position: relative;
   border-radius: var(--r-input, 0.625rem);
   transition: box-shadow var(--dur-base) var(--ease), border-color var(--dur-base) var(--ease);
 }
 .token-field:focus-within {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 26%, transparent);
+  border-color: var(--border-focus);
+  outline: none;
+  box-shadow: none;
 }
 .token-field.is-invalid :deep(input) {
   border-color: color-mix(in srgb, var(--danger) 55%, var(--hairline));
 }
 .token-field.is-invalid:focus-within {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 22%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--hairline));
+  outline: none;
+  box-shadow: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .token-field { transition: none; }

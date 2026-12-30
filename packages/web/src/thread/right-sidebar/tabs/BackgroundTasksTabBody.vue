@@ -352,7 +352,7 @@ onBeforeUnmount(() => {
 
     <p v-if="error" class="rsb-tasks-error" role="alert" data-test="tasks-error">{{ error }}</p>
 
-    <ul v-if="rows.length" class="rsb-tasks-list" data-test="tasks-list">
+    <ul v-if="rows.length" class="rsb-tasks-list thin-scroll" data-test="tasks-list">
       <li v-for="row in rows" :key="row.id" :class="['rsb-task-row', `is-${row.status}`]" :data-kind="row.kind">
         <button
           type="button"

@@ -418,7 +418,7 @@ onBeforeUnmount(() => {
       {{ tr("picker.loading") }}
     </p>
 
-    <div :id="`${baseId}-list`" class="team-partner-list" role="listbox" :aria-label="tr('picker.title')">
+    <div :id="`${baseId}-list`" class="team-partner-list thin-scroll" role="listbox" :aria-label="tr('picker.title')">
       <section v-if="partnerOptions.length" class="team-partner-group" data-test="team-partner-group-partners">
         <h3>{{ tr("picker.partners") }}</h3>
         <button

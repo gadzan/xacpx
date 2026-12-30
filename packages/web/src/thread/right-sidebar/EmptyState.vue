@@ -39,7 +39,7 @@ const label = (meta: RightSidebarTabKindMeta): string => (zh.value ? meta.labelZ
 </script>
 
 <template>
-  <div class="rsb-empty" data-test="right-sidebar-empty">
+  <div class="rsb-empty thin-scroll" data-test="right-sidebar-empty">
     <div class="rsb-empty-copy">
       <span class="rsb-empty-eyebrow">{{ tr("rightSidebar") }}</span>
       <strong class="rsb-empty-title" data-test="right-sidebar-empty-title">{{ tr("emptyTitle") }}</strong>

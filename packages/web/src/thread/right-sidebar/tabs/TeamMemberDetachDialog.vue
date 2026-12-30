@@ -105,7 +105,7 @@ useModalA11y(dialogEl, cancel, {
       <div class="team-detach-scrim" @click="cancel" />
       <div
         ref="dialogEl"
-        class="team-detach-dialog"
+        class="team-detach-dialog thin-scroll"
         role="alertdialog"
         aria-modal="true"
         :aria-labelledby="titleId"

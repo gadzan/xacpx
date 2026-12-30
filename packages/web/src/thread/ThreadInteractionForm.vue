@@ -793,9 +793,9 @@ defineExpose({ finish, fail });
   field-sizing: content;
 }
 .thread-interaction-input:focus {
-  border-color: color-mix(in srgb, var(--accent) 60%, var(--border));
-  outline: 2px solid color-mix(in srgb, var(--accent) 22%, transparent);
-  outline-offset: 1px;
+  border-color: var(--border-focus);
+  outline: none;
+  box-shadow: none;
 }
 .thread-permission-actions,
 .thread-question-actions {

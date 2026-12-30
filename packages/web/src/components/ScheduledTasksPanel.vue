@@ -747,8 +747,8 @@ const overrideContextKey = computed(() => [
 .task-actions { display: flex; flex: none; align-items: center; gap: 0.25rem; }
 .task-actions button { display: inline-flex; width: 2.75rem; height: 2.75rem; justify-content: center; align-items: center; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg); cursor: pointer; }
 .task-actions button.task-action-neutral { color: var(--fg-muted); }
-.task-actions button.task-action-neutral:hover:not(:disabled),
-.task-actions button.task-action-neutral.is-active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.task-actions button.task-action-neutral:hover:not(:disabled) { border-color: var(--border-hover); background: var(--fill-hover); color: var(--fg); }
+.task-actions button.task-action-neutral.is-active { border-color: var(--border-hover); background: var(--fill-strong); color: var(--fg); font-weight: 600; }
 .task-actions button.task-action-danger { color: var(--danger); }
 .task-actions button.task-action-danger:hover:not(:disabled) { border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); background: color-mix(in srgb, var(--danger) 10%, var(--bg)); }
 .task-actions button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
