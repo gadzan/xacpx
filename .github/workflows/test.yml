@@ -26,6 +26,9 @@ jobs:
       windows: ${{ steps.filter.outputs.windows }}
       rmux_bridge: ${{ steps.filter.outputs.rmux_bridge }}
       terminal_rmux: ${{ steps.filter.outputs.terminal_rmux }}
+      backend: ${{ steps.filter.outputs.backend }}
+      web: ${{ steps.filter.outputs.web }}
+      macos: ${{ steps.filter.outputs.macos }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -73,8 +76,50 @@ jobs:
               - 'tests/smoke/relay-rmux-platform-package.test.ts'
               - '.github/workflows/test.yml'
               - '.github/workflows/publish-channel-relay.yml'
+            # Layer 3 (CI-001): exact path groups so pure-web PRs skip the
+            # backend + macOS legs and pure-backend PRs skip the web leg.
+            # On push-to-main `paths` is skipped, so consumers must use an
+            # explicit `always() && needs.paths.result != 'failure' &&
+            # needs.paths.result != 'cancelled'` guard to run on `push: main`
+            # while staying fail-closed when `paths` fails.
+            backend:
+              - 'src/**'
+              - 'tests/**'
+              - 'scripts/**'
+              - 'packages/relay-protocol/**'
+              - 'packages/control-bridge/**'
+              - 'packages/channel-*/**'
+              - 'packages/relay/**'
+              - 'package.json'
+              - 'bun.lock'
+              - 'package-lock.json'
+              - 'tsconfig*.json'
+              - '.github/workflows/test.yml'
+            web:
+              - 'packages/web/**'
+              - 'packages/relay-protocol/**'
+              - 'packages/channel-web/**'
+              - 'package.json'
+              - 'bun.lock'
+              - 'package-lock.json'
+              - '.github/workflows/test.yml'
+            macos:
+              - 'src/**'
+              - 'tests/**'
+              - 'scripts/**'
+              - 'packages/relay-protocol/**'
+              - 'packages/control-bridge/**'
+              - 'packages/channel-*/**'
+              - 'packages/relay/**'
+              - 'package.json'
+              - 'bun.lock'
+              - 'package-lock.json'
+              - 'tsconfig*.json'
+              - '.github/workflows/test.yml'
 
   test:
+    needs: paths
+    if: ${{ always() && needs.paths.result != 'failure' && needs.paths.result != 'cancelled' && (github.event_name == 'push' || needs.paths.outputs.backend == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -150,9 +195,48 @@ jobs:
       - name: release boundary plan entries (Linux)
         run: bun run test:release-boundary
 
+  # Layer 3 (CI-001): pure-web PRs skip the full backend `test` leg and run
+  # this lightweight web-only leg instead (Vitest + web build + i18n gates).
+  web-unit:
+    name: Web unit & build
+    needs: paths
+    if: github.event_name == 'pull_request' && needs.paths.outputs.web == 'true' && needs.paths.outputs.backend != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build relay protocol
+        run: bun run build:relay-protocol
+
+      - name: Run web unit tests
+        run: bun run test:web
+
+      - name: Build web
+        run: bun run build:web
+
+      - name: i18n gates
+        run: bun test tests/unit/i18n/no-hardcoded-cjk.test.ts tests/unit/i18n/catalog-parity.test.ts
 
   test-macos:
     name: Test (macOS)
+    needs: paths
+    if: ${{ always() && needs.paths.result != 'failure' && needs.paths.result != 'cancelled' && (github.event_name == 'push' || needs.paths.outputs.macos == 'true') }}
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -183,6 +267,8 @@ jobs:
         run: bun run test:compat:acpx
   relay-web-e2e:
     name: Web dashboard E2E
+    needs: paths
+    if: ${{ always() && needs.paths.result != 'failure' && needs.paths.result != 'cancelled' && (github.event_name == 'push' || needs.paths.outputs.web == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
