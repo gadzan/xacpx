@@ -514,6 +514,12 @@ function resetTransient(): void {
   messageResults.value = {};
 }
 
+watch(topologyPeers, (remote) => {
+  // UI-066: with no remote peer the toggle disappears (its body is gated on
+  // the same list), so a stale open flag must not survive list shrinkage.
+  if (remote.length === 0) topologyOpen.value = false;
+});
+
 watch(instanceId, () => {
   sessionEpoch += 1;
   resetTransient();
@@ -789,7 +795,7 @@ onBeforeUnmount(() => {
           <span>{{ t("agentNet.inviteHistory") }}<template v-if="inviteFoldCount"> ({{ inviteFoldCount }})</template></span>
         </button>
         <button
-          v-if="rows.length"
+          v-if="topologyPeers.length"
           type="button"
           class="agent-net-fold"
           data-test="agent-net-topology-toggle"

@@ -582,6 +582,43 @@ describe("AgentNetSection R3 fixes (UX-015)", () => {
   });
 });
 
+describe("AgentNetSection single-machine topology toggle (UI-066)", () => {
+  it("renders no dead topology toggle with only the local machine, then expands once a remote peer joins", async () => {
+    const { wrapper } = await mountSection({
+      "plugin.agent_net.status": () => ({ status: { instanceId: "i1", onlinePeers: 1, totalPeers: 1, defaultPathPreference: "auto" } }),
+      "plugin.agent_net.peers.list": () => ({
+        peers: [{ instanceId: "i1", name: "Gadzan-LEGION", online: true, platform: "win32", preferredPath: "auto", capabilities: [] }],
+      }),
+      "plugin.agent_net.invitations.list": () => ({ invitations: [] }),
+    });
+    // Single machine: the local row exists, but there is no remote peer to
+    // draw, so the toggle (whose body shares the same gate) must not render.
+    expect(wrapper.get('[data-test="agent-net-status"]').text()).toContain("1 online / 1 total");
+    expect(wrapper.find('[data-test="agent-net-topology-toggle"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="agent-net-topology-body"]').exists()).toBe(false);
+    wrapper.unmount();
+
+    const joined = await mountSection({
+      "plugin.agent_net.status": () => ({ status: { instanceId: "i1", onlinePeers: 2, totalPeers: 2, defaultPathPreference: "auto" } }),
+      "plugin.agent_net.peers.list": () => ({
+        peers: [
+          { instanceId: "i1", name: "Gadzan-LEGION", online: true, platform: "win32", preferredPath: "auto", capabilities: [] },
+          { instanceId: "peer-remote", name: "MacBook Pro", online: true, platform: "macOS", preferredPath: "auto", latencyMs: 21, capabilities: [] },
+        ],
+      }),
+      "plugin.agent_net.invitations.list": () => ({ invitations: [] }),
+    });
+    const toggle = joined.wrapper.get('[data-test="agent-net-topology-toggle"]');
+    expect(toggle.attributes("aria-expanded")).toBe("false");
+    await toggle.trigger("click");
+    expect(toggle.attributes("aria-expanded")).toBe("true");
+    expect(joined.wrapper.find('[data-test="agent-net-topology-body"]').exists()).toBe(true);
+    expect(joined.wrapper.find('[data-test="agent-net-topology"]').exists()).toBe(true);
+    expect(joined.wrapper.find('[data-test="agent-net-topo-node-peer-remote"]').exists()).toBe(true);
+    joined.wrapper.unmount();
+  });
+});
+
 describe("AgentNetSection empty and unavailable states", () => {
   it("offers one primary action when no device exists yet", async () => {
     const { wrapper } = await mountSection({
