@@ -723,10 +723,12 @@ test("light surfaces are lighter with selected rows raised, and dark mode keeps 
 
 test("sidebar running timer keeps one activity feedback, content-width growth and title space", async ({ page, hub }) => {
   test.skip(isMobile(), "sidebar running row geometry");
-  await page.clock.install({ time: new Date("2026-12-04T00:00:00.000Z") });
   await page.setViewportSize({ width: 1440, height: 900 });
   await boot(page);
   await openThread(page, "t1");
+  // Install the fake clock only after boot/navigation so a cold Vite start
+  // cannot consume the fixed 9s window before pauseAt.
+  await page.clock.install({ time: new Date("2026-12-04T00:00:00.000Z") });
   await page.clock.pauseAt(new Date("2026-12-04T00:00:09.000Z"));
   hub.emitThread("t1", "lifecycle", { action: "turn.started" }, { turnId: "turn-live", createdAt: "2026-12-04T00:00:00.000Z" });
   const row = page.getByTestId("thread-row-t1");

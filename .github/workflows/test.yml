@@ -261,11 +261,16 @@ jobs:
       - name: acpx compat smoke (macOS)
         run: bun run test:compat:acpx
   relay-web-e2e:
-    name: Web dashboard E2E
+    name: Web dashboard E2E (${{ matrix.project }} ${{ matrix.shard }}/2)
     needs: paths
     if: ${{ always() && needs.paths.result != 'failure' && needs.paths.result != 'cancelled' && (github.event_name == 'push' || needs.paths.outputs.web == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [chromium-desktop, chromium-mobile]
+        shard: [1, 2]
     defaults:
       run:
         working-directory: packages/web
@@ -291,8 +296,8 @@ jobs:
       - name: Install Playwright Chromium
         run: bunx playwright install --with-deps chromium
 
-      - name: Run Chromium desktop + mobile E2E
-        run: bun run test:e2e
+      - name: Run Chromium E2E (${{ matrix.project }} shard ${{ matrix.shard }}/2)
+        run: bun run test:e2e -- --project=${{ matrix.project }} --shard=${{ matrix.shard }}/2 --workers=1
 
   rmux-bridge:
     # On PRs, only when the native sidecar (or this workflow) changed.
