@@ -187,7 +187,11 @@ jobs:
       # pin or a dropped prompt.plan mapping fails here instead of in users'
       # hands. Runs after the production build; the script also rebuilds
       # dist/ itself, so it is self-contained on a clean checkout too.
+      # Layer 7 (CI-007): this pack-and-drive gate moved off the PR path to
+      # push-to-main / workflow_dispatch, so every backend PR stops paying
+      # its 11-15s re-pack cost while the pre-release full gate still runs.
       - name: release boundary plan entries (Linux)
+        if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
         run: bun run test:release-boundary
 
   # Layer 3 (CI-001): pure-web PRs skip the full backend `test` leg and run
@@ -310,7 +314,7 @@ jobs:
     # On PRs, only when the native sidecar (or this workflow) changed.
     # Always runs on push to main so the default branch compiles the bridge.
     needs: paths
-    if: github.event_name == 'push' || needs.paths.outputs.rmux_bridge == 'true'
+    if: ${{ always() && needs.paths.result != 'failure' && needs.paths.result != 'cancelled' && (github.event_name == 'push' || needs.paths.outputs.rmux_bridge == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -334,7 +338,7 @@ jobs:
   # bug (rmux-sdk 0.10.0 bridge vs WinGet rmux 0.9.0 on PATH).
   terminal-rmux-windows:
     needs: paths
-    if: github.event_name == 'push' || needs.paths.outputs.terminal_rmux == 'true'
+    if: ${{ always() && needs.paths.result != 'failure' && needs.paths.result != 'cancelled' && (github.event_name == 'push' || needs.paths.outputs.terminal_rmux == 'true') }}
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:
@@ -434,7 +438,7 @@ jobs:
     # `steps.paths.outputs.windows` form silently failed because the `steps`
     # context does not exist at job-level `if` evaluation.
     needs: paths
-    if: github.event_name == 'push' || needs.paths.outputs.windows == 'true'
+    if: ${{ always() && needs.paths.result != 'failure' && needs.paths.result != 'cancelled' && (github.event_name == 'push' || needs.paths.outputs.windows == 'true') }}
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
