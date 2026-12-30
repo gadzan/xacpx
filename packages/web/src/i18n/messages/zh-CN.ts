@@ -161,6 +161,7 @@ export default {
   settings: {
     title: "设置",
     appearance: "外观",
+    system: "跟随系统",
     dark: "深色",
     light: "浅色",
     language: "语言",
