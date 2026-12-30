@@ -440,7 +440,7 @@ onBeforeUnmount(() => {
       {{ localized("No file matches this filter", "没有文件匹配这个过滤条件") }}
     </p>
 
-    <div v-else-if="status" class="rsb-review-groups" data-test="review-groups">
+    <div v-else-if="status" class="rsb-review-groups thin-scroll" data-test="review-groups">
       <section v-for="group in visibleGroups" :key="group.key" class="rsb-review-group" :data-group="group.key">
         <button
           type="button"
@@ -528,7 +528,7 @@ onBeforeUnmount(() => {
                 {{ localized("No diff against the last commit.", "与上次提交没有差异。") }}
               </p>
               <template v-else-if="diff">
-                <pre class="rsb-review-diff-body"><code><span
+                <pre class="rsb-review-diff-body thin-scroll"><code><span
                   v-for="(line, index) in renderedDiff"
                   :key="index"
                   :class="['rsb-diff-line', `is-${line.kind}`]"

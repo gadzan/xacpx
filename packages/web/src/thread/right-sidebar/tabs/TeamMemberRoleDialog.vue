@@ -205,7 +205,7 @@ onBeforeUnmount(() => {
             @click="close"
           ><X :size="18" aria-hidden="true" /></button>
         </header>
-        <div class="mri-body">
+        <div class="mri-body thin-scroll">
           <p v-if="loadError" class="mri-error" role="alert" data-test="team-member-role-info-error">{{ loadError }}</p>
           <dl class="mri-list">
             <div class="mri-row">

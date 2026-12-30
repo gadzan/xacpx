@@ -454,7 +454,7 @@ onBeforeUnmount(() => {
 .subagent-toolbar { display: flex; flex: none; min-width: 0; max-width: 100%; flex-wrap: wrap; align-items: center; gap: 0.25rem; padding: 0.5rem 1rem 0; }
 .subagent-filter { display: inline-flex; align-items: center; gap: 0.25rem; min-height: 1.75rem; padding: 0 0.5rem; border: 1px solid var(--border); border-radius: 999px; background: transparent; color: var(--fg-muted); font-size: 0.6875rem; cursor: pointer; transition: color var(--dur-base) var(--ease), border-color var(--dur-base) var(--ease), background-color var(--dur-base) var(--ease); }
 .subagent-filter:hover { color: var(--fg); border-color: var(--hairline-strong); }
-.subagent-filter.is-active { color: var(--fg); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.subagent-filter.is-active { border-color: var(--border-hover); background: var(--fill-strong); color: var(--fg); font-weight: 600; }
 .subagent-filter:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .subagent-filter-count { font-variant-numeric: tabular-nums; }
 .subagent-toolbar-gap { flex: 1 1 auto; }

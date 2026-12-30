@@ -338,7 +338,7 @@ onBeforeUnmount(() => {
           ><X :size="18" aria-hidden="true" /></button>
         </header>
 
-        <div class="st-body">
+        <div class="st-body thin-scroll">
           <label class="st-field">
             <span>{{ tr("nameLabel") }}</span>
             <input

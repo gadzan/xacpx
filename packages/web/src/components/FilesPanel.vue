@@ -1335,7 +1335,7 @@ onBeforeUnmount(() => {
 }
 .files-root-inline input:focus,
 .files-root-inline input:focus-visible {
-  border-color: color-mix(in srgb, var(--fg) 32%, var(--border));
+  border-color: var(--border-focus);
   box-shadow: none;
 }
 .files-search {
@@ -1355,7 +1355,7 @@ onBeforeUnmount(() => {
   transition: border-color var(--dur-base) var(--ease), box-shadow var(--dur-base) var(--ease);
 }
 .files-search-box:focus-within {
-  border-color: color-mix(in srgb, var(--fg) 30%, var(--border));
+  border-color: var(--border-focus);
   box-shadow: none;
 }
 .files-search-box input {

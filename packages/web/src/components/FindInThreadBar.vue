@@ -253,9 +253,12 @@ onMounted(focusInput);
   color: var(--fg-muted);
 }
 
+.find-in-thread-bar:focus-within {
+  border-color: var(--border-focus);
+}
 .find-in-thread-input:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
+  outline: none;
+  box-shadow: none;
 }
 
 .find-in-thread-count {

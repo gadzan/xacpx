@@ -1651,7 +1651,7 @@ onBeforeUnmount(() => {
           ><X :size="18" aria-hidden="true" /></button>
         </header>
 
-        <div class="nw-body">
+        <div class="nw-body thin-scroll">
           <template v-if="editorOpen">
             <div class="nw-editor" data-test="new-worker-template-editor">
               <div class="nw-editor-head">
@@ -2186,12 +2186,7 @@ onBeforeUnmount(() => {
 }
 .nw-chip > span { min-width: 0; max-width: 100%; overflow-wrap: anywhere; text-align: left; }
 .nw-chip:hover:not(:disabled) { background: var(--fill-hover); color: var(--fg); }
-.nw-chip.is-selected {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--fg);
-  font-weight: 600;
-}
+.nw-chip.is-selected { border-color: var(--border-hover); background: var(--fill-strong); color: var(--fg); font-weight: 600; }
 .nw-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .nw-chip:disabled { opacity: 0.5; cursor: default; }
 .nw-chip-add { width: 2.125rem; padding: 0; }

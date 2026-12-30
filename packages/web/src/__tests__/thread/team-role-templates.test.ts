@@ -1373,8 +1373,9 @@ describe("team role template UI contracts", () => {
   it("keeps new surfaces shadow-free, uses accent chip selection, and supports mobile safe areas", () => {
     const newWorker = read("thread/right-sidebar/tabs/NewWorkerPanel.vue");
     expect(newWorker).toContain(".nw-chip.is-selected");
-    expect(newWorker).toContain("border-color: var(--accent)");
-    expect(newWorker).toContain("background: var(--accent-soft)");
+    // UI-056 C1: selected recipe converged (was pure accent edge + accent-soft).
+    expect(newWorker).toContain("border-color: var(--border-hover)");
+    expect(newWorker).toContain("background: var(--fill-strong)");
     expect(newWorker).not.toMatch(/shadow-glass|box-shadow:\s*0/);
     expect(newWorker).toContain("min-height: 44px");
     expect(newWorker).toContain("min-height: 48px");

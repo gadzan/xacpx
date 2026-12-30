@@ -329,7 +329,7 @@ onBeforeUnmount(() => {
 
     <div
       ref="messageList"
-      class="rsb-side-messages"
+      class="rsb-side-messages thin-scroll"
       role="log"
       aria-live="polite"
       data-test="sidechat-log"
