@@ -2034,6 +2034,7 @@ function botRemoved(): void {
 
 <style scoped>
 .thread-pane {
+  --thread-canvas-rgb: var(--c-raised);
   position: relative;
   display: flex;
   flex-direction: column;
@@ -2044,10 +2045,30 @@ function botRemoved(): void {
      merges into the body. Mobile/full-width chrome keeps --bg. */
   background: transparent;
 }
+/* UI-077: the slot mirrors the real painted canvas behind this pane so
+   bottom-fade overlays (the timeline jump scrim) dissolve into the same RGB
+   layer instead of a nearby token. Desktop light uses the raised main sheet;
+   dark uses its L1 surface. Right-sidebar panes sit on L1 surface in both
+   themes; mobile and mobile-chrome panes paint --bg themselves. */
+.dark .thread-pane { --thread-canvas-rgb: var(--c-surface); }
+.rsb .thread-pane,
+.dark .rsb .thread-pane { --thread-canvas-rgb: var(--c-surface); }
 @media (max-width: 1023px) {
-  .thread-pane { background: var(--bg); }
+  .thread-pane,
+  .dark .thread-pane,
+  .rsb .thread-pane,
+  .dark .rsb .thread-pane {
+    --thread-canvas-rgb: var(--c-bg);
+    background: var(--bg);
+  }
 }
-.thread-pane.has-mobile-chrome { background: var(--bg); }
+.thread-pane.has-mobile-chrome,
+.dark .thread-pane.has-mobile-chrome,
+.rsb .thread-pane.has-mobile-chrome,
+.dark .rsb .thread-pane.has-mobile-chrome {
+  --thread-canvas-rgb: var(--c-bg);
+  background: var(--bg);
+}
 .thread-pane :deep(.thread-pane-mobile-prelude) {
   display: contents;
 }

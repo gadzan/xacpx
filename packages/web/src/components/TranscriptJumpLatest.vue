@@ -89,7 +89,7 @@ onBeforeUnmount(() => {
   inset: auto 0 0;
   height: calc(5rem + env(safe-area-inset-bottom, 0px));
   pointer-events: none;
-  background: linear-gradient(to top, rgb(var(--c-bg)) 16%, rgb(var(--c-bg) / .82) 52%, rgb(var(--c-bg) / 0));
+  background: linear-gradient(to top, rgb(var(--thread-canvas-rgb, var(--c-bg))) 16%, rgb(var(--thread-canvas-rgb, var(--c-bg)) / .82) 52%, rgb(var(--thread-canvas-rgb, var(--c-bg)) / 0));
 }
 /* One floating arrow: no text pill, no inner medallion. The rounded glass
    square is the whole target, the number badge (when present) is the only
