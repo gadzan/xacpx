@@ -2699,7 +2699,7 @@ button.timeline-scheduler-origin {
   cursor: pointer;
   transition: background-color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
-button.timeline-scheduler-origin:hover { color: var(--accent); border-color: var(--accent); }
+button.timeline-scheduler-origin:hover { background: var(--fill-hover); border-color: var(--border-hover); color: var(--fg); }
 button.timeline-scheduler-origin:active { background-color: var(--fill-hover); }
 button.timeline-scheduler-origin:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
 @media (pointer: coarse) {

@@ -247,6 +247,9 @@
   --surface-2: rgb(var(--c-surface-2));
   --raised: rgb(var(--c-raised));
   --border: var(--hairline-strong);
+  /* UI-051 A: converged soft neutral edges (UI-029 values, single source). */
+  --border-focus: rgb(24 24 27 / 0.28);
+  --border-hover: var(--hairline-strong);
   --fg: rgb(var(--c-fg));
   --fg-muted: rgb(var(--c-fg-muted));
   --accent: rgb(var(--c-accent));
@@ -282,6 +285,7 @@
 /* Token v2 dark-side aliases (UI-038 §2). Separate block so the shared alias
    block above stays one :root,.dark list; each value is dark-only. */
 .dark {
+  --border-focus: rgb(255 255 255 / 0.26);
   --stage-border: rgba(255 255 255 / .12);
   --seg-pill-bg: rgb(var(--c-selected));
   --code-chip-bg: rgb(var(--c-fg) / .06);
@@ -574,7 +578,7 @@ textarea:not([data-ring="container"]):focus,
 textarea:not([data-ring="container"]):focus-visible {
   outline: none;
   box-shadow: none;
-  border-color: color-mix(in srgb, var(--fg) 32%, var(--border));
+  border-color: var(--border-focus);
 }
 
 /* Embedded fields sit transparently inside a container that owns the focus
@@ -590,7 +594,7 @@ textarea[data-ring="container"]:focus-visible {
 /* Selects keep a quiet one-pixel indicator instead of the old accent halo. */
 select:focus,
 select:focus-visible {
-  outline: 1px solid var(--hairline-strong);
+  outline: 1px solid var(--border-focus);
   outline-offset: 1px;
   box-shadow: none;
 }

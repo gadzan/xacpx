@@ -296,7 +296,7 @@ function onNameKeydown(event: KeyboardEvent): void {
   outline: none;
   transition: border-color 120ms ease, box-shadow 120ms ease;
 }
-.field input:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); }
+.field input:focus-visible { border-color: var(--border-focus); outline: none; box-shadow: none; }
 .field input:disabled { color: var(--fg-muted); }
 .command-row { display: flex; align-items: stretch; gap: 0.5rem; min-width: 0; }
 .command-row code {

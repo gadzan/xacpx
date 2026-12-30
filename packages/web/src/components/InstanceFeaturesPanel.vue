@@ -599,7 +599,7 @@ onBeforeUnmount(() => {
 .features-row input { min-width: 0; min-height: 2.25rem; border: 1px solid var(--border); border-radius: 0.375rem; background: var(--surface); color: var(--fg); padding: 0.375rem 0.5rem; font: inherit; font-size: 0.75rem; outline: none; transition: border-color 120ms ease, box-shadow 120ms ease; }
 .feature-field input:focus-visible,
 .feature-field select:focus-visible,
-.features-row input:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); }
+.features-row input:focus-visible { border-color: var(--border-focus); outline: none; box-shadow: none; }
 .feature-row { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; min-height: 2.75rem; }
 .feature-row-copy { display: flex; align-items: center; flex-wrap: wrap; gap: 0.375rem; min-width: 0; }
 .feature-row-copy strong { font-size: 0.75rem; font-weight: 600; }

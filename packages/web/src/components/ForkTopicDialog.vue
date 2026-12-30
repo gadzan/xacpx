@@ -326,7 +326,7 @@ onBeforeUnmount(() => previouslyFocused?.focus?.());
   outline: none;
   transition: border-color 120ms ease, box-shadow 120ms ease;
 }
-.fork-field input:focus, .fork-field select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); }
+.fork-field input:focus, .fork-field select:focus { border-color: var(--border-focus); outline: none; box-shadow: none; }
 .fork-dialog-error { margin: 0; color: var(--danger); font-size: 0.75rem; }
 .fork-dialog-actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.25rem; }
 .fork-secondary, .fork-primary {

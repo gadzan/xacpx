@@ -734,6 +734,6 @@ async function cancelVerify(row: ChannelStatusRow): Promise<void> {
 .channel-cred-form { display: grid; gap: 0.5rem; padding: 0.625rem 1rem 0.75rem; border-top: 1px solid rgb(var(--hairline)); }
 .channel-cred-field { display: grid; gap: 0.25rem; font-size: 0.75rem; color: rgb(var(--c-fg-muted)); }
 .channel-cred-input { min-height: 2.75rem; width: 100%; min-width: 0; border: 1px solid rgb(var(--hairline)); border-radius: 0.5rem; background: rgb(var(--c-raised)); color: rgb(var(--c-fg)); padding: 0.5rem 0.75rem; font-size: 0.875rem; }
-.channel-cred-input:focus-visible { outline: 2px solid rgb(var(--c-accent)); outline-offset: 2px; }
+.channel-cred-input:focus-visible { border-color: var(--border-focus); outline: none; box-shadow: none; }
 @media (prefers-reduced-motion: reduce) { .channel-pill { transition: none; } }
 </style>

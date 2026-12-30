@@ -950,7 +950,7 @@ onBeforeUnmount(() => {
 .agent-net-fold:focus-visible,
 .agent-net-peer-main:focus-visible,
 .agent-net-field select:focus-visible,
-.agent-net-field input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.agent-net-field input:focus-visible { border-color: var(--border-focus); outline: none; box-shadow: none; }
 .agent-net-chevron { transform: rotate(-90deg); transition: transform var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
 .agent-net-chevron.open { transform: rotate(0deg); }
 .agent-net-invites, .agent-net-topology-body, .agent-net-default-path { display: grid; min-width: 0; gap: 0.25rem; }

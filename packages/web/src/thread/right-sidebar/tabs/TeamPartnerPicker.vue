@@ -596,7 +596,7 @@ onBeforeUnmount(() => {
   background: var(--surface);
   color: var(--fg-muted);
 }
-.team-partner-search:focus-within { border-color: var(--hairline-strong); outline: 2px solid var(--accent); outline-offset: -1px; }
+.team-partner-search:focus-within { border-color: var(--border-focus); outline: none; box-shadow: none; }
 .team-partner-search input {
   min-width: 0;
   flex: 1;

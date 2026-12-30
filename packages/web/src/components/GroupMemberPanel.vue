@@ -464,11 +464,11 @@ async function stopAll(): Promise<void> {
 .group-member-stat { border-radius: 999px; background: color-mix(in srgb, var(--fg) 6%, transparent); padding: 0.125rem 0.4375rem; color: var(--fg-muted); font-size: 0.6875rem; }
 .group-member-stat.is-running { background: color-mix(in srgb, var(--accent) 11%, transparent); color: var(--accent); }
 .group-member-add, .group-member-stop-all { display: inline-flex; align-items: center; justify-content: center; gap: 0.3125rem; min-height: 2rem; border: 1px solid var(--border); border-radius: 0.5625rem; background: var(--bg); color: var(--fg); padding: 0 0.625rem; font: inherit; font-size: 0.75rem; cursor: pointer; }
-.group-member-add:hover { border-color: var(--accent); }
+.group-member-add:hover { background: var(--fill-hover); border-color: var(--border-hover); }
 .group-member-stop-all { color: var(--danger); }
 .group-member-add:disabled, .group-member-stop-all:disabled { opacity: 0.55; cursor: default; }
 .group-member-search { display: flex; align-items: center; gap: 0.5rem; min-height: 2.5rem; border: 1px solid var(--hairline-strong); border-radius: 0.625rem; background: var(--bg); padding: 0 0.5rem 0 0.6875rem; color: var(--fg-subtle); transition: border-color 120ms ease, box-shadow 120ms ease; }
-.group-member-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); }
+.group-member-search:focus-within { border-color: var(--border-focus); outline: none; box-shadow: none; }
 .group-member-search input { flex: 1; min-width: 0; height: 2.375rem; border: 0; background: transparent; color: var(--fg); font: inherit; font-size: 0.8125rem; outline: none; }
 .group-member-search input::placeholder { color: var(--fg-subtle); }
 .group-member-search input::-webkit-search-cancel-button { display: none; }

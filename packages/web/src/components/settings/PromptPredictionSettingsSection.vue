@@ -370,7 +370,7 @@ defineExpose({ load, runProbe, save, restoreDefaults });
 .prompt-prediction-fields input[type="url"],
 .prompt-prediction-fields input[type="password"],
 .prompt-prediction-fields input[type="text"] { min-height: 2rem; width: 100%; border: 1px solid var(--hairline); border-radius: 0.5rem; background: rgb(var(--c-raised)); color: var(--fg); padding: 0 0.625rem; font: inherit; font-size: 0.8125rem; }
-.prompt-prediction-fields input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.prompt-prediction-fields input:focus-visible { border-color: var(--border-focus); outline: none; box-shadow: none; }
 .prompt-prediction-segmented { display: inline-flex; align-self: flex-start; border: 1px solid var(--hairline); border-radius: 0.5rem; overflow: hidden; background: var(--seg-track-bg); }
 .prompt-prediction-segmented button { min-height: 2rem; padding: 0 0.75rem; font: inherit; font-size: 0.75rem; background: transparent; color: var(--fg-muted); cursor: pointer; }
 .prompt-prediction-segmented button[aria-checked="true"] { background: color-mix(in srgb, var(--accent) 12%, var(--surface)); color: var(--fg); font-weight: 550; box-shadow: var(--bevel-pill); }

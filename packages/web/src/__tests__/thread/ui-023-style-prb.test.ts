@@ -52,8 +52,8 @@ describe("UI-023 B2/B4: composer and primitives", () => {
     const desktop = s.match(/@media \(min-width: 1024px\) \{\s*\.thread-composer-surface \{[^}]*min-height: 5\.375rem;([^}]*)\}/)?.[1] ?? "";
     expect(desktop).toContain("border-radius: 12px;");
     expect(desktop).toContain("border-color: rgb(var(--c-border));");
-    expect(s).toMatch(/\.thread-composer-surface:focus-within \{[^}]*border-color: rgb\(24 24 27 \/ 0\.28\);[^}]*box-shadow: none;/);
-    expect(s).toMatch(/\.dark \.thread-composer-surface:focus-within \{[^}]*border-color: rgb\(255 255 255 \/ 0\.26\);/);
+    expect(s).toMatch(/\.thread-composer-surface:focus-within \{[^}]*border-color: var\(--border-focus\);[^}]*box-shadow: none;/);
+    expect(s).toMatch(/\.dark \.thread-composer-surface:focus-within \{[^}]*border-color: var\(--border-focus\);/);
     expect(s).not.toContain("box-shadow: 0 0 0 2px var(--focus)");
     // C-3: the mobile resting pill rules stay byte-identical in intent.
     expect(s).toContain(".thread-composer-surface {\n    border-radius: 30px;");

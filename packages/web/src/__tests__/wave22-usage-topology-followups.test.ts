@@ -122,7 +122,11 @@ describe("Wave22 usage & Agent Net follow-ups", () => {
   it("Agent Net ships no box-shadow and no new colour literals (UX-013 V10)", () => {
     for (const file of ["settings/AgentNetSection.vue", "settings/AgentNetTopology.vue", "settings/agent-net-view-model.ts"]) {
       const source = readSrc(file);
-      expect(source).not.toContain("box-shadow");
+      // UI-051: the only box-shadow allowed is the explicit none on the
+      // converged text-field focus rule; no real shadow may ship.
+      for (const line of source.split("\n").filter((l) => l.includes("box-shadow"))) {
+        expect(line).toContain("box-shadow: none");
+      }
       expect(source.match(/#[0-9a-fA-F]{3,8}/g) ?? []).toHaveLength(0);
       expect(source).not.toContain("opacity: 0.5");
       expect(source).not.toContain("disabled:opacity-50");

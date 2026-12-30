@@ -439,7 +439,7 @@ const overrideContextKey = computed(() => [
   outline: none;
   transition: border-color 120ms ease, box-shadow 120ms ease;
 }
-.field input:focus-visible { border-color: var(--focus); box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 14%, transparent); }
+.field input:focus-visible { border-color: var(--border-focus); outline: none; box-shadow: none; }
 .primary, .danger, .ghost {
   display: inline-flex;
   align-items: center;

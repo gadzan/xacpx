@@ -169,12 +169,12 @@ describe("UI-019 A3: sidebar reshaping", () => {
 
   it("R2 B-1 superseded by UI-029: search focus is a single soft 1px neutral border, no ring", () => {
     const focusWithin = sidebar.match(/\.thread-sidebar-search:focus-within \{([^}]*)\}/)?.[1] ?? "";
-    expect(focusWithin).toContain("border-color: rgb(24 24 27 / 0.28);");
+    expect(focusWithin).toContain("border-color: var(--border-focus);");
     expect(focusWithin).toContain("outline: none;");
     expect(focusWithin).toContain("background: var(--raised);");
     expect(focusWithin).toContain("box-shadow: none;");
     expect(focusWithin).not.toContain("2px");
-    expect(sidebar).toMatch(/\.dark \.thread-sidebar-search:focus-within \{[^}]*border-color: rgb\(255 255 255 \/ 0\.26\);[^}]*background: var\(--surface\);/);
+    expect(sidebar).toMatch(/\.dark \.thread-sidebar-search:focus-within \{[^}]*border-color: var\(--border-focus\);[^}]*background: var\(--surface\);/);
     const searchRule = sidebar.match(/\.thread-sidebar-search \{([^}]*)\}/)?.[1] ?? "";
     expect(searchRule).toContain("border-color 120ms ease");
     expect(sidebar).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\.thread-sidebar-search, \.thread-sidebar-icon \{ transition: none; \}/);

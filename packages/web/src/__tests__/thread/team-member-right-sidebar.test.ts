@@ -483,7 +483,11 @@ describe("team-member visual contract", () => {
       receipt: read("tabs/TeamDispatchReceipt.vue"),
     };
     for (const source of [sources.empty, sources.status, sources.picker, sources.receipt]) {
-      expect(source).not.toContain("box-shadow");
+      // UI-051: only the explicit none on the converged search focus may
+      // carry the box-shadow property; no real shadow may ship.
+      for (const line of source.split("\n").filter((l) => l.includes("box-shadow"))) {
+        expect(line).toContain("box-shadow: none");
+      }
     }
     for (const source of [sources.tabBar, sources.addMenu, sources.member, sources.dialog]) {
       // UI-039: the add menu floats and rides --shadow-pop; the other

@@ -676,11 +676,13 @@ defineExpose({ focusTab });
   border-left-color: var(--hairline);
   border-right-color: var(--hairline);
 }
-/* UI-045 A: concentric double fillets. Each 10px cell sits outside the
-   active tab's bottom corner; an outer 1px ring in the tab's own border
-   colour (var(--tab-active-border)) wraps a canvas-coloured inner disc, so
-   the arc reads as the tab's edge continuing tangentially with no step.
-   The -1px accounts for the tab's 1px side border (border-box). */
+/* UI-045 A + UI-051 C: concentric double fillets. Each 10px cell sits
+   outside the active tab's bottom corner; an outer 1px ring in the tab's
+   own border colour (var(--tab-active-border)) wraps a canvas-coloured
+   inner disc. Cells tuck the full 10px in (left/right: -10px, NO extra -1px)
+   so the r in [9px,10px] arc lands tangent on the tab's side edge and the
+   inner disc fully covers the bottom 10px of the straight side border —
+   at calc(-10px - 1px) that straight segment poked out as a 1px leg. */
 .window-tab.is-active::before,
 .window-tab.is-active::after {
   content: "";
@@ -691,12 +693,12 @@ defineExpose({ focusTab });
   pointer-events: none;
 }
 .window-tab.is-active::before {
-  left: calc(-10px - 1px);
+  left: -10px;
   background:
     radial-gradient(circle at 0 0, transparent 8.5px, var(--tab-active-border) 9px, var(--tab-active-border) 9.5px, var(--tab-active-bg) 10px);
 }
 .window-tab.is-active::after {
-  right: calc(-10px - 1px);
+  right: -10px;
   background:
     radial-gradient(circle at 100% 0, transparent 8.5px, var(--tab-active-border) 9px, var(--tab-active-border) 9.5px, var(--tab-active-bg) 10px);
 }

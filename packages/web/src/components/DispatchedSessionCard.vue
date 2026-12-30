@@ -99,7 +99,7 @@ function openSession(): void {
 @keyframes dispatched-spin { to { transform: rotate(360deg); } }
 .dispatched-time { flex: none; }
 .dispatched-open { display: grid; flex: none; place-items: center; width: 2.75rem; height: 2.75rem; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg); color: var(--fg-muted); cursor: pointer; transition: color var(--dur-base) var(--ease), border-color var(--dur-base) var(--ease); }
-.dispatched-open:hover { color: var(--accent); border-color: var(--accent); }
+.dispatched-open:hover { background: var(--fill-hover); border-color: var(--border-hover); color: var(--fg); }
 .dispatched-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 @media (max-width: 390px) {
   .dispatched-card { padding: 0.5rem; }

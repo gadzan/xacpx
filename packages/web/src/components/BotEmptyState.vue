@@ -218,7 +218,7 @@ onBeforeUnmount(clearLock);
 .bot-empty-starter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 0.5rem; }
 .bot-empty-starter { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.5rem; min-height: 3.5rem; border: 1px solid var(--hairline-strong); border-radius: 0.75rem; background: var(--surface); color: var(--fg); padding: 0.625rem 0.6875rem; font: inherit; font-size: 0.75rem; line-height: 1.35; text-align: left; cursor: pointer; transition: border-color 120ms ease, transform 120ms ease, background 120ms ease; }
 .bot-empty-starter-label { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.bot-empty-starter:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 5%, var(--surface)); transform: translateY(-1px); }
+.bot-empty-starter:hover { background: var(--fill-hover); border-color: var(--border-hover); transform: translateY(-1px); }
 .bot-empty-starter:active { transform: translateY(0); }
 .bot-empty-starter:disabled { opacity: 0.55; cursor: default; transform: none; }
 .bot-empty-starter.is-sending { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 6%, var(--surface)); }
