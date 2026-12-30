@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { ArrowLeft, Bug, Check, Info, LoaderCircle, PenLine, Ruler, Search, ShieldCheck, Shuffle, Sparkles, X } from "lucide-vue-next";
-import type { Policy, Thread, ThreadKind } from "@ganglion/xacpx-relay-protocol";
+import type { Policy, Thread, ThreadKind, Workspace } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope, ThreadRuntimeModels, ThreadSwitchTarget } from "./store";
 import { useThreadStore } from "./store";
 import { ThreadRpcError } from "./transport";
@@ -11,6 +11,7 @@ import { displayInstanceName, ensureInstanceNames } from "./instance-name";
 import AgentPicker, { type AgentOption } from "../components/AgentPicker.vue";
 import ModelPicker from "../components/ModelPicker.vue";
 import SelectMenu, { type SelectGroup } from "../components/SelectMenu.vue";
+import WorkspacePicker from "../components/WorkspacePicker.vue";
 import BotAvatar from "../components/BotAvatar.vue";
 import BotAvatarEditor from "../components/BotAvatarEditor.vue";
 import Tooltip from "../components/Tooltip.vue";
@@ -19,6 +20,13 @@ import type { BotAvatarConfig, ExpressionId } from "../lib/bot-avatar/types";
 import { randomCharacterAvatar } from "../lib/bot-avatar/catalog";
 import { allocateBotWorkspace, threadProfileId } from "../lib/bot-group-api";
 import { rpcUnavailable } from "../lib/attachments";
+import {
+  cleanWorkspacePathInput,
+  deriveWorkspaceName,
+  findWorkspaceByPath,
+  isAbsoluteWorkspacePath,
+  normalizeWorkspacePath,
+} from "../lib/workspace-path";
 import PluginSlot from "./PluginSlot.vue";
 import {
   formatNativeSessionTime,
@@ -147,6 +155,7 @@ const agent = ref("");
 const model = ref("");
 const effort = ref("");
 const workspaceId = ref("");
+const customWorkspacePath = ref("");
 const workspaceMode = ref<"private" | "public">("private");
 const botId = ref("");
 const groupId = ref("");
@@ -248,9 +257,6 @@ const instanceGroups = computed<SelectGroup[]>(() => [{
     testId: "instance-option",
   })),
 }]);
-const workspaceGroups = computed<SelectGroup[]>(() => [{
-  options: workspaceOptions.value.map((tool) => ({ value: tool.id, label: tool.name, sub: tool.cwd, testId: "workspace-option" })),
-}]);
 const routingGroups = computed<SelectGroup[]>(() => [{
   options: [
     { value: "lead", label: t("routingLeadRecommended"), testId: "routing-option" },
@@ -292,6 +298,7 @@ const effortGroups = computed<SelectGroup[]>(() => [{
 const isGroup = computed(() => props.kind === "group");
 const isDirect = computed(() => props.kind === "direct");
 const canAttachNative = computed(() => props.kind === "session");
+const hasWorkspaceSelection = computed(() => Boolean(workspaceId.value.trim() || customWorkspacePath.value.trim()));
 /** The instance is a property of the window that opened the dialog; a single-machine
  *  host has nothing to choose, so the field becomes a label in the header instead. */
 const instanceLocked = computed(() => Boolean(props.instanceId));
@@ -324,7 +331,7 @@ const nativeActionAvailable = computed(() =>
   && !nativeUnsupported.value
   && !nativeLoading.value
   && Boolean(selectedNativeSession.value)
-  && Boolean(effectiveInstance.value && agent.value.trim() && workspaceId.value.trim())
+  && Boolean(effectiveInstance.value && agent.value.trim() && hasWorkspaceSelection.value)
   && !submitting.value,
 );
 const dialogTitle = computed(() => {
@@ -343,7 +350,7 @@ const canCreate = computed(() =>
       targetInstance.value && agent.value.trim()
       // A new Bot defaults to its own private workspace; choosing a public
       // workspace is explicit and then needs a real selection.
-      && (isDirect.value ? workspaceMode.value === "private" || Boolean(workspaceId.value.trim()) : Boolean(workspaceId.value.trim()))
+      && (isDirect.value ? workspaceMode.value === "private" || hasWorkspaceSelection.value : hasWorkspaceSelection.value)
       && !submitting.value,
     ),
 );
@@ -395,6 +402,7 @@ function resetDraft(): void {
   model.value = "";
   effort.value = "";
   workspaceId.value = "";
+  customWorkspacePath.value = "";
   workspaceMode.value = "private";
   botId.value = "";
   groupId.value = "";
@@ -520,6 +528,7 @@ function selectBotPreset(id: string): void {
 function chooseWorkspaceMode(next: "private" | "public"): void {
   if (workspaceMode.value === next) return;
   workspaceMode.value = next;
+  customWorkspacePath.value = "";
   if (next === "public" && !workspaceId.value.trim()) {
     workspaceId.value = workspaceOptions.value[0]?.id ?? "";
   }
@@ -577,6 +586,7 @@ function onInstanceChange(next: string): void {
   if (next === instanceId.value) return;
   instanceId.value = next;
   executionInstanceId.value = next;
+  customWorkspacePath.value = "";
   selectedMembers.value = [];
   memberIds.value = "";
   memberSearch.value = "";
@@ -591,8 +601,13 @@ async function loadModels(forceRefresh = false): Promise<void> {
   const agentName = agent.value.trim();
   // A new Bot has no workspace picker; probe against any existing one just for
   // model suggestions, and simply skip suggestions when none exists. Sessions
-  // and Groups probe against the chosen workspace.
-  const workspace = isDirect.value ? (workspaceOptions.value[0]?.id.trim() ?? "") : workspaceId.value.trim();
+  // and Groups probe against the chosen registered workspace; a staged custom
+  // path is not registered yet and must never be sent as a workspace id.
+  const selectedWorkspace = workspaceId.value.trim();
+  const fallbackWorkspace = workspaceOptions.value[0]?.id.trim() ?? "";
+  const workspace = isDirect.value
+    ? fallbackWorkspace
+    : selectedWorkspace || (customWorkspacePath.value.trim() ? "" : fallbackWorkspace);
   if (!target || !agentName || !workspace) {
     if (!forceRefresh) {
       modelOptions.value = [];
@@ -678,6 +693,7 @@ async function refreshTarget(initial: boolean): Promise<void> {
     if (!initial) {
       agent.value = "";
       workspaceId.value = "";
+      customWorkspacePath.value = "";
       model.value = "";
       effort.value = "";
     }
@@ -688,14 +704,15 @@ async function refreshTarget(initial: boolean): Promise<void> {
     if (epoch !== refreshEpoch) return;
     const loadedAgents = agentsResult.status === "fulfilled" ? agentsResult.value : [];
     const loadedWorkspaces = workspacesResult.status === "fulfilled" ? workspacesResult.value : [];
+    const publicWorkspaces = loadedWorkspaces.filter((workspace) => workspace.kind !== "dedicated");
     agentOptions.value = loadedAgents;
-    workspaceOptions.value = loadedWorkspaces.filter((workspace) => workspace.kind !== "dedicated");
+    workspaceOptions.value = publicWorkspaces;
     suppressSelectionWatch = true;
     if (initial || !loadedAgents.some((option) => option.name === agent.value)) {
       agent.value = loadedAgents[0]?.name ?? "";
     }
-    if (initial || !loadedWorkspaces.some((option) => option.id === workspaceId.value)) {
-      workspaceId.value = loadedWorkspaces[0]?.id ?? "";
+    if (initial || !publicWorkspaces.some((option) => option.id === workspaceId.value)) {
+      workspaceId.value = publicWorkspaces[0]?.id ?? "";
     }
     suppressSelectionWatch = false;
     if (agentsResult.status === "rejected") {
@@ -787,6 +804,7 @@ function attachSnapshot(): string {
 
 watch(mode, (value) => {
   attachEpoch++;
+  customWorkspacePath.value = "";
   if (!props.open) return;
   if (value === "attach") void loadNativeSessions();
   else {
@@ -803,20 +821,132 @@ watch(mode, (value) => {
   }
 });
 
+function selectWorkspaceId(id: string): void {
+  suppressSelectionWatch = true;
+  workspaceId.value = id;
+  customWorkspacePath.value = "";
+  suppressSelectionWatch = false;
+}
+
+function rememberCreatedWorkspace(workspace: Workspace, machineId: string): void {
+  if (workspace.kind === "dedicated") return;
+  const stored = store.data.workspaces[machineId] ?? [];
+  const storedIndex = stored.findIndex((entry) => entry.id === workspace.id);
+  store.data.workspaces[machineId] = storedIndex < 0
+    ? [...stored, workspace]
+    : stored.map((entry, index) => index === storedIndex ? workspace : entry);
+  const option = { id: workspace.id, name: workspace.name, cwd: workspace.cwd };
+  const optionIndex = workspaceOptions.value.findIndex((entry) => entry.id === workspace.id);
+  workspaceOptions.value = optionIndex < 0
+    ? [...workspaceOptions.value, option]
+    : workspaceOptions.value.map((entry, index) => index === optionIndex ? option : entry);
+}
+
+async function refreshWorkspaceOptionsFor(machineId: string): Promise<Array<{ id: string; name: string; cwd: string }>> {
+  const loaded = await store.loadInstanceWorkspaces(targetInstance.value, machineId);
+  const publicWorkspaces = loaded
+    .filter((workspace) => workspace.kind !== "dedicated")
+    .map((workspace) => ({ id: workspace.id, name: workspace.name, cwd: workspace.cwd }));
+  workspaceOptions.value = publicWorkspaces;
+  return publicWorkspaces;
+}
+
+function workspaceCreateError(cause: unknown): Error {
+  const code = cause instanceof ThreadRpcError ? cause.code : "";
+  const detail = cause instanceof Error ? cause.message : String(cause ?? "");
+  const haystack = `${code} ${detail}`.toLowerCase();
+  if (code === "dedicated-workspace-restricted") return new Error(t("workspaceDedicatedRestricted"));
+  if (code === "workspace-conflict") return new Error(t("workspaceConflictFailed"));
+  if (/not[-_ ]?absolute|invalid[-_ ]?workspace[-_ ]?path|workspace[-_ ]?invalid[-_ ]?path/.test(haystack)
+    || haystack.includes("absolute path")) {
+    return new Error(t("workspaceInvalidPath"));
+  }
+  if (/enoent|no such file|not a directory|not[-_ ]?directory|does not exist|directory[-_ ]?missing|directory[-_ ]?not[-_ ]?found|workspace[-_ ]?not[-_ ]?found|workspace[-_ ]?missing|not-found/.test(haystack)) {
+    return new Error(t("workspaceDirectoryMissing"));
+  }
+  return new Error(detail ? `${t("workspaceCreateFailed")} ${detail}` : t("workspaceCreateFailed"));
+}
+
+/** Make sure the staged custom folder is a registered workspace before a
+ *  Thread or native session references it. A successful create is committed
+ *  to `workspaceId` immediately so a later retry never registers a second copy. */
+async function ensureSelectedWorkspace(machineId: string): Promise<string> {
+  if (isDirect.value && workspaceMode.value === "private") return "";
+  const existingId = workspaceId.value.trim();
+  if (existingId) return existingId;
+  const staged = customWorkspacePath.value.trim();
+  if (!staged) return "";
+  const cleaned = cleanWorkspacePathInput(staged);
+  if (!isAbsoluteWorkspacePath(cleaned)) throw new Error(t("workspaceInvalidPath"));
+  const normalized = normalizeWorkspacePath(cleaned);
+  if (!normalized) throw new Error(t("workspaceInvalidPath"));
+  const duplicate = findWorkspaceByPath(workspaceOptions.value, normalized);
+  if (duplicate) {
+    selectWorkspaceId(duplicate.id);
+    return duplicate.id;
+  }
+  const existingNames = new Set(workspaceOptions.value.map((workspace) => workspace.name));
+  let name = deriveWorkspaceName(normalized, existingNames);
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const routing = machineId !== targetInstance.value ? { instanceId: machineId } : undefined;
+    try {
+      const result = await store.rpc<{ workspace: Workspace }>("workspaces.mutate", {
+        instanceId: machineId,
+        action: "create",
+        name,
+        cwd: normalized,
+      }, routing);
+      const created = result?.workspace;
+      if (!created || !created.id) throw new Error(t("workspaceCreateFailed"));
+      rememberCreatedWorkspace(created, machineId);
+      selectWorkspaceId(created.id);
+      return created.id;
+    } catch (cause) {
+      lastError = cause;
+      if (cause instanceof ThreadRpcError && cause.code === "workspace-conflict") {
+        existingNames.add(name);
+        let refreshed = workspaceOptions.value;
+        try {
+          refreshed = await refreshWorkspaceOptionsFor(machineId);
+        } catch {
+          refreshed = workspaceOptions.value;
+        }
+        for (const workspace of refreshed) existingNames.add(workspace.name);
+        const duplicateAfter = findWorkspaceByPath(refreshed, normalized);
+        if (duplicateAfter) {
+          selectWorkspaceId(duplicateAfter.id);
+          return duplicateAfter.id;
+        }
+        if (attempt < 2) {
+          name = deriveWorkspaceName(normalized, existingNames);
+          continue;
+        }
+      }
+      break;
+    }
+  }
+  throw workspaceCreateError(lastError);
+}
+
 async function attachNativeSession(): Promise<void> {
   if (submitting.value || !nativeActionAvailable.value) return;
   const session = selectedNativeSession.value;
   const instance = effectiveInstance.value;
   if (!session || !instance) return;
-  const snapshot = attachSnapshot();
   const epoch = ++attachEpoch;
   submitting.value = true;
   error.value = null;
   try {
+    await ensureSelectedWorkspace(instance);
+    if (epoch !== attachEpoch || !props.open) return;
+    const workspace = workspaceId.value.trim();
+    if (!workspace) throw new Error(t("workspaceInvalidPath"));
+    const snapshot = attachSnapshot();
     const result = await store.rpc<NativeSessionAttachResult>("plugin.native_sessions.attach", {
       instanceId: instance,
       agent: agent.value.trim(),
-      workspace: workspaceId.value.trim(),
+      workspace,
       agentSessionId: session.sessionId,
       ...(title.value.trim() ? { title: title.value.trim() } : {}),
       ...(model.value.trim() ? { model: model.value.trim() } : {}),
@@ -874,6 +1004,7 @@ watch(() => props.open, (open) => {
     nativeEpoch++;
     memberEpoch++;
     presetEpoch++;
+    customWorkspacePath.value = "";
     stopPersonaRotation();
   }
 }, { immediate: true });
@@ -890,7 +1021,7 @@ watch(targetInstance, () => {
 watch(workspaceId, () => {
   if (props.open && !suppressSelectionWatch) {
     void loadModels();
-    if (mode.value === "attach") void loadNativeSessions();
+    if (mode.value === "attach" && !customWorkspacePath.value.trim()) void loadNativeSessions();
   }
 }, { flush: "sync" });
 
@@ -1040,16 +1171,16 @@ async function submitBot(target: string): Promise<void> {
 
 async function submit(): Promise<void> {
   if (submitting.value) return;
+  if (!canCreate.value) return;
   if (mode.value === "attach") {
-    if (!canCreate.value) return;
     await attachNativeSession();
     return;
   }
-  if (!canCreate.value) return;
   submitting.value = true;
   error.value = null;
   try {
     const target = executionInstanceId.value || targetInstance.value;
+    await ensureSelectedWorkspace(target);
 
     if (isDirect.value) {
       await submitBot(target);
@@ -1392,9 +1523,12 @@ const overrideContextKey = computed(() => JSON.stringify({
 
               <div v-if="!isDirect" class="thread-field">
                 <span class="thread-label">{{ t('workspace') }}</span>
-                <SelectMenu
+                <WorkspacePicker
                   v-model="workspaceId"
-                  :groups="workspaceGroups"
+                  v-model:custom-path="customWorkspacePath"
+                  :workspaces="workspaceOptions"
+                  :store="store"
+                  :instance-id="executionInstanceId || targetInstance"
                   :placeholder="t('selectWorkspace')"
                   :disabled="submitting"
                   data-test="thread-dialog-workspace"
@@ -1429,9 +1563,12 @@ const overrideContextKey = computed(() => JSON.stringify({
                   <span>{{ t('dedicatedWorkspaceNote') }}</span>
                 </p>
                 <template v-else>
-                  <SelectMenu
+                  <WorkspacePicker
                     v-model="workspaceId"
-                    :groups="workspaceGroups"
+                    v-model:custom-path="customWorkspacePath"
+                    :workspaces="workspaceOptions"
+                    :store="store"
+                    :instance-id="executionInstanceId || targetInstance"
                     :placeholder="t('selectWorkspace')"
                     :disabled="submitting"
                     data-test="thread-dialog-workspace"
