@@ -268,7 +268,16 @@ export class ThreadRpcHandlers {
       thread = this.deps.db.transaction((db) => {
         const timestamp = now();
         const nextSettings = { ...recordValue(thread.policy.settings), ...rest };
-        const policy = { ...thread.policy, ...(Object.keys(rest).length > 0 ? { settings: nextSettings } : {}) };
+        // TOPIC-004: an explicit manual title closes any pending auto-title
+        // marker; updates that omit `title` (policy/settings/workspace/agent)
+        // must leave the pending marker untouched.
+        const clearsAutoTitle = input.title !== undefined
+          && Object.keys(recordValue(thread.policy.autoTitle)).length > 0;
+        const policy = {
+          ...thread.policy,
+          ...(Object.keys(rest).length > 0 ? { settings: nextSettings } : {}),
+          ...(clearsAutoTitle ? { autoTitle: { pending: false, untitled: false } } : {}),
+        };
         const changed = db.run(
           `UPDATE threads SET title = ?, policy_json = ?, revision = revision + 1, updated_at = ?
            WHERE id = ? AND revision = ?`,

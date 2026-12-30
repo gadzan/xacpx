@@ -1,6 +1,7 @@
 import { RpcError, defineRpc, s } from "@ganglion/xacpx-relay-protocol";
 
 import type { Context } from "../../context.js";
+import type { DbService } from "../../../threads/db.js";
 import { toRpcMember, toRpcThread } from "../../../threads/plugin/protocol.js";
 import {
   asJson,
@@ -25,7 +26,7 @@ const createRpc = defineRpc(
   "topic",
   s.object({
     parentThreadId: s.string().min(1).max(200),
-    title: s.string().min(1).max(500).optional(),
+    title: s.string().max(500).optional(),
     workspaceId: s.string().min(1).max(200).optional(),
     members: s.array(memberSchema).max(16).optional(),
     handoffMode: s.enum("none", "summary", "full").optional(),
@@ -67,19 +68,39 @@ export function pluginTopic(ctx: Context, config: OfficialBotPluginConfig = {}):
         consumed: false,
       };
     }
+    const trimmedTitle = typeof input.title === "string" ? input.title.trim() : "";
+    const untitled = trimmedTitle.length === 0;
     const bundle = createAndPublish(ctx, instanceId, {
       ownerInstanceId: instanceId,
       thread: {
         kind: "topic",
-        title: input.title ?? "Topic",
+        title: untitled ? "Topic" : trimmedTitle,
         parentThreadId: parent.id,
         policy,
       },
       workspace: workspaceRef(input.workspaceId ?? parent.workspaceId, instanceId),
       members,
     });
+    if (untitled) {
+      // TOPIC-004: persist the pending auto-title marker after the bundle
+      // exists, bypassing `sanitizePolicy`'s interaction-policy whitelist.
+      // `reservedRev` pins the creation revision; a later manual rename
+      // clears the marker through `threads.update`.
+      const db = ctx.db as unknown as DbService;
+      const nextPolicy = {
+        ...bundle.thread.policy,
+        autoTitle: { pending: true, reservedRev: bundle.thread.revision },
+      };
+      db.transaction((session) => {
+        const changed = session.run(
+          "UPDATE threads SET policy_json = ? WHERE id = ? AND revision = ?",
+          [JSON.stringify(nextPolicy), bundle.thread.id, bundle.thread.revision],
+        );
+        if (Number(changed.changes) !== 1) throw new RpcError("revision-conflict", "topic auto-title marker conflict");
+      }, "immediate");
+    }
     return { thread: asJson(toRpcThread(bundle.thread)), members: asJsonArray(bundle.members.map(toRpcMember)) };
   });
 }
 
-pluginTopic.inject = ["rpc", "threads"] as const;
+pluginTopic.inject = ["rpc", "threads", "db"] as const;

@@ -10,12 +10,19 @@ import type { Thread } from "../../../threads/types.js";
 import type { ThreadRow } from "../../../threads/rows.js";
 import type { Context } from "../../context.js";
 import { assertLocalInstance, type KernelPlugin } from "../shared.js";
+import type { SettingsStore } from "../settings-plugin.js";
 import {
   activeTurnCount, childTopicCount, dbOf, instanceOf, pluginStorageDir, requireKind, requireThread,
   type Wave3PluginOptions,
 } from "./shared.js";
+import { createTopicAutoTitle, type TopicAutoTitleOptions } from "./topic-auto-title.js";
 
-export interface TopicManagerPluginOptions extends Wave3PluginOptions {}
+export interface TopicManagerPluginOptions extends Wave3PluginOptions {
+  /** Settings store backing the shared lightweight direct-model config. */
+  store?: SettingsStore;
+  /** TOPIC-004 auto-title seams (timeouts, transport, config resolution). */
+  autoTitle?: TopicAutoTitleOptions;
+}
 
 const topicItem = s.object({
   threadId: s.string().min(1).max(200),
@@ -26,6 +33,9 @@ const topicItem = s.object({
   pendingApprovals: s.number().int().min(0),
   lastActiveAt: s.string().min(1).max(64),
   latestTurnState: s.string().max(40).optional(),
+  revision: s.number().int().min(0).optional(),
+  autoTitlePending: s.boolean().optional(),
+  autoTitleUntitled: s.boolean().optional(),
 });
 
 const listRpc = defineRpc(
@@ -130,16 +140,22 @@ export const topicManagerPlugin: KernelPlugin<TopicManagerPluginOptions> = (ctx,
     ), "deferred");
     const approvals = pendingApprovalCounts(db, input.instanceId);
     return {
-      topics: rows.map((row) => ({
-        threadId: row.id,
-        title: row.title,
-        archived: row.archived === 1,
-        workspaceId: row.workspace_id,
-        activeTurnCount: row.active_turn_count,
-        pendingApprovals: approvals.get(row.id) ?? 0,
-        lastActiveAt: row.updated_at,
-        ...(row.latest_turn_state ? { latestTurnState: row.latest_turn_state } : {}),
-      })),
+      topics: rows.map((row) => {
+        const autoTitle = recordValue(recordValue(JSON.parse(row.policy_json) as unknown).autoTitle);
+        return {
+          threadId: row.id,
+          title: row.title,
+          archived: row.archived === 1,
+          workspaceId: row.workspace_id,
+          activeTurnCount: row.active_turn_count,
+          pendingApprovals: approvals.get(row.id) ?? 0,
+          lastActiveAt: row.updated_at,
+          ...(row.latest_turn_state ? { latestTurnState: row.latest_turn_state } : {}),
+          revision: row.revision,
+          autoTitlePending: autoTitle.pending === true,
+          autoTitleUntitled: autoTitle.untitled === true,
+        };
+      }),
     };
   });
 
@@ -184,6 +200,20 @@ export const topicManagerPlugin: KernelPlugin<TopicManagerPluginOptions> = (ctx,
     }
     await ctx.rpc.dispatch("threads.delete", { instanceId: input.instanceId, threadId: thread.id, mode: "delete" });
     return { deleted: true, cancelledTurns: active.length };
+  });
+
+  const autoTitle = createTopicAutoTitle({
+    ctx,
+    db,
+    instanceId: local,
+    ...(options.store ? { store: options.store } : {}),
+    ...(options.autoTitle ? { options: options.autoTitle } : {}),
+  });
+  ctx.on("thread/after-turn", (event) => {
+    autoTitle.onAfterTurn(event);
+  });
+  ctx.effect(() => () => {
+    autoTitle.dispose();
   });
 };
 

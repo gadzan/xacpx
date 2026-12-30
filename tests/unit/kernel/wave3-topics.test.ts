@@ -18,7 +18,14 @@ test("topic manager lists bot and group topics with progress, impact and safe de
       instanceId: INSTANCE, parentThreadId: bot,
     }) as { topics: Array<{ threadId: string; pendingApprovals: number; activeTurnCount: number }> };
     expect(botList.topics).toHaveLength(1);
-    expect(botList.topics[0]).toMatchObject({ threadId: botTopic, pendingApprovals: 0, activeTurnCount: 0 });
+    expect(botList.topics[0]).toMatchObject({
+      threadId: botTopic,
+      pendingApprovals: 0,
+      activeTurnCount: 0,
+      revision: 1,
+      autoTitlePending: false,
+      autoTitleUntitled: false,
+    });
 
     const groupList = await instance.rpc.dispatch("plugin.topics.list", {
       instanceId: INSTANCE, parentThreadId: group, includeArchived: true,

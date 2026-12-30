@@ -22,17 +22,25 @@ import { RpcError } from "@ganglion/xacpx-relay-protocol";
 import type { UtilityTextConfig } from "../../../bridge/engine/runtime/utility-text.js";
 import {
   AUTO_REVIEW_DIRECT_SETTINGS_KEY,
-  toDirectAutoReviewConfig,
   type StoredDirectAutoReviewConfig,
 } from "../auto-review-settings.js";
+import {
+  DIRECT_UTILITY_SETTINGS_KEY,
+  DIRECT_UTILITY_TIMEOUT_MIN_MS,
+  DIRECT_UTILITY_TIMEOUT_MS,
+  clampDirectUtilityTimeoutMs,
+  resolveDirectUtilityConfig,
+  toDirectUtilityRunnable,
+  type ResolvedDirectUtilityConfig,
+} from "../direct-utility-config.js";
 
-export const PREDICTION_DIRECT_SETTINGS_KEY = "promptPrediction.direct";
+export const PREDICTION_DIRECT_SETTINGS_KEY = DIRECT_UTILITY_SETTINGS_KEY;
 export const PREDICTION_GENERAL_SETTINGS_KEY = "promptPrediction.general";
 
 export { AUTO_REVIEW_DIRECT_SETTINGS_KEY };
 
-export const PREDICTION_TIMEOUT_MS = 12_000;
-export const PREDICTION_TIMEOUT_MIN_MS = 1_000;
+export const PREDICTION_TIMEOUT_MS = DIRECT_UTILITY_TIMEOUT_MS;
+export const PREDICTION_TIMEOUT_MIN_MS = DIRECT_UTILITY_TIMEOUT_MIN_MS;
 
 export interface PredictionDirectConfigView {
   enabled: boolean;
@@ -70,8 +78,7 @@ const DIRECT_KNOWN_KEYS = new Set(["enabled", "transport", "baseUrl", "model", "
 const GENERAL_KNOWN_KEYS = new Set(["enabled", "fallbackToAcp", "allowLoopbackHttp"]);
 
 export function clampPredictionTimeoutMs(value: number | undefined): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return PREDICTION_TIMEOUT_MS;
-  return Math.min(PREDICTION_TIMEOUT_MS, Math.max(PREDICTION_TIMEOUT_MIN_MS, Math.round(value)));
+  return clampDirectUtilityTimeoutMs(value);
 }
 
 function isLoopbackHost(url: URL): boolean {
@@ -189,26 +196,7 @@ export function mergePredictionDirectUpdate(
 
 /** Resolve the runnable own direct config (enabled + complete) or undefined. */
 export function toPredictionDirectRunnable(stored: unknown): UtilityTextConfig | undefined {
-  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return undefined;
-  const rec = stored as Record<string, unknown>;
-  if (rec.enabled !== true) return undefined;
-  const transport = rec.transport === "anthropic" ? "anthropic" : rec.transport === "openai-chat" ? "openai-chat" : undefined;
-  if (!transport) return undefined;
-  const baseUrl = typeof rec.baseUrl === "string" && rec.baseUrl.length > 0
-    ? rec.baseUrl
-    : transport === "anthropic" ? "https://api.anthropic.com" : "https://api.openai.com";
-  const model = typeof rec.model === "string" ? rec.model.trim() : "";
-  const apiKey = typeof rec.apiKey === "string" ? rec.apiKey : "";
-  if (!model || !apiKey) return undefined;
-  return {
-    transport,
-    baseUrl,
-    model,
-    apiKey,
-    timeoutMs: typeof rec.timeoutMs === "number" && Number.isFinite(rec.timeoutMs)
-      ? clampPredictionTimeoutMs(rec.timeoutMs)
-      : PREDICTION_TIMEOUT_MS,
-  };
+  return toDirectUtilityRunnable(stored);
 }
 
 /** Project a stored general config onto the defaults-filled public view. */
@@ -256,10 +244,7 @@ export function mergePredictionGeneralUpdate(
   return next;
 }
 
-export interface ResolvedPredictionDirectConfig {
-  config: UtilityTextConfig;
-  source: "own" | "shared";
-}
+export type ResolvedPredictionDirectConfig = ResolvedDirectUtilityConfig;
 
 /**
  * Effective direct-config resolution (PRED-001 §3.3): own key first;
@@ -271,22 +256,5 @@ export function resolvePredictionDirectConfig(
   predictionStored: unknown,
   autoReviewStored: unknown,
 ): ResolvedPredictionDirectConfig | undefined {
-  const own = toPredictionDirectRunnable(predictionStored);
-  if (own) return { config: own, source: "own" };
-  const borrowed = toDirectAutoReviewConfig(autoReviewStored);
-  if (!borrowed) return undefined;
-  const override = predictionStored && typeof predictionStored === "object" && !Array.isArray(predictionStored)
-    && typeof (predictionStored as Record<string, unknown>).model === "string"
-    ? ((predictionStored as Record<string, unknown>).model as string).trim()
-    : "";
-  return {
-    source: "shared",
-    config: {
-      transport: borrowed.transport,
-      baseUrl: borrowed.baseUrl,
-      apiKey: borrowed.apiKey,
-      model: override.length > 0 ? override : borrowed.model,
-      timeoutMs: PREDICTION_TIMEOUT_MS,
-    },
-  };
+  return resolveDirectUtilityConfig(predictionStored, autoReviewStored, PREDICTION_TIMEOUT_MS);
 }
