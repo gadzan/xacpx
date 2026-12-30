@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 concurrency:
   group: test-${{ github.workflow }}-${{ github.ref }}
@@ -28,7 +29,6 @@ jobs:
       terminal_rmux: ${{ steps.filter.outputs.terminal_rmux }}
       backend: ${{ steps.filter.outputs.backend }}
       web: ${{ steps.filter.outputs.web }}
-      macos: ${{ steps.filter.outputs.macos }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -77,7 +77,8 @@ jobs:
               - '.github/workflows/test.yml'
               - '.github/workflows/publish-channel-relay.yml'
             # Layer 3 (CI-001): exact path groups so pure-web PRs skip the
-            # backend + macOS legs and pure-backend PRs skip the web leg.
+            # backend leg and pure-backend PRs skip the web leg. (CI-004:
+            # the macOS leg left the PR path entirely, so it has no filter.)
             # On push-to-main `paths` is skipped, so consumers must use an
             # explicit `always() && needs.paths.result != 'failure' &&
             # needs.paths.result != 'cancelled'` guard to run on `push: main`
@@ -102,19 +103,6 @@ jobs:
               - 'package.json'
               - 'bun.lock'
               - 'package-lock.json'
-              - '.github/workflows/test.yml'
-            macos:
-              - 'src/**'
-              - 'tests/**'
-              - 'scripts/**'
-              - 'packages/relay-protocol/**'
-              - 'packages/control-bridge/**'
-              - 'packages/channel-*/**'
-              - 'packages/relay/**'
-              - 'package.json'
-              - 'bun.lock'
-              - 'package-lock.json'
-              - 'tsconfig*.json'
               - '.github/workflows/test.yml'
 
   test:
@@ -235,8 +223,10 @@ jobs:
 
   test-macos:
     name: Test (macOS)
-    needs: paths
-    if: ${{ always() && needs.paths.result != 'failure' && needs.paths.result != 'cancelled' && (github.event_name == 'push' || needs.paths.outputs.macos == 'true') }}
+    # CI-004 (Layer 4+6): macOS left the PR blocking path — it now runs as a
+    # post-merge push-to-main gate (plus manual workflow_dispatch) so PRs no
+    # longer queue 15m for a macOS runner. It no longer needs `paths`.
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -262,6 +252,11 @@ jobs:
 
       - name: Run macOS platform tests
         run: npm run test:macos
+
+      # CI-004 (Layer 4): merged from bot-reply-regressions.yml, whose
+      # macos-latest matrix leg is gone, so macOS coverage is unchanged.
+      - name: Bot reply regressions (macOS)
+        run: bun test tests/unit/kernel/bootstrap-e2e.test.ts tests/unit/kernel/commands-plugin.test.ts tests/unit/threads/execution.test.ts tests/unit/transport/quota-gated-reply-sink.test.ts tests/unit/packages/package-metadata.test.ts
 
       - name: acpx compat smoke (macOS)
         run: bun run test:compat:acpx
