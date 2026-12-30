@@ -13,6 +13,7 @@ import {
   sameWorkspaceCwd,
 } from "../../../src/kernel/plugins/workspaces-plugin.js";
 import type { RpcError } from "@ganglion/xacpx-relay-protocol";
+import { normalizePath } from "../../../src/util/path.js";
 
 async function captureError(fn: () => Promise<unknown>): Promise<RpcError> {
   try {
@@ -139,7 +140,10 @@ test("workspaces.mutate create validates paths, normalizes cwd and reuses same-d
       };
       expect(rawSaved.workspaces?.project?.cwd).toBe(projectDir);
       const loaded = await store.load();
-      expect(loaded.workspaces.project?.cwd).toBe(projectDir);
+      const loadedCwd = loaded.workspaces.project?.cwd ?? "";
+      expect(loadedCwd).toBe(normalizePath(projectDir));
+      expect(loadedCwd.endsWith("/") || loadedCwd.endsWith("\\")).toBe(false);
+      expect(sameWorkspaceCwd(loadedCwd, projectDir, process.platform)).toBe(true);
 
       const reused = await kernel.rpc.dispatch("workspaces.mutate", {
         instanceId: "local", action: "create", name: "different-name", cwd: `${projectDir}/./`,
@@ -168,7 +172,7 @@ test("workspaces.mutate create validates paths, normalizes cwd and reuses same-d
       expect(rawAfterConflict.workspaces?.project?.cwd).toBe(projectDir);
     });
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -227,7 +231,7 @@ test("directory stat errors and injected validator failures map to invalid-works
       await statKernel.stop();
     }
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -311,7 +315,7 @@ test("dedicated protection wins over same-directory reuse and runs before stat",
       await kernel.stop();
     }
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -343,7 +347,7 @@ test("workspace port enforces the same validation and idempotency without the RP
     await expect(port.options.create!({ name: "project", cwd: otherDir }))
       .rejects.toMatchObject({ code: "workspace-conflict", message: "workspace already exists: project" });
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -385,7 +389,10 @@ test("bootstrapped kernel persists the normalized workspace cwd into ConfigStore
     };
     expect(saved.workspaces?.project?.cwd).toBe(projectDir);
     const loaded = await configStore.load();
-    expect(loaded.workspaces.project?.cwd).toBe(projectDir);
+    const loadedCwd = loaded.workspaces.project?.cwd ?? "";
+    expect(loadedCwd).toBe(normalizePath(projectDir));
+    expect(loadedCwd.endsWith("/") || loadedCwd.endsWith("\\")).toBe(false);
+    expect(sameWorkspaceCwd(loadedCwd, projectDir, process.platform)).toBe(true);
 
     const reused = await kernel.rpc.dispatch("workspaces.mutate", {
       instanceId: "local", action: "create", name: "project-copy", cwd: `${projectDir}/`,
@@ -397,6 +404,6 @@ test("bootstrapped kernel persists the normalized workspace cwd into ConfigStore
     expect(Object.keys(savedAgain.workspaces ?? {})).toEqual(["project"]);
   } finally {
     await kernel?.stop();
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
