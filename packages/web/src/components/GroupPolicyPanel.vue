@@ -408,7 +408,7 @@ onBeforeUnmount(() => {
 .group-policy-field { display: grid; gap: 0.3125rem; color: var(--fg-muted); font-size: 0.75rem; }
 .group-policy-field textarea, .group-policy-field select { width: 100%; border: 1px solid var(--hairline-strong); border-radius: 0.5rem; background: var(--bg); color: var(--fg); padding: 0.4375rem 0.5rem; font: inherit; font-size: 0.8125rem; outline: none; transition: border-color 120ms ease, box-shadow 120ms ease; }
 .group-policy-field textarea { min-height: 3.25rem; resize: vertical; line-height: 1.45; }
-.group-policy-field textarea:focus, .group-policy-field select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); }
+.group-policy-field textarea:focus, .group-policy-field select:focus { border-color: var(--border-focus); outline: none; box-shadow: none; }
 .group-policy-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.625rem; }
 .group-policy-toggle { display: flex; align-items: flex-start; gap: 0.5rem; font-size: 0.8125rem; cursor: pointer; }
 .group-policy-toggle input { flex: none; width: 1rem; height: 1rem; margin: 0.125rem 0 0; accent-color: var(--accent); }

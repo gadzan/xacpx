@@ -1596,13 +1596,13 @@ defineExpose({ refresh });
   transition: background-color 120ms ease, box-shadow 120ms ease, border-color 120ms ease;
 }
 .thread-sidebar-search:focus-within {
-  border-color: rgb(24 24 27 / 0.28);
+  border-color: var(--border-focus);
   outline: none;
   background: var(--raised);
   box-shadow: none;
 }
 .dark .thread-sidebar-search:focus-within {
-  border-color: rgb(255 255 255 / 0.26);
+  border-color: var(--border-focus);
   background: var(--surface);
 }
 .thread-sidebar-search-kbd {

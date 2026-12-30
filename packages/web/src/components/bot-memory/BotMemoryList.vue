@@ -155,7 +155,8 @@ textarea { resize:vertical; min-height:5.5rem; }
 .memory-note { color:var(--fg-muted); font-size:.75rem; }
 .memory-group { display:grid; gap:.45rem; }
 .memory-card { display:grid; gap:.2rem; width:100%; text-align:left; border:1px solid var(--border); border-radius:.7rem; padding:.75rem .85rem; background:var(--surface); color:var(--fg); min-height:60px; }
-.memory-card:hover,.memory-card:focus-visible { border-color:var(--accent); }
+.memory-card:hover { background: var(--fill-hover); border-color: var(--border-hover); }
+.memory-card:focus-visible { border-color: var(--accent); }
 .memory-card strong { font-size:.8125rem; }
 .memory-card small { color:var(--fg-muted); font-size:.75rem; overflow-wrap:anywhere; }
 @media (pointer:coarse) { header button,.memory-card { min-height:44px; } }

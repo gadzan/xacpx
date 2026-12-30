@@ -499,7 +499,7 @@ onBeforeUnmount(() => {
   font-size: 0.8125rem;
 }
 .st-field input::placeholder { color: var(--fg-muted); }
-.st-field input:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.st-field input:focus-visible { border-color: var(--border-focus); outline: none; box-shadow: none; }
 .st-field input:disabled { opacity: 0.55; }
 .st-section { display: grid; min-width: 0; gap: 0.4375rem; }
 .st-label { color: var(--fg); font-size: 0.8125rem; font-weight: 600; }

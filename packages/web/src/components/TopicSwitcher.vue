@@ -306,7 +306,7 @@ onBeforeUnmount(() => {
       <ChevronDown :size="12" :class="{ 'is-open': open }" class="topic-switcher-chevron" aria-hidden="true" />
     </button>
 
-    <div v-if="open" ref="panel" class="topic-switcher-panel" data-test="topic-switcher-panel" role="listbox" :aria-label="t('topicsTitle')" :style="panelStyle">
+    <div v-if="open" ref="panel" class="topic-switcher-panel thin-scroll" data-test="topic-switcher-panel" role="listbox" :aria-label="t('topicsTitle')" :style="panelStyle">
       <div class="topic-panel-head">
         <strong>{{ t("topicsTitle") }}</strong>
         <span v-if="!unavailable" class="topic-active-count" data-test="topic-active-count">{{ activeTopicLabel }}</span>
@@ -397,7 +397,7 @@ onBeforeUnmount(() => {
   font-weight: 600;
   cursor: pointer;
 }
-.topic-switcher-trigger:hover { border-color: var(--accent); }
+.topic-switcher-trigger:hover, .topic-switcher-trigger[aria-expanded="true"] { background: var(--fill-hover); border-color: var(--border-hover); }
 .topic-switcher-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topic-switcher-chevron { transition: transform var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
 .topic-switcher-trigger { transition: background-color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
@@ -426,10 +426,11 @@ onBeforeUnmount(() => {
 .topic-panel-head strong { font-size: 0.8125rem; font-weight: 650; }
 .topic-active-count { border-radius: 999px; background: var(--fill-hover); padding: 0.0625rem 0.4375rem; color: var(--fg-muted); font-size: 0.625rem; white-space: nowrap; }
 .topic-search { display: flex; align-items: center; gap: 0.375rem; min-height: 2.25rem; border: 1px solid var(--hairline-strong); border-radius: 0.5625rem; background: var(--bg); padding: 0 0.5rem; color: var(--fg-subtle); }
-.topic-search:focus-within { border-color: var(--focus); box-shadow: 0 0 0 2px var(--focus); }
+.topic-search:focus-within { border-color: var(--border-focus); outline: none; box-shadow: none; }
 .topic-search input { min-width: 0; flex: 1; border: 0; background: transparent; color: var(--fg); font: inherit; font-size: 0.75rem; outline: none; }
 .topic-search input::-webkit-search-cancel-button { display: none; }
 .topic-search-clear { display: grid; place-items: center; width: 1.5rem; height: 1.5rem; border: 0; border-radius: 999px; background: transparent; color: var(--fg-subtle); cursor: pointer; }
+.topic-search-clear:hover { background: var(--fill-hover); color: var(--fg); }
 .topic-row {
   display: flex;
   align-items: center;
@@ -485,7 +486,7 @@ onBeforeUnmount(() => {
   font-size: 0.6875rem;
 }
 .topic-archived-toggle input { margin: 0; }
-.topic-row.topic-new { color: var(--accent); font-size: 0.75rem; font-weight: 600; }
+.topic-row.topic-new { color: var(--fg); font-size: 0.75rem; font-weight: 600; }
 .topic-row:disabled { opacity: 0.55; cursor: default; }
 .topic-row:focus-visible, .topic-search-clear:focus-visible, .topic-retry:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 @media (max-width: 640px) {

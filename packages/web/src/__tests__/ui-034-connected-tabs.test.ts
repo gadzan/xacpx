@@ -91,14 +91,14 @@ describe("UI-034 active tab: 36px connected body on the canvas colour", () => {
 describe("UI-034 reverse-radius fillets: 10px radial gradients tangent to the bottom corners", () => {
   it("left fillet: 10px cell left of the tab, transparent quarter centred at its top-left corner", () => {
     const before = rule(strip, ".window-tab.is-active::before");
-    expect(before).toContain("left: calc(-10px - 1px);");
-    expect(before).toContain("radial-gradient(circle at 0 0, transparent 8.5px, var(--tab-active-border) 9px, var(--tab-active-border) 9.5px, var(--tab-active-bg) 10px)");
+    expect(before).toContain("left: -10px;");
+    expect(before).toContain("radial-gradient(circle at 0 0, transparent 8.75px, var(--tab-active-border) 9px, var(--tab-active-border) 9.75px, var(--tab-active-bg) 10px)");
   });
 
   it("right fillet mirrors the left with the centre at its top-right corner", () => {
-    const after = strip.match(/\.window-tab\.is-active::after \{\s*right: calc\(-10px - 1px\);([^}]*)\}/)?.[0] ?? "";
-    expect(after).toContain("right: calc(-10px - 1px);");
-    expect(after).toContain("radial-gradient(circle at 100% 0, transparent 8.5px, var(--tab-active-border) 9px, var(--tab-active-border) 9.5px, var(--tab-active-bg) 10px)");
+    const after = strip.match(/\.window-tab\.is-active::after \{\s*right: -10px;([^}]*)\}/)?.[0] ?? "";
+    expect(after).toContain("right: -10px;");
+    expect(after).toContain("radial-gradient(circle at 100% 0, transparent 8.75px, var(--tab-active-border) 9px, var(--tab-active-border) 9.75px, var(--tab-active-bg) 10px)");
   });
 
   it("shared fillet cell is a 10px square pinned to the bottom edge, click-through", () => {

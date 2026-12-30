@@ -2234,11 +2234,11 @@ onBeforeUnmount(() => {
 @media (min-width: 1024px) {
   .thread-composer-surface { box-shadow: none; }
   .thread-composer-surface:focus-within {
-    border-color: rgb(24 24 27 / 0.28);
+    border-color: var(--border-focus);
     box-shadow: none;
   }
   .dark .thread-composer-surface:focus-within {
-    border-color: rgb(255 255 255 / 0.26);
+    border-color: var(--border-focus);
   }
 }
 .thread-composer-error,

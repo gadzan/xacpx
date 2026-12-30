@@ -728,7 +728,7 @@ const overrideContextKey = computed(() => [
   padding: 0 0.5rem;
   color: var(--fg-subtle);
 }
-.inbox-search:focus-within { border-color: color-mix(in srgb, var(--accent) 58%, var(--hairline-strong)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent); }
+.inbox-search:focus-within { border-color: var(--border-focus); outline: none; box-shadow: none; }
 .inbox-search input { min-width: 0; flex: 1; border: 0; background: transparent; color: var(--fg); font: inherit; font-size: 0.75rem; outline: none; }
 .inbox-search input::-webkit-search-cancel-button { display: none; }
 .inbox-search-clear { display: grid; width: 1.5rem; height: 1.5rem; flex: none; place-items: center; border: 0; border-radius: 999px; background: transparent; color: var(--fg-subtle); cursor: pointer; }
@@ -791,7 +791,7 @@ const overrideContextKey = computed(() => [
 .inbox-open:hover { background: color-mix(in srgb, var(--accent) 9%, transparent); }
 .inbox-answer-form { display: flex; min-width: 0; flex: 1 1 11rem; gap: 0.375rem; }
 .inbox-answer-input { min-width: 0; flex: 1; height: 2.25rem; border: 1px solid var(--hairline-strong); border-radius: 0.5rem; background: var(--bg); color: var(--fg); padding: 0 0.5rem; font: inherit; font-size: 0.75rem; outline: none; }
-.inbox-answer-input:focus { border-color: color-mix(in srgb, var(--accent) 58%, var(--hairline-strong)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent); }
+.inbox-answer-input:focus { border-color: var(--border-focus); outline: none; box-shadow: none; }
 .inbox-answer-submit, .inbox-approve, .inbox-deny {
   display: inline-flex;
   min-height: 2rem;

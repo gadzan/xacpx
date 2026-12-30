@@ -525,7 +525,7 @@ defineExpose({ load, runProbe, save, restoreDefaults, effectiveRoute });
   font: inherit;
   font-size: 0.8125rem;
 }
-.auto-review-fields input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.auto-review-fields input:focus-visible { border-color: var(--border-focus); outline: none; box-shadow: none; }
 .auto-review-segmented { display: inline-flex; align-self: flex-start; border: 1px solid var(--hairline); border-radius: 0.5rem; overflow: hidden; background: var(--seg-track-bg); }
 .auto-review-segmented button {
   min-height: 2rem;

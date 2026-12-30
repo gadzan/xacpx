@@ -2104,8 +2104,9 @@ const overrideContextKey = computed(() => JSON.stringify({
 .thread-field input:focus,
 .thread-field select:focus,
 .thread-field textarea:focus {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
+  border-color: var(--border-focus);
+  outline: none;
+  box-shadow: none;
 }
 .thread-members-head {
   display: flex;

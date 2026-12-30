@@ -2255,7 +2255,7 @@ onBeforeUnmount(() => {
 .nw-field input::placeholder,
 .nw-field textarea::placeholder { color: var(--fg-muted); }
 .nw-field input:focus-visible,
-.nw-field textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.nw-field textarea:focus-visible { border-color: var(--border-focus); outline: none; box-shadow: none; }
 .nw-field input:disabled,
 .nw-field textarea:disabled { opacity: 0.55; cursor: default; }
 .nw-advanced-toggle {

@@ -396,8 +396,9 @@ async function add(): Promise<void> {
   transition: border-color 120ms ease, box-shadow 120ms ease;
 }
 .group-member-search:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: var(--border-focus);
+  outline: none;
+  box-shadow: none;
 }
 .group-member-search input {
   flex: 1;
@@ -555,7 +556,7 @@ async function add(): Promise<void> {
   font-size: 0.75rem;
   cursor: pointer;
 }
-.group-member-state-action:hover { border-color: var(--accent); }
+.group-member-state-action:hover { background: var(--fill-hover); border-color: var(--border-hover); }
 .group-member-field {
   display: grid;
   flex: none;

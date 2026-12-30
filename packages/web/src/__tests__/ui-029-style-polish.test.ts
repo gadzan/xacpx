@@ -28,8 +28,9 @@ describe("UI-029 P0-1: sidebar header is mark-only with no overlap surface", () 
 describe("UI-029 P0-2: text containers focus on a single soft 1px boundary", () => {
   it("sidebar search: 1px neutral border, no outline, no shadow ring, dark surface kept", () => {
     const sidebar = src("thread/ThreadSidebar.vue");
-    expect(sidebar).toContain("border-color: rgb(24 24 27 / 0.28);");
-    expect(sidebar).toContain("border-color: rgb(255 255 255 / 0.26);");
+    expect(sidebar).toContain("border-color: var(--border-focus);");
+    expect(sidebar).toContain("border-color: var(--border-focus);");
+    // UI-051 A: the 0.28/0.26 values now live once in style.css as --border-focus.
     const focusWithin = sidebar.match(/\.thread-sidebar-search:focus-within \{([^}]*)\}/)?.[1] ?? "";
     expect(focusWithin).toContain("outline: none;");
     expect(focusWithin).toContain("box-shadow: none;");
@@ -40,10 +41,10 @@ describe("UI-029 P0-2: text containers focus on a single soft 1px boundary", () 
   it("desktop composer: 1px neutral border instead of the 2px ink ring; mobile pill and beam untouched", () => {
     const s = src("components/ThreadComposer.vue");
     const focusWithin = s.match(/\.thread-composer-surface:focus-within \{([^}]*)\}/)?.[1] ?? "";
-    expect(focusWithin).toContain("border-color: rgb(24 24 27 / 0.28);");
+    expect(focusWithin).toContain("border-color: var(--border-focus);");
     expect(focusWithin).toContain("box-shadow: none;");
     expect(focusWithin).not.toContain("0 0 0 2px");
-    expect(s).toMatch(/\.dark \.thread-composer-surface:focus-within \{[^}]*border-color: rgb\(255 255 255 \/ 0\.26\);/);
+    expect(s).toMatch(/\.dark \.thread-composer-surface:focus-within \{[^}]*border-color: var\(--border-focus\);/);
     // C-3 mobile resting pill is byte-preserved.
     expect(s).toContain(".thread-composer-surface {\n    border-radius: 30px;");
     expect(s).toContain(".thread-composer-surface.is-mobile-resting {");
