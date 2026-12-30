@@ -9,7 +9,7 @@ import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "./plugin-ui";
 import PluginSlot from "./PluginSlot.vue";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 import { displayInstanceName, ensureInstanceNames } from "./instance-name";
-import { avatarForThread, threadAvatarMembers, threadSettings } from "../lib/bot-avatar-state";
+import { avatarForThread, resolveThreadBotIdentity, threadAvatarMembers, threadSettings } from "../lib/bot-avatar-state";
 import { botDisabled, setBotDisabled } from "../lib/bot-group-api";
 import { loadBotsViewMode, loadPinnedThreads, loadReadSequences, saveBotsViewMode, savePinnedThreads, saveReadSequences, threadPinKey, THREAD_BOTS_VIEW_STORAGE_KEY, THREAD_PINS_STORAGE_KEY, THREAD_READ_SEQUENCES_STORAGE_KEY, type SidebarBotViewMode } from "../lib/sidebar-prefs";
 import ThreadSidebarRow from "../components/ThreadSidebarRow.vue";
@@ -638,6 +638,15 @@ function threadEvents(instanceId: string, thread: Thread): ThreadEvent[] {
   return store.pane({ instanceId, threadId: thread.id })?.events ?? [];
 }
 
+/** TOPIC-008 SSOT: topic rows draw the parent Bot's avatar; group topics
+    *  keep the stack (Row gates on the parent kind). */
+function parentKindFor(instanceId: string, thread: Thread): string | undefined {
+  if (thread.kind !== "topic" || !thread.parentThreadId) return undefined;
+  return store.threadById?.(instanceId, thread.parentThreadId)?.kind;
+}
+function rowAvatarFor(instanceId: string, thread: Thread) {
+  return resolveThreadBotIdentity(thread, (id: string) => store.threadById?.(instanceId, id), threadEvents(instanceId, thread)).avatar;
+}
 function groupMembers(instanceId: string, thread: Thread): AvatarMember[] {
   const pane = store.pane({ instanceId, threadId: thread.id });
   return threadAvatarMembers(thread, pane?.members ?? [], pane?.events ?? []);
@@ -1176,7 +1185,8 @@ defineExpose({ refresh });
                   :pinned="isPinned(instanceId, entry.thread)"
                   :depth="entry.depth"
                   :kind-label="kindLabel(entry.thread.kind)"
-                  :avatar="avatarForThread(entry.thread, threadEvents(instanceId, entry.thread))"
+                  :avatar="rowAvatarFor(instanceId, entry.thread)"
+                  :parent-kind="parentKindFor(instanceId, entry.thread)"
                   :members="groupMembers(instanceId, entry.thread)"
                   :unread="unreadCount(instanceId, entry.thread)"
                   :needs-you="needsYouCount(instanceId, entry.thread)"
@@ -1237,7 +1247,8 @@ defineExpose({ refresh });
                     :pinned="isPinned(instanceId, entry.thread)"
                     :depth="entry.depth"
                     :kind-label="kindLabel(entry.thread.kind)"
-                    :avatar="avatarForThread(entry.thread, threadEvents(instanceId, entry.thread))"
+                    :avatar="rowAvatarFor(instanceId, entry.thread)"
+                    :parent-kind="parentKindFor(instanceId, entry.thread)"
                     :members="groupMembers(instanceId, entry.thread)"
                     :unread="0"
                     :needs-you="0"
@@ -1365,7 +1376,8 @@ defineExpose({ refresh });
                       :active="isActive(instanceId, thread)"
                       :pinned="isPinned(instanceId, thread)"
                       :kind-label="kindLabel(thread.kind)"
-                      :avatar="avatarForThread(thread, threadEvents(instanceId, thread))"
+                      :avatar="rowAvatarFor(instanceId, thread)"
+                    :parent-kind="parentKindFor(instanceId, thread)"
                       :members="groupMembers(instanceId, thread)"
                       :unread="unreadCount(instanceId, thread)"
                       :needs-you="needsYouCount(instanceId, thread)"
@@ -1425,7 +1437,8 @@ defineExpose({ refresh });
               :active="isActive(entry.instanceId, entry.thread)"
               :pinned="isPinned(entry.instanceId, entry.thread)"
               :kind-label="kindLabel(entry.thread.kind)"
-              :avatar="avatarForThread(entry.thread, threadEvents(entry.instanceId, entry.thread))"
+              :avatar="rowAvatarFor(entry.instanceId, entry.thread)"
+            :parent-kind="parentKindFor(entry.instanceId, entry.thread)"
               :members="groupMembers(entry.instanceId, entry.thread)"
               :unread="unreadCount(entry.instanceId, entry.thread)"
               :needs-you="needsYouCount(entry.instanceId, entry.thread)"

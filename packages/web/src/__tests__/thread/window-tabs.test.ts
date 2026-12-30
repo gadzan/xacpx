@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { defineComponent, h, nextTick, ref } from "vue";
-import { Bot, Hash, MessageSquare, Users } from "lucide-vue-next";
+import { Bot, MessageSquare, Users } from "lucide-vue-next";
 import WindowTabStrip from "../../components/WindowTabStrip.vue";
 import type { WindowTabItem } from "../../components/WindowTabStrip.vue";
 import {
@@ -285,7 +285,10 @@ describe("WindowTabStrip", () => {
 
     expect(tabs[0]!.findComponent(Bot).exists()).toBe(true);
     expect(tabs[1]!.findComponent(Users).exists()).toBe(true);
-    expect(tabs[2]!.findComponent(Hash).exists()).toBe(true);
+    // TOPIC-008: topic tabs are Bot tabs — the Hash glyph is retired and the
+    // tab identity stays the Bot (title) with the topic as subtitle.
+    expect(tabs[2]!.findComponent(Bot).exists()).toBe(true);
+    expect(tabs[2]!.get(".window-tab-label").text()).toBe("Topic");
     expect(tabs[3]!.findComponent(MessageSquare).exists()).toBe(true);
 
     expect(tabs[0]!.get(".window-tab-label").classes()).toContain("window-tab-label");

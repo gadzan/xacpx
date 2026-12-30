@@ -155,6 +155,11 @@ export interface MockHub {
   lastTurnId(threadId: string): string | undefined;
   /** PRED-008: drive one full running -> settled cycle so the host's phase watcher sees a real completion. */
   completeTurn(threadId: string): void;
+  /** TOPIC-008: seed dynamic topic state into the mock thread table so
+   *  plugin.topics.list / topic.create / rename / archive all move together. */
+  seedTopics(parentThreadId: string, topics: Array<{ threadId: string; title: string; archived?: boolean; revision?: number; autoTitlePending?: boolean; autoTitleUntitled?: boolean; activeTurnCount?: number; pendingApprovals?: number }>): void;
+  /** TOPIC-008: broadcast a thread.updated lifecycle frame (auto-name landed). */
+  emitTopicUpdated(threadId: string, title: string): void;
 }
 
 const NOW = "2026-12-04T00:00:00.000Z";
@@ -441,6 +446,43 @@ export const test = base.extend<{ hub: MockHub }>({
           thread.status = input.archived === true ? "archived" : "active";
           thread.revision += 1;
           return { thread };
+        }
+        case "plugin.topics.list": {
+          const parentThreadId = String(input.parentThreadId ?? "");
+          const includeArchived = input.includeArchived === true;
+          const rows = threads
+            .filter((thread) => thread.parentThreadId === parentThreadId)
+            .filter((thread) => includeArchived || thread.status !== "archived")
+            .map((thread) => {
+              const marker = (thread.policy as { autoTitle?: { pending?: unknown; untitled?: unknown } } | undefined)?.autoTitle;
+              return {
+                threadId: thread.id,
+                title: thread.title ?? thread.id,
+                archived: thread.status === "archived",
+                workspaceId: thread.workspaceId ?? "w1",
+                activeTurnCount: (workItems.get(thread.id) ?? []).length,
+                pendingApprovals: interactions.filter((entry) => entry.threadId === thread.id && entry.status === "open").length,
+                lastActiveAt: thread.updatedAt,
+                revision: thread.revision,
+                ...(marker?.pending === true ? { autoTitlePending: true } : {}),
+                ...(marker?.untitled === true ? { autoTitleUntitled: true } : {}),
+              };
+            });
+          return { topics: rows };
+        }
+        case "plugin.topic.create": {
+          const parent = find(input.parentThreadId);
+          const title = typeof input.title === "string" && input.title.trim() ? input.title.trim() : "Topic";
+          const untitled = !(typeof input.title === "string" && input.title.trim());
+          const thread = makeThread(`topic-${++nextNewThreadNumber}`, title, {
+            kind: "topic",
+            parentThreadId: parent.id,
+            workspaceId: parent.workspaceId,
+            ...(untitled ? { policy: { autoTitle: { pending: true, reservedRev: 1 } } as Thread["policy"] } : {}),
+          });
+          threads.push(thread);
+          events.set(thread.id, []);
+          return { thread, members: [] };
         }
         case "threads.delete":
           return { ok: true };
@@ -1286,6 +1328,43 @@ export const test = base.extend<{ hub: MockHub }>({
         plugin.enabled = enabled;
         plugin.revision += 1;
         const frame = { type: "plugin.changed", pluginId: id, enabled: plugin.enabled, revision: plugin.revision };
+        for (const socket of sockets) socket.send(JSON.stringify(frame));
+      },
+      seedTopics(parentThreadId, topicRows) {
+        for (const row of topicRows) {
+          const thread = makeThread(row.threadId, row.title, {
+            kind: "topic",
+            parentThreadId,
+            status: row.archived ? "archived" : "active",
+            revision: row.revision ?? 1,
+            ...(row.autoTitlePending || row.autoTitleUntitled
+              ? { policy: { autoTitle: { pending: row.autoTitlePending === true, untitled: row.autoTitleUntitled === true } } as unknown as Thread["policy"] }
+              : {}),
+          });
+          const existing = threads.findIndex((entry) => entry.id === thread.id);
+          if (existing >= 0) threads[existing] = thread;
+          else threads.push(thread);
+          if (!events.has(thread.id)) events.set(thread.id, []);
+          if (row.activeTurnCount) {
+            workItems.set(thread.id, Array.from({ length: row.activeTurnCount }, (_, index) => ({
+              id: `wi-${thread.id}-${index}`,
+              turnId: `turn-${thread.id}-${index}`,
+              memberId: "lead",
+              state: "running",
+            } as MockWorkItem)));
+          }
+        }
+      },
+      emitTopicUpdated(threadId, title) {
+        const thread = find(threadId);
+        thread.title = title;
+        thread.revision += 1;
+        const policy = { ...((thread.policy as Record<string, unknown> | undefined) ?? {}) };
+        delete (policy as { autoTitle?: unknown }).autoTitle;
+        thread.policy = policy as Thread["policy"];
+        const event = makeEvent(thread, "lifecycle", { action: "thread.updated", detail: { title, revision: thread.revision } });
+        events.get(thread.id)?.push(event);
+        const frame = { type: "thread.event", instanceId: LOCAL, threadId, seq: event.seq, event };
         for (const socket of sockets) socket.send(JSON.stringify(frame));
       },
       completeTurn(threadId) {

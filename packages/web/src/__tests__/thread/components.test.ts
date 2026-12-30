@@ -490,6 +490,7 @@ describe("ThreadPane", () => {
     const wrapper = mount(ThreadPane, { props: { scope, store, autoLoad: false } });
     await wrapper.get('[data-test="topic-switcher-trigger"]').trigger("click");
     await wrapper.get('[data-test="topic-new"]').trigger("click");
+    await wrapper.get('[data-test="topic-new-input"]').trigger("keydown", { key: "Enter" });
     await flushPromises();
 
     expect(fake.calls.find((entry) => entry.name === "plugin.topic.create")?.input).toEqual({
@@ -513,6 +514,7 @@ describe("ThreadPane", () => {
     const wrapper = mount(ThreadPane, { props: { scope, store, autoLoad: false } });
     await wrapper.get('[data-test="topic-switcher-trigger"]').trigger("click");
     await wrapper.get('[data-test="topic-new"]').trigger("click");
+    await wrapper.get('[data-test="topic-new-confirm"]').trigger("click");
     await flushPromises();
 
     expect(fake.calls.find((entry) => entry.name === "plugin.topic.create")?.routing).toEqual({ instanceId: "relay-parent" });

@@ -11,8 +11,15 @@ export const WINDOW_TABS_STORAGE_PREFIX = "xacpx.windowTabs.v1.";
 const STORAGE_VERSION = 1;
 const MAX_WINDOW_TABS = 32;
 
+export interface PersistedWindowTab extends ThreadScope {
+  /** Root Bot thread this tab belongs to (its stable identity). */
+  rootThreadId?: string;
+  /** Currently active topic inside this Bot tab, when the tab sits on a topic. */
+  activeTopicId?: string;
+}
+
 export interface PersistedWindowTabs {
-  tabs: ThreadScope[];
+  tabs: PersistedWindowTab[];
   activeKey: string | null;
 }
 
@@ -33,17 +40,26 @@ function tabKey(tab: ThreadScope): string {
   return `${tab.instanceId}:${tab.threadId}`;
 }
 
-function normalizeTab(raw: unknown): ThreadScope | null {
+function normalizeTab(raw: unknown): PersistedWindowTab | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const value = raw as Record<string, unknown>;
   const instanceId = typeof value.instanceId === "string" ? value.instanceId.trim() : "";
   const threadId = typeof value.threadId === "string" ? value.threadId.trim() : "";
   if (!instanceId || !threadId) return null;
-  return { instanceId, threadId };
+  const rootThreadId = typeof value.rootThreadId === "string" && value.rootThreadId.trim() ? value.rootThreadId.trim() : undefined;
+  const activeTopicId = typeof value.activeTopicId === "string" && value.activeTopicId.trim() && value.activeTopicId !== rootThreadId
+    ? value.activeTopicId.trim()
+    : undefined;
+  return {
+    instanceId,
+    threadId,
+    ...(rootThreadId ? { rootThreadId } : {}),
+    ...(activeTopicId ? { activeTopicId } : {}),
+  };
 }
 
 function cleanTabs(rawTabs: unknown, rawActiveKey: unknown): PersistedWindowTabs {
-  const tabs: ThreadScope[] = [];
+  const tabs: PersistedWindowTab[] = [];
   const seen = new Set<string>();
   if (Array.isArray(rawTabs)) {
     for (const raw of rawTabs) {
@@ -92,7 +108,7 @@ export function readWindowTabs(account: string | null): PersistedWindowTabs {
 
 export function writeWindowTabs(
   account: string | null,
-  tabs: readonly ThreadScope[],
+  tabs: readonly PersistedWindowTab[],
   activeKey: string | null,
 ): void {
   const key = storageKey(account);

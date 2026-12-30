@@ -51,6 +51,9 @@ const emit = defineEmits<{
   workbench: [action: MobileWorkbenchAction];
   conversation: [action: MobileConversationAction];
   open: [scope: ThreadScope];
+  "open-new-tab": [scope: ThreadScope];
+  "created-untitled": [scope: ThreadScope];
+  "archived-current": [scope: ThreadScope];
 }>();
 
 const locale = computed(() => resolveThreadLocale(props.locale));
@@ -214,10 +217,10 @@ function openScope(scope: ThreadScope): void {
     <div class="session-details">
       <section class="details-card details-summary" data-test="mobile-session-usage-card" :aria-label="zh ? '会话概览' : 'Conversation overview'">
         <div class="details-identity">
-          <button v-if="kind === 'direct'" type="button" class="details-avatar-button" data-test="mobile-session-avatar" :aria-label="zh ? '查看伙伴头像' : 'View Bot avatar'" @click="avatarPreviewOpen = true">
+          <button v-if="kind === 'direct' || (kind === 'topic' && !groupTopic)" type="button" class="details-avatar-button" data-test="mobile-session-avatar" :aria-label="zh ? '查看伙伴头像' : 'View Bot avatar'" @click="avatarPreviewOpen = true">
             <BotAvatar :avatar="avatar" :driver="driver" :name="title" :size="44" static />
           </button>
-          <GroupAvatarStack v-else-if="kind === 'group' || kind === 'topic'" :bots="members" :name="title" :size="44" :total-count="members.length" :disabled-count="members.filter((member) => member.enabled === false).length" decorative />
+          <GroupAvatarStack v-else-if="kind === 'group' || (kind === 'topic' && groupTopic)" :bots="members" :name="title" :size="44" :total-count="members.length" :disabled-count="members.filter((member) => member.enabled === false).length" decorative />
           <AgentIcon v-else :driver="driver" :size="32" />
           <div class="details-identity-text">
             <div class="details-title-line">
@@ -285,7 +288,7 @@ function openScope(scope: ThreadScope): void {
         <div class="details-card">
           <div v-if="group.id === 'conversation' && kind !== 'session'" class="details-topics">
             <PluginSlot name="thread.topics" :context="{ ...context, store, locale, openScope }">
-              <TopicSwitcher :store="store" :scope="scope" :thread="thread" :locale="locale" @open="openScope" />
+              <TopicSwitcher :store="store" :scope="scope" :thread="thread" :locale="locale" @open="openScope" @open-new-tab="emit('open-new-tab', $event)" @created-untitled="emit('created-untitled', $event)" @archived-current="emit('archived-current', $event)" />
             </PluginSlot>
           </div>
           <button v-for="row in group.rows" :key="row.testId" type="button" class="details-action" :class="{ 'is-danger': row.danger }" :data-test="row.testId" @click="row.run">

@@ -11,6 +11,10 @@ export interface TopicSummary {
   pendingApprovals: number;
   lastActiveAt: string;
   latestTurnState?: string;
+  /** PR-1 (TOPIC-004) additive fields: CAS revision + auto-title state. */
+  revision?: number;
+  autoTitlePending?: boolean;
+  autoTitleUntitled?: boolean;
 }
 
 export interface TopicImpact {
@@ -230,6 +234,9 @@ export function normalizeTopicSummaryList(value: unknown): TopicSummary[] {
       pendingApprovals: count(topic.pendingApprovals),
       lastActiveAt: typeof topic.lastActiveAt === "string" ? topic.lastActiveAt : "",
       ...(typeof topic.latestTurnState === "string" ? { latestTurnState: topic.latestTurnState } : {}),
+      ...(typeof topic.revision === "number" && Number.isFinite(topic.revision) ? { revision: topic.revision } : {}),
+      ...(topic.autoTitlePending === true ? { autoTitlePending: true } : {}),
+      ...(topic.autoTitleUntitled === true ? { autoTitleUntitled: true } : {}),
     }];
   });
 }
@@ -369,9 +376,14 @@ export async function createTopic(
   scope: { instanceId: string; threadId: string },
   options: Record<string, unknown> = {},
 ): Promise<Thread> {
+  // An empty/whitespace title must be omitted entirely: the backend falls
+  // back to the auto-title pending marker instead of a literal title (PR-1).
+  const { title, ...rest } = options;
+  const cleanTitle = typeof title === "string" && title.trim() ? title.trim() : undefined;
   const result = record(await store.rpc<unknown>("plugin.topic.create", {
     parentThreadId: scope.threadId,
-    ...options,
+    ...rest,
+    ...(cleanTitle ? { title: cleanTitle } : {}),
   }, { instanceId: scope.instanceId }));
   const thread = result.thread as Thread | undefined;
   if (!thread || typeof thread.id !== "string") throw new Error("topic create returned no thread");

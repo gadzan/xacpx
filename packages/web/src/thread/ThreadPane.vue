@@ -39,7 +39,7 @@ import { toSendAttachment } from "../lib/attachments";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 import { buildExportFilename, formatThreadMarkdown } from "./export-markdown";
 import { displayInstanceName } from "./instance-name";
-import { avatarForThread, rememberThreadAvatar, threadAvatarMembers } from "../lib/bot-avatar-state";
+import { avatarForThread, rememberThreadAvatar, resolveThreadBotIdentity, threadAvatarMembers } from "../lib/bot-avatar-state";
 import { botDisabled, groupDescription } from "../lib/bot-group-api";
 import type { AvatarMember } from "../components/GroupAvatarStack.vue";
 import type { CompletionMember, CompletionPeer } from "../lib/completion-registry";
@@ -83,6 +83,9 @@ const emit = defineEmits<{
   "close-mobile-details": [];
   "mobile-workbench": [action: MobileWorkbenchAction];
   open: [scope: ThreadScope];
+  "open-new-tab": [scope: ThreadScope];
+  "created-untitled": [scope: ThreadScope];
+  "archived-current": [scope: ThreadScope];
   removed: [scope: ThreadScope];
   split: [scope: ThreadScope];
   deleted: [scope: ThreadScope];
@@ -315,6 +318,12 @@ const groupLike = computed(() => {
   if (parentThread.value) return parentThread.value.kind === "group";
   return true;
 });
+/** TOPIC-008 SSOT: a topic draws its parent Bot's avatar across header,
+ *  empty state and mobile surfaces. Group topics keep their stack. */
+function inheritedAvatarFor(thread: import("@ganglion/xacpx-relay-protocol").Thread | null | undefined, events: readonly import("@ganglion/xacpx-relay-protocol").ThreadEvent[] = []): ReturnType<typeof avatarForThread> {
+  if (!thread) return undefined;
+  return resolveThreadBotIdentity(thread, (id: string) => store.threadById?.(props.scope.instanceId, id), events).avatar;
+}
 const parentResolved = computed(() => kind.value !== "topic"
   || !pane.value?.thread?.parentThreadId
   || parentThread.value !== null);
@@ -1577,7 +1586,7 @@ function botRemoved(): void {
       :store="store"
       :thread="pane?.thread ?? null"
       :adapter="adapter"
-      :avatar="pane?.thread ? avatarForThread(pane.thread, pane.events) : undefined"
+      :avatar="pane?.thread ? inheritedAvatarFor(pane.thread, pane.events) : undefined"
       :driver="store.driverFor(scope)"
       :members="avatarMembers"
       :execution-label="executionLabel"
@@ -1597,6 +1606,9 @@ function botRemoved(): void {
       @clear="openImpact('clear')"
       @delete="openImpact('delete')"
       @open="emit('open', $event)"
+      @open-new-tab="emit('open-new-tab', $event)"
+      @created-untitled="emit('created-untitled', $event)"
+      @archived-current="emit('archived-current', $event)"
       @members="openGroupView('members')"
       @policy="openGroupView('policy')"
       @persona="togglePersona"
@@ -1615,7 +1627,7 @@ function botRemoved(): void {
       :thread="pane?.thread ?? null"
       :adapter="adapter"
       :driver="store.driverFor(scope)"
-      :avatar="pane?.thread ? avatarForThread(pane.thread, pane.events) : undefined"
+      :avatar="pane?.thread ? inheritedAvatarFor(pane.thread, pane.events) : undefined"
       :description="currentGroupDescription"
       :members="avatarMembers"
       :usage="usage"
@@ -1629,6 +1641,9 @@ function botRemoved(): void {
       @conversation="openMobileConversationAction"
       @workbench="(action) => leaveMobileDetails(() => emit('mobile-workbench', action))"
       @open="(target) => leaveMobileDetails(() => emit('open', target))"
+      @open-new-tab="(target) => leaveMobileDetails(() => emit('open-new-tab', target))"
+      @created-untitled="(target) => leaveMobileDetails(() => emit('created-untitled', target))"
+      @archived-current="(target) => leaveMobileDetails(() => emit('archived-current', target))"
     />
 
     <p v-if="mobileChrome && switchError" class="thread-pane-error mobile-switch-error" role="alert" data-test="thread-switch-error">

@@ -4,7 +4,7 @@ import { Check, Search, SearchX } from "lucide-vue-next";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadScope, ThreadEngine } from "../thread/store";
 import { scopeKey } from "../thread/store";
-import { avatarForThread, threadAvatarMembers, threadSettings, type ThreadMemberAvatar } from "../lib/bot-avatar-state";
+import { resolveThreadBotIdentity, threadAvatarMembers, threadSettings, type ThreadMemberAvatar } from "../lib/bot-avatar-state";
 import { botDisabled } from "../lib/bot-group-api";
 import type { BotAvatarConfig } from "../lib/bot-avatar/types";
 import AgentIcon from "./AgentIcon.vue";
@@ -62,7 +62,11 @@ function buildRow(
   const settings = thread ? threadSettings(thread, events) : {};
   const kind = thread?.kind ?? fallback.kind;
   const direct = kind === "direct";
-  const group = kind === "group" || kind === "topic";
+  const parentThread = kind === "topic" && thread?.parentThreadId
+    ? props.store.threadById?.(scope.instanceId, thread.parentThreadId)
+    : undefined;
+  const botTopic = kind === "topic" && parentThread?.kind === "direct";
+  const group = kind === "group" || (kind === "topic" && !botTopic);
   const persona = direct ? textSetting(settings, "persona") : "";
   const members = group && thread ? threadAvatarMembers(thread, loadedPane?.members ?? [], events) : [];
   const memberNames = memberSummary(members);
@@ -83,11 +87,11 @@ function buildRow(
   return {
     scope,
     title,
-    icon: direct ? "bot" : group ? "group" : "session",
+    icon: direct || botTopic ? "bot" : group ? "group" : "session",
     driver: thread?.executionDriver ?? fallback.driver,
     subtitle,
     disabled: direct && thread ? botDisabled(thread, events) : false,
-    avatar: direct && thread ? avatarForThread(thread, events) : undefined,
+    avatar: (direct || botTopic) && thread ? resolveThreadBotIdentity(thread, (id: string) => props.store.threadById?.(scope.instanceId, id), events).avatar : undefined,
     members,
     search,
   };

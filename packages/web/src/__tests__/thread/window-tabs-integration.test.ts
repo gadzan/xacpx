@@ -373,8 +373,9 @@ describe("WorkbenchShell window tabs integration", () => {
     const strip = wrapper.findComponent(WindowTabStrip);
     strip.vm.$emit("reorder", { from: 1, to: 0 });
     await flushPromises();
+    // TOPIC-008: each tab also records its root Bot thread id.
     expect(readWindowTabs("local")).toEqual({
-      tabs: [{ instanceId: "i1", threadId: "t2" }, { instanceId: "i1", threadId: "t1" }],
+      tabs: [{ instanceId: "i1", threadId: "t2", rootThreadId: "t2" }, { instanceId: "i1", threadId: "t1" }],
       activeKey: "i1:t2",
     });
     wrapper.unmount();
@@ -412,7 +413,7 @@ describe("WorkbenchShell window tabs integration", () => {
 
     wrapper.findComponent(ThreadSidebar).vm.$emit("open", { scope: { instanceId: "i1", threadId: "t1" }, split: false });
     await flushPromises();
-    expect(readWindowTabs("relay:alice").tabs).toEqual([{ instanceId: "i1", threadId: "t1" }]);
+    expect(readWindowTabs("relay:alice").tabs).toEqual([{ instanceId: "i1", threadId: "t1", rootThreadId: "t1" }]);
     expect(readWindowTabs("local").tabs.map((scope) => scope.threadId)).toEqual(["t2", "t1"]);
 
     second.store.setRecentNamespace(null);

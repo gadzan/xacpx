@@ -34,6 +34,9 @@ const props = defineProps<{
   locale?: ThreadLocale | string;
   /** `grid` renders a compact Bot/Group tile instead of a list row. */
   layout?: "list" | "grid";
+  /** Parent kind for topic rows (TOPIC-008): "direct" draws the parent Bot
+   *  avatar, "group" keeps the stack. Absent = legacy stack behaviour. */
+  parentKind?: string;
   /** One-line persona preview; ignored when the row is running or in grid layout. */
   subtitle?: string;
 }>();
@@ -304,7 +307,7 @@ const actionsKey = computed(() => [
       @keydown="onContextKeydown"
     >
       <span class="thread-row-grid-avatar">
-        <BotAvatar v-if="thread.kind === 'direct'" :avatar="avatar" :driver="driver" :name="thread.title || thread.profileId" :size="32" static />
+        <BotAvatar v-if="thread.kind === 'direct' || (thread.kind === 'topic' && parentKind === 'direct')" :avatar="avatar" :driver="driver" :name="thread.title || thread.profileId" :size="32" static />
         <GroupAvatarStack v-else :bots="members ?? []" :size="32" :name="thread.title || kindLabel" :total-count="members?.length ?? 0" :disabled-count="disabledMembers" decorative />
       </span>
       <input
@@ -323,10 +326,10 @@ const actionsKey = computed(() => [
     </button>
 
     <button v-else type="button" class="thread-row-main" @click="emit('open', false)" @keydown="onContextKeydown">
-      <span v-if="thread.kind === 'direct'" class="thread-row-avatar">
+      <span v-if="thread.kind === 'direct' || (thread.kind === 'topic' && parentKind === 'direct')" class="thread-row-avatar">
         <BotAvatar :avatar="avatar" :driver="driver" :name="thread.title || thread.profileId" :size="32" static />
       </span>
-      <span v-else-if="thread.kind === 'group' || thread.kind === 'topic'" class="thread-row-avatar">
+      <span v-else-if="thread.kind === 'group' || (thread.kind === 'topic' && parentKind !== 'direct')" class="thread-row-avatar">
         <GroupAvatarStack :bots="members ?? []" :size="32" :name="thread.title || kindLabel" :total-count="members?.length ?? 0" :disabled-count="disabledMembers" decorative />
       </span>
       <span v-else class="thread-row-avatar thread-row-session-glyph" aria-hidden="true">
