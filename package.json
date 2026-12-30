@@ -66,7 +66,7 @@
     "build:relay-web": "bun run build:web",
     "test:web": "bun run --cwd packages/web test",
     "test:acceptance:bot-group-beta": "bun test tests/acceptance/bot-group-beta-pr8.test.ts",
-    "build:packages": "bun run build && bun run build:channel-yuanbao && bun run build:channel-feishu && bun run build:channel-discord && bun run build:channel-weixin && bun run build:relay && bun run build:channel-relay && bun run build:channel-web",
+    "build:packages": "node ./scripts/build-packages.mjs",
     "verify:publish": "bun run build:packages && node ./scripts/verify-publish.mjs",
     "publish:xacpx": "bun publish --cwd .",
     "publish:channel-feishu": "bun publish --cwd packages/channel-feishu --access public",
