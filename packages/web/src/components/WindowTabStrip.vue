@@ -695,12 +695,12 @@ defineExpose({ focusTab });
 .window-tab.is-active::before {
   left: -10px;
   background:
-    radial-gradient(circle at 0 0, transparent 8.5px, var(--tab-active-border) 9px, var(--tab-active-border) 9.5px, var(--tab-active-bg) 10px);
+    radial-gradient(circle at 0 0, transparent 8.75px, var(--tab-active-border) 9px, var(--tab-active-border) 9.75px, var(--tab-active-bg) 10px);
 }
 .window-tab.is-active::after {
   right: -10px;
   background:
-    radial-gradient(circle at 100% 0, transparent 8.5px, var(--tab-active-border) 9px, var(--tab-active-border) 9.5px, var(--tab-active-bg) 10px);
+    radial-gradient(circle at 100% 0, transparent 8.75px, var(--tab-active-border) 9px, var(--tab-active-border) 9.75px, var(--tab-active-bg) 10px);
 }
 .window-tab.is-dragging {
   opacity: 0.45;

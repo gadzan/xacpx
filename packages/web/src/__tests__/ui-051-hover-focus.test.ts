@@ -131,7 +131,7 @@ describe("UI-051 C: fillet cells tuck the full 10px (no straight leg)", () => {
     const code = s.replace(/\/\* UI-045 A \+ UI-051 C:[\s\S]*?\*\//, "");
     expect(code).not.toContain("calc(-10px - 1px)");
     // Concentric double gradient and coarse geometry survive untouched.
-    expect(s).toContain("transparent 8.5px, var(--tab-active-border) 9px, var(--tab-active-border) 9.5px, var(--tab-active-bg) 10px");
+    expect(s).toContain("transparent 8.75px, var(--tab-active-border) 9px, var(--tab-active-border) 9.75px, var(--tab-active-bg) 10px");
     expect(s).toMatch(/\.window-tab\.is-active \{\s*height: 2\.5rem;/);
   });
 });
