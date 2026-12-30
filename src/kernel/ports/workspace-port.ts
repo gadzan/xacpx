@@ -1,6 +1,15 @@
-import { basename, isAbsolute, relative, resolve } from "node:path";
+import { RpcError } from "@ganglion/xacpx-relay-protocol";
 
 import type { ConfigStore } from "../../config/config-store";
+import {
+  isDedicatedWorkspaceTarget,
+  normalizeWorkspaceCwd,
+  sameWorkspaceCwd,
+  validateWorkspaceDirectory,
+  type WorkspaceDirectoryStatFn,
+  type WorkspaceDirectoryValidator,
+  type WorkspacePathPlatform,
+} from "../workspace-paths";
 import type { WorkspaceRef } from "./workspace-fs";
 import type { WorkspaceRecord, WorkspacesPluginOptions } from "../plugins/workspaces-plugin";
 
@@ -26,6 +35,12 @@ export interface WorkspacePortOptions {
   sync?: WorkspacePortSync;
   /** Live private records. They stay resolvable by id but never enter the public catalog. */
   dedicated?: () => readonly WorkspaceRecord[];
+  /** Path platform override (tests); defaults to the current machine. */
+  platform?: WorkspacePathPlatform;
+  /** Test seam for directory existence checks; production defaults to fs.stat. */
+  stat?: WorkspaceDirectoryStatFn;
+  /** Test seam replacing directory validation entirely; production defaults to fs.stat. */
+  validateDirectory?: WorkspaceDirectoryValidator;
 }
 
 export interface WorkspacePort {
@@ -38,19 +53,19 @@ export interface WorkspacePort {
   defaultWorkspace(): WorkspaceSeed;
 }
 
-function inside(root: string, path: string): boolean {
-  const rel = relative(resolve(root), resolve(path));
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-}
-
-function sameWorkspace(left: WorkspaceRecord, right: WorkspaceRecord): boolean {
+function sameWorkspace(
+  left: WorkspaceRecord,
+  right: WorkspaceRecord,
+  platform: WorkspacePathPlatform,
+): boolean {
   return left.id === right.id
     || left.name === right.name
-    || left.cwd === right.cwd;
+    || sameWorkspaceCwd(left.cwd, right.cwd, platform);
 }
 
 /** Real workspace catalog shared by the workspace, files, and channel ports. */
 export function createWorkspacePort(input: WorkspacePortOptions): WorkspacePort {
+  const platform = input.platform ?? process.platform;
   const registered: WorkspaceRecord[] = (input.initial ?? []).map((workspace) => ({
     id: workspace.name,
     name: workspace.name,
@@ -62,7 +77,7 @@ export function createWorkspacePort(input: WorkspacePortOptions): WorkspacePort 
     ...record,
     kind: "dedicated",
   }));
-  const isDedicated = (record: WorkspaceRecord): boolean => dedicated().some((entry) => sameWorkspace(record, entry));
+  const isDedicated = (record: WorkspaceRecord): boolean => dedicated().some((entry) => sameWorkspace(record, entry, platform));
   const publicRecords = (): WorkspaceRecord[] => registered.filter((record) => !isDedicated(record));
   const allRecords = (): WorkspaceRecord[] => [...publicRecords(), ...dedicated()];
   const find = (workspaceId: string): WorkspaceRecord | undefined =>
@@ -84,28 +99,38 @@ export function createWorkspacePort(input: WorkspacePortOptions): WorkspacePort 
   const options: WorkspacesPluginOptions = {
     localInstanceId: input.localInstanceId,
     ...(input.dedicatedRoot ? { dedicatedRoot: input.dedicatedRoot } : {}),
+    ...(input.platform ? { platform: input.platform } : {}),
+    ...(input.stat ? { stat: input.stat } : {}),
+    ...(input.validateDirectory ? { validateDirectory: input.validateDirectory } : {}),
     list: () => publicRecords().map((record) => ({ ...record })),
     listAll: () => allRecords().map((record) => ({ ...record })),
     create: (value) => serialize(async () => {
-      if (input.dedicatedRoot && (
-        inside(input.dedicatedRoot, value.cwd)
-        || (
-          (value.name.startsWith("bot-") || basename(resolve(value.cwd)).startsWith("bot-"))
-          && inside(
-            resolve(input.dedicatedRoot, "../../../plugins/plugin-bot-lifecycle/workspaces"),
-            value.cwd,
-          )
-        )
-      )) {
-        throw new Error("dedicated-workspace-restricted");
+      const cwd = normalizeWorkspaceCwd(value.cwd, platform);
+      if (input.dedicatedRoot && isDedicatedWorkspaceTarget(input.dedicatedRoot, cwd, value.name, platform)) {
+        throw new RpcError("dedicated-workspace-restricted", "Bot-private workspaces are allocated by Bot lifecycle only");
       }
+      const dedicatedRecords = dedicated();
+      const dedicatedHit = dedicatedRecords.find((record) =>
+        record.name === value.name || sameWorkspaceCwd(record.cwd, cwd, platform));
+      if (dedicatedHit) {
+        if (dedicatedHit.name === value.name) {
+          throw new RpcError("dedicated-workspace-restricted", `workspace name is reserved by its owning Bot: ${value.name}`);
+        }
+        throw new RpcError("dedicated-workspace-restricted", `workspace is private to its owning Bot: ${dedicatedHit.id ?? dedicatedHit.name}`);
+      }
+      const sameDirectory = publicRecords().find((record) => sameWorkspaceCwd(record.cwd, cwd, platform));
+      if (sameDirectory) return { ...sameDirectory };
       if (allRecords().some((record) => record.name === value.name)) {
-        throw new Error(`workspace already exists: ${value.name}`);
+        throw new RpcError("workspace-conflict", `workspace already exists: ${value.name}`);
       }
-      await input.store?.upsertWorkspace(value.name, value.cwd);
-      const record: WorkspaceRecord = { id: value.name, name: value.name, cwd: value.cwd, kind: "registered" };
+      await validateWorkspaceDirectory(cwd, {
+        ...(input.stat ? { stat: input.stat } : {}),
+        ...(input.validateDirectory ? { validateDirectory: input.validateDirectory } : {}),
+      });
+      await input.store?.upsertWorkspace(value.name, cwd);
+      const record: WorkspaceRecord = { id: value.name, name: value.name, cwd, kind: "registered" };
       registered.push(record);
-      input.sync?.create({ name: value.name, cwd: value.cwd });
+      input.sync?.create({ name: value.name, cwd });
       return { ...record };
     }),
     remove: (workspaceId) => serialize(async () => {

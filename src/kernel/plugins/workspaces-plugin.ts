@@ -1,9 +1,22 @@
-import { basename, isAbsolute, relative, resolve } from "node:path";
-
 import { CORE_RPCS, RpcError, type Workspace } from "@ganglion/xacpx-relay-protocol";
 
 import type { KernelPlugin } from "./shared.js";
 import { assertLocalInstance, resolveLocalInstance } from "./shared.js";
+import {
+  isDedicatedWorkspaceTarget,
+  normalizeWorkspaceCwd,
+  sameWorkspaceCwd,
+  validateWorkspaceDirectory,
+  type WorkspaceDirectoryStatFn,
+  type WorkspaceDirectoryValidator,
+  type WorkspacePathPlatform,
+} from "../workspace-paths.js";
+
+export {
+  insideWorkspaceRoot,
+  normalizeWorkspaceCwd,
+  sameWorkspaceCwd,
+} from "../workspace-paths.js";
 
 export interface WorkspaceRecord {
   id?: string;
@@ -25,6 +38,12 @@ export interface WorkspacesPluginOptions {
   getInstanceId?: () => string | undefined;
   /** Public creation may never place a workspace inside this Bot-private root. */
   dedicatedRoot?: string;
+  /** Path platform override (tests); defaults to the current machine. */
+  platform?: WorkspacePathPlatform;
+  /** Test seam for directory existence checks; production defaults to fs.stat. */
+  stat?: WorkspaceDirectoryStatFn;
+  /** Test seam replacing directory validation entirely; production defaults to fs.stat. */
+  validateDirectory?: WorkspaceDirectoryValidator;
   list: (input: { executionInstanceId?: string }) => WorkspaceRecord[] | Promise<WorkspaceRecord[]>;
   /** Includes Bot-private records so public mutations can reject them explicitly. */
   listAll?: (input: { executionInstanceId?: string }) => WorkspaceRecord[] | Promise<WorkspaceRecord[]>;
@@ -34,11 +53,6 @@ export interface WorkspacesPluginOptions {
 }
 
 const EPOCH = new Date(0).toISOString();
-
-function inside(root: string, path: string): boolean {
-  const rel = relative(resolve(root), resolve(path));
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-}
 
 function project(record: WorkspaceRecord, localInstanceId?: string): Workspace {
   return {
@@ -93,27 +107,34 @@ export const workspacesPlugin: KernelPlugin<WorkspacesPluginOptions> = (ctx, opt
 
     if (input.action === "create") {
       if (!options.create) throw new RpcError("unsupported", "workspace creation is unavailable");
-      if (options.dedicatedRoot && (
-        inside(options.dedicatedRoot, input.cwd)
-        || (
-          (input.name.startsWith("bot-") || basename(resolve(input.cwd)).startsWith("bot-"))
-          && inside(
-            resolve(options.dedicatedRoot, "../../../plugins/plugin-bot-lifecycle/workspaces"),
-            input.cwd,
-          )
-        )
-      )) {
+      const platform = options.platform ?? process.platform;
+      const normalizedCwd = normalizeWorkspaceCwd(input.cwd, platform);
+      if (options.dedicatedRoot && isDedicatedWorkspaceTarget(options.dedicatedRoot, normalizedCwd, input.name, platform)) {
         throw new RpcError("dedicated-workspace-restricted", "Bot-private workspaces are allocated by Bot lifecycle only");
       }
       const records = await list(input.executionInstanceId, true);
-      const collision = records.find((record) => record.name === input.name);
-      if (collision) {
-        if (collision.kind === "dedicated") {
+      const dedicatedHit = records.find((record) => record.kind === "dedicated"
+        && (record.name === input.name || sameWorkspaceCwd(record.cwd, normalizedCwd, platform)));
+      if (dedicatedHit) {
+        if (dedicatedHit.name === input.name) {
           throw new RpcError("dedicated-workspace-restricted", `workspace name is reserved by its owning Bot: ${input.name}`);
         }
+        throw new RpcError("dedicated-workspace-restricted", `workspace is private to its owning Bot: ${dedicatedHit.id ?? dedicatedHit.name}`);
+      }
+      const sameDirectory = records.find((record) => record.kind !== "dedicated"
+        && sameWorkspaceCwd(record.cwd, normalizedCwd, platform));
+      if (sameDirectory) {
+        return { workspace: project(sameDirectory, resolveLocalInstance(options)) };
+      }
+      const collision = records.find((record) => record.name === input.name);
+      if (collision) {
         throw new RpcError("workspace-conflict", `workspace already exists: ${input.name}`);
       }
-      return { workspace: project(await options.create({ name: input.name, cwd: input.cwd }), resolveLocalInstance(options)) };
+      await validateWorkspaceDirectory(normalizedCwd, {
+        ...(options.stat ? { stat: options.stat } : {}),
+        ...(options.validateDirectory ? { validateDirectory: options.validateDirectory } : {}),
+      });
+      return { workspace: project(await options.create({ name: input.name, cwd: normalizedCwd }), resolveLocalInstance(options)) };
     }
 
     const records = await list(input.executionInstanceId, true);
