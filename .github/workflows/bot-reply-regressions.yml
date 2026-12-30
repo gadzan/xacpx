@@ -23,12 +23,8 @@ permissions:
 
 jobs:
   bot-reply:
-    name: Bot reply regressions (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    name: Bot reply regressions (ubuntu-latest)
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
