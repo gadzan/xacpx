@@ -5,7 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <title>XACPX Workbench</title>
     <!-- Browser chrome colour = page --c-bg. stores/theme.ts rewrites both tags to the
-         resolved theme when the user picks one explicitly (relay-theme). -->
+         resolved theme; relay-theme stores "system" | "dark" | "light" (missing or
+         "system" follows prefers-color-scheme, resolved before first paint below). -->
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#FAFAFB" />
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0E0F12" />
     <meta name="description" content="Local-first AI coding workbench for multiple agents and machines." />

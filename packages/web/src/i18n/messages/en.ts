@@ -166,6 +166,7 @@ export default {
   settings: {
     title: "Settings",
     appearance: "Appearance",
+    system: "System",
     dark: "Dark",
     light: "Light",
     language: "Language",

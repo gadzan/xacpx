@@ -6,6 +6,7 @@ import InviteView from "../../views/InviteView.vue";
 import LoginView from "../../views/LoginView.vue";
 import SettingsView from "../../views/SettingsView.vue";
 import { useAuthStore } from "../../stores/auth";
+import { useThemeStore } from "../../stores/theme";
 import { useThreadStore } from "../../thread/store";
 import { deferred } from "./helpers";
 
@@ -285,6 +286,42 @@ describe("SettingsView", () => {
 
     await flushPromises();
     expect(wrapper.get('[data-test="instance-settings"]').text()).toContain("studio");
+  });
+
+  it("offers system, dark and light theme choices with pressed state and persistence", async () => {
+    localStorage.removeItem("relay-theme");
+    const { wrapper } = await mountSettings();
+    await flushPromises();
+    const theme = useThemeStore();
+    const system = wrapper.get('[data-test="theme-system"]');
+    const dark = wrapper.get('[data-test="theme-dark"]');
+    const light = wrapper.get('[data-test="theme-light"]');
+    expect(system.text()).toBe("System");
+    expect(dark.text()).toBe("Dark");
+    expect(light.text()).toBe("Light");
+    expect(system.attributes("aria-pressed")).toBe("true");
+    expect(dark.attributes("aria-pressed")).toBe("false");
+    expect(light.attributes("aria-pressed")).toBe("false");
+
+    await dark.trigger("click");
+    expect(theme.preference).toBe("dark");
+    expect(localStorage.getItem("relay-theme")).toBe("dark");
+    expect(dark.attributes("aria-pressed")).toBe("true");
+    expect(system.attributes("aria-pressed")).toBe("false");
+    expect(light.attributes("aria-pressed")).toBe("false");
+
+    await light.trigger("click");
+    expect(theme.preference).toBe("light");
+    expect(localStorage.getItem("relay-theme")).toBe("light");
+    expect(light.attributes("aria-pressed")).toBe("true");
+    expect(dark.attributes("aria-pressed")).toBe("false");
+
+    await system.trigger("click");
+    expect(theme.preference).toBe("system");
+    expect(localStorage.getItem("relay-theme")).toBe("system");
+    expect(system.attributes("aria-pressed")).toBe("true");
+    expect(document.documentElement.classList.contains("dark")).toBe(theme.mode === "dark");
+    localStorage.removeItem("relay-theme");
   });
 
   it("reports a version failure, retries in place, and drops a stale answer", async () => {

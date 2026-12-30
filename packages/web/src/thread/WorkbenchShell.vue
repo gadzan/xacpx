@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, useSlots, watch } from "vue";
+import { getActivePinia } from "pinia";
 import { ArrowLeft, Blocks, CalendarClock, FolderTree, Inbox, Keyboard, Languages, Monitor, Moon, MoreHorizontal, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, RefreshCw, Search, ServerCog, Settings, Sun, TerminalSquare, UsersRound, WifiOff, X } from "lucide-vue-next";
 import type { ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadScope, ThreadEngine } from "./store";
@@ -7,6 +8,7 @@ import { scopeKey, useThreadStore } from "./store";
 import { useIsMobile } from "../lib/use-dropdown";
 import { useAuthStore } from "../stores/auth";
 import { useRuntimeStore } from "../stores/runtime";
+import { useThemeStore } from "../stores/theme";
 import LoginView from "../views/LoginView.vue";
 import ThreadPane from "./ThreadPane.vue";
 import ThreadSidebar from "./ThreadSidebar.vue";
@@ -180,7 +182,13 @@ function syncGlobalLocale(next: ThreadLocale): void {
   if (typeof document !== "undefined") document.documentElement.lang = next;
 }
 syncGlobalLocale(activeLocale.value);
-const dark = ref(typeof document === "undefined" ? true : document.documentElement.classList.contains("dark"));
+// Standalone component mounts in tests may run without Pinia; the real app
+// always has an active Pinia and resolves the shared theme store.
+const theme = getActivePinia() ? useThemeStore() : null;
+const dark = ref(theme ? theme.mode === "dark" : (typeof document === "undefined" ? true : document.documentElement.classList.contains("dark")));
+if (theme) {
+  watch(() => theme.mode, (mode) => { dark.value = mode === "dark"; }, { immediate: true });
+}
 const t = (key: Parameters<typeof threadText>[0]) => threadText(key, activeLocale.value);
 const pwaUpdateLabel = computed(() => activeLocale.value === "zh"
   ? "有新版本，点击刷新"
@@ -212,6 +220,10 @@ function applyTheme(next: boolean): void {
 }
 
 function toggleTheme(): void {
+  if (theme) {
+    theme.toggle();
+    return;
+  }
   applyTheme(!dark.value);
 }
 

@@ -937,24 +937,33 @@ function navItemClass(group: SettingsGroup): string {
              44 never gets a background and never covers the neighbouring row. -->
         <div data-test="theme-setting" :class="rowClass" class="border-t border-hairline">
           <h3 class="text-sm font-medium text-fg">{{ copy.theme }}</h3>
-          <div class="inline-flex h-8 items-center gap-0.5 rounded-btn border border-hairline bg-fill-track p-0.5">
+          <div class="inline-flex h-8 max-w-full items-center gap-0.5 rounded-btn border border-hairline bg-fill-track p-0.5">
+            <button
+              data-test="theme-system"
+              class="group flex h-7 items-center justify-center rounded-sm text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-w-11"
+              :aria-pressed="theme.preference === 'system'"
+              @click="theme.set('system')"
+            >
+              <span class="grid h-7 place-items-center whitespace-nowrap rounded-sm px-3"
+                    :class="theme.preference === 'system' ? 'bg-accent-soft text-accent-text' : 'text-fg-muted group-hover:bg-fg/5'">{{ $t("settings.system") }}</span>
+            </button>
             <button
               data-test="theme-dark"
               class="group flex h-7 items-center justify-center rounded-sm text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-w-11"
-              :aria-pressed="theme.mode === 'dark'"
+              :aria-pressed="theme.preference === 'dark'"
               @click="theme.set('dark')"
             >
-              <span class="grid h-7 place-items-center rounded-sm px-3"
-                    :class="theme.mode === 'dark' ? 'bg-accent-soft text-accent-text' : 'text-fg-muted group-hover:bg-fg/5'">{{ $t("settings.dark") }}</span>
+              <span class="grid h-7 place-items-center whitespace-nowrap rounded-sm px-3"
+                    :class="theme.preference === 'dark' ? 'bg-accent-soft text-accent-text' : 'text-fg-muted group-hover:bg-fg/5'">{{ $t("settings.dark") }}</span>
             </button>
             <button
               data-test="theme-light"
               class="group flex h-7 items-center justify-center rounded-sm text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-w-11"
-              :aria-pressed="theme.mode === 'light'"
+              :aria-pressed="theme.preference === 'light'"
               @click="theme.set('light')"
             >
-              <span class="grid h-7 place-items-center rounded-sm px-3"
-                    :class="theme.mode === 'light' ? 'bg-accent-soft text-accent-text' : 'text-fg-muted group-hover:bg-fg/5'">{{ $t("settings.light") }}</span>
+              <span class="grid h-7 place-items-center whitespace-nowrap rounded-sm px-3"
+                    :class="theme.preference === 'light' ? 'bg-accent-soft text-accent-text' : 'text-fg-muted group-hover:bg-fg/5'">{{ $t("settings.light") }}</span>
             </button>
           </div>
         </div>
