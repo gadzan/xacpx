@@ -25,6 +25,11 @@ import { resolveToolEventMode } from "./tool-event-mode.js";
 import { explainSessionSpawnFailure } from "./session-spawn-failure";
 import type { RuntimeEngineContract, EnginePromptStreamEvent, EngineSessionInput } from "../bridge/engine";
 import type { RuntimeEngine } from "../bridge/engine/runtime-engine";
+import {
+  defaultClaudePluginsResolver,
+  isReadOnlyClaudeResolution,
+  type ClaudePluginsResolver,
+} from "../threads/plugin/claude-plugins-wiring";
 
 export interface RuntimeEngineCapabilities {
   runtimeAvailable: boolean;
@@ -39,12 +44,29 @@ export interface RuntimeEngineCapabilities {
  * The daemon no longer spawns a bridge host or a per-session worker. The only
  * child process below this boundary is the ACP agent itself.
  */
+export interface RuntimeTransportOptions {
+  /** CP-014 seam: resolves Claude plugins when the session carries none (B-side/direct). */
+  resolveClaudePlugins?: ClaudePluginsResolver;
+  /** Persistent plugin state root forwarded to the default resolver. */
+  claudePluginStateRoot?: string;
+  coreHome?: string;
+}
+
 export class RuntimeTransport implements SessionTransport {
-  constructor(private readonly engine: RuntimeEngine | RuntimeEngineContract) {}
+  private readonly resolveClaudePluginsImpl?: ClaudePluginsResolver;
+  private readonly transportOptions?: RuntimeTransportOptions;
+
+  constructor(
+    private readonly engine: RuntimeEngine | RuntimeEngineContract,
+    options: RuntimeTransportOptions = {},
+  ) {
+    this.transportOptions = options;
+    this.resolveClaudePluginsImpl = options.resolveClaudePlugins;
+  }
 
   async ensureSession(session: ResolvedSession, onProgress?: (progress: EnsureSessionProgress) => void): Promise<void> {
     try {
-      await this.engine.ensureSession(this.toInput(session), onProgress
+      await this.engine.ensureSession(await this.withClaudePlugins(this.toInput(session), session), onProgress
         ? (progress) => {
             if (typeof progress === "string") {
               onProgress(progress as EnsureSessionProgressStage);
@@ -68,7 +90,7 @@ export class RuntimeTransport implements SessionTransport {
 
   async resumeAgentSession(session: ResolvedSession, agentSessionId: string): Promise<void> {
     try {
-      await this.engine.resumeAgentSession({ ...this.toInput(session), agentSessionId });
+      await this.engine.resumeAgentSession({ ...(await this.withClaudePlugins(this.toInput(session), session)), agentSessionId });
     } catch (error) {
       throw explainSessionSpawnFailure(session, error);
     }
@@ -102,8 +124,9 @@ export class RuntimeTransport implements SessionTransport {
     if ((toolEventMode === "structured" || toolEventMode === "both") && !options?.onToolEvent) {
       toolEventMode = "text";
     }
+    const pluginInput = await this.withClaudePlugins(this.toInput(session), session);
     const result = await this.engine.prompt({
-      ...this.toInput(session),
+      ...pluginInput,
       sessionKey: session.alias,
       text,
       ...(options?.media ? { media: options.media } : {}),
@@ -324,6 +347,49 @@ export class RuntimeTransport implements SessionTransport {
       ...(session.executionInstanceId ? { executionInstanceId: session.executionInstanceId } : {}),
       ...(session.model?.trim() ? { model: session.model.trim() } : {}),
       ...(session.effort?.trim() ? { effort: session.effort.trim() } : {}),
+      ...(session.claudePlugins && session.claudePlugins.length > 0
+        ? {
+            claudePlugins: session.claudePlugins,
+            ...(session.claudePluginsFingerprint ? { claudePluginsFingerprint: session.claudePluginsFingerprint } : {}),
+            ...(session.claudePluginStateRoot ? { claudePluginStateRoot: session.claudePluginStateRoot } : {}),
+          }
+        : {}),
+      ...(session.executionPolicy ? { executionPolicy: session.executionPolicy } : {}),
+    };
+  }
+
+  /**
+   * CP-014: resolve (once per call) and merge Claude plugins into the
+   * engine input when the session carries none. Sync entry points keep
+   * the pre-existing fields; resolution is best-effort and fail-closed
+   * for read-only/non-Claude/non-local execution.
+   */
+  private async withClaudePlugins(input: EngineSessionInput, session: ResolvedSession): Promise<EngineSessionInput> {
+    if (input.claudePlugins && input.claudePlugins.length > 0) return input;
+    const driver = session.driver;
+    if (driver !== "claude" && session.agent !== "claude") return input;
+    if (session.executionInstanceId) return input;
+    const readOnly = isReadOnlyClaudeResolution({
+      permissionMode: session.permissionMode,
+      threadPermissionMode: session.threadPermissionMode,
+      ...(session.executionPolicy ? { executionPolicy: session.executionPolicy } : {}),
+    });
+    if (readOnly) return input;
+    const resolver = this.resolveClaudePluginsImpl ?? defaultClaudePluginsResolver;
+    const resolved = await resolver({
+      driver: session.driver ?? session.agent,
+      agent: session.agent,
+      readOnly,
+      remoteExecution: Boolean(session.executionInstanceId),
+      ...(this.transportOptions?.coreHome ? { coreHome: this.transportOptions.coreHome } : {}),
+      ...(this.transportOptions?.claudePluginStateRoot ? { claudePluginStateRoot: this.transportOptions.claudePluginStateRoot } : {}),
+    });
+    if (!resolved.claudePlugins || resolved.claudePlugins.length === 0) return input;
+    return {
+      ...input,
+      claudePlugins: resolved.claudePlugins,
+      ...(resolved.claudePluginsFingerprint ? { claudePluginsFingerprint: resolved.claudePluginsFingerprint } : {}),
+      ...(resolved.claudePluginStateRoot ? { claudePluginStateRoot: resolved.claudePluginStateRoot } : {}),
     };
   }
 }

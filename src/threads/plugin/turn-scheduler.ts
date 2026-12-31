@@ -24,6 +24,12 @@ import { buildInteractionElicitationRequest, isAgentInteractionQuestion, readInt
 import type { RuntimePermissionInteractionRequest } from "../../permissions/permission-types";
 import { deriveRequesterAuthority } from "../../bridge/engine/runtime/auto-review-intent";
 import type { ResolvedSession, SessionTransport } from "../../transport/types";
+import {
+  botBindingIdForThread,
+  defaultClaudePluginsResolver,
+  isReadOnlyClaudeResolution,
+  type ClaudePluginsResolver,
+} from "./claude-plugins-wiring";
 const PERMISSION_OUTCOMES = ["allow_once", "allow_always", "reject_once", "reject_always", "cancel"] as const;
 const OFFERED_PERMISSION_KINDS = ["allow_once", "allow_always", "reject_once", "reject_always"] as const;
 
@@ -139,6 +145,8 @@ export interface ActiveExecutionSnapshot {
 export interface TurnSchedulerConfig { intervalMs?: number; leaseMs?: number; maxConcurrent?: number }
 export interface SchedulerOptions extends TurnSchedulerConfig {
   ctx: Context; db: DbService; threads: ThreadService; runtime?: SchedulerRuntime; instanceId: string;
+  /** CP-014 seam: resolves Claude plugins for local Claude turns. Default = store-backed helper. */
+  resolveClaudePlugins?: ClaudePluginsResolver;
   /** Live owner identity; the constructor-time `instanceId` is the fallback. */
   getInstanceId?: () => string;
   config?: AppConfig;
@@ -605,7 +613,41 @@ export class TurnScheduler {
       ...(input.effort ? { effort: input.effort } : {}),
     };
   }
+  /**
+   * CP-014 wiring: resolve Claude plugins OUTSIDE any DB transaction and
+   * stamp them onto the prompt input before ensure. Remote targets and
+   * read-only executions resolve to nothing (fail-closed); a missing
+   * plugin home is a zero-cost no-op, so existing identities are stable.
+   */
+  private async applyClaudePlugins(info: ExecutionContext): Promise<void> {
+    if (info.input.claudePlugins) return;
+    const remote = this.remoteTargetFor(info.input) !== undefined;
+    const readOnly = isReadOnlyClaudeResolution({
+      permissionMode: info.input.permissionMode,
+      threadPermissionMode: info.input.threadPermissionMode,
+      autoReviewSession: info.input.autoReviewSession,
+      ...(info.input.executionPolicy ? { executionPolicy: info.input.executionPolicy } : {}),
+    });
+    const driver = info.input.driver ?? info.input.agent;
+    const resolver = this.options.resolveClaudePlugins ?? defaultClaudePluginsResolver;
+    const resolved = await resolver({
+      driver,
+      agent: info.input.agent,
+      workspaceId: info.thread.workspaceId,
+      botId: botBindingIdForThread(info.thread),
+      readOnly,
+      remoteExecution: remote,
+      ...(this.options.runtimeRoot ? { runtimeRoot: this.options.runtimeRoot } : {}),
+      ctx: this.options.ctx,
+    });
+    if (!resolved.claudePlugins || resolved.claudePlugins.length === 0) return;
+    info.input.claudePlugins = resolved.claudePlugins;
+    if (resolved.claudePluginsFingerprint) info.input.claudePluginsFingerprint = resolved.claudePluginsFingerprint;
+    if (resolved.claudePluginStateRoot) info.input.claudePluginStateRoot = resolved.claudePluginStateRoot;
+  }
+
   private async ensureExecution(info: ExecutionContext): Promise<void> {
+    await this.applyClaudePlugins(info);
     const target = this.remoteTargetFor(info.input);
     if (target && this.options.getRemoteTransport?.()) {
       // The remote host owns its own physical session. Never resume an A-side

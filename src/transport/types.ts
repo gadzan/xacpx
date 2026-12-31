@@ -2,6 +2,9 @@ import type { NonInteractivePermissions, PermissionMode } from "../config/types"
 import type { ClaudeSettingsPolicy } from "../adapters/claude-settings-policy";
 import type { EnforcedExecutionPolicy } from "../adapters/conversation-effect-policy";
 import type { NativeHistoryMessage } from "./native-session-history";
+import type { ClaudeLocalPluginRef } from "../threads/plugin/claude-plugins-wiring";
+
+export type { ClaudeLocalPluginRef } from "../threads/plugin/claude-plugins-wiring";
 import type { OutboundQuota } from "../channels/outbound-quota.js";
 import type { PlanEntry, ToolUseEvent } from "../channels/types.js";
 import type { ToolEventMode } from "./tool-event-mode.js";
@@ -105,6 +108,16 @@ export interface ResolvedSession {
   executionInstanceId?: string;
   /** Enforced executor constraint; remote execution currently fails closed. */
   executionPolicy?: EnforcedExecutionPolicy;
+  /** CP-014: Claude local plugins already resolved for this session (B-side/direct channels). */
+  claudePlugins?: readonly ClaudeLocalPluginRef[];
+  /** CP-014: fingerprint paired with `claudePlugins`. */
+  claudePluginsFingerprint?: string;
+  /** CP-014: persistent plugin state root paired with `claudePlugins`. */
+  claudePluginStateRoot?: string;
+  /** CP-014: permission tuple consulted for read-only plugin stripping on this transport. */
+  permissionMode?: PermissionMode;
+  /** CP-014: thread gear consulted for read-only plugin stripping. */
+  threadPermissionMode?: string;
   workspace: string;
   transportSession: string;
   source?: "xacpx" | "agent-side";
