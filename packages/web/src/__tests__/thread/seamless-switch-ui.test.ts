@@ -193,7 +193,7 @@ describe("seamless switch status and parked engines", () => {
     await settle();
 
     const payload = wrapper.emitted("apply")?.[0]?.[0] as Record<string, unknown> | undefined;
-    expect(payload).toEqual({ agent: "claude", model: "claude-fast" });
+    expect(payload).toEqual({ agent: "claude", model: "claude-fast", executionInstanceId: "i1" });
     expect(payload).not.toHaveProperty("effort");
   });
 

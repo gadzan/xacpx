@@ -455,6 +455,11 @@ export class CommandsPlugin extends Service {
       ?? (thread.profileId && !thread.profileId.startsWith("channel:") ? thread.profileId : fallback ?? "codex");
   }
 
+  private executionInstanceOf(thread: RpcThread): { executionInstanceId?: string } {
+    const executionInstanceId = thread.switchTarget?.executionInstanceId ?? thread.executionInstanceId;
+    return executionInstanceId ? { executionInstanceId } : {};
+  }
+
   private registerBuiltins(): void {
     this.register({ name: "/help", description: "Show all registered commands", replaceable: true }, () => this.helpText());
     this.register({ name: "/status", description: "Show the bound thread, queue, and runtime health", replaceable: true }, (ctx) => this.status(ctx));
@@ -561,6 +566,7 @@ export class CommandsPlugin extends Service {
       agent: this.agentOf(thread, ctx.agent),
       model: ctx.args[0],
       ...(thread.switchTarget?.effort ? { effort: thread.switchTarget.effort } : {}),
+      ...this.executionInstanceOf(thread),
     };
     const updated = await this.rpc("threads.switch.set", { instanceId: this.instanceId(ctx), threadId: thread.id, target, expectedRevision: thread.revision });
     return `Model set to ${updated.thread.switchTarget?.model}.`;
@@ -573,6 +579,7 @@ export class CommandsPlugin extends Service {
       agent: this.agentOf(thread, ctx.agent),
       effort: ctx.args[0],
       ...(thread.switchTarget?.model ? { model: thread.switchTarget.model } : {}),
+      ...this.executionInstanceOf(thread),
     };
     const updated = await this.rpc("threads.switch.set", { instanceId: this.instanceId(ctx), threadId: thread.id, target, expectedRevision: thread.revision });
     return `Effort set to ${updated.thread.switchTarget?.effort}.`;
@@ -591,6 +598,7 @@ export class CommandsPlugin extends Service {
       agent: ctx.args[0],
       ...(ctx.args[1] ? { model: ctx.args[1] } : {}),
       ...(ctx.args[2] ? { effort: ctx.args[2] } : {}),
+      ...this.executionInstanceOf(thread),
     };
     const updated = await this.rpc("threads.switch.set", { instanceId, threadId: thread.id, target, expectedRevision: thread.revision });
     return `Switched to ${updated.thread.switchTarget?.agent} ${updated.thread.switchTarget?.model ?? ""}`.trim();

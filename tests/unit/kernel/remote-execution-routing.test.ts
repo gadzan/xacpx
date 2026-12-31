@@ -335,3 +335,57 @@ test("B question-style permission requests select the owner's answer option and 
   expect(existsSync(join(root, "home", ".mock-agent-prompts.json"))).toBe(false);
   expect(transport.requests.map((entry) => entry.type)).toEqual([MSG.remoteSessionOpen, MSG.remoteSessionPrompt]);
 });
+
+test("a model-only switch.set after a remote target keeps B and does not fall back to A", async () => {
+  const transport = await boot("success");
+  const { threadId, turnId } = await startRemoteThread("remote-keep-machine");
+  await waitTerminal(threadId, turnId);
+  const before = await kernel!.rpc.dispatch("threads.get", {
+    instanceId: INSTANCE_A, threadId,
+  }) as { thread: { revision: number; switchTarget?: { executionInstanceId?: string } } };
+  expect(before.thread.switchTarget?.executionInstanceId).toBe(INSTANCE_B);
+
+  const switched = await kernel!.rpc.dispatch("threads.switch.set", {
+    instanceId: INSTANCE_A,
+    threadId,
+    expectedRevision: before.thread.revision,
+    target: { agent: "mock", model: "other-model" },
+  }) as { thread: { switchTarget?: { agent?: string; model?: string; executionInstanceId?: string } } };
+  expect(switched.thread.switchTarget).toMatchObject({
+    agent: "mock",
+    model: "other-model",
+    executionInstanceId: INSTANCE_B,
+  });
+
+  const second = await kernel!.rpc.dispatch("turns.send", {
+    instanceId: INSTANCE_A, threadId, text: "after-model", requestId: `remote-after-model-${Date.now()}`,
+  }) as { turn: { id: string } };
+  await waitTerminal(threadId, second.turn.id);
+  const prompts = transport.requests.filter((entry) => entry.type === MSG.remoteSessionPrompt);
+  expect(prompts).toHaveLength(2);
+  expect(prompts[1]?.payload).toMatchObject({ targetInstanceId: INSTANCE_B });
+  expect(String(prompts[1]?.payload.text)).toContain("after-model");
+  expect(existsSync(join(root, "home", ".mock-agent-prompts.json"))).toBe(false);
+});
+
+test("an explicit owner executionInstanceId after a remote target returns the next turn to A", async () => {
+  const transport = await boot("success");
+  const { threadId, turnId } = await startRemoteThread("remote-return-owner");
+  await waitTerminal(threadId, turnId);
+  const before = await kernel!.rpc.dispatch("threads.get", {
+    instanceId: INSTANCE_A, threadId,
+  }) as { thread: { revision: number } };
+
+  await kernel!.rpc.dispatch("threads.switch.set", {
+    instanceId: INSTANCE_A,
+    threadId,
+    expectedRevision: before.thread.revision,
+    target: { agent: "mock", executionInstanceId: INSTANCE_A },
+  });
+  const second = await kernel!.rpc.dispatch("turns.send", {
+    instanceId: INSTANCE_A, threadId, text: "back-home", requestId: `remote-back-home-${Date.now()}`,
+  }) as { turn: { id: string } };
+  await waitTerminal(threadId, second.turn.id);
+  expect(transport.requests.filter((entry) => entry.type === MSG.remoteSessionPrompt)).toHaveLength(1);
+  expect(existsSync(join(root, "home", ".mock-agent-prompts.json"))).toBe(true);
+});

@@ -468,12 +468,11 @@ async function chooseAgent(value: string): Promise<void> {
 
 function apply(): void {
   if (!selectedAgent.value) return;
-  const remote = machine.value !== props.scope.instanceId;
   emit("apply", {
     agent: selectedAgent.value,
     ...(selectedModel.value ? { model: selectedModel.value } : {}),
     ...(selectedEffort.value ? { effort: selectedEffort.value } : {}),
-    ...(remote ? { executionInstanceId: machine.value } : {}),
+    executionInstanceId: machine.value,
   });
   open.value = false;
 }

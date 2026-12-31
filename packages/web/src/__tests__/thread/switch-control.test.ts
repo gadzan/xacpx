@@ -242,7 +242,7 @@ describe("ThreadSwitchControl desktop agent changes", () => {
     await settle();
     (document.querySelector('[data-test="thread-switch-apply"]') as HTMLButtonElement).click();
     await settle();
-    expect(wrapper.emitted("apply")?.[0]?.[0]).toEqual({ agent: "claude", model: "slow" });
+    expect(wrapper.emitted("apply")?.[0]?.[0]).toEqual({ agent: "claude", model: "slow", executionInstanceId: "i1" });
   });
 
   it("probes an agent typed into the picker and committed with Enter", async () => {
@@ -356,7 +356,7 @@ describe("ThreadSwitchControl mobile picker", () => {
     await settle();
     (document.querySelector('[data-test="thread-switch-apply"]') as HTMLButtonElement).click();
     await settle();
-    expect(wrapper.emitted("apply")?.[0]?.[0]).toEqual({ agent: "codex", model: "fast", effort: "high" });
+    expect(wrapper.emitted("apply")?.[0]?.[0]).toEqual({ agent: "codex", model: "fast", effort: "high", executionInstanceId: "i1" });
     expect(wrapper.get('[data-test="thread-switch-trigger"]').text()).toContain("Fast");
   });
 
@@ -413,7 +413,7 @@ describe("ThreadSwitchControl mobile picker", () => {
     await settle();
     (document.querySelector('[data-test="thread-switch-apply"]') as HTMLButtonElement).click();
     await settle();
-    expect(wrapper.emitted("apply")?.[0]?.[0]).toEqual({ agent: "claude", model: "slow" });
+    expect(wrapper.emitted("apply")?.[0]?.[0]).toEqual({ agent: "claude", model: "slow", executionInstanceId: "i1" });
   });
 
   it("clears models when the machine changes and keeps the new machine on apply", async () => {
@@ -461,6 +461,35 @@ describe("ThreadSwitchControl mobile picker", () => {
     });
   });
 
+  it("keeps the current remote machine when only the model changes", async () => {
+    const wrapper = mountControl({
+      executionInstanceId: "i2",
+      model: "fast",
+    }, {
+      "remote.instances.list": () => ({
+        instances: [makeRuntimeStatus("i1", { online: true }), makeRuntimeStatus("i2", { online: true })],
+      }),
+      "runtime.capabilities.get": () => ({
+        models: [{ modelId: "fast", name: "Fast" }, { modelId: "slow", name: "Slow" }],
+        efforts: { available: ["low", "high"], current: "low", known: true },
+        commands: {},
+      }),
+    });
+    await openPanel(wrapper);
+    await wrapper.get('[data-test="thread-switch-model"]').trigger("click");
+    await settle();
+    (document.querySelector('[data-test="model-option"][data-model-id="slow"]') as HTMLButtonElement).click();
+    await settle();
+    (document.querySelector('[data-test="thread-switch-apply"]') as HTMLButtonElement).click();
+    await settle();
+    expect(wrapper.emitted("apply")?.[0]?.[0]).toEqual({
+      agent: "codex",
+      model: "slow",
+      effort: "low",
+      executionInstanceId: "i2",
+    });
+  });
+
   it("keeps all candidates and highlights the configured candidate", async () => {
     window.innerWidth = 390;
     const wrapper = mountControl({ model: "candidate/one" }, {
@@ -498,7 +527,7 @@ describe("ThreadSwitchControl mobile picker", () => {
     await settle();
     (document.querySelector('[data-test="thread-switch-apply"]') as HTMLButtonElement).click();
     await settle();
-    expect(wrapper.emitted("apply")?.[0]?.[0]).toEqual({ agent: "codex", model: "route/private-model", effort: "low" });
+    expect(wrapper.emitted("apply")?.[0]?.[0]).toEqual({ agent: "codex", model: "route/private-model", effort: "low", executionInstanceId: "i1" });
   });
 
   it("keeps the configured custom model visible without a search", async () => {
@@ -526,7 +555,7 @@ describe("ThreadSwitchControl mobile picker", () => {
     await settle();
     (document.querySelector('[data-test="thread-switch-apply"]') as HTMLButtonElement).click();
     await settle();
-    expect(wrapper.emitted("apply")?.[0]?.[0]).toEqual({ agent: "codex", model: "fast", effort: "max" });
+    expect(wrapper.emitted("apply")?.[0]?.[0]).toEqual({ agent: "codex", model: "fast", effort: "max", executionInstanceId: "i1" });
   });
 
   it("refreshes capabilities from the sheet header", async () => {
