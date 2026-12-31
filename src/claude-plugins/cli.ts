@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 
-import { getLocale } from "../i18n/index.js";
+import { t } from "../i18n/index.js";
 import {
   ClaudePluginError,
   ClaudePluginStore,
@@ -26,7 +26,6 @@ export interface ClaudePluginCliDeps {
   scanLocalClaudeConfig?: typeof scanLocalClaudeConfig;
   scanLocalClaudePlugins?: typeof scanLocalClaudeConfig;
   print?: (line: string) => void;
-  locale?: "zh" | "en";
 }
 
 interface ParsedArgs {
@@ -281,7 +280,6 @@ function describeError(error: unknown): string {
 }
 
 export async function handleClaudePluginCli(args: string[], deps: ClaudePluginCliDeps = {}): Promise<number | null> {
-  const zh = (deps.locale ?? (getLocale() === "zh" ? "zh" : "en")) === "zh";
   const print = deps.print ?? ((line: string) => console.log(line));
   const cwd = deps.cwd ?? process.cwd();
   const store = createStore(deps);
@@ -289,9 +287,8 @@ export async function handleClaudePluginCli(args: string[], deps: ClaudePluginCl
   const json = hasFlag(parsed, "json");
   const [command, ...rest] = parsed.positionals;
 
-  const l = (en: string, chinese: string): string => (zh ? chinese : en);
   const fail = (error: unknown): number => {
-    print(l(`Error: ${describeError(error)}`, `错误：${describeError(error)}`));
+    print(t().pluginCli.claudePluginCli.errorPrefix(describeError(error)));
     return 1;
   };
   const output = (value: unknown, human: () => void): number => {
@@ -311,12 +308,12 @@ export async function handleClaudePluginCli(args: string[], deps: ClaudePluginCl
         const marketplaces = await store.listMarketplaces();
         return output(marketplaces, () => {
           if (marketplaces.length === 0) {
-            print(l("No marketplaces configured.", "尚未配置插件市场。"));
+            print(t().pluginCli.claudePluginCli.noMarketplaces);
             return;
           }
-          print(l("Marketplaces:", "插件市场："));
+          print(t().pluginCli.claudePluginCli.marketplacesHeader);
           for (const record of marketplaces) {
-            print(`- ${record.id} | ${record.name} | ${record.source.source} | ${record.plugins.length} plugin(s)`);
+            print(t().pluginCli.claudePluginCli.marketplaceRow(record.id, record.name, record.source.source, record.plugins.length));
           }
         });
       }
@@ -343,7 +340,7 @@ export async function handleClaudePluginCli(args: string[], deps: ClaudePluginCl
           ...(hasFlag(parsed, "sync") ? { sync: true } : {}),
         });
         return output(record, () => {
-          print(l(`Marketplace added: ${record.id} (${record.name})`, `已添加插件市场：${record.id}（${record.name}）`));
+          print(t().pluginCli.claudePluginCli.marketplaceAdded(record.id, record.name));
         });
       }
       if (action === "sync") {
@@ -351,7 +348,7 @@ export async function handleClaudePluginCli(args: string[], deps: ClaudePluginCl
         if (!id || rest.length > 2) return null;
         const record = await store.syncMarketplace(id);
         return output(record, () => {
-          print(l(`Marketplace synced: ${record.id} (${record.plugins.length} plugin(s))`, `已同步插件市场：${record.id}（${record.plugins.length} 个插件）`));
+          print(t().pluginCli.claudePluginCli.marketplaceSynced(record.id, record.plugins.length));
         });
       }
       if (action === "remove" || action === "rm" || action === "delete") {
@@ -359,7 +356,7 @@ export async function handleClaudePluginCli(args: string[], deps: ClaudePluginCl
         if (!id || rest.length > 2) return null;
         const record = await store.removeMarketplace(id);
         return output(record, () => {
-          print(l(`Marketplace removed: ${record.id}`, `已移除插件市场：${record.id}`));
+          print(t().pluginCli.claudePluginCli.marketplaceRemoved(record.id));
         });
       }
       return null;
@@ -377,11 +374,11 @@ export async function handleClaudePluginCli(args: string[], deps: ClaudePluginCl
       });
       return output(entries, () => {
         if (entries.length === 0) {
-          print(l("No matching plugins in catalog.", "目录中没有匹配的插件。"));
+          print(t().pluginCli.claudePluginCli.catalogEmpty);
           return;
         }
         for (const entry of entries) {
-          const state = entry.installed ? l("installed", "已安装") : l("available", "可安装");
+          const state = entry.installed ? t().pluginCli.claudePluginCli.installedState : t().pluginCli.claudePluginCli.availableState;
           const risk = entry.riskLevel ?? "unknown";
           print(`- ${entry.key} | ${state} | risk:${risk}${entry.description ? ` | ${entry.description}` : ""}`);
         }
@@ -494,7 +491,7 @@ export async function handleClaudePluginCli(args: string[], deps: ClaudePluginCl
         });
       }
       return output(plugin, () => {
-        print(l(`Installed: ${plugin.key} (${plugin.version}, risk:${plugin.audit.riskLevel})`, `已安装：${plugin.key}（${plugin.version}，风险：${plugin.audit.riskLevel}）`));
+        print(t().pluginCli.claudePluginCli.installed(plugin.key, plugin.version, plugin.audit.riskLevel));
       });
     }
 
@@ -503,10 +500,10 @@ export async function handleClaudePluginCli(args: string[], deps: ClaudePluginCl
       const plugins = await store.listInstalled();
       return output(plugins, () => {
         if (plugins.length === 0) {
-          print(l("No Claude plugins installed.", "尚未安装 Claude 插件。"));
+          print(t().pluginCli.claudePluginCli.installedListEmpty);
           return;
         }
-        print(l("Installed Claude plugins:", "已安装的 Claude 插件："));
+        print(t().pluginCli.claudePluginCli.installedListHeader);
         for (const plugin of plugins) {
           print(`- ${plugin.key} | ${plugin.version} | risk:${plugin.audit.riskLevel} | instance=${plugin.bindings.instanceEnabled} | ack=${Boolean(plugin.riskAcknowledgedAt)}`);
         }
@@ -526,10 +523,7 @@ export async function handleClaudePluginCli(args: string[], deps: ClaudePluginCl
       });
       return output(plugin, () => {
         const scopeLabel = scope.targetId ? `${scope.scope}:${scope.targetId}` : scope.scope;
-        print(l(
-          `Plugin ${key} ${enabled ? "enabled" : "disabled"} for ${scopeLabel}`,
-          `插件 ${key} 已在 ${scopeLabel} ${enabled ? "启用" : "禁用"}`,
-        ));
+        print(t().pluginCli.claudePluginCli.pluginToggled(key, scopeLabel, enabled));
       });
     }
 
@@ -546,12 +540,9 @@ export async function handleClaudePluginCli(args: string[], deps: ClaudePluginCl
       });
       const escalated = riskEscalated(before, plugin);
       return output({ plugin, riskEscalated: escalated }, () => {
-        print(l(`Updated: ${plugin.key} (${plugin.version}, risk:${plugin.audit.riskLevel})`, `已更新：${plugin.key}（${plugin.version}，风险：${plugin.audit.riskLevel}）`));
+        print(t().pluginCli.claudePluginCli.updated(plugin.key, plugin.version, plugin.audit.riskLevel));
         if (escalated) {
-          print(l(
-            "Warning: risk increased; risk acknowledgement was cleared and bindings were paused. Review and re-enable with --acknowledge-risk.",
-            "警告：风险升高，已清空风险确认并暂停启用；请复核后使用 --acknowledge-risk 重新启用。",
-          ));
+          print(t().pluginCli.claudePluginCli.updateRiskWarning);
         }
       });
     }
@@ -563,10 +554,7 @@ export async function handleClaudePluginCli(args: string[], deps: ClaudePluginCl
         ...(hasFlag(parsed, "purge-data") ? { purgeData: true } : {}),
       });
       return output(result, () => {
-        print(l(
-          `Uninstalled: ${result.key}${result.purgedData ? " (data purged)" : ""}`,
-          `已卸载：${result.key}${result.purgedData ? "（数据已清除）" : ""}`,
-        ));
+        print(t().pluginCli.claudePluginCli.uninstalled(result.key, result.purgedData));
       });
     }
 
@@ -580,16 +568,23 @@ export async function handleClaudePluginCli(args: string[], deps: ClaudePluginCl
       const augmented = await augmentScanResult(store, result);
       return output(augmented, () => {
         if (augmented.plugins.length === 0) {
-          print(l("No local Claude plugins found.", "未发现本地 Claude 插件。"));
+          print(t().pluginCli.claudePluginCli.scanEmpty);
         } else {
-          print(l("Local Claude plugins (read-only):", "本地 Claude 插件（只读扫描）："));
+          print(t().pluginCli.claudePluginCli.scanHeader);
           for (const plugin of augmented.plugins as Array<typeof augmented.plugins[number] & {
             riskLevel?: string; hasMod?: boolean; hasPane?: boolean;
           }>) {
-            print(`- ${plugin.key} | ${plugin.version ?? "unknown"} | ${plugin.enabled ? "enabled" : "disabled"} | risk:${plugin.riskLevel ?? "unknown"}${plugin.hasPane ? " | pane-ui" : ""}${plugin.hasMod ? " | mod" : ""}`);
+            print(t().pluginCli.claudePluginCli.scanRow(
+              plugin.key,
+              plugin.version ?? "unknown",
+              plugin.enabled === true,
+              plugin.riskLevel ?? "unknown",
+              plugin.hasPane === true,
+              plugin.hasMod === true,
+            ));
           }
         }
-        for (const warning of augmented.warnings) print(`warning: ${warning}`);
+        for (const warning of augmented.warnings) print(t().pluginCli.claudePluginCli.warningLine(warning));
       });
     }
 

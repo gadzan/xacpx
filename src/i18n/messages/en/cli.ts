@@ -333,6 +333,38 @@ export const pluginCli = {
   compatInvalidCompatibleVersionsDetail: (packageName: string, field: string, detail: string) => `Plugin ${packageName} invalid metadata: ${field} (${detail}) (invalid plugin metadata)`,
   compatCompatibleVersionsNotSatisfied: (packageName: string, requirement: string, currentVersion: string) =>
     `Plugin ${packageName} requires xacpx ${requirement}; current is ${currentVersion}; upgrade xacpx`,
+
+  claudePluginCli: {
+
+    errorPrefix: (detail: string) => `Error: ${detail}`,
+    noMarketplaces: "No marketplaces configured.",
+    marketplacesHeader: "Marketplaces:",
+    marketplaceRow: (id: string, name: string, source: string, count: number) =>
+      `- ${id} | ${name} | ${source} | ${count} plugin(s)`,
+    marketplaceAdded: (id: string, name: string) => `Marketplace added: ${id} (${name})`,
+    marketplaceSynced: (id: string, count: number) => `Marketplace synced: ${id} (${count} plugin(s))`,
+    marketplaceRemoved: (id: string) => `Marketplace removed: ${id}`,
+    catalogEmpty: "No matching plugins in catalog.",
+    installedState: "installed",
+    availableState: "available",
+    installed: (key: string, version: string, risk: string) =>
+      `Installed: ${key} (${version}, risk:${risk})`,
+    installedListEmpty: "No Claude plugins installed.",
+    installedListHeader: "Installed Claude plugins:",
+    pluginToggled: (key: string, scope: string, enabled: boolean) =>
+      `Plugin ${key} ${enabled ? "enabled" : "disabled"} for ${scope}`,
+    updated: (key: string, version: string, risk: string) =>
+      `Updated: ${key} (${version}, risk:${risk})`,
+    updateRiskWarning:
+      "Warning: risk increased; risk acknowledgement was cleared and bindings were paused. Review and re-enable with --acknowledge-risk.",
+    uninstalled: (key: string, purged: boolean) =>
+      `Uninstalled: ${key}${purged ? " (data purged)" : ""}`,
+    scanEmpty: "No local Claude plugins found.",
+    scanHeader: "Local Claude plugins (read-only):",
+    scanRow: (key: string, version: string, enabled: boolean, risk: string, hasPane: boolean, hasMod: boolean) =>
+      `- ${key} | ${version} | ${enabled ? "enabled" : "disabled"} | risk:${risk}${hasPane ? " | pane-ui" : ""}${hasMod ? " | mod" : ""}`,
+    warningLine: (warning: string) => `warning: ${warning}`,
+  },
 };
 
 export const migrate = {

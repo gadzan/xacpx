@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -9,7 +9,11 @@ import { runCli } from "../../../src/cli.js";
 import { setLocale } from "../../../src/i18n/index.js";
 
 let roots: string[] = [];
+beforeEach(() => {
+  setLocale("en");
+});
 afterEach(() => {
+  setLocale("en");
   for (const root of roots.splice(0)) {
     for (let attempt = 0; attempt < 20; attempt += 1) {
       try { rmSync(root, { recursive: true, force: true }); break; } catch { /* retry */ }
@@ -82,7 +86,6 @@ function harness(homeDir: string): { deps: ClaudePluginCliDeps; lines: string[];
       store,
       homeDir,
       print: (line) => lines.push(line),
-      locale: "en",
     },
   };
 }
@@ -248,8 +251,8 @@ describe("xacpx claude-plugin CLI", () => {
     expect(human).toContain("local-plugin@local");
     expect(human).toContain("pane-ui");
 
-    const zhDeps = { ...deps, locale: "zh" as const };
-    expect(await handleClaudePluginCli(["enable", "missing@local"], zhDeps)).toBe(1);
+    setLocale("zh");
+    expect(await handleClaudePluginCli(["enable", "missing@local"], deps)).toBe(1);
     expect(lines.splice(0).join("\n")).toContain("错误");
   });
 
