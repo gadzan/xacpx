@@ -563,3 +563,71 @@ describe("CP-005 Claude local plugin injection", () => {
     expect(calls.newSession![0]![0]).toMatchObject({ _meta: ameta });
   });
 });
+
+describe("CP-005 R2 regressions", () => {
+  const plugins = [{ type: "local" as const, path: "/plugins/demo" }];
+  const ameta = { claudeCode: { options: { plugins } } };
+
+  async function makeRuntimeWithPlugins(withPlugins: boolean, agentName = "claude") {
+    const stateDir = await mkdtemp(join(tmpdir(), "xacpx-cp005r2-runtime-"));
+    temporaryDirectories.push(stateDir);
+    const mock = makeClient();
+    const runtime = createNativeAcpRuntime({
+      stateDir,
+      agentOverrides: { [agentName]: ["claude-agent", "--acp"] },
+      clientFactory: () => mock.client,
+      ...(withPlugins ? { claudePlugins: plugins } : {}),
+    });
+    return { runtime, calls: mock.calls };
+  }
+
+  test("P1-1: managed alias agent injects plugins when driver is claude", async () => {
+    const { runtime, calls } = await makeRuntimeWithPlugins(true, "xacpx-managed-claude-abc123");
+    await runtime.ensure({ sessionKey: "r2-alias", agent: "xacpx-managed-claude-abc123", driver: "claude", cwd: "/workspace" } as never);
+    expect(calls.newSession![0]![0]).toMatchObject({ _meta: ameta });
+  });
+
+  test("P1-1: driver wins over agent name (non-claude driver with claude alias gets no _meta)", async () => {
+    const { runtime, calls } = await makeRuntimeWithPlugins(true, "claude");
+    await runtime.ensure({ sessionKey: "r2-alias2", agent: "claude", driver: "codex", cwd: "/workspace" } as never);
+    expect(calls.newSession![0]![0]).not.toHaveProperty("_meta");
+  });
+
+  test("P3: load-only agent (no resume capability) still injects on session/load", async () => {
+    const stateDir = await mkdtemp(join(tmpdir(), "xacpx-cp005r2-load-"));
+    temporaryDirectories.push(stateDir);
+    const mock = makeClient({ agentCapabilities: { loadSession: true } });
+    const runtime = createNativeAcpRuntime({
+      stateDir,
+      agentOverrides: { claude: ["claude-agent", "--acp"] },
+      clientFactory: () => mock.client,
+      claudePlugins: plugins,
+    });
+    await runtime.ensure({ sessionKey: "r2-load", agent: "claude", cwd: "/workspace", resumeSessionId: "acp-session-1" });
+    expect(mock.calls.resumeSession).toHaveLength(0);
+    expect(mock.calls.loadSession![0]![0]).toMatchObject({ _meta: ameta });
+  });
+
+  test("P2-1: syncTeamTools reconfigure reuses the per-ensure plugin override", async () => {
+    const stateDir = await mkdtemp(join(tmpdir(), "xacpx-cp005r2-team-"));
+    temporaryDirectories.push(stateDir);
+    const mock = makeClient({ agentCapabilities: { loadSession: true, mcpCapabilities: { http: true }, sessionCapabilities: { resume: {}, list: {} } } });
+    let resolveCalls = 0;
+    const binding = { bindingId: "b1", authorize: async () => ({ ok: true as const }), callTool: async () => ({}) };
+    const runtime = createNativeAcpRuntime({
+      stateDir,
+      permissionMode: "approve-all",
+      agentOverrides: { claude: ["claude-agent", "--acp"] },
+      clientFactory: () => mock.client,
+      teamToolsHost: {
+        resolveSessionBinding: () => (++resolveCalls === 1 ? binding : { bindingId: "b2", authorize: async () => ({ ok: true as const }), callTool: async () => ({}) }),
+        sessionBindingRetained: () => false,
+      } as never,
+    });
+    const handle = await runtime.ensure({ sessionKey: "r2-team", agent: "claude", cwd: "/workspace", claudePlugins: plugins } as never);
+    await runtime.syncTeamTools(handle);
+    const attaches = [...(mock.calls.resumeSession ?? []), ...(mock.calls.loadSession ?? [])];
+    expect(attaches.length).toBeGreaterThan(0);
+    expect(attaches[attaches.length - 1]![0]).toMatchObject({ _meta: ameta });
+  });
+});

@@ -53,6 +53,9 @@ import { ELICITATION_RPC_TIMEOUT_MS } from "../../interactions/elicitation-inter
 function effectiveClaudePlugins(input: EngineSessionInput, enginePermissionMode: PermissionMode): readonly ClaudeLocalPluginRef[] | undefined {
   const driver = input.driver ?? input.agent;
   if (driver !== "claude") return undefined;
+  // P2-4 pre-gate: a resolved execution policy (read-only enforced or any
+  // other) strips plugins before permission-mode evaluation.
+  if (input.executionPolicy) return undefined;
   const permissionMode = input.permissionMode ?? enginePermissionMode;
   if (permissionMode === "approve-reads" || permissionMode === "deny-all") return undefined;
   if (input.autoReviewSession) return undefined;
@@ -1452,6 +1455,8 @@ export class RuntimeEngine implements RuntimeEngineContract {
       // ensure recycles the warm session (history continuity preserved by
       // the existing resume path). Stripped sessions carry no key.
       claudePluginsIdentityKey(effectiveClaudePlugins(input, this.options.permissionMode), input.claudePluginsFingerprint),
+      // P1-3: state root is construction state on both sides of the mirror.
+      input.claudePluginStateRoot ?? null,
     ]);
   }
 
@@ -1840,9 +1845,16 @@ export class RuntimeEngine implements RuntimeEngineContract {
       // session worker re-checks nothing here — identity above guarantees
       // the params and the recorded identity describe the same set.
       ...(effectiveClaudePlugins(input, this.options.permissionMode)
-        ? { claudePlugins: effectiveClaudePlugins(input, this.options.permissionMode) }
+        ? {
+            claudePlugins: effectiveClaudePlugins(input, this.options.permissionMode),
+            ...(input.claudePluginsFingerprint ? { claudePluginsFingerprint: input.claudePluginsFingerprint } : {}),
+          }
         : {}),
       ...(input.claudePluginStateRoot ? { claudePluginStateRoot: input.claudePluginStateRoot } : {}),
+      // P1-1: the driver discriminant must survive managed aliases
+      // (`xacpx-managed-claude-<hash>`) so the native layer can tell a
+      // Claude session from its runtime alias.
+      ...(input.driver ? { driver: input.driver } : {}),
     };
   }
 

@@ -137,6 +137,12 @@ export interface EngineSessionInput {
   claudePluginsFingerprint?: string;
   /** Persistent root for Claude plugin state (`plugins/data`+`plugins/store` soft links). */
   claudePluginStateRoot?: string;
+  /**
+   * Resolved execution policy (mirrors `ResolvedSession.executionPolicy`).
+   * Any non-empty value is a pre-gate: Claude plugins are stripped before
+   * the session is even considered (CP-005 R2, P2-4).
+   */
+  executionPolicy?: string;
 }
 
 export interface EngineListInput {

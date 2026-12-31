@@ -148,12 +148,18 @@ function installSettingsProfile(
   provenance?: ClaudeEnvironmentProvenance,
 ): void {
   const serialized = `${JSON.stringify(settings, null, 2)}\n`;
+  // P2-3: the effective plugin state root joins the digest so switching it
+  // lands in a fresh profile dir instead of colliding with links that
+  // point at the previous root (which would fail closed forever).
+  const pluginRootKey = options.pluginStateRoot ? resolve(options.pluginStateRoot) : "";
   const digest = createHash("sha256")
     .update(sourceConfigDir)
     .update("\0")
     .update(policy)
     .update("\0")
     .update(CLAUDE_SETTINGS_PROFILE_LAYOUT_VERSION)
+    .update("\0")
+    .update(pluginRootKey)
     .update("\0")
     .update(serialized)
     .digest("hex")

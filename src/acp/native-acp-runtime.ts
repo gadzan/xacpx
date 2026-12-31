@@ -187,6 +187,10 @@ interface NativeSessionState {
   client: NativeAcpClient;
   handle: XacpxRuntimeSessionHandle;
   agent: string;
+  /** Driver discriminant captured at ensure (CP-005 R2, P1-1/P2-1). */
+  driver?: string;
+  /** Effective Claude plugin list applied at ensure (CP-005 R2, P2-1). */
+  claudePlugins?: readonly ClaudeLocalPluginRef[];
   agentCommand: string[];
   cwd: string;
   configOptions?: SessionConfigOption[];
@@ -330,7 +334,7 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
         if (input.signal?.aborted) throw new Error("native ACP initialization aborted");
       }
       const mcpServers = this.buildMcpServers(teamToolsScope.endpoint);
-      const pluginMeta = this.claudePluginMeta(input.agent, input.claudePlugins);
+      const pluginMeta = this.claudePluginMeta(input.agent, input.claudePlugins, input.driver);
       // An explicit resume id is only a request: the agent decides which session
       // method exists. Prefer resume (no replay), fall back to load (replays
       // history), and start a new session when neither is advertised.
@@ -360,6 +364,8 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
           agentSessionId,
         },
         agent: input.agent,
+        ...(input.driver !== undefined ? { driver: input.driver } : {}),
+        ...(input.claudePlugins !== undefined ? { claudePlugins: input.claudePlugins } : {}),
         agentCommand: launch.argv,
         cwd,
         configOptions,
@@ -459,7 +465,7 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
         });
       }
       const mcpServers = this.buildMcpServers(scope.endpoint);
-      const pluginMeta = this.claudePluginMeta(state.agent);
+      const pluginMeta = this.claudePluginMeta(state.agent, state.claudePlugins, state.driver);
       const attach = capabilities.resume
         ? await created.resumeSession({ sessionId, cwd: state.cwd, mcpServers, ...pluginMeta })
         : await created.loadSession({ sessionId, cwd: state.cwd, mcpServers, ...pluginMeta });
@@ -469,6 +475,8 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
         client: created,
         handle: { ...state.handle, agentSessionId },
         agent: state.agent,
+        ...(state.driver !== undefined ? { driver: state.driver } : {}),
+        ...(state.claudePlugins !== undefined ? { claudePlugins: state.claudePlugins } : {}),
         agentCommand: state.agentCommand,
         cwd: state.cwd,
         configOptions: (attach as { configOptions?: SessionConfigOption[] }).configOptions ?? state.configOptions,
@@ -683,9 +691,12 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
    * anything else attaches no `_meta` key so existing requests stay
    * byte-identical.
    */
-  private claudePluginMeta(agent: string, override?: readonly ClaudeLocalPluginRef[]): { _meta?: Record<string, unknown> } {
+  private claudePluginMeta(agent: string, override?: readonly ClaudeLocalPluginRef[], driver?: string): { _meta?: Record<string, unknown> } {
+    // P1-1: managed aliases (`xacpx-managed-claude-<hash>`) are NOT the
+    // literal agent name — judge by driver when present, agent otherwise.
+    const isClaude = driver !== undefined ? driver === "claude" : agent === "claude";
     const plugins = override ?? this.options.claudePlugins;
-    if (agent !== "claude" || !plugins || plugins.length === 0) return {};
+    if (!isClaude || !plugins || plugins.length === 0) return {};
     return {
       _meta: {
         claudeCode: {

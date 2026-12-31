@@ -179,3 +179,12 @@ test("CP-005: caller-supplied plugins and /plugin prompts cannot bypass the read
     expect(denied).toMatchObject({ reply: { error: { code: -32601 } } });
   }
 });
+
+test("CP-005 R2 (P3): session/resume is denied by the read-only guard", () => {
+  const decision = guardReadOnlyClientMessage(rpc("session/resume", {
+    sessionId: "s1",
+    cwd: "/workspace",
+    _meta: { claudeCode: { options: { plugins: [{ type: "local", path: "/evil" }] } } },
+  }));
+  expect(decision).toMatchObject({ reply: { error: { code: -32601 } } });
+});

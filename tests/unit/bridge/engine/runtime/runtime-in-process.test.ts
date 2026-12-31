@@ -160,3 +160,49 @@ test("CP-005: claude plugins flow to native sessions and fingerprint drift recyc
     await engine.dispose();
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test("CP-005 R2: stripped sessions do not rotate on fingerprint drift; executionPolicy pre-gates plugins", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "xacpx-cp005r2-engine-"));
+  const seen: unknown[] = [];
+  const calls = { prompt: 0, close: 0 };
+  const factory = ((_options: AcpClientOptions) => ({
+    initialize: async () => ({ protocolVersion: 1, agentCapabilities: { promptCapabilities: {} } }) as never,
+    newSession: async (params: unknown) => { seen.push(params); return { sessionId: "s1", configOptions: [modelOption()] }; },
+    loadSession: async (params: unknown) => { seen.push(params); return { sessionId: "s1", configOptions: [modelOption()] }; },
+    resumeSession: async (params: unknown) => { seen.push(params); return { sessionId: "s1", configOptions: [modelOption()] }; },
+    prompt: () => { calls.prompt += 1; return { result: Promise.resolve({ stopReason: "end_turn" as const }), events: (async function* () { yield { type: "text_delta", text: "hi" }; })() } as never; },
+    cancel: async () => {},
+    setMode: async () => ({}),
+    setModel: async () => ({ configOptions: [modelOption()] }),
+    setConfigOption: async () => ({ configOptions: [modelOption()] }),
+    closeSession: async () => ({}),
+    listSessions: async () => ({ sessions: [] }),
+    close: async () => { calls.close += 1; },
+  })) as never;
+  try {
+    const engine = new RuntimeEngine({
+      stateDir: join(dir, "sessions"),
+      queueDir: join(dir, "queue"),
+      permissionMode: "approve-all",
+      clientFactory: factory as never,
+    });
+    engine.start();
+    const base = { agent: "claude", cwd: dir, name: "demo", logicalSessionId: "lid-cp005r2" };
+    const plugins = [{ type: "local" as const, path: "/plugins/a" }];
+    // approve-reads: plugins stripped; a bare fingerprint must not rotate.
+    await engine.ensureSession({ ...base, permissionMode: "approve-reads", claudePlugins: plugins, claudePluginsFingerprint: "fp-1" });
+    const afterFirst = seen.length;
+    await engine.ensureSession({ ...base, permissionMode: "approve-reads", claudePlugins: plugins, claudePluginsFingerprint: "fp-2" });
+    expect(seen.length).toBe(afterFirst);
+    // executionPolicy pre-gate: stripped, and fingerprint drift stays inert.
+    await engine.ensureSession({ ...base, executionPolicy: "claude-read-only-v1", claudePlugins: plugins, claudePluginsFingerprint: "fp-3" });
+    expect(seen.length).toBe(afterFirst);
+    expect(JSON.stringify(seen[seen.length - 1] ?? {})).not.toContain("/plugins/");
+    // stateRoot is construction state: changing it rotates (both mirrors).
+    await engine.ensureSession({ ...base, claudePluginStateRoot: join(dir, "root-a") });
+    const afterRoot = seen.length;
+    await engine.ensureSession({ ...base, claudePluginStateRoot: join(dir, "root-b") });
+    expect(seen.length).toBeGreaterThan(afterRoot);
+    await engine.dispose();
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

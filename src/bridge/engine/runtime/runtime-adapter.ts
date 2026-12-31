@@ -160,6 +160,8 @@ export interface XacpxEnsureInput {
   sessionOptions?: {
     model?: string;
   };
+  /** Driver discriminant (CP-005 R2, P1-1): runtime aliases hide the Claude driver. */
+  driver?: string;
   /** Per-session Claude local plugins (CP-005); overrides adapter-level list when present. */
   claudePlugins?: readonly ClaudeLocalPluginRef[];
 }
@@ -281,7 +283,7 @@ export function createXacpxRuntimeAdapter(
   });
 
   return {
-    ensure: (input) => runtime.ensure(input.claudePlugins !== undefined ? { ...input, claudePlugins: input.claudePlugins } : input),
+    ensure: (input) => runtime.ensure(input),
     startTurn: (input) =>
       runtime.startTurn({
         ...input,
