@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { Blocks, RefreshCw, Search } from "lucide-vue-next";
 import { useI18n } from "vue-i18n";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
@@ -11,10 +11,10 @@ import ClaudePluginAuditDialog from "./ClaudePluginAuditDialog.vue";
 import ClaudeLocalImportDialog from "./ClaudeLocalImportDialog.vue";
 import {
   auditNeedsConfirmation,
+  catalogEntriesFromResponse,
   claudePluginRoute,
   compatibilityBadge,
   marketplaceSourceLabel,
-  normalizeBindings,
   normalizeCatalogItem,
   normalizeClaudeAudit,
   normalizeInstalledPlugin,
@@ -47,9 +47,13 @@ type ClaudeView = "installed" | "discover";
 type ComponentFilter = "all" | "skills" | "commands" | "agents" | "mcp" | "hooks" | "mod";
 type AuditMode = "enable" | "install" | "update";
 
+type ClaudeInstallTarget =
+  | { kind: "marketplace"; marketplaceId: string; pluginName: string }
+  | { kind: "local"; localPath: string };
+
 type PendingAuditAction =
   | { kind: "enable"; pluginKey: string }
-  | { kind: "install"; item: ClaudeCatalogItem; source: unknown }
+  | { kind: "install"; item: ClaudeCatalogItem; target: ClaudeInstallTarget }
   | { kind: "reenable"; pluginKey: string };
 
 const view = ref<ClaudeView>("installed");
@@ -83,6 +87,9 @@ const marketplaceId = ref("");
 const marketplaceRef = ref("");
 const marketplaceError = ref("");
 const marketplaceNotice = ref("");
+const scopeInstanceButton = ref<HTMLButtonElement | null>(null);
+const scopeWorkspaceButton = ref<HTMLButtonElement | null>(null);
+const scopeBotButton = ref<HTMLButtonElement | null>(null);
 
 const auditOpen = ref(false);
 const auditMode = ref<AuditMode>("enable");
@@ -214,38 +221,19 @@ function normalizeMarketplaces(raw: unknown): ClaudeMarketplaceRecord[] {
     }));
 }
 
-function fallbackInstalled(item: ClaudeCatalogItem): InstalledClaudePlugin {
-  const audit = item.audit !== undefined ? normalizeClaudeAudit(item.audit) : null;
-  return {
-    key: item.key,
-    name: item.name,
-    marketplaceId: item.marketplaceId,
-    version: item.version ?? "",
-    sourceKind: "local",
-    audit,
-    bindings: normalizeBindings(item.bindings),
-  };
-}
-
 async function inspectInstalledItem(item: ClaudeCatalogItem, current: number, target: string): Promise<InstalledClaudePlugin | null> {
   try {
-    const result = await call<{ installed?: unknown; audit?: unknown }>("plugin.claude_plugins.inspect", { key: item.key });
+    const result = await call<{ plugin?: unknown }>("plugin.claude_plugins.inspect", { key: item.key });
     if (stale(current, target)) return null;
-    const installed = normalizeInstalledPlugin(result?.installed);
-    if (installed) return installed;
-    const audit = item.audit !== undefined ? normalizeClaudeAudit(item.audit) : normalizeClaudeAudit(result?.audit);
-    return {
-      key: item.key,
-      name: item.name,
-      marketplaceId: item.marketplaceId,
-      version: item.version ?? "",
-      sourceKind: "local",
-      audit,
-      bindings: normalizeBindings(item.bindings),
-    };
+    const installed = normalizeInstalledPlugin(result?.plugin);
+    if (!installed) {
+      setError(item.key, t("claudePlugins.listFailed"));
+      return null;
+    }
+    return installed;
   } catch {
-    if (stale(current, target)) return null;
-    return fallbackInstalled(item);
+    if (!stale(current, target)) setError(item.key, t("claudePlugins.listFailed"));
+    return null;
   }
 }
 
@@ -275,14 +263,14 @@ async function load(): Promise<void> {
   try {
     const [marketResult, catalogResult, scanResult] = await Promise.all([
       call<{ marketplaces?: unknown }>("plugin.claude_plugins.marketplaces.list", {}),
-      call<{ items?: unknown }>("plugin.claude_plugins.catalog", {}),
+      call<{ entries?: unknown; plugins?: unknown }>("plugin.claude_plugins.catalog", {}),
       call<{ marketplaces?: unknown; plugins?: unknown; warnings?: unknown }>("plugin.claude_plugins.local_claude.scan", {})
         .catch(() => ({ marketplaces: [], plugins: [], warnings: [] })),
     ]);
     if (stale(current, target)) return;
-    const nextItems = Array.isArray(catalogResult?.items)
-      ? catalogResult.items.map(normalizeCatalogItem).filter((item): item is ClaudeCatalogItem => item !== null)
-      : [];
+    const nextItems = catalogEntriesFromResponse(catalogResult)
+      .map(normalizeCatalogItem)
+      .filter((item): item is ClaudeCatalogItem => item !== null);
     const installed = await loadInstalled(nextItems, current, target);
     if (stale(current, target)) return;
     marketplaces.value = normalizeMarketplaces(marketResult?.marketplaces);
@@ -326,6 +314,21 @@ onBeforeUnmount(() => {
 function setScope(next: ClaudePluginScope): void {
   scope.value = next;
 }
+
+function focusActiveScopeButton(): void {
+  const active = scope.value === "workspace"
+    ? scopeWorkspaceButton.value
+    : scope.value === "bot" ? scopeBotButton.value : scopeInstanceButton.value;
+  active?.focus({ preventScroll: true });
+}
+
+onMounted(async () => {
+  const deepLinked = Boolean(props.initialScope || props.initialTarget?.trim() || props.initialWorkspaceId?.trim());
+  if (!deepLinked) return;
+  await nextTick();
+  if (disposed) return;
+  focusActiveScopeButton();
+});
 
 function updateInstalledPlugin(next: InstalledClaudePlugin): void {
   installedPlugins.value = installedPlugins.value.map((plugin) => plugin.key === next.key ? next : plugin);
@@ -458,19 +461,31 @@ async function togglePlugin(plugin: InstalledClaudePlugin): Promise<void> {
   await setBinding(plugin.key, next, false);
 }
 
+function installInput(target: ClaudeInstallTarget, acknowledgeRisk: boolean): Record<string, unknown> {
+  if (target.kind === "local") {
+    return {
+      localPath: target.localPath,
+      enable: false,
+      ...(acknowledgeRisk ? { acknowledgeRisk: true } : {}),
+    };
+  }
+  return {
+    marketplaceId: target.marketplaceId,
+    pluginName: target.pluginName,
+    enable: false,
+    ...(acknowledgeRisk ? { acknowledgeRisk: true } : {}),
+  };
+}
+
 async function performInstall(
   item: ClaudeCatalogItem,
-  source: unknown,
+  installTarget: ClaudeInstallTarget,
   acknowledgeRisk: boolean,
   current: number,
   target: string,
 ): Promise<boolean> {
   try {
-    await call("plugin.claude_plugins.install", {
-      source,
-      enable: false,
-      ...(acknowledgeRisk ? { acknowledgeRisk: true } : {}),
-    });
+    await call("plugin.claude_plugins.install", installInput(installTarget, acknowledgeRisk));
     if (stale(current, target)) return false;
     await load();
     return true;
@@ -480,7 +495,7 @@ async function performInstall(
   }
 }
 
-async function installPlugin(item: ClaudeCatalogItem, source: unknown, acknowledgeRisk: boolean): Promise<boolean> {
+async function installPlugin(item: ClaudeCatalogItem, installTarget: ClaudeInstallTarget, acknowledgeRisk: boolean): Promise<boolean> {
   if (locked.value) return false;
   const name = `install:${item.key}`;
   if (isBusy(name)) return false;
@@ -490,7 +505,7 @@ async function installPlugin(item: ClaudeCatalogItem, source: unknown, acknowled
   busy[busyKey] = true;
   clearError(item.key);
   try {
-    return await performInstall(item, source, acknowledgeRisk, current, target);
+    return await performInstall(item, installTarget, acknowledgeRisk, current, target);
   } finally {
     if (!disposed) delete busy[busyKey];
   }
@@ -506,16 +521,19 @@ async function startInstall(item: ClaudeCatalogItem): Promise<void> {
   const busyKey = actionBusyKey(name);
   busy[busyKey] = true;
   try {
-    const inspected = await call<{ audit?: unknown }>("plugin.claude_plugins.inspect", { key: item.key });
+    const inspectInput = item.installed
+      ? { key: item.key }
+      : { marketplaceId: item.marketplaceId, pluginName: item.name };
+    const inspected = await call<{ audit?: unknown }>("plugin.claude_plugins.inspect", inspectInput);
     if (stale(current, target)) return;
     const audit = normalizeClaudeAudit(inspected?.audit);
-    const source = item.source !== undefined ? item.source : item.key;
+    const installTarget: ClaudeInstallTarget = { kind: "marketplace", marketplaceId: item.marketplaceId, pluginName: item.name };
     if (audit && !auditNeedsConfirmation(audit)) {
-      await performInstall(item, source, false, current, target);
+      await performInstall(item, installTarget, false, current, target);
       return;
     }
     delete busy[busyKey];
-    openAudit("install", item.name, audit, { kind: "install", item, source });
+    openAudit("install", item.name, audit, { kind: "install", item, target: installTarget });
   } catch {
     if (!stale(current, target)) setError(item.key, t("claudePlugins.installFailed"));
   } finally {
@@ -579,12 +597,11 @@ async function uninstallPlugin(plugin: InstalledClaudePlugin): Promise<void> {
 
 async function onAuditConfirm(): Promise<void> {
   const pending = pendingAuditAction;
-  if (!pending || auditBusy.value) return;
-  if (pending.kind !== "install" && auditData.value === null) return;
+  if (!pending || auditBusy.value || auditData.value === null) return;
   auditBusy.value = true;
   let ok = false;
   try {
-    if (pending.kind === "install") ok = await installPlugin(pending.item, pending.source, true);
+    if (pending.kind === "install") ok = await installPlugin(pending.item, pending.target, true);
     else ok = await setBinding(pending.pluginKey, true, true);
   } finally {
     auditBusy.value = false;
@@ -614,7 +631,6 @@ async function addMarketplace(): Promise<void> {
     const cleanId = marketplaceId.value.trim();
     await call("plugin.claude_plugins.marketplaces.add", {
       source: parsed,
-      ...(marketplaceRef.value.trim() ? { ref: marketplaceRef.value.trim() } : {}),
       ...(cleanId ? { id: cleanId } : {}),
     });
     if (stale(current, target)) return;
@@ -631,6 +647,11 @@ async function addMarketplace(): Promise<void> {
 }
 
 async function syncMarketplace(id?: string): Promise<void> {
+  const ids = id ? [id] : marketplaces.value.map((record) => record.id);
+  if (!ids.length) {
+    marketplaceNotice.value = t("claudePlugins.marketplaceSynced", { count: 0 });
+    return;
+  }
   const name = id ? `sync:${id}` : "sync-all";
   if (isBusy(name)) return;
   const current = epoch;
@@ -640,17 +661,28 @@ async function syncMarketplace(id?: string): Promise<void> {
   marketplaceError.value = "";
   marketplaceNotice.value = "";
   try {
-    const result = await call<{ synced?: unknown; errors?: unknown }>(
-      "plugin.claude_plugins.marketplaces.sync",
-      id ? { marketplaceId: id } : {},
-    );
+    let synced = 0;
+    const failed: string[] = [];
+    for (const marketId of ids) {
+      if (stale(current, target)) return;
+      try {
+        const result = await call<{ marketplace?: unknown }>("plugin.claude_plugins.marketplaces.sync", { id: marketId });
+        if (stale(current, target)) return;
+        if (!result?.marketplace) throw new Error("marketplace sync returned no record");
+        synced += 1;
+      } catch {
+        failed.push(marketId);
+      }
+    }
     if (stale(current, target)) return;
-    const errorList = Array.isArray(result?.errors) ? result.errors.filter((entry): entry is string => typeof entry === "string") : [];
-    if (errorList.length) {
-      marketplaceError.value = t("claudePlugins.marketplaceSyncErrors", { errors: errorList.join("; ") });
+    if (failed.length) {
+      marketplaceError.value = t("claudePlugins.marketplaceSyncSummary", {
+        synced,
+        failed: failed.length,
+        errors: failed.join(", "),
+      });
     } else {
-      const count = typeof result?.synced === "number" ? result.synced : 0;
-      marketplaceNotice.value = t("claudePlugins.marketplaceSynced", { count });
+      marketplaceNotice.value = t("claudePlugins.marketplaceSynced", { count: synced });
     }
     await load();
   } catch {
@@ -732,7 +764,7 @@ async function confirmLocalImport(keys: string[]): Promise<void> {
       }
       try {
         await call("plugin.claude_plugins.install", {
-          source: { source: "local", path },
+          localPath: path,
           enable: false,
           ...(auditNeedsConfirmation(row.audit) ? { acknowledgeRisk: true } : {}),
         });
@@ -756,13 +788,13 @@ async function confirmLocalImport(keys: string[]): Promise<void> {
 function matchesComponentFilter(item: ClaudeCatalogItem, filter: ComponentFilter): boolean {
   if (filter === "all") return true;
   const components = item.components;
-  if (!components) return true;
-  if (filter === "skills") return (components.skills?.length ?? 0) > 0;
-  if (filter === "commands") return (components.commands?.length ?? 0) > 0;
-  if (filter === "agents") return (components.agents?.length ?? 0) > 0;
-  if (filter === "mcp") return (components.mcpServers?.length ?? 0) > 0;
-  if (filter === "hooks") return components.hooks === true;
-  if (filter === "mod") return components.mod === true;
+  if (!components) return false;
+  if (filter === "skills") return components.skills.length > 0;
+  if (filter === "commands") return components.commands.length > 0;
+  if (filter === "agents") return components.agents.length > 0;
+  if (filter === "mcp") return components.mcpServers.length > 0;
+  if (filter === "hooks") return components.hooks;
+  if (filter === "mod") return components.mod;
   return true;
 }
 
@@ -854,6 +886,7 @@ function marketplaceSource(record: ClaudeMarketplaceRecord): string {
         <div class="claude-scope-bar" data-test="claude-scope-bar">
           <div class="claude-scope-tabs" role="group" :aria-label="t('claudePlugins.scopeLabel')">
             <button
+              ref="scopeInstanceButton"
               type="button"
               :class="{ 'is-selected': scope === 'instance' }"
               :aria-pressed="scope === 'instance'"
@@ -861,6 +894,7 @@ function marketplaceSource(record: ClaudeMarketplaceRecord): string {
               @click="setScope('instance')"
             >{{ t("claudePlugins.scopeInstance") }}</button>
             <button
+              ref="scopeWorkspaceButton"
               type="button"
               :class="{ 'is-selected': scope === 'workspace' }"
               :aria-pressed="scope === 'workspace'"
@@ -868,6 +902,7 @@ function marketplaceSource(record: ClaudeMarketplaceRecord): string {
               @click="setScope('workspace')"
             >{{ t("claudePlugins.scopeWorkspace") }}</button>
             <button
+              ref="scopeBotButton"
               type="button"
               :class="{ 'is-selected': scope === 'bot' }"
               :aria-pressed="scope === 'bot'"

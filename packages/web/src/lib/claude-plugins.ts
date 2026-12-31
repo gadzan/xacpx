@@ -69,13 +69,13 @@ export interface InstalledClaudePlugin {
 }
 
 export interface ClaudeCatalogComponents {
-  skills?: string[];
-  commands?: string[];
-  agents?: string[];
-  hooks?: boolean;
-  mod?: boolean;
-  mcpServers?: string[];
-  lspServers?: string[];
+  skills: string[];
+  commands: string[];
+  agents: string[];
+  hooks: boolean;
+  mod: boolean;
+  mcpServers: string[];
+  lspServers: string[];
 }
 
 export interface ClaudeCatalogItem {
@@ -85,13 +85,11 @@ export interface ClaudeCatalogItem {
   description?: string;
   version?: string;
   source?: unknown;
-  tags?: string[];
-  installed?: boolean;
+  tags: string[];
+  installed: boolean;
   enabled?: boolean;
   riskLevel?: ClaudePluginRiskLevel;
   components?: ClaudeCatalogComponents;
-  audit?: unknown;
-  bindings?: unknown;
 }
 
 export interface ClaudeMarketplaceRecord {
@@ -103,6 +101,8 @@ export interface ClaudeMarketplaceRecord {
   plugins?: unknown[];
   rootPath?: string;
   official?: boolean;
+  addedAt?: string;
+  commit?: string;
   lastSyncedAt?: string;
 }
 
@@ -117,9 +117,12 @@ export interface ClaudeLocalPluginItem {
 }
 
 export interface ClaudeLocalScan {
+  claudeConfigDir?: string;
   marketplaces: Array<{ id: string; source?: unknown; autoUpdate?: boolean }>;
   plugins: ClaudeLocalPluginItem[];
   warnings: string[];
+  enabledPlugins?: Record<string, boolean>;
+  extraKnownMarketplaces?: Record<string, unknown>;
 }
 
 export interface ClaudeLocalImportRow {
@@ -131,7 +134,7 @@ export interface ClaudeLocalImportRow {
 export interface ClaudeInspectResult {
   audit: ClaudeCapabilityAudit | null;
   manifest?: { name?: string; version?: string };
-  installed?: InstalledClaudePlugin | null;
+  plugin?: InstalledClaudePlugin | null;
 }
 
 export interface ClaudeMcpToolItem {
@@ -267,9 +270,29 @@ export function normalizeInstalledPlugin(raw: unknown): InstalledClaudePlugin | 
   };
 }
 
+function normalizeCatalogComponents(raw: unknown): ClaudeCatalogComponents | undefined {
+  if (!isRecord(raw)) return undefined;
+  return {
+    skills: asStringArray(raw.skills),
+    commands: asStringArray(raw.commands),
+    agents: asStringArray(raw.agents),
+    hooks: raw.hooks === true,
+    mod: raw.mod === true,
+    mcpServers: asStringArray(raw.mcpServers),
+    lspServers: asStringArray(raw.lspServers),
+  };
+}
+
+export function catalogEntriesFromResponse(raw: unknown): unknown[] {
+  if (!isRecord(raw)) return [];
+  if (Array.isArray(raw.entries)) return raw.entries;
+  if (Array.isArray(raw.plugins)) return raw.plugins;
+  return [];
+}
+
 export function normalizeCatalogItem(raw: unknown): ClaudeCatalogItem | null {
   if (!isRecord(raw) || typeof raw.key !== "string" || !raw.key) return null;
-  const components = isRecord(raw.components) ? raw.components as ClaudeCatalogComponents : undefined;
+  const components = normalizeCatalogComponents(raw.components);
   return {
     key: raw.key,
     name: asString(raw.name, raw.key),
@@ -277,13 +300,11 @@ export function normalizeCatalogItem(raw: unknown): ClaudeCatalogItem | null {
     ...(typeof raw.description === "string" ? { description: raw.description } : {}),
     ...(typeof raw.version === "string" ? { version: raw.version } : {}),
     ...(raw.source !== undefined ? { source: raw.source } : {}),
-    ...(Array.isArray(raw.tags) ? { tags: asStringArray(raw.tags) } : {}),
-    ...(raw.installed === true || isRecord(raw.installed) ? { installed: true } : {}),
+    tags: asStringArray(raw.tags),
+    installed: raw.installed === true,
     ...(typeof raw.enabled === "boolean" ? { enabled: raw.enabled } : {}),
     ...(raw.riskLevel === "low" || raw.riskLevel === "medium" || raw.riskLevel === "high" ? { riskLevel: raw.riskLevel } : {}),
     ...(components ? { components } : {}),
-    ...(raw.audit !== undefined ? { audit: raw.audit } : {}),
-    ...(raw.bindings !== undefined ? { bindings: raw.bindings } : {}),
   };
 }
 
@@ -401,10 +422,17 @@ export function normalizeLocalScan(raw: unknown): ClaudeLocalScan {
         ...(typeof entry.enabled === "boolean" ? { enabled: entry.enabled } : {}),
       }))
     : [];
+  const enabledPlugins = isRecord(raw.enabledPlugins)
+    ? Object.fromEntries(Object.entries(raw.enabledPlugins).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean"))
+    : {};
+  const extraKnownMarketplaces = isRecord(raw.extraKnownMarketplaces) ? { ...raw.extraKnownMarketplaces } : {};
   return {
+    ...(typeof raw.claudeConfigDir === "string" ? { claudeConfigDir: raw.claudeConfigDir } : {}),
     marketplaces,
     plugins,
     warnings: asStringArray(raw.warnings),
+    enabledPlugins,
+    extraKnownMarketplaces,
   };
 }
 
@@ -423,15 +451,14 @@ export async function detectEnabledPaneMod(
   const route = claudePluginRoute(relay, scope.instanceId);
   if (route === null) return false;
   try {
-    const catalog = await store.rpc<{ items?: unknown }>("plugin.claude_plugins.catalog", { component: "Mod" }, route);
-    const items = Array.isArray(catalog?.items) ? catalog.items : [];
-    for (const raw of items) {
+    const catalog = await store.rpc<{ entries?: unknown; plugins?: unknown }>("plugin.claude_plugins.catalog", { component: "Mod" }, route);
+    for (const raw of catalogEntriesFromResponse(catalog)) {
       if (!isRecord(raw) || typeof raw.key !== "string") continue;
-      if (raw.installed !== true && !isRecord(raw.installed)) continue;
+      if (raw.installed !== true) continue;
       if (isRecord(raw.components) && raw.components.mod === false) continue;
       try {
-        const inspected = await store.rpc<{ installed?: unknown }>("plugin.claude_plugins.inspect", { key: raw.key }, route);
-        const installed = normalizeInstalledPlugin(inspected?.installed);
+        const inspected = await store.rpc<{ plugin?: unknown }>("plugin.claude_plugins.inspect", { key: raw.key }, route);
+        const installed = normalizeInstalledPlugin(inspected?.plugin);
         if (!installed || !installed.audit?.mod.hasPane) continue;
         if (installed.audit.riskLevel !== "low" && !installed.riskAcknowledgedAt) continue;
         const botId = thread.kind === "direct" || thread.kind === "topic" ? thread.id : undefined;

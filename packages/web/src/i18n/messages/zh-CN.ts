@@ -2213,6 +2213,7 @@ export default {
     marketplaceRemoveConfirm: "再点一次移除",
     marketplaceSyncErrors: "部分市场源同步失败：{errors}",
     marketplaceSynced: "已同步 {count} 个市场源。",
+    marketplaceSyncSummary: "已同步 {synced} 个市场源，{failed} 个失败：{errors}",
     marketplaceFailed: "无法更新市场源。",
     installedBadge: "已安装",
     install: "安装",

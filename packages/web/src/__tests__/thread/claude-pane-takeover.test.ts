@@ -78,6 +78,8 @@ describe("Claude Pane Mod terminal takeover fallback", () => {
     const wrapper = track(mount(ThreadPane, { props: { scope, store, autoLoad: false } }));
     await settle();
     const button = wrapper.get('[data-test="thread-terminal-takeover"]');
+    expect(fake.calls.find((call) => call.name === "plugin.claude_plugins.catalog")?.input).toEqual({ component: "Mod" });
+    expect(fake.calls.find((call) => call.name === "plugin.claude_plugins.inspect")?.input).toEqual({ key: "pane@official" });
     const textarea = wrapper.get('[data-test="thread-composer-text"]');
     await textarea.setValue("keep this draft");
     await nextTick();

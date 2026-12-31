@@ -13,7 +13,9 @@ import zh from "../i18n/messages/zh-CN";
 import {
   auditChecklist,
   auditNeedsConfirmation,
+  catalogEntriesFromResponse,
   compatibilityBadge,
+  normalizeCatalogItem,
   normalizeClaudeAudit,
   parseMarketplaceSourceInput,
   resolvePluginBinding,
@@ -24,7 +26,9 @@ import {
   type InstalledClaudePlugin,
 } from "../lib/claude-plugins";
 import {
+  catalogPayload,
   defaultPluginHandlers,
+  inspectionResult,
   makeAuditHigh,
   makeAuditLow,
   makeCatalogItem,
@@ -86,7 +90,7 @@ describe("Claude plugin helpers", () => {
     expect(auditChecklist(makeAuditHigh()).map((item) => item.id)).toEqual(["hook-0", "mcp-0", "mod"]);
     expect(compatibilityBadge(makeAuditHigh())).toBe("pane-ui");
     expect(compatibilityBadge(makeAuditLow())).toBe("native");
-    expect(compatibilityBadge(null, { mod: true })).toBe("pane-ui");
+    expect(compatibilityBadge(null, { skills: [], commands: [], agents: [], hooks: false, mod: true, mcpServers: [], lspServers: [] })).toBe("pane-ui");
   });
 
   it("resolves bot > workspace > instance precedence and parses marketplace sources", () => {
@@ -98,6 +102,36 @@ describe("Claude plugin helpers", () => {
     expect(parseMarketplaceSourceInput("owner/repo", "main")).toEqual({ source: "github", repo: "owner/repo", ref: "main" });
     expect(parseMarketplaceSourceInput("https://git.example/x.git")).toEqual({ source: "git", url: "https://git.example/x.git" });
     expect(parseMarketplaceSourceInput("/tmp/plugins")).toEqual({ source: "local", path: "/tmp/plugins" });
+  });
+
+  it("reads real catalog response shapes and rejects legacy scalar installed fields", () => {
+    const item = makeCatalogItem({
+      key: "low@official",
+      name: "Low plugin",
+      tags: ["review"],
+      components: { skills: ["a"] },
+    });
+    expect(catalogEntriesFromResponse({ entries: [item], plugins: [item] })).toEqual([item]);
+    expect(catalogEntriesFromResponse({ plugins: [item] })).toEqual([item]);
+    expect(catalogEntriesFromResponse({ items: [item] })).toEqual([]);
+    const normalized = normalizeCatalogItem({
+      ...item,
+      installed: { key: item.key },
+      audit: { ignored: true },
+      bindings: { ignored: true },
+    });
+    expect(normalized?.installed).toBe(false);
+    expect(normalized?.tags).toEqual(["review"]);
+    expect(normalized?.components).toEqual({
+      skills: ["a"],
+      commands: [],
+      agents: [],
+      hooks: false,
+      mod: false,
+      mcpServers: [],
+      lspServers: [],
+    });
+    expect(normalizeCatalogItem(makeCatalogItem({ key: "x@official", name: "X", installed: true }))?.installed).toBe(true);
   });
 
   it("keeps Claude plugin catalog keys symmetric across en and zh-CN", () => {
@@ -134,6 +168,7 @@ describe("ClaudePluginsSection loading and layout", () => {
       "plugin.claude_plugins.inspect",
     ]));
     expect(fake.calls.find((call) => call.name === "plugin.claude_plugins.catalog")?.routing).toEqual({ instanceId: "i1" });
+    expect(fake.calls.find((call) => call.name === "plugin.claude_plugins.inspect")?.input).toEqual({ key: "high@official" });
     const card = wrapper.get('[data-test="claude-plugin-card-high@official"]');
     expect(card.classes()).toContain("claude-plugin-card");
     expect(card.text()).toContain("High plugin");
@@ -143,6 +178,31 @@ describe("ClaudePluginsSection loading and layout", () => {
     expect(card.get('[data-test="claude-effective-high@official"]').text()).toContain("Disabled · Global default");
     expect(wrapper.find(".claude-plugin-grid").exists()).toBe(true);
     expect(wrapper.find('[data-test="claude-plugins-toolbar"]').exists()).toBe(true);
+  });
+
+  it("uses inspect plugin bindings and riskAcknowledgedAt instead of catalog approximations", async () => {
+    const high = makeAuditHigh();
+    const installed = makeInstalledPlugin({
+      key: "high@official",
+      name: "High plugin",
+      audit: high,
+      riskAcknowledgedAt: "2026-12-31T00:00:00.000Z",
+      bindings: { instanceEnabled: true, workspaces: { w1: false }, bots: { "bot-1": true } },
+    });
+    const options: PluginHandlersOptions = {
+      catalog: [makeCatalogItem({ key: "high@official", name: "High plugin", installed: true, riskLevel: "high" })],
+      installed: { "high@official": installed },
+      audits: { "high@official": high },
+    };
+    const { wrapper } = mountSection(defaultPluginHandlers(options), {
+      initialScope: "bot",
+      initialTarget: "bot-1",
+      initialWorkspaceId: "w1",
+    });
+    await settle();
+    const card = wrapper.get('[data-test="claude-plugin-card-high@official"]');
+    expect(card.get('[data-test="claude-effective-high@official"]').text()).toContain("Enabled · Bot override");
+    expect(card.text()).not.toContain("Not acknowledged");
   });
 
   it("switches to marketplace discovery, filters by search and component, and sorts installed", async () => {
@@ -177,21 +237,21 @@ describe("ClaudePluginsSection loading and layout", () => {
   });
 
   it("drops a late response from the previous machine after switching", async () => {
-    const gateA = deferred<{ items: ClaudeCatalogItem[] }>();
-    const gateB = deferred<{ items: ClaudeCatalogItem[] }>();
+    const gateA = deferred<{ entries: ClaudeCatalogItem[]; plugins: ClaudeCatalogItem[] }>();
+    const gateB = deferred<{ entries: ClaudeCatalogItem[]; plugins: ClaudeCatalogItem[] }>();
     const handlers = defaultPluginHandlers({});
     handlers["plugin.claude_plugins.catalog"] = (_input, routing) => routing?.instanceId === "i-b" ? gateB.promise : gateA.promise;
     const { wrapper } = mountSection(handlers, { relay: true, instanceId: "i-a" });
     await nextTick();
     await wrapper.setProps({ instanceId: "i-b" });
     await nextTick();
-    gateB.resolve({ items: [makeCatalogItem({ key: "b@official", name: "B plugin" })] });
+    gateB.resolve(catalogPayload([makeCatalogItem({ key: "b@official", name: "B plugin" })]));
     await settle();
     expect(wrapper.find('[data-test="claude-view-discover"]').exists()).toBe(true);
     await wrapper.get('[data-test="claude-view-discover"]').trigger("click");
     await nextTick();
     expect(wrapper.find('[data-test="claude-catalog-card-b@official"]').exists()).toBe(true);
-    gateA.resolve({ items: [makeCatalogItem({ key: "a@official", name: "A plugin" })] });
+    gateA.resolve(catalogPayload([makeCatalogItem({ key: "a@official", name: "A plugin" })]));
     await settle();
     expect(wrapper.find('[data-test="claude-catalog-card-b@official"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="claude-catalog-card-a@official"]').exists()).toBe(false);
@@ -229,9 +289,14 @@ describe("ClaudePluginsSection audit guard", () => {
     expect(confirm.disabled).toBe(false);
     confirm.click();
     await settle();
+    expect(fake.calls.find((call) => call.name === "plugin.claude_plugins.inspect" && (call.input as { pluginName?: string }).pluginName === "High plugin")?.input).toEqual({
+      marketplaceId: "official",
+      pluginName: "High plugin",
+    });
     const installCall = fake.calls.find((call) => call.name === "plugin.claude_plugins.install");
     expect(installCall?.input).toEqual({
-      source: { source: "github", repo: "org/high" },
+      marketplaceId: "official",
+      pluginName: "High plugin",
       enable: false,
       acknowledgeRisk: true,
     });
@@ -250,11 +315,11 @@ describe("ClaudePluginsSection audit guard", () => {
     await settle();
     expect(document.body.querySelector('[data-test="claude-audit-dialog"]')).toBeNull();
     const installCall = fake.calls.find((call) => call.name === "plugin.claude_plugins.install");
-    expect(installCall?.input).toEqual({ source: { source: "github", repo: "org/example" }, enable: false });
+    expect(installCall?.input).toEqual({ marketplaceId: "official", pluginName: "Low plugin", enable: false });
   });
 
   it("guards double clicks while inspection or installation is in flight", async () => {
-    const inspectGate = deferred<{ audit: ClaudeCapabilityAudit }>();
+    const inspectGate = deferred<ReturnType<typeof inspectionResult>>();
     const installGate = deferred<{ plugin: InstalledClaudePlugin }>();
     const high = makeAuditHigh();
     const options: PluginHandlersOptions = {
@@ -263,8 +328,8 @@ describe("ClaudePluginsSection audit guard", () => {
     };
     const handlers = defaultPluginHandlers(options);
     handlers["plugin.claude_plugins.inspect"] = (input) => {
-      if ((input as { key?: string }).key === "high@official") return inspectGate.promise;
-      return { audit: high };
+      if ((input as { pluginName?: string }).pluginName === "High plugin") return inspectGate.promise;
+      return inspectionResult("/tmp/other", "Other plugin", high);
     };
     handlers["plugin.claude_plugins.install"] = () => installGate.promise;
     const { fake, wrapper } = mountSection(handlers);
@@ -274,8 +339,8 @@ describe("ClaudePluginsSection audit guard", () => {
     const button = wrapper.get('[data-test="claude-install-high@official"]');
     await button.trigger("click");
     await button.trigger("click");
-    expect(fake.calls.filter((call) => call.name === "plugin.claude_plugins.inspect").filter((call) => (call.input as { key?: string }).key === "high@official")).toHaveLength(1);
-    inspectGate.resolve({ audit: high });
+    expect(fake.calls.filter((call) => call.name === "plugin.claude_plugins.inspect").filter((call) => (call.input as { pluginName?: string }).pluginName === "High plugin")).toHaveLength(1);
+    inspectGate.resolve(inspectionResult("/tmp/marketplaces/official/high", "High plugin", high));
     await settle();
     const dialog = document.body.querySelector('[data-test="claude-audit-dialog"]')!;
     for (const checkbox of Array.from(dialog.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'))) checkbox.click();
@@ -287,7 +352,9 @@ describe("ClaudePluginsSection audit guard", () => {
     expect(installButton.attributes("data-busy")).toBe("true");
     installGate.resolve({ plugin: makeInstalledPlugin({ key: "high@official", name: "High plugin", audit: high }) });
     await settle();
-    expect(fake.calls.filter((call) => call.name === "plugin.claude_plugins.install")).toHaveLength(1);
+    const installCalls = fake.calls.filter((call) => call.name === "plugin.claude_plugins.install");
+    expect(installCalls).toHaveLength(1);
+    expect(installCalls[0]?.input).toEqual({ marketplaceId: "official", pluginName: "High plugin", enable: false, acknowledgeRisk: true });
   });
 
   it("opens the audit dialog with disabled confirmation when audit fields are missing", async () => {
@@ -393,6 +460,7 @@ describe("ClaudePluginsSection scopes and local import", () => {
       initialWorkspaceId: "w1",
     });
     await settle();
+    expect(document.activeElement).toBe(wrapper.get('[data-test="claude-scope-bot"]').element);
     const effective = wrapper.get('[data-test="claude-effective-low@official"]').text();
     expect(effective).toContain("Effective in this session");
     expect(effective).toContain("Enabled · Bot override");
@@ -407,6 +475,25 @@ describe("ClaudePluginsSection scopes and local import", () => {
     await wrapper.get('[data-test="claude-scope-instance"]').trigger("click");
     await nextTick();
     expect(wrapper.get('[data-test="claude-effective-low@official"]').text()).toContain("Enabled · Global default");
+  });
+
+  it("focuses the active scope segment after deep-link mount instead of leaving focus on body", async () => {
+    const workspace = mountSection(defaultPluginHandlers({}), {
+      initialScope: "workspace",
+      initialTarget: "w1",
+      initialWorkspaceId: "w1",
+    });
+    await settle();
+    expect(document.activeElement).toBe(workspace.wrapper.get('[data-test="claude-scope-workspace"]').element);
+    workspace.wrapper.unmount();
+    wrappers.pop();
+    const bot = mountSection(defaultPluginHandlers({}), {
+      initialScope: "bot",
+      initialTarget: "bot-1",
+      initialWorkspaceId: "w1",
+    });
+    await settle();
+    expect(document.activeElement).toBe(bot.wrapper.get('[data-test="claude-scope-bot"]').element);
   });
 
   it("locks every binding and keeps the read-only notice visible when readOnly", async () => {
@@ -430,10 +517,13 @@ describe("ClaudePluginsSection scopes and local import", () => {
     const low = makeAuditLow();
     const high = makeAuditHigh();
     const scan: ClaudeLocalScan = {
-      marketplaces: [{ id: "local-m" }],
+      claudeConfigDir: "/home/tester/.claude",
+      enabledPlugins: { "local-low@local": true },
+      extraKnownMarketplaces: {},
+      marketplaces: [{ id: "local-m", source: { source: "local", path: "/home/tester/.claude/plugins" } }],
       plugins: [
-        { key: "local-low@local", name: "Local low", installPath: "/tmp/claude/low" },
-        { key: "local-high@local", name: "Local high", installPath: "/tmp/claude/high" },
+        { key: "local-low@local", name: "Local low", marketplaceId: "local", installPath: "/tmp/claude/low", enabled: true },
+        { key: "local-high@local", name: "Local high", marketplaceId: "local", installPath: "/tmp/claude/high", enabled: false },
       ],
       warnings: [],
     };
@@ -461,10 +551,14 @@ describe("ClaudePluginsSection scopes and local import", () => {
     await settle();
     const installs = fake.calls.filter((call) => call.name === "plugin.claude_plugins.install");
     expect(installs.map((call) => call.input)).toEqual([
-      expect.objectContaining({ source: { source: "local", path: "/tmp/claude/low" }, enable: false }),
-      expect.objectContaining({ source: { source: "local", path: "/tmp/claude/high" }, enable: false, acknowledgeRisk: true }),
+      expect.objectContaining({ localPath: "/tmp/claude/low", enable: false }),
+      expect.objectContaining({ localPath: "/tmp/claude/high", enable: false, acknowledgeRisk: true }),
     ]);
     expect(installs[0]?.input).not.toHaveProperty("acknowledgeRisk");
+    expect(fake.calls.filter((call) => call.name === "plugin.claude_plugins.inspect").map((call) => call.input)).toEqual([
+      { localPath: "/tmp/claude/low" },
+      { localPath: "/tmp/claude/high" },
+    ]);
   });
 
   it("hides the local guide when scan has nothing to import", async () => {
@@ -488,7 +582,11 @@ describe("ClaudePluginsSection marketplaces", () => {
     expect(wrapper.find('[data-test="claude-marketplace-official"]').exists()).toBe(true);
     await wrapper.get('[data-test="claude-marketplace-sync-all"]').trigger("click");
     await settle();
-    expect(fake.calls.find((call) => call.name === "plugin.claude_plugins.marketplaces.sync")?.input).toEqual({});
+    expect(fake.calls.filter((call) => call.name === "plugin.claude_plugins.marketplaces.sync").map((call) => call.input)).toEqual([
+      { id: "official" },
+      { id: "local-m" },
+    ]);
+    expect(wrapper.get('[data-test="claude-marketplaces-notice"]').text()).toContain("Synced 2 marketplaces.");
     await wrapper.get('[data-test="claude-marketplace-add-toggle"]').trigger("click");
     await nextTick();
     await wrapper.get('[data-test="claude-marketplace-add-source"]').setValue("owner/new");
@@ -498,7 +596,6 @@ describe("ClaudePluginsSection marketplaces", () => {
     await settle();
     expect(fake.calls.find((call) => call.name === "plugin.claude_plugins.marketplaces.add")?.input).toEqual({
       source: { source: "github", repo: "owner/new", ref: "main" },
-      ref: "main",
       id: "new-id",
     });
     const remove = wrapper.get('[data-test="claude-marketplace-remove-local-m"]');
@@ -508,6 +605,35 @@ describe("ClaudePluginsSection marketplaces", () => {
     await remove.trigger("click");
     await settle();
     expect(fake.calls.find((call) => call.name === "plugin.claude_plugins.marketplaces.remove")?.input).toEqual({ marketplaceId: "local-m" });
+  });
+
+  it("summarizes sync success and failure counts while sending one id per marketplace", async () => {
+    const marketplaces: ClaudeMarketplaceRecord[] = [
+      { id: "official", name: "Official", source: { source: "github", repo: "org/repo" } },
+      { id: "local-m", name: "Local M", source: { source: "local", path: "/tmp/market" } },
+    ];
+    const handlers = defaultPluginHandlers({ marketplaces });
+    const sync = handlers["plugin.claude_plugins.marketplaces.sync"];
+    handlers["plugin.claude_plugins.marketplaces.sync"] = (input, routing) => {
+      if ((input as { id?: string }).id === "local-m") throw new Error("sync failed");
+      return sync(input, routing);
+    };
+    const { fake, wrapper } = mountSection(handlers);
+    await settle();
+    await wrapper.get('[data-test="claude-view-discover"]').trigger("click");
+    await nextTick();
+    await wrapper.get('[data-test="claude-marketplace-sync-all"]').trigger("click");
+    await settle();
+    expect(fake.calls.filter((call) => call.name === "plugin.claude_plugins.marketplaces.sync").map((call) => call.input)).toEqual([
+      { id: "official" },
+      { id: "local-m" },
+    ]);
+    expect(wrapper.get('[data-test="claude-marketplaces-error"]').text()).toContain("Synced 1 marketplaces, 1 failed: local-m");
+    expect(wrapper.find('[data-test="claude-marketplaces-notice"]').exists()).toBe(false);
+    fake.calls.length = 0;
+    await wrapper.get('[data-test="claude-marketplace-sync-official"]').trigger("click");
+    await settle();
+    expect(fake.calls.find((call) => call.name === "plugin.claude_plugins.marketplaces.sync")?.input).toEqual({ id: "official" });
   });
 });
 

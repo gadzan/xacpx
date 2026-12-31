@@ -2220,6 +2220,7 @@ export default {
     marketplaceRemoveConfirm: "Confirm remove",
     marketplaceSyncErrors: "Some marketplaces failed to sync: {errors}",
     marketplaceSynced: "Synced {count} marketplaces.",
+    marketplaceSyncSummary: "Synced {synced} marketplaces, {failed} failed: {errors}",
     marketplaceFailed: "Could not update marketplaces.",
     installedBadge: "Installed",
     install: "Install",
