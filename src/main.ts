@@ -330,8 +330,13 @@ export async function buildApp(
     : undefined;
   if (kernel) channel?.setRpcGateway?.(kernel.rpcGateway);
 
+  // CP-014 R2 P2-2: the kernel IS the Cordis ctx (XacpxKernel extends
+  // CordisContext), so pass it directly for the plugins-domain check.
   const transport = await deps.createRuntimeTransport?.()
-    ?? (engine ? new RuntimeTransport(engine) : undefined);
+    ?? (engine ? new RuntimeTransport(engine, {
+      ...(kernel ? { ctx: kernel } : {}),
+      coreHome: dirname(paths.configPath),
+    }) : undefined);
   if (!transport && !kernel) throw new Error("runtime transport is not configured");
 
   const reconcileOrphanProcesses = async (

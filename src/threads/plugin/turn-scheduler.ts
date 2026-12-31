@@ -622,8 +622,12 @@ export class TurnScheduler {
   private async applyClaudePlugins(info: ExecutionContext): Promise<void> {
     if (info.input.claudePlugins) return;
     const remote = this.remoteTargetFor(info.input) !== undefined;
+    // CP-014 R2 P2-1: fall back to the engine default, same verdict as
+    // RuntimeEngine.effectiveClaudePlugins, so a thread without an explicit
+    // override still strips under an approve-reads/deny-all engine default.
+    const effectivePermissionMode = info.input.permissionMode ?? this.options.runtime?.currentPermissionMode?.();
     const readOnly = isReadOnlyClaudeResolution({
-      permissionMode: info.input.permissionMode,
+      permissionMode: effectivePermissionMode,
       threadPermissionMode: info.input.threadPermissionMode,
       autoReviewSession: info.input.autoReviewSession,
       ...(info.input.executionPolicy ? { executionPolicy: info.input.executionPolicy } : {}),

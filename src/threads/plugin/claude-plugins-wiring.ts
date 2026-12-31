@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { ClaudeLocalPluginRef } from "../../acp/native-acp-runtime";
 
 export type { ClaudeLocalPluginRef };
@@ -44,11 +44,8 @@ function ctxGet(ctx: unknown, name: string): unknown {
   if (!ctx || typeof ctx !== "object") return undefined;
   const get = (ctx as { get?: unknown }).get;
   if (typeof get !== "function") return undefined;
-  try {
-    return (get as (key: string, required: boolean) => unknown).call(ctx, name, false);
-  } catch {
-    return undefined;
-  }
+  // A throwing get() propagates: the caller fail-closes (CP-014 R2 P3).
+  return (get as (key: string, required: boolean) => unknown).call(ctx, name, false);
 }
 
 /**
@@ -57,7 +54,13 @@ function ctxGet(ctx: unknown, name: string): unknown {
  * resolution so isolated unit tests and partial kernels keep working.
  */
 export function claudePluginsDomainDisabled(ctx: unknown): boolean {
-  const host = ctxGet(ctx, "plugins") as PluginHostLike | undefined;
+  let host: PluginHostLike | undefined;
+  try {
+    host = ctxGet(ctx, "plugins") as PluginHostLike | undefined;
+  } catch {
+    // CP-014 R2 P3: a present-but-throwing plugins service fail-closes.
+    return true;
+  }
   if (!host) return false;
   try {
     if (typeof host.has === "function" && host.has(CLAUDE_PLUGINS_KERNEL_PLUGIN_ID)) {
@@ -72,14 +75,16 @@ export function claudePluginsDomainDisabled(ctx: unknown): boolean {
       if (entry) return entry.enabled !== true;
     }
   } catch {
-    return false;
+    return true;
   }
   return false;
 }
 
 export function claudePluginStateRootFor(coreHome?: string, runtimeRoot?: string): string {
   if (coreHome) return join(coreHome, "claude-plugins");
-  if (runtimeRoot) return join(dirname(runtimeRoot), "claude-plugins");
+  // bootstrap passes runtimeRoot = stateDir (= <xacpxHome>), matching
+  // ClaudePluginStore's join(home, "claude-plugins") exactly (CP-014 R2 P1-1).
+  if (runtimeRoot) return join(runtimeRoot, "claude-plugins");
   return join(coreHomeDir(homedir()), "claude-plugins");
 }
 
@@ -105,7 +110,7 @@ export async function resolveClaudePluginsForSession(
   if (seams.readRegistry) {
     registry = await seams.readRegistry(stateRoot);
   } else if (seams.store) {
-    registry = seams.store.rootDir === stateRoot || seams.store.rootDir.endsWith("claude-plugins")
+    registry = resolve(seams.store.rootDir) === resolve(stateRoot)
       ? await seams.store.getInstalledRegistry()
       : await new ClaudePluginStore({ xacpxHome: dirname(stateRoot) }).getInstalledRegistry();
   } else {

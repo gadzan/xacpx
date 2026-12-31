@@ -127,3 +127,50 @@ test("CP-014 helper: disabled plugin-claude-plugins domain stops injection", asy
   const on = await resolveClaudePluginsForSession({ driver: "claude", coreHome: home, ctx: enabledCtx });
   expect(on.claudePlugins?.length).toBe(1);
 });
+
+test("CP-014 R2 P1-1: default resolver with only runtimeRoot=stateDir loads real plugins", async () => {
+  const home = makeHome();
+  const key = await seedStore(home);
+  const store = new ClaudePluginStore({ xacpxHome: home });
+  await store.setBinding(key, { scope: "instance", enabled: true });
+  // No coreHome, no custom seams: runtimeRoot is stateDir itself
+  // (bootstrap.ts passes runtimeRoot: stateDir), never its dirname.
+  const result = await resolveClaudePluginsForSession({ driver: "claude", runtimeRoot: home });
+  expect(result.claudePlugins?.[0]?.path).toContain("demo@local");
+  expect(result.claudePluginStateRoot).toBe(join(home, "claude-plugins"));
+});
+
+test("CP-014 R2 P3: throwing plugins host fail-closes the domain check", async () => {
+  const home = makeHome();
+  const key = await seedStore(home);
+  const store = new ClaudePluginStore({ xacpxHome: home });
+  await store.setBinding(key, { scope: "instance", enabled: true });
+  const throwingCtx = { get: () => { throw new Error("host gone"); } };
+  expect(await resolveClaudePluginsForSession({ driver: "claude", coreHome: home, ctx: throwingCtx })).toEqual({});
+});
+
+test("CP-014 R2 P2-1: engine-default approve-reads strips when thread has no override", async () => {
+  const prompts: EnginePromptInput[] = [];
+  const seenReadOnly: unknown[] = [];
+  const engine = {
+    start: () => {},
+    dispose: async () => {},
+    currentPermissionMode: () => "approve-reads",
+    ensureSession: async () => {},
+    prompt: async (input: EnginePromptInput) => { prompts.push(input); return { text: "ok" }; },
+    cancel: async () => ({ cancelled: true, message: "cancelled" }),
+  };
+  const home = makeHome();
+  const key = await seedStore(home);
+  const store = new ClaudePluginStore({ xacpxHome: home });
+  await store.setBinding(key, { scope: "instance", enabled: true });
+  const { kernel } = await setupKernel(engine, (input: { driver?: string; readOnly?: boolean }) => {
+    seenReadOnly.push(input.readOnly);
+    return resolveClaudePluginsForSession({ ...input, coreHome: home });
+  });
+  const created = await kernel.rpc.dispatch("threads.create", { instanceId: "i1", kind: "direct", agent: "claude" }) as { thread: { id: string } };
+  await sendAndWait(kernel, created.thread.id, "cp014-r2-p21");
+  expect(seenReadOnly).toContain(true);
+  expect(prompts[0]!.claudePlugins).toBeUndefined();
+  expect(prompts[0]!.claudePluginStateRoot).toBeUndefined();
+});
