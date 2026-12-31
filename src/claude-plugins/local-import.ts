@@ -134,3 +134,4 @@ export async function scanLocalClaudeConfig(
 /** Aliases for callers that describe the operation as reading/importing. */
 export const readLocalClaudeConfig = scanLocalClaudeConfig;
 export const inspectLocalClaudeConfig = scanLocalClaudeConfig;
+export const scanLocalClaudePlugins = scanLocalClaudeConfig;

@@ -51,6 +51,7 @@ import { readVersion } from "./version.js";
 import { handleChannelCli, type ChannelCliDeps } from "./channels/cli/channel-cli";
 import { applyLocalWebDefault, localWebAddress, resolveLocalWebChannel } from "./channels/local-web-default";
 import { handlePluginCli, type PluginCliDeps } from "./plugins/plugin-cli";
+import { handleClaudePluginCli, type ClaudePluginCliDeps } from "./claude-plugins/cli";
 import { handleWebCli, type WebCliDeps } from "./cli/web-cli.js";
 import { createStartupWaitUi } from "./cli/startup-wait-ui";
 import type { DaemonStartupWait } from "./daemon/daemon-controller";
@@ -100,6 +101,7 @@ interface CliDeps {
   cwd?: () => string;
   channelCliDeps?: Partial<ChannelCliDeps>;
   pluginCliDeps?: Partial<PluginCliDeps>;
+  claudePluginCliDeps?: Partial<ClaudePluginCliDeps>;
   webCliDeps?: Partial<WebCliDeps>;
   updateCliDeps?: Partial<UpdateCliDeps>;
   /** Test seam for `xacpx auto-update ...`; defaults to the local CLI. */
@@ -278,6 +280,19 @@ export async function runCli(args: string[], deps: CliDeps = {}): Promise<number
         promptText: deps.promptText,
         overrides: deps.pluginCliDeps,
       }));
+      if (result === null) {
+        for (const line of t().cli.helpLines) {
+          print(line);
+        }
+        return 1;
+      }
+      return result;
+    }
+    case "claude-plugin": {
+      const result = await handleClaudePluginCli(args.slice(1), {
+        print,
+        ...(deps.claudePluginCliDeps ?? {}),
+      });
       if (result === null) {
         for (const line of t().cli.helpLines) {
           print(line);

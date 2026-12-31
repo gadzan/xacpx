@@ -24,6 +24,7 @@ import { officialWave20SeamlessSwitchPluginDefinitions } from "../../../src/kern
 import { officialWave21AgentLifecyclePluginDefinitions } from "../../../src/kernel/plugins/wave21-agent-lifecycle/index.js";
 import { officialWave27DesktopStreamPluginDefinitions } from "../../../src/kernel/plugins/wave27-desktop-stream/index.js";
 import { officialPromptPredictionPluginDefinitions } from "../../../src/kernel/plugins/prompt-prediction/index.js";
+import { officialClaudePluginsPluginDefinitions } from "../../../src/kernel/plugins/claude-plugins/index.js";
 import { officialSchedulerPluginDefinition, SCHEDULER_PLUGIN_ID } from "../../../src/kernel/plugins/scheduler-plugin.js";
 import { OFFICIAL_PLUGIN_IDS } from "../../../src/kernel/plugins/official-ids.js";
 
@@ -56,17 +57,18 @@ function officialDefinitions() {
     agentLifecycle: officialWave21AgentLifecyclePluginDefinitions({}),
     desktopStream: officialWave27DesktopStreamPluginDefinitions({}),
     promptPrediction: officialPromptPredictionPluginDefinitions(predictionPluginOptions()),
+    claudePlugins: officialClaudePluginsPluginDefinitions({ stateDir: "/tmp/xacpx-preset-test" }),
   });
 }
 
 describe("official workbench preset", () => {
-  test("assembles all 27 official fragments with no duplicate ids", () => {
+  test("assembles all 28 official fragments with no duplicate ids", () => {
     const definitions = officialDefinitions();
-    expect(definitions).toHaveLength(27);
-    expect(new Set(definitions.map((definition) => definition.id)).size).toBe(27);
+    expect(definitions).toHaveLength(28);
+    expect(new Set(definitions.map((definition) => definition.id)).size).toBe(28);
   });
 
-  test("Wave 4A domains: 12 capability domains cover every fragment exactly once", () => {
+  test("Wave 4A domains: 13 capability domains cover every fragment exactly once", () => {
     const { definitions, enableOrder } = officialWorkbenchPreset({
       scheduler: [officialSchedulerPluginDefinition({})],
       bot: officialBotPluginDefinitions({}),
@@ -84,6 +86,7 @@ describe("official workbench preset", () => {
       agentLifecycle: officialWave21AgentLifecyclePluginDefinitions({}),
       desktopStream: officialWave27DesktopStreamPluginDefinitions({}),
       promptPrediction: officialPromptPredictionPluginDefinitions(predictionPluginOptions()),
+      claudePlugins: officialClaudePluginsPluginDefinitions({ stateDir: "/tmp/xacpx-preset-test" }),
     });
     // Without the five capability blocks and the team domain inputs, the
     // domains assembled from the preset families are the eleven below
@@ -105,6 +108,7 @@ describe("official workbench preset", () => {
       "plugin-terminal",
       "plugin-workspaces",
       "plugin-prompt-prediction",
+      "plugin-claude-plugins",
     ]);
     expect(enableOrder).not.toContain("plugin-scheduler");
     expect(enableOrder).toContain("plugin-bots");
@@ -118,7 +122,7 @@ describe("official workbench preset", () => {
     expect([...OFFICIAL_DEFAULT_DISABLED_PLUGINS]).toEqual([SCHEDULER_PLUGIN_ID]);
     const order = officialDefaultEnableOrder(officialDefinitions());
     expect(order).not.toContain(SCHEDULER_PLUGIN_ID);
-    expect(order).toHaveLength(26);
+    expect(order).toHaveLength(27);
   });
 
   test("operators keep the last word: a persisted disable is filtered from the order", () => {
@@ -188,8 +192,9 @@ describe("bootXacpxKernel default assembly", () => {
       };
       const official = listed.plugins.filter((plugin) => OFFICIAL_PLUGIN_IDS.has(plugin.id));
       // schedulerPlugin:false means the scheduler domain never registers at
-      // all: the Wave 4A preset assembles the remaining 11 domains.
-      expect(official).toHaveLength(11);
+      // all: the Wave 4A preset assembles the remaining 12 domains (including
+      // the 13th `plugin-claude-plugins` domain added by CP-012).
+      expect(official).toHaveLength(12);
       expect(official.some((plugin) => plugin.id === SCHEDULER_PLUGIN_ID)).toBe(false);
       expect(official.every((plugin) => plugin.enabled)).toBe(true);
     } finally {

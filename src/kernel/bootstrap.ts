@@ -60,6 +60,11 @@ import {
   readPredictionThreadFromDb,
   type PromptPredictionProbeFn,
 } from "./plugins/prompt-prediction/index";
+import {
+  officialClaudePluginsPluginDefinitions,
+  type ClaudePluginsScanLocalFn,
+} from "./plugins/claude-plugins/index";
+import type { ClaudePluginRunCommand, ClaudePluginStore } from "../claude-plugins/index.js";
 import { pluginMarket, type PluginMarketApi, type PluginMarketPluginOptions } from "./plugins/market-plugin";
 import { webShellPlugin, type WebShellPluginOptions } from "./plugins/web-shell-plugin";
 import type { WebShellService } from "../web-shell/web-shell.js";
@@ -236,6 +241,19 @@ export interface BootXacpxKernelOptions {
     retryDelayMs?: number;
     breakerThreshold?: number;
     breakerWindowMs?: number;
+  };
+  /** CP-012 host/test seams for the 13th official domain (`plugin-claude-plugins`). */
+  claudePlugins?: {
+    store?: ClaudePluginStore;
+    /** User home for `local_claude.scan` (defaults to the OS home). */
+    homeDir?: string;
+    /** Explicit ~/.claude override for read-only local scans. */
+    claudeConfigDir?: string;
+    runCommand?: ClaudePluginRunCommand;
+    now?: () => Date;
+    scanLocalClaudeConfig?: ClaudePluginsScanLocalFn;
+    scanLocalClaudePlugins?: ClaudePluginsScanLocalFn;
+    publish?: (event: unknown) => void;
   };
   /** TOPIC-004 host/test seams for bot topic auto-title. */
   topicAutoTitle?: TopicAutoTitleOptions;
@@ -752,6 +770,18 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
               ? options.promptPredictionProbe
               : async (config: UtilityTextConfig) => probeUtilityText(config, options.promptPrediction?.deps ?? {})) as PromptPredictionProbeFn,
           } : {}),
+        }),
+        claudePlugins: officialClaudePluginsPluginDefinitions({
+          stateDir,
+          getInstanceId: () => currentInstanceId,
+          publish: options.claudePlugins?.publish ?? ((event) => gateway?.publish(event)),
+          ...(options.claudePlugins?.store ? { store: options.claudePlugins.store } : {}),
+          ...(options.claudePlugins?.homeDir ? { homeDir: options.claudePlugins.homeDir } : {}),
+          ...(options.claudePlugins?.claudeConfigDir ? { claudeConfigDir: options.claudePlugins.claudeConfigDir } : {}),
+          ...(options.claudePlugins?.runCommand ? { runCommand: options.claudePlugins.runCommand } : {}),
+          ...(options.claudePlugins?.now ? { now: options.claudePlugins.now } : {}),
+          ...(options.claudePlugins?.scanLocalClaudeConfig ? { scanLocalClaudeConfig: options.claudePlugins.scanLocalClaudeConfig } : {}),
+          ...(options.claudePlugins?.scanLocalClaudePlugins ? { scanLocalClaudePlugins: options.claudePlugins.scanLocalClaudePlugins } : {}),
         }),
       };
       const officialPlugins = buildOfficialPluginDefinitions(officialFamilies);

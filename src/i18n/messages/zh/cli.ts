@@ -13,6 +13,7 @@ export const cli = {
     "xacpx auto-update status|enable|disable [--window HH:00+Hh] - 管理守护进程闲时自动更新",
     "xacpx channel|ch list|show|add|rm|enable|disable|login|logout [--account <id>] - 管理消息频道（多 bot 用 --account）",
     "xacpx plugin list|add|install|update|remove|uninstall|enable|disable|doctor|known - 管理插件",
+    "xacpx claude-plugin marketplace|catalog|search|inspect|install|list|enable|disable|update|uninstall|scan-local - 管理 Claude Code 插件（离线）",
     "xacpx web status|use|preview|reset|scaffold - 管理可替换 Web Shell（离线可用）",
     "xacpx doctor - 运行诊断",
     "xacpx version - 查看版本",
@@ -334,6 +335,37 @@ export const pluginCli = {
   compatInvalidCompatibleVersionsDetail: (packageName: string, field: string, detail: string) => `插件 ${packageName} 元数据非法：${field} (${detail}) (invalid plugin metadata)`,
   compatCompatibleVersionsNotSatisfied: (packageName: string, requirement: string, currentVersion: string) =>
     `插件 ${packageName} requires xacpx ${requirement}; current is ${currentVersion}; upgrade xacpx`,
+
+  claudePluginCli: {
+
+    errorPrefix: (detail: string) => `错误：${detail}`,
+    noMarketplaces: "尚未配置插件市场。",
+    marketplacesHeader: "插件市场：",
+    marketplaceRow: (id: string, name: string, source: string, count: number) =>
+      `- ${id} | ${name} | ${source} | ${count} 个插件`,
+    marketplaceAdded: (id: string, name: string) => `已添加插件市场：${id}（${name}）`,
+    marketplaceSynced: (id: string, count: number) => `已同步插件市场：${id}（${count} 个插件）`,
+    marketplaceRemoved: (id: string) => `已移除插件市场：${id}`,
+    catalogEmpty: "目录中没有匹配的插件。",
+    installedState: "已安装",
+    availableState: "可安装",
+    installed: (key: string, version: string, risk: string) =>
+      `已安装：${key}（${version}，风险：${risk}）`,
+    installedListEmpty: "尚未安装 Claude 插件。",
+    installedListHeader: "已安装的 Claude 插件：",
+    pluginToggled: (key: string, scope: string, enabled: boolean) =>
+      `插件 ${key} 已在 ${scope} ${enabled ? "启用" : "禁用"}`,
+    updated: (key: string, version: string, risk: string) =>
+      `已更新：${key}（${version}，风险：${risk}）`,
+    updateRiskWarning: "警告：风险升高，已清空风险确认并暂停启用；请复核后使用 --acknowledge-risk 重新启用。",
+    uninstalled: (key: string, purged: boolean) =>
+      `已卸载：${key}${purged ? "（数据已清除）" : ""}`,
+    scanEmpty: "未发现本地 Claude 插件。",
+    scanHeader: "本地 Claude 插件（只读扫描）：",
+    scanRow: (key: string, version: string, enabled: boolean, risk: string, hasPane: boolean, hasMod: boolean) =>
+      `- ${key} | ${version} | ${enabled ? "已启用" : "已禁用"} | 风险:${risk}${hasPane ? " | pane-ui" : ""}${hasMod ? " | mod" : ""}`,
+    warningLine: (warning: string) => `警告：${warning}`,
+  },
 } satisfies Messages["pluginCli"];
 
 export const migrate = {

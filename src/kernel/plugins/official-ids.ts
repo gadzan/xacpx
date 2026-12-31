@@ -24,6 +24,9 @@ export const BOTS_PLUGIN_ID = "plugin-bots";
 /** PRED-004: the 12th independent official domain (no legacy fragments). */
 export const PROMPT_PREDICTION_PLUGIN_ID = "plugin-prompt-prediction";
 
+/** CP-012: the 13th independent official domain (no legacy fragments). */
+export const CLAUDE_PLUGINS_PLUGIN_ID = "plugin-claude-plugins";
+
 export const OFFICIAL_DOMAIN_IDS: readonly string[] = [
   FILES_PLUGIN_ID,
   TERMINAL_PLUGIN_ID,
@@ -37,6 +40,7 @@ export const OFFICIAL_DOMAIN_IDS: readonly string[] = [
   SCHEDULER_PLUGIN_ID,
   BOTS_PLUGIN_ID,
   PROMPT_PREDICTION_PLUGIN_ID,
+  CLAUDE_PLUGINS_PLUGIN_ID,
 ];
 
 /**
@@ -98,7 +102,8 @@ export const OFFICIAL_CAPABILITY_BLOCK_IDS: ReadonlySet<string> = new Set([
 
 /**
  * Every built-in capability domain protected from market install/uninstall
- * and persisting its enabled flag: the 11 Wave 4A domains plus
- * `plugin-prompt-prediction` (PRED-004, 12th domain).
+ * and persisting its enabled flag: the 11 Wave 4A domains, the 12th
+ * `plugin-prompt-prediction` domain (PRED-004), and the 13th
+ * `plugin-claude-plugins` domain (CP-012).
  */
 export const OFFICIAL_PLUGIN_IDS: ReadonlySet<string> = new Set(OFFICIAL_DOMAIN_IDS);
