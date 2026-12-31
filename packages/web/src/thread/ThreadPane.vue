@@ -52,6 +52,7 @@ import GroupSettingsDrawer from "../components/GroupSettingsDrawer.vue";
 import RoundStrip from "../components/RoundStrip.vue";
 import { modalLayers, navigateBack } from "../lib/mobile-back";
 import { useModalA11y } from "../lib/use-modal-a11y";
+import { detectEnabledPaneMod } from "../lib/claude-plugins";
 
 const props = withDefaults(defineProps<{
   scope: ThreadScope;
@@ -91,6 +92,7 @@ const emit = defineEmits<{
   deleted: [scope: ThreadScope];
   "inspect-team-dispatch": [dispatch: import("./team-client").TeamDispatch];
   "team-dispatched": [dispatches: import("./team-client").TeamDispatch[]];
+  "terminal-takeover": [scope: ThreadScope];
 }>();
 
 const store: ThreadEngine = props.store ?? useThreadStore();
@@ -129,6 +131,46 @@ const copy = (en: string, zhText: string) => (zh.value ? zhText : en);
 const { t: i18nT } = useI18n();
 
 const pane = computed(() => store.pane(props.scope));
+const paneModAvailable = ref(false);
+const takeoverActive = ref(false);
+let paneModEpoch = 0;
+const paneModWatchKey = computed(() => {
+  const thread = pane.value?.thread;
+  if (!thread) return "";
+  return [
+    props.scope.instanceId,
+    thread.id,
+    thread.revision,
+    thread.switchTarget?.agent ?? "",
+    thread.executionDriver ?? "",
+    thread.workspaceId ?? "",
+  ].join("\u0000");
+});
+watch(paneModWatchKey, async () => {
+  const current = ++paneModEpoch;
+  paneModAvailable.value = false;
+  takeoverActive.value = false;
+  const thread = pane.value?.thread;
+  if (!thread) return;
+  const available = await detectEnabledPaneMod(store, props.scope, thread, store.isConfirmedRelay());
+  if (current !== paneModEpoch) return;
+  paneModAvailable.value = available;
+}, { immediate: true });
+watch(() => props.scope, () => {
+  paneModEpoch += 1;
+  paneModAvailable.value = false;
+  takeoverActive.value = false;
+});
+function requestTerminalTakeover(): void {
+  if (!paneModAvailable.value) return;
+  takeoverActive.value = true;
+  if (props.mobileChrome) emit("close-mobile-details");
+  emit("terminal-takeover", props.scope);
+}
+function dismissTerminalTakeover(): void {
+  takeoverActive.value = false;
+}
+
 const switchError = computed(() => pane.value?.switchError ?? pane.value?.error ?? null);
 const commands = computed<ThreadCommandSummary[]>(() => store.commandsFor(props.scope.instanceId));
 const kind = computed(() => pane.value?.thread?.kind ?? "session");
@@ -1598,7 +1640,9 @@ function botRemoved(): void {
       :usage-source="usageSource"
       :group-topic="isGroupTopic"
       :group-unknown="kind === 'topic' && !parentResolved"
+      :pane-mod-available="paneModAvailable"
       @usage="toggleUsage"
+      @terminal-takeover="requestTerminalTakeover"
       @switch="switchTo"
       @cancel-switch="cancelSwitch"
       @archive="archive"
@@ -1636,7 +1680,9 @@ function botRemoved(): void {
       :can-create="canCreate"
       :group-topic="isGroupTopic"
       :group-unknown="kind === 'topic' && !parentResolved"
+      :pane-mod-available="paneModAvailable"
       :locale="locale"
+      @terminal-takeover="requestTerminalTakeover"
       @close="emit('close-mobile-details')"
       @conversation="openMobileConversationAction"
       @workbench="(action) => leaveMobileDetails(() => emit('mobile-workbench', action))"
@@ -1793,6 +1839,26 @@ function botRemoved(): void {
       @switch-full-access="switchToFullAccessWithConfirm"
     />
 
+    <div
+      v-if="paneModAvailable && takeoverActive"
+      class="claude-takeover-bar"
+      role="status"
+      data-test="claude-pane-takeover-bar"
+    >
+      <span class="claude-takeover-copy">
+        {{ t('claudeTakeoverBar') }}
+        <code class="claude-takeover-command" data-test="claude-pane-takeover-command">{{ t('claudeTakeoverCommandHint') }}</code>
+      </span>
+      <button
+        type="button"
+        class="claude-takeover-dismiss"
+        data-test="claude-pane-takeover-dismiss"
+        :aria-label="t('claudeTakeoverDismiss')"
+        :title="t('claudeTakeoverDismiss')"
+        @click="dismissTerminalTakeover"
+      ><X :size="14" aria-hidden="true" /></button>
+    </div>
+
     <ThreadComposer
       ref="composer"
       :adapter="adapter"
@@ -1816,6 +1882,7 @@ function botRemoved(): void {
       :events="pane?.events ?? []"
       :controls="composerControlsVisible"
       :before-send="beforeComposerSend"
+      :takeover-paused="paneModAvailable && takeoverActive"
       @send="send"
       @stop="stopAll"
       @stop-all="stopAll"
@@ -2335,12 +2402,59 @@ function botRemoved(): void {
   from { transform: translateY(100%); }
   to { transform: translateY(0); }
 }
+.claude-takeover-bar {
+  display: flex;
+  width: min(48rem, calc(100% - 2rem));
+  min-height: 44px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin: 0 auto 0.5rem;
+  padding: 0 0.25rem 0 0.75rem;
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+  line-height: 1.35;
+}
+.claude-takeover-copy { min-width: 0; overflow-wrap: anywhere; }
+.claude-takeover-command {
+  display: inline-block;
+  margin-left: 0.25rem;
+  padding: 0.0625rem 0.3125rem;
+  border: 1px solid var(--hairline);
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  white-space: nowrap;
+}
+.claude-takeover-dismiss {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
+  place-items: center;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+.claude-takeover-dismiss:hover { background: var(--fill-hover); color: var(--fg); }
+.claude-takeover-dismiss:focus-visible { outline: 2px solid var(--focus, var(--fg)); outline-offset: -4px; }
+@media (max-width: 640px) {
+  .claude-takeover-bar { width: calc(100% - 1.5rem); margin-bottom: 0.375rem; }
+}
 @media (prefers-reduced-motion: reduce) {
   .thread-fade-enter-active,
   .thread-fade-leave-active,
   .thread-worktree-backdrop,
   .thread-worktree-drawer,
-  .thread-worktree-close {
+  .thread-worktree-close,
+  .claude-takeover-dismiss {
     animation: none;
     transition: none;
   }

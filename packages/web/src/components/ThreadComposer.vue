@@ -104,6 +104,8 @@ const props = defineProps<{
   switchTarget?: ThreadSwitchTarget | null;
   /** Optional pre-send validation; returning false keeps the draft and attachments. */
   beforeSend?: (payload: ThreadComposerPayload) => boolean;
+  /** Stage-1 Claude terminal takeover pauses Web sends while preserving the draft. */
+  takeoverPaused?: boolean;
   /** Test/embed override; the workbench host registry is used by default. */
   completionRegistry?: CompletionRegistry;
 }>();
@@ -968,7 +970,7 @@ watch(
 onBeforeUnmount(() => { ghostUnsubscribe?.(); ghostUnsubscribe = null; ghost.dispose(); });
 
 const canSend = computed(() => {
-  if (props.disabled) return false;
+  if (props.disabled || props.takeoverPaused) return false;
   if (editingQueueItem.value) {
     return !editingSaving.value
       && composeTextWithPastedSnippets(text.value, pastedSnippets.value).trim().length > 0;
@@ -1817,6 +1819,7 @@ const composerContext = computed(() => ({
   draftKey: props.draftKey,
   disabled: props.disabled ?? false,
   streaming: props.streaming ?? false,
+  takeoverPaused: props.takeoverPaused === true,
   actions: composerActions,
 }));
 
@@ -1843,6 +1846,7 @@ const composerOverrideContextKey = computed(() => JSON.stringify({
   draftKey: props.draftKey,
   disabled: props.disabled ?? false,
   streaming: props.streaming ?? false,
+  takeoverPaused: props.takeoverPaused === true,
   text: text.value,
   canSend: canSend.value,
   attachments: readyAttachments.value.map((attachment) => attachment.id),
@@ -2171,8 +2175,8 @@ onBeforeUnmount(() => {
               data-test="thread-composer-send"
               :class="{ 'can-send': canSend, 'is-editing': Boolean(editingQueueItem) }"
               :disabled="!canSend"
-              :aria-label="editingQueueItem ? t('queueEditSave') : t('send')"
-              :title="editingQueueItem ? t('queueEditSave') : t('send')"
+              :aria-label="editingQueueItem ? t('queueEditSave') : takeoverPaused ? t('claudeTakeoverSendBlocked') : t('send')"
+              :title="editingQueueItem ? t('queueEditSave') : takeoverPaused ? t('claudeTakeoverSendBlocked') : t('send')"
             >
               <span class="thread-composer-send-icon">
                 <LoaderCircle v-if="editingSaving" :size="14" class="animate-spin motion-reduce:animate-none" />

@@ -6,7 +6,7 @@ export type MobileConversationAction = "trace" | "members" | "policy" | "persona
 <script setup lang="ts">
 import { computed, ref, watch, type Component } from "vue";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
-import { Activity, Archive, ArchiveRestore, ChevronDown, ChevronRight, Columns2, Copy, Download, ExternalLink, FileText, FolderGit2, FolderTree, GitBranch, GitFork, GitPullRequest, Inbox, List, MessagesSquare, Monitor, Plus, RotateCcw, Search, Shield, Sparkles, TerminalSquare, Trash2, Users } from "lucide-vue-next";
+import { Activity, Archive, ArchiveRestore, ChevronDown, ChevronRight, Columns2, Copy, Download, ExternalLink, FileText, FolderGit2, FolderTree, GitBranch, GitFork, GitPullRequest, Inbox, List, MessagesSquare, Monitor, PanelTopOpen, Plus, RotateCcw, Search, Shield, Sparkles, TerminalSquare, Trash2, Users } from "lucide-vue-next";
 import type { BotAvatarConfig } from "../lib/bot-avatar/types";
 import { botDisabled, botLinkedWorkspaces, threadProfileId } from "../lib/bot-group-api";
 import type { UsageSnapshot } from "../lib/turn-parts";
@@ -45,6 +45,8 @@ const props = defineProps<{
   groupTopic?: boolean;
   /** A Topic whose parent kind is still being resolved keeps its group entries hidden. */
   groupUnknown?: boolean;
+  /** Claude Pane Mod fallback entry is available for this conversation. */
+  paneModAvailable?: boolean;
 }>();
 const emit = defineEmits<{
   close: [];
@@ -54,6 +56,7 @@ const emit = defineEmits<{
   "open-new-tab": [scope: ThreadScope];
   "created-untitled": [scope: ThreadScope];
   "archived-current": [scope: ThreadScope];
+  "terminal-takeover": [];
 }>();
 
 const locale = computed(() => resolveThreadLocale(props.locale));
@@ -182,6 +185,7 @@ const groups = computed((): { id: string; label: string; rows: Row[] }[] => {
   return [
     { id: "open", label: zh.value ? "打开" : "Open", rows: [
       { testId: "thread-trace-open", label: t("traceDetail"), icon: Activity, run: conversation("trace") },
+      { testId: "thread-terminal-takeover", label: zh.value ? "Claude 终端接管" : "Claude terminal takeover", icon: PanelTopOpen, run: () => emit("terminal-takeover"), show: props.paneModAvailable === true },
       { testId: "workbench-files-toggle", label: t("showFiles"), icon: FolderTree, run: workbench("files") },
       { testId: "workbench-tool-terminal", label: zh.value ? "终端" : "Terminal", icon: TerminalSquare, run: workbench("terminal") },
       { testId: "workbench-tool-desktop", label: zh.value ? "桌面" : "Desktop", icon: Monitor, run: workbench("desktop"), show: desktopVisible.value },

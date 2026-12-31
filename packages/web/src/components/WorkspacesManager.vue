@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Check, Copy, FolderOpen, FolderSearch, Pencil, Plus, RefreshCw, Trash2 } from "lucide-vue-next";
+import { Blocks, Check, Copy, FolderOpen, FolderSearch, Pencil, Plus, RefreshCw, Trash2 } from "lucide-vue-next";
 import type { Workspace } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine } from "../thread/store";
 import DirectoryPicker from "./DirectoryPicker.vue";
@@ -189,6 +189,16 @@ const overrideContext = computed(() => ({
   showPicker,
   choosePath,
 }));
+function claudePluginsHref(workspaceId: string): string {
+  const params = new URLSearchParams({
+    panel: "plugins",
+    segment: "claude",
+    claudeScope: "workspace",
+    claudeTarget: workspaceId,
+    instance: props.instanceId,
+  });
+  return `/settings?${params.toString()}`;
+}
 const overrideContextKey = computed(() => [
   props.instanceId,
   loading.value,
@@ -226,6 +236,7 @@ const overrideContextKey = computed(() => [
             <small v-if="copiedId === workspace.id" role="status">{{ zh ? "已复制" : "Copied" }}</small>
           </template>
         </div>
+        <a class="wm-link" :href="claudePluginsHref(workspace.id)" :title="zh ? 'Claude 插件（工作区作用域）' : 'Claude plugins (workspace scope)'" :aria-label="zh ? `管理 ${workspace.name} 的 Claude 插件` : `Manage Claude plugins for ${workspace.name}`" :data-test="`workspace-claude-plugins-${workspace.id}`"><Blocks :size="14" aria-hidden="true" /></a>
         <button type="button" :aria-label="copiedId === workspace.id ? (zh ? '已复制' : 'Copied') : (zh ? '复制路径' : 'Copy path')" :title="copiedId === workspace.id ? (zh ? '已复制' : 'Copied') : (zh ? '复制路径' : 'Copy path')" :data-test="`workspace-copy-${workspace.id}`" @click="copyPath(workspace)"><Check v-if="copiedId === workspace.id" :size="15" /><Copy v-else :size="15" /></button>
         <button v-if="editingId !== workspace.id" type="button" :disabled="busy" :aria-label="zh ? '重命名' : 'Rename'" :data-test="`workspace-rename-${workspace.id}`" @click="editingId = workspace.id; editName = workspace.name"><Pencil :size="13" /></button>
         <button v-else type="button" :disabled="busy" :aria-label="zh ? '保存' : 'Save'" :data-test="`workspace-save-${workspace.id}`" @click="rename(workspace.id)"><Check :size="13" /></button>
@@ -274,7 +285,9 @@ const overrideContextKey = computed(() => [
 .wm-main strong { font-size: 0.8125rem; }
 .wm-main small { color: var(--fg-muted); font-size: 0.6875rem; }
 .wm-main input { width: 100%; min-height: 2rem; border: 1px solid var(--border); border-radius: 0.375rem; background: var(--bg); color: var(--fg); padding: 0 0.375rem; font: inherit; font-size: 0.8125rem; }
-.wm-row button { width: 2rem; height: 2rem; flex: 0 0 2rem; padding: 0; }
+.wm-row button { width: 2rem; height: 2rem; flex: 0 0 2rem; padding: 0; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg); color: var(--fg); cursor: pointer; }
+.wm-row .wm-link { display: inline-flex; align-items: center; justify-content: center; width: 2rem; height: 2rem; flex: 0 0 2rem; padding: 0; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg); color: var(--fg); text-decoration: none; cursor: pointer; }
+.wm-row .wm-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .wm-row button.danger { color: var(--danger); }
 .wm-row button.confirm { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, var(--bg)); }
 .wm-form { display: grid; gap: 0.5rem; margin-top: 0.75rem; padding: 0.75rem; border: 1px solid var(--border); border-radius: 0.625rem; background: var(--bg); }
@@ -295,6 +308,7 @@ button:disabled { opacity: .55; cursor: default; }
 }
 @media (pointer: coarse) {
   .wm-row button { width: 44px; height: 44px; flex-basis: 44px; }
+  .wm-row .wm-link { width: 44px; height: 44px; flex-basis: 44px; }
   .wm-form input, .wm-main input, .wm-toolbar input { min-height: 2.75rem; }
   .wm-path-row button, .wm-form button, .wm-toolbar button, .wm-empty button { min-height: 44px; min-width: 44px; }
 }

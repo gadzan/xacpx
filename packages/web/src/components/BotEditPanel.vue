@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { ArrowLeft, Brain, CalendarClock, ChevronRight, Cpu, FolderGit2, MessageSquareText, UserRound, X } from "lucide-vue-next";
+import { ArrowLeft, Blocks, Brain, CalendarClock, ChevronRight, Cpu, FolderGit2, MessageSquareText, UserRound, X } from "lucide-vue-next";
 import type { JsonValue, Thread, ThreadEvent, Workspace } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope } from "../thread/store";
 import { extractEffortOptions } from "../thread/capabilities";
@@ -138,6 +138,21 @@ const automationsNavigationSummary = computed(() => {
   return localeIsChinese.value ? `${active} 项启用 / 共 ${total} 项` : `${active} active / ${total} total`;
 });
 
+const claudePluginsHref = computed(() => {
+  const params = new URLSearchParams({
+    panel: "plugins",
+    segment: "claude",
+    claudeScope: "bot",
+    claudeTarget: props.scope.threadId,
+    instance: props.scope.instanceId,
+  });
+  if (props.thread.workspaceId) params.set("claudeWorkspace", props.thread.workspaceId);
+  const permissionMode = (props.thread.settings as { permissionMode?: unknown } | undefined)?.permissionMode;
+  if (permissionMode === "approve-reads" || permissionMode === "deny-all") params.set("claudeReadOnly", "1");
+  return `/settings?${params.toString()}`;
+});
+const claudePluginsLabel = computed(() => localized("Claude plugins", "Claude 插件"));
+const claudePluginsSummary = computed(() => localized("Manage plugins for this Bot", "管理此 Bot 生效的插件"));
 const models = computed(() => props.store.modelsFor(props.scope));
 const modelsLoading = computed(() => props.store.data.runtimes[props.store.executionInstanceIdFor(props.scope)]?.modelsLoading ?? false);
 const agents = computed(() => props.store.remoteAgentsFor(props.store.executionInstanceIdFor(props.scope)).map((entry) => ({
@@ -616,6 +631,15 @@ watch(() => [props.scope.instanceId, props.scope.threadId], () => {
           </button>
         </nav>
 
+        <a class="bot-settings-claude-link" :href="claudePluginsHref" data-test="bot-claude-plugins-link">
+          <Blocks :size="18" aria-hidden="true" />
+          <span class="bot-settings-nav-copy">
+            <strong>{{ claudePluginsLabel }}</strong>
+            <small>{{ claudePluginsSummary }}</small>
+          </span>
+          <ChevronRight :size="15" aria-hidden="true" />
+        </a>
+
         <section v-if="hasPluginSections" class="bot-settings-plugins" data-test="bot-settings-plugin-sections">
           <h3>{{ text('pluginSections') }}</h3>
           <PluginSlot name="bot.settings.sections" :context="{ scope, thread, page, linkedWorkspaces: linked }" :context-key="`${page}:${linked.join(',')}`" />
@@ -724,6 +748,9 @@ watch(() => [props.scope.instanceId, props.scope.threadId], () => {
 .bot-settings-nav-copy { display: grid; gap: 0.125rem; min-width: 0; }
 .bot-settings-nav strong { color: var(--fg); font-size: 0.8125rem; font-weight: 550; }
 .bot-settings-nav small { overflow: hidden; color: var(--fg-subtle); font-size: 0.6875rem; text-overflow: ellipsis; white-space: nowrap; }
+.bot-settings-claude-link { display: grid; grid-template-columns: 1.25rem minmax(0, 1fr) 1rem; align-items: center; gap: 0.75rem; width: 100%; min-height: 3.25rem; border: 1px solid var(--hairline); border-radius: 0.875rem; background: var(--raised); padding: 0.625rem 0.875rem; color: var(--fg-muted); text-align: left; text-decoration: none; }
+.bot-settings-claude-link:hover { background-image: linear-gradient(var(--fill-hover), var(--fill-hover)); }
+.bot-settings-claude-link:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .bot-settings-plugins { display: grid; gap: 0.5rem; }
 .bot-settings-plugins > h3 { margin: 0; color: var(--fg-muted); font-size: 0.6875rem; font-weight: 650; letter-spacing: 0.05em; text-transform: uppercase; }
 .bot-edit-error { margin: 0; border-radius: 0.5rem; background: color-mix(in srgb, var(--danger) 9%, transparent); padding: 0.5rem 0.625rem; color: var(--danger); font-size: 0.75rem; }

@@ -11,6 +11,8 @@ import UiSwitch from "../UiSwitch.vue";
 import SelectMenu, { type SelectGroup } from "../SelectMenu.vue";
 import ChannelSettingsSection from "./ChannelSettingsSection.vue";
 import DiscoverSettingsSection from "./DiscoverSettingsSection.vue";
+import ClaudePluginsSection from "./ClaudePluginsSection.vue";
+import type { ClaudePluginScope } from "../../lib/claude-plugins";
 
 const props = defineProps<{
   store: ThreadEngine;
@@ -22,6 +24,12 @@ const props = defineProps<{
   instanceId?: string;
   /** Relay host? Settings passes its confirmed runtime mode. Omitted = local. */
   relay?: boolean;
+  /** Deep-link into the Claude plugins segment. */
+  focusSegment?: "claude";
+  initialClaudeScope?: ClaudePluginScope;
+  initialClaudeTarget?: string;
+  initialClaudeWorkspace?: string;
+  claudeReadOnly?: boolean;
 }>();
 const emit = defineEmits<{ "update:instanceId": [value: string] }>();
 const locale = useLocaleStore();
@@ -53,6 +61,7 @@ const copy = computed(() => ({
   segmentKernel: zh.value ? "内核插件" : "Kernel plugins",
   segmentChannels: zh.value ? "消息渠道" : "Message channels",
   segmentDiscover: zh.value ? "发现与安装" : "Discover & install",
+  segmentClaude: zh.value ? "Claude 插件" : "Claude plugins",
 }));
 
 // IM-031 three segments in one card column: kernel plugins keep their
@@ -60,8 +69,9 @@ const copy = computed(() => ({
 // status snapshot; discover installs official channel packages (disabled).
 // All three share this section's one machine picker above, so the target
 // can never disagree between segments.
-type PluginsSegment = "kernel" | "channels" | "discover";
-const segment = ref<PluginsSegment>("kernel");
+type PluginsSegment = "kernel" | "channels" | "discover" | "claude";
+const segment = ref<PluginsSegment>(props.focusSegment === "claude" ? "claude" : "kernel");
+watch(() => props.focusSegment, (next) => { if (next === "claude") segment.value = "claude"; });
 const discoverFocusType = ref("");
 function showSegment(value: PluginsSegment, focusType = ""): void {
   segment.value = value;
@@ -289,9 +299,20 @@ onBeforeUnmount(() => {
       <button type="button" role="tab" :aria-selected="segment === 'kernel'" :class="{ active: segment === 'kernel' }" data-test="plugins-segment-kernel" @click="showSegment('kernel')">{{ copy.segmentKernel }}</button>
       <button type="button" role="tab" :aria-selected="segment === 'channels'" :class="{ active: segment === 'channels' }" data-test="plugins-segment-channels" @click="showSegment('channels')">{{ copy.segmentChannels }}</button>
       <button type="button" role="tab" :aria-selected="segment === 'discover'" :class="{ active: segment === 'discover' }" data-test="plugins-segment-discover" @click="showSegment('discover')">{{ copy.segmentDiscover }}</button>
+      <button type="button" role="tab" :aria-selected="segment === 'claude'" :class="{ active: segment === 'claude' }" data-test="plugins-segment-claude" @click="showSegment('claude')">{{ copy.segmentClaude }}</button>
     </div>
     <ChannelSettingsSection v-if="segment === 'channels'" :store="store" :relay="relay" :instance-id="instanceId" @goto-discover="(type: string) => showSegment('discover', type)" />
     <DiscoverSettingsSection v-if="segment === 'discover'" :store="store" :relay="relay" :instance-id="instanceId" :focus-type="discoverFocusType" @installed="() => showSegment('channels')" />
+    <ClaudePluginsSection
+      v-if="segment === 'claude'"
+      :store="store"
+      :relay="relay"
+      :instance-id="instanceId"
+      :initial-scope="initialClaudeScope"
+      :initial-target="initialClaudeTarget"
+      :initial-workspace-id="initialClaudeWorkspace"
+      :read-only="claudeReadOnly === true"
+    />
     <template v-if="segment === 'kernel'">
     <p v-if="loading && !plugins.length" class="settings-note" data-test="plugins-loading">{{ copy.loading }}</p>
     <!-- One failure block for both shapes: a failed manual refresh keeps
