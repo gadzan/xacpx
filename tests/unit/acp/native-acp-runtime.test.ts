@@ -498,3 +498,68 @@ describe("NativeAcpRuntime", () => {
     await expect(runtime.getStatus(handle)).rejects.toThrow("ACP session not found");
   });
 });
+
+describe("CP-005 Claude local plugin injection", () => {
+  const plugins = [{ type: "local" as const, path: "/plugins/demo" }];
+  const ameta = { claudeCode: { options: { plugins } } };
+
+  async function makeClaudeRuntime(withPlugins: boolean) {
+    const stateDir = await mkdtemp(join(tmpdir(), "xacpx-cp005-runtime-"));
+    temporaryDirectories.push(stateDir);
+    const store = new AcpSessionStore(stateDir);
+    const mock = makeClient();
+    const runtime = createNativeAcpRuntime({
+      stateDir,
+      agentOverrides: { claude: ["claude-agent", "--acp"] },
+      clientFactory: () => mock.client,
+      ...(withPlugins ? { claudePlugins: plugins } : {}),
+    });
+    return { runtime, store, calls: mock.calls };
+  }
+
+  test("newSession carries _meta.claudeCode.options.plugins for the claude driver", async () => {
+    const { runtime, calls } = await makeClaudeRuntime(true);
+    await runtime.ensure({ sessionKey: "cp005-new", agent: "claude", cwd: "/workspace" });
+    expect(calls.newSession).toHaveLength(1);
+    expect(calls.newSession![0]![0]).toMatchObject({ _meta: ameta });
+  });
+
+  test("resumeSession carries the same _meta on reconnect", async () => {
+    const { runtime, store, calls } = await makeClaudeRuntime(true);
+    await runtime.ensure({ sessionKey: "cp005-resume", agent: "claude", cwd: "/workspace" });
+    const stored = await store.load("cp005-resume");
+    expect(stored?.acpSessionId).toBe("acp-session-1");
+    const second = await makeClaudeRuntime(true);
+    void second;
+    await runtime.close({ sessionKey: "cp005-resume", agentSessionId: "acp-session-1" } as never);
+    await runtime.ensure({ sessionKey: "cp005-resume", agent: "claude", cwd: "/workspace", resumeSessionId: "acp-session-1" });
+    expect(calls.resumeSession ?? calls.loadSession).toBeDefined();
+    const attaches = [...(calls.resumeSession ?? []), ...(calls.loadSession ?? [])];
+    expect(attaches.length).toBeGreaterThan(0);
+    expect(attaches[0]![0]).toMatchObject({ _meta: ameta });
+  });
+
+  test("empty/absent plugin list and non-Claude drivers attach no _meta at all", async () => {
+    const plain = await makeClaudeRuntime(false);
+    await plain.runtime.ensure({ sessionKey: "cp005-plain", agent: "claude", cwd: "/workspace" });
+    expect(plain.calls.newSession![0]![0]).not.toHaveProperty("_meta");
+
+    const stateDir = await mkdtemp(join(tmpdir(), "xacpx-cp005-runtime-"));
+    temporaryDirectories.push(stateDir);
+    const mock = makeClient();
+    const other = createNativeAcpRuntime({
+      stateDir,
+      agentOverrides: { mock: ["mock-agent", "--acp"] },
+      clientFactory: () => mock.client,
+      claudePlugins: plugins,
+    });
+    await other.ensure({ sessionKey: "cp005-other", agent: "mock", cwd: "/workspace" });
+    expect(mock.calls.newSession![0]![0]).not.toHaveProperty("_meta");
+  });
+
+  test("per-ensure claudePlugins override the adapter-level list", async () => {
+    const { runtime, calls } = await makeClaudeRuntime(false);
+    await runtime.ensure({ sessionKey: "cp005-override", agent: "claude", cwd: "/workspace", claudePlugins: plugins } as never);
+    expect(calls.newSession![0]![0]).toMatchObject({ _meta: ameta });
+  });
+});

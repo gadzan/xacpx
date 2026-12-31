@@ -418,6 +418,7 @@ export class RuntimeSession {
       ...(params.agentProcessEnvAllow !== undefined ? { agentProcessEnvAllow: params.agentProcessEnvAllow } : {}),
       ...(params.agentProcessEnvBlock !== undefined ? { agentProcessEnvBlock: params.agentProcessEnvBlock } : {}),
       ...(params.elicitationModes ? { elicitationModes: params.elicitationModes } : {}),
+      ...(params.claudePlugins && params.claudePlugins.length > 0 ? { claudePlugins: params.claudePlugins } : {}),
       ...(mcpServers ? { mcpServers } : {}),
       ...(teamToolsHost ? { teamToolsHost } : {}),
       ...(this.clientFactory ? { clientFactory: this.clientFactory } : {}),
@@ -435,6 +436,7 @@ export class RuntimeSession {
       ...(params.cwd ? { cwd: params.cwd } : {}),
       ...(params.resumeSessionId ? { resumeSessionId: params.resumeSessionId } : {}),
       ...(params.model ? { sessionOptions: { model: params.model } } : {}),
+      ...(params.claudePlugins && params.claudePlugins.length > 0 ? { claudePlugins: params.claudePlugins } : {}),
       signal: this.initializationAbort.signal,
     });
     if (this.state.shuttingDown || this.state.adapter !== adapter) {

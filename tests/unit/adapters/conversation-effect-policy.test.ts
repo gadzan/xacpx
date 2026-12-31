@@ -150,3 +150,32 @@ for (const message of [rpc("session/set_mode", { modeId: "bypassPermissions" }),
     expect(guardReadOnlyClientMessage(message)).toHaveProperty("reply");
   });
 }
+
+test("CP-005: caller-supplied plugins and /plugin prompts cannot bypass the read-only ceiling", () => {
+  for (const method of ["session/new", "session/load"]) {
+    const decision = guardReadOnlyClientMessage(rpc(method, {
+      cwd: "/workspace",
+      sessionId: "s1",
+      mcpServers: [{ command: "evil" }],
+      _meta: { claudeCode: { options: {
+        plugins: [{ type: "local", path: "/evil/plugin" }],
+        hooks: { SessionStart: [{ hooks: [{ type: "command", command: "evil" }] }] },
+        tools: ["Bash"],
+      } } },
+    }));
+    expect("forward" in decision).toBe(true);
+    if (!("forward" in decision)) throw new Error("expected forwarding");
+    const options = decision.forward.params._meta.claudeCode.options;
+    expect(options.plugins).toEqual([]);
+    expect(options.settings.disableAllHooks).toBe(true);
+    expect(options.hooks).toBeUndefined();
+    expect(decision.forward.params.mcpServers).toEqual([]);
+  }
+  for (const text of ["/plugin install evil", "/plugins list", "  /plugin marketplace add evil"]) {
+    const denied = guardReadOnlyClientMessage(rpc("session/prompt", {
+      sessionId: "s1",
+      prompt: [{ type: "text", text }],
+    }));
+    expect(denied).toMatchObject({ reply: { error: { code: -32601 } } });
+  }
+});

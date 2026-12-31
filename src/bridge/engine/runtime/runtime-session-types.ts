@@ -1,5 +1,6 @@
 import type { XacpxPermissionMode } from "./runtime-contract";
 import type { ThreadPermissionModeId } from "../runtime-engine-contract";
+import type { ClaudeLocalPluginRef } from "../../../acp/native-acp-runtime";
 
 /** In-process Runtime session payloads. No wire encoding belongs here. */
 export interface RuntimeSessionEnsureParams {
@@ -26,6 +27,10 @@ export interface RuntimeSessionEnsureParams {
   agentProcessEnvBlock?: readonly string[];
   workerGeneration?: string;
   elicitationModes?: readonly ("form" | "url")[];
+  /** Claude local plugins for this session (CP-005); already stripped by the engine for read-only/restricted sessions. */
+  claudePlugins?: readonly ClaudeLocalPluginRef[];
+  /** Persistent root for Claude plugin state links (CP-005). */
+  claudePluginStateRoot?: string;
 }
 
 export function agentProcessEnvIdentityKey(
@@ -44,6 +49,17 @@ export function agentProcessEnvIdentityKey(
 export function agentEnvListIdentityKey(list: readonly string[] | undefined): string | null {
   if (list === undefined) return null;
   return JSON.stringify([...list].sort());
+}
+
+/** Canonical plugin-set identity (CP-005): explicit fingerprint wins, else sorted deduped paths. */
+export function claudePluginsIdentityKey(
+  plugins: readonly ClaudeLocalPluginRef[] | undefined,
+  fingerprint: string | undefined,
+): string | null {
+  if (fingerprint !== undefined && fingerprint !== "") return `fp:${fingerprint}`;
+  if (!plugins || plugins.length === 0) return null;
+  const paths = [...new Set(plugins.map((plugin) => plugin.path))].sort();
+  return JSON.stringify(paths);
 }
 
 export interface RuntimeSessionPromptParams {

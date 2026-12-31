@@ -116,3 +116,47 @@ test("RuntimeEngine runs a session in-process with no bridge or worker child", a
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("CP-005: claude plugins flow to native sessions and fingerprint drift recycles", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "xacpx-cp005-engine-"));
+  const seen: unknown[] = [];
+  const calls = { prompt: 0, close: 0 };
+  const factory = ((_options: AcpClientOptions) => ({
+    initialize: async () => ({ protocolVersion: 1, agentCapabilities: { promptCapabilities: {} } }) as never,
+    newSession: async (params: unknown) => { seen.push(params); return { sessionId: "s1", configOptions: [modelOption()] }; },
+    loadSession: async (params: unknown) => { seen.push(params); return { sessionId: "s1", configOptions: [modelOption()] }; },
+    resumeSession: async (params: unknown) => { seen.push(params); return { sessionId: "s1", configOptions: [modelOption()] }; },
+    prompt: () => { calls.prompt += 1; return { result: Promise.resolve({ stopReason: "end_turn" as const }), events: (async function* () { yield { type: "text_delta", text: "hi" }; })() } as never; },
+    cancel: async () => {},
+    setMode: async () => ({}),
+    setModel: async () => ({ configOptions: [modelOption()] }),
+    setConfigOption: async () => ({ configOptions: [modelOption()] }),
+    closeSession: async () => ({}),
+    listSessions: async () => ({ sessions: [] }),
+    close: async () => { calls.close += 1; },
+  })) as never;
+  try {
+    const engine = new RuntimeEngine({
+      stateDir: join(dir, "sessions"),
+      queueDir: join(dir, "queue"),
+      permissionMode: "approve-all",
+      clientFactory: factory as never,
+    });
+    engine.start();
+    const base = { agent: "claude", cwd: dir, name: "demo", logicalSessionId: "lid-cp005" };
+    const pluginsA = [{ type: "local" as const, path: "/plugins/a" }];
+    const pluginsB = [{ type: "local" as const, path: "/plugins/b" }];
+    await engine.ensureSession({ ...base, claudePlugins: pluginsA });
+    expect(seen.some((p) => JSON.stringify(p).includes("/plugins/a"))).toBe(true);
+    const afterFirst = seen.length;
+    await engine.ensureSession({ ...base, claudePlugins: pluginsA });
+    expect(seen.length).toBe(afterFirst);
+    await engine.ensureSession({ ...base, claudePlugins: pluginsB });
+    expect(seen.length).toBeGreaterThan(afterFirst);
+    expect(seen.some((p) => JSON.stringify(p).includes("/plugins/b"))).toBe(true);
+    await engine.ensureSession({ ...base, permissionMode: "approve-reads", claudePlugins: pluginsA });
+    const lastParams = JSON.stringify(seen[seen.length - 1] ?? {});
+    expect(lastParams.includes("/plugins/")).toBe(false);
+    await engine.dispose();
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
