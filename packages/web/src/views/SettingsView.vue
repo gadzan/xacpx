@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ArrowLeft, Info, LogOut, RefreshCw } from "lucide-vue-next";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
 import { api } from "../api/client";
 import { useAuthStore } from "../stores/auth";
@@ -45,6 +45,7 @@ const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const runtime = useRuntimeStore();
 const theme = useThemeStore();
 const router = useRouter();
+const route = useRoute() as ReturnType<typeof useRoute> | undefined;
 const locale = useLocaleStore();
 const threadStore = useThreadStore();
 /** PRED-008: the suggestion card exists only while its plugin is enabled. */
@@ -80,7 +81,24 @@ const tailMaxEvents = ref(tailConfig.value.maxEvents);
 const tailCleared = ref(false);
 const tailSaved = ref(false);
 type SettingsGroup = SettingsSectionGroup;
-const activeGroup = ref<SettingsGroup>("general");
+function queryValue(name: string): string {
+  const value = route?.query?.[name];
+  return Array.isArray(value) ? String(value[0] ?? "") : typeof value === "string" ? value : "";
+}
+const SETTINGS_GROUPS: SettingsGroup[] = ["general", "machines", "engines", "usage", "plugins", "storage", "extensions"];
+function initialSettingsGroup(): SettingsGroup {
+  const panel = queryValue("panel");
+  return (SETTINGS_GROUPS as string[]).includes(panel) ? panel as SettingsGroup : "general";
+}
+const activeGroup = ref<SettingsGroup>(initialSettingsGroup());
+const claudeFocusSegment = computed<"claude" | undefined>(() => (queryValue("segment") === "claude" ? "claude" : undefined));
+const claudeInitialScope = computed<"instance" | "workspace" | "bot" | undefined>(() => {
+  const value = queryValue("claudeScope");
+  return value === "instance" || value === "workspace" || value === "bot" ? value : undefined;
+});
+const claudeInitialTarget = computed(() => queryValue("claudeTarget"));
+const claudeInitialWorkspace = computed(() => queryValue("claudeWorkspace"));
+const claudeReadOnly = computed(() => queryValue("claudeReadOnly") === "1");
 
 /** Every string this page adds stays inline: `locales/*` is owned elsewhere. */
 const copy = computed(() => ({
@@ -162,7 +180,7 @@ const visibleGroups = computed<Array<{ id: SettingsGroup; label: string }>>(() =
  *  before every computed that reads it (pluginWorkbenchState evaluates eagerly
  *  through pluginSections, so referencing it later in the file would hit the
  *  temporal dead zone). */
-const pluginMachineId = ref("");
+const pluginMachineId = ref(queryValue("instance"));
 /**
  * The machine the three cards speak to.
  *
@@ -1116,6 +1134,11 @@ function navItemClass(group: SettingsGroup): string {
               :store="threadStore"
               :relay="pluginsRelay"
               :instance-id="pluginMachineId"
+              :focus-segment="claudeFocusSegment"
+              :initial-claude-scope="claudeInitialScope"
+              :initial-claude-target="claudeInitialTarget"
+              :initial-claude-workspace="claudeInitialWorkspace"
+              :claude-read-only="claudeReadOnly"
               @update:instance-id="pluginMachineId = $event"
             />
           </div>

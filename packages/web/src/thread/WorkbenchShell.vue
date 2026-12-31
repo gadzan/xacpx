@@ -1220,20 +1220,40 @@ const terminalTabOpen = computed(() => {
 });
 
 /** Open (or focus) this conversation's own terminal tab without disturbing the chat. */
-function openTerminalFor(scope: ThreadScope): void {
+function openTerminalFor(scope: ThreadScope, options: { takeover?: boolean } = {}): void {
   const key = scopeKey(scope);
   const existing = terminalTabForConversation(key);
   if (existing) {
     activateRightSidebarTab(key, existing.id);
+    if (options.takeover) {
+      patchRightSidebarTabState(key, existing.id, { takeover: true, suggestedCommand: "claude" });
+    }
     return;
   }
   const title = store.pane(scope)?.thread?.title
     ?? store.threadsFor(scope.instanceId).find((thread) => thread.id === scope.threadId)?.title
     ?? scope.threadId;
   addRightSidebarTab(key, "terminal", {
-    title,
-    state: { scopeKey: key, instanceId: scope.instanceId, threadId: scope.threadId },
+    title: options.takeover ? `${title} · Claude` : title,
+    state: {
+      scopeKey: key,
+      instanceId: scope.instanceId,
+      threadId: scope.threadId,
+      ...(options.takeover ? { takeover: true, suggestedCommand: "claude" } : {}),
+    },
   });
+}
+
+/** Stage-1 Claude Pane Mod fallback: open the existing terminal panel and mark takeover. */
+function openTerminalTakeover(target?: ThreadScope): void {
+  const scope = target ?? activeScope.value;
+  if (!scope) return;
+  if (isMobile.value) {
+    openTool("terminal");
+    return;
+  }
+  openTerminalFor(scope, { takeover: true });
+  openRightSidebarPanel();
 }
 
 /** Lazy activation: only a terminal tab that is actually desktop-visible-active
@@ -4586,6 +4606,7 @@ onBeforeUnmount(() => {
                   :team-dispatches="isTeamLeadScope(scope) ? teamDispatches : []"
                   @inspect-team-dispatch="onTeamDispatchInspect"
                   @team-dispatched="onTeamDispatched"
+                  @terminal-takeover="openTerminalTakeover"
                 />
               </section>
             </div>
@@ -4793,6 +4814,7 @@ onBeforeUnmount(() => {
                     @open="openScope($event)"
                     @inspect-team-dispatch="onTeamDispatchInspect"
                     @team-dispatched="onTeamDispatched"
+                    @terminal-takeover="openTerminalTakeover"
                   />
                 </div>
               </div>
@@ -5166,6 +5188,7 @@ onBeforeUnmount(() => {
                 :shortcut-active="mobileTeamActiveId === memberKey(member) && mobileTeamLayerOpen"
                 :team-lead="false"
                 @open="(target) => { mobileTeamLayerOpen = false; openScope(target); }"
+                @terminal-takeover="openTerminalTakeover"
                 @deleted="removeTeamMember(memberKey(member))"
                 @removed="removeTeamMember(memberKey(member))"
               />

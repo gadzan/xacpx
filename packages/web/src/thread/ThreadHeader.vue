@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, type Component } from "vue";
 import { useI18n } from "vue-i18n";
-import { Activity, Archive, ArchiveRestore, Copy, Download, GitBranch, GitFork, MessagesSquare, MoreHorizontal, RotateCcw, Settings2, Trash2, Users } from "lucide-vue-next";
+import { Activity, Archive, ArchiveRestore, Copy, Download, GitBranch, GitFork, MessagesSquare, MoreHorizontal, PanelTopOpen, RotateCcw, Settings2, Trash2, Users } from "lucide-vue-next";
 import AgentIcon from "../components/AgentIcon.vue";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 
@@ -43,6 +43,8 @@ const props = defineProps<{
   groupTopic?: boolean;
   /** A Topic whose parent kind is still being resolved keeps its group entries hidden. */
   groupUnknown?: boolean;
+  /** An enabled Claude Pane Mod warrants the stage-1 terminal takeover entry. */
+  paneModAvailable?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -66,6 +68,7 @@ const emit = defineEmits<{
   usage: [];
   "export-markdown": [];
   "copy-markdown": [];
+  "terminal-takeover": [];
 }>();
 
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
@@ -330,6 +333,7 @@ const overrideContextKey = computed(() => [
   props.usage?.contextWindow,
   props.usageSource,
   groupLike.value,
+  props.paneModAvailable === true,
 ].join("|"));
 </script>
 
@@ -374,6 +378,15 @@ const overrideContextKey = computed(() => [
 
       <div class="thread-header-actions">
         <div class="thread-header-tools">
+          <button
+            v-if="paneModAvailable"
+            type="button"
+            class="thread-header-pill"
+            data-test="thread-terminal-takeover"
+            :aria-label="t('claudeTakeoverTitle')"
+            :title="t('claudeTakeoverTitle')"
+            @click="emit('terminal-takeover')"
+          ><PanelTopOpen :size="15" aria-hidden="true" /></button>
           <BotGlancePopover
             v-if="kind === 'direct' && thread"
             :scope="scope"
