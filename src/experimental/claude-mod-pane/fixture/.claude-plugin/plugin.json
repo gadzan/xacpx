@@ -1,0 +1,5 @@
+{
+  "name": "pane-mods-fixture",
+  "version": "0.1.0",
+  "description": "EXP-MOD-001 minimal Pane Mod fixture: Box, Text, counter Button, AbovePrompt state bar"
+}

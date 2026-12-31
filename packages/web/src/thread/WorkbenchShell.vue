@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, useSlots, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, ref, useSlots, watch } from "vue";
 import { getActivePinia } from "pinia";
 import { ArrowLeft, Blocks, CalendarClock, FolderTree, Inbox, Keyboard, Languages, Monitor, Moon, MoreHorizontal, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, RefreshCw, Search, ServerCog, Settings, Sun, TerminalSquare, UsersRound, WifiOff, X } from "lucide-vue-next";
 import type { ThreadKind } from "@ganglion/xacpx-relay-protocol";
@@ -148,8 +148,12 @@ import ManageInstanceDialog from "../components/ManageInstanceDialog.vue";
 import { useConnectionState } from "../components/connection-state";
 import { useNeedsYou } from "../components/needs-you";
 import { adoptHomeEntry, backInFlight, modalLayers, navigateBack, pushModal, useMobileBack } from "../lib/mobile-back";
+import { parseClaudeModExperimentConfig } from "../experimental/claude-mods/experiment-config";
 
 type CreateKind = ThreadKind;
+
+const ExperimentalClaudeModPane = defineAsyncComponent(() => import("../experimental/claude-mods/ClaudeModPanePanel.vue"));
+const claudeModExperiment = typeof window === "undefined" ? null : parseClaudeModExperimentConfig(window.location.search);
 type ToolKind = "terminal" | "desktop";
 
 const props = withDefaults(defineProps<{
@@ -4821,6 +4825,11 @@ onBeforeUnmount(() => {
               </div>
             </template>
           </RightSidebarShell>
+          <ExperimentalClaudeModPane
+            v-if="claudeModExperiment"
+            :bridge-url="claudeModExperiment.bridgeUrl"
+            :locale="activeLocale"
+          />
           </div>
           <PluginSlot name="panel.bottom" :context="workbenchContext" />
         </div>
