@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 
 import {
   parseMarketplaceManifest,
@@ -199,7 +199,9 @@ test("readMarketplaceManifest reads .claude-plugin/marketplace.json and resolves
     const localEntry = { name: "beta", source: { source: "local" as const, path: "./beta" } };
     expect(resolveMarketplacePluginDir(root, localEntry, parsed.metadata)).toBe(join(root, "plugins", "beta"));
     const absoluteEntry = { name: "gamma", source: { source: "local" as const, path: "/opt/gamma" } };
-    expect(resolveMarketplacePluginDir(root, absoluteEntry, parsed.metadata)).toBe("/opt/gamma");
+    const resolvedAbsolute = resolveMarketplacePluginDir(root, absoluteEntry, parsed.metadata);
+    expect(resolvedAbsolute).toBe(resolve("/opt/gamma"));
+    expect(isAbsolute(resolvedAbsolute)).toBe(true);
     expect(() => resolveMarketplacePluginDir(root, { name: "remote", source: { source: "github" as const, repo: "a/b" } }))
       .toThrow(/not a local directory source/);
 
