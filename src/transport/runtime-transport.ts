@@ -25,6 +25,13 @@ import { resolveToolEventMode } from "./tool-event-mode.js";
 import { explainSessionSpawnFailure } from "./session-spawn-failure";
 import type { RuntimeEngineContract, EnginePromptStreamEvent, EngineSessionInput } from "../bridge/engine";
 import type { RuntimeEngine } from "../bridge/engine/runtime-engine";
+import {
+  defaultClaudePluginsResolver,
+  isReadOnlyClaudeResolution,
+  type ClaudePluginsResolver,
+} from "../threads/plugin/claude-plugins-wiring";
+import type { Context } from "../kernel/context";
+import type { PermissionMode } from "../config/types";
 
 export interface RuntimeEngineCapabilities {
   runtimeAvailable: boolean;
@@ -39,12 +46,32 @@ export interface RuntimeEngineCapabilities {
  * The daemon no longer spawns a bridge host or a per-session worker. The only
  * child process below this boundary is the ACP agent itself.
  */
+export interface RuntimeTransportOptions {
+  /** CP-014 seam: resolves Claude plugins when the session carries none (B-side/direct). */
+  resolveClaudePlugins?: ClaudePluginsResolver;
+  /** Persistent plugin state root forwarded to the default resolver. */
+  claudePluginStateRoot?: string;
+  /** CP-014 R2 P2-2: xacpx home for the default resolver (B-side/direct). */
+  coreHome?: string;
+  /** CP-014 R2 P2-2: kernel ctx so a disabled plugin-claude-plugins domain stops injection. */
+  ctx?: Context;
+}
+
 export class RuntimeTransport implements SessionTransport {
-  constructor(private readonly engine: RuntimeEngine | RuntimeEngineContract) {}
+  private readonly resolveClaudePluginsImpl?: ClaudePluginsResolver;
+  private readonly transportOptions?: RuntimeTransportOptions;
+
+  constructor(
+    private readonly engine: RuntimeEngine | RuntimeEngineContract,
+    options: RuntimeTransportOptions = {},
+  ) {
+    this.transportOptions = options;
+    this.resolveClaudePluginsImpl = options.resolveClaudePlugins;
+  }
 
   async ensureSession(session: ResolvedSession, onProgress?: (progress: EnsureSessionProgress) => void): Promise<void> {
     try {
-      await this.engine.ensureSession(this.toInput(session), onProgress
+      await this.engine.ensureSession(await this.withClaudePlugins(this.toInput(session), session), onProgress
         ? (progress) => {
             if (typeof progress === "string") {
               onProgress(progress as EnsureSessionProgressStage);
@@ -68,7 +95,7 @@ export class RuntimeTransport implements SessionTransport {
 
   async resumeAgentSession(session: ResolvedSession, agentSessionId: string): Promise<void> {
     try {
-      await this.engine.resumeAgentSession({ ...this.toInput(session), agentSessionId });
+      await this.engine.resumeAgentSession({ ...(await this.withClaudePlugins(this.toInput(session), session)), agentSessionId });
     } catch (error) {
       throw explainSessionSpawnFailure(session, error);
     }
@@ -102,8 +129,9 @@ export class RuntimeTransport implements SessionTransport {
     if ((toolEventMode === "structured" || toolEventMode === "both") && !options?.onToolEvent) {
       toolEventMode = "text";
     }
+    const pluginInput = await this.withClaudePlugins(this.toInput(session), session);
     const result = await this.engine.prompt({
-      ...this.toInput(session),
+      ...pluginInput,
       sessionKey: session.alias,
       text,
       ...(options?.media ? { media: options.media } : {}),
@@ -213,20 +241,20 @@ export class RuntimeTransport implements SessionTransport {
   }
 
   async setMode(session: ResolvedSession, modeId: string): Promise<void> {
-    await this.engine.setMode({ ...this.toInput(session), modeId });
+    await this.engine.setMode({ ...(await this.withClaudePlugins(this.toInput(session), session)), modeId });
   }
 
   async setModel(session: ResolvedSession, modelId: string): Promise<void> {
-    await this.engine.setModel({ ...this.toInput({ ...session, model: modelId }), modelId });
+    await this.engine.setModel({ ...(await this.withClaudePlugins(this.toInput({ ...session, model: modelId }), session)), modelId });
   }
 
   async prepareSessionCommands(session: ResolvedSession): Promise<import("./types").AgentCommand[] | undefined> {
-    return await this.engine.prepareSessionCommands?.(this.toInput(session));
+    return await this.engine.prepareSessionCommands?.(await this.withClaudePlugins(this.toInput(session), session));
   }
 
   async getSessionModel(session: ResolvedSession, options?: { refresh?: boolean }): Promise<SessionModelState> {
     return await this.engine.getSessionModel({
-      ...this.toInput(session),
+      ...(await this.withClaudePlugins(this.toInput(session), session)),
       ...(options?.refresh ? { refresh: true } : {}),
     });
   }
@@ -247,11 +275,11 @@ export class RuntimeTransport implements SessionTransport {
   }
 
   async setSessionEffort(session: ResolvedSession, effort: string): Promise<void> {
-    await this.engine.setSessionEffort({ ...this.toInput(session), effort });
+    await this.engine.setSessionEffort({ ...(await this.withClaudePlugins(this.toInput(session), session)), effort });
   }
 
   async getSessionEffort(session: ResolvedSession): Promise<SessionEffortState> {
-    return await this.engine.getSessionEffort(this.toInput(session));
+    return await this.engine.getSessionEffort(await this.withClaudePlugins(this.toInput(session), session));
   }
 
   async cancel(session: ResolvedSession): Promise<{ cancelled: boolean; message: string }> {
@@ -279,7 +307,7 @@ export class RuntimeTransport implements SessionTransport {
   }
 
   async getAgentSessionId(session: ResolvedSession): Promise<string | undefined> {
-    return (await this.engine.getAgentSessionId(this.toInput(session))).agentSessionId;
+    return (await this.engine.getAgentSessionId(await this.withClaudePlugins(this.toInput(session), session))).agentSessionId;
   }
 
   async hasSession(session: ResolvedSession): Promise<boolean> {
@@ -324,6 +352,55 @@ export class RuntimeTransport implements SessionTransport {
       ...(session.executionInstanceId ? { executionInstanceId: session.executionInstanceId } : {}),
       ...(session.model?.trim() ? { model: session.model.trim() } : {}),
       ...(session.effort?.trim() ? { effort: session.effort.trim() } : {}),
+      ...(session.claudePlugins && session.claudePlugins.length > 0
+        ? {
+            claudePlugins: session.claudePlugins,
+            ...(session.claudePluginsFingerprint ? { claudePluginsFingerprint: session.claudePluginsFingerprint } : {}),
+            ...(session.claudePluginStateRoot ? { claudePluginStateRoot: session.claudePluginStateRoot } : {}),
+          }
+        : {}),
+      ...(session.executionPolicy ? { executionPolicy: session.executionPolicy } : {}),
+    };
+  }
+
+  /**
+   * CP-014: resolve (once per call) and merge Claude plugins into the
+   * engine input when the session carries none. Sync entry points keep
+   * the pre-existing fields; resolution is best-effort and fail-closed
+   * for read-only/non-Claude/non-local execution.
+   */
+  private async withClaudePlugins(input: EngineSessionInput, session: ResolvedSession): Promise<EngineSessionInput> {
+    if (input.claudePlugins && input.claudePlugins.length > 0) return input;
+    // CP-014 R2 P3: judge by the effective driver only (driver ?? agent);
+    // a codex driver with a claude agent label never reaches the resolver.
+    const driver = session.driver ?? session.agent;
+    if (driver !== "claude") return input;
+    if (session.executionInstanceId) return input;
+    // CP-014 R2 P2-1: engine default permission mode, same verdict as
+    // RuntimeEngine.effectiveClaudePlugins.
+    const engineDefault = (this.engine as { currentPermissionMode?: () => PermissionMode }).currentPermissionMode?.();
+    const readOnly = isReadOnlyClaudeResolution({
+      permissionMode: session.permissionMode ?? engineDefault,
+      threadPermissionMode: session.threadPermissionMode,
+      ...(session.executionPolicy ? { executionPolicy: session.executionPolicy } : {}),
+    });
+    if (readOnly) return input;
+    const resolver = this.resolveClaudePluginsImpl ?? defaultClaudePluginsResolver;
+    const resolved = await resolver({
+      driver,
+      agent: session.agent,
+      readOnly,
+      remoteExecution: Boolean(session.executionInstanceId),
+      ...(this.transportOptions?.coreHome ? { coreHome: this.transportOptions.coreHome } : {}),
+      ...(this.transportOptions?.claudePluginStateRoot ? { claudePluginStateRoot: this.transportOptions.claudePluginStateRoot } : {}),
+      ...(this.transportOptions?.ctx ? { ctx: this.transportOptions.ctx } : {}),
+    });
+    if (!resolved.claudePlugins || resolved.claudePlugins.length === 0) return input;
+    return {
+      ...input,
+      claudePlugins: resolved.claudePlugins,
+      ...(resolved.claudePluginsFingerprint ? { claudePluginsFingerprint: resolved.claudePluginsFingerprint } : {}),
+      ...(resolved.claudePluginStateRoot ? { claudePluginStateRoot: resolved.claudePluginStateRoot } : {}),
     };
   }
 }

@@ -36,6 +36,7 @@ import { ThreadRpcHandlers } from "./rpc-handlers";
 import { memberProfile, messagePayload, recordValue } from "./store";
 import { TurnScheduler, type SchedulerRuntime, type TurnSchedulerConfig } from "./turn-scheduler";
 import type { RemoteSessionTransport } from "../../remote-agent/remote-agent-contract";
+import type { ClaudePluginsResolver } from "./claude-plugins-wiring";
 
 export { MAX_HOOK_INPUT_CHARS };
 
@@ -49,6 +50,8 @@ export interface ThreadsPluginConfig {
   scheduler?: boolean | TurnSchedulerConfig;
   /** A-side Relay transport used for explicit non-local execution targets. */
   getRemoteTransport?: () => RemoteSessionTransport | undefined;
+  /** CP-014 seam forwarded to the scheduler; absent keeps the store-backed default. */
+  resolveClaudePlugins?: ClaudePluginsResolver;
 }
 
 const TERMINAL_TURN_STATUSES: readonly TurnStatus[] = ["completed", "failed", "cancelled", "indeterminate"];
@@ -137,6 +140,7 @@ export class ThreadsPlugin extends Service {
         ...(config.config ? { config: config.config } : {}),
         ...(config.runtimeRoot ? { runtimeRoot: config.runtimeRoot } : {}),
         ...(config.getRemoteTransport ? { getRemoteTransport: config.getRemoteTransport } : {}),
+        ...(config.resolveClaudePlugins ? { resolveClaudePlugins: config.resolveClaudePlugins } : {}),
       });
     }
     const handlers = new ThreadRpcHandlers({
