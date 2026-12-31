@@ -455,3 +455,101 @@ test("isolated clear rides the overlay even when the parent never had the flag",
   expect(overlay?.ACPX_CLAUDE_INCLUDE_USER_SETTINGS).toBe("0");
   expect(overlay).not.toHaveProperty("PATH");
 });
+
+test("CP-005: provider-only profile persists plugins/data and plugins/store through links", () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-cp005-plugin-links-"));
+  const sourceConfigDir = join(root, "source");
+  mkdirSync(join(sourceConfigDir, "plugins", "store"), { recursive: true });
+  writeFileSync(join(sourceConfigDir, "plugins", "store", "existing.json"), "{}");
+  writeFileSync(join(sourceConfigDir, "settings.json"), JSON.stringify({
+    env: { ANTHROPIC_BASE_URL: "https://provider.example" },
+  }));
+  try {
+    const env = resolveClaudeSpawnEnvironment({ driver: "claude" }, {
+      baseEnv: { CLAUDE_CONFIG_DIR: sourceConfigDir },
+      profileRoot: join(root, "profiles"),
+    });
+    const profileDir = env?.CLAUDE_CONFIG_DIR;
+    expect(profileDir).toBeDefined();
+    expect(readFileSync(join(profileDir!, "plugins", "store", "existing.json"), "utf8")).toBe("{}");
+    writeFileSync(join(profileDir!, "plugins", "data", "marker.txt"), "data");
+    expect(readFileSync(join(sourceConfigDir, "plugins", "data", "marker.txt"), "utf8")).toBe("data");
+    expect(lstatSync(join(profileDir!, "plugins", "data")).isSymbolicLink()).toBe(true);
+    expect(lstatSync(join(profileDir!, "plugins", "store")).isSymbolicLink()).toBe(true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("CP-005: custom pluginStateRoot redirects plugin state links", () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-cp005-plugin-root-"));
+  const sourceConfigDir = join(root, "source");
+  const pluginStateRoot = join(root, "xacpx-claude-plugins");
+  mkdirSync(sourceConfigDir, { recursive: true });
+  writeFileSync(join(sourceConfigDir, "settings.json"), JSON.stringify({
+    env: { ANTHROPIC_BASE_URL: "https://provider.example" },
+  }));
+  try {
+    const env = resolveClaudeSpawnEnvironment({ driver: "claude", pluginStateRoot }, {
+      baseEnv: { CLAUDE_CONFIG_DIR: sourceConfigDir },
+      profileRoot: join(root, "profiles"),
+    });
+    const profileDir = env?.CLAUDE_CONFIG_DIR;
+    expect(profileDir).toBeDefined();
+    writeFileSync(join(profileDir!, "plugins", "store", "state.json"), "s");
+    expect(readFileSync(join(pluginStateRoot, "store", "state.json"), "utf8")).toBe("s");
+    expect(existsSync(join(sourceConfigDir, "plugins"))).toBe(false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+
+test("CP-005 R2: a real conflicting plugins/store target fails closed without clobbering", () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-cp005r2-conflict-"));
+  const sourceConfigDir = join(root, "source");
+  const profileRoot = join(root, "profiles");
+  mkdirSync(sourceConfigDir, { recursive: true });
+  writeFileSync(join(sourceConfigDir, "settings.json"), JSON.stringify({
+    env: { ANTHROPIC_BASE_URL: "https://provider.example" },
+  }));
+  try {
+    // First resolve creates the profile and its links; learn its dir.
+    const first = resolveClaudeSpawnEnvironment({ driver: "claude" }, {
+      baseEnv: { CLAUDE_CONFIG_DIR: sourceConfigDir },
+      profileRoot,
+    });
+    const profileDir = first?.CLAUDE_CONFIG_DIR;
+    expect(profileDir).toBeDefined();
+    // Replace the store link with a real directory holding sentinel content:
+    // the next resolve must fail closed via realpathSync, never clobber it.
+    rmSync(join(profileDir!, "plugins", "store"), { recursive: true, force: true });
+    mkdirSync(join(profileDir!, "plugins", "store"), { recursive: true });
+    writeFileSync(join(profileDir!, "plugins", "store", "sentinel.txt"), "keep-me");
+    expect(() => resolveClaudeSpawnEnvironment({ driver: "claude" }, {
+      baseEnv: { CLAUDE_CONFIG_DIR: sourceConfigDir },
+      profileRoot,
+    })).toThrow("unexpected target");
+    expect(readFileSync(join(profileDir!, "plugins", "store", "sentinel.txt"), "utf8")).toBe("keep-me");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("CP-005 R2: switching pluginStateRoot lands in a fresh profile dir", () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-cp005r2-root-switch-"));
+  const sourceConfigDir = join(root, "source");
+  const profileRoot = join(root, "profiles");
+  mkdirSync(sourceConfigDir, { recursive: true });
+  writeFileSync(join(sourceConfigDir, "settings.json"), JSON.stringify({
+    env: { ANTHROPIC_BASE_URL: "https://provider.example" },
+  }));
+  try {
+    const a = resolveClaudeSpawnEnvironment({ driver: "claude", pluginStateRoot: join(root, "root-a") }, {
+      baseEnv: { CLAUDE_CONFIG_DIR: sourceConfigDir }, profileRoot,
+    });
+    const b = resolveClaudeSpawnEnvironment({ driver: "claude", pluginStateRoot: join(root, "root-b") }, {
+      baseEnv: { CLAUDE_CONFIG_DIR: sourceConfigDir }, profileRoot,
+    });
+    expect(a?.CLAUDE_CONFIG_DIR).toBeDefined();
+    expect(b?.CLAUDE_CONFIG_DIR).toBeDefined();
+    expect(b!.CLAUDE_CONFIG_DIR).not.toBe(a!.CLAUDE_CONFIG_DIR);
+    writeFileSync(join(b!.CLAUDE_CONFIG_DIR!, "plugins", "store", "b-state.json"), "b");
+    expect(readFileSync(join(root, "root-b", "store", "b-state.json"), "utf8")).toBe("b");
+    expect(existsSync(join(root, "root-a", "store", "b-state.json"))).toBe(false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

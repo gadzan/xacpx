@@ -16,7 +16,9 @@ import type {
   RequestPermissionResponse,
 } from "@agentclientprotocol/sdk";
 
-import { createNativeAcpRuntime, mapEvents, type AcpClientFactory } from "../../../acp/native-acp-runtime";
+import { createNativeAcpRuntime, mapEvents, type AcpClientFactory, type ClaudeLocalPluginRef } from "../../../acp/native-acp-runtime";
+
+export type { ClaudeLocalPluginRef };
 import type { AcpClientOptions } from "../../../acp/acp-client";
 import type { AcpProcessLifecycle } from "../../../acp/acp-process";
 import type { TeamToolsHost } from "./team-tools";
@@ -141,6 +143,8 @@ export interface CreateXacpxRuntimeAdapterOptions {
    */
   elicitationModes?: readonly XacpxElicitationMode[];
   mcpServers?: NewSessionRequest["mcpServers"];
+  /** Adapter-level Claude local plugins (CP-005); per-ensure input overrides when present. */
+  claudePlugins?: readonly ClaudeLocalPluginRef[];
   /** Replaceable host Lead team-tools receiver; absent keeps team tools off. */
   teamToolsHost?: TeamToolsHost;
   /** Test seam: replaces the ACP client factory. */
@@ -156,6 +160,10 @@ export interface XacpxEnsureInput {
   sessionOptions?: {
     model?: string;
   };
+  /** Driver discriminant (CP-005 R2, P1-1): runtime aliases hide the Claude driver. */
+  driver?: string;
+  /** Per-session Claude local plugins (CP-005); overrides adapter-level list when present. */
+  claudePlugins?: readonly ClaudeLocalPluginRef[];
 }
 export interface XacpxTurnAttachment {
   mediaType: string;
@@ -267,6 +275,7 @@ export function createXacpxRuntimeAdapter(
     ...(options.processLifecycle ? { processLifecycle: options.processLifecycle } : {}),
     ...(options.elicitationModes ? { elicitationModes: [...options.elicitationModes] } : {}),
     ...(options.mcpServers ? { mcpServers: options.mcpServers } : {}),
+    ...(options.claudePlugins ? { claudePlugins: options.claudePlugins } : {}),
     ...(options.teamToolsHost ? { teamToolsHost: options.teamToolsHost } : {}),
     ...(options.clientFactory ? { clientFactory: options.clientFactory } : {}),
     ...(options.onSessionUpdate ? { onSessionUpdate: options.onSessionUpdate } : {}),

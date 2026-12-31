@@ -106,6 +106,12 @@ export type NativeAcpClient = Pick<AcpClient,
 
 export type AcpClientFactory = (options: AcpClientOptions) => NativeAcpClient | Promise<NativeAcpClient>;
 
+/** A local Claude Code plugin the ACP agent should load for a session (CP-001 §1/§5). */
+export interface ClaudeLocalPluginRef {
+  readonly type: "local";
+  readonly path: string;
+}
+
 export interface CreateNativeAcpRuntimeOptions {
   stateDir: string;
   permissionMode?: XacpxPermissionMode;
@@ -119,6 +125,12 @@ export interface CreateNativeAcpRuntimeOptions {
   processLifecycle?: AcpClientOptions["processLifecycle"];
   elicitationModes?: readonly ("form" | "url")[];
   mcpServers?: NewSessionRequest["mcpServers"];
+  /**
+   * Claude local plugins to inject via `_meta.claudeCode.options.plugins`
+   * on session setup. Only applied to the `claude` driver; empty/absent
+   * attaches no `_meta` at all (existing behavior unchanged).
+   */
+  claudePlugins?: readonly ClaudeLocalPluginRef[];
   /**
    * Host-owned Lead team tool binding. Absent by default: ordinary sessions
    * receive no extra MCP server.
@@ -175,6 +187,10 @@ interface NativeSessionState {
   client: NativeAcpClient;
   handle: XacpxRuntimeSessionHandle;
   agent: string;
+  /** Driver discriminant captured at ensure (CP-005 R2, P1-1/P2-1). */
+  driver?: string;
+  /** Effective Claude plugin list applied at ensure (CP-005 R2, P2-1). */
+  claudePlugins?: readonly ClaudeLocalPluginRef[];
   agentCommand: string[];
   cwd: string;
   configOptions?: SessionConfigOption[];
@@ -318,17 +334,18 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
         if (input.signal?.aborted) throw new Error("native ACP initialization aborted");
       }
       const mcpServers = this.buildMcpServers(teamToolsScope.endpoint);
+      const pluginMeta = this.claudePluginMeta(input.agent, input.claudePlugins, input.driver);
       // An explicit resume id is only a request: the agent decides which session
       // method exists. Prefer resume (no replay), fall back to load (replays
       // history), and start a new session when neither is advertised.
       const attach = resumeSessionId === undefined
         ? undefined
         : capabilities.resume
-          ? await created.resumeSession({ sessionId: resumeSessionId, cwd, mcpServers })
+          ? await created.resumeSession({ sessionId: resumeSessionId, cwd, mcpServers, ...pluginMeta })
           : capabilities.load
-            ? await created.loadSession({ sessionId: resumeSessionId, cwd, mcpServers })
+            ? await created.loadSession({ sessionId: resumeSessionId, cwd, mcpServers, ...pluginMeta })
             : undefined;
-      const response = attach ?? await created.newSession({ cwd, mcpServers });
+      const response = attach ?? await created.newSession({ cwd, mcpServers, ...pluginMeta });
       if (input.signal?.aborted) throw new Error("native ACP initialization aborted");
       const agentSessionId = (response as { sessionId?: string }).sessionId
         ?? (attach === undefined
@@ -347,6 +364,8 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
           agentSessionId,
         },
         agent: input.agent,
+        ...(input.driver !== undefined ? { driver: input.driver } : {}),
+        ...(input.claudePlugins !== undefined ? { claudePlugins: input.claudePlugins } : {}),
         agentCommand: launch.argv,
         cwd,
         configOptions,
@@ -446,15 +465,18 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
         });
       }
       const mcpServers = this.buildMcpServers(scope.endpoint);
+      const pluginMeta = this.claudePluginMeta(state.agent, state.claudePlugins, state.driver);
       const attach = capabilities.resume
-        ? await created.resumeSession({ sessionId, cwd: state.cwd, mcpServers })
-        : await created.loadSession({ sessionId, cwd: state.cwd, mcpServers });
+        ? await created.resumeSession({ sessionId, cwd: state.cwd, mcpServers, ...pluginMeta })
+        : await created.loadSession({ sessionId, cwd: state.cwd, mcpServers, ...pluginMeta });
       const agentSessionId = (attach as { sessionId?: string }).sessionId ?? sessionId;
       const refreshedCommands = setupCommands ?? availableCommandsFromResponse(attach);
       next = {
         client: created,
         handle: { ...state.handle, agentSessionId },
         agent: state.agent,
+        ...(state.driver !== undefined ? { driver: state.driver } : {}),
+        ...(state.claudePlugins !== undefined ? { claudePlugins: state.claudePlugins } : {}),
         agentCommand: state.agentCommand,
         cwd: state.cwd,
         configOptions: (attach as { configOptions?: SessionConfigOption[] }).configOptions ?? state.configOptions,
@@ -660,6 +682,30 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
     });
     if (!binding || typeof binding.bindingId !== "string" || binding.bindingId.length === 0) return undefined;
     return binding;
+  }
+
+  /**
+   * CP-001 §1: `_meta.claudeCode.options.plugins` reaches the SDK `query()`
+   * unfiltered on session/new|load|resume (all three share `createSession`).
+   * Only the `claude` driver accepts it, and only with a non-empty list;
+   * anything else attaches no `_meta` key so existing requests stay
+   * byte-identical.
+   */
+  private claudePluginMeta(agent: string, override?: readonly ClaudeLocalPluginRef[], driver?: string): { _meta?: Record<string, unknown> } {
+    // P1-1: managed aliases (`xacpx-managed-claude-<hash>`) are NOT the
+    // literal agent name — judge by driver when present, agent otherwise.
+    const isClaude = driver !== undefined ? driver === "claude" : agent === "claude";
+    const plugins = override ?? this.options.claudePlugins;
+    if (!isClaude || !plugins || plugins.length === 0) return {};
+    return {
+      _meta: {
+        claudeCode: {
+          options: {
+            plugins: plugins.map((plugin) => ({ type: plugin.type, path: plugin.path })),
+          },
+        },
+      },
+    };
   }
 
   private buildMcpServers(endpoint: TeamToolsHttpEndpoint | undefined): NewSessionRequest["mcpServers"] {

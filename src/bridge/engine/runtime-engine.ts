@@ -35,12 +35,34 @@ import type { RuntimeQueueRecord } from "./runtime/runtime-queue";
 import { isEligibleForRuntime, parseXacpxPermissionPolicy } from "./runtime/runtime-permission-policy";
 import { RuntimePermissionResolver, type RuntimePermissionRequest } from "./runtime/runtime-permission-resolver";
 import { narrowToAgentProcessEnvOverlay, resolveClaudeAgentProcessEnv, type ClaudeExecutionSettings } from "../../adapters/claude-settings-policy";
-import { agentEnvListIdentityKey, agentProcessEnvIdentityKey } from "./runtime/runtime-session-types";
+import { agentEnvListIdentityKey, agentProcessEnvIdentityKey, claudePluginsIdentityKey } from "./runtime/runtime-session-types";
+import type { ClaudeLocalPluginRef } from "../../acp/native-acp-runtime";
 import type {
   RuntimeSessionElicitationRequestPayload,
   RuntimeElicitationDecision,
 } from "./runtime/runtime-session-types";
 import { ELICITATION_RPC_TIMEOUT_MS } from "../../interactions/elicitation-interaction-broker.js";
+
+/**
+ * CP-005 hard isolation (engine layer): Claude plugins never reach a session
+ * whose effective execution is read-only/restricted or whose driver is not
+ * Claude. The ACP-layer `guardReadOnlyClientMessage` rewrite is the second
+ * layer; this engine-side strip keeps the construction identity and the
+ * ensure params honest (a stripped session must not rotate on plugin drift).
+ */
+function effectiveClaudePlugins(input: EngineSessionInput, enginePermissionMode: PermissionMode): readonly ClaudeLocalPluginRef[] | undefined {
+  const driver = input.driver ?? input.agent;
+  if (driver !== "claude") return undefined;
+  // P2-4 pre-gate: a resolved execution policy (read-only enforced or any
+  // other) strips plugins before permission-mode evaluation.
+  if (input.executionPolicy) return undefined;
+  const permissionMode = input.permissionMode ?? enginePermissionMode;
+  if (permissionMode === "approve-reads" || permissionMode === "deny-all") return undefined;
+  if (input.autoReviewSession) return undefined;
+  const plugins = input.claudePlugins;
+  if (!plugins || plugins.length === 0) return undefined;
+  return plugins;
+}
 
 function sleep(ms: number): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
@@ -1379,17 +1401,15 @@ export class RuntimeEngine implements RuntimeEngineContract {
     // an inherited ANTHROPIC_MODEL) rides above persisted session env. An
     // injected seam returns a bare env without provenance and falls back to
     // value-diff narrowing (tests only).
+    const executionSettings: ClaudeExecutionSettings = {
+      driver: input.driver ?? input.agent,
+      settingsPolicy: input.settingsPolicy,
+      model: input.model,
+      ...(input.claudePluginStateRoot ? { pluginStateRoot: input.claudePluginStateRoot } : {}),
+    };
     const resolved = this.options.resolveSpawnEnvironment
-      ? narrowToAgentProcessEnvOverlay(this.options.resolveSpawnEnvironment({
-          driver: input.driver ?? input.agent,
-          settingsPolicy: input.settingsPolicy,
-          model: input.model,
-        }))
-      : resolveClaudeAgentProcessEnv({
-          driver: input.driver ?? input.agent,
-          settingsPolicy: input.settingsPolicy,
-          model: input.model,
-        });
+      ? narrowToAgentProcessEnvOverlay(this.options.resolveSpawnEnvironment(executionSettings))
+      : resolveClaudeAgentProcessEnv(executionSettings);
     if (!input.agentEnv || Object.keys(input.agentEnv).length === 0) return resolved;
     return { ...(resolved ?? {}), ...input.agentEnv };
   }
@@ -1430,6 +1450,13 @@ export class RuntimeEngine implements RuntimeEngineContract {
       // on the engine side; a config change must recycle warm sessions.
       agentEnvListIdentityKey(this.options.agentEnvAllow),
       agentEnvListIdentityKey(this.options.agentEnvBlock),
+      // CP-005: the Claude plugin set is construction state — enabling,
+      // disabling or upgrading a plugin rotates the identity and the next
+      // ensure recycles the warm session (history continuity preserved by
+      // the existing resume path). Stripped sessions carry no key.
+      claudePluginsIdentityKey(effectiveClaudePlugins(input, this.options.permissionMode), input.claudePluginsFingerprint),
+      // P1-3: state root is construction state on both sides of the mirror.
+      input.claudePluginStateRoot ?? null,
     ]);
   }
 
@@ -1814,6 +1841,20 @@ export class RuntimeEngine implements RuntimeEngineContract {
       // construction and the identity mirror agree.
       ...(this.options.agentEnvAllow !== undefined ? { agentProcessEnvAllow: this.options.agentEnvAllow } : {}),
       ...(this.options.agentEnvBlock !== undefined ? { agentProcessEnvBlock: this.options.agentEnvBlock } : {}),
+      // CP-005: forward the (already stripped) Claude plugin set. The
+      // session worker re-checks nothing here — identity above guarantees
+      // the params and the recorded identity describe the same set.
+      ...(effectiveClaudePlugins(input, this.options.permissionMode)
+        ? {
+            claudePlugins: effectiveClaudePlugins(input, this.options.permissionMode),
+            ...(input.claudePluginsFingerprint ? { claudePluginsFingerprint: input.claudePluginsFingerprint } : {}),
+          }
+        : {}),
+      ...(input.claudePluginStateRoot ? { claudePluginStateRoot: input.claudePluginStateRoot } : {}),
+      // P1-1: the driver discriminant must survive managed aliases
+      // (`xacpx-managed-claude-<hash>`) so the native layer can tell a
+      // Claude session from its runtime alias.
+      ...(input.driver ? { driver: input.driver } : {}),
     };
   }
 

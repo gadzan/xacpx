@@ -1,4 +1,5 @@
 import type { ClaudeSettingsPolicy } from "../../adapters/claude-settings-policy";
+import type { ClaudeLocalPluginRef } from "../../acp/native-acp-runtime";
 import type { NonInteractivePermissions, PermissionMode } from "../../config/types";
 import type { AgentCommand, AgentSessionListResult, PromptMediaInput, SessionEffortState, SessionModelState, ToolEventMode, UsageBreakdown, UsageCost } from "../../transport/types";
 import type { PlanEntry, ToolUseEvent } from "../../channels/types.js";
@@ -125,6 +126,23 @@ export interface EngineSessionInput {
   executionInstanceId?: string;
   /** Bypass engine-side metadata caches and read the transport directly. */
   refresh?: boolean;
+  /**
+   * Claude local plugins for this session (CP-005 PR-2). Optional and
+   * additive: absent/empty keeps the pre-existing request shape. The
+   * engine strips this list entirely for read-only/enforced sessions and
+   * non-Claude drivers (hard isolation, CP-003 PR-2 组).
+   */
+  claudePlugins?: readonly ClaudeLocalPluginRef[];
+  /** Precomputed plugin-set fingerprint; takes precedence over the path list in the construction identity. */
+  claudePluginsFingerprint?: string;
+  /** Persistent root for Claude plugin state (`plugins/data`+`plugins/store` soft links). */
+  claudePluginStateRoot?: string;
+  /**
+   * Resolved execution policy (mirrors `ResolvedSession.executionPolicy`).
+   * Any non-empty value is a pre-gate: Claude plugins are stripped before
+   * the session is even considered (CP-005 R2, P2-4).
+   */
+  executionPolicy?: string;
 }
 
 export interface EngineListInput {

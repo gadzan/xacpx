@@ -49,6 +49,7 @@ import type {
   RuntimeSessionPermissionUpdate,
   RuntimeSessionPromptParams,
 } from "./runtime-session-types";
+import { claudePluginsIdentityKey } from "./runtime-session-types";
 import type { XacpxTurnResult } from "./runtime-contract";
 import type { TeamToolsHost } from "./team-tools";
 
@@ -147,6 +148,14 @@ function ensureIdentityKey(p: RuntimeSessionEnsureParams): string {
     p.agentProcessEnv ? Object.entries(p.agentProcessEnv).sort() : null,
     p.agentProcessEnvAllow ? [...p.agentProcessEnvAllow].sort() : null,
     p.agentProcessEnvBlock ? [...p.agentProcessEnvBlock].sort() : null,
+    // CP-005 R2 (P1-3): mirror the host construction identity — plugin set
+    // (already stripped upstream, so the same key function applies) and
+    // the plugin state root are construction state on this side too.
+    claudePluginsIdentityKey(
+      p.claudePlugins && p.claudePlugins.length > 0 ? p.claudePlugins : undefined,
+      p.claudePluginsFingerprint,
+    ),
+    p.claudePluginStateRoot ?? null,
   ]);
 }
 
@@ -418,6 +427,7 @@ export class RuntimeSession {
       ...(params.agentProcessEnvAllow !== undefined ? { agentProcessEnvAllow: params.agentProcessEnvAllow } : {}),
       ...(params.agentProcessEnvBlock !== undefined ? { agentProcessEnvBlock: params.agentProcessEnvBlock } : {}),
       ...(params.elicitationModes ? { elicitationModes: params.elicitationModes } : {}),
+      ...(params.claudePlugins && params.claudePlugins.length > 0 ? { claudePlugins: params.claudePlugins } : {}),
       ...(mcpServers ? { mcpServers } : {}),
       ...(teamToolsHost ? { teamToolsHost } : {}),
       ...(this.clientFactory ? { clientFactory: this.clientFactory } : {}),
@@ -435,6 +445,8 @@ export class RuntimeSession {
       ...(params.cwd ? { cwd: params.cwd } : {}),
       ...(params.resumeSessionId ? { resumeSessionId: params.resumeSessionId } : {}),
       ...(params.model ? { sessionOptions: { model: params.model } } : {}),
+      ...(params.driver ? { driver: params.driver } : {}),
+      ...(params.claudePlugins && params.claudePlugins.length > 0 ? { claudePlugins: params.claudePlugins } : {}),
       signal: this.initializationAbort.signal,
     });
     if (this.state.shuttingDown || this.state.adapter !== adapter) {

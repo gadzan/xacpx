@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { writePrivateFileSync } from "../util/private-file.js";
 export type ClaudeSettingsPolicy = "provider-only" | "isolated" | "full-user";
 export const DEFAULT_CLAUDE_SETTINGS_POLICY: ClaudeSettingsPolicy = "provider-only";
-const CLAUDE_SETTINGS_PROFILE_LAYOUT_VERSION = "persistent-state-links-v1";
+const CLAUDE_SETTINGS_PROFILE_LAYOUT_VERSION = "persistent-state-links-v2";
 export function isClaudeSettingsPolicy(value: unknown): value is ClaudeSettingsPolicy {
   return value === "provider-only" || value === "isolated" || value === "full-user";
 }
@@ -13,6 +13,8 @@ export interface ClaudeExecutionSettings {
   driver?: string;
   settingsPolicy?: ClaudeSettingsPolicy;
   model?: string;
+  /** Persistent plugin-state root (CP-005); forwarded to the profile linker. */
+  pluginStateRoot?: string;
 }
 export interface ClaudeEnvironmentProvenance {
   setKeys: Set<string>;
@@ -26,6 +28,13 @@ export interface ResolveClaudeSpawnEnvironmentOptions {
   readTextFile?: (path: string) => string;
   writeProfile?: (path: string, content: string) => void;
   linkSessionState?: (sourceConfigDir: string, profileDir: string) => void;
+  /**
+   * Persistent root for Claude plugin state (CP-005, CP-001 §3/§5).
+   * `plugins/data` and `plugins/store` inside the profile link here;
+   * PR-3 points this at `<xacpxHome>/claude-plugins`. Absent falls back
+   * to `<sourceConfigDir>/plugins` (the user's own plugin state).
+   */
+  pluginStateRoot?: string;
 }
 export function resolveClaudeSpawnEnvironment(input: ClaudeExecutionSettings, options: ResolveClaudeSpawnEnvironmentOptions = {}): NodeJS.ProcessEnv | undefined {
   return resolveClaudeSpawnEnvironmentWithProvenance(input, options).env;
@@ -59,7 +68,7 @@ function resolveClaudeSpawnEnvironmentWithProvenance(
   const sourceConfigDir = resolveClaudeConfigDir(baseEnv, homeDir, platform);
   if (policy === "isolated") {
     deleteEnvironmentValue(baseEnv, "ACPX_CLAUDE_INCLUDE_USER_SETTINGS", platform, provenance);
-    installSettingsProfile(baseEnv, sourceConfigDir, policy, {}, options, platform, provenance);
+    installSettingsProfile(baseEnv, sourceConfigDir, policy, {}, { ...options, pluginStateRoot: input.pluginStateRoot ?? options.pluginStateRoot }, platform, provenance);
     return { env: baseEnv, provenance };
   }
   const settingsPath = join(sourceConfigDir, "settings.json");
@@ -86,7 +95,7 @@ function resolveClaudeSpawnEnvironmentWithProvenance(
       setEnvironmentValue(baseEnv, "CLAUDE_MODEL_CONFIG", JSON.stringify(modelConfig), platform, provenance);
     }
   }
-  installSettingsProfile(baseEnv, sourceConfigDir, policy, sanitizeClaudeSettings(rawSettings, !input.model), options, platform, provenance);
+  installSettingsProfile(baseEnv, sourceConfigDir, policy, sanitizeClaudeSettings(rawSettings, !input.model), { ...options, pluginStateRoot: input.pluginStateRoot ?? options.pluginStateRoot }, platform, provenance);
   return { env: baseEnv, provenance };
 }
 const RUNTIME_CLEARED_CONTROL_KEYS = ["ACPX_CLAUDE_INCLUDE_USER_SETTINGS"] as const;
@@ -139,6 +148,10 @@ function installSettingsProfile(
   provenance?: ClaudeEnvironmentProvenance,
 ): void {
   const serialized = `${JSON.stringify(settings, null, 2)}\n`;
+  // P2-3: the effective plugin state root joins the digest so switching it
+  // lands in a fresh profile dir instead of colliding with links that
+  // point at the previous root (which would fail closed forever).
+  const pluginRootKey = options.pluginStateRoot ? resolve(options.pluginStateRoot) : "";
   const digest = createHash("sha256")
     .update(sourceConfigDir)
     .update("\0")
@@ -146,32 +159,46 @@ function installSettingsProfile(
     .update("\0")
     .update(CLAUDE_SETTINGS_PROFILE_LAYOUT_VERSION)
     .update("\0")
+    .update(pluginRootKey)
+    .update("\0")
     .update(serialized)
     .digest("hex")
     .slice(0, 20);
   const profileDir = join(options.profileRoot ?? join(tmpdir(), "xacpx-claude-profiles"), digest);
   const settingsPath = join(profileDir, "settings.json");
   (options.writeProfile ?? writePrivateFileSync)(settingsPath, serialized);
-  (options.linkSessionState ?? ((source, profile) => linkClaudeSessionState(source, profile, platform)))(sourceConfigDir, profileDir);
+  (options.linkSessionState ?? ((source, profile) => linkClaudeSessionState(source, profile, platform, options.pluginStateRoot)))(sourceConfigDir, profileDir);
   setEnvironmentValue(env, "CLAUDE_CONFIG_DIR", profileDir, platform, provenance);
 }
 const CLAUDE_PERSISTENT_SESSION_STATE_DIRS = ["projects", "file-history", "plans", "todos", "tasks", "teams", "sessions", "transcripts"] as const;
-function linkClaudeSessionState(sourceConfigDir: string, profileDir: string, platform: NodeJS.Platform): void {
+/**
+ * Plugin state dirs Claude writes inside the profile (CP-001 measured:
+ * `plugins/data/<plugin>-inline/`, `plugins/store/*.json`). Linked the
+ * same way as the session dirs so plugin state survives profile churn.
+ */
+const CLAUDE_PERSISTENT_PLUGIN_STATE_DIRS = ["data", "store"] as const;
+function linkClaudeSessionState(sourceConfigDir: string, profileDir: string, platform: NodeJS.Platform, pluginStateRoot?: string): void {
   for (const name of CLAUDE_PERSISTENT_SESSION_STATE_DIRS) {
-    const source = join(sourceConfigDir, name);
-    mkdirSync(source, { recursive: true });
-    const target = join(profileDir, name);
-    if (existsSync(target)) {
-      if (realpathSync(target) !== realpathSync(source)) {
-        throw new Error(`Claude settings profile state link points to an unexpected target: ${target}`);
-      }
-      continue;
+    linkStateDir(join(sourceConfigDir, name), join(profileDir, name), platform);
+  }
+  const pluginRoot = pluginStateRoot ? resolve(pluginStateRoot) : join(sourceConfigDir, "plugins");
+  for (const name of CLAUDE_PERSISTENT_PLUGIN_STATE_DIRS) {
+    linkStateDir(join(pluginRoot, name), join(profileDir, "plugins", name), platform);
+  }
+}
+function linkStateDir(source: string, target: string, platform: NodeJS.Platform): void {
+  mkdirSync(source, { recursive: true });
+  mkdirSync(dirname(target), { recursive: true });
+  if (existsSync(target)) {
+    if (realpathSync(target) !== realpathSync(source)) {
+      throw new Error(`Claude settings profile state link points to an unexpected target: ${target}`);
     }
-    try {
-      symlinkSync(source, target, platform === "win32" ? "junction" : "dir");
-    } catch (error) {
-      if (!isAlreadyExistsError(error) || realpathSync(target) !== realpathSync(source)) throw error;
-    }
+    return;
+  }
+  try {
+    symlinkSync(source, target, platform === "win32" ? "junction" : "dir");
+  } catch (error) {
+    if (!isAlreadyExistsError(error) || realpathSync(target) !== realpathSync(source)) throw error;
   }
 }
 function isAlreadyExistsError(error: unknown): boolean {

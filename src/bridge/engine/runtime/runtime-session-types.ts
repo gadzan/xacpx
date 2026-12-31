@@ -1,5 +1,6 @@
 import type { XacpxPermissionMode } from "./runtime-contract";
 import type { ThreadPermissionModeId } from "../runtime-engine-contract";
+import type { ClaudeLocalPluginRef } from "../../../acp/native-acp-runtime";
 
 /** In-process Runtime session payloads. No wire encoding belongs here. */
 export interface RuntimeSessionEnsureParams {
@@ -26,6 +27,14 @@ export interface RuntimeSessionEnsureParams {
   agentProcessEnvBlock?: readonly string[];
   workerGeneration?: string;
   elicitationModes?: readonly ("form" | "url")[];
+  /** Claude local plugins for this session (CP-005); already stripped by the engine for read-only/restricted sessions. */
+  claudePlugins?: readonly ClaudeLocalPluginRef[];
+  /** Persistent root for Claude plugin state links (CP-005). */
+  claudePluginStateRoot?: string;
+  /** Precomputed plugin fingerprint carried into ensure params for the session-side mirror (CP-005 R2). */
+  claudePluginsFingerprint?: string;
+  /** Driver discriminant (CP-005 R2, P1-1): managed aliases like `xacpx-managed-claude-<hash>` must not hide the Claude driver. */
+  driver?: string;
 }
 
 export function agentProcessEnvIdentityKey(
@@ -44,6 +53,22 @@ export function agentProcessEnvIdentityKey(
 export function agentEnvListIdentityKey(list: readonly string[] | undefined): string | null {
   if (list === undefined) return null;
   return JSON.stringify([...list].sort());
+}
+
+/**
+ * Canonical plugin-set identity (CP-005 R2, P1-2): the EFFECTIVE plugin
+ * list decides first — stripped/empty means no identity key at all, so a
+ * bare fingerprint left over from a stripped caller can never rotate a
+ * read-only session. Only a non-empty list honors the explicit fingerprint.
+ */
+export function claudePluginsIdentityKey(
+  plugins: readonly ClaudeLocalPluginRef[] | undefined,
+  fingerprint: string | undefined,
+): string | null {
+  if (!plugins || plugins.length === 0) return null;
+  if (fingerprint !== undefined && fingerprint !== "") return `fp:${fingerprint}`;
+  const paths = [...new Set(plugins.map((plugin) => plugin.path))].sort();
+  return JSON.stringify(paths);
 }
 
 export interface RuntimeSessionPromptParams {
