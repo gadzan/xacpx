@@ -33,6 +33,7 @@ export interface OfficialPluginFamilies {
   agentLifecycle?: readonly KernelPluginDefinition[];
   desktopStream?: readonly KernelPluginDefinition[];
   promptPrediction?: readonly KernelPluginDefinition[];
+  claudePlugins?: readonly KernelPluginDefinition[];
 }
 
 export function buildOfficialPluginDefinitions(families: OfficialPluginFamilies): KernelPluginDefinition[] {
@@ -52,6 +53,7 @@ export function buildOfficialPluginDefinitions(families: OfficialPluginFamilies)
     ...(families.agentLifecycle ?? []),
     ...(families.desktopStream ?? []),
     ...(families.promptPrediction ?? []),
+    ...(families.claudePlugins ?? []),
   ];
   const seen = new Set<string>();
   for (const definition of definitions) {

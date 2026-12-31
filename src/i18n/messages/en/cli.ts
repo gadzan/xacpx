@@ -11,6 +11,7 @@ export const cli = {
     "xacpx auto-update status|enable|disable [--window HH:00+Hh] - Manage daemon idle auto-update",
     "xacpx channel|ch list|show|add|rm|enable|disable|login|logout [--account <id>] - Manage message channels (use --account for multi-bot)",
     "xacpx plugin list|add|install|update|remove|uninstall|enable|disable|doctor|known - Manage plugins",
+    "xacpx claude-plugin marketplace|catalog|search|inspect|install|list|enable|disable|update|uninstall|scan-local - Manage Claude Code plugins (offline)",
     "xacpx web status|use|preview|reset|scaffold - Manage the replaceable Web Shell (offline-safe)",
     "xacpx doctor - Run diagnostics",
     "xacpx version - Show version",

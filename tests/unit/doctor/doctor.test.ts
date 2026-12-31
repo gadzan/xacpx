@@ -54,6 +54,7 @@ function stubs(): NonNullable<Parameters<typeof runDoctor>[1]> {
     checkAntigravity: (async () => check("antigravity", "skip")) as never,
     checkBridge: async () => check("bridge"),
     checkPlugins: (async () => check("plugins", "skip")) as never,
+    checkClaudePlugins: async () => check("claude-plugins", "skip"),
     checkSqlite: async () => check("sqlite", "skip"),
   };
 }
@@ -188,9 +189,10 @@ test("doctor runs baseline checks in stable order without legacy orchestration c
     checkAntigravity: createCheck("antigravity") as never,
     checkBridge: createCheck("bridge"),
     checkPlugins: createCheck("plugins") as never,
+    checkClaudePlugins: createCheck("claude-plugins"),
     checkSqlite: createCheck("sqlite"),
   });
-  expect(calls).toEqual(["config", "runtime", "logs", "daemon", "orphans", "antigravity", "bridge", "plugins", "sqlite"]);
+  expect(calls).toEqual(["config", "runtime", "logs", "daemon", "orphans", "antigravity", "bridge", "plugins", "claude-plugins", "sqlite"]);
   expect(result.report.checks.map((entry) => entry.id)).toEqual([...calls, "smoke"]);
   expect(result.report.checks.at(-1)).toMatchObject({ id: "smoke", severity: "skip" });
 });
@@ -230,7 +232,7 @@ test("doctor runs the smoke check only when requested", async () => {
 test("doctor returns exit code 1 when any check fails", async () => {
   const result = await runDoctor({}, { ...stubs(), checkRuntime: async () => check("runtime", "fail") });
   expect(result.exitCode).toBe(1);
-  expect(result.output).toContain("Summary: PASS 3, WARN 0, FAIL 1, SKIP 6");
+  expect(result.output).toContain("Summary: PASS 3, WARN 0, FAIL 1, SKIP 7");
 });
 
 test("doctor does not run fixes unless --fix is set", async () => {

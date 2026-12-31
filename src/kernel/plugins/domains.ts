@@ -4,6 +4,7 @@ import type { KernelPluginDefinition } from "../plugin-host.js";
 import type { OfficialPluginFamilies } from "../presets.js";
 import {
   BOTS_PLUGIN_ID,
+  CLAUDE_PLUGINS_PLUGIN_ID,
   DESKTOP_PLUGIN_ID,
   FILES_PLUGIN_ID,
   PROMPT_PREDICTION_PLUGIN_ID,
@@ -143,6 +144,11 @@ const DOMAIN_SPECS: readonly DomainSpec[] = [
     name: "Prompt prediction",
     fragments: [PROMPT_PREDICTION_PLUGIN_ID],
   },
+  {
+    id: CLAUDE_PLUGINS_PLUGIN_ID,
+    name: "Claude plugins",
+    fragments: [CLAUDE_PLUGINS_PLUGIN_ID],
+  },
 ];
 
 function allDefinitions(families: OfficialPluginFamilies): KernelPluginDefinition[] {
@@ -162,6 +168,7 @@ function allDefinitions(families: OfficialPluginFamilies): KernelPluginDefinitio
     ...(families.agentLifecycle ?? []),
     ...(families.desktopStream ?? []),
     ...(families.promptPrediction ?? []),
+    ...(families.claudePlugins ?? []),
   ];
 }
 

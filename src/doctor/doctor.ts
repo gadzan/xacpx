@@ -8,6 +8,7 @@ import { resolveRuntimeDirFromConfigPath } from "../daemon/daemon-files";
 import { resolveRuntimePaths, type RuntimePaths } from "../main";
 import { checkAntigravity } from "./checks/antigravity-check";
 import { checkBridge } from "./checks/bridge-check";
+import { checkClaudePlugins } from "./checks/claude-plugins-check";
 import { checkConfig } from "./checks/config-check";
 import { checkDaemon } from "./checks/daemon-check";
 import { checkLogs } from "./checks/logs-check";
@@ -35,6 +36,7 @@ interface DoctorDeps {
   checkAntigravity?: typeof checkAntigravity;
   checkBridge?: typeof checkBridge;
   checkPlugins?: typeof checkPlugins;
+  checkClaudePlugins?: typeof checkClaudePlugins;
   checkSqlite?: typeof checkSqlite;
   checkSmoke?: (options: DoctorRunOptions) => Promise<DoctorCheckResult>;
   renderDoctor?: typeof renderDoctor;
@@ -111,6 +113,14 @@ export async function runDoctor(options: DoctorRunOptions = {}, deps: DoctorDeps
           home,
           loadConfig: sharedLoadConfig,
           resolveRuntimePaths: () => runtimePaths,
+        }),
+    },
+    {
+      id: "claude-plugins",
+      run: () =>
+        (deps.checkClaudePlugins ?? checkClaudePlugins)({
+          home,
+          xacpxHome: dirname(runtimePaths.configPath),
         }),
     },
     {
